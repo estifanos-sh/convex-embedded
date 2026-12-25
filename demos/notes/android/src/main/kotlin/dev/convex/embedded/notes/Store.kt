@@ -118,6 +118,14 @@ fun unlocking(error: Throwable): Failure =
         explain(error)
     }
 
+/** A failure to remove a member: a device that joined by link verifies who invited it first. */
+fun removing(error: Throwable): Failure =
+    if (codeOf(error) == EmbeddedErrorCode.UNHELD) {
+        Failure.Said("This device can’t remove them yet. If you joined by a link, verify the person who invited you first. If you’re offline, try again once you’re online.")
+    } else {
+        explain(error)
+    }
+
 private fun handlerMessage(message: String): String {
     var text = message
     for (prefix in listOf("Uncaught ConvexError: ", "Uncaught Error: ")) text = text.removePrefix(prefix)

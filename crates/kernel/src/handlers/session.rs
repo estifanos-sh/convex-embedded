@@ -860,6 +860,19 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Some(row))
     }
 
+    /// docs/spec/sync/keys.yaml, Trusted
+    fn removable(&mut self, table: &str, before: &Value) -> Result<(), Fault> {
+        self.env
+            .sealer
+            .removable(self.env.store, table, before)
+            .map_err(|unsealed| {
+                if let Some(unready) = unsealed.unready {
+                    self.state.waits(unready);
+                }
+                unsealed.failure
+            })
+    }
+
     /// docs/spec/sync/keys.yaml, Owed
     fn owing(&mut self, table: &str, write: &str) -> Result<(), Fault> {
         self.state.members = true;
@@ -912,10 +925,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .iter()
             .any(|(table, row, _)| *table == def.name && row == id)
         {
-            self.env
-                .sealer
-                .removable(self.env.store, &def.name, &current)
-                .map_err(Box::new)?;
+            self.removable(&def.name, &current)?;
             self.state
                 .moved
                 .push((def.name.clone(), id.to_owned(), current));
@@ -1681,10 +1691,7 @@ impl<'a, 'e> Session<'a, 'e> {
             };
             if let Some(before) = before {
                 if unmoved {
-                    self.env
-                        .sealer
-                        .removable(self.env.store, &def.name, &before)
-                        .map_err(Box::new)?;
+                    self.removable(&def.name, &before)?;
                 }
                 self.state.removed.push((def.name.clone(), before));
             }

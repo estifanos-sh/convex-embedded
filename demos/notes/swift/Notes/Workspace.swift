@@ -288,11 +288,11 @@ final class Workspace {
     try await client.mutation("spaces:join", with: ["token": token])
   }
 
-  func run(_ name: String, _ args: [String: ConvexEncodable?]) async {
+  func run(_ name: String, _ args: [String: ConvexEncodable?], refusal: (Error) -> Failure = { Failure($0) }) async {
     do {
       try await client.mutation(name, with: args)
     } catch {
-      failure = Failure(error)
+      failure = refusal(error)
     }
   }
 

@@ -174,7 +174,7 @@ private class ShareModel(private val workspace: Workspace, val space: SpaceId) {
     }
 
     fun remove(member: MemberRow) {
-        workspace.scope.launch { workspace.run("members:remove", mapOf("id" to member.id.raw)) }
+        workspace.scope.launch { workspace.run("members:remove", mapOf("id" to member.id.raw), ::removing) }
     }
 
     fun update(member: MemberRow, role: MemberRole) {

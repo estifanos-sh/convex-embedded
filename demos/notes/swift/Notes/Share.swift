@@ -292,7 +292,10 @@ private struct MemberLine: View {
           if space.editable {
             Divider()
             Button(me ? "Leave space" : "Remove from space", role: .destructive) {
-              Task { await workspace.run("members:remove", ["id": member.id]) }
+              Task {
+                await workspace.run(
+                  "members:remove", ["id": member.id], refusal: me ? { Failure($0) } : Failure.removing)
+              }
             }
           }
         } label: {

@@ -100,6 +100,12 @@ enum Failure: Equatable, Error {
     self = .said(message, code: nil)
   }
 
+  /// A failure to remove a member: a device that joined by link verifies who invited it first.
+  static func removing(_ error: Error) -> Failure {
+    let failure = Failure(error)
+    return failure.code == .unheld ? .said("This device can’t remove them yet. If you joined by a link, verify the person who invited you first. If you’re offline, try again once you’re online.", code: failure.code?.rawValue) : failure
+  }
+
   /// A typed code as its failure: said where the demo has copy for it, unsaid otherwise.
   static func refused(_ code: String) -> Failure {
     Sentences.failed[code].map { .said($0, code: code) } ?? .unsaid(code: code)

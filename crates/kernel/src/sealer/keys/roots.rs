@@ -514,12 +514,6 @@ impl Keys {
                     if !audience.ring.settled(log.length()) {
                         continue;
                     }
-                    if log.rooted(&audience_name(&name), &account).is_ok()
-                        && !self.vouched(&name, log, &account, &resolve)
-                    {
-                        self.owed.bar(&name);
-                        continue;
-                    }
                     let named = audience.ring.name().cloned();
                     let current = |root: &Digest| {
                         named
@@ -538,13 +532,23 @@ impl Keys {
                     } else {
                         current(&member.0) || since
                     };
+                    // docs/spec/sync/keys.yaml, Trusted
+                    if joined {
+                        self.pay(each);
+                        continue;
+                    }
+                    if log.rooted(&audience_name(&name), &account).is_ok()
+                        && !self.vouched(&name, log, &account, &resolve)
+                    {
+                        self.owed.bar(&name);
+                        continue;
+                    }
                     // docs/spec/sync/keys.yaml, Generation
                     let keyless =
                         matches!(audience.ring.name(), Some(Name::Row { keyed: false, .. }));
                     let unopened = audience.opened.is_empty() && !keyless;
-                    let waiting = unopened && current(&account) && !joined;
-                    if joined || unopened {
-                        if !waiting {
+                    if unopened {
+                        if !current(&account) {
                             self.pay(each);
                         }
                         continue;

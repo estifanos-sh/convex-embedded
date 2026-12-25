@@ -7,7 +7,7 @@ use seal::layout::{Kind, Name};
 use storage::{KeyringAudience, KeyringHeal, KeyringLink, KeyringPin, KeyringPredecessor};
 use value::Digest;
 
-use super::{Debt, Found, Keys};
+use super::{Debt, Found, Keys, Unopened};
 
 impl Keys {
     /// docs/spec/sync/keys.yaml, Deleted
@@ -17,6 +17,37 @@ impl Keys {
                 (&audience.ring.log, audience.ring.name()),
                 (Some(log), Some(named)) if log.rooted(named, own).is_ok()
             )
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(crate) fn signs_removal(
+        &self,
+        name: &(String, String),
+        user: &str,
+        asking: bool,
+    ) -> Result<(), Unopened> {
+        let Some(own) = self.account.as_ref().map(|account| account.root) else {
+            return Ok(());
+        };
+        let Some(held) = self.audiences.get(name) else {
+            return Ok(());
+        };
+        let (Some(log), Some(named)) = (&held.ring.log, held.ring.name()) else {
+            return Ok(());
+        };
+        if user == self.user
+            || matches!(named, Name::Row { keyed: false, .. })
+            || log.rooted(named, &own).is_err()
+            || self.names(name, user) == Some(false)
+            || self.vouched(name, log, &own, &|_, row| Some(row.to_owned()))
+        {
+            return Ok(());
+        }
+        Err(if asking && self.admitter_asked(log, &own) {
+            Unopened::Unloaded
+        } else {
+            Unopened::Unheld("verification of who admitted it")
         })
     }
 

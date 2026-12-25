@@ -110,6 +110,19 @@ export class Failures {
     }
   }
 
+  /** A failure to remove a member: a device that joined by link verifies who invited it first (sync/keys.yaml, Trusted). */
+  removing(error: unknown): Failure {
+    const failure = this.decode(error);
+    return failure.code === "EMBEDDED_UNHELD"
+      ? {
+          ...failure,
+          kind: "said",
+          message:
+            "This device can’t remove them yet. If you joined by a link, verify the person who invited you first. If you’re offline, try again once you’re online.",
+        }
+      : failure;
+  }
+
   /**
    * A failure of `keys.unlock` opening an invite link: one spent, voided, or for a space that
    * already admits the account (sync/keys.yaml, Unlock).

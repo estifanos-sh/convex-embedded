@@ -109,7 +109,10 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
                       {
                         label: "Remove from this space",
                         destructive: true,
-                        run: () => void remove({ id: member._id }).catch(fail),
+                        run: () =>
+                          void remove({ id: member._id }).catch((error: unknown) =>
+                            setFailure(failures.removing(error)),
+                          ),
                       },
                     ])
                 : you && owner && others

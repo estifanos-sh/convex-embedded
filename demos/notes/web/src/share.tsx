@@ -86,7 +86,6 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   const keys = useQuery(state, {});
   const [verifying, setVerifying] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const report = (error: unknown): void => setFailure(failures.decode(error));
   const lock = useLock();
   if (space === undefined) return <Loading />;
   const sealed = space.space.kind === "private";
@@ -143,7 +142,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
                 sealed={sealed}
                 unverified={unverified.get(member.user)}
                 onVerify={() => setVerifying(member.name)}
-                onFailure={report}
+                onFailure={setFailure}
               />
             ))}
           />
@@ -245,7 +244,7 @@ function Member(props: {
   sealed: boolean;
   unverified: Unverified | undefined;
   onVerify: () => void;
-  onFailure: (error: unknown) => void;
+  onFailure: (failure: Failure) => void;
 }): ReactElement {
   const { member } = props;
   const update = useMutation(api.members.update);
@@ -273,9 +272,18 @@ function Member(props: {
           <RoleMenu
             roles={ROLES}
             role={member.role}
-            onChange={(role) => update({ id: member._id, role }).catch(props.onFailure)}
+            onChange={(role) =>
+              update({ id: member._id, role }).catch((error: unknown) =>
+                props.onFailure(failures.decode(error)),
+              )
+            }
             onRemove={
-              props.editable ? () => remove({ id: member._id }).catch(props.onFailure) : undefined
+              props.editable
+                ? () =>
+                    remove({ id: member._id }).catch((error: unknown) =>
+                      props.onFailure(failures.removing(error)),
+                    )
+                : undefined
             }
           />
         ) : (

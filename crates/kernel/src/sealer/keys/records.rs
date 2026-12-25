@@ -6,6 +6,16 @@ use super::{
 };
 
 impl Keys {
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn admitter_asked(&self, log: &Log, account: &Digest) -> bool {
+        log.admitted(account)
+            .and_then(|(by, _)| self.rings.get(by))
+            .and_then(Ring::name)
+            .is_some_and(|inviter| {
+                matches!(inviter, Name::Account { user } if self.users.get(user) == Some(&None))
+            })
+    }
+
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) fn own(&mut self, at: u32, handle: [u8; HANDLE]) -> Option<(String, String)> {
         let device = self.device.key();
@@ -155,14 +165,7 @@ impl Keys {
             });
         }
         if !self.trusted(name, log, &account, resolve) {
-            let asked = log
-                .admitted(&account)
-                .and_then(|(by, _)| self.rings.get(by))
-                .and_then(Ring::name)
-                .is_some_and(|inviter| {
-                    matches!(inviter, Name::Account { user } if self.users.get(user) == Some(&None))
-                });
-            return Err(if asked {
+            return Err(if self.admitter_asked(log, &account) {
                 wait("keyring a member this device trusts admitted it to")
             } else {
                 Unopened::Unheld("keyring a member this device trusts admitted it to")

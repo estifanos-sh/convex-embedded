@@ -130,7 +130,12 @@ Trusted:
     trusts that one room and vouches in it for nobody. It seals to an audience it trusts; it adds
     to, removes from, invites to and takes a via pin from one it trusts under a direct or via pin,
     never a link pin alone; one it does not trust opens the values sealed to it and seals none, refused
-    `EMBEDDED_UNHELD`, and adds or removes no member. A user has one current root, a start-over's
+    `EMBEDDED_UNHELD`, and adds or removes no member. A write that would remove another member the
+    log names from a keyed keyring, by a device that has no direct or via pin fitting whoever
+    admitted it, is refused `EMBEDDED_UNHELD` as it is made, writing nothing, after waiting while
+    that account is still looked up, so a device that joined by a link removes a member once it has
+    verified in person the member who invited it: a fingerprint it scans or types pins that account
+    directly. A user has one current root, a start-over's
     naming the root it replaced (Appended), and a device
     holds one root of a user, named by its root's signed entry: a direct pin wins over every other,
     the newest direct act replacing an older one; a via pin is used only where it fits, and where
