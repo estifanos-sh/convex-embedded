@@ -5,7 +5,7 @@ use crate::push::Image;
 use crate::store::{
     DocWrite, FxHashSet, MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
     OriginCursor, OriginRecord, REVISIONS, RowChangeOp, RowHead, StorageError, TablePlacement, Txn,
-    millis, origin_disposition_decode, push_decode, record_mutation,
+    devices_own, millis, origin_disposition_decode, push_decode, record_mutation,
 };
 use crate::types::{CommitSource, Origin, WriteBatch};
 use std::borrow::Cow;
@@ -274,12 +274,16 @@ impl Txn<'_> {
         row: &Stored,
     ) -> Result<(), StorageError> {
         let table = self.store().runtime(table_name)?;
+        let fields = source.decode(row.doc.data())?;
+        // docs/spec/mutations/revisions.yaml, Own
+        let own =
+            table_name == REVISIONS && devices_own(fields.get("origin").and_then(Value::as_str));
         if table.def.placement == TablePlacement::Replicated
+            && !own
             && !self.document_carried(table_name, &row.id)?
         {
             return Ok(());
         }
-        let fields = source.decode(row.doc.data())?;
         self.rows_write(
             &mut WriteBatch {
                 doc_writes: vec![DocWrite {
@@ -303,8 +307,7 @@ impl Txn<'_> {
         let accepted = self
             .origin_projection(table, id)?
             .is_some_and(|projection| projection.head.is_some());
-        // docs/spec/mutations/revisions.yaml, Own
-        Ok(!accepted && (table == REVISIONS || self.remote_doc_read(table, id)?.is_some()))
+        Ok(!accepted && self.remote_doc_read(table, id)?.is_some())
     }
 
     fn materialize_push_envelope(

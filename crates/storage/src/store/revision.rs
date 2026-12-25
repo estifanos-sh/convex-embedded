@@ -12,6 +12,11 @@ use crate::types::{Bound, ColValue};
 /// docs/spec/sync/retention.yaml, Revisions
 pub const REVISIONS: &str = "__e_revisions";
 
+/// docs/spec/mutations/revisions.yaml, Own
+pub(super) fn devices_own(origin: Option<&str>) -> bool {
+    matches!(origin, Some("rejected" | "replaced" | "unseen"))
+}
+
 /// docs/spec/sync/pages.yaml, Applied
 pub(crate) const SETTLED: i64 = 0;
 
@@ -934,7 +939,7 @@ impl Txn<'_> {
                         .or_else(|| stands.as_ref()?.get(name)?.as_str().map(str::to_owned))
                 };
                 let origin = text("origin");
-                if matches!(origin.as_deref(), Some("rejected" | "replaced" | "unseen")) {
+                if devices_own(origin.as_deref()) {
                     places.extend(text("place"));
                     self.clear_pending_row(REVISIONS, &row.document_id)?;
                     if origin.as_deref() != Some("unseen") {

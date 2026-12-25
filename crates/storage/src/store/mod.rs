@@ -75,6 +75,7 @@ pub use records::Samples;
 pub(crate) use revision::SETTLED;
 #[cfg(feature = "counters")]
 pub use revision::archived_nested;
+use revision::devices_own;
 pub use revision::{CALLED, REVISIONS};
 pub(crate) use txn::Txn;
 pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
