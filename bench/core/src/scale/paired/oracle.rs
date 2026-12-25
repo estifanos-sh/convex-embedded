@@ -6037,7 +6037,18 @@ impl Rooms {
                     if !core.named_accounts().contains(&account)
                         || stands.is_some_and(|stands| account.1 != stands))
             };
-            if held || trailing.get(at).copied().unwrap_or(false) {
+            if held
+                || trailing.get(at).copied().unwrap_or(false) && {
+                    let core = &self.world.peer(at)?.driven.core;
+                    let filed = self
+                        .forwards
+                        .get(laid)
+                        .map_or(laid.as_str(), String::as_str);
+                    core.outbox_call(filed)
+                        .map_err(|error| error.to_string())?
+                        .is_some()
+                }
+            {
                 *standing.entry(of.clone()).or_default() += 1;
             }
         }
@@ -10183,14 +10194,22 @@ impl Rooms {
         // A call that never settles is a write lost to its caller (Principle 5), but one made as
         // another account's tab may wait for a provider naming that account, and one made as its
         // device's while such a tab holds the store waits for its own account's admission
-        // (docs/spec/runtime/kernel.yaml, Gated); one behind a root whose `Key` its unreadable
-        // slot holds back waits too ([`Self::trailing`]).
+        // (docs/spec/runtime/kernel.yaml, Gated); one its outbox holds behind a root whose `Key`
+        // its unreadable slot holds back waits too ([`Self::trailing`]).
         let ousted: [bool; DEVICES] = std::array::from_fn(|at| self.ousted(at));
         let mut trailing = [false; DEVICES];
         for (at, trails) in trailing.iter_mut().enumerate() {
             *trails = self.trailing(at)?;
         }
         let accounts: [Option<&str>; DEVICES] = std::array::from_fn(|at| self.account(at));
+        let world = &self.world;
+        let outboxed = |at: usize, call: u32| {
+            world.peer(at).is_ok_and(|peer| {
+                let core = &peer.driven.core;
+                core.durable_of(call)
+                    .is_some_and(|held| matches!(core.outbox_call(held), Ok(Some(_))))
+            })
+        };
         for Unsettled { at, name, .. } in self.pending.iter().filter(|pending| {
             // A call bound to an account its device then left for another waits for a provider
             // naming it, whatever else its acts allow it, unless a sign-out already decided it
@@ -10202,6 +10221,7 @@ impl Rooms {
             !(matches!(pending.excuse, Excuse::Account | Excuse::Closed(_))
                 || ousted.get(pending.at).copied().unwrap_or(false)
                 || trailing.get(pending.at).copied().unwrap_or(false)
+                    && outboxed(pending.at, pending.call)
                 || left && laid(&pending.name))
         }) {
             self.failed.push((
