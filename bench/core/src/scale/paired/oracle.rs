@@ -5973,6 +5973,36 @@ impl Rooms {
         u32::try_from(waits.count()).unwrap_or(u32::MAX)
     }
 
+    /// A leave or an expel device `at`'s outbox holds as its process goes lands though no caller
+    /// hears it (docs/spec/storage/outbox.md, Live).
+    fn departing(&mut self, at: usize) {
+        if !self.queued(at, &|path, _| path == "members:remove") {
+            return;
+        }
+        let blocks = self.blocks.len();
+        for pending in self.pending.iter().filter(|pending| pending.at == at) {
+            match &pending.then {
+                Then::Left => {
+                    if let (Some(inside), Some(quit)) =
+                        (self.inside.get_mut(at), self.quit.get_mut(at))
+                    {
+                        *quit = inside.take();
+                    }
+                }
+                Then::Expelled { at: removed, space } => {
+                    if let Some(inside) = self.inside.get_mut(*removed) {
+                        *inside = None;
+                    }
+                    if let Some(expelled) = self.removed.get_mut(*removed) {
+                        let space = space.clone();
+                        *expelled = Some(Expelled { space, blocks });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Takes the forwards device `at`'s core handed off since it was last asked into
     /// [`Self::forwards`], before that core goes (docs/spec/storage/outbox.md, Parked).
     fn hand(&mut self, at: usize) -> Result<(), String> {
@@ -7890,6 +7920,9 @@ impl Rooms {
                     if let Some(made) = self.pages.get_mut(page) {
                         made.titled = made.titled.filter(|_| !unknown).map(|titled| titled + 1);
                     }
+                }
+                if !dropped {
+                    self.departing(at);
                 }
                 let online = self.online(at);
                 let crash = matches!(act, Act::Crash { .. });
