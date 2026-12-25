@@ -8232,6 +8232,7 @@ impl Rooms {
             }
             Act::Quiet => {
                 for at in 0..DEVICES {
+                    let reached = self.reached(at);
                     self.world.foreground(at)?;
                     self.start(at)?;
                     let peer = self.world.peer_mut(at)?;
@@ -8248,10 +8249,11 @@ impl Rooms {
                     self.refuse(at, false)?;
                     self.world.hold_uploads(at, false)?;
                     self.sent(at);
-                    // A stalled socket's inactivity close is a failed attempt, so a keys act
-                    // waiting on the deployment is refused offline before the redial answers
-                    // (docs/spec/sync/driver.yaml, Reach; docs/spec/sync/keys.yaml, Invited).
-                    if self.stalled(at) {
+                    // Out of reach, or on a stalled socket whose inactivity close is a failed
+                    // attempt, a keys act waiting on the deployment is refused offline before
+                    // the redial answers (docs/spec/sync/driver.yaml, Reach;
+                    // docs/spec/sync/keys.yaml, Invited).
+                    if !reached || self.stalled(at) {
                         for Unsettled { excuse, then, .. } in
                             self.pending.iter_mut().filter(|pending| pending.at == at)
                         {
