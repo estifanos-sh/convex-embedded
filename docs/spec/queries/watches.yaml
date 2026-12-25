@@ -161,7 +161,10 @@ Throws:
     A run that throws waits as one that returns: online, it answers the deployment's copy once that
     lands, and its error only when the deployment refuses the query, since a row the run read outside
     the copy (one the deployment deleted that a query the device still holds lists) is no stand-in for
-    it.
+    it. A run that throws over a watch that has answered a value, and hears a row this device's
+    unsent write still holds, leaves it that value, handed neither the error nor the copy read back
+    alone, which lacks the write (Holds, principles.Deterministic): a member who types a block and
+    then leaves keeps seeing it until the deployment answers.
   from: [Online]
 
 Unreturned:

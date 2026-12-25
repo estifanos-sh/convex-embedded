@@ -401,6 +401,13 @@ impl Watches {
         if (!self.online() && !withheld) || reads.waiting {
             return Ok(Ok(Landed::Run(true)));
         }
+        // docs/spec/queries/watches.yaml, Holds, Throws
+        if let Some(entry) = self.watched.get_mut(&watch)
+            && matches!(entry.view.last, Last::Value { .. })
+            && (entry.view.edits.hearing(&mut self.readers.records, watch)).holds_edit(step)?
+        {
+            return Ok(Ok(Landed::Kept));
+        }
         let Some(mut kept) = self
             .watched
             .get_mut(&watch)

@@ -400,6 +400,18 @@ impl Edits {
 }
 
 impl Heard<'_> {
+    /// docs/spec/queries/watches.yaml, Holds, Throws
+    pub(super) fn holds_edit(&mut self, store: &storage::Step<'_>) -> Result<bool, StorageError> {
+        let heard: Vec<String> = (self.edits.heard())
+            .filter_map(|number| self.records.id(number).map(str::to_owned))
+            .collect();
+        let mut held = false;
+        for id in heard {
+            held |= self.held(store, (&id, None), false)? == Hold::Edit;
+        }
+        Ok(held)
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Readback
     pub(super) fn refresh(&mut self, partition: &str, moved: &[RowKey]) {
         let Self {
