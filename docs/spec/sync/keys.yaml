@@ -667,13 +667,16 @@ Invited:
     the `Invite`; until then every append of it signs the one seed it drew, so an `Invite` another
     append outran is signed again on the new tip and the link already shared is the one the log
     orders, and an `Invite` the deployment refuses on a tip that did not move ends the call refused
-    with the deployment's code, its link never ordered. A link shared stays the call's while it
-    waits, offline or not. The store keeps the seed, its audience row and `url` before the share
-    leaves the device, until the `Invite` is ordered or its refusal answered, so a restart registers
-    the link already shared under that seed with no call waiting, signing it again on a tip another
-    append moved to, and lets it go once ordered; one the deployment refused there is answered,
-    typed, to the next `keys.invite` on that audience, which shares nothing for it, and a later
-    call on that audience shares again a link still registering. Every `Key` of
+    with the deployment's code, its link never ordered. A call still waiting when the deployment
+    goes out of reach is refused `EMBEDDED_UNHELD`, so no later mutation waits behind it
+    (runtime/kernel.yaml, Loaded) and no later keys act behind its own; a link it shared registers
+    with no call waiting, as after a restart. The store keeps the seed, its audience row and
+    `url` before the share leaves the device, until the `Invite` is ordered or its refusal
+    answered, so a restart registers the link already shared under that seed with no call waiting,
+    signing it again on a tip another append moved to, and lets it go once ordered; one the
+    deployment refused there is answered, typed, to the next `keys.invite` on that audience, which
+    shares nothing for it, and a later call on that audience shares again a link still
+    registering. Every `Key` of
     the audience wraps its generation to each live invite's `recipient` as to a member, but one
     whose signer its account's log no longer holds a device, which that `Key` voids (Anchored), so
     an escrow never falls behind and a removed device's invite is never escrowed. The log holds public halves alone and the token and every key derive from

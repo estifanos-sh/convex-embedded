@@ -267,25 +267,34 @@ impl Keys {
         let Some(mut act) = self.act.take() else {
             return Moved::Done;
         };
-        let (moved, shared) = match &mut act {
+        let moved = match &mut act {
             Act::Invite { name, url, minted } => {
                 let moved = self.minting(entropy, name, url, minted, online);
-                let token = minted.as_ref().map(|(held, _)| held.token.clone());
-                if let Some(token) = &token
+                if let Some((held, _)) = minted
                     && !matches!(moved, Moved::Waits)
                 {
-                    self.unkept.unminted.push(token.clone());
+                    self.unkept.unminted.push(held.token.clone());
                 }
-                (moved, token.is_some())
+                moved
             }
-            _ => (Moved::Waits, false),
+            _ => Moved::Waits,
         };
         match moved {
             // docs/spec/sync/keys.yaml, Invited
-            Moved::Waits if !online && !shared => refused(
-                "EMBEDDED_UNHELD",
-                "the deployment is out of reach, which orders the audience's invite",
-            ),
+            Moved::Waits if !online => {
+                if let Act::Invite {
+                    name,
+                    url,
+                    minted: Some((held, _)),
+                } = act
+                {
+                    self.resumed.insert(name, (url, held));
+                }
+                refused(
+                    "EMBEDDED_UNHELD",
+                    "the deployment is out of reach, which orders the audience's invite",
+                )
+            }
             Moved::Waits => {
                 *self.act = Some(act);
                 Moved::Waits
