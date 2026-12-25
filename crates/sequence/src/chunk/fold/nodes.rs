@@ -148,8 +148,13 @@ impl Fold<'_> {
     }
 
     fn prune(&mut self, id: &ItemId, docs: &mut Touched) -> Result<bool, Error> {
+        let shared = self.owned.contains(id);
         let stands = self.climb(id, None, docs)?.is_some();
-        self.owned.clear();
+        if shared {
+            self.owned.clear();
+        } else {
+            self.owned.remove(id);
+        }
         if !stands {
             return Ok(false);
         }

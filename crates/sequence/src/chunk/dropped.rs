@@ -89,6 +89,7 @@ impl Dropped {
             left = rest;
             runs.push(run);
         }
-        Ok(Self(runs))
+        let read = Self(runs);
+        Ok(read.ids().collect())
     }
 }
