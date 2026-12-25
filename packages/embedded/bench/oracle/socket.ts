@@ -479,6 +479,8 @@ class Socket {
   /** The digest each first answer sealed a field of a row it inserted over, by row and then
    * field, beside the row's table. */
   readonly #births = new Map<string, { table: string; fields: Map<string, string> }>();
+  /** Each table's collaborative fields, as the application's schema declares them. */
+  readonly #kinds: ReadonlyMap<string, ReadonlyMap<string, unknown>>;
   /** Each record a device core's session pushed that the deployment decided, in order: the seat
    * that sent it, its mutation id (the seed its device laid it under), function, arguments and
    * outcome, an applied one's verdict or the refusal its device archives. */
@@ -527,6 +529,7 @@ class Socket {
       manifest: application.manifest,
       schema: new Computed(application.schema),
     });
+    this.#kinds = installation.kinds;
     const tables = [...installation.indexes.keys()];
     const mounted = Object.entries(counterSchema.tables).map(
       ([table, defined]) =>
@@ -1370,8 +1373,23 @@ class Socket {
     }
     for (const [id, at] of born) {
       const rowId = String(id);
+      if (at === undefined) {
+        for (const [table, fields] of this.#kinds) {
+          if (!this.rows(table).some((doc) => Reflect.get(Object(doc), "_id") === rowId)) continue;
+          const handed = this.#births.get(rowId)?.fields;
+          for (const field of fields.keys())
+            if (handed?.has(field) !== true)
+              this.regranted.push({
+                seat: this.#seat,
+                table,
+                rowId,
+                why: `short of its "${field}", which its insert's first answer hands`,
+              });
+        }
+        continue;
+      }
       const first = this.#births.get(rowId);
-      if (at === undefined || first === undefined) continue;
+      if (first === undefined) continue;
       for (const field of first.fields.keys())
         if (!again.has(`${rowId} ${field}`))
           this.regranted.push({
