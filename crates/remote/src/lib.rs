@@ -170,6 +170,7 @@ pub struct Argued {
     pub field: String,
     pub argument: String,
     pub shown: bool,
+    pub twin: bool,
 }
 
 #[cfg(feature = "counters")]
@@ -214,16 +215,20 @@ pub(crate) fn argued(
             } else {
                 None
             };
-            rows.push(push::FieldRow {
+            let named = |argument: Option<String>, grant| push::FieldRow {
                 table: forged.table.clone(),
                 row_id: forged.row_id.clone(),
                 field: forged.field.clone(),
                 row: row.clone(),
                 grant,
-                argument: Some(forged.argument.clone()),
+                argument,
                 delta: None,
                 seed: None,
-            });
+            };
+            if forged.twin {
+                rows.push(named(None, None));
+            }
+            rows.push(named(Some(forged.argument.clone()), grant));
         }
         Ok(rows)
     })

@@ -416,7 +416,9 @@ export class Bases {
     { table, rowId, field }: Asked,
     row: GenericDocument,
   ): Promise<Entrust | undefined> {
-    const argued = this.#named(table, rowId, field)?.argued;
+    const argued = this.#filed.fields
+      .get(table, rowId)
+      ?.find((one) => one.field === field && one.argued !== undefined)?.argued;
     if (argued === undefined) return undefined;
     const identity = await (this.#identity ??= this.identity());
     const { cap, upTo } = argued;

@@ -426,8 +426,8 @@ class Socket {
   logged: string[] = [];
   /** Each record a device core's session pushed that the deployment refused, in order: the seat
    * that sent it, its mutation id (the seed its device laid it under), function, the ids it
-   * minted for the rows it inserted, the refusal's code and reason, and the id a `NOT_FOUND`
-   * refusal names. */
+   * minted for the rows it inserted, the refusal's code, reason and message, and the id a
+   * `NOT_FOUND` refusal names. */
   readonly rejected: {
     seat: number;
     mutation: string;
@@ -436,6 +436,7 @@ class Socket {
     code: JSONValue;
     reason: string | null;
     missing: string | null;
+    message: string | null;
   }[] = [];
   /** Each record a device core's session pushed, by its writer and counter: its mutation id (the
    * seed its device laid it under), function and the ids it minted for the rows it inserted. */
@@ -1205,6 +1206,7 @@ class Socket {
       const missing: unknown = code === "NOT_FOUND" ? Reflect.get(Object(data), "id") : undefined;
       const reason: unknown =
         Reflect.get(Object(data), "reason") ?? Reflect.get(Object(error), "reason");
+      const message: unknown = Reflect.get(Object(data), "message");
       const { mutation, path, inserts } = pushed;
       this.rejected.push({
         seat: this.#seat,
@@ -1214,6 +1216,7 @@ class Socket {
         code: typeof code === "string" ? code : null,
         reason: typeof reason === "string" ? reason : null,
         missing: typeof missing === "string" ? missing : null,
+        message: typeof message === "string" ? message : null,
       });
     }
   }

@@ -685,12 +685,15 @@ pub(super) enum Act {
     /// hands the head of no field its caller was never shown (**entrusted**;
     /// docs/spec/fields/log.yaml, Entrusted; Principle 6). Where `shown`, the row names a block
     /// its device's view lists, under the capability the device holds of it: the deployment hands
-    /// it. Only a planted row asks `shown`.
+    /// it. Only a planted row asks `shown`. Where `twin`, a row of the same field naming no
+    /// argument goes before it.
     Pry {
         at: usize,
         page: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shown: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        twin: bool,
     },
     /// Device `at` makes a page in the room whose commit's outbox write fails as `tear` says: the
     /// instance ends and reopens, and the call answers its own value once the reopened store reads
@@ -2101,6 +2104,10 @@ const THROWN: &[Refused] = &[Refused::Thrown];
 const FORBIDDEN: &[Refused] = &[Refused::Data("FORBIDDEN")];
 /// The mutation [`Act::Fail`] fails.
 const TYPED: &str = "blocks:type";
+
+/// How the deployment's refusal of an argument row whose caller was never shown its field ends
+/// (docs/spec/fields/log.yaml, Entrusted).
+const UNSHOWN: &str = "was named as an argument its caller was never shown.";
 const ENDED: &[Refused] = &[
     Refused::Code("EMBEDDED_COMMIT_INDETERMINATE"),
     Refused::Code("EMBEDDED_HOSTED_INDETERMINATE"),
@@ -6739,7 +6746,12 @@ impl Rooms {
                     },
                 )?;
             }
-            Act::Pry { at, page, shown } => {
+            Act::Pry {
+                at,
+                page,
+                shown,
+                twin,
+            } => {
                 let Some(id) = self.named(at, page) else {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
@@ -6784,6 +6796,7 @@ impl Rooms {
                             field: "text".to_owned(),
                             argument: "text".to_owned(),
                             shown,
+                            twin,
                         });
                     });
                 }
@@ -8817,22 +8830,44 @@ impl Rooms {
                 self.pryable(at, of)
             }
         };
-        [(false, 1), (true, 0)]
+        [(false, false, 1), (false, true, 1), (true, false, 0)]
             .into_iter()
-            .filter(|(shown, _)| (0..self.blocks.len()).any(|of| named(*shown, of)))
-            .map(|(shown, weight)| (Act::Pry { at, page, shown }, weight))
+            .filter(|(shown, _, _)| (0..self.blocks.len()).any(|of| named(*shown, of)))
+            .map(|(shown, twin, weight)| {
+                let act = Act::Pry {
+                    at,
+                    page,
+                    shown,
+                    twin,
+                };
+                (act, weight)
+            })
             .collect()
     }
 
     /// Whether no block a forged argument row's call inserted holds the text of the block the
-    /// row named, as the deployment held it at the call or holds it now, and each inserted under
-    /// its device's capability of a block it was shown holds that text (**entrusted**;
-    /// docs/spec/fields/log.yaml, Entrusted; Principle 6).
+    /// row named, as the deployment held it at the call or holds it now, each the deployment
+    /// refused while that block holds some text was refused as naming an argument its caller was
+    /// never shown, its run handed nothing, and each inserted under its device's capability of a
+    /// block it was shown holds that text (**entrusted**; docs/spec/fields/log.yaml, Entrusted;
+    /// Principle 6).
     fn entrusted(&mut self) -> Result<(), String> {
         if self.pried.is_empty() {
             return Ok(());
         }
         let held = self.world.socket.rows("blocks")?;
+        let decided = self.world.socket.decided()?;
+        let rejected = self.world.socket.rejected()?;
+        let refusal = |key: &str| {
+            let mutation = decided.iter().find(|record| {
+                record["path"].as_str() == Some("blocks:insert")
+                    && record["args"]["key"].as_str() == Some(key)
+            })?["mutation"]
+                .as_str()?;
+            rejected
+                .iter()
+                .find(|record| record["mutation"].as_str() == Some(mutation))
+        };
         let texts = |key: &str| {
             held.iter()
                 .find(|row| row["key"].as_str() == Some(key))
@@ -8853,6 +8888,23 @@ impl Rooms {
                 continue;
             }
             let Some(written) = written else {
+                let said = refusal(key)
+                    .filter(|_| texts(of).is_some())
+                    .map(|refused| {
+                        refused["message"]
+                            .as_str()
+                            .or_else(|| refused["reason"].as_str())
+                            .unwrap_or_default()
+                    })
+                    .filter(|said| !said.ends_with(UNSHOWN));
+                if let Some(said) = said {
+                    self.failed.push((
+                        "entrusted",
+                        format!(
+                            "the deployment refused block {key}'s forged argument row as {said:?}, not as naming an argument its caller was never shown, while block {of} holds its text"
+                        ),
+                    ));
+                }
                 continue;
             };
             if written == text || Some(written) == texts(of) {

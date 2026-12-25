@@ -117,7 +117,7 @@
     "demos/notes/convex/lib/blocks.ts:29-36|demos/notes/convex/telemetry.ts:84-94",
     "packages/embedded/src/client/value.ts:116-123|packages/embedded/src/client/value.ts:97-104",
     "packages/embedded/src/component/chunked/container.ts:485-491|packages/embedded/src/component/chunked/container.ts:493-499",
-    "packages/embedded/src/component/fields.ts:623-629|packages/embedded/src/component/fields.ts:642-648",
+    "packages/embedded/src/component/fields.ts:635-641|packages/embedded/src/component/fields.ts:654-660",
     "packages/embedded/src/node/carried.ts:25-32|packages/embedded/src/schema/analysis.ts:43-49",
     "packages/embedded/src/schema/analysis.ts:351-358|packages/embedded/src/schema/analysis.ts:43-50",
     "demos/notes/native/src/history.tsx:184-189|demos/notes/web/src/history.tsx:36-41",
@@ -186,7 +186,7 @@
     "demos/notes/convex/invites.ts:50-54|demos/notes/convex/members.ts:154-158",
     "packages/embedded/src/runtime/globals/fetch/request.ts:188-192|packages/embedded/src/runtime/globals/fetch/response.ts:110-114",
     "packages/embedded/src/component/schema.ts:646-650|packages/embedded/src/server/batch.ts:136-144",
-    "packages/embedded/src/component/fields.ts:1143-1148|packages/embedded/src/server/batch.ts:96-101",
+    "packages/embedded/src/component/fields.ts:1175-1180|packages/embedded/src/server/batch.ts:96-101",
     "demos/notes/convex/lib/rows.ts:96-104|demos/notes/convex/schema.ts:136-157",
     "demos/notes/convex/blocks.ts:340-355|demos/notes/convex/blocks.ts:364-374",
     "demos/notes/web/src/index.css:106-112|demos/notes/web/src/index.css:70-76",
@@ -208,7 +208,7 @@
     "demos/notes/web/src/join.tsx:193-204|demos/notes/web/src/keys.tsx:294-303",
     "packages/embedded/src/runtime/globals/temporal/plain-date-time.ts:35-45|packages/embedded/src/runtime/globals/temporal/plain-date.ts:27-37",
     "demos/notes/native/src/history.tsx:295-304|demos/notes/native/src/settings.tsx:400-409",
-    "packages/embedded/src/component/fields.ts:145-150|packages/embedded/src/component/viewed.ts:68-73",
+    "packages/embedded/src/component/fields.ts:155-160|packages/embedded/src/component/viewed.ts:68-73",
     "demos/notes/web/src/keys.tsx:101-105|demos/notes/web/src/new-space.tsx:205-209"
   ],
   "clone_fingerprints": [
