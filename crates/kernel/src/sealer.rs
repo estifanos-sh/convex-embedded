@@ -2781,32 +2781,6 @@ impl Sealer {
             .map_or_default(|keys| keys.kept_since(seen.map_or_default(|seen| seen.keeps)))
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Keyrings
-    #[cfg(feature = "counters")]
-    pub(crate) fn hold(
-        &mut self,
-        store: &EmbeddedStore,
-        seed: &seal::Seed,
-        user: &str,
-    ) -> Result<(), String> {
-        let held = store
-            .keyrings()
-            .held("bench")
-            .map_err(|error| error.to_string())?;
-        let keys = Keys::load(
-            "bench".to_owned(),
-            user.to_owned(),
-            seed,
-            held,
-            (&|_, row| Some(row.to_owned()), &Seatings::new()),
-        )
-        .map_err(|error| error.to_string())?;
-        self.stood = Some("bench".to_owned());
-        self.loads += 1;
-        self.held = Held::Loaded(Box::new(keys));
-        Ok(())
-    }
-
     /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn tip(
         &self,

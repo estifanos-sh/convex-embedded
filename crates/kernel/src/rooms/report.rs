@@ -21,10 +21,6 @@ pub(super) struct Convicts {
     rooms: BTreeMap<Scope, BTreeSet<[u8; 32]>>,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Harness, Reported
-#[cfg(feature = "counters")]
-pub static REPORTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 impl Rooms {
     /// docs/spec/runtime/dispatch.yaml, Reported
     pub(crate) fn reported(&mut self) -> (Vec<PeersPart>, Vec<PeersScope>) {
@@ -32,8 +28,6 @@ impl Rooms {
         let mut moved = Vec::new();
         let (seen, rooms) = self.held.moved(reported.seen);
         for (scope, room) in rooms {
-            #[cfg(feature = "counters")]
-            REPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let part = self.part(scope, room);
             if reported.parts.get(scope) != Some(&part) {
                 moved.push(part.clone());

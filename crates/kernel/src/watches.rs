@@ -26,10 +26,6 @@ use self::readers::{Reader, Readers};
 use self::scope::Watch;
 
 pub(crate) use self::hosted::{Lens, Reach, Uploaded};
-#[cfg(feature = "counters")]
-pub use self::readers::{Pointed, Sparse, Windowed};
-#[cfg(feature = "counters")]
-pub use self::scope::{Pinned, Unpinned};
 
 struct Watched {
     /// docs/spec/runtime/kernel.yaml, Watched

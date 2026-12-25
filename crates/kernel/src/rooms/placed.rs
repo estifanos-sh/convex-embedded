@@ -5,14 +5,6 @@ use super::{
     Seat, StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
-/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Switched
-#[cfg(feature = "counters")]
-pub static LANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
-#[cfg(feature = "counters")]
-pub static VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// docs/spec/sync/peers.yaml, Landed
 type Landed<'a> = (&'a str, &'a str, &'a [remote::link::room::Unit]);
 
@@ -221,8 +213,6 @@ impl Rooms {
         self.event(store, Some(&scopes), |event, streams, _| {
             let mut moved = Moved::default();
             for (scope, stream) in streams {
-                #[cfg(feature = "counters")]
-                VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if let Some(rows) = lands.get(scope) {
                     moved.join(stream.land_in(event, rows)?);
                 }
@@ -311,8 +301,6 @@ impl Rooms {
                     let Some((_, stream)) = streams.get_mut(at) else {
                         continue;
                     };
-                    #[cfg(feature = "counters")]
-                    LANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if *released {
                         for (table, row) in &rows {
                             moved.join(stream.released_in(event, table, row)?);
@@ -364,8 +352,6 @@ impl Rooms {
             let Some(room) = self.held.get(&scope) else {
                 continue;
             };
-            #[cfg(feature = "counters")]
-            LANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if (room.stream.rule())(resolve, table, row, image)? {
                 claiming.insert(scope);
             }

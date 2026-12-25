@@ -21,8 +21,6 @@ use crate::outbox::Outbox;
 use crate::sealer::Seated;
 
 mod account;
-#[cfg(feature = "counters")]
-mod bench;
 mod held;
 mod links;
 mod placed;
@@ -30,13 +28,7 @@ mod places;
 mod report;
 
 pub(crate) use self::account::Approval;
-#[cfg(feature = "counters")]
-pub use self::bench::Bench;
-#[cfg(feature = "counters")]
-pub use self::placed::{LANDED, VISITED};
 pub(crate) use self::places::{Place, Seats};
-#[cfg(feature = "counters")]
-pub use self::report::REPORTS;
 
 /// docs/spec/sync/peers.yaml, Room
 type Audience = (String, String);

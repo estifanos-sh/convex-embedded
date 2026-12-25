@@ -29,8 +29,6 @@ impl Held {
 
     /// docs/spec/sync/peers.yaml, Due
     pub(super) fn visit(&mut self, scope: &Scope) -> Option<&mut Room> {
-        #[cfg(feature = "counters")]
-        super::VISITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.lend(scope)
     }
 

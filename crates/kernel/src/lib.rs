@@ -63,17 +63,7 @@ pub use crate::outbox::Outbox;
 use crate::peers::Peers;
 use crate::reads::Tally;
 use crate::replication::Replication;
-#[cfg(feature = "counters")]
-pub use crate::replication::UNOPENED;
-#[cfg(feature = "counters")]
-pub use crate::rooms::Bench as Rooms;
-#[cfg(feature = "counters")]
-pub use crate::rooms::REPORTS;
 pub use crate::rooms::Reach;
-#[cfg(feature = "counters")]
-pub use crate::rooms::{LANDED, VISITED};
-#[cfg(feature = "counters")]
-pub use crate::schedule::OWED;
 use crate::schedule::Schedule;
 #[cfg(feature = "counters")]
 pub use crate::scope::Rejoined;
@@ -93,30 +83,6 @@ pub use crate::setup::{Setup, Unit};
 use crate::slot::Slot;
 #[cfg(feature = "counters")]
 pub use crate::watches::Queued;
-#[cfg(feature = "counters")]
-pub use crate::watches::{Pinned, Pointed, Sparse, Unpinned, Windowed};
-/// docs/spec/runtime/dispatch.yaml, Readers
-#[cfg(feature = "counters")]
-pub static SHAPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// docs/spec/runtime/dispatch.yaml, Readers
-#[cfg(feature = "counters")]
-pub static FIELDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// docs/spec/runtime/dispatch.yaml, Readers
-#[cfg(feature = "counters")]
-pub static HELD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// docs/spec/runtime/dispatch.yaml, Served
-#[cfg(feature = "counters")]
-pub static DECODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// docs/spec/fields/sealed.yaml, Served
-#[cfg(feature = "counters")]
-pub struct Openings {
-    pub tried: std::sync::atomic::AtomicU64,
-}
-/// docs/spec/fields/sealed.yaml, Served
-#[cfg(feature = "counters")]
-pub static OPENINGS: Openings = Openings {
-    tried: std::sync::atomic::AtomicU64::new(0),
-};
 use crate::watches::Watches;
 
 mod carry;

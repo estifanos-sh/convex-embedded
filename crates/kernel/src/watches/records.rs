@@ -22,8 +22,6 @@ pub(super) struct Slot {
 
 impl Ord for Slot {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        #[cfg(feature = "counters")]
-        crate::SHAPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.table
             .cmp(&other.table)
             .then(self.field.cmp(&other.field))
@@ -119,16 +117,12 @@ struct Holder<K> {
 impl<K: Copy> Holder<K> {
     /// docs/spec/runtime/dispatch.yaml, Readers
     fn read(self) -> (u8, Reader) {
-        #[cfg(feature = "counters")]
-        crate::HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         (self.roles, self.watch)
     }
 }
 
 impl<K: Ord> Ord for Holder<K> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        #[cfg(feature = "counters")]
-        crate::HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.key
             .cmp(&other.key)
             .then(self.roles.cmp(&other.roles))
@@ -218,8 +212,6 @@ struct Number(u32);
 
 impl Ord for Number {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        #[cfg(feature = "counters")]
-        crate::FIELDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.0.cmp(&other.0)
     }
 }

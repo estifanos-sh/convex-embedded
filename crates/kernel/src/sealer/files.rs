@@ -576,10 +576,6 @@ impl Sealer {
         let mut failed = None;
         let mut lacking = Vec::new();
         for ((table, row), places) in audiences {
-            #[cfg(feature = "counters")]
-            crate::OPENINGS
-                .tried
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut opens = |root: &Digest, key: &Key| {
                 for (table, field) in places {
                     let Ok(bound) = Bound::new(root, table, field) else {

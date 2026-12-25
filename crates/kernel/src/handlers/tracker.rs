@@ -248,8 +248,6 @@ impl ReadPoints {
 }
 
 pub(crate) fn match_order(left: &Match, right: &Match) -> Ordering {
-    #[cfg(feature = "counters")]
-    crate::SHAPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     left.fields.cmp(&right.fields).then_with(|| {
         left.bounds
             .iter()

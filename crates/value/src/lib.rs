@@ -36,10 +36,6 @@ mod writer;
 
 use std::fmt;
 
-/// docs/spec/runtime/value.yaml, Encoded
-#[cfg(feature = "counters")]
-pub static ENCODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// docs/spec/sync/link.yaml, Decoded
 #[cfg(feature = "counters")]
 pub static WALKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

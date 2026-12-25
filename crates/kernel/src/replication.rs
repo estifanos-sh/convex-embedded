@@ -300,26 +300,6 @@ impl Replication {
     }
 }
 
-/// docs/spec/sync/status.yaml, States
-#[cfg(feature = "counters")]
-pub static UNOPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// docs/spec/sync/status.yaml, States
-#[cfg(feature = "counters")]
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unopened(
-    client: Client,
-    operations: &mut remote::Operations,
-    watches: &mut crate::watches::Watches,
-) -> Failure {
-    *operations = client.retire(watches);
-    Failure::from(RemoteError::Transport(
-        "the bench failed this client's open".to_owned(),
-    ))
-}
-
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Supervised
     #[inline(never)]
@@ -555,18 +535,6 @@ impl Core {
             operations,
             mismatched,
         );
-        #[cfg(feature = "counters")]
-        let opened = opened.and_then(|client| {
-            let failing = UNOPENED.try_update(
-                std::sync::atomic::Ordering::Relaxed,
-                std::sync::atomic::Ordering::Relaxed,
-                |left| left.checked_sub(1),
-            );
-            match failing {
-                Ok(_) => Err(unopened(client, operations, &mut self.watches)),
-                Err(_) => Ok(client),
-            }
-        });
         match opened {
             Ok(mut client) => {
                 client.answers();

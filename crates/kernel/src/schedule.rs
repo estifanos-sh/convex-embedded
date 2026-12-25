@@ -46,10 +46,6 @@ impl Lease {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/runtime/kernel.yaml, Leased
-#[cfg(feature = "counters")]
-pub static OWED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// docs/spec/runtime/kernel.yaml, Leased
 pub(crate) enum Outcome {
     Committed,
@@ -230,13 +226,9 @@ impl Schedule {
     /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/end.md, Failed
     pub(crate) fn unread(&mut self, error: StorageError, broken: &mut Broken) {
         self.leased = match std::mem::replace(&mut self.leased, Lease::free()) {
-            Lease::Run(owed) => {
-                #[cfg(feature = "counters")]
-                OWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                broken
-                    .owe(owed, error)
-                    .map_or_else(Lease::free, Lease::Owed)
-            }
+            Lease::Run(owed) => broken
+                .owe(owed, error)
+                .map_or_else(Lease::free, Lease::Owed),
             held => held,
         };
     }

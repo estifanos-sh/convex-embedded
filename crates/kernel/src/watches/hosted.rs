@@ -149,8 +149,6 @@ impl Returned {
         let value = if let Some(value) = self.value.take() {
             value
         } else {
-            #[cfg(feature = "counters")]
-            crate::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Value::decode(&self.bytes).map_err(|_| {
                 StorageError::Invariant("a query returned bytes that are not a value".to_owned())
             })?
