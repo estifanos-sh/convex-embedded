@@ -119,7 +119,7 @@ def stamp (version : Nat) : List Chunk → Value → List Chunk
 def laid (version : Nat) (value : Value) : List Chunk := value.map (⟨version, ·⟩)
 
 /-- What a run brings of a text: its chunk list, and the positions of each chunk that changed. -/
-def bring (changed : Chunk → Bool) (chunks : List Chunk) : List (Option (List Nat)) :=
+def carried (changed : Chunk → Bool) (chunks : List Chunk) : List (Option (List Nat)) :=
   chunks.map fun c => if changed c then some c.keys else none
 
 /-- Changed since the control version numbered `version`. -/
@@ -138,15 +138,15 @@ def Kept (changed : Chunk → Bool) : Value → List Chunk → Prop
   | held, c :: cs => (changed c = false → held.head? = some c.keys) ∧ Kept changed held.tail cs
   | _, [] => True
 
-theorem land_bring (changed : Chunk → Bool) : ∀ (chunks : List Chunk) (held : Value),
-    Kept changed held chunks → landed held (bring changed chunks) = keys chunks := by
+theorem land_carried (changed : Chunk → Bool) : ∀ (chunks : List Chunk) (held : Value),
+    Kept changed held chunks → landed held (carried changed chunks) = keys chunks := by
   intro chunks
   induction chunks with
-  | nil => intro held _; simp [landed, bring, keys]
+  | nil => intro held _; simp [landed, carried, keys]
   | cons c cs ih =>
     intro held ⟨here, rest⟩
     have next := ih _ rest
-    simp only [bring, keys] at next ⊢
+    simp only [carried, keys] at next ⊢
     cases moved : changed c with
     | true => simp [moved, landed, next]
     | false =>
@@ -165,13 +165,13 @@ theorem kept_self (changed : Chunk → Bool) : ∀ chunks : List Chunk,
 
 /-- An answer that brings every chunk lands on any device, whatever it holds. -/
 theorem kept_whole (changed : Chunk → Bool) : ∀ (chunks : List Chunk) (held : Value),
-    (bring changed chunks).all Option.isSome = true → Kept changed held chunks := by
+    (carried changed chunks).all Option.isSome = true → Kept changed held chunks := by
   intro chunks
   induction chunks with
   | nil => intro _ _; trivial
   | cons c cs ih =>
     intro held all
-    simp only [bring, List.map_cons, List.all_cons, Bool.and_eq_true] at all
+    simp only [carried, List.map_cons, List.all_cons, Bool.and_eq_true] at all
     refine ⟨fun still => ?_, ih _ all.2⟩
     simp [still] at all
 
@@ -227,7 +227,7 @@ theorem keys_laid (version : Nat) (value : Value) : keys (laid version value) = 
 
 /-- Every chunk an answer sends is a chunk of the text it returns. -/
 theorem shown_only (changed : Chunk → Bool) (chunks : List Chunk) (sent : List Nat)
-    (member : some sent ∈ bring changed chunks) : sent ∈ keys chunks := by
+    (member : some sent ∈ carried changed chunks) : sent ∈ keys chunks := by
   obtain ⟨c, inside, eq⟩ := List.mem_map.mp member
   split at eq
   · exact List.mem_map.mpr ⟨c, inside, Option.some.inj eq⟩
@@ -568,7 +568,7 @@ def Head.answer (h : Head) (names : Names) (room : Bool) : Answer :=
     brought :=
       if names.pair = some h.pair then .skipped
       else if room then
-        .chunks h.at (bring (h.changed names.ver) h.laid) (h.counts names.writers)
+        .chunks h.at (carried (h.changed names.ver) h.laid) (h.counts names.writers)
       else .left }
 
 /-! ## The device -/
@@ -717,7 +717,7 @@ theorem lookup_named (f : Nat → Nat) (w : Nat) : ∀ writers : List Nat, w ∈
 
 theorem fits_kept (h : Head) (sane : Sane h) (d : Device) (at_ : d.held = none ∨ Shows d h)
     (events : List Event) (named : Option Ver)
-    (fits : d.fits named (bring ((h.run events).changed named) (h.run events).laid) = true) :
+    (fits : d.fits named (carried ((h.run events).changed named) (h.run events).laid) = true) :
     Kept ((h.run events).changed named) ((d.held.map (·.keys)).getD []) (h.run events).laid := by
   unfold Device.fits at fits
   rcases Bool.or_eq_true_iff.mp fits with whole | reached
@@ -796,7 +796,7 @@ theorem lands (h : Head) (sane : Sane h) (d : Device) (at_ : d.held = none ∨ S
       · next cond =>
         cases landed
         obtain ⟨fits, all⟩ := Bool.and_eq_true_iff.mp cond
-        refine ⟨⟨_, rfl, rfl, land_bring _ _ _ (fits_kept h sane d at_ events names.ver fits), rfl,
+        refine ⟨⟨_, rfl, rfl, land_carried _ _ _ (fits_kept h sane d at_ events names.ver fits), rfl,
           rfl, fun w c found => lookup_counts _ w c _ found⟩, fun _ r member => ?_,
           fun r member gone => ?_⟩
         · simp only [Device.over, List.mem_filter] at member
@@ -960,8 +960,9 @@ theorem names_serve (d : Device) (mine : Nat) :
     · simp only [Device.names, some, Option.bind_some, all]
       simp
 
-theorem bring_every (chunks : List Chunk) : (bring every chunks).all Option.isSome = true := by
-  simp [bring, every]
+theorem carried_every (chunks : List Chunk) :
+    (carried every chunks).all Option.isSome = true := by
+  simp [carried, every]
 
 /-- An answer that brought the text under names that serve the device lands: a transition is held
 only where the device subscribes again. -/
@@ -986,7 +987,7 @@ theorem served_lands (d : Device) (mine : Nat) (names : Names)
         cases some : d.held with
         | none =>
           cases named : names.ver with
-          | none => simp [← sent', Head.changed, named, bring_every]
+          | none => simp [← sent', Head.changed, named, carried_every]
           | some s => simp [some, named] at reach
         | some held =>
           cases named : names.ver with
@@ -1007,7 +1008,7 @@ theorem uncounted_reads (d : Device) (mine : Nat) (held : Held) (some : d.held =
     (r : Rec) (member : r ∈ d.pending) (uncounted : counted held.counts r = false) (h : Head) :
     (d.names mine).pair = none ∧
       (h.answer (d.names mine) true).brought =
-        .chunks h.at (bring (h.changed (d.names mine).ver) h.laid)
+        .chunks h.at (carried (h.changed (d.names mine).ver) h.laid)
           (h.counts (d.names mine).writers) ∧
       counted (h.counts (d.names mine).writers) r = true := by
   have bare : (d.names mine).pair = none := by
@@ -1089,7 +1090,7 @@ theorem current_lands (d : Device) (mine : Nat) (h : Head) (room : Bool)
     | false => simp [Head.answer, skip] at brought
     | true =>
       exact served_lands d mine _ (names_serve d mine).1 h h.at
-        (bring (h.changed (d.names mine).ver) h.laid) (h.counts (d.names mine).writers)
+        (carried (h.changed (d.names mine).ver) h.laid) (h.counts (d.names mine).writers)
         (by simp [Head.answer, skip])
 
 /-- A transition is held under other names than the device would give: it subscribes again. -/
@@ -1217,7 +1218,7 @@ theorem counter_reused :
       (.fold 7 0 [[1], [2, 3, 4]])
     (Device.mk none [] [] .step).land (seen.answer ⟨[1], none, none⟩ true) = some d ∧
       later.at = ⟨2, .fold⟩ ∧
-      landed [[9], [2]] (bring (since 1) later.laid) = [[9], [2, 3, 4]] ∧
+      landed [[9], [2]] (carried (since 1) later.laid) = [[9], [2, 3, 4]] ∧
       (d.land (later.answer (d.names 1) true)).map (·.held.map (·.keys))
         = some (some [[1], [2, 3, 4]]) := by
   decide
@@ -1363,7 +1364,7 @@ next run that returns the row brings every chunk, which lands on any device (`in
 theorem bare_keeps (d : Device) (mine : Nat) (h : Head) :
     d.bare.pending = d.pending ∧ d.bare.shown = [] ∧
       (h.answer (d.bare.names mine) true).brought =
-        .chunks h.at (bring every h.laid) (h.counts (d.bare.names mine).writers) := by
+        .chunks h.at (carried every h.laid) (h.counts (d.bare.names mine).writers) := by
   refine ⟨rfl, ?_, by simp [Device.bare, Device.names, Head.answer, Head.changed]⟩
   cases row : d.row <;> simp [Device.shown, Device.over, Device.bare, row]
 
