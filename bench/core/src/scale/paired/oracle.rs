@@ -9877,9 +9877,18 @@ impl Rooms {
         // device's while such a tab holds the store waits for its own account's admission
         // (docs/spec/runtime/kernel.yaml, Gated).
         let ousted: [bool; DEVICES] = std::array::from_fn(|at| self.ousted(at));
+        let accounts: [Option<&str>; DEVICES] = std::array::from_fn(|at| self.account(at));
         for Unsettled { at, name, .. } in self.pending.iter().filter(|pending| {
-            !matches!(pending.excuse, Excuse::Account | Excuse::Closed(_))
-                && !ousted.get(pending.at).copied().unwrap_or(false)
+            // A call bound to an account its device then left for another waits for a provider
+            // naming it, whatever else its acts allow it, unless a sign-out already decided it
+            // (docs/spec/runtime/kernel.yaml, Gated).
+            let left = !matches!(pending.excuse, Excuse::Ran(_) | Excuse::Ended)
+                && (pending.bind.account())
+                    .zip(accounts.get(pending.at).copied().flatten())
+                    .is_some_and(|(bound, now)| bound != now);
+            !(matches!(pending.excuse, Excuse::Account | Excuse::Closed(_))
+                || ousted.get(pending.at).copied().unwrap_or(false)
+                || left && laid(&pending.name))
         }) {
             self.failed.push((
                 "settled",
