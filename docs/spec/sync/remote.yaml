@@ -486,7 +486,8 @@ Relayed:
     Other replicas' records the session released go as carried pushes under this device's
     partition, one record a call (sync/push.yaml, Batch) and one call on the wire, each author's in
     counter order, once the session knows the epoch its store replicated; each record answered is
-    admitted through its `readyThrough` or returned to its author unpushed.
+    admitted through its `readyThrough` or returned to its author unpushed, with every later one of
+    its author unless it applied (sync/peers.yaml, Carried).
   from: [mutations/admission.Carried, sync/push.Batch, sync/peers.Return, sync/reset.Pushed]
 
 Metered:

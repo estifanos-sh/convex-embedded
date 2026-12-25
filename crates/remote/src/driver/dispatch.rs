@@ -3010,7 +3010,7 @@ pub(super) fn hosted_id_of(
 }
 
 /// docs/spec/sync/push.yaml, Answered
-fn answered(thrown: &ConvexError) -> Option<&value::Value> {
+pub(super) fn answered(thrown: &ConvexError) -> Option<&value::Value> {
     thrown.data.get("embeddedAnswered")
 }
 

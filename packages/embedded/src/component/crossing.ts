@@ -713,7 +713,7 @@ export class Cross {
     }
     if (through !== undefined && pushed.counter <= through) {
       // docs/spec/sync/push.yaml, Refused
-      if (run === undefined || run.kind === "prepare")
+      if (run === undefined || run.kind === "prepare" || this.args.carried === true)
         await this.#resent(pushed, resent ?? [], stood ?? []);
       else this.#answer({ outcome: "filed", readyThrough: through, rows: [] });
       return;

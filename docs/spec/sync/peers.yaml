@@ -1162,8 +1162,11 @@ Carried:
     as this end's scopes hold them, its frame having reached the end by the stream before the
     record, and each only once the deployment admitted every record this end itself queued before
     taking it, since its author may have written it over what this end's frames showed; a refusal
-    decides the record's frame at this end alone (Unproved). A record its author keeps, and every
-    record queued behind it, waits for the author's own lane. Once its lane rises the author hands
+    decides the record's frame at this end alone (Unproved). The end goes on past a record answered
+    applied alone: any other answer, a failed call among them (sync/push.yaml, Refused), returns
+    that record and every later one of its author it holds (`lean/Embedded/Line.lean`,
+    `Custody.after`). A record its author keeps, and every record queued behind it, waits for the
+    author's own lane. Once its lane rises the author hands
     no more and pushes its queue itself, and a record a device of its account already pushed is
     answered from its receipt, writing nothing (mutations/admission.yaml, Resend): nothing is lost,
     the duplicate push is custody's one cost, and with every lane up no record crosses, so the

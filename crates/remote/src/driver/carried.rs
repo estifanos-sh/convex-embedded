@@ -7,14 +7,14 @@ use storage::QueuedPush;
 use storage::push::Push;
 use value::Limits;
 
-use super::dispatch::{Resolved, bind};
+use super::dispatch::{Resolved, answered, bind};
 use super::ops::Waiter;
 use super::session::Session;
 use crate::fields::Spans;
 use crate::json::Json;
 use crate::link::wire::Replica;
 use crate::push::{Hosted, PushCall, PushEnvelope, ReplicaId};
-use crate::sync::{FunctionResult, SerializedArgs};
+use crate::sync::{FunctionResult, Returned, SerializedArgs};
 use crate::{RemoteError, RemoteResult, RemoteTick, protocol};
 
 /// docs/spec/sync/peers.yaml, Carried
@@ -234,17 +234,31 @@ impl Carries {
         Ok(taken)
     }
 
-    /// docs/spec/sync/status.yaml, Hosted
+    /// docs/spec/sync/status.yaml, Hosted; docs/spec/sync/peers.yaml, Carried
     pub(crate) fn answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
         let Some(Call { author, sent }) = self.call.take() else {
             return;
         };
-        let answered = match result {
+        let decoded = match result {
             FunctionResult::Value(value) => Self::decode(value.bytes(), &sent).ok(),
-            FunctionResult::ErrorMessage(_) | FunctionResult::ConvexError(_) => None,
+            // docs/spec/sync/push.yaml, Answered
+            FunctionResult::ConvexError(thrown) => answered(thrown)
+                .and_then(|answer| Self::decode(Returned::written(answer).bytes(), &sent).ok()),
+            FunctionResult::ErrorMessage(_) => None,
         };
-        let Some(Decoded { verdict, trace }) = answered else {
-            self.returned(std::slice::from_ref(&sent));
+        let Some(Decoded { verdict, trace }) = decoded else {
+            // docs/spec/sync/push.yaml, Refused
+            let refused = matches!(
+                result,
+                FunctionResult::ConvexError(thrown) if thrown.data.get("embeddedFailed").is_some()
+            );
+            self.answers.push(CarriedAnswer {
+                replica: sent.replica.writer(),
+                counter: sent.push.counter,
+                through: None,
+                rejected: refused,
+            });
+            self.release(author);
             return;
         };
         tick.hosted.push(trace);
@@ -261,6 +275,16 @@ impl Carries {
             through,
             rejected: admitted && matches!(outcome.as_str(), "rejected" | "limitExceeded"),
         });
+        if !(admitted && matches!(outcome.as_str(), "merge" | "head" | "none")) {
+            self.release(author);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Carried
+    fn release(&mut self, author: [u8; 16]) {
+        if let Some(mut queued) = self.queued.remove(&author) {
+            self.returned(queued.make_contiguous());
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Relayed
