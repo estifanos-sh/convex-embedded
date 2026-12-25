@@ -1,8 +1,13 @@
 import { join } from "node:path";
+import { isMainThread, parentPort, workerData } from "node:worker_threads";
 
 import { makeFunctionReference } from "convex/server";
 
-import { Replica } from "./linear/replica";
+import { EmbeddedClient } from "../src/client/client";
+import { decodeThreadData, NativeHost } from "../src/node/host";
+import { ThreadRunner } from "../src/node/runner";
+import { Thread } from "../src/node/thread";
+import { benchApplication } from "./linear/application";
 
 const seed = makeFunctionReference<"mutation">("cards:seed");
 const one = makeFunctionReference<"query">("cards:one");
@@ -17,7 +22,7 @@ const trim = makeFunctionReference<"mutation">("papers:trim");
 const outline = makeFunctionReference<"query">("papers:outline");
 const blocks = makeFunctionReference<"query">("papers:page");
 
-/** What a run sizes: the training's, and a second that shares no length or text with it. */
+/** What a run sizes. */
 interface Shape {
   readonly rows: number;
   readonly watches: number;
@@ -36,15 +41,6 @@ const TRAINED: Shape = {
   sentence: "the quick brown fox jumps over the lazy dog while the editor keeps typing ",
 };
 
-const UNSEEN: Shape = {
-  rows: 700,
-  watches: 35,
-  keystrokes: 550,
-  blocks: 210,
-  land: 25,
-  sentence: "pack my box with five dozen liquor jugs, then sort every note by its title ",
-};
-
 /**
  * The workloads `tools/build.ts` trains the shipped core on, one offline device on the instrumented
  * addon: the install and one row at a time (`floor`), keystrokes into a note whose every page is
@@ -52,17 +48,27 @@ const UNSEEN: Shape = {
  * Nothing here is measured; the run's only product is the profile the addon writes as the process ends.
  */
 export class Trainer {
-  private readonly device: Replica;
+  private readonly device: EmbeddedClient;
 
   constructor(
     directory: string,
     private readonly shape: Shape,
   ) {
-    this.device = new Replica(join(directory, "training.db"), "http://127.0.0.1:9");
+    const path = join(directory, "training.db");
+    this.device = new EmbeddedClient({
+      hosted: undefined,
+      runner: new ThreadRunner({
+        application: () => Promise.resolve(benchApplication()),
+        entry: new URL(import.meta.url),
+        path,
+        remote: undefined,
+        start: ({ bundle }) => ({ data: { application: "", path, bundle } }),
+      }),
+    });
   }
 
   async run(): Promise<void> {
-    await this.device.open(false);
+    await this.device.open();
     try {
       await this.floor();
       await this.typing();
@@ -77,7 +83,7 @@ export class Trainer {
     const stops: Array<() => void> = [];
     for (let n = 0; n < this.shape.watches; n += 1)
       stops.push(
-        this.device.watch(one, { n: n * (this.shape.rows / this.shape.watches) }, () => {}),
+        this.device.onUpdate(one, { n: n * (this.shape.rows / this.shape.watches) }, () => {}),
       );
     await this.device.query(cards, { limit: 100 });
     for (const stop of stops) stop();
@@ -85,10 +91,10 @@ export class Trainer {
 
   private async typing(): Promise<void> {
     const id = String(await this.device.mutation(create, {}));
-    const stop = this.device.watch(whole, { id }, () => {});
+    const stop = this.device.onUpdate(whole, { id }, () => {});
     const pages: Array<() => void> = [];
     for (let limit = 10; limit <= 100; limit += 10)
-      pages.push(this.device.watch(cards, { limit }, () => {}));
+      pages.push(this.device.onUpdate(cards, { limit }, () => {}));
     let title = "";
     for (let key = 0; key < this.shape.keystrokes; key += 1) {
       title += this.shape.sentence[key % this.shape.sentence.length] ?? " ";
@@ -103,8 +109,8 @@ export class Trainer {
   private async growth(): Promise<void> {
     const id = String(await this.device.mutation(paper, { run: "training" }));
     const ids: string[] = [];
-    const order = this.device.watch(outline, { paper: id }, () => {});
-    const page = this.device.watch(
+    const order = this.device.onUpdate(outline, { paper: id }, () => {});
+    const page = this.device.onUpdate(
       blocks,
       { paper: id, paginationOpts: { numItems: 25, cursor: null } },
       () => {},
@@ -132,6 +138,19 @@ export class Trainer {
   }
 }
 
-const [directory, which] = process.argv.slice(2);
-if (directory === undefined) throw new Error("usage: pgo.mjs <store directory> [unseen]");
-await new Trainer(directory, which === "unseen" ? UNSEEN : TRAINED).run();
+/** The bench's build emits no application module, so its store thread reads the layout here. */
+class PackedHost extends NativeHost {
+  override schema() {
+    return benchApplication().storeSchema();
+  }
+}
+
+if (isMainThread) {
+  const [directory] = process.argv.slice(2);
+  if (directory === undefined) throw new Error("usage: pgo.mjs <store directory>");
+  await new Trainer(directory, TRAINED).run();
+} else {
+  const data = decodeThreadData(workerData);
+  if (parentPort === null || data === undefined) throw new Error("the store thread has no client");
+  new Thread(parentPort, new PackedHost(NativeHost.artifact(), data));
+}

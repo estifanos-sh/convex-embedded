@@ -54,9 +54,8 @@ export default defineConfig({
     minify: false,
     target: "node24",
     rollupOptions: {
-      // The native build's profile training, and the store thread it runs its device on.
+      // The native build's profile training.
       input: {
-        "device-worker": fileURLToPath(new URL("./linear/device-worker.ts", import.meta.url)),
         pgo: fileURLToPath(new URL("./pgo.ts", import.meta.url)),
       },
       output: { entryFileNames: "[name].mjs" },
