@@ -768,8 +768,8 @@ impl Txn<'_> {
                 Ok(())
             })?;
             let Some(frame) = frame else { continue };
-            for (row, field) in crate::room::fielded(&frame, &pushed.room)? {
-                fields.entry(row).or_default().insert(field);
+            for (row, field, unset) in crate::room::fielded(&frame, &pushed.room)? {
+                fields.entry(row).or_default().insert(field, unset);
             }
         }
         Ok(fields)
@@ -941,9 +941,17 @@ impl Txn<'_> {
             Some(value::Value::Object(row)) => row.clone(),
             _ => value::Object::new(),
         };
+        let (own, made) = match own {
+            Some(Image::Value {
+                value: value::Value::Object(own),
+                creation_time,
+                ..
+            }) => (Some(own), *creation_time),
+            _ => (None, 0.0),
+        };
         let creation_time = match row.remove("_creationTime") {
             Some(value::Value::Float64(created)) => created,
-            _ => 0.0,
+            _ => made,
         };
         row.remove("_id");
         if let Some(super::super::revision::Wrote::Set { set, unset }) = wrote {
@@ -963,13 +971,6 @@ impl Txn<'_> {
             .iter()
             .map(|def| def.field.clone())
             .collect();
-        let own = match own {
-            Some(Image::Value {
-                value: value::Value::Object(own),
-                ..
-            }) => Some(own),
-            _ => None,
-        };
         let left = left.of(table, local_id);
         let collaborative = super::super::revision::archive_collaborative(
             &mut row,

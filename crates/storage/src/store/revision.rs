@@ -182,7 +182,7 @@ pub(super) struct Written {
 }
 
 /// docs/spec/mutations/revisions.yaml, Archive
-pub(super) type Framed = FxHashMap<(String, String), FxHashSet<String>>;
+pub(super) type Framed = FxHashMap<(String, String), FxHashMap<String, bool>>;
 
 impl Written {
     pub(super) fn new(push: Option<&Push>, written: &crate::types::Writes) -> Self {
@@ -211,13 +211,15 @@ impl Written {
     /// docs/spec/mutations/revisions.yaml, Archive
     fn cut(&mut self, framed: Framed) {
         for (row, fields) in framed {
-            if let Some(Wrote::Set { set, .. }) = self.rows.get_mut(&row) {
+            if let Some(Wrote::Set { set, unset }) = self.rows.get_mut(&row) {
                 let held = std::mem::take(set);
                 for (field, value) in held.iter() {
-                    if fields.contains(field) {
+                    if fields.contains_key(field) {
                         set.insert(field, value.clone());
                     }
                 }
+                let removed = fields.into_iter().filter(|(_, unsets)| *unsets);
+                unset.extend(removed.map(|(field, _)| field));
             }
             self.framed.insert(row);
         }
