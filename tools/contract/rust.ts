@@ -1076,7 +1076,7 @@ export class Rust {
     const reading = binding.operations.filter((op) => op.mode === "read");
     const core = binding.operations.filter((op) => op.mode === "core");
     const native = binding.operations.filter((op) =>
-      ["clock.read", "read", "file.append", "transfer.chunk", "transfer.append"].includes(op.path),
+      ["clock.read", "file.append", "transfer.append"].includes(op.path),
     );
     const read = binding.reached([
       ...binding.inputs,
@@ -1086,7 +1086,11 @@ export class Rust {
     const written = binding.reached([
       ...native.flatMap((op) => op.args.map(([, e]) => e)),
       ...binding.effects,
-      ...(binding.core.input === undefined ? [] : [binding.core.input]),
+      // The core's input is written by the JavaScript, Swift and Kotlin hosts; Rust writes only its
+      // members.
+      ...binding.shapes
+        .filter((shape) => shape.name === binding.core.input?.name)
+        .flatMap((shape) => shape.expressions),
     ]);
     const shapes = binding.shapes
       .map((shape) => this.shape(shape, written.has(shape.name), read.has(shape.name)))
