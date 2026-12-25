@@ -64,18 +64,12 @@ impl Core {
                 secret,
                 failure,
                 marker,
-            } => {
-                self.slot.slotted(
-                    op,
-                    (secret, failure, marker),
-                    &mut self.sealing,
-                    &mut self.outbox,
-                );
-                // docs/spec/sync/peers.yaml, Unseated
-                if self.slot.refused(&self.store) {
-                    self.peers.unseated(&self.store);
-                }
-            }
+            } => self.slot.slotted(
+                op,
+                (secret, failure, marker),
+                &mut self.sealing,
+                &mut self.outbox,
+            ),
             CoreInput::Filled { op, failure } => {
                 self.slot.filled(op, failure, &mut self.outbox);
             }
@@ -89,6 +83,10 @@ impl Core {
                 }
             }
             _ => {}
+        }
+        // docs/spec/sync/peers.yaml, Unseated
+        if self.slot.unseats(&self.store) {
+            self.peers.unseated(&self.store);
         }
         self.outbox.marker(self.slot.marker(&self.store));
         self.calls.landed();

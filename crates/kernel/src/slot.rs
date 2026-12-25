@@ -753,6 +753,11 @@ impl Slot {
         matches!(&self.state, State::Failed { owner } if self.stands(owner, store))
     }
 
+    /// docs/spec/sync/peers.yaml, Unseated
+    pub(crate) fn unseats(&self, store: &EmbeddedStore) -> bool {
+        matches!(&self.state, State::Failed { owner } | State::Seedless { owner, .. } if self.stands(owner, store))
+    }
+
     /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) fn seedless(&self, store: &EmbeddedStore) -> Option<&Failure> {
         match &self.state {
