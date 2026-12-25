@@ -52,13 +52,7 @@ impl Session<'_, '_> {
                     .env
                     .sealer
                     .invite(self.env.sealing, self.env.store, audience, url);
-                let waiting = matches!(moved, Moved::Waits);
-                let answer = self.moved(moved);
-                // docs/spec/sync/keys.yaml, Invited
-                if waiting && self.env.sealer.share_held() {
-                    self.state.waits(super::Unready::Shared);
-                }
-                answer
+                self.moved(moved)
             }
             _ => Err(fault("EMBEDDED_INVARIANT", "no keys step")),
         }

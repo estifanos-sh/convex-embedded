@@ -586,10 +586,6 @@ impl Keys {
 
     /// docs/spec/sync/sealer.yaml, Restated
     fn step(&mut self, entropy: &mut Entropy, online: bool) -> Moved {
-        // docs/spec/sync/sealer.yaml, Restated
-        if matches!(*self.act, Some(Act::Invite { .. })) {
-            return if online { Moved::Waits } else { offline() };
-        }
         let Some(mut act) = self.act.take() else {
             return Moved::Done;
         };

@@ -143,11 +143,9 @@ impl Core {
         self.renamed();
     }
 
-    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/keys.yaml, Loaded, Invited
-    fn waits_for(&self, loading: &crate::handlers::Unready) -> bool {
-        matches!(loading, crate::handlers::Unready::Shared)
-            || self.reaches()
-            || matches!(self.outbox.sealer.status(&self.store), Ok(None))
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/keys.yaml, Loaded
+    fn waits(&self) -> bool {
+        self.reaches() || matches!(self.outbox.sealer.status(&self.store), Ok(None))
     }
 
     fn run_call(&mut self, now: Time, ready: Ready) {
@@ -201,7 +199,7 @@ impl Core {
             let verdict = settled
                 .as_ref()
                 .and_then(|settled| settled.ran.unready.as_ref())
-                .filter(|loading| self.waits_for(loading))
+                .filter(|_| self.waits())
                 .map(|loading| self.calls.parks(loading));
             if let Some(settled) = settled.filter(|_| verdict == Some(Parks::Exceeded)) {
                 settled.ran.exceeded();
@@ -768,7 +766,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Awaited, Loaded; docs/spec/storage/outbox.md, Parked
     fn park(&mut self, now: Time, parked: Parked, ticket: Option<Laid>) {
-        let verdict = if self.is_open() && self.waits_for(&parked.loading) {
+        let verdict = if self.is_open() && self.waits() {
             self.calls.parks(&parked.loading)
         } else {
             Parks::Refused
@@ -808,8 +806,7 @@ impl Core {
             }
             crate::handlers::Unready::Dormant(_)
             | crate::handlers::Unready::Unlanded
-            | crate::handlers::Unready::Unheld
-            | crate::handlers::Unready::Shared => {}
+            | crate::handlers::Unready::Unheld => {}
         }
     }
 

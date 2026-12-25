@@ -305,8 +305,6 @@ pub(crate) enum Unready {
     Unmapped(std::collections::BTreeSet<(String, String)>),
     /// docs/spec/mutations/online.yaml, Woken
     Dormant(Vec<String>),
-    /// docs/spec/sync/keys.yaml, Invited
-    Shared,
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded
@@ -2729,10 +2727,7 @@ impl Handlers {
             {
                 // docs/spec/runtime/kernel.yaml, Loaded
                 Some(
-                    loading @ (Unready::Unlanded
-                    | Unready::Unmapped(_)
-                    | Unready::Dormant(_)
-                    | Unready::Shared),
+                    loading @ (Unready::Unlanded | Unready::Unmapped(_) | Unready::Dormant(_)),
                 ) if let Some(mutation) = mutation => {
                     return Nested::Parked(Parked {
                         run,

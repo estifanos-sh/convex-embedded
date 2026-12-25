@@ -60,9 +60,7 @@ Restated:
     `unlock` or `remove` moves it when it signed an append or ended, never while it waits. Each
     call starts or continues the one act the keys hold, which every later run of that call reads
     until it ends, and ends as done, as an answer (an invite's token and link, a join's audience
-    row and token) or as waiting on what the deployment or the host still owes. An
-    invite's act is moved by its own call alone: an unlock or remove made meanwhile, a `remove` of
-    this device included, waits for it, or is refused `EMBEDDED_UNHELD` offline.
+    row and token) or as waiting on what the deployment or the host still owes.
   from: [sync/keys.Unlocked, sync/keys.Unlock, principles.Events, principles.Explicit]
 
 Walked:
