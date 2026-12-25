@@ -148,8 +148,9 @@ Refused:
     does every other judgment of a record whose handler ran fail its call, the answer a push would
     give in the error's data (Answered): its outcome, the counter admitted through, its clock and
     the handles to reseal, and no row, chunk, grant, effect, held verdict or timing. A record at a
-    filed counter whose handler ran is answered `filed`, its receipt asked for in a call that runs
-    no handler (mutations/admission.yaml, Asked). A carried record's failed call holds its outcome
+    filed counter whose run reaches its crossing is answered `filed`, its receipt asked for in a
+    call that runs no handler (mutations/admission.yaml, Asked); one whose run refuses before its
+    crossing fails with that refusal, its counter unread, and its stub meets the receipt. A carried record's failed call holds its outcome
     or its code alone. An error Embedded did not make is logged and replaced before a push's call
     fails with it, so only Embedded writes the keys the device reads. The device sends a
     refused record again as its stub (Resent), which runs no handler, and the push files its

@@ -349,6 +349,12 @@ export class Outcome {
             const { state, effect } = Outcome.#admitted(entry, event.admit);
             return { state, effects: [effect] };
           }
+          // docs/spec/sync/push.yaml, Refused
+          case "ran":
+            return (entry.kind === "pushed" || entry.kind === "prepared") &&
+              event.ran.kind !== "wrote"
+              ? Outcome.#failing(entry, Outcome.#refusal(event.ran))
+              : this.#same();
           default:
             return this.#same();
         }

@@ -300,6 +300,10 @@ def step : State → Event → State × List Effect
   | .unfiled r, .send | .unfiled r, .ask => (.wire (.unfiled r) .sent, [.files])
   | .prepared, .send | .prepared, .ask => (.wire .prepared .sent, [.prepares])
   | .wire .pushed .sent, .past => (.wire .oversize .sent, [.oversize])
+  -- A run that refuses before its crossing fails its call with no counter read.
+  | .wire entry .sent, .ran (.wrote _) => (.wire entry .sent, [])
+  | .wire .pushed .sent, .ran r => (.wire .pushed (.answered r.answer), [.fails])
+  | .wire .prepared .sent, .ran r => (.wire .prepared (.answered r.answer), [.fails])
   | .wire entry .sent, .admit a => admitted entry a
   | .wire entry .live, .ran (.wrote v) => (.wire entry (.answered (.applied v)), [.receipt])
   | .wire entry .live, .ran r => (.wire entry (.answered r.answer), [.fails])
@@ -355,6 +359,7 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
       | fail => cases entry <;> simp_all [step, State.final]
       | close => cases entry <;> simp_all [step, State.final]
       | past => cases entry <;> simp_all [step, State.final]
+      | ran r => cases entry <;> cases r <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
     | live =>
       cases e with
@@ -433,6 +438,23 @@ theorem refused_fails (r : Ran) (h : ∀ v, r ≠ .wrote v) :
   cases r with
   | wrote v => exact absurd rfl (h v)
   | _ => exact ⟨_, rfl⟩
+
+/-- A run that refuses before its crossing reads no counter, so a record already filed can be
+answered `failed`. It is still never told refused for a committed one: its stub, on the ordinary
+session or alone, meets the receipt, and settles it as its first answer would have. -/
+theorem unread_meets_receipt (r : Ran) (h : ∀ v, r ≠ .wrote v) (receipt : Receipt) (gap : Bool) :
+    ∃ f, step (.wire .pushed .sent) (.ran r) = (.wire .pushed (.answered (.failed f)), [.fails]) ∧
+      step (.wire .prepared .sent) (.ran r) =
+        (.wire .prepared (.answered (.failed f)), [.fails]) ∧
+      delivered gap .pushed (.failed f) = (.unfiled f, [.files]) ∧
+      admitted (.unfiled f) (.receipted receipt) =
+        (.wire (.unfiled f) (.answered receipt.answer), [.receipted]) ∧
+      admitted (.stub f) (.receipted receipt) =
+        (.wire (.stub f) (.answered receipt.answer), [.receipted]) ∧
+      (delivered gap (.unfiled f) receipt.answer).1 = (delivered gap .pushed receipt.answer).1 := by
+  cases r with
+  | wrote v => exact absurd rfl (h v)
+  | _ => exact ⟨_, rfl, rfl, rfl, rfl, rfl, by cases receipt <;> rfl⟩
 
 /-- A call's failure settles nothing and archives nothing: the record is told refused only when
 its stub is answered, so a store that restarts before then has told nothing, runs the record

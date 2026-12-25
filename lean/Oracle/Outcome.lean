@@ -254,7 +254,8 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
   | .stub _ | .unfiled _ => if r < 84 then (g, .send) else if r < 94 then (g, .ask) else (g, .replay)
   | .wire _ .sent =>
     if r < 11 then (g, .past)
-    else if r < 82 then g.admit
+    else if r < 76 then g.admit
+    else if r < 82 then let (g, x) := g.pick runs (.wrote .merge); (g, .ran x)
     else if r < 90 then (g, .fail)
     else if r < 97 then (g, .close)
     else (g, .replay)
