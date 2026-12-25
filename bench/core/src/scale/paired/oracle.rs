@@ -5423,6 +5423,11 @@ impl Rooms {
     /// Each join page whose `invites:get` shows its invite runs `spaces:join`.
     fn join(&mut self) -> Result<(), String> {
         for (at, watch, token) in std::mem::take(&mut self.joining) {
+            // The link page closes once its device signs in to another account: the join it
+            // would make is that account's (docs/spec/principles.yaml, Convex).
+            if !self.own(at) {
+                continue;
+            }
             let shown = match self.answer(at, watch) {
                 Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
                 _ => None,
