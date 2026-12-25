@@ -21,6 +21,8 @@ pub enum Answer {
     OutOfOrder,
     /// docs/spec/sync/remote.yaml, Stepped
     Clock,
+    /// docs/spec/sync/push.yaml, Refused
+    Failed(Refusal),
     /// docs/spec/mutations/admission.yaml, Unbound
     Unbound,
     /// docs/spec/sync/reclaim.yaml, Taken
@@ -243,6 +245,8 @@ const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) 
         (_, Answer::Refused(code), _) => {
             (State::Refused(code), Effects::one(Effect::Archive(code)))
         }
+        // docs/spec/sync/push.yaml, Refused
+        (_, Answer::Failed(refusal), _) => (State::Stub(refusal), Effects::one(Effect::Stubbed)),
         (Entry::Asked, Answer::OutOfOrder | Answer::Clock | Answer::Unbound, _) => {
             (State::Queued, Effects::two(Effect::Unask, Effect::Resend))
         }

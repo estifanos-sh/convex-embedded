@@ -93,6 +93,7 @@ fn answer_json(answer: Answer) -> Json {
         Answer::Refused(code) => json!(["refused", code_json(code)]),
         Answer::Acked => json!("acked"),
         Answer::OutOfOrder => json!("outOfOrder"),
+        Answer::Failed(refusal) => json!(["failed", refusal_json(refusal)]),
         Answer::Clock => json!("clock"),
         Answer::Unbound => json!("unbound"),
         Answer::Taken => json!("taken"),
@@ -106,6 +107,7 @@ fn answer_of(json: &Json) -> Option<Answer> {
         return match kind.as_str()? {
             "applied" => verdict_of(value).map(Answer::Applied),
             "refused" => code_of(value).map(Answer::Refused),
+            "failed" => refusal_of(value).map(Answer::Failed),
             _ => None,
         };
     }

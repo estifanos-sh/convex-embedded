@@ -17,6 +17,7 @@ import {
   type Effect,
   type Entry,
   type Event,
+  type Failed,
   Outcome,
   type Ran,
   type Refusal,
@@ -100,7 +101,8 @@ const refusalCode = (refusal: Refusal): Code =>
   refusal === "rejected" ? "rejected" : "inadmissible";
 
 /** An answer as the model spells it. */
-const answerJson = (answer: Answer): Json => {
+const answerJson = (answer: Answer | Failed): Json => {
+  if (typeof answer !== "string") return ["failed", answer.failed];
   switch (answer) {
     case "merge":
     case "head":

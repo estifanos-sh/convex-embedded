@@ -45,6 +45,11 @@ export type Answer =
   | "stale"
   | "reseal";
 
+/** {@link RefusedLaw} */
+export interface Failed {
+  readonly failed: Refusal;
+}
+
 export interface Receipted {
   readonly outcome: Settled;
 }
@@ -98,7 +103,7 @@ export type Entry =
 
 export type Wire =
   | { readonly kind: "sent" | "live" }
-  | { readonly kind: "answered"; readonly answer: Answer };
+  | { readonly kind: "answered"; readonly answer: Answer | Failed };
 
 /** {@link Hold} */
 export type State =
@@ -122,6 +127,7 @@ export type Effect<R extends Receipted = Receipted> =
   | {
       readonly kind:
         | "receipt"
+        | "fails"
         | "reclaim"
         | "remint"
         | "reclock"
@@ -196,17 +202,26 @@ export class Outcome {
   }
 
   static ran(this: void, ran: Ran): Settled {
+    return ran.kind === "wrote" ? ran.verdict : Outcome.#refusal(ran);
+  }
+
+  static #refusal(this: void, ran: Exclude<Ran, { kind: "wrote" }>): Refusal {
     switch (ran.kind) {
-      case "wrote":
-        return ran.verdict;
       case "threw":
         return "rejected";
       case "oversized":
       case "limit":
         return "limitExceeded";
       default:
-        return Outcome.#never(ran);
+        return Outcome.#never(ran.kind);
     }
+  }
+
+  static #failing<R extends Receipted>(this: void, entry: Entry, failed: Refusal): Stepped<R> {
+    return Outcome.#to(
+      { kind: "wire", entry, wire: { kind: "answered", answer: { failed } } },
+      "fails",
+    );
   }
 
   /** {@link Rotated}, {@link Asked}, {@link Taken} */
@@ -322,10 +337,12 @@ export class Outcome {
       case "live":
         switch (event.kind) {
           case "ran":
-            return Outcome.#to(
-              { kind: "wire", entry, wire: { kind: "answered", answer: Outcome.ran(event.ran) } },
-              "receipt",
-            );
+            return event.ran.kind === "wrote"
+              ? Outcome.#to(
+                  { kind: "wire", entry, wire: { kind: "answered", answer: event.ran.verdict } },
+                  "receipt",
+                )
+              : Outcome.#failing(entry, Outcome.#refusal(event.ran));
           // docs/spec/sync/keys.yaml, Resealed
           case "reseal":
             return {
@@ -335,10 +352,7 @@ export class Outcome {
           // docs/spec/sync/push.yaml, Resent
           case "stale":
             return entry.kind === "prepared"
-              ? Outcome.#to(
-                  { kind: "wire", entry, wire: { kind: "answered", answer: "rejected" } },
-                  "receipt",
-                )
+              ? Outcome.#failing(entry, "rejected")
               : {
                   state: { kind: "wire", entry, wire: { kind: "answered", answer: "stale" } },
                   effects: [{ kind: "answer", answer: "stale" }],
@@ -472,9 +486,12 @@ export class Outcome {
   static #delivered<R extends Receipted>(
     this: void,
     entry: Entry,
-    answer: Answer,
+    answer: Answer | Failed,
     gap: boolean,
   ): Stepped<R> {
+    // docs/spec/sync/push.yaml, Refused
+    if (typeof answer !== "string")
+      return Outcome.#to({ kind: "stub", refusal: answer.failed }, "stub");
     const asked = entry.kind === "asked";
     const again = (kind: "reclock" | "unbind"): Stepped<R> => ({
       state: QUEUED,
