@@ -117,9 +117,7 @@ type Held =
       readonly kind: "read";
       readonly table: string;
       readonly rowId: string;
-      /** The row as read, with its `embedded`. */
       readonly stored: GenericDocument;
-      /** What the handler was lent. */
       readonly fields: GenericDocument;
       readonly ranged: Ranged | undefined;
     }
@@ -1474,15 +1472,13 @@ export class Capture implements HostedReader {
     });
   }
 
-  /** {@link Accessors}, {@link Capability}: every row the run read or was handed, as it crosses
-   * to a caller. */
+  /** {@link Accessors}, {@link Capability} */
   crossing(result: unknown): QueryRow[] {
     this.#seal();
     return Array.from(this.#members, ([key, held]) => this.#crossed(key, held, result));
   }
 
-  /** {@link Unreturned}: the rows the result returns, as they cross, and how the run came by the
-   * rest. */
+  /** {@link Unreturned} */
   sent({ value, intact }: Walked): { rows: QueryRow[]; withheld: Ranged | undefined } {
     this.#seal();
     const unsettled: (Handed & { readonly key: string })[] = [];
@@ -1565,7 +1561,7 @@ export class Capture implements HostedReader {
     );
   }
 
-  /** {@link Accessors}: the collaborative fields the run never read, which no answer carries. */
+  /** {@link Accessors} */
   #lazy(
     key: string,
     merged: readonly string[],
@@ -1580,7 +1576,7 @@ export class Capture implements HostedReader {
     return { lazy, kept };
   }
 
-  /** {@link Unreturned}: the row as a result object is matched against it. */
+  /** {@link Unreturned} */
   #matched(key: string, held: Held): Handed & { readonly key: string } {
     if (held.kind === "read")
       return {
