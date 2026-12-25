@@ -1486,6 +1486,8 @@ struct Page {
     /// The title keystrokes its devices' calls settled, each one character appended to its
     /// base; `None` once one settled while the page was trashed, which its run may refuse.
     titled: Option<usize>,
+    /// A sample page, its blocks the deployment's plain writes.
+    sample: bool,
 }
 
 /// The call whose commit [`Act::Uncut`] failed so that its frames are not read whole: the next
@@ -2162,6 +2164,8 @@ const SIGNED_OUT: &[Refused] = &[Refused::Thrown, Refused::Code("EMBEDDED_UNHELD
 const ACCOUNT_ENDED: &[Refused] = &[Refused::Code("EMBEDDED_REJECTED")];
 /// A call made in another account's tab, which runs as that account or ends with it.
 const ACCOUNT: &[Refused] = &[Refused::Thrown, Refused::Code("EMBEDDED_REJECTED")];
+/// A plain value a run writes to a sealed field of a keyed audience.
+const PLAIN: &[Refused] = &[Refused::Code("EMBEDDED_INVALID_ARGUMENT")];
 const UNSLOTTED: &[Refused] = &[
     Refused::Code("EMBEDDED_UNHELD"),
     Refused::Code("EMBEDDED_STORAGE"),
@@ -2686,6 +2690,7 @@ impl Rooms {
             bin: Bin::Out,
             pasted: false,
             titled: Some(0),
+            sample: false,
         }];
         let rows = world.socket.rows("blocks")?;
         let mut blocks = Vec::new();
@@ -3703,6 +3708,13 @@ impl Rooms {
                 codes: UNSLOTTED,
                 rule: "docs/spec/runtime/kernel.yaml, Slotted",
             },
+            // Saving a sample page with no key runs at the deployment, which copies the plain
+            // text it seeded into the keyed space, and refuses that unless a member sealed it.
+            Then::Saved { page }
+                if self.unslotted(at) && self.pages.get(page).is_some_and(|made| made.sample) =>
+            {
+                Expect::Either(vec![(PLAIN, "docs/spec/fields/sealed.yaml, Redacted")])
+            }
             // A keyed space the deployment's code inserted is rooted by the device's own seat,
             // whose order it has not read before the deployment went out of reach: a sealed write
             // into it waits on that log, refused once the device is unreachable. A keyless one is
@@ -4243,6 +4255,7 @@ impl Rooms {
                     bin: Bin::Out,
                     pasted: false,
                     titled: Some(0),
+                    sample: false,
                 });
                 if view {
                     self.view(at, self.pages.len() - 1, false)?;
@@ -12569,6 +12582,7 @@ fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
                 bin: Bin::Out,
                 pasted: false,
                 titled: Some(title.chars().count()),
+                sample: true,
             },
             blocks,
         ));
