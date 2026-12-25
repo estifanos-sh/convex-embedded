@@ -7819,6 +7819,10 @@ impl Rooms {
                 let crash = matches!(act, Act::Crash { .. });
                 let empty = matches!(act, Act::Empty { .. });
                 if empty {
+                    // The emptied store holds no space row until a view the app reopens loads it
+                    // (docs/spec/fields/sealed.yaml, Looked).
+                    self.seated.retain(|(device, _)| *device != at);
+                    self.seating.retain(|(device, ..)| *device != at);
                     let reported = self.world.peer(at)?.driven.identified();
                     self.admissions[at] = Admission::Unadmitted(Stands::SignedOut, reported);
                 }
