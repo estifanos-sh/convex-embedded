@@ -7253,12 +7253,6 @@ impl Rooms {
                         {
                             pending.excuse = Excuse::Closed(left);
                         }
-                        if let Then::Reacted { comment: id } | Then::Visited { page: id, .. } =
-                            &pending.then
-                            && !(signing && matches!(pending.signed, Signed::Bound(..)))
-                        {
-                            *self.unrun.entry(id.clone()).or_default() += 1;
-                        }
                     }
                 }
                 let stood = self.signing[at].map_or_else(|| self.account(at), |signing| signing.1);
