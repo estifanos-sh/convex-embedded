@@ -75,25 +75,3 @@ pub fn schema() -> StoreSchema {
         })],
     }
 }
-
-/// docs/spec/fields/merge.yaml, Holds: a list whose items nest a text, a kind the field log
-/// keeps.
-pub const LOGGED: &str = r#"{"kind":"list","item":{"kind":"map","keys":{"text":{"kind":"text"}}}}"#;
-
-/// The schema with its field on the field log (docs/spec/fields/merge.yaml, Holds): a held
-/// field is followed by no field log (docs/spec/fields/merge.yaml, Unlogged).
-pub fn logged() -> StoreSchema {
-    let mut schema = schema();
-    let shape = storage::json::value(LOGGED)
-        .ok()
-        .map(|shape| value::Encoded::from(&shape));
-    for table in &mut schema.tables {
-        let mut def = (**table).clone();
-        for field in &mut def.merge_fields {
-            field.kind = MergeFieldKind::List;
-            field.shape.clone_from(&shape);
-        }
-        *table = std::sync::Arc::new(def);
-    }
-    schema
-}

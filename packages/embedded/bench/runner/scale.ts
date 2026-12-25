@@ -37,34 +37,29 @@ interface Broken {
 /** The counts a row keeps per operation or per change: what grows between two sizes is red. */
 export const PER = /Per(Op|Change)$/;
 
-/** One harness's run: its name, its standard output, its exit code and what it prints: `gates`, or
- * a size `report`, which holds no gate (principle 8: size is reported, never gated). */
+/** One harness's run: its name, its standard output and its exit code. */
 export interface Ran {
   readonly harness: string;
   readonly output: string;
   readonly code: number;
-  readonly prints: "gates" | "report";
 }
 
 export class Scale {
   readonly gates: readonly Gate[];
-  /** Harnesses that failed, or that print gates and printed none. */
+  /** Harnesses that failed, or that printed no gate. */
   readonly broken: readonly Broken[];
 
   constructor(runs: readonly Ran[]) {
     const gates: Gate[] = [];
     const broken: Broken[] = [];
-    for (const { harness, output, code, prints } of runs) {
+    for (const { harness, output, code } of runs) {
       const printed = output.split("\n").filter((line) => line.startsWith("gate "));
       const found = printed.flatMap((line) => Scale.decode(harness, line.slice(5)) ?? []);
       gates.push(...found);
       if (found.length < printed.length)
         broken.push({ harness, why: `printed ${printed.length - found.length} malformed gates` });
       // A harness whose gates all printed may exit non-zero for a red one; that is the gate's.
-      if (
-        (prints === "gates" && found.length === 0) ||
-        (code !== 0 && found.every((gate) => gate.pass))
-      )
+      if (found.length === 0 || (code !== 0 && found.every((gate) => gate.pass)))
         broken.push({ harness, why: `exited ${code} with ${found.length} gates` });
     }
     this.gates = gates;

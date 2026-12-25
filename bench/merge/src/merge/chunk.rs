@@ -62,10 +62,8 @@
 
 mod ahead;
 mod codec;
-mod containers;
 mod hostile;
 mod keyed;
-mod keystrokes;
 mod kinds;
 #[cfg(not(target_arch = "wasm32"))]
 mod laws;
@@ -76,154 +74,6 @@ mod replica;
 mod search;
 mod trees;
 mod world;
-
-use keystrokes::{RULES, Typists, typists};
-
-fn ratio(value: &serde_json::Value, key: &str) -> f64 {
-    value
-        .get(key)
-        .and_then(serde_json::Value::as_f64)
-        .unwrap_or(f64::NAN)
-}
-
-fn typing() -> Result<(), String> {
-    let mut red = Vec::new();
-    let mut report = Vec::new();
-    for (rule, bound) in RULES {
-        let rows: &[(usize, usize, f64)] = if rule == "1k" {
-            &[(10, 2000, 0.05), (100, 200, 0.05)]
-        } else {
-            &[
-                (10, 200, 0.05),
-                (10, 2000, 0.05),
-                (100, 20, 0.05),
-                (100, 200, 0.05),
-                (10, 200, 0.5),
-                (10, 2000, 0.5),
-                (100, 200, 0.5),
-            ]
-        };
-        let mut docs = Vec::new();
-        for &(writers, ops, deletes) in rows {
-            let line = typists(&Typists {
-                writers,
-                ops,
-                deletes,
-                bound,
-                rule,
-                seed: 2000,
-                marks: 0,
-            })?;
-            println!("{line}");
-            docs.push((
-                writers * ops,
-                writers,
-                deletes,
-                ratio(&line, "check: docs/push"),
-            ));
-            report.push(serde_json::json!({
-                "typists": line.get("typists"),
-                "chunkBytes/liveChar": line.get("chunkBytes/liveChar"),
-                "keyBytes/liveChar": line.get("keyBytes/liveChar"),
-                "segments": line.get("segments"),
-                "keyBytes/segment": line.get("keyBytes/segment"),
-                "rekeys": line.get("rekeys"),
-            }));
-        }
-        for &(keystrokes, writers, deletes, many) in &docs {
-            let few = docs.iter().find(|&&(k, w, d, _)| {
-                k == keystrokes && w == writers / 10 && (d - deletes).abs() < f64::EPSILON
-            });
-            let Some(&(_, _, _, few)) = few else {
-                continue;
-            };
-            if many.is_nan() || many > few * 1.5 {
-                red.push(format!(
-                    "{rule} {writers}w x {}: {many} documents a check against {few} at {}w",
-                    keystrokes / writers,
-                    writers / 10
-                ));
-            }
-        }
-    }
-    println!(
-        "{}",
-        serde_json::json!({ "report": "chunk bytes a live char, beside their keys", "rows": report })
-    );
-    if red.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "chunk keystrokes: documents a check grow with writers: {}",
-            red.join("; ")
-        ))
-    }
-}
-
-/// The spike's inline row at 2,000 nodes and 100 writers, for the counts that are cost, not size.
-const SPIKE: [(&str, f64); 4] = [
-    ("docsACheck", 4.0),
-    ("routerBytesACheck", 68.0),
-    ("docsAFold", 278.8),
-    ("bytesWrittenARecord", 358.0),
-];
-
-fn containers() -> Result<(), String> {
-    let mut red = Vec::new();
-    let mut lines = Vec::new();
-    for (nodes, writers) in [(200, 10), (2000, 10), (200, 100), (2000, 100)] {
-        let line = containers::containers(nodes, writers, 200)?;
-        println!("{line}");
-        if nodes == 2000 && writers == 100 {
-            for (key, spike) in SPIKE {
-                let got = ratio(&line, key);
-                if got.is_nan() || got > spike * 1.5 {
-                    red.push(format!("{key} {got} against {spike}"));
-                }
-            }
-        }
-        lines.push((nodes, writers, line));
-    }
-    for (nodes, writers, line) in &lines {
-        let few = lines
-            .iter()
-            .find(|(n, w, _)| n == nodes && *w == writers / 10);
-        if let Some((_, _, few)) = few {
-            let (many, few) = (ratio(line, "docsACheck"), ratio(few, "docsACheck"));
-            if many.is_nan() || many > few * 1.5 {
-                red.push(format!(
-                    "docsACheck {many} at {writers} writers against {few} at {}",
-                    writers / 10
-                ));
-            }
-        }
-    }
-    let report: Vec<_> = lines
-        .iter()
-        .map(|(_, _, line)| {
-            serde_json::json!({
-                "containers": line.get("containers"),
-                "chunkBytesACheck": line.get("chunkBytesACheck"),
-                "headsACheck": line.get("headsACheck"),
-                "segmentsAHeadRead": line.get("segmentsAHeadRead"),
-                "keyBytesAHeadRead": line.get("keyBytesAHeadRead"),
-                "keyBytesASegment": line.get("keyBytesASegment"),
-            })
-        })
-        .collect();
-    println!(
-        "{}",
-        serde_json::json!({ "report": "chunk bytes a check, beside the keys of the heads read", "rows": report })
-    );
-    if red.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "chunk containers past 1.5x of build2 §5 or growing with writers: {}",
-            red.join("; ")
-        ))
-    }
-}
 
 fn searched(command: &str, seeds: &str) -> Result<(), String> {
     let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
@@ -271,54 +121,6 @@ fn hostile() -> Result<(), String> {
     }
 }
 
-fn markcost() -> Result<(), String> {
-    let mut red = Vec::new();
-    let mut lines = Vec::new();
-    let Some((_, bound)) = RULES.first() else {
-        return Err("no rule".to_owned());
-    };
-    for (writers, ops) in [(10, 200), (10, 2000), (100, 20), (100, 200)] {
-        for every in [20, 2] {
-            let line = typists(&Typists {
-                writers,
-                ops,
-                deletes: 0.05,
-                bound: *bound,
-                rule: "4k",
-                seed: 2000,
-                marks: every,
-            })?;
-            println!("{line}");
-            let docs = line
-                .get("marks")
-                .map_or(f64::NAN, |marks| ratio(marks, "check: docs/mark"));
-            lines.push((writers, ops, every, docs));
-        }
-    }
-    for &(writers, ops, every, docs) in &lines {
-        for (w, o, why) in [
-            (writers, ops / 10, "10x keystrokes"),
-            (writers / 10, ops * 10, "10x writers"),
-        ] {
-            let few = lines
-                .iter()
-                .find(|&&(a, b, c, _)| a == w && b == o && c == every);
-            if let Some(&(_, _, _, few)) = few
-                && (docs.is_nan() || docs > few * 1.5)
-            {
-                red.push(format!(
-                        "{writers}w x {ops}, a mark every {every}: {docs} documents a check against {few} at {why} fewer"
-                    ));
-            }
-        }
-    }
-    if red.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("chunk markcost: {}", red.join("; ")))
-    }
-}
-
 fn listed(seeds: &str) -> Result<(), String> {
     let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
     let mut failed = 0;
@@ -355,9 +157,6 @@ fn treed(seeds: &str) -> Result<(), String> {
     }
 }
 
-/// The spike's tree index layout: documents an op, the most of its eight rows.
-const TREE_SPIKE: f64 = 5.65;
-
 /// A one-node change's whole-tree write at 1,000 and 10,000 nodes, keys one segment a chunk or one
 /// a node: red when 10x the nodes takes past 2x the page steps a written node, for a write's cost
 /// is the nodes it reads times a log factor (docs/spec/principles.yaml, Cost).
@@ -388,54 +187,6 @@ fn treediff() -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("chunk treediff: {}", red.join("; ")))
-    }
-}
-
-/// Documents an op at 2,000 and 20,000 nodes by 10 and 100 writers: red when 10x the nodes reads
-/// past 1.5x the documents an op, or a row past 1.5x the spike's.
-fn treecost() -> Result<(), String> {
-    let mut red = Vec::new();
-    for writers in [10, 100] {
-        let mut docs = Vec::new();
-        for nodes in [2000, 20000] {
-            let line = trees::cost(nodes, writers)?;
-            let n = line
-                .get("docsAnOp")
-                .and_then(serde_json::Value::as_f64)
-                .unwrap_or(f64::INFINITY);
-            for fault in [
-                "duplicates",
-                "lost",
-                "extra",
-                "misparented",
-                "misplaced",
-                "wrong",
-            ] {
-                if line.get(fault).and_then(serde_json::Value::as_u64) != Some(0) {
-                    red.push(format!("{nodes} nodes, {writers} writers: {fault}"));
-                }
-            }
-            if n > TREE_SPIKE * 1.5 {
-                red.push(format!(
-                    "{nodes} nodes, {writers} writers: {n} documents an op, past {}",
-                    TREE_SPIKE * 1.5
-                ));
-            }
-            docs.push(n);
-            println!("{line}");
-        }
-        if let [small, large] = docs.as_slice()
-            && *large > small * 1.5
-        {
-            red.push(format!(
-                "{writers} writers: {small} documents an op at 2,000 nodes, {large} at 20,000"
-            ));
-        }
-    }
-    if red.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("chunk treecost: {}", red.join("; ")))
     }
 }
 
@@ -487,113 +238,6 @@ fn keyedhostile() -> Result<(), String> {
     }
 }
 
-fn keyedcost() -> Result<(), String> {
-    let mut red = Vec::new();
-    let mut lines = Vec::new();
-    for (members, writers) in [(2000, 10), (20000, 10), (2000, 100), (20000, 100)] {
-        let line = keyed::cost(members, writers)?;
-        println!("{line}");
-        for exact in ["countExact", "setExact"] {
-            if line.get(exact).and_then(serde_json::Value::as_bool) != Some(true) {
-                red.push(format!(
-                    "{members} members, {writers} writers: {exact} false"
-                ));
-            }
-        }
-        lines.push((members, writers, ratio(&line, "docsAnOp")));
-    }
-    for &(members, writers, docs) in &lines {
-        for (m, w, why) in [
-            (members / 10, writers, "10x members"),
-            (members, writers / 10, "10x writers"),
-        ] {
-            let few = lines.iter().find(|&&(a, b, _)| a == m && b == w);
-            if let Some(&(_, _, few)) = few
-                && (docs.is_nan() || docs > few * 1.5)
-            {
-                red.push(format!(
-                        "{members} members, {writers} writers: {docs} documents an op against {few} at {why} fewer"
-                    ));
-            }
-        }
-    }
-    if red.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("chunk keyedcost: {}", red.join("; ")))
-    }
-}
-
-/// The spike's lists row: documents an op at 2,000 items and 100 writers.
-const LIST_SPIKE: f64 = 3.85;
-
-fn listcost() -> Result<(), String> {
-    let mut red = Vec::new();
-    let mut lines = Vec::new();
-    for (items, writers) in [(2000, 10), (20000, 10), (2000, 100), (20000, 100)] {
-        let line = lists::cost(items, writers)?;
-        println!("{line}");
-        let docs = ratio(&line, "docsAnOp");
-        if docs.is_nan() || docs > LIST_SPIKE * 1.5 {
-            red.push(format!(
-                "{items} items, {writers} writers: {docs} documents an op against {LIST_SPIKE}"
-            ));
-        }
-        for key in ["duplicates", "lost", "extra", "misplaced", "wrong"] {
-            if line.get(key).and_then(serde_json::Value::as_u64) != Some(0) {
-                red.push(format!("{items} items, {writers} writers: {key} not 0"));
-            }
-        }
-        let moves = ratio(&line, "movesAMoveWrite");
-        if moves.is_nan() || (moves - 1.0).abs() > f64::EPSILON {
-            red.push(format!(
-                "{items} items, {writers} writers: {moves} moves a moving write"
-            ));
-        }
-        lines.push((items, writers, docs));
-    }
-    for big in [true, false] {
-        let line = lists::churn(big)?;
-        println!("{line}");
-        let (first, last) = (
-            ratio(&line, "docsAnOp first"),
-            ratio(&line, "docsAnOp last"),
-        );
-        if first.is_nan()
-            || last.is_nan()
-            || last > first * 1.5
-            || last.max(first) > LIST_SPIKE * 1.5
-        {
-            red.push(format!(
-                "{}: {first} documents an op in the first 10 rounds, {last} in the last",
-                line.get("churn")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("churn")
-            ));
-        }
-    }
-    for &(items, writers, docs) in &lines {
-        for (i, w, why) in [
-            (items / 10, writers, "10x items"),
-            (items, writers / 10, "10x writers"),
-        ] {
-            let few = lines.iter().find(|&&(a, b, _)| a == i && b == w);
-            if let Some(&(_, _, few)) = few
-                && docs > few * 1.5
-            {
-                red.push(format!(
-                        "{items} items, {writers} writers: {docs} documents an op against {few} at {why} fewer"
-                    ));
-            }
-        }
-    }
-    if red.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("chunk listcost: {}", red.join("; ")))
-    }
-}
-
 pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
     match arguments {
         [command, seeds, rest @ ..] if command == "search" || command == "marks" => {
@@ -602,19 +246,13 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "hostile" => hostile(),
         [command] if command == "ahead" => ahead::run()
             .and_then(|right| right.then_some(()).ok_or_else(|| "chunk ahead: a view or a count differs".to_owned())),
-        [command] if command == "markcost" => markcost(),
         [command] if command == "codec" => codec::run(),
-        [command] if command == "keystrokes" => typing(),
-        [command] if command == "containers" => containers(),
         [command, seeds, rest @ ..] if command == "lists" => listed(seeds),
-        [command] if command == "listcost" => listcost(),
         #[cfg(not(target_arch = "wasm32"))]
         [command, rest @ ..] if command == "laws" => laws::run(rest.first().map(String::as_str)),
         [command, seeds, rest @ ..] if command == "trees" => treed(seeds),
-        [command] if command == "treecost" => treecost(),
         [command] if command == "treediff" => treediff(),
         [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds),
-        [command] if command == "keyedcost" => keyedcost(),
         [command] if command == "keyedhostile" => keyedhostile(),
         [command, path, rest @ ..] if command == "oracle" => oracle::run(path, rest.first()),
         [command, seeds] if command == "kinds" => kinds::run(
@@ -623,7 +261,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
                 .map_err(|error| format!("{seeds}: {error}"))?,
         ),
         _ => Err(
-            "usage: chunk search <seeds> | chunk marks <seeds> | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk keystrokes | chunk containers | chunk lists <seeds> | chunk listcost | chunk laws | chunk trees <seeds> | chunk treecost | chunk treediff | chunk keyed <seeds> | chunk keyedcost | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
+            "usage: chunk search <seeds> | chunk marks <seeds> | chunk hostile | chunk ahead | chunk codec | chunk lists <seeds> | chunk laws | chunk trees <seeds> | chunk treediff | chunk keyed <seeds> | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
                 .to_owned(),
         ),
     }

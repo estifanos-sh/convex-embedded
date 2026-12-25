@@ -430,7 +430,6 @@ pub fn emptied(n: usize) -> Result<(u64, u64), StorageError> {
 
 pub struct Grown {
     pub extends: u64,
-    pub truncates: u64,
     pub sizes: u64,
     pub appended: u64,
     pub compactions: u64,
@@ -478,7 +477,6 @@ pub fn grown(n: usize) -> Result<Grown, StorageError> {
     let tally = counts.read()[lsm::counted::Class::Outbox as usize].since(before);
     Ok(Grown {
         extends: tally.extends,
-        truncates: tally.truncates,
         sizes: tally.sizes,
         appended,
         compactions,
@@ -489,8 +487,6 @@ pub struct Rebound {
     pub held: u64,
     pub calls: u64,
     pub kept: u64,
-    pub compactions: u64,
-    pub reserved: u64,
 }
 
 pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
@@ -520,9 +516,8 @@ pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
     outbox.keep_end()?;
     outbox.sync()?;
     let class = lsm::counted::Class::Outbox as usize;
-    let (from_calls, from_kept, from_epoch) =
-        (calls.read()[class], kept.read()[class], outbox.epoch);
-    let (mut reserved, mut held) = (0, 0);
+    let (from_calls, from_kept) = (calls.read()[class], kept.read()[class]);
+    let mut held = 0;
     for at in 0..n {
         held = held.max(outbox.filled[0] + outbox.filled[1]);
         let id = format!("call{at:08}");
@@ -536,7 +531,7 @@ pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
             None,
             crate::probe::CLAIM,
         )])?;
-        reserved += outbox.reserve()?;
+        outbox.reserve()?;
         outbox.probe(&[
             Frame::Bound {
                 identity: "probe".to_owned(),
@@ -544,15 +539,13 @@ pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
             },
             Frame::Settled(id),
         ])?;
-        reserved += outbox.reserve()?;
+        outbox.reserve()?;
         outbox.sync()?;
     }
     Ok(Rebound {
         held: held.max(outbox.filled[0] + outbox.filled[1]),
         calls: calls.read()[class].since(from_calls).bytes,
         kept: kept.read()[class].since(from_kept).bytes,
-        compactions: outbox.epoch - from_epoch,
-        reserved,
     })
 }
 
@@ -750,9 +743,7 @@ pub fn unkept_moved(n: usize) -> Result<u64, StorageError> {
 
 pub struct Rotted {
     pub refused: u64,
-    pub read: u64,
     pub renamed: u64,
-    pub damaged: u64,
 }
 
 /// docs/spec/storage/outbox.md, Damaged
@@ -791,13 +782,8 @@ pub fn rotted(n: usize, length: bool) -> Result<Rotted, StorageError> {
     outbox.sync()?;
     drop(outbox);
     let outbox = Outbox::open(files()?, keyed())?;
-    let (read, renamed, damaged) = readable(&outbox);
-    Ok(Rotted {
-        refused,
-        read,
-        renamed,
-        damaged,
-    })
+    let renamed = readable(&outbox).1;
+    Ok(Rotted { refused, renamed })
 }
 
 /// docs/spec/storage/outbox.md, Renames
@@ -1171,112 +1157,6 @@ pub fn vacated(n: usize) -> Result<u64, StorageError> {
         .collect();
     outbox.probe(&settled)?;
     Ok(outbox.vacated()? as u64)
-}
-
-pub(crate) type Appends<'a> = &'a mut dyn FnMut() -> Result<(), StorageError>;
-
-pub struct Typed {
-    pub fetched: u64,
-    pub written: u64,
-}
-
-/// docs/spec/storage/outbox.md, Coded
-pub fn typed(
-    size: usize,
-    keystrokes: usize,
-    title: bool,
-    measure: &mut dyn FnMut(Appends<'_>) -> Result<(), StorageError>,
-) -> Result<Typed, StorageError> {
-    let memory = lsm::MemoryIo::new();
-    let counts: &'static lsm::counted::Counts = Box::leak(Box::default());
-    let mut outbox = Outbox::open(counted(&memory, "typed", counts)?, keyed())?;
-    let mut heading = String::from("a title");
-    let mut body = "x".repeat(size);
-    let mut base = Object::new();
-    base.insert("title", Value::String(heading.clone()));
-    base.insert("body", Value::String(body.clone()));
-    let call = |at: usize, set: Object| {
-        Frame::patched(
-            format!("call{at:08}"),
-            "probe".to_owned(),
-            "notes:save",
-            &Value::Object(Object::new()),
-            &[],
-            &[Cow::Owned(Image::Value {
-                table: "notes".to_owned(),
-                row_id: "k0".to_owned(),
-                value: Value::Object(set),
-                collaborative: Vec::new(),
-                creation_time: 1.0,
-            })],
-            &[Some(Patch {
-                key: "k0".to_owned(),
-                unset: Vec::new(),
-            })],
-            &[],
-            &storage::outbox::Allocated::default(),
-            &storage::Seals::default(),
-            &storage::Outcome::Run(crate::probe::CLAIM),
-        )
-    };
-    outbox.probe(&[
-        Frame::based("probe", "notes", "k0", &Value::Object(base)),
-        call(0, Object::new()),
-    ])?;
-    let frames: Vec<Frame> = (1..=keystrokes)
-        .map(|at| {
-            let mut set = Object::new();
-            if title {
-                heading.push('a');
-                set.insert("title", Value::String(heading.clone()));
-            } else {
-                body.push('a');
-                set.insert("body", Value::String(body.clone()));
-            }
-            call(at, set)
-        })
-        .collect();
-    let reach = (keystrokes as u64 + 2) * (size as u64 + 1024) + RESERVE as u64;
-    outbox.files[outbox.current]
-        .write(outbox.held + reach, &[0])
-        .map_err(io)?;
-    let before = counts.read()[lsm::counted::Class::Outbox as usize];
-    measure(&mut || {
-        for frame in &frames {
-            outbox.probe(std::slice::from_ref(frame))?;
-        }
-        Ok(())
-    })?;
-    let tally = counts.read()[lsm::counted::Class::Outbox as usize].since(before);
-    // docs/spec/storage/outbox.md, Base
-    let last = format!("call{keystrokes:08}");
-    for compacted in [false, true] {
-        if compacted {
-            outbox.rows()?;
-            outbox.sync()?;
-            outbox.compact()?;
-        }
-        let read = outbox
-            .read(&last)?
-            .ok_or_else(|| unreadable("the probe's last call is gone"))?;
-        let whole = read.images.iter().any(|image| match image {
-            Image::Value {
-                value: Value::Object(fields),
-                ..
-            } => {
-                fields.get("title") == Some(&Value::String(heading.clone()))
-                    && fields.get("body") == Some(&Value::String(body.clone()))
-            }
-            _ => false,
-        });
-        if !whole {
-            return Err(unreadable("the probe's last call does not read back whole"));
-        }
-    }
-    Ok(Typed {
-        fetched: tally.fetched,
-        written: tally.bytes,
-    })
 }
 
 struct Armed {
@@ -2576,44 +2456,4 @@ pub fn mixed() -> Result<(u64, u64), StorageError> {
         lost += u64::from(!outbox.holds(id)?);
     }
     Ok((revived, lost))
-}
-
-pub type Measure<'a> = dyn FnMut(
-        &'static str,
-        &'static lsm::counted::Counts,
-        &mut dyn FnMut() -> Result<(), StorageError>,
-    ) -> Result<(), StorageError>
-    + 'a;
-
-pub fn tails(held: usize, rounds: usize, measure: &mut Measure<'_>) -> Result<(), StorageError> {
-    let memory = lsm::MemoryIo::new();
-    let counts: &'static lsm::counted::Counts = Box::leak(Box::default());
-    let mut outbox = Outbox::open(counted(&memory, "tails", counts)?, keyed())?;
-    let call = |name: &str| {
-        Frame::call(
-            name.to_owned(),
-            "probe".to_owned(),
-            "notes:editTitle",
-            &probe_args(&[("id", name), ("title", "a title being typed")]),
-            &[],
-            &[],
-            None,
-            crate::probe::CLAIM,
-        )
-    };
-    for at in 0..held {
-        outbox.probe(&[call(&format!("held{at:08}"))])?;
-        outbox.reserve()?;
-    }
-    outbox.synced()?;
-    for at in 0..rounds {
-        let id = format!("call{at:08}");
-        for frame in [call(&id), Frame::Settled(id.clone())] {
-            measure("append", counts, &mut || {
-                outbox.probe(std::slice::from_ref(&frame)).map(drop)
-            })?;
-            measure("step", counts, &mut || outbox.reserve().map(drop))?;
-        }
-    }
-    Ok(())
 }

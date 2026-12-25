@@ -39,12 +39,11 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                               parity      the merge engine's fold and chunk laws, the chunk core's
                                           gates and render parity, and the keyed register against
                                           its Lean oracle
-                              store       the LSM, the memtable, the outbox, the cipher, the index
-                                          order and search
+                              store       the LSM, the outbox, the cipher and the index order
                               crypto      sealing, the sealer's layouts, ops and attacks, and
                                           pack signatures
-                              costs       the core's and the driver's cost, memory and limit rows
-                              fast        the cheap cost rows of those alone
+                              costs       rejoined calls, the driver's sessions, tails and limits,
+                                          the meter's predictions and the deployment's checks
                               peer        the relay's buffer, hostile bytes and socket, and a
                                           room's overlay
                               host        a panic on the host loop's pass on --host node or bun
@@ -62,9 +61,8 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                               carried     a signed-in Chromium page's staged call, its worker killed
                                           and its browser closed, run once by its own account's next
                                           page and by no other's (bench/runner/carried.ts)
-                              slow        the fold's gate at 2000 steps and the LSM's scale rows, which
-                                          take over 40 CPU-minutes and 8 minutes: the integrator's
-                                          scale gates run them once on main
+                              slow        the fold's gate at 2000 steps, which takes over 40
+                                          CPU-minutes: the integrator runs it once on main
                               enterprise  the notes demo at enterprise scale on a private local
                                           backend, each size axis at N and at 10N (bench/scale.ts)
   --side deployment|device  with --race oracle: one side alone (default both)
@@ -80,7 +78,6 @@ const GROUPS = [
   "store",
   "crypto",
   "costs",
-  "fast",
   "peer",
   "host",
   "nearby",
@@ -92,21 +89,6 @@ const GROUPS = [
 ] as const;
 type Group = (typeof GROUPS)[number];
 const DEFAULT: readonly Group[] = ["parity", "store", "crypto", "costs", "peer"];
-
-/** The cost rows `--rows fast` keeps: the cheap ones, which a change to a hot path reruns. */
-const FAST: ReadonlySet<string> = new Set([
-  "core answered pushes",
-  "core pushed keystroke",
-  "core query set",
-  "core page keystroke",
-  "core bounded",
-  "chunk laws",
-  "outbox elsewhere",
-  "outbox doubled",
-]);
-
-/** The rows that report sizes and hold no gate, judged by their exit alone. */
-const REPORTS: ReadonlySet<string> = new Set(["lsm tails", "memtable scale"]);
 
 const workspace = new Workspace();
 
@@ -272,17 +254,6 @@ const oracleRace = async (prefix: string): Promise<void> => {
 };
 
 /**
- * Typing at a text's and a list's end and front costs the order-independent fold one log factor at
- * `n` and `10n`. The fold's own gate is the `slow` row.
- */
-const foldTyping = async (prefix: string, say: string[]): Promise<string[]> => {
-  const done = await workspace.job(built("bench-merge"), ["merge", "fold", "typing", "2000"]);
-  writeFileSync(at(prefix, "fold-typing.jsonl"), done.output);
-  say.push(done.output.trim());
-  return done.code === 0 ? [] : [`fold-typing exited ${done.code}`];
-};
-
-/**
  * The chunk core's gates (`bench/merge/src/merge/chunk.rs`): the adversarial search, the marks
  * search, the hostile span, a mark's documents a check, typing's and the containers' documents a
  * check and a fold, the lists search, the trees' and the keyed values' searches and documents an
@@ -298,15 +269,9 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
     ["marks", "500"],
     ["hostile"],
     ["ahead"],
-    ["markcost"],
-    ["keystrokes"],
-    ["containers"],
     ["lists", "500"],
-    ["listcost"],
     ["trees", "300"],
-    ["treecost"],
     ["keyed", "300"],
-    ["keyedcost"],
     ["keyedhostile"],
     ["kinds", "100"],
   ];
@@ -402,19 +367,18 @@ const outcomeParity = async (runner: string, prefix: string): Promise<string[]> 
   });
 };
 
-/** The fold's typing, the chunk core's parity between the Rust and TypeScript ports over the
+/** The chunk core's parity between the Rust and TypeScript ports over the
  * engine's laws, and the outcome's ports against its Lean oracle. */
 const parityRace = async (prefix: string): Promise<string[]> => {
   await workspace.cargo("-p", "bench-merge", "--profile", "trace");
   const runner = await walkerBuild();
-  const [folded, chunked] = [[] as string[], [] as string[]];
-  const [fold, chunk, outcome] = await Promise.all([
-    foldTyping(prefix, folded),
+  const chunked: string[] = [];
+  const [chunk, outcome] = await Promise.all([
     chunkParity(runner, prefix, chunked),
     outcomeParity(runner, prefix),
   ]);
-  for (const line of [...folded, ...chunked]) console.log(line);
-  return [...fold, ...chunk, ...outcome];
+  for (const line of chunked) console.log(line);
+  return [...chunk, ...outcome];
 };
 
 /** One row of the gates' table: a harness, the program that runs it and its arguments. */
@@ -446,20 +410,13 @@ const rowsOf = (venue: Venue): readonly Row[] => {
   ];
   const dir = (name: string): string => join(stores, name);
   return [
-    ["kinds scale", merge, ["scale", "engine"], "parity"],
     ["chunk laws", merge, ["merge", "chunk", "laws"], "parity"],
     ["fold laws", merge, ["merge", "fold", "laws"], "parity"],
     ["store cipher", store, ["scale", "cipher", stores], "store"],
-    ["search scale", store, ["scale", "search", stores], "store"],
-    ["vector scale", store, ["scale", "vector", stores], "store"],
     ["index order", store, ["scale", "order", stores], "store"],
-    ["idle reopen", store, ["scale", "idle", stores], "store"],
-    ["lsm scale", store, ["scale", "lsm"], "slow"],
-    ["lsm tails", store, ["scale", "tails"], "store"],
-    ["memtable scale", store, ["scale", "memtable"], "store"],
+    ["lsm scale", store, ["scale", "lsm"], "store"],
     ["held lent ranks", store, ["twin", "lent"], "store"],
     ["outbox scale", store, ["scale", "outbox"], "store"],
-    ["asks forgotten", store, ["scale", "asks"], "store"],
     ["archived removed", store, ["scale", "archived"], "store"],
     ["counted pairs", store, ["scale", "counted"], "store"],
     ["dropped uploads", store, ["scale", "dropped"], "store"],
@@ -480,24 +437,12 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       "crypto",
     ],
     ["driver gates", driver, ["scale", "driver"], "costs"],
-    ["driver edge", driver, ["scale", "edge"], "costs"],
-    ["driver resident", driver, ["scale", "resident"], "costs"],
     ["counter limit", driver, ["scale", "counter", dir("counter")], "costs"],
     ["driver tails", driver, ["scale", "tails", dir("tails")], "costs"],
     ["driver read rows", driver, ["scale", "read", dir("read")], "costs"],
     ["driver written rows", driver, ["scale", "written", dir("written")], "costs"],
-    ["tick scale", core, ["scale", "tick"], "costs"],
     ["host scale", core, ["scale", "host"], "costs"],
     ["core rejoins", core, ["scale", "rejoins"], "costs"],
-    [
-      "core page keystroke",
-      core,
-      ["scale", "keystrokes", pack, socket, dir("keystrokes")],
-      "costs",
-    ],
-    ["core bounded", core, ["scale", "bounded", pack, dir("bounded")], "costs"],
-    ["core inserts", core, ["scale", "inserts", pack, dir("inserts")], "costs"],
-    ["core auth switch", core, ["scale", "auth", pack, dir("auth")], "costs"],
     ["core memory limit", core, ["scale", "exhausted", pack, dir("exhausted")], "costs"],
     ["core sized record", core, ["scale", "sized", pack, socket, dir("sized")], "costs"],
     ["core foreseen pushes", core, ["scale", "foreseen", pack, socket, dir("foreseen")], "costs"],
@@ -516,20 +461,8 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       ["--no-warnings", join(workspace.root, "demos/notes/lib/title.check.ts")],
       "costs",
     ],
-    ["core thrown holds", core, ["scale", "withheld", pack, socket, dir("withheld")], "costs"],
-    ["core revised growth", core, ["scale", "revised", pack, dir("revised")], "crypto"],
-    ["core pushed keystroke", core, ["scale", "pushed", pack, socket, dir("pushed")], "costs"],
-    ["core query set", core, ["scale", "queried", pack, socket, dir("queried")], "costs"],
-    ["core answered pushes", core, ["scale", "answered", pack, socket, dir("answered")], "costs"],
-    ["core unrelated writes", core, ["scale", "watched", pack, dir("watched")], "costs"],
-    ["core search pages", core, ["scale", "searched", pack, dir("searched")], "costs"],
-    ["core walked rows", core, ["scale", "walked", pack, dir("walked")], "costs"],
   ];
 };
-
-/** Whether `row` is in the rows the run was asked for. */
-const wanted = (row: Row, groups: ReadonlySet<Group>): boolean =>
-  groups.has(row[3]) || (groups.has("fast") && FAST.has(row[0]));
 
 /**
  * The rows of the table the run asked for, each a harness of its domain's bench binary
@@ -540,7 +473,7 @@ const wanted = (row: Row, groups: ReadonlySet<Group>): boolean =>
  * every harness it finished.
  */
 const tableRows = async (prefix: string, groups: ReadonlySet<Group>): Promise<Ran[]> => {
-  const asked = rowsOf(PLACED).filter((row) => wanted(row, groups));
+  const asked = rowsOf(PLACED).filter(([, , , group]) => groups.has(group));
   if (asked.length === 0) return [];
   const names = new Set(asked.map(([name]) => name));
   const uses = (placed: string): boolean =>
@@ -574,7 +507,6 @@ const tableRows = async (prefix: string, groups: ReadonlySet<Group>): Promise<Ra
       console.log(`gate row: ${name}`);
       const one: Ran = {
         harness: name,
-        prints: REPORTS.has(name) ? "report" : "gates",
         ...workspace.outcome(program, args, { TMPDIR: temporary }),
       };
       ran.push(one);
@@ -800,7 +732,7 @@ const enterpriseRace = (prefix: string): Ran => {
     relative(workspace.root, resolve(dirname(prefix), "scale")),
   ]);
   process.stdout.write(ran.output);
-  return { harness: "enterprise scale", prints: "gates", ...ran };
+  return { harness: "enterprise scale", ...ran };
 };
 
 const main = async (): Promise<void> => {

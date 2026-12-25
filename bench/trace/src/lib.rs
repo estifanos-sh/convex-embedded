@@ -71,32 +71,6 @@ pub fn flat(item: impl Display, name: &str, unit: &str, n: u64, small: u64, larg
     pass
 }
 
-/// A gate held to `ceiling` at either size, the ceiling a floor's 1.6x; prints its line.
-pub fn within(
-    item: impl Display,
-    name: &str,
-    unit: &str,
-    n: u64,
-    ceiling: u64,
-    small: u64,
-    large: u64,
-) -> bool {
-    let pass = small <= ceiling && large <= ceiling;
-    println!(
-        "{}",
-        gate(
-            item,
-            name,
-            unit,
-            (n, 10 * n),
-            (small, large),
-            &format!("<= {ceiling}"),
-            pass
-        )
-    );
-    pass
-}
-
 /// A gate held to none at either size: a path that must not touch what it counts. Prints its
 /// line.
 pub fn none(item: impl Display, name: &str, unit: &str, n: u64, small: u64, large: u64) -> bool {

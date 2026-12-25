@@ -11,9 +11,9 @@ use std::process::ExitCode;
 use binding::{CallKind, CoreEffect, CoreInput};
 use value::{Object, Value};
 
-use super::answered::held;
 use super::device::Driven;
 use super::heavy::Socket;
+use super::note::held;
 use crate::scale::scratch;
 
 /// What a call reads: whether it is a query, the ranges its caller read before, whether the call

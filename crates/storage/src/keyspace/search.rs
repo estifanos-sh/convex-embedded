@@ -129,7 +129,7 @@ impl Entry {
 /// docs/spec/search/cost.yaml, Write; docs/spec/search/vector.yaml, Filter
 pub(crate) type Picked<'v> = (Option<&'v [u8]>, Vec<Vec<u8>>);
 
-/// docs/spec/search/cost.yaml, Write; docs/spec/search/vector.yaml, Filter
+/// docs/spec/search/cost.yaml, Write, Scale; docs/spec/search/vector.yaml, Filter
 pub(crate) fn picked<'v>(
     field: &str,
     filters: &[Filter],

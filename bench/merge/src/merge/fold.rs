@@ -30,8 +30,8 @@ use value::{Limits, Object, Value};
 mod laws;
 mod sweeps;
 mod traces;
-use sweeps::{gate, grown};
-use traces::{drain, seatings, shifted, typing};
+use sweeps::gate;
+use traces::{drain, seatings, shifted};
 
 type Fail = Box<dyn std::error::Error>;
 
@@ -3208,9 +3208,10 @@ fn waited(fold: &mut Fold, queue: &mut Vec<(&Row, bool)>) -> Result<(), sequence
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let result = match args.split_first() {
         Some((command, rest)) if command == "gate" => gate(rest),
-        Some((command, rest)) if command == "typing" => typing(rest),
         Some((command, rest)) if command == "laws" => laws::run(rest.first().map(String::as_str)),
-        _ => Err("usage: bench-merge merge fold gate <steps> <writers>... | typing <n> | laws [gap|stale]".into()),
+        _ => {
+            Err("usage: bench-merge merge fold gate <steps> <writers>... | laws [gap|stale]".into())
+        }
     };
     match result {
         Ok(true) => Ok(()),

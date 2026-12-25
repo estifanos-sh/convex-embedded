@@ -430,7 +430,6 @@ pub struct Filled {
     pub split: usize,
     pub answered: (usize, usize, usize),
     pub ended: bool,
-    pub served: bool,
 }
 
 /// docs/spec/storage/outbox.md, Withdrawn
@@ -503,7 +502,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     }
     let ended = driver.ended();
     drop(driver);
-    let served = open().is_ok();
+    open().ok();
     full.store(false, Ordering::Release);
     let driver = open()?;
     driver.begin()?;
@@ -526,7 +525,6 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
         split,
         answered,
         ended,
-        served,
     })
 }
 

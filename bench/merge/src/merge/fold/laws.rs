@@ -395,7 +395,7 @@ fn stale_lines() -> Result<Vec<String>, Fail> {
             "a fresh keystroke's searches": [small.fresh, large.fresh],
         })
     );
-    Ok(vec![crate::scale::gate(
+    Ok(vec![bench_trace::gate(
         "Pass",
         "fold stale gap",
         "passed an unknown sibling",
@@ -786,7 +786,7 @@ fn lines(
     .into_iter()
     .filter(|(unit, at, at_m)| units.contains(unit) && (*at > 0 || *at_m > 0))
     .map(|(unit, at, at_m)| {
-        crate::scale::gate(
+        bench_trace::gate(
             item,
             name,
             unit,
@@ -804,7 +804,7 @@ fn mark_lines(n: u64) -> Result<Vec<String>, Fail> {
     let grown = large_size.saturating_sub(small_size);
     let bound = "<= 2x the encoding's growth";
     Ok(vec![
-        crate::scale::gate(
+        bench_trace::gate(
             "Q10",
             "fold mark",
             "bytes allocated",
@@ -813,7 +813,7 @@ fn mark_lines(n: u64) -> Result<Vec<String>, Fail> {
             bound,
             large.bytes.saturating_sub(small.bytes) <= 2 * grown,
         ),
-        crate::scale::gate(
+        bench_trace::gate(
             "Q10",
             "fold mark",
             "peak bytes",
@@ -822,7 +822,7 @@ fn mark_lines(n: u64) -> Result<Vec<String>, Fail> {
             bound,
             large.peak.saturating_sub(small.peak) <= 2 * grown,
         ),
-        crate::scale::gate(
+        bench_trace::gate(
             "Q10",
             "fold mark",
             "allocations",

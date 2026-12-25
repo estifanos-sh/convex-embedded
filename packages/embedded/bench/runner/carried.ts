@@ -591,7 +591,6 @@ export class CarriedCheck {
         harness: "carried",
         output: gates.join("\n"),
         code: passing ? 0 : 1,
-        prints: "gates",
       };
     } finally {
       origin.close();

@@ -655,7 +655,7 @@ fn image(base: &[Vec<u8>; 4], ops: &[Op], fates: &[u8]) -> [Vec<u8>; 4] {
 
 #[derive(Default)]
 pub struct Cuts {
-    pub cuts: u64,
+    pub taken: u64,
     pub lost: u64,
     pub twice: u64,
     pub unreadable: u64,
@@ -679,7 +679,7 @@ pub struct Cuts {
 }
 
 fn check(images: &[Vec<u8>; 4], marks: &[(usize, Mark)], at: usize, tally: &mut Cuts) {
-    tally.cuts += 1;
+    tally.taken += 1;
     if verify(images, marks, at, tally).is_err() {
         tally.unreadable += 1;
     }

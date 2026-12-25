@@ -16,7 +16,6 @@ use sequence::chunk::map::Maps;
 use sequence::chunk::marks::{Marks, Stretch};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::Op;
-use sequence::chunk::pages::Pages;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text, count};
 use sequence::chunk::values::{Valued, Values};
@@ -24,9 +23,6 @@ use sequence::chunk::writers::Writers;
 use value::Value;
 
 pub(super) type Out<T> = Result<T, String>;
-
-/// A dictionary entry as a check reads it: its writer's 17 bytes and its index.
-pub(super) const DICTIONARY_ENTRY: usize = 19;
 
 #[expect(
     clippy::needless_pass_by_value,
@@ -80,14 +76,6 @@ pub(super) fn char_id(c: char) -> u32 {
 #[expect(clippy::cast_precision_loss, reason = "a report's ratio")]
 pub(super) fn ratio(n: usize, d: usize) -> f64 {
     (n as f64 / d.max(1) as f64 * 100.0).round() / 100.0
-}
-
-/// The bytes of a chunk's segments section: its keys, apart from its marks and its chars.
-pub(super) fn key_bytes(segs: &Pages<Seg>) -> Out<usize> {
-    let mut out = value::Writer::new();
-    let segs: Vec<Seg> = segs.iter().cloned().collect();
-    sequence::chunk::codec::segments(&mut out, &segs).map_err(fault)?;
-    Ok(out.finish().len())
 }
 
 pub(super) fn writer(index: usize) -> Writer {

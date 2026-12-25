@@ -136,19 +136,6 @@ impl Socket {
         serde_json::from_str(&answer).map_err(|error| format!("the socket answered {error}"))
     }
 
-    /// The runs of the core's subscriptions of `kind` so far, the documents they read, the index
-    /// ranges they spent and the component calls they made.
-    pub(super) fn pulled(&mut self, kind: &str) -> Result<[u64; 4], String> {
-        let answer = self.line(r#"{"pulls":true}"#)?;
-        let count = |key: &str| answer["pulls"][kind][key].as_u64().unwrap_or(0);
-        Ok([
-            count("runs"),
-            count("read"),
-            count("ranges"),
-            count("components"),
-        ])
-    }
-
     /// The runs of the core's subscriptions of `kind` so far as the socket counts them, each
     /// count by its name.
     pub(super) fn pulls(&mut self, kind: &str) -> Result<serde_json::Value, String> {
@@ -535,22 +522,6 @@ impl Socket {
             socket,
             failure: None,
         })
-    }
-
-    /// Answers the first socket or frame the core asked for, and hands the core what the
-    /// deployment answered it with, as a device whose next call runs before its other frames are
-    /// answered: whether the core had asked for anything.
-    pub(super) fn step(&mut self, driven: &mut Driven) -> Result<bool, String> {
-        if driven.wire.is_empty() {
-            return Ok(false);
-        }
-        let effect = driven.wire.remove(0);
-        let mut replies = Vec::new();
-        self.reply(effect, &|_| false, None, &mut replies)?;
-        if !replies.is_empty() {
-            self.deliver(driven, replies)?;
-        }
-        Ok(true)
     }
 
     /// The inputs the deployment answers `effect` with, a socket the core asked for or a frame it

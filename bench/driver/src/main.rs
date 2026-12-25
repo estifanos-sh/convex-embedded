@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use bench_driver::outcome;
-use bench_driver::scale::{counter, driver, edge, read, tails, written};
+use bench_driver::scale::{counter, driver, read, tails, written};
 use bench_trace::{stores, verdict};
 
 fn main() -> ExitCode {
@@ -16,7 +16,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "outcome" => outcome::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale driver | resident | edge | counter | tails | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
+                "usage: bench-driver scale driver | counter | tails | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -26,9 +26,7 @@ fn main() -> ExitCode {
 fn scale(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("driver") => driver::run(&args[1..]),
-        Some("edge") => edge::run(),
         Some("counter") => counter::run(&args[1..]),
-        Some("resident") => driver::resident(),
         Some("tails") => tails::run(&args[1..]),
         Some("read") => stores(args, &|dir| {
             verdict(
@@ -44,7 +42,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale driver | resident | edge | counter | tails | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
+                "usage: bench-driver scale driver | counter | tails | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }

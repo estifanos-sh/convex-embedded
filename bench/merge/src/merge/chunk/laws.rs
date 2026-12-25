@@ -87,7 +87,7 @@ use value::{Object, Value};
 use super::replica::Deployment;
 use super::world::{Out, Random, TIE, fault, writer};
 use crate::HEAP;
-use crate::scale::gate;
+use bench_trace::gate;
 
 const BOUND: Bound = Bound {
     bytes: 4096,

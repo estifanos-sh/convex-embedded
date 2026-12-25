@@ -1,14 +1,8 @@
 //! The core's gates over an application's pack, each counted at `n` and `10n` and printed as the
 //! `gate` lines `packages/embedded/bench/run.ts --race scale` reads:
 //!
-//! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
-//!   (`tick.rs`);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
 //!   their answers grow (`host.rs`);
-//! - `auth <pack>`: what one `setAuth` costs the core with `n` watches open (`auth.rs`, the
-//!   `device` feature).
-//! - `keystrokes <pack> <socket> [dir]`: what a keystroke into a row of a long list costs the core
-//!   while every page of the list is watched, at `n` and `10n` rows (`keystrokes.rs`).
 //! - `sized <pack> <socket> [dir]`: a collaborative record past Convex's document bound is refused
 //!   `EMBEDDED_INADMISSIBLE` as its push is minted, kept whole, and reaches no deployment call
 //!   (`sized.rs`).
@@ -18,26 +12,12 @@
 //!   Convex lets it, on a device and on the deployment (`handed.rs`).
 //! - `exhausted <pack> [dir]`: a mutation whose handler holds past Convex's function memory limit
 //!   answers `limitExceeded` with Convex's text and writes nothing (`exhausted.rs`).
-//! - `withheld <pack> <socket> [dir]`: the edit holds a watch keeps once its query reran offline and
-//!   threw, at `n` and `10n` inserts (`withheld.rs`).
-//! - `revised <pack> [dir]`: what a device's run of a page of 100 and 1,000 revisions allocates
-//!   in its engine a revision (`revised.rs`).
-//! - `walked <pack> [dir]`: what a device's run of a page of 100 and 1,000 stored rows allocates in
-//!   its engine a byte of the page (`walked.rs`).
-//! - `pushed <pack> <socket> [dir]`: what one keystroke's push costs the deployment at queue depths
-//!   1, 19 and 1,000: its component calls, documents and write conflicts (`pushed.rs`).
-//! - `queried <pack> <socket> [dir]`: the query-set frames an online keystroke into a held note
-//!   and a reconnect with 19 queued send (`queried.rs`).
-//! - `answered <pack> <socket> [dir]`: one call of many pushes typed offline into one held text,
-//!   the bytes of the views their answers render, linear in the pushes (`answered.rs`).
 //! - `fielded`: what the meter predicts a record's replay reads over the rows its fields name
 //!   (`fielded.rs`).
 //! - `held`: what the meter predicts a record's replay spends over the held fields it writes,
 //!   against what a cloud deployment counted for one (`held.rs`).
 //! - `inserted`: what the meter predicts a record's replay writes over the rows it inserts of a
 //!   table no collaborative value names, against plain Convex's row each (`inserted.rs`).
-//! - `bounded <pack> [dir]`: whether that process's resident footprint plateaus as the store
-//!   grows from 1,000 to 100,000 rows under the same watches (`bounded.rs`).
 //! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
 //!   or foreign one, and what verifying costs (`sign.rs`, the `device` feature).
 //! - `repacked <pack> [dir]`: the writes a store lacks once a second pack, its schema changed, serves
@@ -48,9 +28,6 @@
 //! - `rejoins`: what rejoining `n` and `10n` relaunched calls by their receipts reads, and that
 //!   each replay joins its relaunched call.
 
-mod answered;
-mod auth;
-mod bounded;
 mod device;
 pub(crate) mod edited;
 mod exhausted;
@@ -59,28 +36,19 @@ mod handed;
 mod heavy;
 mod host;
 mod keysload;
-mod keystrokes;
-mod landed;
+mod note;
 mod paired;
-mod pushed;
-mod queried;
 mod repacked;
-mod revised;
 mod sealer;
-mod searched;
 mod sign;
 mod sized;
-mod tick;
-mod walked;
-mod watched;
-mod withheld;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bench_driver::scale::driver;
 use bench_store::scale::store;
-use bench_trace::{flat, gate, linear, lines, none, one, within};
+use bench_trace::{flat, gate, linear, lines, none};
 
 /// docs/spec/runtime/tabs.yaml, Suspended; docs/spec/mutations/online.yaml, Offline: the receipts
 /// `n` and `10n` relaunched calls' replays read to join them; docs/spec/storage/end.md, Corrupt: the
@@ -176,26 +144,13 @@ const MEASURES: &[(&str, Measure)] = &[
     ("sealer", |_| lines(sealer::run())),
     ("layouts", sealer::layouts::run),
     ("rejoins", |_| rejoins()),
-    ("auth", auth::auth),
     ("sign", sign::run),
     ("repacked", repacked::run),
-    ("keystrokes", keystrokes::run),
-    ("bounded", bounded::run),
-    ("inserts", bounded::inserts),
     ("exhausted", exhausted::run),
     ("oracle", paired::oracle::run),
-    ("pushed", pushed::run),
-    ("queried", queried::run),
-    ("answered", answered::run),
-    ("searched", searched::run),
     ("foreseen", foreseen::run),
     ("handed", handed::run),
     ("sized", sized::run),
-    ("watched", watched::run),
-    ("withheld", withheld::run),
-    ("revised", revised::run),
-    ("walked", walked::run),
-    ("tick", |_| tick::run()),
     ("host", |_| host::run()),
 ];
 

@@ -524,21 +524,6 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<(u64, u64), 
     Ok((usage.allocated, u64::try_from(records).unwrap_or(u64::MAX)))
 }
 
-/// `bench-driver scale resident`: the held subscriptions' resident row alone.
-pub fn resident() -> ExitCode {
-    let dir = std::env::temp_dir().join(format!("remote-resident-{}", std::process::id()));
-    let ran = residents(&dir);
-    std::fs::remove_dir_all(&dir).ok();
-    match ran {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(error) => {
-            println!("resident: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
 /// A sync timestamp as the endpoint spells it: its eight little-endian bytes in base64.
 /// docs/spec/sync/status.yaml, Hosted: the `trace` a push call's answer carries, one that spent
 /// nothing.
@@ -756,8 +741,6 @@ pub struct Deployment {
     pub ended: usize,
     /// The code of the failure the driver last ended with.
     pub exit: Option<&'static str>,
-    /// The reconnect clock's fires [`Self::retry`] and [`Self::reopen`] played.
-    pub clocked: usize,
     /// The body the pages it opens carry.
     pub body: Body,
     /// The held fields' reads open, each with its request.
@@ -782,7 +765,6 @@ pub struct Deployment {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Body {
     Text,
-    Logged,
 }
 
 impl Deployment {
@@ -807,16 +789,6 @@ impl Deployment {
             std::mem::take(&mut self.held),
             std::mem::take(&mut self.requests),
         ));
-    }
-
-    pub fn retire(self) -> Operations {
-        self.driver.retire()
-    }
-
-    /// The store stage the driver's GET `op` writes into, while the driver holds it.
-    #[must_use]
-    pub fn stage(&self, op: u32) -> Option<u64> {
-        self.driver.operations().stage(op)
     }
 
     /// A deployment answering `driver`, whose socket `socket` it has yet to connect.
@@ -859,7 +831,6 @@ impl Deployment {
             feeds: Vec::new(),
             ended: 0,
             exit: None,
-            clocked: 0,
             body: Body::Text,
             held: BTreeMap::new(),
             markers: Some("{}"),
@@ -878,26 +849,6 @@ impl Deployment {
             .rev()
             .find(|(_, page)| page == id)
             .map(|(query, _)| *query)
-    }
-
-    pub fn stall(&self) -> String {
-        self.driver.stall()
-    }
-
-    /// The held fields' pairs the driver took from page answers.
-    pub fn paged(&self) -> u64 {
-        self.driver.paged()
-    }
-
-    /// The chunk answers the driver held back for a copy's rows, and those still held back.
-    pub fn deferred(&self) -> (u64, usize) {
-        self.driver.deferred()
-    }
-
-    pub fn discard(&mut self, page_id: &str) -> Result<(), String> {
-        self.driver
-            .discard(page_id)
-            .map_err(|error| error.to_string())
     }
 
     /// The store and the pages as they read now, the driver closed, for a store opened again.
@@ -935,34 +886,6 @@ impl Deployment {
                 storage::CURRENT_WIRE_CONTRACT_ID
             ),
         ))
-    }
-
-    /// The keyring reads `reads` handed to the driver as the core's keys want them, `reloaded`
-    /// when those keys were loaded afresh since they last asked.
-    pub fn keyrings(&mut self, reads: BTreeMap<String, remote::KeyringRead>, reloaded: bool) {
-        self.driver
-            .keyrings(value::Time::ZERO, whole(reads), Vec::new(), reloaded);
-    }
-
-    /// `appends` handed to the driver as the core's keys hand it their appends.
-    pub fn append(&mut self, appends: Vec<remote::KeyringAppend>) {
-        self.driver.keyrings(
-            value::Time::ZERO,
-            remote::KeyringReads::default(),
-            appends,
-            false,
-        );
-    }
-
-    /// The driver ended as its host ends one that panicked (docs/spec/sync/remote.yaml, Ended).
-    pub fn end(&mut self) {
-        self.driver
-            .panicked(remote::RemoteExit::panic(&"ended", None));
-    }
-
-    /// Every keyring answer the driver gave since the core last took them.
-    pub fn keyring_answers(&mut self) -> Vec<remote::KeyringAnswer> {
-        self.driver.keyring_answers()
     }
 
     /// `input` given to the driver, its allocations counted as a frame's are.
@@ -1110,7 +1033,6 @@ impl Deployment {
     pub fn bodied(&self, page_id: Option<&str>, at: usize, hash: &str, body: &str) -> String {
         match self.body {
             Body::Text => Self::page(page_id, at, hash, body),
-            Body::Logged => Self::framed(page_id, at, hash, &format!(r#"[{{"text":"{body}"}}]"#)),
         }
     }
 
@@ -1158,53 +1080,6 @@ impl Deployment {
 
     pub fn hold_page(&mut self, at: usize, page: &str) {
         self.keep(at, page);
-    }
-
-    /// The socket lost and opened again, as the deployment's queries start over on it.
-    pub fn reconnect(&mut self) -> Result<(), String> {
-        self.reopen()?;
-        self.drain()
-    }
-
-    /// As [`Self::reconnect`], leaving what the driver sends on the new socket unread.
-    pub fn reopen(&mut self) -> Result<(), String> {
-        self.driver.input(
-            value::Time::ZERO,
-            Input::Closed {
-                socket: self.socket,
-                reason: "lost".to_owned(),
-                code: None,
-            },
-        );
-        if let Some(wake) = self.driver.wake() {
-            self.clocked += usize::from(wake.cause == remote::Cause::Reconnect);
-            if let Some(now) = value::Time::decode(wake.at, wake.at) {
-                self.driver.due(now);
-            }
-        }
-        self.socket =
-            connected(&self.driver.effects()).ok_or("the driver did not connect again")?;
-        self.version = (0, 0);
-        self.watching.clear();
-        self.reads.clear();
-        self.input(Input::Connected {
-            socket: self.socket,
-            result: Ok(()),
-        });
-        Ok(())
-    }
-
-    /// The reconnect clock fires, if the driver waits on it.
-    pub fn retry(&mut self) {
-        if let Some(now) = self
-            .driver
-            .wake()
-            .filter(|wake| wake.cause == remote::Cause::Reconnect)
-            .and_then(|wake| value::Time::decode(wake.at, wake.at))
-        {
-            self.clocked += 1;
-            self.driver.due(now);
-        }
     }
 
     /// Answers every push on the wire with `record`, committed at the next transition's time.
@@ -1352,9 +1227,6 @@ impl Deployment {
                 _ => None,
             }));
     }
-
-    /// A handler's refusal of a page's run.
-    pub const REFUSED: &'static str = r#"{"refused":"no","code":"EMBEDDED_INVALID_ARGUMENT"}"#;
 
     /// A page's answer the deployment withholds (docs/spec/sync/pages.yaml, Withheld).
     pub const WITHHELD: &'static str = r#"{"withheld":"no","code":"EMBEDDED_FORBIDDEN"}"#;

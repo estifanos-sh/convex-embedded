@@ -189,10 +189,6 @@ impl Driven {
         self.synced(now);
     }
 
-    pub fn discard(&mut self, page_id: &str) -> remote::RemoteResult<()> {
-        self.driver.discard(&mut self.names, page_id)
-    }
-
     #[must_use]
     pub fn retire(mut self) -> Operations {
         self.driver.retire(&mut self.names)

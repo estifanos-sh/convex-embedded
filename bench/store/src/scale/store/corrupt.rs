@@ -226,7 +226,6 @@ pub struct Recovery {
     pub refused: bool,
     /// Whether the instance that served again opened emptied.
     pub emptied: bool,
-    pub work: lsm::counted::Tally,
 }
 
 pub(super) fn slot(path: &str, name: &str) -> Result<(String, Vec<u8>), StorageError> {
@@ -908,7 +907,6 @@ pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageErro
         flaw,
         &format!("scale-corrupt-{label}-{n}-image"),
     )?;
-    let mut before = storage::FILES.read();
     let (mut opens, mut answered, mut ended) = (1, None, false);
     let mut store = Arc::new(open(&path)?);
     let met = meet(&store, &path, flaw, content)?;
@@ -919,29 +917,12 @@ pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageErro
     if ended {
         store.close_step().ok();
         let ended = store;
-        before = storage::FILES.read();
         store = Arc::new(open(&path)?);
         drop(ended);
         opens += 1;
     }
     let emptied = store.emptied();
     let calls = store.outbox().carry(&[], &[])?.replays;
-    let after = storage::FILES.read();
-    let work =
-        before
-            .iter()
-            .zip(after)
-            .fold(lsm::counted::Tally::default(), |sum, (before, after)| {
-                let done = after.since(*before);
-                lsm::counted::Tally {
-                    writes: sum.writes + done.writes,
-                    bytes: sum.bytes + done.bytes,
-                    syncs: sum.syncs + done.syncs,
-                    reads: sum.reads + done.reads,
-                    fetched: sum.fetched + done.fetched,
-                    ..sum
-                }
-            });
     store.migration().prepare(&notes())?;
     let content = file(&store, 1)?;
     arena(&path)?;
@@ -960,6 +941,5 @@ pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageErro
         applied: carried(&calls, "done"),
         refused,
         emptied,
-        work,
     })
 }

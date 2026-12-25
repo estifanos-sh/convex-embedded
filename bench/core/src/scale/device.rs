@@ -7,11 +7,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
-use binding::{
-    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Reply, Reported, Stand, WatchEdit,
-};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Reply, Reported, Stand};
 use kernel::{Core, Time};
-use value::{Object, Value};
+use value::Value;
 
 use super::driver::SIGNED_OUT;
 
@@ -215,10 +213,6 @@ pub(super) struct Settlement {
 pub(super) struct Publication {
     pub(super) subscribers: Vec<u32>,
     pub(super) answer: Option<CoreAnswer>,
-    pub(super) bytes: Option<u64>,
-    /// The number the subscribers owe a `shown` of, once they show it
-    /// (docs/spec/queries/watches.yaml, Urls).
-    pub(super) owed: Option<u32>,
     /// How many of the core's `identities` it had reported as it published this.
     pub(super) identity: usize,
     /// Each subscriber's watch made as a provider, as it stood when this was published: that
@@ -256,10 +250,6 @@ pub(super) enum Cleared {
 }
 
 impl Driven {
-    pub(super) fn open(pack: &str, path: &Path) -> Result<Self, String> {
-        Self::opened(pack, path, false, &|_| Ok(()))
-    }
-
     /// A core over `pack` at `path`, keeping its sockets and frames when it `plays` the deployment,
     /// its store first handed to `prepare`.
     pub(super) fn opened(
@@ -456,14 +446,6 @@ impl Driven {
         drawn.started(placed.root, Vec::new())
     }
 
-    /// A core opened as [`Self::open`] opens it, its host holding the slot reads it hears in
-    /// `peered`, unanswered (docs/spec/runtime/kernel.yaml, Slotted).
-    pub(super) fn unslotted(pack: &str, path: &Path) -> Result<Self, String> {
-        let (mut driven, root) = Self::prepared(pack, None, path, false, &|_| Ok(()))?;
-        driven.peered = Some(Vec::new());
-        driven.started(root, Vec::new())
-    }
-
     /// A core over `pack` placed at `path`, its manifest read from `manifest` when one is named,
     /// its store laid out for the pack's schema and handed to `prepare`, and the root it installs,
     /// not yet asked.
@@ -491,27 +473,6 @@ impl Driven {
             prepare(&store).map_err(|error| error.to_string())?;
         }
         Ok((Self::core(&db, plays)?, placed.root))
-    }
-
-    /// Answers each socket the core asked for as connected, until it asks for none; drops every
-    /// frame it sent.
-    pub(super) fn connect(&mut self) -> Result<(), String> {
-        loop {
-            let connected: Vec<CoreInput> = std::mem::take(&mut self.wire)
-                .into_iter()
-                .filter_map(|effect| match effect {
-                    CoreEffect::Connect { socket, .. } => Some(CoreInput::Connected {
-                        socket,
-                        failure: None,
-                    }),
-                    _ => None,
-                })
-                .collect();
-            if connected.is_empty() {
-                return Ok(());
-            }
-            self.drive(connected)?;
-        }
     }
 
     fn core(db: &str, plays: bool) -> Result<Self, String> {
@@ -653,11 +614,6 @@ impl Driven {
             woke = true;
         }
         woke
-    }
-
-    /// The turns this core ran and the sync-thread fences it took.
-    pub(super) const fn ran(&self) -> (u32, u64) {
-        (self.step, self.taken)
     }
 
     /// The last call number [`Self::next_call`] handed out.
@@ -931,11 +887,10 @@ impl Driven {
                         answer,
                         edits,
                         puts,
-                        owed,
                         ..
                     } => {
                         publishing = true;
-                        let (answer, bytes) = match (answer, &edits) {
+                        let answer = match (answer, &edits) {
                             (None, Some(edits)) => {
                                 let puts = puts.unwrap_or_default();
                                 let landed = super::edited::apply(
@@ -943,14 +898,9 @@ impl Driven {
                                     edits,
                                     &puts,
                                 )?;
-                                let bytes = carried(edits, &puts);
-                                (Some(CoreAnswer::Returned { value: landed }), Some(bytes))
+                                Some(CoreAnswer::Returned { value: landed })
                             }
-                            (Some(CoreAnswer::Returned { value }), _) => {
-                                let bytes = Some(value.len() as u64);
-                                (Some(CoreAnswer::Returned { value }), bytes)
-                            }
-                            (answer, _) => (answer, None),
+                            (answer, _) => answer,
                         };
                         match &answer {
                             Some(CoreAnswer::Returned { value }) => {
@@ -991,8 +941,6 @@ impl Driven {
                                 subscribers,
                                 recipients,
                                 answer,
-                                bytes,
-                                owed,
                                 identity: identities.len(),
                             });
                         }
@@ -1107,16 +1055,6 @@ impl Driven {
         }
     }
 
-    /// A note inserted offline: its local id, which no settlement maps.
-    pub(super) fn note(&mut self) -> Result<Value, String> {
-        self.call(
-            CallKind::Mutation,
-            "notes:create",
-            &Value::Object(Object::new()),
-        )?
-        .ok_or_else(|| "notes:create did not settle".to_owned())
-    }
-
     /// The host starts replication against the deployment its root names, or stops it.
     pub(super) fn replicate(&mut self, started: bool) -> Result<(), String> {
         let call = self.next_call();
@@ -1208,21 +1146,6 @@ pub(crate) fn request(kind: CallKind, name: &str, args: &Value) -> CallRequest {
     }
 }
 
-pub(super) fn id(note: Value) -> Value {
-    let mut args = Object::new();
-    args.insert("id", note);
-    Value::Object(args)
-}
-
-pub(super) fn watch_args(run: &str, fields: &[(&str, f64)]) -> Value {
-    let mut args = Object::new();
-    args.insert("run", Value::String(run.to_owned()));
-    for (name, number) in fields {
-        args.insert(*name, Value::Float64(*number));
-    }
-    Value::Object(args)
-}
-
 /// A host's answer to a slot read, fill, empty or marker write, its slots kept in `slots`: a
 /// marker it holds none of, for no restore reaches the bench's stores (docs/spec/sync/keys.yaml,
 /// Slot).
@@ -1267,15 +1190,4 @@ pub(super) fn remote_options(root: &str) -> Result<binding::RemoteOptions, Strin
         contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
         label: "Bench".to_owned(),
     })
-}
-
-fn carried(edits: &[WatchEdit], puts: &[u8]) -> u64 {
-    let text: usize = edits
-        .iter()
-        .map(|edit| match edit {
-            WatchEdit::Text { put, .. } => put.len(),
-            _ => 0,
-        })
-        .sum();
-    (puts.len() + text) as u64
 }

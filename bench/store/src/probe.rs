@@ -5,7 +5,7 @@ mod cuts;
 mod driver;
 mod outbox;
 
-pub use cuts::{Cuts, cuts};
+pub use cuts::cuts;
 pub use driver::*;
 pub use outbox::*;
 
