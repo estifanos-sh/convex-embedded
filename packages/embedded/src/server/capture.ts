@@ -596,9 +596,10 @@ export class Capture implements HostedReader {
     id: string,
     current: GenericDocument | null,
     next: GenericDocument,
+    { fields }: Celled,
   ): void {
     if (current === null) return;
-    this.#prior(table, id, current, next);
+    this.#prior(table, id, current, next, fields);
     const readers = this.installation.memberships.get(table);
     if (readers === undefined) return;
     if ([readers.field, readers.audience].some((field) => !Object.is(current[field], next[field])))
@@ -634,17 +635,24 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Audience} */
-  #prior(table: string, id: string, current: GenericDocument, next: GenericDocument): void {
+  #prior(
+    table: string,
+    id: string,
+    current: GenericDocument,
+    next: GenericDocument,
+    fields: readonly string[],
+  ): void {
     for (const { field, audience, validator } of this.installation.sealed.get(table)?.values() ??
       []) {
       const from = current[audience];
       const held = current[field];
       if (typeof from !== "string" || held === undefined) continue;
-      if (Object.is(from, next[audience]) && Value.equal(held, next[field])) continue;
+      const named = fields.includes(audience);
+      if (!named && Object.is(from, next[audience]) && Value.equal(held, next[field])) continue;
       if (!(typeof held === "string" ? Capture.filed(validator) : held instanceof ArrayBuffer))
         continue;
       const digest = this.#hasher.digest(held);
-      const moving = Object.is(from, next[audience]) ? {} : { moving: digest };
+      const moving = named ? { moving: digest } : {};
       this.precede([{ table, rowId: id, field, audience: from, digest, ...moving }]);
     }
   }

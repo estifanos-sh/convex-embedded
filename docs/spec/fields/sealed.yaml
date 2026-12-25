@@ -636,8 +636,8 @@ Image:
     deployment's replay stores each where its run wrote the device's result: an image is stored
     only in a declared sealed field of a keyed audience's row that its run wrote, or whose
     audience it moved, and over stored bytes, rather than the result of a `ctx.open`, only where
-    the run carried them: a sealed argument, or the bytes the field held when the run first moved
-    its row's audience. So a record writes no field the
+    the run carried them: a sealed argument, or the bytes the field held at the run's first write that
+    names the audience field of a row whose audience it moved. So a record writes no field the
     application's handler did not and replaces no value the handler chose, whatever bytes its
     sender has read; any other image is refused `EMBEDDED_REJECTED` `superseded`, writing nothing. Where the row holds
     the result of a `ctx.open` that met other envelopes than the after-image names, an edit having

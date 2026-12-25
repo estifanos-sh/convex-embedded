@@ -516,7 +516,7 @@ export class Recorder extends Capture implements HostedWriter {
     this.envelop(table, id, current, next, rewrite.written);
     this.#rewrote(table, id);
     this.unkeyed(table, id, current, rewrite.presence);
-    this.move(table, id, current, next);
+    this.move(table, id, current, next, rewrite.written);
     if (filed !== undefined) this.#refile(table, id, decodeValue(filed.value));
     this.wrote(table, id, current === null ? undefined : next);
   }
