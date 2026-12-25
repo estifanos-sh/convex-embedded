@@ -9985,7 +9985,7 @@ impl Rooms {
                 .collect()
         };
         for (page, by, id, space) in unheld {
-            if (!self.own(by) || self.ousted(by)) && credits.inserted(by, id.as_str()) {
+            if self.departed(by) && credits.inserted(by, id.as_str()) {
                 parted.insert(page);
                 continue;
             }
@@ -10227,7 +10227,7 @@ impl Rooms {
                 && [text(&space["_id"]), text(&space["embedded"]["lineage"])]
                     .iter()
                     .find_map(|id| self.spaces.get(id))
-                    .is_some_and(|at| self.unslotted(*at) || !self.own(*at) || self.ousted(*at));
+                    .is_some_and(|at| self.unslotted(*at) || self.departed(*at));
             if let Some(held) = unkeyed(&found).filter(|_| !waiting) {
                 self.failed.push((
                     "keyed",
@@ -10413,9 +10413,10 @@ impl Rooms {
                 // docs/spec/storage/outbox.md, Live).
                 let row = made.row.as_ref().and_then(Value::as_str);
                 let parted = !held
-                    && made.made.as_ref().is_some_and(|by| {
-                        (!self.own(by.by) || self.ousted(by.by)) && credits.inserted(by.by, row)
-                    });
+                    && made
+                        .made
+                        .as_ref()
+                        .is_some_and(|by| self.departed(by.by) && credits.inserted(by.by, row));
                 // A split of a block removed elsewhere is refused, and its device keeps the
                 // refusal of both rows it wrote (docs/spec/mutations/revisions.yaml, Archive).
                 !held
@@ -10635,7 +10636,7 @@ impl Rooms {
                 // A block made in a partition its device has left waits for that partition's next
                 // session, and the room's frames show it meanwhile (docs/spec/sync/auth/partitions.yaml,
                 // Unpushed; docs/spec/sync/peers.yaml, Ranked).
-                if made.made.as_ref().is_some_and(|by| !self.own(by.by)) {
+                if made.made.as_ref().is_some_and(|by| self.departed(by.by)) {
                     continue;
                 }
                 for at in 0..DEVICES {
@@ -11425,6 +11426,12 @@ impl Rooms {
             .is_ok_and(|peer| self.world.renewed(&peer.token) == super::token(peer.user))
     }
 
+    /// Whether device `at` has left the partition its account's writes wait in
+    /// (docs/spec/sync/auth/partitions.yaml, Unpushed).
+    fn departed(&self, at: usize) -> bool {
+        !self.own(at) || self.ousted(at)
+    }
+
     /// Whether device `at` is its account's first device, the one whose screens share its spaces
     /// and change roles in them: the world keeps one account's invites, joins and asked roles
     /// once.
@@ -11664,7 +11671,7 @@ impl Rooms {
         let unpushed: BTreeSet<&str> = self
             .blocks
             .iter()
-            .filter(|block| block.made.as_ref().is_some_and(|by| !self.own(by.by)))
+            .filter(|block| block.made.as_ref().is_some_and(|by| self.departed(by.by)))
             .map(|block| block.key.as_str())
             .filter(|key| !rows.iter().any(|row| row["key"].as_str() == Some(key)))
             .collect();
