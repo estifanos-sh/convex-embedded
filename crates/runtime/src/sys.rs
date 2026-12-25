@@ -200,42 +200,7 @@ unsafe extern "C" {
     pub(crate) fn JS_GetAnyOpaque(obj: JSValue, class_id: *mut JSClassID) -> *mut c_void;
 }
 
-/// docs/spec/runtime/engine.yaml, Declared
-#[cfg(feature = "counters")]
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Memory {
-    pub malloc_size: i64,
-    pub malloc_limit: i64,
-    pub memory_used_size: i64,
-    pub malloc_count: i64,
-    pub memory_used_count: i64,
-    pub atom_count: i64,
-    pub atom_size: i64,
-    pub str_count: i64,
-    pub str_size: i64,
-    pub obj_count: i64,
-    pub obj_size: i64,
-    pub prop_count: i64,
-    pub prop_size: i64,
-    pub shape_count: i64,
-    pub shape_size: i64,
-    pub js_func_count: i64,
-    pub js_func_size: i64,
-    pub js_func_code_size: i64,
-    pub js_func_pc2line_count: i64,
-    pub js_func_pc2line_size: i64,
-    pub c_func_count: i64,
-    pub array_count: i64,
-    pub fast_array_count: i64,
-    pub fast_array_elements: i64,
-    pub binary_object_count: i64,
-    pub binary_object_size: i64,
-}
-
 unsafe extern "C" {
-    #[cfg(feature = "counters")]
-    pub(crate) fn JS_ComputeMemoryUsage(rt: *mut JSRuntime, s: *mut Memory);
     #[cfg(feature = "compile")]
     pub(crate) fn JS_NewRuntime() -> *mut JSRuntime;
     pub(crate) fn JS_NewRuntime2(

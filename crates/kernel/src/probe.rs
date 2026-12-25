@@ -3,13 +3,6 @@
 use super::{ClientState, Core};
 
 impl Core {
-    /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/sync/sealer.yaml, Needed
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn unstood(&self) -> u64 {
-        self.unstood
-    }
-
     /// docs/spec/sync/sealer.yaml, Needed
     #[cfg(feature = "counters")]
     pub(super) fn stood(&mut self) {
@@ -182,40 +175,6 @@ impl Core {
             .collect()
     }
 
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn scope_written(&self) -> u64 {
-        self.watches.written()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn watch_bounded(&self) -> u64 {
-        self.watches.owed_bounds()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn watch_closed(&self) -> u64 {
-        self.watches.closed_ends()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn based_runs(&self) -> u64 {
-        self.watches.based_runs()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn watch_runs(&self) -> u64 {
-        self.watches.runs()
-    }
-
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
@@ -265,46 +224,11 @@ impl Core {
             .is_some_and(|handlers| handlers.seals(name, args))
     }
 
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn debt_visits(&self) -> u64 {
-        self.outbox.fan.visits()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn call_visits(&self) -> u64 {
-        self.calls.visits()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn recall_visits(&self) -> u64 {
-        self.calls.recalls()
-    }
-
     /// docs/spec/runtime/kernel.yaml, Gauged, Gated
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn ungranted(&self) -> u64 {
         self.calls.ungranted()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged, Gated
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn providers_examined(&self) -> u64 {
-        self.calls.examined()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged, Gated
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn unordered(&self) -> u64 {
-        self.calls.unordered()
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
@@ -316,36 +240,5 @@ impl Core {
             ClientState::Active(_) => (0, misnamed),
             ClientState::Idle(_) => (names, misnamed),
         }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn client_looks(&self) -> u64 {
-        match &self.client {
-            ClientState::Active(client) => client.looks(),
-            ClientState::Idle(_) => 0,
-        }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn watch_kept_visits(&self) -> u64 {
-        self.watches.kept_visits()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn watch_kept_rows(&self) -> u64 {
-        self.watches.kept_rows()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn sessions(&self) -> u64 {
-        self.replication.sessions()
     }
 }

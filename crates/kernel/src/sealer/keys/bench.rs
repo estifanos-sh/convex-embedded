@@ -2,7 +2,7 @@
 
 use super::{
     BTreeMap, Code, Digest, Entropy, Entry, Failure, Hex, KeyringEntry, KeyringsHeld, Keys, Log,
-    Moved, Object, Op, Owed, Read, Unopened, Value, Wanted, bytes_of,
+    Moved, Object, Op, Owed, Read, Unopened, Value, bytes_of,
 };
 use storage::EmbeddedStore;
 
@@ -132,115 +132,6 @@ impl Bench {
         self.keys.deleted(audience.0, audience.1, user, member, 0);
     }
 
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub fn own(&mut self, envelope: &[u8]) -> Option<(String, String)> {
-        let under = seal::sealed_under(envelope).ok()?;
-        self.keys.own(under.generation, under.handle)
-    }
-
-    /// docs/spec/sync/peers.yaml, Keyrings
-    pub fn tipping(rings: u64) -> Result<KeyringsHeld, String> {
-        use seal::layout::{Kind, Member, Name};
-        let fail = |error: seal::SealError| error.to_string();
-        let (device, public) = signer([71; 32]).map_err(fail)?;
-        let mut held = KeyringsHeld::default();
-        for at in 0..rings {
-            let root = Op::Root {
-                name: Name::Row {
-                    table: "spaces".to_owned(),
-                    row: at.to_string(),
-                    keyed: true,
-                },
-                member: Member {
-                    kind: Kind::Account,
-                    key: [7; 32],
-                },
-                public: None,
-            };
-            let first = Entry::signed(&device, [0; 32], None, root).map_err(fail)?;
-            let digest = first.digest().map_err(fail)?;
-            let mut id = [0; 16];
-            id[8..].copy_from_slice(&at.to_be_bytes());
-            let keyed = Op::Key {
-                id,
-                recipient: public.clone(),
-                members: [0; 32],
-                prev: None,
-            };
-            let second = Entry::signed(&device, digest, None, keyed).map_err(fail)?;
-            held.logs.push((
-                digest,
-                [first, second]
-                    .iter()
-                    .map(|entry| KeyringEntry {
-                        bytes: super::encoded(entry, Entry::encode),
-                        recipients: Vec::new(),
-                    })
-                    .collect(),
-            ));
-            held.wraps.push(storage::KeyringWrap {
-                root: digest,
-                key: id,
-                member: [7; 32],
-                recipient: [7; 32],
-                bytes: vec![1],
-            });
-            held.senders.push(storage::KeyringSender {
-                root: digest,
-                key: id,
-                sender: at.to_string(),
-                bytes: at.to_be_bytes().to_vec(),
-            });
-        }
-        Ok(held)
-    }
-
-    /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/sealer.yaml, Counted
-    pub fn tipped(store: &EmbeddedStore) -> Result<u64, String> {
-        let keys = tipper()?;
-        let before = super::tips::TIPPED.load(std::sync::atomic::Ordering::Relaxed);
-        crate::broken::stepped(store, |step| {
-            let mut far = Vec::new();
-            for (root, _) in step.keyrings().held(&keys.partition)?.logs {
-                far.extend(keys.tip(step, &root)?.map(|mut tip| {
-                    tip.length -= 1;
-                    tip
-                }));
-            }
-            keys.lacks(step, &far).map(|_| ())
-        })
-        .map_err(|error| error.to_string())?;
-        Ok(super::tips::TIPPED.load(std::sync::atomic::Ordering::Relaxed) - before)
-    }
-
-    /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/principles.yaml, Cost
-    pub fn ranged(store: &EmbeddedStore) -> Result<u64, String> {
-        let keys = tipper()?;
-        let roots: Vec<[u8; 32]> =
-            crate::broken::stepped(store, |step| step.keyrings().held(&keys.partition))
-                .map_err(|error| error.to_string())?
-                .logs
-                .into_iter()
-                .map(|(root, _)| root)
-                .collect();
-        let far = [remote::link::senders::Range {
-            depth: 0,
-            prefix: [0; 16],
-            count: 0,
-            sum: [0; 16],
-        }];
-        let before = storage::RINGED.load(std::sync::atomic::Ordering::Relaxed);
-        crate::broken::stepped(store, |step| {
-            for root in &roots {
-                keys.ranged(step, root, &far)?;
-            }
-            Ok(())
-        })
-        .map_err(|error| error.to_string())?;
-        Ok(storage::RINGED.load(std::sync::atomic::Ordering::Relaxed) - before)
-    }
-
     /// docs/spec/sync/sealer.yaml, Asked, Counted
     #[must_use]
     pub fn paged(pages: u64) -> [u64; 2] {
@@ -345,13 +236,6 @@ impl Bench {
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub const fn visited(&self) -> [u64; 3] {
-        let counted = self.keys.counted;
-        [counted.walked, counted.scanned, counted.restaled]
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
     pub fn open(
         &mut self,
         audience: (&str, &str),
@@ -435,24 +319,6 @@ impl Bench {
     #[must_use]
     pub const fn leaned(&self) -> u64 {
         self.keys.counted.leaned
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub const fn pruned(&self) -> u64 {
-        self.keys.counted.pruned
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub const fn owing(&self) -> u64 {
-        self.keys.counted.owing
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub const fn unminting(&self) -> u64 {
-        self.keys.counted.unminting
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -559,11 +425,6 @@ impl Bench {
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
-    pub fn deliver(&mut self, audience: (&str, &str), user: &str, member: &str) {
-        self.keys.delivered(audience.0, audience.1, user, member);
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
     pub fn remove(&mut self, audience: (&str, &str), user: &str) -> Result<bool, String> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         let owed = Owed {
@@ -583,23 +444,6 @@ impl Bench {
             .map_err(|error| error.to_string())
     }
 
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub fn request(&self) -> Option<String> {
-        match self.keys.status(true) {
-            Read::Held(status) => status.request,
-            Read::Unloaded | Read::Unheld | Read::Refused(_) => None,
-        }
-    }
-
-    /// docs/spec/sync/keys.yaml, Unlocked
-    pub fn held_out_of_reach(&mut self) -> (bool, bool) {
-        (
-            matches!(self.keys.status(false), Read::Held(_)),
-            matches!(self.keys.devices(false), Read::Held(_)),
-        )
-    }
-
     /// docs/spec/sync/keys.yaml, Trusted
     pub fn pay(&mut self) -> Result<bool, String> {
         self.keys
@@ -611,12 +455,6 @@ impl Bench {
     #[must_use]
     pub fn shown(&self) -> Option<[u8; seal::CODE]> {
         self.keys.shown().map(|code| *code.bytes())
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub const fn reappended(&self) -> (u64, [u64; 6]) {
-        (self.keys.counted.reappended, self.keys.counted.dropped)
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -645,35 +483,6 @@ impl Bench {
     #[must_use]
     pub fn owed(&self) -> usize {
         self.keys.owed.len()
-    }
-
-    /// docs/spec/sync/sealer.yaml, Owes, Counted
-    #[must_use]
-    pub const fn imaged(&self) -> u64 {
-        self.keys.counted.imaged
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn queued(
-        &mut self,
-        store: &EmbeddedStore,
-        table: &str,
-        field: &str,
-        audience: (&str, &str),
-    ) {
-        let readers = BTreeMap::from([(
-            table.to_owned(),
-            crate::sealer::Readers {
-                field: field.to_owned(),
-                audience: audience.0.to_owned(),
-                table: audience.1.to_owned(),
-                verified: false,
-            },
-        )]);
-        let keys = &mut self.keys;
-        let _queued = crate::broken::stepped(store, |step| {
-            crate::sealer::queued((&readers, &BTreeMap::new()), step, keys)
-        });
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
@@ -878,16 +687,11 @@ impl Bench {
     }
 
     /// docs/spec/sync/keys.yaml, Borne
-    pub fn caught(&mut self, store: &EmbeddedStore, owes: &[&str]) -> Result<(), String> {
+    pub(crate) fn caught(&mut self, store: &EmbeddedStore, owes: &[&str]) -> Result<(), String> {
         let queue = &mut self.queue;
         let owes = |table: &str| owes.contains(&table);
         crate::broken::stepped(store, |step| queue.caught(step, (&|_| false, &owes)))
             .map_err(|error| error.to_string())
-    }
-
-    /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
-    pub fn settled(&mut self, seq: i64) {
-        self.queue.settled(seq, Some(&mut self.keys));
     }
 
     /// docs/spec/sync/keys.yaml, Borne
@@ -917,15 +721,6 @@ impl Bench {
         let handed = self.keys.seats_since(self.seen.as_ref()).contains(&name);
         self.seen = Some(self.keys.seen(0));
         handed
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn directory(&mut self, user: &str, roots: &[[u8; 32]]) {
-        self.keys
-            .users
-            .insert(user.to_owned(), Some(roots.to_vec()));
-        self.keys.named.insert(user.to_owned());
-        self.keys.pin();
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -971,11 +766,6 @@ impl Bench {
     }
 
     /// docs/spec/sync/keys.yaml, Linked; docs/spec/sync/sealer.yaml, Counted
-    pub fn move_holdings(&mut self) {
-        let _ = &mut *self.keys.holdings;
-    }
-
-    /// docs/spec/sync/keys.yaml, Linked; docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub fn opens(&self) -> u64 {
         self.keys.opens.get()
@@ -989,18 +779,12 @@ impl Bench {
 
     /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
-    pub fn scanned(&self) -> u64 {
-        self.keys.scanned.get()
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
     pub fn state(&self) -> Option<Stated> {
         self.state_when(true).ok().flatten()
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
-    pub fn state_when(&self, answerable: bool) -> Result<Option<Stated>, Failure> {
+    pub(crate) fn state_when(&self, answerable: bool) -> Result<Option<Stated>, Failure> {
         match self.keys.status(answerable) {
             Read::Held(status) => Ok(Some((
                 status.unlocked,
@@ -1015,42 +799,6 @@ impl Bench {
             )),
             Read::Refused(failure) => Err(failure),
         }
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub const fn adopted(&self) -> u64 {
-        self.keys.counted.adopted
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    #[must_use]
-    pub const fn restatements(&self) -> u64 {
-        self.keys.restatements()
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn slot(&mut self) -> Option<&'static str> {
-        self.keys.recovery_wanted().map(|wanted| match wanted {
-            Wanted::Mint(_) => "mint",
-            Wanted::Show(_) => "show",
-            Wanted::Renew(_) => "renew",
-            Wanted::Leave => "leave",
-        })
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn slotted(&mut self, root: &Digest, code: Option<[u8; seal::CODE]>) {
-        let code = code.map(Code::new);
-        if let Some(code) = &code {
-            self.keys.recover(root, code);
-        }
-        self.keys.slotted(root, code.as_ref());
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn left(&mut self) {
-        self.keys.left(Ok(()));
     }
 
     /// docs/spec/sync/keys.yaml, Held, Split
@@ -1070,16 +818,6 @@ impl Bench {
                     .collect()
             })
     }
-}
-
-/// docs/spec/sync/sealer.yaml, Counted
-/// docs/spec/sync/sealer.yaml, Asked
-fn tipper() -> Result<Keys, String> {
-    Ok(Keys::new(
-        "bench".to_owned(),
-        "bench".to_owned(),
-        seal::Device::new(&[72; 32]).map_err(|error| error.to_string())?,
-    ))
 }
 
 fn ahead(pages: u64) -> (u64, super::paged::Paged) {

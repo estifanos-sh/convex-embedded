@@ -72,13 +72,13 @@ pub static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 pub static RINGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/principles.yaml, Cost
 #[cfg(feature = "counters")]
-pub static HOSTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static HOSTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/principles.yaml, Cost
 #[cfg(feature = "counters")]
-pub static REBOUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static REBOUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/principles.yaml, Cost
 #[cfg(feature = "counters")]
-pub static FILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static FILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/sync/pages.yaml, Unchanged
 #[cfg(feature = "counters")]
 pub static HELD_COMPARED: [std::sync::atomic::AtomicU64; 4] = [
@@ -91,22 +91,22 @@ pub static HELD_COMPARED: [std::sync::atomic::AtomicU64; 4] = [
 pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/search/cost.yaml, Search
 #[cfg(feature = "counters")]
-pub static SEARCHED: [std::sync::atomic::AtomicU64; 2] = [
+pub(crate) static SEARCHED: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
 /// docs/spec/sync/peers.yaml, Superseded
 #[cfg(feature = "counters")]
-pub static FRAMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static FRAMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/runtime/limits/documents.yaml, Measured
 #[cfg(feature = "counters")]
-pub static FETCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static FETCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/runtime/limits/documents.yaml, Measured
 #[cfg(feature = "counters")]
-pub static PENDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static PENDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/runtime/limits/documents.yaml, Measured
 #[cfg(feature = "counters")]
-pub static KEYED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static KEYED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]
 thread_local! {
     /// docs/spec/storage/layout.md, `OriginLog`
@@ -125,9 +125,9 @@ struct Visit {
 
 /// docs/spec/storage/layout.md, `OriginLog`
 #[cfg(feature = "counters")]
-pub struct Walked {
-    pub walks: u64,
-    pub most: u64,
+pub(crate) struct Walked {
+    pub(crate) walks: u64,
+    pub(crate) most: u64,
     pub named: u64,
     open: Option<Visit>,
 }
@@ -163,20 +163,9 @@ impl Walked {
             }
         });
     }
-
-    #[must_use]
-    pub fn take() -> (u64, u64, u64) {
-        WALKED.with_borrow_mut(|walked| {
-            let taken = (walked.walks, walked.most, walked.named);
-            walked.walks = 0;
-            walked.most = 0;
-            walked.named = 0;
-            taken
-        })
-    }
 }
 #[cfg(feature = "counters")]
-pub static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/search/cost.yaml, Write
 #[cfg(feature = "counters")]
 pub static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

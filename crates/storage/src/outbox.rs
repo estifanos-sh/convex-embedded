@@ -58,7 +58,7 @@ const STORE: u8 = 0x80;
 const BATCH: u8 = 0x81;
 /// docs/spec/storage/outbox.md, Records
 const RECORD: usize = 5;
-pub const MAGIC: &[u8; 8] = b"CEOUTBOX";
+pub(crate) const MAGIC: &[u8; 8] = b"CEOUTBOX";
 /// docs/spec/storage/outbox.md, Version
 pub const HEADER: usize = 36;
 /// docs/spec/storage/outbox.md, Version
@@ -181,7 +181,7 @@ enum Shut {
     Closed { end: u64 },
 }
 
-pub fn checksum(bytes: &[u8]) -> u32 {
+pub(crate) fn checksum(bytes: &[u8]) -> u32 {
     lsm::checksum(bytes)
 }
 
@@ -197,7 +197,7 @@ pub fn unreadable(detail: &str) -> StorageError {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-pub fn oversized() -> StorageError {
+pub(crate) fn oversized() -> StorageError {
     StorageError::Outbox("a frame is past the 4 GiB a frame's length holds".to_owned())
 }
 
@@ -323,7 +323,7 @@ pub enum Frame {
 /// docs/spec/storage/outbox.md, Coded; docs/spec/mutations/scheduler.yaml, Allocated
 #[derive(Clone, Default)]
 pub struct Allocated {
-    pub uploads: u32,
+    pub(crate) uploads: u32,
     pub schedules: Vec<crate::types::ScheduledJob>,
 }
 
@@ -754,13 +754,13 @@ pub(crate) fn framed_of(table: &str, id: &str) -> Result<(String, u64, u64), Sto
 }
 
 /// docs/spec/storage/outbox.md, Kept, Records
-pub struct ItemRecord {
+pub(crate) struct ItemRecord {
     out: value::Writer<'static>,
 }
 
 impl ItemRecord {
     #[must_use]
-    pub fn new(identity: &str) -> Self {
+    pub(crate) fn new(identity: &str) -> Self {
         let mut out = value::Writer::new();
         out.str(identity);
         Self { out }
@@ -777,45 +777,45 @@ impl ItemRecord {
         }
     }
 
-    pub fn row(&mut self, table: &str, id: &str, created: f64, fields: &[u8]) {
+    pub(crate) fn row(&mut self, table: &str, id: &str, created: f64, fields: &[u8]) {
         self.key(ROW, table, id);
         self.out.f64(created);
         self.out.bytes(fields);
     }
 
-    pub fn gone(&mut self, table: &str, id: &str) {
+    pub(crate) fn gone(&mut self, table: &str, id: &str) {
         self.key(GONE, table, id);
     }
 
     /// docs/spec/mutations/revisions.yaml, Kept
-    pub fn rejected(&mut self, id: &str, created: f64, fields: &[u8]) {
+    pub(crate) fn rejected(&mut self, id: &str, created: f64, fields: &[u8]) {
         self.key(REJECTED, "", id);
         self.out.f64(created);
         self.out.bytes(fields);
     }
 
-    pub fn retracted(&mut self, id: &str) {
+    pub(crate) fn retracted(&mut self, id: &str) {
         self.key(RETRACTED, "", id);
     }
 
     /// docs/spec/mutations/scheduler.yaml, Ended
-    pub fn job(&mut self, id: &str, fields: &[u8]) {
+    pub(crate) fn job(&mut self, id: &str, fields: &[u8]) {
         self.key(JOB, crate::keyspace::schedules::SCHEDULED_FUNCTIONS, id);
         self.out.bytes(fields);
     }
 
     /// docs/spec/sync/peers.yaml, Forked
-    pub fn framed(&mut self, (room, author, turn): (&str, u64, u64), record: &[u8]) {
+    pub(crate) fn framed(&mut self, (room, author, turn): (&str, u64, u64), record: &[u8]) {
         self.key(FRAME, &framed_table(room), &framed_id(author, turn));
         self.out.bytes(&tagged(&mut |out| out.bytes(record)));
     }
 
-    pub fn unframed(&mut self, (room, author, turn): (&str, u64, u64)) {
+    pub(crate) fn unframed(&mut self, (room, author, turn): (&str, u64, u64)) {
         self.key(UNFRAMED, &framed_table(room), &framed_id(author, turn));
     }
 
     /// docs/spec/sync/peers.yaml, Headed
-    pub fn pushed(&mut self, mutation_id: &str, frames: &[crate::room::Pushed]) {
+    pub(crate) fn pushed(&mut self, mutation_id: &str, frames: &[crate::room::Pushed]) {
         let mut roomed: std::collections::BTreeMap<&str, Vec<crate::room::Pushed>> =
             std::collections::BTreeMap::new();
         for frame in frames {
@@ -835,12 +835,12 @@ impl ItemRecord {
         }));
     }
 
-    pub fn unpushed(&mut self, mutation_id: &str) {
+    pub(crate) fn unpushed(&mut self, mutation_id: &str) {
         self.key(UNPUSHED, PUSHES, mutation_id);
     }
 
     #[must_use]
-    pub fn finish(self) -> Vec<u8> {
+    pub(crate) fn finish(self) -> Vec<u8> {
         self.out.finish()
     }
 }
@@ -1835,7 +1835,7 @@ impl Keep {
 }
 
 /// docs/spec/storage/outbox.md, Items
-pub fn gone_payload(identity: &str, table: &str, id: &str, out: &mut String) {
+pub(crate) fn gone_payload(identity: &str, table: &str, id: &str, out: &mut String) {
     out.push_str("{\"gone\":[");
     json::write_text(table, out);
     out.push(',');
@@ -1897,7 +1897,7 @@ fn bytes_of(raw: &json::Raw) -> Result<Vec<u8>, StorageError> {
 }
 
 /// docs/spec/storage/outbox.md, Items
-pub fn valued_payload(
+pub(crate) fn valued_payload(
     (kind, identity): (&str, &str),
     id: &str,
     out: &mut String,
@@ -1915,7 +1915,7 @@ pub fn valued_payload(
 }
 
 /// docs/spec/storage/outbox.md, Items
-pub fn retracted_payload(identity: &str, id: &str, out: &mut String) {
+pub(crate) fn retracted_payload(identity: &str, id: &str, out: &mut String) {
     out.push_str("{\"retracted\":");
     json::write_text(id, out);
     out.push_str(",\"identity\":");
@@ -1923,7 +1923,7 @@ pub fn retracted_payload(identity: &str, id: &str, out: &mut String) {
     out.push('}');
 }
 
-pub fn row_payload(
+pub(crate) fn row_payload(
     identity: &str,
     table: &str,
     id: &str,
@@ -3639,7 +3639,7 @@ pub struct Outbox {
     /// docs/spec/storage/outbox.md, Compact
     behind: Behind,
     /// docs/spec/storage/outbox.md, Compact
-    pub compaction: Compaction,
+    pub(crate) compaction: Compaction,
     /// docs/spec/storage/outbox.md, Synced
     durability: Durability,
     /// docs/spec/storage/durability.md, Asked
@@ -3995,7 +3995,7 @@ pub enum Handoff {
 
 /// docs/spec/storage/outbox.md, Compact
 #[derive(Default)]
-pub enum Compaction {
+pub(crate) enum Compaction {
     #[default]
     Idle,
     Rows(Box<Reread>),
@@ -4014,7 +4014,7 @@ impl Compaction {
 }
 
 /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Index
-pub struct Reread {
+pub(crate) struct Reread {
     index: Index,
     reader: Reader,
     pace: Pace,
@@ -4046,7 +4046,7 @@ impl Pace {
 }
 
 /// docs/spec/storage/outbox.md, Compact
-pub struct Region {
+pub(crate) struct Region {
     kept: Kept,
     /// docs/spec/storage/outbox.md, Kept
     items: Vec<(String, Spot)>,
@@ -4901,7 +4901,7 @@ impl Outbox {
     }
 
     /// docs/spec/storage/durability.md, Fence
-    pub fn synced(&mut self) -> Result<(), StorageError> {
+    pub(crate) fn synced(&mut self) -> Result<(), StorageError> {
         self.durability = self.durability.laid(self.epoch);
         self.sync()
     }
@@ -5098,7 +5098,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Rot
     #[cfg(feature = "counters")]
-    pub fn rot_base(&mut self) -> Result<bool, StorageError> {
+    pub(crate) fn rot_base(&mut self) -> Result<bool, StorageError> {
         self.sync()?;
         let Some(at) = self.rows()?.stood.iter().map(|stood| stood.spot.at).min() else {
             return Ok(false);
@@ -5132,11 +5132,10 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Frame, Records, Coded
     #[cfg(feature = "counters")]
-    pub fn anatomy(&mut self) -> Result<Anatomy, StorageError> {
+    pub(crate) fn anatomy(&mut self) -> Result<Anatomy, StorageError> {
         self.sync()?;
         let mut anatomy = Anatomy {
             file: self.end,
-            batched: self.index.batched,
             live: self.index.live(),
             dead: self.index.dead,
             ..Anatomy::default()
@@ -5170,13 +5169,13 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Live
     #[cfg(feature = "counters")]
-    pub fn watch(&mut self) {
+    pub(crate) fn watch(&mut self) {
         self.journal = Journal::On(Changed::default());
     }
 
     /// docs/spec/storage/outbox.md, Live
     #[cfg(feature = "counters")]
-    pub fn drained(&mut self) -> Option<Changed> {
+    pub(crate) fn drained(&mut self) -> Option<Changed> {
         match &mut self.journal {
             Journal::Off => None,
             Journal::On(changed) => Some(std::mem::take(changed)),
@@ -5272,7 +5271,7 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Compact
-    pub fn tidy(&mut self) -> Result<(), StorageError> {
+    pub(crate) fn tidy(&mut self) -> Result<(), StorageError> {
         if self.end == 0 || self.other.left() {
             return Ok(());
         }
@@ -6893,7 +6892,7 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Parked
-    pub fn put_back(&mut self, identity: &str) -> Result<Vec<(String, bool)>, StorageError> {
+    pub(crate) fn put_back(&mut self, identity: &str) -> Result<Vec<(String, bool)>, StorageError> {
         Ok(self
             .rows()?
             .calls
@@ -6999,7 +6998,7 @@ pub enum Outcome {
 
 /// docs/spec/storage/outbox.md, Refused
 #[must_use]
-pub fn signed_in((issuer, subject): &(String, String)) -> String {
+pub(crate) fn signed_in((issuer, subject): &(String, String)) -> String {
     format!("{}|{issuer}|{subject}", issuer.len())
 }
 
@@ -7022,7 +7021,7 @@ pub struct Claim {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sealed {
     /// docs/spec/storage/outbox.md, Coded
-    pub image: usize,
+    pub(crate) image: usize,
     pub field: String,
     pub reads: Vec<[u8; 32]>,
 }
@@ -7067,7 +7066,7 @@ impl Carried {
     }
 
     /// docs/spec/fields/sealed.yaml, Image; docs/spec/storage/outbox.md, Replay
-    pub fn sealed_images(&self) -> Result<Vec<SealedImage>, StorageError> {
+    pub(crate) fn sealed_images(&self) -> Result<Vec<SealedImage>, StorageError> {
         self.sealed
             .iter()
             .map(|each| match self.images.get(each.image) {
@@ -7183,15 +7182,14 @@ impl Claim {
 #[derive(Default, Debug)]
 pub struct Anatomy {
     pub file: u64,
-    pub frames: u64,
+    pub(crate) frames: u64,
     pub sealing: u64,
-    pub heads: u64,
-    pub kinds: std::collections::BTreeMap<u8, u64>,
+    pub(crate) heads: u64,
+    pub(crate) kinds: std::collections::BTreeMap<u8, u64>,
     pub calls: u64,
-    pub batched: u64,
     pub live: u64,
     pub dead: u64,
-    pub parts: std::collections::BTreeMap<&'static str, u64>,
+    pub(crate) parts: std::collections::BTreeMap<&'static str, u64>,
 }
 
 /// docs/spec/storage/outbox.md, Live

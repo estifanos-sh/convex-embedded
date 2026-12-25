@@ -643,11 +643,6 @@ impl Driver {
         self.engine.uncache();
     }
 
-    #[cfg(feature = "counters")]
-    pub(crate) fn memory(&self) -> Result<[u64; 7], lsm::Error> {
-        self.engine.resident()
-    }
-
     pub fn counters(&self) -> lsm::Counters {
         self.engine.counters()
     }
@@ -978,12 +973,6 @@ impl Driver {
     /// docs/spec/storage/segments.md, Admission
     pub fn hold_close(&self) {
         self.engine.hold_close();
-    }
-
-    /// docs/spec/storage/segments.md, Admission
-    #[cfg(feature = "counters")]
-    pub(crate) fn close_held(&self) -> usize {
-        self.engine.held_blocks()
     }
 
     pub fn close_step(&self, durable: bool) -> Result<bool, StorageError> {
@@ -1578,7 +1567,7 @@ impl Driver {
         self.engine.snapshot().map_err(|error| self.failed(error))
     }
 
-    pub fn pinned(&self) -> Result<(lsm::Transaction, Option<u64>), StorageError> {
+    pub(crate) fn pinned(&self) -> Result<(lsm::Transaction, Option<u64>), StorageError> {
         let stamp = self.kept.lock().stamp();
         Ok((self.snapshot()?, stamp))
     }

@@ -1016,28 +1016,6 @@ impl Documents<'_, '_> {
         Ok(())
     }
 
-    /// docs/spec/storage/end.md, Corrupt
-    #[cfg(feature = "counters")]
-    pub(crate) fn remake(
-        &mut self,
-        id: &str,
-        edit: &mut dyn FnMut(Option<Vec<u8>>) -> Option<Vec<u8>>,
-    ) -> Result<(), StorageError> {
-        let prefix = self
-            .partition(true)?
-            .ok_or_else(|| decoded("a partition"))?;
-        let row = self.row_key(&prefix, id);
-        self.keys.done(prefix.into());
-        let mut held = None;
-        self.keys
-            .read_with(row.clone(), &mut |value| held = Some(value.to_vec()))?;
-        match edit(held) {
-            Some(value) => self.keys.write(row, value),
-            None => self.keys.delete(row),
-        }
-        Ok(())
-    }
-
     pub(crate) fn has(&mut self, id: &str) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);

@@ -142,12 +142,6 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_owed(place))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Spent
-    #[cfg(feature = "counters")]
-    pub fn spent(&self, place: &FieldPlace) -> Result<Vec<(Writer, u64)>, StorageError> {
-        self.store.read(|txn| txn.fields_spent(place))
-    }
-
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
@@ -172,17 +166,6 @@ impl Fields<'_> {
             txn.fields_unfollowed_all();
             Ok(())
         })
-    }
-
-    #[cfg(feature = "counters")]
-    pub fn work(&self, place: &FieldPlace) -> Result<sequence::fold::Work, StorageError> {
-        self.store.read(|txn| txn.fields_work(place))
-    }
-
-    /// docs/spec/fields/log.yaml, Unrendered
-    #[cfg(feature = "counters")]
-    pub fn window(&self, place: &FieldPlace) -> Result<(u64, bool), StorageError> {
-        self.store.read(|txn| txn.fields_window_held(place))
     }
 
     #[cfg(feature = "counters")]

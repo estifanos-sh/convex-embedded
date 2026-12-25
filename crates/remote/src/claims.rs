@@ -194,11 +194,4 @@ impl Claims {
         }
         self.ranked.last_key_value().map(|(_, provider)| *provider)
     }
-
-    /// docs/spec/sync/link.yaml, Counted
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn visits(&self) -> u64 {
-        self.visits
-    }
 }

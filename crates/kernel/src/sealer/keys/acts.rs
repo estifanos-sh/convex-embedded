@@ -1586,12 +1586,6 @@ impl Keys {
         std::mem::replace(&mut self.heard, self.restatements) != self.restatements
     }
 
-    /// docs/spec/sync/sealer.yaml, Restated
-    #[cfg(feature = "counters")]
-    pub(crate) const fn restatements(&self) -> u64 {
-        self.restatements
-    }
-
     /// docs/spec/sync/keys.yaml, Leave
     pub(crate) fn leaving(&self) -> bool {
         matches!(

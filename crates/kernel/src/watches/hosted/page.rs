@@ -255,21 +255,6 @@ impl Watches {
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) const fn written(&self) -> u64 {
-        self.hosts.written
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) const fn owed_bounds(&self) -> u64 {
-        self.hosts.bounded
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) const fn closed_ends(&self) -> u64 {
-        self.hosts.closed
-    }
-
-    #[cfg(feature = "counters")]
     pub(in super::super) fn closing(&mut self, pins: &Pins) {
         let ends = pins.from.len() + pins.bounds.len();
         self.hosts.closed += u64::try_from(ends).unwrap_or(u64::MAX);

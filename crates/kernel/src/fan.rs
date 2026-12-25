@@ -375,12 +375,6 @@ impl Fan {
         Some(!self.shared.get(&watch)?.hosted.is_empty())
     }
 
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    pub(crate) const fn visits(&self) -> u64 {
-        self.visits
-    }
-
     /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn forget(&mut self, subscriber: u32) -> Option<(u32, i64)> {
         let watch = self.subscribers.get(&subscriber)?.watch;

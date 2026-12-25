@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::dir::Dir;
 
 #[cfg(feature = "counters")]
-pub const ARC: usize = 2 * size_of::<usize>();
+pub(crate) const ARC: usize = 2 * size_of::<usize>();
 
 pub trait Slab<T>: Clone + Default + Index<usize, Output = T> + IndexMut<usize> {
     fn one(value: T) -> Self;

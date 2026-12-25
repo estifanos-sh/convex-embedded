@@ -217,7 +217,7 @@ pub struct Chars {
     /// docs/spec/fields/log.yaml, Reseeded
     pub control: Option<Version>,
     #[cfg(feature = "counters")]
-    pub controls: Controls,
+    pub(crate) controls: Controls,
 }
 
 impl Chars {

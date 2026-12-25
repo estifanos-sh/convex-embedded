@@ -28,8 +28,6 @@ use keys::{Keys, Lacked, Unopened};
 pub(crate) use keys::{Listed, Moved, Read, Seated, Status, Unverified, Wanted};
 #[cfg(feature = "counters")]
 pub use queue::Carriers;
-#[cfg(feature = "counters")]
-pub use unsent::Resent;
 use unsent::Unsent;
 
 /// docs/spec/sync/keys.yaml, Invited
@@ -3831,29 +3829,6 @@ pub(crate) fn resolved(
         }
     }
     Ok(resolved)
-}
-
-/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/sealed.yaml, Opened
-#[cfg(feature = "counters")]
-pub struct Placer(Sealer);
-
-#[cfg(feature = "counters")]
-impl Placer {
-    /// docs/spec/runtime/dispatch.yaml, Harness
-    #[must_use]
-    pub fn new(schema: &binding::Schema) -> Self {
-        Self(Sealer::new(Some(schema)))
-    }
-
-    /// docs/spec/fields/sealed.yaml, Opened
-    pub fn places(&self, table: &str, row: &[u8]) -> Result<(usize, u64), String> {
-        let before = self.0.placed.get();
-        let placed = self
-            .0
-            .places(table, row, &mut Vec::new())
-            .map_err(|refusal| refusal.to_string())?;
-        Ok((placed.len(), self.0.placed.get() - before))
-    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/keys.yaml, Borne

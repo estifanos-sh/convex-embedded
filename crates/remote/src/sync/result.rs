@@ -16,8 +16,6 @@ impl Returned {
     pub fn read(text: &str) -> RemoteResult<Self> {
         let shared = storage::json::shared(text)
             .map_err(|error| RemoteError::protocol(&error.to_string()))?;
-        #[cfg(feature = "counters")]
-        super::CROSSINGS.transcode(shared.bytes().len());
         Ok(Self(shared))
     }
 
@@ -41,8 +39,6 @@ impl Returned {
     pub fn value(&self) -> RemoteResult<Value> {
         let value = Value::decode(self.bytes())
             .map_err(|refusal| RemoteError::protocol(&refusal.to_string()))?;
-        #[cfg(feature = "counters")]
-        super::CROSSINGS.transcode(self.bytes().len());
         Ok(value)
     }
 }
@@ -95,8 +91,6 @@ impl FunctionResult {
         let Self::Value(value) = self else {
             return None;
         };
-        #[cfg(feature = "counters")]
-        super::CROSSINGS.copy(value.bytes().len());
         Some(value.bytes().to_vec())
     }
 

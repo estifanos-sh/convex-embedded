@@ -664,12 +664,6 @@ impl Keyrings {
             .collect()
     }
 
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub(crate) const fn visited(&self) -> usize {
-        self.visited
-    }
-
     /// docs/spec/sync/remote.yaml, Ended
     pub(crate) fn ended(&mut self, sent: Vec<u64>) {
         let unsent = self.appends.drain(..).map(|append| append.id);

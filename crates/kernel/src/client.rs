@@ -179,11 +179,6 @@ impl State {
 
 impl Client {
     #[cfg(feature = "counters")]
-    pub(crate) const fn looks(&self) -> u64 {
-        self.driver.looks()
-    }
-
-    #[cfg(feature = "counters")]
     pub(crate) fn stall(&self) -> String {
         self.driver.stall()
     }

@@ -497,22 +497,4 @@ impl Containers {
         }
         Ok(edits)
     }
-
-    #[cfg(feature = "counters")]
-    pub fn freshen(&mut self) -> Result<(), StorageError> {
-        self.fresh()
-    }
-
-    #[cfg(feature = "counters")]
-    pub fn diffed(
-        &mut self,
-        written: &Value,
-        version: u64,
-        client: u32,
-    ) -> Result<Vec<Edited>, StorageError> {
-        let offs = self.offs;
-        let edits = self.edits(written, version, client);
-        self.offs = offs;
-        edits
-    }
 }

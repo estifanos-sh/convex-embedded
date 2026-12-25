@@ -30,7 +30,7 @@ impl Class {
 
     /// docs/spec/storage/lsm.yaml, Counted
     #[must_use]
-    pub fn of(name: &str) -> Self {
+    pub(crate) fn of(name: &str) -> Self {
         if name.contains(".log.") {
             Self::Log
         } else if name.ends_with(".manifest") {
@@ -47,7 +47,7 @@ impl Class {
     }
 
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Log => "log",
             Self::Manifest => "manifest",
@@ -65,7 +65,7 @@ pub struct Tally {
     pub writes: u64,
     pub bytes: u64,
     /// docs/spec/storage/lsm.yaml, Counted
-    pub extends: u64,
+    pub(crate) extends: u64,
     pub truncates: u64,
     pub syncs: u64,
     pub orders: u64,
@@ -587,12 +587,6 @@ impl Spans {
 
     const fn held_by(write: u64, block: u64) -> u64 {
         HELD_BY | (write % BEGUN) << BLOCKS | block
-    }
-
-    /// docs/spec/storage/segments.md, Admission
-    #[must_use]
-    pub fn reheld(&self) -> u64 {
-        self.reheld.load(Ordering::Relaxed)
     }
 
     /// docs/spec/storage/lsm.yaml, Counted

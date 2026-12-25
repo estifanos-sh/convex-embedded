@@ -542,14 +542,6 @@ impl<'k, 't> Search<'k, 't> {
             .bytes(value)
     }
 
-    /// docs/spec/storage/end.md, Corrupt
-    #[cfg(feature = "counters")]
-    pub(crate) fn unhead(&mut self) {
-        let heads = self.base.clone().tag(HEADS);
-        let end = heads.end();
-        self.keys.delete_range(heads.as_bytes(), end);
-    }
-
     pub(crate) fn head(&mut self, number: u64) -> Result<Option<Head>, StorageError> {
         Ok(self.named(number)?.map(|(head, _)| head))
     }

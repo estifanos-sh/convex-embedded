@@ -2807,16 +2807,6 @@ impl RowsLane {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Fingerprint
-    #[cfg(feature = "counters")]
-    pub(crate) fn spelled(&self, names: &dyn Namer) -> Vec<(String, String)> {
-        self.pages
-            .values()
-            .flat_map(|page| page.prints.printed(names))
-            .map(|(_, table, id)| (table.to_owned(), id.to_owned()))
-            .collect()
-    }
-
     /// docs/spec/sync/pages.yaml, Untaken
     pub(crate) fn untaken(&mut self, names: &mut dyn Namer, page_id: &Arc<str>, generation: u64) {
         let Some(before) = self

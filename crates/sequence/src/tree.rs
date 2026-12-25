@@ -233,27 +233,6 @@ impl<U: Unit> Tree<U> {
     }
 
     #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn heap(&self) -> usize {
-        let leaves = self.leaves.len() - self.free_leaves.len();
-        let nodes = self.nodes.len() - self.free_nodes.len();
-        let children = (leaves + nodes).saturating_sub(1);
-        self.leaves.heap()
-            + self.nodes.heap()
-            + self.units * size_of::<U>()
-            + children * (size_of::<u32>() + size_of::<U::Sum>() + size_of::<U::Tag>())
-            + self.index.heap()
-            + (self.free_leaves.capacity() + self.free_nodes.capacity()) * size_of::<u32>()
-            + self.freed.capacity() * size_of::<Slot>()
-    }
-
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn steps(&self) -> u64 {
-        self.steps.0.load(Ordering::Relaxed)
-    }
-
-    #[cfg(feature = "counters")]
     fn step(&self) {
         let steps = &self.steps.0;
         steps.store(steps.load(Ordering::Relaxed) + 1, Ordering::Relaxed);

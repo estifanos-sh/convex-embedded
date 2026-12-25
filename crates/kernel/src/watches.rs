@@ -264,26 +264,6 @@ impl Watches {
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) const fn runs(&self) -> u64 {
-        self.runs
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) const fn based_runs(&self) -> u64 {
-        self.based
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) const fn kept_visits(&self) -> u64 {
-        self.kept_visits
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) const fn kept_rows(&self) -> u64 {
-        self.kept_rows
-    }
-
-    #[cfg(feature = "counters")]
     pub(crate) const fn shown_refiled(&self) -> u64 {
         self.readers.shown_refiled()
     }

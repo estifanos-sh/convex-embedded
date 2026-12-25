@@ -1560,28 +1560,8 @@ impl Calls {
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) const fn visits(&self) -> u64 {
-        self.visits
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) const fn recalls(&self) -> u64 {
-        self.recalls
-    }
-
-    #[cfg(feature = "counters")]
     pub(crate) const fn ungranted(&self) -> u64 {
         self.ungranted
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) const fn examined(&self) -> u64 {
-        self.examined
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) const fn unordered(&self) -> u64 {
-        self.unordered
     }
 
     #[cfg(feature = "counters")]

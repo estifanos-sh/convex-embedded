@@ -28,5 +28,3 @@ pub use port::{
     Answer, Answered, Effect, Handed, Kind, Now, Outcome, Port, Rejected, Root, Run, RunId, Stands,
     Thrown, asked,
 };
-#[cfg(feature = "counters")]
-pub use sys::Memory;

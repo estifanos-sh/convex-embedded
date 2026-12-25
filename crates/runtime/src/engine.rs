@@ -813,16 +813,6 @@ impl Engine {
         self.heap.region.held()
     }
 
-    /// docs/spec/runtime/engine.yaml, Declared
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn memory(&self) -> crate::sys::Memory {
-        let mut memory = crate::sys::Memory::default();
-        // SAFETY: docs/spec/runtime/engine.yaml, Declared, Freed
-        unsafe { crate::sys::JS_ComputeMemoryUsage(self.rt(), &raw mut memory) };
-        memory
-    }
-
     /// docs/spec/runtime/engine.yaml, Registered
     #[cfg(feature = "compile")]
     pub(crate) fn functions(&mut self) -> Result<Vec<u8>, ScriptError> {

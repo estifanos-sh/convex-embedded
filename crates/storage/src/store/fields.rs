@@ -1190,30 +1190,6 @@ impl Txn<'_> {
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) fn fields_work(
-        &self,
-        place: &FieldPlace,
-    ) -> Result<sequence::fold::Work, StorageError> {
-        let kind = self.fields_kind(&place.0, &place.2)?;
-        self.fields_fold(place, &kind, &mut |fold| Ok(fold.work))
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) fn fields_window_held(
-        &self,
-        place: &FieldPlace,
-    ) -> Result<(u64, bool), StorageError> {
-        let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        self.driver.keys(&mut |keys| {
-            let waits = keys
-                .field_meta_read(at)?
-                .is_some_and(|meta| meta.round.is_some());
-            Ok((keys.field_window_rows(at)?, waits))
-        })
-    }
-
-    #[cfg(feature = "counters")]
     pub(crate) fn fields_counters(&self) -> Result<(u64, u64), StorageError> {
         let (replica, _) = self.fields_writer()?;
         Ok((replica.next, replica.clock))
@@ -2522,22 +2498,6 @@ impl Txn<'_> {
             }
             Ok(false)
         })
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) fn fields_spent(
-        &self,
-        place: &FieldPlace,
-    ) -> Result<Vec<(Writer, u64)>, StorageError> {
-        let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        let meta = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
-        Ok(meta.map_or_else(Vec::new, |meta| {
-            meta.spent
-                .iter()
-                .map(|(writer, counter, _)| (*writer, *counter))
-                .collect()
-        }))
     }
 
     pub(crate) fn fields_unshown(&self, limit: usize) -> Result<Vec<Unshown>, StorageError> {

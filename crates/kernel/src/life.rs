@@ -75,13 +75,6 @@ impl Core {
         self.store.unlaid()
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Principal
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn standing(&self) -> String {
-        self.store.standing().key()
-    }
-
     /// docs/spec/runtime/kernel.yaml, Freed
     #[cfg(feature = "counters")]
     pub fn unsynced(&self) {
@@ -104,22 +97,6 @@ impl Core {
     #[cfg(feature = "counters")]
     pub const fn corrupt_after(&mut self, commits: u32) {
         self.corrupting = Some(commits);
-    }
-
-    /// docs/spec/storage/end.md, Watches
-    #[cfg(feature = "counters")]
-    pub(super) fn reended(&mut self) {
-        match self.reending {
-            Some(crate::Reend::Corrupt) => {
-                self.reending = None;
-                self.store.corrupted();
-            }
-            Some(crate::Reend::Failed) => {
-                self.reending = Some(crate::Reend::Unopened);
-                self.store.unsynced();
-            }
-            Some(crate::Reend::Unopened) | None => {}
-        }
     }
 
     /// docs/spec/storage/end.md, Unwind

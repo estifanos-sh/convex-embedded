@@ -82,14 +82,6 @@ impl Keys<'_> {
         held
     }
 
-    /// docs/spec/storage/end.md, Corrupt
-    #[cfg(feature = "counters")]
-    pub(crate) fn uncount(&mut self, identity: &str) -> Result<(), StorageError> {
-        let key = self.count_key(identity, Count::Envelopes)?;
-        self.write_record(key, &|record| record.int(-1));
-        Ok(())
-    }
-
     pub(crate) fn count_add(
         &mut self,
         identity: &str,

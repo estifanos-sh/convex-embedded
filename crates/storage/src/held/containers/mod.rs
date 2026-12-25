@@ -61,17 +61,17 @@ pub(crate) use write::again;
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Room {
-    pub capacity: usize,
-    pub slot: usize,
+    pub(crate) capacity: usize,
+    pub(crate) slot: usize,
 }
 
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tables {
-    pub placed: Room,
+    pub(crate) placed: Room,
     pub reads: Room,
-    pub ranks: usize,
-    pub unsaved: usize,
+    pub(crate) ranks: usize,
+    pub(crate) unsaved: usize,
 }
 
 #[derive(Clone, Debug, Default)]

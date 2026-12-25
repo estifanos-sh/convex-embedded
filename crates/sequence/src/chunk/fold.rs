@@ -167,13 +167,6 @@ thread_local! {
     static MATCHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// docs/spec/fields/kinds.yaml, Composed
-#[cfg(feature = "counters")]
-#[must_use]
-pub fn matched() -> u64 {
-    MATCHED.with(std::cell::Cell::get)
-}
-
 fn match_step() {
     #[cfg(feature = "counters")]
     MATCHED.with(|matched| matched.set(matched.get() + 1));

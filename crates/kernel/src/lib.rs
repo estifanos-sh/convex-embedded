@@ -72,10 +72,6 @@ use crate::scope::Scope;
 pub use crate::sealer::Bench as Sealing;
 #[cfg(feature = "counters")]
 pub use crate::sealer::Carriers;
-#[cfg(feature = "counters")]
-pub use crate::sealer::Placer;
-#[cfg(feature = "counters")]
-pub use crate::sealer::Resent;
 pub use crate::sealer::Share;
 #[cfg(feature = "counters")]
 pub use crate::sealer::Withholder;
@@ -219,8 +215,6 @@ pub struct Core {
     resealing: Option<(String, Option<sealer::Seen>)>,
     #[cfg(feature = "counters")]
     corrupting: Option<u32>,
-    #[cfg(feature = "counters")]
-    reending: Option<Reend>,
     /// docs/spec/storage/outbox.md, Crossed
     #[cfg(feature = "counters")]
     empties: u64,
@@ -259,18 +253,6 @@ impl Drop for Opened {
 struct Unread {
     held: Vec<Unsettled>,
     unsure: storage::Unsure,
-}
-
-/// docs/spec/storage/end.md, Watches
-#[cfg(feature = "counters")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Reend {
-    /// docs/spec/storage/end.md, Corrupt
-    Corrupt,
-    /// docs/spec/storage/end.md, Failed
-    Failed,
-    /// docs/spec/storage/end.md, Stopped
-    Unopened,
 }
 
 /// docs/spec/storage/end.md, Watches
@@ -508,8 +490,6 @@ impl Core {
             authoring: BTreeMap::new(),
             #[cfg(feature = "counters")]
             corrupting: None,
-            #[cfg(feature = "counters")]
-            reending: None,
             #[cfg(feature = "counters")]
             empties: 0,
             #[cfg(feature = "counters")]

@@ -1181,11 +1181,6 @@ impl PushLane {
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) fn walked(&self) -> u64 {
-        self.held.as_ref().map_or_default(|held| held.counts.walked)
-    }
-
-    #[cfg(feature = "counters")]
     pub(crate) fn stall(&self) -> String {
         let call = self.call.as_ref().map_or_else(
             || "none".to_owned(),

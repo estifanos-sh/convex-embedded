@@ -31,9 +31,9 @@ pub struct Sweep {
     reason = "each control an independent switch a gate turns on alone"
 )]
 pub struct Controls {
-    pub visible: bool,
+    pub(crate) visible: bool,
     pub root: bool,
-    pub unadopted: bool,
+    pub(crate) unadopted: bool,
     pub writer: bool,
 }
 

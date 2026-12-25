@@ -181,19 +181,6 @@ impl HeldPage<'_> {
         })
     }
 
-    /// docs/spec/storage/layout.md, Memberships
-    #[cfg(feature = "counters")]
-    pub fn members(
-        &self,
-        subscription: &str,
-    ) -> Result<Vec<crate::store::RemoteMember>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.memberships(&identity, subscription))
-        })
-    }
-
     pub fn ordinal(&self, subscription: &str) -> Result<Option<u64>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();

@@ -42,35 +42,35 @@ pub use tick::{
 
 /// docs/spec/sync/link.yaml, Counted; docs/spec/storage/durability.md, Atomicity
 #[cfg(feature = "counters")]
-pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// docs/spec/sync/pages.yaml, Lent
 #[cfg(feature = "counters")]
-pub static LENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static LENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/peers.yaml, Waited
 #[cfg(feature = "counters")]
-pub static HOLDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static HOLDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/remote.yaml, Opened
 #[cfg(feature = "counters")]
-pub static LATER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static LATER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/link.yaml, Counted; docs/spec/storage/ids.md, Behind
 #[cfg(feature = "counters")]
-pub static PLACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static PLACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(feature = "counters")]
 thread_local! {
     /// docs/spec/sync/remote.yaml, Transited
-    pub static PLACED: std::cell::RefCell<(std::collections::BTreeSet<String>, u64)> =
+    pub(crate) static PLACED: std::cell::RefCell<(std::collections::BTreeSet<String>, u64)> =
         const { std::cell::RefCell::new((std::collections::BTreeSet::new(), 0)) };
 }
 
 #[cfg(feature = "counters")]
 thread_local! {
     /// docs/spec/fields/log.yaml, Unlanded
-    pub static KEYLESS: std::cell::RefCell<Keyless> = const {
+    pub(crate) static KEYLESS: std::cell::RefCell<Keyless> = const {
         std::cell::RefCell::new(Keyless {
             entered: 0,
             ran: 0,
@@ -84,11 +84,11 @@ thread_local! {
 
 /// docs/spec/fields/log.yaml, Unlanded
 #[cfg(feature = "counters")]
-pub struct Keyless {
-    pub entered: u64,
-    pub ran: u64,
-    pub retried: u64,
-    pub unheard: u64,
+pub(crate) struct Keyless {
+    pub(crate) entered: u64,
+    pub(crate) ran: u64,
+    pub(crate) retried: u64,
+    pub(crate) unheard: u64,
     /// docs/spec/sync/remote.yaml, Keyless
     pub read: u64,
     waits: bool,
@@ -293,19 +293,19 @@ pub(crate) fn astray(table: &str, name: &str, held: &str) -> bool {
 
 /// docs/spec/storage/ids.md, Behind
 #[cfg(feature = "counters")]
-pub static RESOLVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static RESOLVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/storage/ids.md, Behind
 #[cfg(feature = "counters")]
-pub struct Repeated {
+pub(crate) struct Repeated {
     seen: Option<std::collections::BTreeSet<(String, String)>>,
-    pub again: u64,
+    pub(crate) again: u64,
 }
 
 #[cfg(feature = "counters")]
 thread_local! {
     /// docs/spec/storage/ids.md, Behind
-    pub static REPEATED: std::cell::RefCell<Repeated> =
+    pub(crate) static REPEATED: std::cell::RefCell<Repeated> =
         const { std::cell::RefCell::new(Repeated { seen: None, again: 0 }) };
 }
 
@@ -349,15 +349,17 @@ pub static HELD_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 
 /// docs/spec/fields/log.yaml, Matched
 #[cfg(feature = "counters")]
-pub static NAMES_COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static NAMES_COMPARED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/remote.yaml, Transited
 #[cfg(feature = "counters")]
-pub static ASKS_COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static ASKS_COMPARED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/pages.yaml, Rewritten
 #[cfg(feature = "counters")]
-pub static UNPRINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static UNPRINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/pages.yaml, Fingerprint
 #[cfg(feature = "counters")]

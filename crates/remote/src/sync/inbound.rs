@@ -101,8 +101,6 @@ impl<'de> Deserialize<'de> for Settled {
     fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
         let mut reading = Decoder::default();
         let value = Seed::new(&mut reading).deserialize(reader)?;
-        #[cfg(feature = "counters")]
-        super::CROSSINGS.transcode(storage::json::size(&value));
         Ok(Self(value))
     }
 }
@@ -494,8 +492,6 @@ impl<'de> Visitor<'de> for Frame {
 impl ServerMessage {
     /// docs/spec/sync/link.yaml, Decoded
     pub fn decode(raw: &str) -> RemoteResult<Self> {
-        #[cfg(feature = "counters")]
-        super::CROSSINGS.read(raw.len());
         let mut reader = serde_json::Deserializer::from_str(raw);
         let frame = (&mut reader)
             .deserialize_map(Frame::default())

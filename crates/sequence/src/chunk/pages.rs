@@ -50,18 +50,6 @@ thread_local! {
     static WEIGHED: Cell<u64> = const { Cell::new(0) };
 }
 
-#[cfg(feature = "counters")]
-#[must_use]
-pub fn steps() -> u64 {
-    STEPS.with(Cell::get)
-}
-
-#[cfg(feature = "counters")]
-#[must_use]
-pub fn weighed() -> u64 {
-    WEIGHED.with(Cell::get)
-}
-
 #[cfg_attr(
     not(feature = "counters"),
     expect(unused_variables, reason = "counted only by the bench")

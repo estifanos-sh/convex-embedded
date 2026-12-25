@@ -199,11 +199,6 @@ impl Replication {
         self.pending = None;
     }
 
-    #[cfg(feature = "counters")]
-    pub(crate) const fn sessions(&self) -> u64 {
-        self.sessions
-    }
-
     /// docs/spec/sync/replication.yaml, Unaccepted
     pub(crate) const fn mismatched(&self) -> bool {
         matches!(self.wire, Lane::Held { .. })

@@ -586,35 +586,6 @@ impl Keys<'_> {
             .flatten())
     }
 
-    /// docs/spec/storage/end.md, Corrupt
-    #[cfg(feature = "counters")]
-    pub(crate) fn projection_unclock(
-        &mut self,
-        identity: &str,
-        table: &str,
-        local_id: &str,
-    ) -> Result<bool, StorageError> {
-        let key = self.mapping_key(identity, table, local_id)?;
-        let record = self
-            .decoded(key, |bytes| {
-                Ok(match decode(local_id, bytes)? {
-                    Found::Mapped(stored) => stored.head.map(|head| {
-                        let revision = Values::new(head).text_ref().unwrap_or_default();
-                        let clipped = Record::default().text(revision).into_bytes();
-                        stored.encode(local_id, Some(&clipped))
-                    }),
-                    Found::Held(_) => None,
-                })
-            })?
-            .flatten();
-        let Some(record) = record else {
-            return Ok(false);
-        };
-        let key = self.mapping_key(identity, table, local_id)?;
-        self.write(key, record);
-        Ok(true)
-    }
-
     pub(crate) fn projection_write(
         &mut self,
         identity: &str,

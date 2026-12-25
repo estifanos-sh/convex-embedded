@@ -82,12 +82,6 @@ impl Carries {
         std::mem::take(&mut self.answers)
     }
 
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub(crate) const fn visited(&self) -> usize {
-        self.visited
-    }
-
     /// docs/spec/sync/remote.yaml, Relayed
     pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
         if self.call.is_some() || !session.open() || self.queued.is_empty() {

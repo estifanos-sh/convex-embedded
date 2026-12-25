@@ -34,10 +34,6 @@ pub mod outcome;
 mod owed;
 pub mod pages;
 mod prints;
-#[cfg(feature = "counters")]
-pub use held::{Statuses, Wide};
-#[cfg(feature = "counters")]
-pub use prints::Unprinted;
 pub(crate) mod rows;
 mod scope;
 pub(crate) mod session;
@@ -150,18 +146,6 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> value::Digest {
             .value(&cursor.boundary),
     };
     hash.finish()
-}
-
-/// docs/spec/sync/remote.yaml, Counted
-#[cfg(feature = "counters")]
-#[derive(Debug, Clone, Copy)]
-pub enum Part {
-    Rows,
-    Feeds,
-    Client,
-    Scope,
-    Writes,
-    Paged,
 }
 
 /// docs/spec/sync/push.yaml, Forward; docs/spec/storage/outbox.md, Twice
@@ -535,13 +519,6 @@ enum Scoped {
     Reconcile,
 }
 
-#[cfg(feature = "counters")]
-#[derive(Clone, Copy)]
-enum Fault {
-    Refused,
-    Panicked,
-}
-
 /// docs/spec/sync/pages.yaml, Held
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Settled {
@@ -578,8 +555,6 @@ pub struct RemoteDriver {
     reset: Reset,
     settled: Settled,
     run: Run,
-    #[cfg(feature = "counters")]
-    fault: Option<Fault>,
 }
 
 /// docs/spec/sync/remote.yaml, Turn
@@ -625,8 +600,6 @@ impl RemoteDriver {
             reset: Reset::Clear,
             settled: Settled::Kept,
             run: Run::Live,
-            #[cfg(feature = "counters")]
-            fault: None,
         };
         driver.authenticate(reader, provider)?;
         match driver.session.identity(reader, false) {
@@ -812,20 +785,6 @@ impl RemoteDriver {
         self.keyrings.answers()
     }
 
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn keyring_visits(&self) -> usize {
-        self.keyrings.visited()
-    }
-
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn carried_visits(&self) -> usize {
-        self.carries.visited()
-    }
-
     /// docs/spec/mutations/admission.yaml, Carried
     pub fn carry(&mut self, turn: Turn<'_>, records: Vec<Carry>) {
         let Turn { now, names } = turn;
@@ -859,45 +818,6 @@ impl RemoteDriver {
         })
     }
 
-    /// docs/spec/sync/pages.yaml, Fingerprint
-    #[cfg(feature = "counters")]
-    pub fn spelled(&self, names: &dyn Namer) -> Vec<(String, String)> {
-        self.rows.spelled(names)
-    }
-
-    /// docs/spec/storage/close.md, Settled
-    #[cfg(feature = "counters")]
-    pub const fn refuse_close(&mut self) {
-        self.fault = Some(Fault::Refused);
-    }
-
-    /// docs/spec/storage/close.md, Settled
-    #[cfg(feature = "counters")]
-    pub const fn panic_close(&mut self) {
-        self.fault = Some(Fault::Panicked);
-    }
-
-    #[cfg(feature = "counters")]
-    #[expect(
-        clippy::panic,
-        clippy::panic_in_result_fn,
-        reason = "docs/spec/storage/close.md, Settled"
-    )]
-    fn fault(&mut self) -> RemoteResult<()> {
-        match self.fault.take() {
-            None => Ok(()),
-            Some(Fault::Refused) => Err(storage::StorageError::withdrawn().into()),
-            Some(Fault::Panicked) => panic!("a close step panicked"),
-        }
-    }
-
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn walked(&self) -> u64 {
-        self.pushes.walked()
-    }
-
     /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
@@ -910,13 +830,6 @@ impl RemoteDriver {
     #[must_use]
     pub const fn paged(&self) -> u64 {
         self.pulls.paged.taken
-    }
-
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn outstanding(&self) -> usize {
-        self.session.ops.len()
     }
 
     /// docs/spec/sync/remote.yaml, Counted
@@ -1085,26 +998,6 @@ impl RemoteDriver {
     pub fn inflight(&self) -> (usize, usize, Option<f64>) {
         let base = &self.session.base;
         (base.inflight(), base.actions(), base.oldest())
-    }
-
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub fn shed(&mut self, part: Part) {
-        match part {
-            Part::Rows => self.rows = RowsLane::default(),
-            Part::Feeds => self.pulls.feeds = feeds::Feeds::default(),
-            Part::Client => self.session.base = crate::sync::SyncClient::new(),
-            Part::Scope => self.pulls.scope = scope::Scope::default(),
-            Part::Writes => self.pulls.writes = subscription::WriteQueue::default(),
-            Part::Paged => self.pulls.paged = held::Paged::default(),
-        }
-    }
-
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn stale(&self) -> usize {
-        self.session.ops.stale
     }
 
     /// docs/spec/sync/remote.yaml, Ended
@@ -1797,8 +1690,6 @@ impl RemoteDriver {
                 self.rows.conclude(&self.session)?;
                 self.rows.clear(&mut self.session);
                 self.rows.tell(&self.pulls.scope, tick);
-                #[cfg(feature = "counters")]
-                self.fault()?;
                 self.session.flush()?;
                 let observed = std::mem::take(tick);
                 if self.should_observe(&observed) {

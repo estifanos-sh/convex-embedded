@@ -142,21 +142,6 @@ impl Maintenance<'_> {
         Ok(out)
     }
 
-    /// docs/spec/sync/peers.yaml, Walked, Ranked
-    #[cfg(feature = "counters")]
-    pub fn stood(&self) -> Result<usize, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver
-                .keys(&mut |keys| keys.count_read(&identity, crate::keyspace::counts::Count::Stood))
-        })
-    }
-
-    #[cfg(feature = "counters")]
-    pub fn commits(&self) -> Result<u64, StorageError> {
-        self.store.driver.commits()
-    }
-
     #[cfg(feature = "counters")]
     pub fn resident(&self) -> Result<[u64; 2], StorageError> {
         self.store
@@ -172,21 +157,6 @@ impl Maintenance<'_> {
             .driver
             .closing()
             .map_err(|error| self.store.driver.failed(error))
-    }
-
-    #[cfg(feature = "counters")]
-    pub fn memory(&self) -> Result<[u64; 7], StorageError> {
-        self.store
-            .driver
-            .memory()
-            .map_err(|error| self.store.driver.failed(error))
-    }
-
-    /// docs/spec/storage/segments.md, Admission
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn close_held(&self) -> usize {
-        self.store.driver.close_held()
     }
 
     #[cfg(feature = "counters")]

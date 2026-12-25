@@ -45,8 +45,6 @@ pub use cipher::{Cipher, Data, Key, Kind, NONCE, Stream, TAG};
 pub use engine::{
     Admit, Batch, Counters, Engine, Options, Order, Point, Row, STEP, Step, Transaction, Visit,
 };
-#[cfg(feature = "counters")]
-pub use engine::{Probe, Sorts, probe};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fs::FsIo;

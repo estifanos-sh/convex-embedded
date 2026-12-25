@@ -99,7 +99,7 @@ pub struct Unpinned {
 impl Unpinned {
     /// docs/spec/sync/remote.yaml, Scoped
     #[must_use]
-    pub fn ending(end: String) -> RemoteSubscription {
+    pub(crate) fn ending(end: String) -> RemoteSubscription {
         RemoteSubscription {
             pull_fn: "pages:list".into(),
             pull_args: value::Value::Null,

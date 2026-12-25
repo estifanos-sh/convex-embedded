@@ -818,22 +818,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    #[cfg(feature = "counters")]
-    pub(crate) fn field_window_rows(&self, place: Place<'_>) -> Result<u64, StorageError> {
-        let mut rows = 0;
-        self.range(
-            self.place(Table::FieldWindow, place)?,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |_, _| {
-                rows += 1;
-                Ok(true)
-            },
-        )?;
-        Ok(rows)
-    }
-
     pub(crate) fn field_forget(&mut self, place: Place<'_>) -> Result<(), StorageError> {
         for space in [
             Table::FieldMeta,
