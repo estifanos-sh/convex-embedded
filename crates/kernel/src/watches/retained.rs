@@ -355,17 +355,15 @@ pub(super) struct Heard<'a> {
 
 /// docs/spec/runtime/dispatch.yaml, Readback
 #[derive(Default)]
-struct Quiet(Option<(String, bool)>);
+struct Quiet(Vec<(String, bool)>);
 
 impl Quiet {
     fn over(&mut self, store: &storage::Step<'_>, table: &str) -> Result<bool, StorageError> {
-        if let Some((asked, quiet)) = &self.0
-            && asked == table
-        {
+        if let Some((_, quiet)) = self.0.iter().find(|(asked, _)| asked == table) {
             return Ok(*quiet);
         }
         let quiet = store.remote().doc().quiet(table)?;
-        self.0 = Some((table.to_owned(), quiet));
+        self.0.push((table.to_owned(), quiet));
         Ok(quiet)
     }
 }
