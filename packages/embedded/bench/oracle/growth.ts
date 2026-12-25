@@ -419,8 +419,7 @@ export class Growth {
 
   /** The rows and the fields one record names, through {@link Carry}'s `wide`: each phase's
    * ranges and point reads and the documents written, per row or field, to `10s`, and of
-   * started rows to the most a record names (docs/spec/fields/kinds.yaml, Commands). A refused call
-   * counts nothing, so it fails. */
+   * started rows to the most a record names (docs/spec/fields/kinds.yaml, Commands). */
   static async carried(
     this: void,
     found: (red: Red) => void,
@@ -431,11 +430,7 @@ export class Growth {
       for (const stand of ["unstarted", "started"] satisfies Stand[]) {
         const counted = async (n: number) => {
           const wide = await (axis === "rows" ? new Carry(1, n) : new Carry(n)).wide(stand);
-          if (wide.refused !== undefined)
-            throw new Error(
-              `oracle: a push of ${n} ${axis} (${stand}) counts nothing, refused: ${wide.refused}`,
-            );
-          const spent = [wide.check, wide.admit, wide.log, wide.hold];
+          const spent = [wide.check, wide.log, wide.hold];
           return {
             ranges: spent.reduce((sum, each) => sum + each.ranges, 0),
             gets: spent.reduce((sum, each) => sum + each.gets, 0),

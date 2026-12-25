@@ -19,14 +19,7 @@ import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Overrun } from "./overrun";
 import type { Loaded } from "./loaded";
-import type {
-  Born,
-  Hold,
-  Owed,
-  Settled,
-  Snapshot,
-  Started as Begun,
-} from "../../../../docs/spec/fields/log.yaml";
+import type { Owed, Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type {
   Component,
   Convex,
@@ -40,7 +33,6 @@ import type {
   Worded,
 } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Load, Nested, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
-import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
@@ -53,18 +45,6 @@ export const readValidator = () =>
     bytesRead: v.number(),
   });
 export type Read = Infer<ReturnType<typeof readValidator>>;
-
-export interface Counted {
-  readonly fields: number;
-  readonly rows: number;
-}
-
-/** {@link Counted}, {@link Versioned}, {@link Begun} */
-export interface Bodied extends Counted {
-  /** {@link Replay} */
-  readonly bytes: number;
-  readonly started: Counted;
-}
 
 /** {@link System} */
 export interface Opened {
@@ -195,47 +175,6 @@ export class Meter {
     documentsRead: 6,
     bytesRead: 2 * LIMITS.documentBytes + 4 * LIMITS.componentRowBytes,
   };
-
-  /** {@link Replay}, {@link Begun} */
-  static readonly START = 2;
-
-  /** {@link Replay}, {@link Hold}, {@link Uncharged} */
-  static readonly ADMITTED = 1;
-
-  /** {@link Replay}, {@link Hold} */
-  static readonly CONTROL = 1;
-
-  /** {@link Replay} */
-  static written(this: void, read: { readonly started: Counted }): Partial<Usage> {
-    return read.started.rows === 0
-      ? {}
-      : { databaseQueries: read.started.rows * LIMITS.heldRowIndexRanges };
-  }
-
-  /** {@link Replay}, {@link ADMITTED}, {@link CONTROL}, {@link Born} */
-  static chunks(this: void, read: Bodied, born: Counted, once: boolean): Partial<Usage> {
-    const fields = read.fields + born.fields;
-    if (fields === 0) return {};
-    const first = once ? 1 : 0;
-    return {
-      databaseQueries:
-        first * Meter.ADMITTED +
-        read.started.fields * Meter.CONTROL +
-        read.started.rows * LIMITS.heldRowIndexRanges,
-      documentsRead: first + read.started.fields + read.started.rows + born.rows,
-      bytesRead:
-        first * LIMITS.componentRowBytes +
-        read.started.fields * LIMITS.heldFieldBytesRead +
-        read.bytes,
-      documentsWritten:
-        first * LIMITS.heldDocumentsWritten +
-        read.fields * LIMITS.heldFieldDocumentsWritten -
-        read.started.fields * Meter.START,
-      bytesWritten: first * LIMITS.heldBytesWritten + read.fields * LIMITS.heldFieldBytesWritten,
-      functionsScheduled: first,
-      scheduledFunctionArgsBytes: read.fields * LIMITS.stepArgumentBytes,
-    };
-  }
 
   /** {@link Uncharged} */
   static readonly #CARRIED: ReadonlySet<Metric> = new Set<Metric>([
