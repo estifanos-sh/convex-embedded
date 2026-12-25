@@ -1878,11 +1878,15 @@ impl Expect {
     }
 
     /// principles.yaml, Authorization: a viewer's write may also be refused by the app's own check,
-    /// and a refusal a rule requires stays required.
+    /// and a refusal a rule requires stays required. An unslotted write's comes at its commit,
+    /// which the handler's refusal comes before (docs/spec/runtime/kernel.yaml, Slotted).
     fn forbidden(self) -> Self {
         let forbidden = (FORBIDDEN, "principles.yaml, Authorization");
         match self {
             Self::Returns => Self::Either(vec![forbidden]),
+            Self::Refuses { codes, rule } if rule == "docs/spec/runtime/kernel.yaml, Slotted" => {
+                Self::RefusesAny(vec![forbidden, (codes, rule)])
+            }
             Self::Refuses { .. } | Self::RefusesAny(_) => self,
             Self::Either(mut allowed) => {
                 allowed.push(forbidden);
@@ -12036,11 +12040,15 @@ impl Rooms {
         };
         // A block made in a partition its device has left shows through the room's frames
         // until that partition's next session pushes it (**kept**).
+        let attached = (self.attached.iter())
+            .filter(|attached| self.departed(attached.by))
+            .map(|attached| attached.key.as_str());
         let unpushed: BTreeSet<&str> = self
             .blocks
             .iter()
             .filter(|block| block.made.as_ref().is_some_and(|by| self.departed(by.by)))
             .map(|block| block.key.as_str())
+            .chain(attached)
             .filter(|key| !rows.iter().any(|row| row["key"].as_str() == Some(key)))
             .collect();
         let mut shown = Vec::new();
