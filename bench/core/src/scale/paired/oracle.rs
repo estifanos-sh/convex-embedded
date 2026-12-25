@@ -2530,6 +2530,8 @@ pub(super) struct Rooms {
     shared: [Option<(Value, bool)>; DEVICES],
     links: Vec<(usize, String)>,
     inside: [Option<Value>; DEVICES],
+    /// The space each device last left (`members:remove` of itself).
+    quit: [Option<Value>; DEVICES],
     /// The join pages open, each `(device, its invites:get watch, the token)`: the page runs
     /// `spaces:join` once it shows the invite, as every app's Join button does.
     joining: Vec<(usize, u32, Value)>,
@@ -2760,6 +2762,7 @@ impl Rooms {
             shared: Default::default(),
             links: Vec::new(),
             inside: Default::default(),
+            quit: Default::default(),
             joining: Vec::new(),
             orphaned: Vec::new(),
             bindable: BTreeMap::new(),
@@ -3734,6 +3737,15 @@ impl Rooms {
             _ if self.stopping(at) => {
                 Expect::Either(vec![(STOPPED, "docs/spec/runtime/kernel.yaml, Loaded")])
             }
+            // A write into a space the device left is refused as a non-member's, by the
+            // application's throw, or `sealed` where its forward finds the device admitted to no
+            // keyring of it (docs/spec/mutations/online.yaml, Barrier).
+            _ if written
+                .as_ref()
+                .is_some_and(|space| self.has_quit(at, space)) =>
+            {
+                Expect::Either(vec![(THROWN, "docs/spec/mutations/online.yaml, Barrier")])
+            }
             _ if taken => Expect::Either(vec![(THROWN, "Principle 1")]),
             _ => Expect::Returns,
         }
@@ -4593,8 +4605,9 @@ impl Rooms {
                 }
             }
             Then::Left => {
-                if let Some(inside) = self.inside.get_mut(at) {
-                    *inside = None;
+                if let (Some(inside), Some(quit)) = (self.inside.get_mut(at), self.quit.get_mut(at))
+                {
+                    *quit = inside.take();
                 }
             }
             Then::Expelled { at: removed, space } => {
@@ -10782,6 +10795,7 @@ impl Rooms {
                     || self.removed[at]
                         .as_ref()
                         .is_some_and(|expelled| expelled.space == made.space)
+                    || self.has_quit(at, &made.space)
                     || self.turned(at)
                     || self.withholding(at)
                 {
@@ -11701,6 +11715,12 @@ impl Rooms {
             .and_then(|made| self.saves.get(&made.page))
             .copied()
             .unwrap_or(0)
+    }
+
+    /// Whether device `at` left `space` and has not joined it again: the deployment answers it as
+    /// no member of it.
+    fn has_quit(&self, at: usize, space: &Value) -> bool {
+        self.quit[at].as_ref() == Some(space) && self.inside[at].as_ref() != Some(space)
     }
 
     /// Whether device `at` is signed in as its own account.
