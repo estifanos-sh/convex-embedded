@@ -1449,7 +1449,9 @@ Loaded:
     rooted audience's included: its run that inserts into a membership table or moves a row of one
     is refused `EMBEDDED_UNHELD` at once, since a wait would hold every later mutation of the device
     until another approved it, and a row it pushed for an audience with no root would stand beside
-    none for good (Borne).
+    none for good (Borne). Out of the deployment's reach with no slot left to answer, a device whose
+    keys loaded with no account key cannot tell that it is not locked, so such an insert or move is
+    refused the same.
   from: [Added, Borne, Trusted]
 
 Refused:
