@@ -7799,15 +7799,14 @@ impl Rooms {
                     let unnamed = (unread || tab) && laid_unread;
                     // A laid call named as the account signing out ends with it, no other live
                     // provider naming it (docs/spec/runtime/kernel.yaml, Gated).
-                    let named = !laid_unread
-                        && laid(name)
-                        && !matches!(
-                            then,
-                            Then::Invited { .. }
-                                | Then::Unlocked
-                                | Then::Approved { .. }
-                                | Then::Recovered
-                        );
+                    let device = matches!(
+                        then,
+                        Then::Invited { .. }
+                            | Then::Unlocked
+                            | Then::Approved { .. }
+                            | Then::Recovered
+                    );
+                    let named = !laid_unread && laid(name) && !device;
                     if named && !shared && !answering && matches!(excuse, Excuse::None) {
                         *excuse = Excuse::Ended;
                         continue;
@@ -7815,15 +7814,14 @@ impl Rooms {
                     if named {
                         excuse.widen(ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated");
                     }
-                    let (codes, rule) = match (&*excuse, &*then) {
-                        (
-                            _,
-                            Then::Invited { .. }
-                            | Then::Unlocked
-                            | Then::Approved { .. }
-                            | Then::Recovered,
-                        ) => (UNHELD, "docs/spec/sync/keys.yaml, Unlocked"),
-                        (Excuse::Unadmitted, _) if superseded => {
+                    // A device call still waiting is its account's too, and its caller hears its
+                    // signout (docs/spec/runtime/kernel.yaml, Gated).
+                    if device {
+                        excuse.widen(ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated");
+                    }
+                    let (codes, rule) = match &*excuse {
+                        _ if device => (UNHELD, "docs/spec/sync/keys.yaml, Unlocked"),
+                        Excuse::Unadmitted if superseded => {
                             (ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated")
                         }
                         _ if unnamed => (ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated"),
