@@ -26,7 +26,6 @@ import Embedded.Removing
 import Embedded.RoomEmptied
 import Embedded.Tokens
 import Embedded.ReadFiles
-import Embedded.Batched
 import Embedded.Issued
 import Embedded.RowNames
 import Embedded.Depth
@@ -45,7 +44,6 @@ import Embedded.Binding
 import Embedded.Made
 import Embedded.Carried
 import Embedded.Returned
-import Embedded.Filed
 import Embedded.Snapshot
 import Embedded.Room
 import Embedded.RoomOrder
@@ -79,14 +77,12 @@ import Embedded.Unattached
 import Embedded.NameOpen
 import Embedded.Rejected
 import Embedded.Rekeyed
-import Embedded.Synced
 import Embedded.Tiled
 import Embedded.CounterOrder
 import Embedded.Law
 import Embedded.Chunks
 import Embedded.Indexes
 import Embedded.Crossed
-import Embedded.Granted
 import Embedded.Framed.Cases
 import Embedded.Framed.Known
 import Embedded.Observed
@@ -100,7 +96,6 @@ import Embedded.Marked
 import Embedded.Plain
 import Embedded.Told
 import Embedded.Moved
-import Embedded.Straight
 import Embedded.Strayed
 import Embedded.Line
 import Embedded.Typed

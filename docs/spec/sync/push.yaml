@@ -43,8 +43,7 @@ Batch:
     its newest receipts, and a receipt page only for one past them its writer has not acknowledged
     (mutations/admission.yaml, Slot); nothing grows with the rows other writers logged or the size
     of a field it writes. A
-    conflict reruns the call, at most Convex's four times
-    (`lean/Embedded/Batched.lean`, `runs_bound`, `burnt_bound`).
+    conflict reruns the call, at most Convex's four times.
   from: [principles.Convex, principles.OnePath, principles.Cost, runtime/limits/transactions.Line]
 
 Serial:
