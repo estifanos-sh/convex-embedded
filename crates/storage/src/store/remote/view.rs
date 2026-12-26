@@ -583,6 +583,15 @@ impl Txn<'_> {
         let Some(mutation_id) = self.push_after(from)? else {
             return Ok(None);
         };
+        if let Some(kept) = self.kept_push(mutation_id.as_bytes()) {
+            let unfolded = self.held_unfolded(&kept.reads)?;
+            return Ok(Some(crate::types::QueuedPush {
+                unfolded,
+                ..crate::types::QueuedPush::clone(&kept)
+            }));
+        }
+        #[cfg(feature = "counters")]
+        let _read = crate::Phase::enter("dispatch: queued read");
         #[cfg(feature = "counters")]
         crate::Walked::enter();
         let records = self.queued_records(&mutation_id)?;
@@ -617,23 +626,24 @@ impl Txn<'_> {
         let Some(mutation_id) = self.push_after(from)? else {
             return Ok(None);
         };
-        let Some(push) = self.queued_uncut(&mutation_id)? else {
-            return Ok(None);
-        };
-        let deleted = push
-            .after_images
-            .into_iter()
-            .filter_map(|image| match image {
-                crate::push::Image::Deleted { table, row_id } => Some((table, row_id)),
-                crate::push::Image::Value { .. } => None,
-            })
-            .collect();
-        Ok(Some(crate::types::Borne {
-            seq: push.commit_seq,
-            counter: push.counter,
-            inserts: push.inserts,
-            deleted,
-        }))
+        if let Some(kept) = self.kept_push(mutation_id.as_bytes()) {
+            return Ok(Some(borne(&kept.push)));
+        }
+        Ok(self.queued_uncut(&mutation_id)?.as_ref().map(borne))
+    }
+}
+
+/// docs/spec/sync/keys.yaml, Borne
+fn borne(push: &crate::push::Push) -> crate::types::Borne {
+    let deleted = push.after_images.iter().filter_map(|image| match image {
+        crate::push::Image::Deleted { table, row_id } => Some((table.clone(), row_id.clone())),
+        crate::push::Image::Value { .. } => None,
+    });
+    crate::types::Borne {
+        seq: push.commit_seq,
+        counter: push.counter,
+        inserts: push.inserts.clone(),
+        deleted: deleted.collect(),
     }
 }
 

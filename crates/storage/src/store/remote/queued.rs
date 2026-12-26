@@ -48,6 +48,7 @@ impl Txn<'_> {
         mutation: &crate::types::CommitMutation,
         result: &CommitResult,
     ) -> Result<(), StorageError> {
+        let kept = whole(&push);
         let crate::types::CommitPush {
             mutation_id,
             mut record,
@@ -145,7 +146,17 @@ impl Txn<'_> {
             crate::types::OriginKind::PushEnvelope,
             mutation_id.as_bytes(),
             &|value| push_record(value, &record),
-        )
+        )?;
+        self.keep(kept, &record);
+        Ok(())
+    }
+
+    fn keep(&self, whole: Option<crate::types::QueuedPush>, record: &Push) {
+        if let Some(mut kept) = whole {
+            kept.push.commit_seq = record.commit_seq;
+            kept.push.runtime_at = record.runtime_at;
+            *self.store().kept.lock() = Some(std::sync::Arc::new(kept));
+        }
     }
 
     /// docs/spec/storage/outbox.md, Claim
@@ -1330,6 +1341,21 @@ impl Txn<'_> {
         })?;
         Ok(push)
     }
+}
+
+/// docs/spec/storage/outbox.md, Parked, Claim
+fn whole(push: &crate::types::CommitPush) -> Option<crate::types::QueuedPush> {
+    (!push.parked && matches!(push.under, crate::types::Under::Current)).then(|| {
+        crate::types::QueuedPush {
+            push: push.record.clone(),
+            reads: push.reads.clone(),
+            shown: push.shown.clone(),
+            unfolded: Vec::new(),
+            frames: Vec::new(),
+            sealed: push.sealed.clone(),
+            crossed: false,
+        }
+    })
 }
 
 /// docs/spec/storage/outbox.md, Seals

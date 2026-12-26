@@ -2409,11 +2409,7 @@ impl PushLane {
     ) -> RemoteResult<Next> {
         let fields = store.fields();
         let queue = store.remote().envelope();
-        #[cfg(feature = "counters")]
-        let read = storage::Phase::enter("dispatch: queued read");
         let front = queue.after(None)?;
-        #[cfg(feature = "counters")]
-        drop(read);
         let Some(front) = front else {
             return Ok(Next::Drained);
         };
@@ -2590,8 +2586,6 @@ impl PushLane {
                 records.push(ready);
                 break;
             }
-            #[cfg(feature = "counters")]
-            let _read = storage::Phase::enter("dispatch: queued read");
             queued = queue.after(Some(seq))?;
         }
         if asked.is_empty() && records.is_empty() {
