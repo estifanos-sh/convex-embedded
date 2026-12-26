@@ -193,7 +193,7 @@ and a mapping raises one change, no scan. A stored row's `v.id` field may hold s
 where a row the deployment's own code wrote, which carries no pairs, lands before the store files
 the hosted id of the row it names: the transaction that first files its mapping, whether a landing,
 the settlement of the insert that made the row, a pair of a row this device inserted or a room
-placed (Settled) or a restore of one (Reset), rewrites each field naming it, and the index entry on
+placed (Settled) or a restore of one (Reset), rewrites each field naming it, a listed revision's `rowId` and `place` among them, and the index entry on
 it, to the id it is filed under, in that transaction, so once a mapping names the row an index asked
 by its `_id` finds every row naming it, whichever landed first (`lean/Embedded/Late.lean`,
 `named_filed`, `found`). A pair of a row the store holds nothing of (fields/lineage.yaml, Pair)

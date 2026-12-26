@@ -644,13 +644,25 @@ impl Txn<'_> {
         let Some(table) = fields.get("table").and_then(value::Value::as_str) else {
             return Ok(false);
         };
-        let Some(runtime) = self.rev_runtime(table)? else {
-            return Ok(false);
-        };
-        let Some(walk) = runtime.walk.as_ref() else {
+        let tables = [table.to_owned()];
+        let Some(runtime) = self.rev_runtime(&tables[0])? else {
             return Ok(false);
         };
         let mut changed = false;
+        if let Some(value::Value::String(row)) = fields.get_mut("rowId")
+            && let Some(filed) = bind(&tables, row)?
+        {
+            let was = std::mem::replace(row, filed.clone());
+            if let Some(value::Value::String(place)) = fields.get_mut("place")
+                && *place == was
+            {
+                *place = filed;
+            }
+            changed = true;
+        }
+        let Some(walk) = runtime.walk.as_ref() else {
+            return Ok(changed);
+        };
         if let Some(value::Value::Bytes(bytes)) = fields.get_mut("value") {
             let mut held = value::Value::decode(bytes)
                 .map_err(|refusal| StorageError::unread("a revision's value", &refusal))?;
@@ -698,6 +710,14 @@ impl Txn<'_> {
         let Some(runtime) = self.rev_runtime(&table)? else {
             return Ok(());
         };
+        if let Some(row) = field("rowId")
+            .map(value::Value::spelled)
+            .transpose()
+            .map_err(unread)?
+            .flatten()
+        {
+            bind(&[table.to_string()], &row)?;
+        }
         let Some(walk) = runtime.walk.as_ref() else {
             return Ok(());
         };
