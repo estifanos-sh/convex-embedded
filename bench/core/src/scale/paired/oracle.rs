@@ -3303,7 +3303,10 @@ impl Rooms {
         };
         let mut excuse = match (excused, signing) {
             (_, true) if self.replication.get(at) != Some(&Replication::Started) => {
-                Excuse::Either(vec![(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted")])
+                // A taken target's handler error stays Convex's answer once it runs (Principle 1).
+                let mut excuse = if excused { Excuse::Taken } else { Excuse::None };
+                excuse.widen(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted");
+                excuse
             }
             (true, _) => Excuse::Taken,
             (false, true) => Excuse::Unadmitted,
@@ -11958,6 +11961,12 @@ impl Rooms {
         };
         let (at, call, page, from) = (by.by, by.call, made.page, made.from);
         let emptied = by.emptied;
+        // A device standing in another account reads none of the partition it left, where its
+        // refusals wait: judged again once it is back (docs/spec/sync/auth/partitions.yaml,
+        // Unpushed).
+        if self.departed(at) {
+            return Ok(Maker::Kept);
+        }
         if self.lock(at) != Lock::Open {
             return Ok(Maker::Unkept);
         }
