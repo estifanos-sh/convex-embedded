@@ -9,13 +9,13 @@ use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Edited};
 use sequence::chunk::items::{Hung, ItemId};
 use sequence::chunk::key::{Author, El, Inc, Key, Run, Tie, Who, resolve};
-use sequence::chunk::list;
 use sequence::chunk::map::Maps;
 use sequence::chunk::mint::{Minted, mint};
 use sequence::chunk::op::Op;
 use sequence::chunk::pages::Pages;
 use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Span, Text, count};
+use sequence::chunk::{ChosenSet, list};
 use value::Value;
 
 use super::write::{expected, spelled};
@@ -114,6 +114,8 @@ struct Lane {
     by: FxHashMap<Run, Vec<(i64, usize)>>,
     done: BTreeSet<usize>,
     router: Router,
+    /// docs/spec/fields/log.yaml, Repointed
+    maps: Maps,
     /// docs/spec/fields/held.yaml, Paired
     foreign: bool,
     /// docs/spec/fields/held.yaml, Paired
@@ -244,6 +246,7 @@ impl Rekey {
             #[cfg(feature = "counters")]
             let _minting = crate::Phase::enter("rekey: minted");
             lane.router = now.router.clone();
+            lane.maps = ours.maps.clone();
             lane.minted(address, &ours.router, records, kept)?;
             lanes.push(lane);
         }
@@ -375,6 +378,7 @@ impl Lane {
             by: FxHashMap::default(),
             done: BTreeSet::new(),
             router: Router::new(Vec::new()),
+            maps: Maps::default(),
             foreign: false,
             stray: false,
             siblings: None,
@@ -543,11 +547,15 @@ impl Lane {
                     })
                 });
                 for span in placements(op) {
-                    let run = resolve(&span.run, &[own]).map_err(crate::fields::engine)?;
-                    for k in 0..span.len {
-                        let off = span.off + count(k);
-                        if !(sent && self.seed.cell(&run, off).is_some()) {
-                            keys.push((Run::clone(&run), off, parent, sent));
+                    let span = Span {
+                        run: resolve(&span.run, &[own]).map_err(crate::fields::engine)?,
+                        ..span.clone()
+                    };
+                    for Span { run, off, len } in self.current(&span)? {
+                        for off in (0..len).map(|k| off + count(k)) {
+                            if !(sent && self.seed.cell(&run, off).is_some()) {
+                                keys.push((Run::clone(&run), off, parent, sent));
+                            }
                         }
                     }
                 }
@@ -592,6 +600,13 @@ impl Lane {
             offs.sort_unstable_by_key(|(off, _)| *off);
         }
         Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Repointed
+    fn current(&self, span: &Span) -> Result<Vec<Span>, StorageError> {
+        self.maps
+            .current(span, u32::MAX, &mut ChosenSet::default())
+            .map_err(crate::fields::engine)
     }
 
     fn gap(
@@ -797,22 +812,24 @@ impl Lane {
         })
     }
 
-    fn mapped(&self, spans: &[Span]) -> Vec<Span> {
+    fn mapped(&self, spans: &[Span]) -> Result<Vec<Span>, StorageError> {
         let mut out: Vec<Span> = Vec::new();
         for span in spans {
-            for k in 0..span.len {
-                let Some((run, off)) = self.image_of(&span.run, span.off + count(k)) else {
-                    continue;
-                };
-                match out.last_mut() {
-                    Some(last) if *last.run == *run && last.off + count(last.len) == off => {
-                        last.len += 1;
+            for span in self.current(span)? {
+                for k in 0..span.len {
+                    let Some((run, off)) = self.image_of(&span.run, span.off + count(k)) else {
+                        continue;
+                    };
+                    match out.last_mut() {
+                        Some(last) if *last.run == *run && last.off + count(last.len) == off => {
+                            last.len += 1;
+                        }
+                        _ => out.push(Span { run, off, len: 1 }),
                     }
-                    _ => out.push(Span { run, off, len: 1 }),
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     fn held(&self, id: &mut ItemId, own: u32) -> bool {
@@ -865,10 +882,13 @@ impl Lane {
         placed: &mut Vec<usize>,
     ) -> Result<Option<Op>, StorageError> {
         let mut place = |lane: &mut Self, spans: &[Span]| -> Result<Vec<Span>, StorageError> {
-            spans
-                .iter()
-                .map(|span| lane.place(span, (author, &mut *counter), placed))
-                .collect()
+            let mut out = Vec::with_capacity(spans.len());
+            for span in spans {
+                for span in lane.current(span)? {
+                    out.push(lane.place(&span, (author, &mut *counter), placed)?);
+                }
+            }
+            Ok(out)
         };
         Ok(match op {
             Op::Insert { spans, text } => Some(Op::Insert {
@@ -876,11 +896,11 @@ impl Lane {
                 text: text.clone(),
             }),
             Op::Delete { spans } => {
-                let spans = self.mapped(spans);
+                let spans = self.mapped(spans)?;
                 (!spans.is_empty()).then_some(Op::Delete { spans })
             }
             Op::Mark { key, value, spans } => {
-                let spans = self.mapped(spans);
+                let spans = self.mapped(spans)?;
                 (!spans.is_empty()).then(|| Op::Mark {
                     key: key.clone(),
                     value: value.clone(),
