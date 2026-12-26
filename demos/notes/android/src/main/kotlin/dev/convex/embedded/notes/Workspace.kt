@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
@@ -523,10 +524,13 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
             mapOf("id" to id.raw),
         ).also {
             got = it
-            // Seats the caller once `spaces:get` answers them unseated (`spaces.ts`, `seat`).
+            // Seats the caller once `spaces:get` answers them unseated on an unlocked device
+            // (`spaces.ts`, `seat`).
             watches.add(
                 workspace.scope.launch {
-                    it.state.first { state -> state.valueOrNull?.seated == false }
+                    combine(it.state, workspace.keys.state) { state, keys ->
+                        state.valueOrNull?.seated == false && keys.valueOrNull?.locked == false
+                    }.first { unseated -> unseated }
                     workspace.run("spaces:seat", mapOf("space" to id.raw))
                 },
             )

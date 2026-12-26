@@ -192,6 +192,10 @@ bundler generates
 answers itself. Call them like any other function. Swift, Kotlin and React Native call them by
 name (`_embedded/keys:state`).
 
+A locked device adds no member either: a mutation whose run on it inserts a membership row, or
+moves one, is refused `EMBEDDED_UNHELD`. Where your app writes one unprompted, such as seating the
+signed-in user as a space opens, call it only once `keys.state` answers `kind: "unlocked"`.
+
 ```ts
 import { useMutation, useQuery } from "convex/react";
 import * as keys from "../convex/_embedded/keys";

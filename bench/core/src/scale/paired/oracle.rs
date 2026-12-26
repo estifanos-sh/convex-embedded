@@ -5831,7 +5831,8 @@ impl Rooms {
     }
 
     /// The demo's seat (`spaces.ts`, `seat`): each view whose `spaces:get` answered its device
-    /// unseated calls `spaces:seat` once, as the apps do as a space opens.
+    /// unseated calls `spaces:seat` once, as the apps do as a space opens; a locked device calls it
+    /// too, which the apps skip, so the core's refusal runs.
     fn seat(&mut self) -> Result<(), String> {
         for (at, watch, space) in std::mem::take(&mut self.seating) {
             let seated = match self.answer(at, watch) {

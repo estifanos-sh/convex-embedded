@@ -71,7 +71,8 @@ async function readerOf(ctx: QueryCtx, space: GenericId<"spaces">, user: string)
  * own device inserts the row, as the keyring's membership is only ever a member's own write, and
  * where no device seated the space yet, as for a space the deployment's own code made
  * (`samples.ts`), that insert roots its keyring (docs/spec/sync/keys.yaml, Founded, Borne). Every
- * app calls it as a space opens that `get` answers unseated; a caller already seated writes nothing.
+ * app calls it as a space opens that `get` answers unseated, once the device's keys are unlocked,
+ * since a locked device is refused (Loaded); a caller already seated writes nothing.
  */
 export const seat = replicated.mutation({
   args: { space: v.id("spaces") },

@@ -76,10 +76,15 @@ export function useJoin(
   return { joining, run };
 }
 
-/** Seats the caller in a space `spaces:get` answers them unseated in, as it opens (`spaces.ts`, `seat`). */
+/**
+ * Seats the caller in a space `spaces:get` answers them unseated in, as it opens (`spaces.ts`,
+ * `seat`), once this device's keys are unlocked: a locked one adds no member, and seats here when
+ * another device approves it.
+ */
 export function useSeat(space: Seated | undefined, fail: (error: unknown) => void): void {
   const seat = useMutation(api.spaces.seat);
-  const unseated = space?.seated === false ? space.space._id : undefined;
+  const unlocked = useLock().kind === "unlocked";
+  const unseated = unlocked && space?.seated === false ? space.space._id : undefined;
   useEffect(() => {
     if (unseated !== undefined) seat({ space: unseated }).catch(fail);
   }, [unseated, seat, fail]);

@@ -340,7 +340,8 @@ final class SpaceModel: Identifiable {
   @ObservationIgnored private let client: ConvexClient
   @ObservationIgnored private var listed: Pages<PageRow>?
   @ObservationIgnored private var levels: [PageID?: Pages<PageRow>] = [:]
-  /// Follows `row` to seat the caller once it answers them unseated (`spaces.ts`, `seat`).
+  /// Follows `row` and the lock to seat the caller once the row answers them unseated on an
+  /// unlocked device (`spaces.ts`, `seat`).
   @ObservationIgnored private var seating: Task<Void, Never>?
 
   init(_ entry: SpaceEntry, workspace: Workspace) {
@@ -350,8 +351,11 @@ final class SpaceModel: Identifiable {
     client = workspace.client
     let row = Live<SpaceEntry>(workspace.client, "spaces:get", ["id": entry.id])
     self.row = row
-    seating = observing({ _ = row.state }) { [weak self] in
-      guard let self, row.value?.seated == false else { return }
+    seating = observing({ [weak workspace] in
+      _ = row.state
+      _ = workspace?.lock
+    }) { [weak self] in
+      guard let self, row.value?.seated == false, self.workspace?.lock == .unlocked else { return }
       self.seating?.cancel()
       self.seating = nil
       Task { await self.workspace?.run("spaces:seat", ["space": self.id]) }
