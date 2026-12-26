@@ -2958,16 +2958,8 @@ impl Rooms {
                 }
             }
         }
-        // A turn of the world's outside `settle` may have admitted the store already.
-        if let Admission::Unadmitted(_, reported) = self.admissions[at]
-            && peer.driven.identified() > reported
-        {
-            self.admissions[at] = Admission::Admitted(if peer.token.is_empty() {
-                Stands::SignedOut
-            } else {
-                Stands::Account
-            });
-        }
+        self.admitted();
+        let peer = self.world.peer_mut(at)?;
         peer.driven.replicate(false)?;
         if let Some(replication) = self.replication.get_mut(at) {
             *replication = Replication::Asked;
@@ -2987,6 +2979,22 @@ impl Rooms {
             ));
         }
         Ok(())
+    }
+
+    /// A turn of the world's outside [`Self::settle`] may admit a store, one offline naming the
+    /// identity it already holds (docs/spec/runtime/kernel.yaml, Admitted).
+    fn admitted(&mut self) {
+        for (at, peer) in self.world.peers.iter().enumerate().take(DEVICES) {
+            if let Admission::Unadmitted(_, reported) = self.admissions[at]
+                && peer.driven.identified() > reported
+            {
+                self.admissions[at] = Admission::Admitted(if peer.token.is_empty() {
+                    Stands::SignedOut
+                } else {
+                    Stands::Account
+                });
+            }
+        }
     }
 
     /// Device `at`'s host starts replication again, where it stopped it.
@@ -4233,6 +4241,7 @@ impl Rooms {
     /// The calls that settled since the last step.
     fn collect(&mut self) -> Result<(), String> {
         self.delivered();
+        self.admitted();
         // A marker write its host refused ended the instance as a failed sync does, answering the
         // calls it held ended (docs/spec/storage/end.md, Sync).
         for at in 0..DEVICES {
