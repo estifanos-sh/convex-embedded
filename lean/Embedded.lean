@@ -5,6 +5,7 @@ import Embedded.Abreast
 import Embedded.Staged
 import Embedded.Held
 import Embedded.Outbox
+import Embedded.Journal
 import Embedded.Sender
 import Embedded.Ordered
 import Embedded.Resealed
