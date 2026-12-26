@@ -218,8 +218,6 @@ pub struct EmbeddedStore {
     shapes: Guarded<FxHashMap<u32, Arc<[String]>>>,
     /// docs/spec/mutations/online.yaml, Barrier
     barrier: Guarded<Option<i64>>,
-    /// docs/spec/sync/push.yaml, Sent
-    kept: Guarded<Option<Arc<crate::types::QueuedPush>>>,
 }
 
 fn durable_doc_data(table: &TableDef, data: value::Value) -> value::Value {

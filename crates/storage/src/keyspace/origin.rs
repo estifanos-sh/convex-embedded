@@ -152,6 +152,16 @@ impl Keys<'_> {
     }
 
     /// docs/spec/storage/layout.md, `OriginLog`
+    pub(super) fn origin_rows(
+        &self,
+        identity: &str,
+        mutation_id: &str,
+    ) -> Result<Key, StorageError> {
+        let pushed = self.origin_pushed(self.generation, identity)?;
+        Ok(record_spelled(pushed, mutation_id.as_bytes()))
+    }
+
+    /// docs/spec/storage/layout.md, `OriginLog`
     pub(crate) fn origin_pushes(
         &self,
         generation: i64,

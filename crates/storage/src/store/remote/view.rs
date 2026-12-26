@@ -576,20 +576,32 @@ impl Txn<'_> {
             .map(|(_, mutation_id)| mutation_id))
     }
 
+    /// docs/spec/sync/push.yaml, Latest
+    fn push_next_after(&self, from: Bound<i64>) -> Result<Option<Next>, StorageError> {
+        Ok(self.push_after(from)?.map(|mutation_id| {
+            let latest = self
+                .driver
+                .latest
+                .get(&mutation_id, self.driver.generation());
+            latest.map_or(Next::Stored(mutation_id), Next::Latest)
+        }))
+    }
+
     fn push_whole_after(
         &self,
         from: Bound<i64>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        let Some(mutation_id) = self.push_after(from)? else {
-            return Ok(None);
+        let mutation_id = match self.push_next_after(from)? {
+            None => return Ok(None),
+            Some(Next::Stored(mutation_id)) => mutation_id,
+            Some(Next::Latest(kept)) => {
+                let unfolded = self.held_unfolded(&kept.reads)?;
+                return Ok(Some(crate::types::QueuedPush {
+                    unfolded,
+                    ..crate::types::QueuedPush::clone(&kept)
+                }));
+            }
         };
-        if let Some(kept) = self.kept_push(mutation_id.as_bytes()) {
-            let unfolded = self.held_unfolded(&kept.reads)?;
-            return Ok(Some(crate::types::QueuedPush {
-                unfolded,
-                ..crate::types::QueuedPush::clone(&kept)
-            }));
-        }
         #[cfg(feature = "counters")]
         let _read = crate::Phase::enter("dispatch: queued read");
         #[cfg(feature = "counters")]
@@ -623,14 +635,19 @@ impl Txn<'_> {
         &self,
         from: Bound<i64>,
     ) -> Result<Option<crate::types::Borne>, StorageError> {
-        let Some(mutation_id) = self.push_after(from)? else {
-            return Ok(None);
+        let mutation_id = match self.push_next_after(from)? {
+            None => return Ok(None),
+            Some(Next::Latest(kept)) => return Ok(Some(borne(&kept.push))),
+            Some(Next::Stored(mutation_id)) => mutation_id,
         };
-        if let Some(kept) = self.kept_push(mutation_id.as_bytes()) {
-            return Ok(Some(borne(&kept.push)));
-        }
         Ok(self.queued_uncut(&mutation_id)?.as_ref().map(borne))
     }
+}
+
+/// docs/spec/sync/push.yaml, Latest
+enum Next {
+    Latest(std::sync::Arc<crate::types::QueuedPush>),
+    Stored(String),
 }
 
 /// docs/spec/sync/keys.yaml, Borne

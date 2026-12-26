@@ -184,7 +184,6 @@ impl EmbeddedStore {
                 stages: Guarded::new(super::content::Stages::default()),
                 shapes: Guarded::new(FxHashMap::default()),
                 barrier: Guarded::new(None),
-                kept: Guarded::new(None),
             });
             let (error, carried) = match store {
                 Ok(store) => match store.admitted(selector_key) {

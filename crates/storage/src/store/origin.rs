@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use super::{OriginKind, RowHead, StorageError, Txn, origin_key};
 use crate::keyspace::counts::Count;
 use crate::keyspace::record::Record;
@@ -63,7 +61,6 @@ impl Txn<'_> {
         (identity, kind, record_key): (&str, OriginKind, &[u8]),
         value: &dyn Fn(Record) -> Record,
     ) -> Result<(), StorageError> {
-        self.unkeep(record_key);
         self.driver.keys(&mut |keys| {
             keys.origin_put(generation, (identity, kind as i64, record_key), value)
         })
@@ -75,28 +72,10 @@ impl Txn<'_> {
         generation: i64,
         record: &OriginRecord,
     ) -> Result<(), StorageError> {
-        *self.store().kept.lock() = None;
         self.driver.keys(&mut |keys| {
             keys.origin_write(generation, record)?;
             Ok(())
         })
-    }
-
-    pub(super) fn kept_push(&self, mutation_id: &[u8]) -> Option<Arc<crate::types::QueuedPush>> {
-        let kept = self.store().kept.lock();
-        kept.as_ref()
-            .filter(|kept| kept.push.mutation_id.as_bytes() == mutation_id)
-            .map(Arc::clone)
-    }
-
-    fn unkeep(&self, record_key: &[u8]) {
-        let mut kept = self.store().kept.lock();
-        if kept
-            .as_ref()
-            .is_some_and(|kept| kept.push.mutation_id.as_bytes() == record_key)
-        {
-            *kept = None;
-        }
     }
 
     pub(super) fn origin_delete(
@@ -104,7 +83,6 @@ impl Txn<'_> {
         kind: OriginKind,
         record_key: &[u8],
     ) -> Result<(), StorageError> {
-        self.unkeep(record_key);
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.origin_delete(keys.generation, &identity, kind as i64, record_key)?;

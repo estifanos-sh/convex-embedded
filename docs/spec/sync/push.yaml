@@ -391,6 +391,12 @@ Forward:
       sync/auth/switch.PartitionedLane,
     ]
 
+Latest:
+  rule: >-
+    A commit keeps the record it queued, as a read of the queue would answer it, and the device
+    sends that record from it while it is the queue's front. A write or delete of any of the push's own rows drops it, whoever writes the row; its base rows are written once and the runtime list only grows while a call is queued. A parked or claimed commit keeps none.
+  from: [Queued, principles.Cost]
+
 Queued:
   rule: >-
     A local mutation as its device queues it for its push: everything the replay sends, and nothing

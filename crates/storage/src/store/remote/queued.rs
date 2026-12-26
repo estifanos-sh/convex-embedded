@@ -147,16 +147,26 @@ impl Txn<'_> {
             mutation_id.as_bytes(),
             &|value| push_record(value, &record),
         )?;
-        self.keep(kept, &record);
-        Ok(())
+        self.keep(kept, &record)
     }
 
-    fn keep(&self, whole: Option<crate::types::QueuedPush>, record: &Push) {
-        if let Some(mut kept) = whole {
-            kept.push.commit_seq = record.commit_seq;
-            kept.push.runtime_at = record.runtime_at;
-            *self.store().kept.lock() = Some(std::sync::Arc::new(kept));
-        }
+    /// docs/spec/sync/push.yaml, Latest
+    fn keep(
+        &self,
+        whole: Option<crate::types::QueuedPush>,
+        record: &Push,
+    ) -> Result<(), StorageError> {
+        let Some(mut kept) = whole else {
+            return Ok(());
+        };
+        kept.push.commit_seq = record.commit_seq;
+        kept.push.runtime_at = record.runtime_at;
+        let identity = self.identity_key.read();
+        let mut kept = Some(kept);
+        self.driver.keys(&mut |keys| {
+            kept.take()
+                .map_or(Ok(()), |kept| keys.latest_keep(&identity, kept))
+        })
     }
 
     /// docs/spec/storage/outbox.md, Claim
@@ -1343,7 +1353,7 @@ impl Txn<'_> {
     }
 }
 
-/// docs/spec/storage/outbox.md, Parked, Claim
+/// docs/spec/sync/push.yaml, Latest
 fn whole(push: &crate::types::CommitPush) -> Option<crate::types::QueuedPush> {
     (!push.parked && matches!(push.under, crate::types::Under::Current)).then(|| {
         crate::types::QueuedPush {

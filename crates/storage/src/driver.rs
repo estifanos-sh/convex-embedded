@@ -193,6 +193,8 @@ pub struct Driver {
     stepped: RefCell<Stepped>,
     names: Guarded<Names>,
     kept: Guarded<crate::keyspace::kept::Kept>,
+    /// docs/spec/sync/push.yaml, Latest
+    pub(crate) latest: crate::keyspace::latest::Latest,
     /// docs/spec/storage/outbox.md, Base
     recorded: Guarded<crate::keyspace::recorded::Recorded>,
     /// docs/spec/search/vector.yaml, Resident
@@ -574,6 +576,7 @@ impl Driver {
             stepped: RefCell::new(Stepped::Idle),
             names: Guarded::new(Names::default()),
             kept: Guarded::new(crate::keyspace::kept::Kept::default()),
+            latest: crate::keyspace::latest::Latest::default(),
             recorded: Guarded::default(),
             vectors: Guarded::default(),
             spare: Guarded::new(Spare::default()),
