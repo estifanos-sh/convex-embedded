@@ -64,9 +64,12 @@
 //! deployment refused shows it on its page view's `rev:newest`; **closed**, a keystroke in flight
 //! when its device's app closed, or typed while the deployment failed `blocks:type`, is in the
 //! deployment's text, or refused on that view's `rev:newest`, unless a later rewrite of its block
-//! took it or a later savepoint of its page stands over its refusal; **joined**, a link a device opened
-//! joined it and the deployment holds its membership, whatever it left before; **removed**, a
-//! device its co-member removed from a space holds no membership of it at the deployment;
+//! took it or a later savepoint or whole value of its page stands over its refusal; **edited**, a
+//! rich text a device wrote whole from its view (`blocks:edit`) keeps its letter in the
+//! deployment's text beside every other edit's, or its device keeps its refusal; **joined**, a
+//! link a device opened joined it and the deployment holds its membership, whatever it left
+//! before; **removed**, a device its co-member removed from a space holds no membership of it at
+//! the deployment;
 //! **called**, each call revision a device keeps names a forward of its own the deployment
 //! refused, by mutation id, or a call an emptied store's outbox replayed that the deployment
 //! refused, and each such replay and each refused visit no caller heard is one; **identity**, every
@@ -235,6 +238,12 @@ pub(super) enum Act {
         at: usize,
         block: usize,
         paint: Paint,
+    },
+    /// Device `at` wrote `block`'s rich text whole from its view (`blocks:edit`), one letter no
+    /// other edit types added at its end, as an editor that writes what it shows does.
+    Edit {
+        at: usize,
+        block: usize,
     },
     /// Device `at`'s network slowed so its host holds each upload its core asks in flight, or,
     /// `held` false, let them land, as a phone's POSTs wait on a slow link
@@ -824,6 +833,7 @@ impl Act {
             Self::Reissue { .. } => 84,
             Self::Slow { .. } => 85,
             Self::Again { .. } => 87,
+            Self::Edit { .. } => 91,
         }
     }
 }
@@ -1322,6 +1332,11 @@ enum Then {
         base: String,
         paint: Paint,
     },
+    /// `block`'s rich text written whole, `letter` added to the text its device showed.
+    Edited {
+        block: usize,
+        letter: char,
+    },
     Remove {
         block: usize,
     },
@@ -1400,6 +1415,7 @@ impl Then {
                 | Self::Block { .. }
                 | Self::Pried { .. }
                 | Self::Typed { .. }
+                | Self::Edited { .. }
                 | Self::Marked { .. }
                 | Self::Attached { .. }
         )
@@ -1931,6 +1947,20 @@ impl Expect {
         }
     }
 
+    /// docs/spec/fields/base.yaml, Restart: a whole value written from a state its device no longer
+    /// holds is refused, and a refusal a rule requires stays required.
+    fn rewound(self) -> Self {
+        let rewound = (REWOUND, "docs/spec/fields/base.yaml, Restart");
+        match self {
+            Self::Returns => Self::Either(vec![rewound]),
+            Self::Refuses { .. } | Self::RefusesAny(_) => self,
+            Self::Either(mut allowed) => {
+                allowed.push(rewound);
+                Self::Either(allowed)
+            }
+        }
+    }
+
     /// docs/spec/storage/end.md, Sync
     /// docs/spec/mutations/online.yaml, Crossed
     fn crossed(self) -> Self {
@@ -2200,6 +2230,7 @@ const ENDED: &[Refused] = &[
     Refused::Code("EMBEDDED_HOSTED_INDETERMINATE"),
     Refused::Code("EMBEDDED_STORE_ENDED"),
 ];
+const REWOUND: &[Refused] = &[Refused::Code("EMBEDDED_REJECTED")];
 const SIGNED_OUT: &[Refused] = &[Refused::Thrown, Refused::Code("EMBEDDED_UNHELD")];
 /// A laid call whose account signed out before it ran (docs/spec/runtime/kernel.yaml, Gated;
 /// docs/spec/errors/codes.yaml, Rejected).
@@ -2669,9 +2700,10 @@ pub(super) struct Rooms {
     /// (docs/spec/runtime/kernel.yaml, Gated).
     typed: Vec<(usize, usize, u64, u64)>,
     closed: Vec<Closed>,
-    /// The savepoints each page took: one taken after a keystroke of `closed` stands over its
-    /// refusal on the page view, since `pages:newest` answers the page's newest revision across
-    /// its row and its blocks (docs/spec/mutations/revisions.yaml, Scope).
+    /// The savepoints and whole values (`blocks:edit`) each page took: one taken after a keystroke
+    /// of `closed` stands over its refusal on the page view, since `pages:newest` answers the
+    /// page's newest revision across its row and its blocks
+    /// (docs/spec/mutations/revisions.yaml, Scope).
     saves: BTreeMap<usize, u64>,
     /// The cell edits each table block took, which pick its next edit's cell, and those that
     /// returned since the last quiet, each `(block, row, column, text)` (**tabled**).
@@ -2680,6 +2712,11 @@ pub(super) struct Rooms {
     /// The forged argument rows that ran ([`Then::Pried`]), each its block's key, the key and
     /// text of the block its row named, whether its device was shown that block, and its form.
     pried: Vec<(String, String, String, bool, Forge)>,
+    /// The letters `blocks:edit` has added, which pick the next, and each edit that returned
+    /// since the last quiet with no rewrite of its block since, `(device, block, letter)`
+    /// (**edited**).
+    letters: u32,
+    edited: Vec<(usize, usize, char)>,
     /// A split whose call went with its app's close, by the block it splits and the key of the
     /// block it makes: the outbox lands it, carrying what its app typed past the cut (**closed**).
     unanswered_splits: Vec<(usize, String)>,
@@ -2865,6 +2902,8 @@ impl Rooms {
             edits: BTreeMap::new(),
             celled: Vec::new(),
             pried: Vec::new(),
+            letters: 0,
+            edited: Vec::new(),
             unanswered_splits: Vec::new(),
             trashes: Default::default(),
             formatted: BTreeMap::new(),
@@ -3554,6 +3593,9 @@ impl Rooms {
         {
             expect = expect.unmapped();
         }
+        if matches!(then, Then::Edited { .. }) {
+            expect = expect.rewound();
+        }
         let (failure, threw) = match answer {
             CoreAnswer::Returned { value } => {
                 let rule = expect.refuses();
@@ -3634,6 +3676,12 @@ impl Rooms {
                 self.orphaned.len() - 1
             });
             self.leave(at, name, (bind, tabbed), mutation, orphan);
+        } else if let Then::Edited { .. } = then
+            && laid
+        {
+            // docs/spec/fields/base.yaml, Restart: its device refuses the whole value of the call
+            // its reopened store carries, with no caller left to hear it.
+            self.leave(at, name, (bind, tabbed), mutation, None);
         } else if let Then::Reacted { comment: ref id } = then
             && let Some((_, made)) = self.reacted.get_mut(id)
         {
@@ -3699,6 +3747,7 @@ impl Rooms {
     fn taken(&self, then: &Then, saved: &[serde_json::Value]) -> bool {
         match *then {
             Then::Typed { block, .. }
+            | Then::Edited { block, .. }
             | Then::Marked { block, .. }
             | Then::Remove { block }
             | Then::Dragged { block }
@@ -4140,6 +4189,7 @@ impl Rooms {
             | Then::Pried { page, .. }
             | Then::Attached { page, .. } => page,
             Then::Typed { block, .. }
+            | Then::Edited { block, .. }
             | Then::Marked { block, .. }
             | Then::Remove { block }
             | Then::Dragged { block } => self.blocks.get(block)?.page,
@@ -4569,6 +4619,12 @@ impl Rooms {
                 if let Some((of, text)) = named {
                     self.pried.push((key, of, text, shown, forge));
                 }
+            }
+            Then::Edited { block, letter } => {
+                if self.formatted.contains_key(&block) {
+                    self.formatted.insert(block, Formatted::Contested);
+                }
+                self.edited.push((at, block, letter));
             }
             Then::Typed {
                 block,
@@ -6279,6 +6335,7 @@ impl Rooms {
         | Act::Remove { block, .. } = *act
         {
             self.typed.retain(|(_, typed, ..)| *typed != block);
+            self.edited.retain(|(_, edited, _)| *edited != block);
             self.closed.retain(|(_, closed, ..)| *closed != block);
             self.outboxes.drop_block(block);
         }
@@ -7223,6 +7280,49 @@ impl Rooms {
                     },
                 )?;
             }
+            Act::Edit { at, block } => {
+                let (Some((key, base)), Some(listed)) =
+                    (self.shown_text(at, block), self.listed(at, block))
+                else {
+                    self.untaken(act, "its device shows no such block");
+                    return Ok(());
+                };
+                let marks = match listed.get("content") {
+                    Some(Value::Object(content)) => content.get("marks").cloned(),
+                    _ => None,
+                };
+                self.letters += 1;
+                let Some(letter) = char::from_u32(0x100 + (self.letters - 1) % 0x80) else {
+                    return Ok(());
+                };
+                if let Some(made) = self.blocks.get(block) {
+                    *self.saves.entry(made.page).or_default() += 1;
+                }
+                let excused = self.away(block);
+                self.call(
+                    at,
+                    "blocks:edit",
+                    &object(&[
+                        (
+                            "space",
+                            self.place(self.blocks.get(block).map_or(0, |made| made.page)),
+                        ),
+                        ("block", Value::String(key)),
+                        (
+                            "content",
+                            object(&[
+                                (
+                                    "text",
+                                    Value::String(base.chars().chain([letter]).collect()),
+                                ),
+                                ("marks", marks.unwrap_or_else(|| Value::Array(Vec::new()))),
+                            ]),
+                        ),
+                    ]),
+                    excused,
+                    Then::Edited { block, letter },
+                )?;
+            }
             Act::Mark { at, block, paint } => {
                 let Some((key, base)) = self.shown_text(at, block) else {
                     self.untaken(act, "its device shows no such block");
@@ -7852,6 +7952,7 @@ impl Rooms {
                     let rotted = self.pending.iter_mut().find(|pending| {
                         pending.at == at
                             && matches!(pending.then, Then::Typed { block: named, .. }
+                                | Then::Edited { block: named, .. }
                                 | Then::Marked { block: named, .. }
                                 | Then::Remove { block: named }
                                 | Then::Dragged { block: named } if named == block)
@@ -9415,11 +9516,15 @@ impl Rooms {
     }
 
     /// Embedded refuses a record its device applied only where this history made the cause, a
-    /// handler it failed, an argument row it forged or a waiting file it emptied unread, whose call
-    /// names a file no upload will map (docs/spec/files/upload.yaml, Named); a refusal under the
-    /// application's own code is its handler's (**caused**; `docs/spec/principles.yaml`,
-    /// `NoLoss`, `Typed`).
+    /// handler it failed, an argument row it forged, a waiting file it emptied unread, whose call
+    /// names a file no upload will map (docs/spec/files/upload.yaml, Named), or a store it
+    /// emptied, whose replayed call writes its argument over no field (docs/spec/fields/base.yaml,
+    /// Restart); a refusal under the application's own code is its handler's (**caused**;
+    /// `docs/spec/principles.yaml`, `NoLoss`, `Typed`).
     fn caused(&mut self) -> Result<(), String> {
+        for at in 0..DEVICES {
+            self.emptied(at)?;
+        }
         let rejected = self.world.socket.rejected()?;
         for record in rejected
             .iter()
@@ -9435,7 +9540,12 @@ impl Rooms {
                 && self.attached.iter().any(|made| {
                     made.unkept && record["args"]["token"] == format!("token-{}", made.key)
                 });
-            if !own && !forged && !unkept && record["planted"] != true {
+            let crossed = record["message"].as_str().is_some_and(|message| {
+                message.ends_with("was written from a state its device no longer holds.")
+            }) && record["mutation"].as_str().is_some_and(|mutation| {
+                (0..DEVICES).any(|of| self.replayed.contains(&(of, mutation.to_owned())))
+            });
+            if !own && !forged && !unkept && !crossed && record["planted"] != true {
                 self.failed.push((
                     "caused",
                     format!(
@@ -9577,6 +9687,109 @@ impl Rooms {
                     grant["table"],
                     grant["rowId"],
                     grant["why"].as_str().unwrap_or_default()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the deployment's text of each block holds the letter of every edit of it that
+    /// returned since the last quiet with no rewrite of the block after it, on a device that met no
+    /// event since (**edited**; Principle 5). A whole value replaces what its client was shown,
+    /// never a letter another edit added beside it (docs/spec/fields/base.yaml, Device), so a
+    /// letter gone is one its device keeps the refusal of, one whose call waits in a partition its
+    /// device left, or one a later record of the block took as plain Convex does, run at the
+    /// deployment's head (docs/spec/fields/log.yaml, Resolved): never by a call an emptied store's
+    /// outbox replayed, whose whole value is refused (docs/spec/fields/base.yaml, Restart).
+    fn edited(&mut self, credits: &Outboxes) -> Result<(), String> {
+        let edited = std::mem::take(&mut self.edited);
+        if edited.is_empty() {
+            return Ok(());
+        }
+        for at in 0..DEVICES {
+            self.emptied(at)?;
+        }
+        let held = self.world.socket.rows("blocks")?;
+        let decided = self.world.socket.decided()?;
+        for (at, block, letter) in edited {
+            let Some(made) = self.blocks.get(block) else {
+                continue;
+            };
+            let left = credits.devices.get(at).is_none_or(|ledger| {
+                ledger
+                    .calls
+                    .values()
+                    .any(|owed| owed.partition != ledger.standing)
+            });
+            if left || self.away(block) || self.episodes.get(at).is_none_or(|met| !met.is_empty()) {
+                continue;
+            }
+            let mut keys = self.split_from(block);
+            keys.push(made.key.clone());
+            let texts: Vec<String> = held
+                .iter()
+                .filter(|row| keys.iter().any(|key| row["key"].as_str() == Some(key)))
+                .filter_map(|row| row["text"].as_str().map(str::to_owned))
+                .collect();
+            if texts.iter().any(|text| text.contains(letter)) {
+                continue;
+            }
+            let (page, row, key) = (made.page, made.row.clone(), made.key.clone());
+            // docs/spec/mutations/revisions.yaml, Archive, Called
+            let mut kept = match self.answer(at, self.unsaved[at]) {
+                Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+                _ => None,
+            }
+            .is_some_and(|listed| match listed.get("page") {
+                Some(Value::Array(revisions)) => revisions.iter().any(|revision| {
+                    call_of(revision).is_some_and(|(path, args)| {
+                        path == "blocks:edit"
+                            && args
+                                .and_then(|args| args.get("block"))
+                                .and_then(Value::as_str)
+                                == Some(&key)
+                    })
+                }),
+                _ => false,
+            });
+            if let (false, Some(id), Some(row)) = (kept, self.named(at, page), row) {
+                self.block_revisions((at, None), &id, &row, &mut |revision| {
+                    kept = rejected(revision).is_some();
+                    kept
+                })?;
+            }
+            if kept {
+                continue;
+            }
+            let headed: Vec<&serde_json::Value> = decided
+                .iter()
+                .filter(|record| {
+                    record["outcome"] == "head"
+                        && record["args"]["block"]
+                            .as_str()
+                            .is_some_and(|named| keys.iter().any(|key| key == named))
+                })
+                .collect();
+            let replayed = headed.iter().find(|record| {
+                record["mutation"].as_str().is_some_and(|mutation| {
+                    (0..DEVICES).any(|of| self.replayed.contains(&(of, mutation.to_owned())))
+                })
+            });
+            let why = match replayed {
+                Some(record) => format!(
+                    ": {} ran at its head, a call an emptied store's outbox replayed",
+                    record["path"]
+                ),
+                None if headed.is_empty() => {
+                    ", its device keeps no refusal of it and no record of the block ran at the deployment's head"
+                        .to_owned()
+                }
+                None => continue,
+            };
+            self.failed.push((
+                "edited",
+                format!(
+                    "device {at}'s edit of block {key} returned and the deployment's text holds no {letter:?}{why}\n  the deployment holds {texts:?}"
                 ),
             ));
         }
@@ -10100,6 +10313,9 @@ impl Rooms {
             }
             offered.push((Act::Retype { at, block }, 1));
             offered.push((Act::Clear { at, block }, 1));
+            if self.shown_text(at, block).is_some() {
+                offered.push((Act::Edit { at, block }, 2));
+            }
             if self
                 .shown_text(at, block)
                 .is_some_and(|(_, text)| !text.is_empty())
@@ -10356,6 +10572,7 @@ impl Rooms {
         self.caused()?;
         self.entrusted()?;
         self.born()?;
+        self.edited(credits)?;
         // docs/spec/storage/outbox.md, Recovery; Principle 5
         self.typed.clear();
         let rows = self.world.socket.rows("blocks")?;
@@ -10437,7 +10654,10 @@ impl Rooms {
             });
             let savepoint = self.saves.get(&page).copied().unwrap_or(0) > saved
                 && shown.as_ref().is_some_and(|shown| {
-                    shown.get("origin") == Some(&Value::String("savepoint".to_owned()))
+                    matches!(
+                        shown.get("origin"),
+                        Some(Value::String(origin)) if origin == "savepoint" || origin == "replaced"
+                    )
                 });
             // A keystroke its device's outbox holds unanswered in a partition the device has left
             // waits for that partition's next session, judged again at the next quiet
