@@ -34,6 +34,7 @@ import type { Kind as Shape } from "../../src/sequence/schema";
 import { type Metered, System } from "./system";
 import { Versions } from "./store";
 import { Hosted } from "./hosted";
+import { Engine } from "../../src/component/engine";
 import { Meter as Budget } from "../../src/component/meter";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Capture } from "../../src/server/capture";
@@ -1406,6 +1407,34 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
+  /** docs/spec/principles.yaml, Cost: the engine calls of a write emptying a list, each a whole
+   * pass over the documents lent to it, at 400 items and 4,000. */
+  static async emptied(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const chunked = Engine.chunked;
+    let calls = 0;
+    Engine.chunked = (write) => {
+      calls += 1;
+      return chunked(write);
+    };
+    const counted = async (n: number): Promise<number> => {
+      const row = new Hosted({ kind: "list", item: { kind: "value" } });
+      await row.write(Array.from({ length: n }, (_, at) => `item ${at}`));
+      calls = 0;
+      await row.write([]);
+      return calls;
+    };
+    try {
+      const [small, big] = [await counted(400), await counted(4000)];
+      const red = big > small + SLACK;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} a list emptied, engine calls, 400 -> 4000 items: ${small} -> ${big}`,
+      );
+      return { failed: red ? 1 : 0 };
+    } finally {
+      Engine.chunked = chunked;
+    }
+  }
+
   /** docs/spec/sync/push.yaml, Batch: {@link Replay.several}. */
   static async several(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const failed = await new Replay(SEED).several();
@@ -2325,6 +2354,7 @@ export class Growth {
       reds += (await Growth.covered(print)).failed;
       reds += (await Growth.reseeded(print)).failed;
       reds += (await Growth.maximal(print)).failed;
+      reds += (await Growth.emptied(print)).failed;
       reds += (await Growth.several(print)).failed;
       reds += (await Growth.gapped(print)).failed;
       reds += (await Growth.stamping(print)).failed;

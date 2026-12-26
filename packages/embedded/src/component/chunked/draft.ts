@@ -408,19 +408,30 @@ export class Draft {
     const listed = this.content === "list" || this.content === "tree";
     for (const op of ops) {
       for (const span of op.spans)
-        for (const { run } of this.current(span, [own])) {
-          const inc = run[0]?.kind === "inc" ? run[0].inc : undefined;
-          if (inc !== undefined && this.router.holds(inc)) loan.lend("chunk", inc);
-        }
+        for (const piece of this.current(span, [own])) this.#lendKey(loan, piece);
       const inner = op.kind === "ahead" ? op.op : op;
       if (!listed) continue;
       if (inner.kind === "set" || inner.kind === "move")
-        loan.lend("ids", this.#indexed.find(inner.id.resolved([own])));
+        this.#lendItem(loan, inner.id.resolved([own]));
       if (inner.kind === "drop")
-        for (const id of inner.items.ids) loan.lend("ids", this.#indexed.find(id.resolved([own])));
+        for (const id of inner.items.ids) this.#lendItem(loan, id.resolved([own]));
       if (inner.kind === "put" || inner.kind === "nest")
         for (const { id } of inner.items) loan.lend("ids", this.#indexed.find(id.resolved([own])));
     }
+  }
+
+  #lendKey(loan: Loan, { run }: Span): void {
+    const inc = run[0]?.kind === "inc" ? run[0].inc : undefined;
+    if (inc !== undefined && this.router.holds(inc)) loan.lend("chunk", inc);
+  }
+
+  /** {@link Cost} */
+  #lendItem(loan: Loan, id: ItemId): void {
+    const number = this.#indexed.find(id);
+    loan.lend("ids", number);
+    if (loan.bytes("ids", number) === undefined) return;
+    const placed = this.placed(id);
+    if (placed !== undefined) this.#lendKey(loan, placed.key);
   }
 
   /** {@link Held} */
