@@ -1310,10 +1310,10 @@ enum Then {
         /// The savepoints its page took before it (**closed**).
         saved: u64,
     },
-    /// The cell at `column` of `block`'s table row `row` (its `_id`) set to `text`.
+    /// The cell at `column` of `block`'s table row `row` (its place and `_id`) set to `text`.
     Celled {
         block: usize,
-        row: String,
+        row: (usize, String),
         column: usize,
         text: String,
     },
@@ -2727,9 +2727,9 @@ pub(super) struct Rooms {
     /// (docs/spec/mutations/revisions.yaml, Scope).
     saves: BTreeMap<usize, u64>,
     /// The cell edits each table block took, which pick its next edit's cell, and those that
-    /// returned since the last quiet, each `(block, row, column, text)` (**tabled**).
+    /// returned since the last quiet, each `(block, (place, row), column, text)` (**tabled**).
     edits: BTreeMap<usize, usize>,
-    celled: Vec<(usize, String, usize, String)>,
+    celled: Vec<(usize, (usize, String), usize, String)>,
     /// The forged argument rows that ran ([`Then::Pried`]), each its device, its block's key, the
     /// key and text of the block its row named, whether its device was shown that block, and its
     /// form.
@@ -7263,7 +7263,8 @@ impl Rooms {
                     return Ok(());
                 };
                 let edit = *self.edits.entry(block).or_default();
-                let Some((row, cells)) = rows.get(edit % rows.len().max(1)) else {
+                let place = edit % rows.len().max(1);
+                let Some((row, cells)) = rows.get(place) else {
                     self.untaken(act, "its table holds no row");
                     return Ok(());
                 };
@@ -7291,7 +7292,7 @@ impl Rooms {
                     excused,
                     Then::Celled {
                         block,
-                        row: row.clone(),
+                        row: (place, row.clone()),
                         column,
                         text,
                     },
@@ -9548,16 +9549,20 @@ impl Rooms {
                     ));
                 }
             }
-            for (edited, row, column, text) in &celled {
+            for (edited, (place, row), column, text) in &celled {
                 let alone = celled
                     .iter()
-                    .filter(|(other, at, of, _)| other == edited && at == row && of == column)
+                    .filter(|(other, (at, _), of, _)| {
+                        other == edited && at == place && of == column
+                    })
                     .count()
                     == 1;
-                // A reset mints each row's `_id` again, so an edit queued across it finds no row
-                // and is kept refused (docs/spec/sync/reset.md, Ids).
+                // A reset mints each row's `_id` again, in the rows' order: an edit that ran
+                // before it stands at its row's place, and one queued across it finds no row and
+                // is kept refused (docs/spec/sync/reset.md, Ids).
+                let named = table.iter().find(|(id, _)| id == row);
                 let reminted = self.rotated
-                    && !table.iter().any(|(id, _)| id == row)
+                    && named.is_none()
                     && rejected.iter().any(|record| {
                         record["path"] == "blocks:cell"
                             && record["args"]["row"] == row.as_str()
@@ -9566,9 +9571,8 @@ impl Rooms {
                 if *edited != block || !alone || reminted {
                     continue;
                 }
-                let cell = table
-                    .iter()
-                    .find(|(id, _)| id == row)
+                let cell = named
+                    .or_else(|| table.get(*place).filter(|_| self.rotated))
                     .and_then(|(_, cells)| cells.get(*column));
                 if cell != Some(text) {
                     self.failed.push((
