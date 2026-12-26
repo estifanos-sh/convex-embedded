@@ -2222,6 +2222,8 @@ const TYPED: &str = "blocks:type";
 /// How the deployment's refusal of an argument row whose caller was never shown its field ends
 /// (docs/spec/fields/log.yaml, Entrusted).
 const UNSHOWN: &str = "was named as an argument its caller was never shown.";
+/// docs/spec/fields/log.yaml, Unshown
+const UNKEYED: &str = "a collaborative field's write was refused before it was keyed";
 /// How the deployment's refusal of a block's `text` named by a reference that is not its cell's
 /// ends (docs/spec/fields/lineage.yaml, Aliased).
 const ASTRAY: &str = "is not blocks.text";
@@ -9478,6 +9480,36 @@ impl Rooms {
             .is_some_and(|space| self.private.contains(space))
     }
 
+    /// Whether every row device keeps a `rejected` revision of from `record`'s call is a block
+    /// the deployment holds no more, so no page brings the chunks that would key the write
+    /// (docs/spec/fields/log.yaml, Unshown).
+    fn unshown(&mut self, record: &serde_json::Value) -> Result<bool, String> {
+        let held = self.world.socket.rows("blocks")?;
+        let gone: Vec<&Value> = self
+            .blocks
+            .iter()
+            .filter(|block| !held.iter().any(|row| row["key"] == block.key.as_str()))
+            .filter_map(|block| block.row.as_ref())
+            .collect();
+        let mut kept = Vec::new();
+        for at in 0..DEVICES {
+            let refused = self.world.peer(at)?.driven.core.refused_all();
+            kept.extend(
+                refused
+                    .map_err(|error| format!("device {at}'s refusals do not read: {error}"))?
+                    .into_iter()
+                    .filter(|revision| {
+                        revision.get("mutationId").and_then(Value::as_str)
+                            == record["mutation"].as_str()
+                    }),
+            );
+        }
+        Ok(!kept.is_empty()
+            && kept
+                .iter()
+                .all(|revision| revision.get("rowId").is_some_and(|row| gone.contains(&row))))
+    }
+
     /// [`Act::Pry`] into `page`, offered while the deployment holds a block it can name; its
     /// `shown` form while the device lists a block of some text.
     fn prying(&self, at: usize, page: usize) -> Vec<(Act, u32)> {
@@ -9520,7 +9552,9 @@ impl Rooms {
     /// handler it failed, an argument row it forged, a waiting file it emptied unread, whose call
     /// names a file no upload will map (docs/spec/files/upload.yaml, Named), or a store it
     /// emptied, whose replayed call writes its argument over no field (docs/spec/fields/base.yaml,
-    /// Restart); a refusal under the application's own code is its handler's (**caused**;
+    /// Restart), or a block it removed under a write still to be keyed, kept as a `rejected`
+    /// revision (docs/spec/fields/log.yaml, Unshown); a refusal under the application's own code
+    /// is its handler's (**caused**;
     /// `docs/spec/principles.yaml`, `NoLoss`, `Typed`).
     fn caused(&mut self) -> Result<(), String> {
         for at in 0..DEVICES {
@@ -9546,7 +9580,8 @@ impl Rooms {
             }) && record["mutation"].as_str().is_some_and(|mutation| {
                 (0..DEVICES).any(|of| self.replayed.contains(&(of, mutation.to_owned())))
             });
-            if !own && !forged && !unkept && !crossed && record["planted"] != true {
+            let unshown = record["reason"] == UNKEYED && self.unshown(record)?;
+            if !own && !forged && !unkept && !crossed && !unshown && record["planted"] != true {
                 self.failed.push((
                     "caused",
                     format!(
