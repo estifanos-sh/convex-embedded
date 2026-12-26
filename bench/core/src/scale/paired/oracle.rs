@@ -11566,7 +11566,7 @@ impl Rooms {
     /// base64 (docs/spec/files/upload.yaml, Order, Bind; files/storage.yaml, Digest); in a sealed
     /// space the file's envelope, never its bytes: a sha256 other than theirs and a size holding the
     /// header and each 64 KiB chunk sealed (docs/spec/fields/sealed.yaml, File, Attached); or the
-    /// attaching device keeps the refused write as the page's newest revision, `rejected`, of the
+    /// attaching device keeps the refused write among the page's refusals, `rejected`, of the
     /// block it made: a store emptied unread lost the file its upload awaited, and the replay naming
     /// it settles refused (docs/spec/storage/outbox.md, Kept; files/upload.yaml, Named).
     fn filed(&mut self) -> Result<(), String> {
@@ -11824,8 +11824,8 @@ impl Rooms {
         }
     }
 
-    /// Whether device `at`, open, reads as page `page`'s newest revision the `rejected` revision of
-    /// the block it made under `key` (docs/spec/mutations/revisions.yaml, Archive, Scope).
+    /// Whether device `at`, open, lists among page `page`'s refusals the `rejected` revision of the
+    /// block it made under `key` (docs/spec/mutations/revisions.yaml, Archive, Scope, Refused).
     fn refused_attach(&mut self, at: usize, page: usize, key: &str) -> bool {
         let Some(id) = self.named(at, page) else {
             return false;
@@ -11833,16 +11833,18 @@ impl Rooms {
         if self.lock(at) != Lock::Open {
             return false;
         }
-        let Ok(Some((_, newest))) = self.revisions(at, id) else {
-            return false;
-        };
-        rejected(&newest).is_some()
-            && newest.get("table").and_then(Value::as_str) == Some("blocks")
-            && newest
-                .get("value")
-                .and_then(|value| value.get("key"))
-                .and_then(Value::as_str)
-                == Some(key)
+        let mut found = false;
+        let listed = self.history(at, ("rev:refused", &[("id", id)]), &mut |revision| {
+            found = rejected(revision).is_some()
+                && revision.get("table").and_then(Value::as_str) == Some("blocks")
+                && revision
+                    .get("value")
+                    .and_then(|value| value.get("key"))
+                    .and_then(Value::as_str)
+                    == Some(key);
+            found
+        });
+        listed.is_ok() && found
     }
 
     /// Each open view of a quiet world shows what the deployment answers another client of the
