@@ -26,10 +26,10 @@ const SCALARS = new Set([
   "b64",
   "b112",
   "true",
-  "strOrNull",
   "strOrFalse",
 ]);
-const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
+const SUFFIXES: Array<[string, "list" | "map" | "option" | "nullable"]> = [
+  ["|null", "nullable"],
   ["[]", "list"],
   ["{}", "map"],
   ["?", "option"],
@@ -43,13 +43,13 @@ const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
  * is a `str` holding a document id, one a device minted encoded as its table and sixteen bytes.
  * `encoded` is a `value` on the wire that Rust holds as its encoding (`value::Encoded`) rather than
  * a tree.
- * `true`, `strOrNull` and `strOrFalse` are an envelope's literal and its strings that may be
- * `null` or `false`; no binary codec writes them.
+ * `true` and `strOrFalse` are an envelope's literal and its string that may be `false`, and `|null`
+ * wraps what may be `null`; no binary codec writes them.
  * `b8` to `b112` are that many bytes with no length before them: a key, digest, nonce or
  * signature of a frozen layout, which Rust holds as an array.
  */
 export class Expression {
-  readonly kind: "scalar" | "named" | "list" | "map" | "option";
+  readonly kind: "scalar" | "named" | "list" | "map" | "option" | "nullable";
   readonly name: string;
   readonly inner: Expression | undefined;
 

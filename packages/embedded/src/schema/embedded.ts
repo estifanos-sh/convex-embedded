@@ -3,6 +3,7 @@ import { type Infer, v, type Value as ConvexValue } from "convex/values";
 import { type Version, versionValidator } from "../component/chunked/version";
 import { Reader } from "../lib/reader";
 import { Pairs } from "./pairs";
+import { rowValidator } from "../lib/envelopes";
 import { record } from "../lib/record";
 import { decodeValue } from "../runtime/context/values";
 import { Writer } from "../lib/writer";
@@ -13,7 +14,7 @@ import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 /** {@link Versioned} */
 export const EMBEDDED = "embedded";
 
-export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
+export { rowValidator };
 
 /** {@link Housed} */
 export const unitValidator = () =>

@@ -1,7 +1,7 @@
 import { type Infer, type Value, v } from "convex/values";
 import { budgetValidator } from "./nest";
 import { cellValidator } from "./watched";
-import { barredValidator } from "./envelopes";
+import { barredValidator } from "../lib/envelopes";
 
 import { hostedError } from "../lib/error";
 import { Minted } from "../lib/minted";

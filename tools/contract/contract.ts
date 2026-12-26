@@ -27,7 +27,7 @@ export const FILES = {
   "call.rs": "crates/binding/src/call.rs",
   "host.h": "crates/host/include/convex_embedded_host.h",
   "envelope.rs": "crates/remote/src/envelope.rs",
-  "envelopes.ts": "packages/embedded/src/server/envelopes.ts",
+  "envelopes.ts": "packages/embedded/src/lib/envelopes.ts",
   "call.ts": "packages/embedded/src/storage/call.ts",
   "sealed.ts": "packages/embedded/src/lib/sealed.ts",
   "wire.ts": "packages/embedded/src/contract/generated.ts",

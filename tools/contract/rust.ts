@@ -734,11 +734,12 @@ export class Rust {
   enveloped(expression: Expression, written: boolean): string {
     const { kind, name } = expression;
     if (kind === "list") return `Vec<${this.enveloped(expression.wrapped, written)}>`;
-    if (kind === "option") return `Option<${this.enveloped(expression.wrapped, written)}>`;
+    if (kind === "option" || kind === "nullable")
+      return `Option<${this.enveloped(expression.wrapped, written)}>`;
     if (kind === "named") return `${name}${written && this.#borrowing(name) ? "<'a>" : ""}`;
     if (name === "str") return written ? "&'a str" : "String";
     if (name === "bytes") return written ? "&'a [u8]" : "Vec<u8>";
-    return name === "strOrNull" || name === "strOrFalse" ? "Option<&'a str>" : TYPES[name];
+    return name === "strOrFalse" ? "Option<&'a str>" : TYPES[name];
   }
 
   #borrowing(name: string): boolean {
@@ -782,7 +783,10 @@ export class Rust {
       );
     }
     const variants = shape.variants
-      .map(([name, fields]) => `${pascal(name)} {${members(fields, "")}},`)
+      .map(([name, fields]) => {
+        const held = members(fields, "");
+        return `${pascal(name)}${held && ` {${held}}`},`;
+      })
       .join("");
     const arms = shape.variants
       .map(

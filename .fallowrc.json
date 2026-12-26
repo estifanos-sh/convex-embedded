@@ -97,7 +97,7 @@
       "packages/embedded/src/lib/limits.ts",
       "packages/embedded/src/lib/sealed.ts",
       "packages/embedded/src/native/contract.ts",
-      "packages/embedded/src/server/envelopes.ts",
+      "packages/embedded/src/lib/envelopes.ts",
       "packages/embedded/src/storage/call.ts",
       "packages/embedded/src/storage/contract.ts"
     ]

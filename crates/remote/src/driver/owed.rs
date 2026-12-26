@@ -34,7 +34,7 @@ impl<Row: Clone + PartialEq> Watch<Row> {
         held: &mut Option<Self>,
         session: &mut Session,
         rows: &[Row],
-        args: fn(&[Row]) -> RemoteResult<ConvexArgs>,
+        args: fn(&[Row]) -> ConvexArgs,
     ) -> RemoteResult<()> {
         if held.as_ref().map_or(&[][..], |watch| &watch.rows[..]) == rows {
             return Ok(());
@@ -45,7 +45,7 @@ impl<Row: Clone + PartialEq> Watch<Row> {
         if rows.is_empty() {
             return Ok(());
         }
-        let id = session.pull(args(rows)?)?;
+        let id = session.pull(args(rows))?;
         *held = Some(Self {
             id,
             rows: rows.to_vec(),

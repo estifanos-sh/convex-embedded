@@ -41,7 +41,7 @@ import {
   pushRequestValidator,
   type UploadAnswer,
   uploadAnswerValidator,
-} from "./envelopes";
+} from "../lib/envelopes";
 import type { Installation } from "./installation";
 import type { Replays } from "./replays";
 import { Lineages } from "./lineage";

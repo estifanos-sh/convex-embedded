@@ -2190,17 +2190,9 @@ impl RemoteDriver {
     fn lookup(&mut self, call: u64, rows: &[(String, String)]) -> RemoteResult<()> {
         let asked = rows
             .iter()
-            .map(|(table, row)| {
-                crate::codec::Object::default()
-                    .text("table", table)
-                    .text("rowId", row)
-                    .finish()
-            })
+            .map(|(table, row)| crate::envelope::Row { table, row_id: row })
             .collect();
-        let args = crate::codec::Object::default()
-            .text("kind", "lookup")
-            .value("rows", Value::Array(asked))
-            .request();
+        let args = crate::envelope::PullRequest::Lookup { rows: asked }.args();
         let count = u32::try_from(rows.len()).unwrap_or(u32::MAX);
         self.session.query(
             Waiter::Lookup { call, count },

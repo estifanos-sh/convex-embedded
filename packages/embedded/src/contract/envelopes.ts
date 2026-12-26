@@ -8,9 +8,41 @@ import type { Reserve, Bind, Partitioned } from "../../../../docs/spec/files/upl
 
 /** {@link Wire}, {@link Seeded}, {@link Begin}, {@link Forward}, {@link Barrier}, {@link Members}, {@link Reserve}, {@link Bind}, {@link Partitioned} */
 export const ENVELOPE_DECLARATION = {
-  requests: ["PushRequest"],
+  requests: ["PushRequest", "PullRequest"],
   answers: ["UploadAnswer", "OpenAnswer"],
   types: {
+    Row: { fields: { table: "str", rowId: "str" } },
+    // docs/spec/sync/drift.yaml, Diverged
+    Answered: { fields: { writer: "bytes", through: "u64?", retired: "bytes[]?" } },
+    Unshown: { fields: { field: "str", replica: "str", counter: "u64" } },
+    Cursor: { fields: { ts: "i64", seq: "u64" } },
+    TailFollow: {
+      fields: {
+        table: "str",
+        rowId: "str",
+        name: "str",
+        field: "str",
+        cap: "str?",
+        upTo: "i64?",
+        cursor: "Cursor|null",
+        own: "str?",
+        bound: "i64?",
+      },
+    },
+    PullRequest: {
+      tag: "kind",
+      variants: {
+        identity: { contractIds: "str[]", answered: "Answered?" },
+        contract: {},
+        lookup: { rows: "Row[]" },
+        owed: { rows: "Unshown[]" },
+        tail: { follows: "TailFollow[]" },
+        status: { writer: "str", field: "str", record: "u64?" },
+        markers: { member: "str" },
+        directory: { after: "i64?" },
+        homes: { root: "str", keys: "str[]" },
+      },
+    },
     Barred: { values: ["sealed", "unheld", "limit"] },
     Seeded: {
       fields: {
@@ -33,7 +65,7 @@ export const ENVELOPE_DECLARATION = {
           size: "u64",
           sealed: "strOrFalse",
           contract: "str",
-          epoch: "strOrNull",
+          epoch: "str|null",
         },
         uploaded: {
           replicaId: "str",
@@ -41,9 +73,9 @@ export const ENVELOPE_DECLARATION = {
           partition: "str",
           storageId: "str",
           contract: "str",
-          epoch: "strOrNull",
+          epoch: "str|null",
         },
-        open: { contract: "str", epoch: "strOrNull", fields: "Seeded[]" },
+        open: { contract: "str", epoch: "str|null", fields: "Seeded[]" },
         reset: { contract: "str" },
         directory: {
           contract: "str",
@@ -73,7 +105,7 @@ export const ENVELOPE_DECLARATION = {
           // docs/spec/fields/base.yaml, Restart
           crossed: "bool",
           // docs/spec/sync/reset.md, Pushed
-          epoch: "strOrNull",
+          epoch: "str|null",
           functionName: "str",
           args: "value",
         },

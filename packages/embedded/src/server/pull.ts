@@ -15,7 +15,7 @@ import {
 } from "../contract/wire";
 import { ReplicaWriter } from "../component/replicawriter";
 import { Lineage } from "../component/sequenced/lineage";
-import { followFields, tailsValidator } from "../component/sequenced/answers";
+import { tailsValidator } from "../component/sequenced/answers";
 import { LOG_FIELD } from "../component/sequenced/log";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
@@ -25,7 +25,7 @@ import { memberValidator, statusAnswerValidator } from "../component/status";
 import { errorMessage, hostedError } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { Meter } from "../component/meter";
-import { rowValidator } from "../schema/embedded";
+import { type PullRequest, pullRequestValidator } from "../lib/envelopes";
 import { Roots } from "./roots";
 import type { Installation } from "./installation";
 import { Principal } from "./principal";
@@ -48,59 +48,9 @@ import type {
 
 /**
  * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed}, {@link Spent},
- * {@link Members}, {@link Homes}, {@link Said}, {@link Envelope}
+ * {@link Looked}, {@link Tail}, {@link Ahead}, {@link Members}, {@link Homes}, {@link Said},
+ * {@link Envelope}
  */
-const pullRequestValidator = () =>
-  v.union(
-    v.object({
-      kind: v.literal("identity"),
-      contractIds: v.array(v.string()),
-      /** {@link Diverged}, {@link Denied} */
-      answered: v.optional(
-        v.object({
-          writer: v.bytes(),
-          through: v.optional(v.number()),
-          retired: v.optional(v.array(v.bytes())),
-        }),
-      ),
-    }),
-    v.object({ kind: v.literal("contract") }),
-    /** {@link Looked} */
-    v.object({
-      kind: v.literal("lookup"),
-      rows: v.array(rowValidator()),
-    }),
-    /** {@link Owed} */
-    v.object({
-      kind: v.literal("owed"),
-      rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
-    }),
-    /** {@link Tail} */
-    v.object({
-      kind: v.literal("tail"),
-      follows: v.array(
-        v.object({
-          table: v.string(),
-          rowId: v.string(),
-          name: v.string(),
-          ...followFields(),
-        }),
-      ),
-    }),
-    v.object({
-      kind: v.literal("status"),
-      writer: v.string(),
-      field: v.string(),
-      record: v.optional(v.number()),
-    }),
-    /** {@link Ahead} */
-    v.object({ kind: v.literal("markers"), member: v.string() }),
-    /** {@link Members} */
-    v.object({ kind: v.literal("directory"), after: v.optional(v.int64()) }),
-    /** {@link Homes} */
-    v.object({ kind: v.literal("homes"), root: v.string(), keys: v.array(v.string()) }),
-  );
-
 /** {@link ResetIdentity}, {@link Epoch}, {@link Denied}, {@link PrincipalRule}, {@link Wire} */
 export const pullReturnsValidator = () =>
   v.union(
@@ -161,7 +111,7 @@ export const pullReturnsValidator = () =>
 export class Pull {
   readonly query: RegisteredQuery<
     "public",
-    { request: Infer<ReturnType<typeof pullRequestValidator>> },
+    { request: PullRequest },
     Infer<ReturnType<typeof pullReturnsValidator>>
   >;
 
@@ -218,7 +168,7 @@ export class Pull {
   /** {@link Refused} */
   private async read(
     ctx: GenericQueryCtx<GenericDataModel>,
-    args: Infer<ReturnType<typeof pullRequestValidator>>,
+    args: PullRequest,
   ): Promise<Infer<ReturnType<typeof pullReturnsValidator>>> {
     const { component } = this.installation;
     if (args.kind === "identity") {
@@ -321,7 +271,7 @@ export class Pull {
   /** {@link Tail}, {@link CapabilityRefused} */
   private async tail(
     ctx: GenericQueryCtx<GenericDataModel>,
-    follows: Extract<Infer<ReturnType<typeof pullRequestValidator>>, { kind: "tail" }>["follows"],
+    follows: Extract<PullRequest, { kind: "tail" }>["follows"],
   ): Promise<Infer<ReturnType<typeof pullReturnsValidator>>> {
     const identity = (await Principal.open(ctx))?.key;
     const named = new Set<string>();

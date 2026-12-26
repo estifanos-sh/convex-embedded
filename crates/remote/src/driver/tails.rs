@@ -9,9 +9,9 @@ use storage::PageTail;
 use super::session::{Session, read_failure};
 use crate::{
     RemoteMutationCause, RemoteResult, RemoteTick,
-    codec::Object,
+    envelope::{Cursor, PullRequest, TailFollow},
     pull::PullTail,
-    sync::{FunctionResult, QueryId, SubscriberId, Value},
+    sync::{FunctionResult, QueryId, SubscriberId},
 };
 
 /// docs/spec/fields/feeds.yaml, Tail
@@ -30,32 +30,26 @@ pub(crate) struct Follows {
 
 impl Follows {
     /// docs/spec/fields/feeds.yaml, Tail
-    pub(crate) fn value(&self) -> Value {
-        let cursor = self.cursor.map_or(Value::Null, |cursor| {
-            Object::default()
-                .value("ts", Value::Int64(cursor.ts))
-                .value(
-                    "seq",
-                    Value::Float64(crate::codec::Number::encode(cursor.seq)),
-                )
-                .finish()
-        });
-        let mut entry = Object::default()
-            .text("table", &self.table)
-            .text("rowId", &self.hosted)
-            .text("name", &self.name)
-            .text("field", &self.field)
-            .value("cursor", cursor);
-        if let Some((cap, up_to)) = &self.grant {
-            entry = entry.text("cap", cap).value("upTo", Value::Int64(*up_to));
+    fn wire(&self) -> TailFollow<'_> {
+        let (cap, up_to) = self
+            .grant
+            .as_ref()
+            .map(|(cap, up_to)| (cap.as_str(), *up_to))
+            .unzip();
+        TailFollow {
+            table: &self.table,
+            row_id: &self.hosted,
+            name: &self.name,
+            field: &self.field,
+            cap,
+            up_to,
+            cursor: self.cursor.map(|cursor| Cursor {
+                ts: cursor.ts,
+                seq: u64::try_from(cursor.seq).unwrap_or(0),
+            }),
+            own: self.own.as_deref(),
+            bound: self.up_to,
         }
-        if let Some(own) = &self.own {
-            entry = entry.text("own", own);
-        }
-        if let Some(bound) = self.up_to {
-            entry = entry.value("bound", Value::Int64(bound));
-        }
-        entry.finish()
     }
 
     /// docs/spec/fields/feeds.yaml, Tail
@@ -146,13 +140,8 @@ impl Tails {
         ordered.rotate_left(at);
         ordered.sort_by_key(|follow| follow.up_to.is_none());
         named.turn = named.turn.wrapping_add(1);
-        let follows = Value::Array(ordered.iter().map(Follows::value).collect());
-        let subscriber_id = session.pull(
-            Object::default()
-                .text("kind", "tail")
-                .value("follows", follows)
-                .request(),
-        )?;
+        let follows = ordered.iter().map(Follows::wire).collect();
+        let subscriber_id = session.pull(PullRequest::Tail { follows }.args())?;
         self.reading
             .insert((subscriber_id.query(), Arc::clone(page_id)));
         self.reads.insert(

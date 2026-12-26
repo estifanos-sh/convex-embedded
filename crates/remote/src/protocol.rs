@@ -4,8 +4,9 @@ use storage::{
 };
 
 use crate::{
-    ConvexArgs, RemoteError, RemoteResult,
+    ConvexArgs, RemoteResult,
     config::RemoteFunction,
+    envelope::{Answered, PullRequest, Unshown},
     json::Json,
     sync::{ConvexError, SerializedArgs, Value},
 };
@@ -29,42 +30,27 @@ pub(crate) fn run_function(function: &str) -> RemoteResult<RemoteFunction> {
 /// docs/spec/sync/drift.yaml, Diverged; docs/spec/sync/reset.md, Denied
 pub(crate) fn identity_args(
     contract_ids: &[&str],
-    answered: Option<(sequence::Writer, Option<u64>, Vec<sequence::Writer>)>,
+    answered: Option<&(sequence::Writer, Option<u64>, Vec<sequence::Writer>)>,
 ) -> SerializedArgs {
-    let mut request = Vec::with_capacity(3);
-    if let Some((writer, through, retired)) = answered {
-        let mut answered = Vec::with_capacity(3);
-        if !retired.is_empty() {
-            answered.push((
-                "retired",
-                Json::Owned(Value::Array(
-                    retired
-                        .iter()
-                        .map(|retired| Value::Bytes(retired.0.to_vec()))
-                        .collect(),
-                )),
-            ));
-        }
-        if let Some(through) = through {
-            answered.push(("through", Json::Owned(crate::push::count(through))));
-        }
-        answered.push(("writer", Json::Owned(Value::Bytes(writer.0.to_vec()))));
-        request.push(("answered", Json::Object(answered)));
-    }
-    request.push((
-        "contractIds",
-        Json::List(contract_ids.iter().map(|id| Json::Text(id)).collect()),
-    ));
-    request.push(("kind", Json::Text("identity")));
-    written(&Json::Object(vec![("request", Json::Object(request))]))
+    let answered = answered.map(|(writer, through, retired)| Answered {
+        writer: &writer.0,
+        through: *through,
+        retired: (!retired.is_empty())
+            .then(|| retired.iter().map(|retired| &retired.0[..]).collect()),
+    });
+    serialized(PullRequest::Identity {
+        contract_ids: contract_ids.to_vec(),
+        answered,
+    })
 }
 
 /// docs/spec/sync/contracts.yaml, Said; docs/spec/sync/upgrade.yaml, Envelope, Negotiated
 pub(crate) fn contract_args() -> SerializedArgs {
-    written(&Json::Object(vec![(
-        "request",
-        Json::Object(vec![("kind", Json::Text("contract"))]),
-    )]))
+    serialized(PullRequest::Contract)
+}
+
+fn serialized(request: PullRequest<'_>) -> SerializedArgs {
+    written(&Json::Owned(Value::Object(request.args())))
 }
 
 /// docs/spec/sync/link.yaml, Written
@@ -77,24 +63,16 @@ fn written(json: &Json<'_>) -> SerializedArgs {
 }
 
 /// docs/spec/fields/log.yaml, Owed
-pub(crate) fn owed_args(rows: &[storage::Unshown]) -> RemoteResult<ConvexArgs> {
+pub(crate) fn owed_args(rows: &[storage::Unshown]) -> ConvexArgs {
     let rows = rows
         .iter()
-        .map(|row| {
-            let counter = i64::try_from(row.counter)
-                .map_err(|_| RemoteError::protocol("an owed row's counter is past an i64"))?;
-            Ok(crate::codec::Object::default()
-                .text("field", &row.field)
-                .text("replica", &row.replica)
-                .number("counter", counter)
-                .finish())
+        .map(|row| Unshown {
+            field: &row.field,
+            replica: &row.replica,
+            counter: row.counter,
         })
-        .collect::<RemoteResult<Vec<_>>>()?;
-    let request = crate::codec::Object::default()
-        .text("kind", "owed")
-        .value("rows", Value::Array(rows))
-        .finish();
-    Ok(::value::Object::from([("request".to_owned(), request)]))
+        .collect();
+    PullRequest::Owed { rows }.args()
 }
 
 /// docs/spec/sync/reset.md, Refused

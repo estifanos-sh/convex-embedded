@@ -46,7 +46,7 @@ impl Wire for &str {
 }
 
 /// docs/spec/sync/link.yaml, Written
-impl Wire for Option<&str> {
+impl<T: Wire> Wire for Option<T> {
     fn wire(self) -> Value {
         self.map_or(Value::Null, Wire::wire)
     }

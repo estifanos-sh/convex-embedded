@@ -8,6 +8,172 @@ use crate::{
     sync::Value,
 };
 
+pub(crate) struct Row<'a> {
+    pub(crate) table: &'a str,
+    pub(crate) row_id: &'a str,
+}
+impl Wire for Row<'_> {
+    fn wire(self) -> Value {
+        Object::default()
+            .field("table", self.table)
+            .field("rowId", self.row_id)
+            .finish()
+    }
+}
+
+pub(crate) struct Answered<'a> {
+    pub(crate) writer: &'a [u8],
+    pub(crate) through: Option<u64>,
+    pub(crate) retired: Option<Vec<&'a [u8]>>,
+}
+impl Wire for Answered<'_> {
+    fn wire(self) -> Value {
+        Object::default()
+            .field("writer", self.writer)
+            .optional("through", self.through)
+            .optional("retired", self.retired)
+            .finish()
+    }
+}
+
+pub(crate) struct Unshown<'a> {
+    pub(crate) field: &'a str,
+    pub(crate) replica: &'a str,
+    pub(crate) counter: u64,
+}
+impl Wire for Unshown<'_> {
+    fn wire(self) -> Value {
+        Object::default()
+            .field("field", self.field)
+            .field("replica", self.replica)
+            .field("counter", self.counter)
+            .finish()
+    }
+}
+
+pub(crate) struct Cursor {
+    pub(crate) ts: i64,
+    pub(crate) seq: u64,
+}
+impl Wire for Cursor {
+    fn wire(self) -> Value {
+        Object::default()
+            .field("ts", self.ts)
+            .field("seq", self.seq)
+            .finish()
+    }
+}
+
+pub(crate) struct TailFollow<'a> {
+    pub(crate) table: &'a str,
+    pub(crate) row_id: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) field: &'a str,
+    pub(crate) cap: Option<&'a str>,
+    pub(crate) up_to: Option<i64>,
+    pub(crate) cursor: Option<Cursor>,
+    pub(crate) own: Option<&'a str>,
+    pub(crate) bound: Option<i64>,
+}
+impl Wire for TailFollow<'_> {
+    fn wire(self) -> Value {
+        Object::default()
+            .field("table", self.table)
+            .field("rowId", self.row_id)
+            .field("name", self.name)
+            .field("field", self.field)
+            .optional("cap", self.cap)
+            .optional("upTo", self.up_to)
+            .field("cursor", self.cursor)
+            .optional("own", self.own)
+            .optional("bound", self.bound)
+            .finish()
+    }
+}
+
+pub(crate) enum PullRequest<'a> {
+    Identity {
+        contract_ids: Vec<&'a str>,
+        answered: Option<Answered<'a>>,
+    },
+    Contract,
+    Lookup {
+        rows: Vec<Row<'a>>,
+    },
+    Owed {
+        rows: Vec<Unshown<'a>>,
+    },
+    Tail {
+        follows: Vec<TailFollow<'a>>,
+    },
+    Status {
+        writer: &'a str,
+        field: &'a str,
+        record: Option<u64>,
+    },
+    Markers {
+        member: &'a str,
+    },
+    Directory {
+        after: Option<i64>,
+    },
+    Homes {
+        root: &'a str,
+        keys: Vec<&'a str>,
+    },
+}
+impl PullRequest<'_> {
+    /// The mutation's arguments, the envelope as their `request`.
+    pub(crate) fn args(self) -> ConvexArgs {
+        match self {
+            Self::Identity {
+                contract_ids,
+                answered,
+            } => Object::default()
+                .text("kind", "identity")
+                .field("contractIds", contract_ids)
+                .optional("answered", answered)
+                .request(),
+            Self::Contract => Object::default().text("kind", "contract").request(),
+            Self::Lookup { rows } => Object::default()
+                .text("kind", "lookup")
+                .field("rows", rows)
+                .request(),
+            Self::Owed { rows } => Object::default()
+                .text("kind", "owed")
+                .field("rows", rows)
+                .request(),
+            Self::Tail { follows } => Object::default()
+                .text("kind", "tail")
+                .field("follows", follows)
+                .request(),
+            Self::Status {
+                writer,
+                field,
+                record,
+            } => Object::default()
+                .text("kind", "status")
+                .field("writer", writer)
+                .field("field", field)
+                .optional("record", record)
+                .request(),
+            Self::Markers { member } => Object::default()
+                .text("kind", "markers")
+                .field("member", member)
+                .request(),
+            Self::Directory { after } => Object::default()
+                .text("kind", "directory")
+                .optional("after", after)
+                .request(),
+            Self::Homes { root, keys } => Object::default()
+                .text("kind", "homes")
+                .field("root", root)
+                .field("keys", keys)
+                .request(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Barred {
     Sealed,

@@ -72,7 +72,6 @@ const VALIDATORS: Record<string, string> = {
   bytes: "v.bytes()",
   bool: "v.boolean()",
   true: "v.literal(true)",
-  strOrNull: "v.union(v.string(), v.null())",
   strOrFalse: "v.union(v.literal(false), v.string())",
   u64: "v.number()",
   i64: "v.int64()",
@@ -177,6 +176,8 @@ export class TypeScript {
         return `${camel(expression.name)}Validator()`;
       case "list":
         return `v.array(${this.validator(expression.wrapped)})`;
+      case "nullable":
+        return `v.union(${this.validator(expression.wrapped)}, v.null())`;
       default:
         return `v.optional(${this.validator(expression.wrapped)})`;
     }

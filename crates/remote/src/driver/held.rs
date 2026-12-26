@@ -12,8 +12,8 @@ use value::{Domain, Hasher, Hex, Reader};
 
 use super::session::Session;
 use crate::{
-    RemoteError, RemoteResult, RemoteTick,
-    codec::Object,
+    ConvexArgs, RemoteError, RemoteResult, RemoteTick,
+    envelope::PullRequest,
     fields::Spans,
     held::{
         Admission, Admitted, Chunks, Delivery, Held, Kept, Named, Next, Page, Settled, Shape,
@@ -1055,9 +1055,10 @@ impl Watch {
             let wanted = writer != held.writer && self.reading.contains_key(&writer);
             match (wanted, self.open.contains_key(&want)) {
                 (true, false) => {
-                    let args = Object::default()
-                        .text("kind", "markers")
-                        .text("member", &Hex::encode(&writer.0));
+                    let args = PullRequest::Markers {
+                        member: &Hex::encode(&writer.0),
+                    }
+                    .args();
                     self.subscribe(session, want, args)?;
                 }
                 (false, true) => self.close(session, &want),
@@ -1126,16 +1127,14 @@ impl Watch {
         name: Name,
         writer: &[u8; sequence::WRITER],
         record: Option<u64>,
-    ) -> Option<Object> {
+    ) -> Option<ConvexArgs> {
         self.wired.get(name).map(|field| {
-            let args = Object::default()
-                .text("kind", "status")
-                .text("writer", &Hex::encode(writer))
-                .text("field", &field.text());
-            match record {
-                Some(record) => args.number("record", i64::try_from(record).unwrap_or(i64::MAX)),
-                None => args,
+            PullRequest::Status {
+                writer: &Hex::encode(writer),
+                field: &field.text(),
+                record,
             }
+            .args()
         })
     }
 
@@ -1178,8 +1177,13 @@ impl Watch {
         }
     }
 
-    fn subscribe(&mut self, session: &mut Session, want: Want, args: Object) -> RemoteResult<()> {
-        let subscriber = session.pull(args.request())?;
+    fn subscribe(
+        &mut self,
+        session: &mut Session,
+        want: Want,
+        args: ConvexArgs,
+    ) -> RemoteResult<()> {
+        let subscriber = session.pull(args)?;
         let query = subscriber.query();
         if session.base.latest_results().stamp(&subscriber).is_some() {
             self.unread.insert(query);

@@ -1490,15 +1490,13 @@ impl Session {
         if let Some(watched) = self.ops.unwatch() {
             self.base.unsubscribe(watched);
         }
-        self.following = Trail {
-            named: named.clone(),
-            owed: false,
-        };
+        let args = protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID], named.as_ref());
+        self.following = Trail { named, owed: false };
         // docs/spec/sync/auth/switch.yaml, InPlace
         self.read_args(
             waiter,
             protocol::pull_function()?.into_udf_path(),
-            protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID], named),
+            args,
             None,
         )?;
         Ok(())

@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use storage::{Member, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
 use value::{Digest, Hex};
 
-use crate::codec::Object;
-use crate::envelope::PushRequest;
+use crate::envelope::{PullRequest, PushRequest};
 use crate::sync::{FunctionResult, QueryId, SubscriberId, Value};
 use crate::tick::RemoteTick;
 use crate::{RemoteError, RemoteResult, protocol};
@@ -238,16 +237,13 @@ impl Directory {
                     .step(Partition, |store| Ok(store.book().homed(&root, &[])?))?;
                 continue;
             };
-            let named = keys
-                .iter()
-                .map(|key| Value::String(Hex::encode(key)))
-                .collect();
+            let named: Vec<String> = keys.iter().map(|key| Hex::encode(key)).collect();
             let id = session.pull(
-                Object::default()
-                    .text("kind", "homes")
-                    .text("root", &root)
-                    .value("keys", Value::Array(named))
-                    .request(),
+                PullRequest::Homes {
+                    root: &root,
+                    keys: named.iter().map(String::as_str).collect(),
+                }
+                .args(),
             )?;
             if session.base.latest_results().stamp(&id).is_some() {
                 self.again.insert(root.clone());
@@ -449,11 +445,8 @@ impl Reach {
 
 impl Watch {
     fn asked(session: &mut Session, reach: Reach) -> RemoteResult<Self> {
-        let mut ask = Object::default().text("kind", "directory");
-        if let Some(through) = reach.through() {
-            ask = ask.value("after", Value::Int64(through));
-        }
-        let id = session.pull(ask.request())?;
+        let after = reach.through();
+        let id = session.pull(PullRequest::Directory { after }.args())?;
         Ok(Self {
             id,
             taken: None,
