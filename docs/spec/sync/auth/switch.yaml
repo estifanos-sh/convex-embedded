@@ -162,9 +162,10 @@ Refused:
     it names no one and, from any user's partition, the refused person's or another's, moves the
     store to the signed-out one and ends the session (Refreshed, Ends): the writes made before the
     move land under the user once it signs in again, and those made after are the signed-out
-    partition's (sync/auth/partitions.yaml, Unpushed). No later session asks the refused source for
-    a token: as Convex's cleared auth, the next runs under none until the application sets a
-    source.
+    partition's (sync/auth/partitions.yaml, Unpushed). No order holds across the two partitions, so
+    the user's earlier write may land over a later signed-out one. No later session asks the
+    refused source for a token: as Convex's cleared auth, the next runs under none until the
+    application sets a source.
   from:
     [
       Paused,
