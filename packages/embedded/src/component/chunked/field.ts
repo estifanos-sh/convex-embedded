@@ -1243,7 +1243,7 @@ export class Field {
         chunks,
         ids: [],
         slots: [],
-        values: container.named(chunks),
+        values: await this.#loaded(() => container.named(chunks)),
       };
       const from = start + first.now[0] - first.old[0];
       const to = Math.min(units.now, end + final.now[1] - final.old[1]);
