@@ -61,7 +61,8 @@ export const WRITE_DECLARATION = {
       tag: "kind",
       variants: {
         partition: { partition: "str", replica: "str", root: "str?" },
-        seat: { seat: "id", acked: "u64" },
+        // docs/spec/files/storage.yaml, Replayed
+        seat: { seat: "id", acked: "u64", replica: "str?" },
       },
     },
     Pusher: {
