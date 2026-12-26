@@ -11,13 +11,19 @@ export const WRITE_DECLARATION = {
         contract: "str",
         by: "By",
         swaps: "IdPair[]",
-        skipped: "u64[]",
         push: "bytes",
         record: "Sent",
       },
     },
     Tend: {
-      fields: { acked: "u64?", contract: "str", by: "By", asked: "Ask[]", retired: "str[]" },
+      fields: {
+        acked: "u64?",
+        contract: "str",
+        by: "By",
+        asked: "Ask[]",
+        refused: "Refusal[]",
+        retired: "str[]",
+      },
     },
     By: {
       tag: "kind",
@@ -28,6 +34,9 @@ export const WRITE_DECLARATION = {
     },
     Moved: { fields: { from: "u64", succeeds: "str" } },
     Ask: { fields: { counter: "u64", seed: "str" } },
+    Refusal: {
+      fields: { counter: "u64", seed: "str", error: "value", claims: "RoomClaim[]" },
+    },
     Sent: {
       fields: {
         held: "Held?",

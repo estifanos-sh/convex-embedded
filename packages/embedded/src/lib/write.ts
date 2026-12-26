@@ -9,7 +9,6 @@ export const writeValidator = () =>
     contract: v.string(),
     by: byValidator(),
     swaps: v.array(idPairValidator()),
-    skipped: v.array(v.number()),
     push: v.bytes(),
     record: sentValidator(),
   });
@@ -21,6 +20,7 @@ export const tendValidator = () =>
     contract: v.string(),
     by: byValidator(),
     asked: v.array(askValidator()),
+    refused: v.array(refusalValidator()),
     retired: v.array(v.string()),
   });
 export type Tend = Infer<ReturnType<typeof tendValidator>>;
@@ -45,6 +45,14 @@ export const byValidator = () =>
 export const movedValidator = () => v.object({ from: v.number(), succeeds: v.string() });
 
 export const askValidator = () => v.object({ counter: v.number(), seed: v.string() });
+
+export const refusalValidator = () =>
+  v.object({
+    counter: v.number(),
+    seed: v.string(),
+    error: v.any(),
+    claims: v.array(roomClaimValidator()),
+  });
 
 export const sentValidator = () =>
   v.object({
