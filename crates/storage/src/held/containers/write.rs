@@ -25,7 +25,9 @@ use super::rekey::{Rekey, Theirs};
 /// docs/spec/fields/log.yaml, Sown
 type Seeded = (Option<super::Origin>, Vec<(Vec<String>, super::Head)>);
 use super::send::ids;
-use super::{Containers, Docs, Draft, Head, Landed, Layer, Retired, Seed, Traces, undeclared};
+use super::{
+    Containers, Docs, Draft, Head, Landed, Layer, Retired, Seed, Traces, itemized, undeclared,
+};
 use crate::held::align::Snakes;
 
 impl Containers {
@@ -179,7 +181,39 @@ impl Containers {
             self.whole();
         }
         let held = self.own_index();
+        let heads = self.unanswered(heads)?;
         self.rekeyed(heads, own, (foreign, None, carried), seeded, &|_| held)
+    }
+
+    /// docs/spec/fields/log.yaml, Reseeded
+    fn unanswered(
+        &self,
+        mut heads: Vec<(Vec<String>, Head)>,
+    ) -> Result<Vec<(Vec<String>, Head)>, StorageError> {
+        let answered: FxHashSet<&[String]> = heads
+            .iter()
+            .map(|(address, _)| address.as_slice())
+            .collect();
+        let blanks = self
+            .containers
+            .values()
+            .filter(|held| {
+                itemized(&held.address)
+                    && !answered.contains(held.address.as_slice())
+                    && held
+                        .head
+                        .router
+                        .entries()
+                        .iter()
+                        .all(|entry| entry.inc <= self.floor)
+            })
+            .map(|held| {
+                let blank = Docs::floored(held.content, self.floor)?;
+                Ok((held.address.clone(), blank.answered(Vec::new())))
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        heads.extend(blanks);
+        Ok(heads)
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate, Owners
@@ -692,20 +726,7 @@ impl Containers {
             .map(|(address, maps)| {
                 let at = self.slot(&address).ok_or_else(undeclared)?;
                 let docs = std::mem::take(&mut self.at_mut(at)?.head);
-                Ok((
-                    address,
-                    Head {
-                        router: docs.router,
-                        chunks: docs.chunks.into_values().collect(),
-                        ids: docs.ids.into_values().collect(),
-                        slots: docs.slots.into_values().collect(),
-                        index: docs.index,
-                        directory: docs.directory,
-                        maps,
-                        valued: docs.valued,
-                        values: docs.values.into_values().collect(),
-                    },
-                ))
+                Ok((address, docs.answered(maps)))
             })
             .collect()
     }

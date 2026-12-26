@@ -289,6 +289,20 @@ impl Docs {
         Self::floored(content, 0)
     }
 
+    fn answered(self, maps: Vec<Map>) -> Head {
+        Head {
+            router: self.router,
+            chunks: self.chunks.into_values().collect(),
+            ids: self.ids.into_values().collect(),
+            slots: self.slots.into_values().collect(),
+            index: self.index,
+            directory: self.directory,
+            maps,
+            valued: self.valued,
+            values: self.values.into_values().collect(),
+        }
+    }
+
     /// docs/spec/fields/log.yaml, Reseeded
     fn floored(content: Content, floor: Inc) -> Result<Self, StorageError> {
         let mut next = floor;
