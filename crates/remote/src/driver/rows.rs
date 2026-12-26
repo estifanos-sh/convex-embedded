@@ -4134,6 +4134,16 @@ impl RowsLane {
         (page_id, Read { answers }): (&str, Read),
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
+        // docs/spec/sync/pages.yaml, Known
+        self.reload(session, names, page_id)?;
+        if let Some(page) = self.pages.get(page_id)
+            && answers.iter().any(
+                |answer| matches!(answer, PageAnswer::Rows { page: rows, .. } if page.lacks(names, rows)),
+            )
+        {
+            self.backlog.push_back(self.page_key(page_id));
+            return Ok(());
+        }
         let mut held = self.pages.get(page_id).map(|page| page.asked());
         if let Some(page) = &mut held
             && let Some(entry) = pulls.scope.get(&page.scope)

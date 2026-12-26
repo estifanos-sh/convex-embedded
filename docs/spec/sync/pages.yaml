@@ -356,9 +356,9 @@ Known:
     a fingerprint the store holds unmarked means it holds every capability handed with that row
     (Rewritten), and the device stages nothing of it (Unchanged); a row a scoped read sends units the page's copy
     lacked goes whole, and so does a row whose fingerprint the deployment's copy no longer matches. A watch's
-    answer naming a member alone its page does not hold is read again, that reading standing for it,
-    as is a half's naming one it borrowed and lost (Lent), and any other read's answer naming one is
-    a protocol failure.
+    or a re-run's answer naming a member alone its page does not hold, a row rewritten while it was
+    asked among them (Rewritten), is read again, that reading standing for it, as is a half's naming
+    one it borrowed and lost (Lent), and any other read's answer naming one is a protocol failure.
   from:
     [
       Fingerprint,
