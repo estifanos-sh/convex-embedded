@@ -14,7 +14,6 @@ export const ENVELOPE_DECLARATION = {
     Row: { fields: { table: "str", rowId: "str" } },
     // docs/spec/sync/drift.yaml, Diverged
     Answered: { fields: { writer: "bytes", through: "u64?" } },
-    Unshown: { fields: { field: "str", replica: "str", counter: "u64" } },
     Cursor: { fields: { ts: "i64", seq: "f64" } },
     TailFollow: {
       fields: {
@@ -35,7 +34,6 @@ export const ENVELOPE_DECLARATION = {
         identity: { contractIds: "str[]", answered: "Answered?" },
         contract: {},
         lookup: { rows: "Row[]" },
-        owed: { rows: "Unshown[]" },
         tail: { follows: "TailFollow[]" },
         status: { writer: "str", field: "str", record: "u64?" },
         markers: { member: "str" },

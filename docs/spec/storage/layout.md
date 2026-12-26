@@ -647,7 +647,6 @@ The device's field logs (`crate::fields`), each under `[identity][table][row][fi
 - held: `[FieldPending]…[writer][counter]` → the ordinal of a row the log has not answered;
 - grant: `[FieldCaps]…` → the capability and bound a page's row carried;
 - kept: `[FieldKept]…` → a grant a page handed over a pending row, with the base it came with;
-- owed: `[FieldOwed]…[writer]` → a row the deployment may not show yet (docs/spec/fields/log.yaml, Owed);
 - window: `[FieldWindow]…[page][index]` → whether the deployment refused it and one row of a page
   the field took while its row waits, kept unfiled until the row renders (docs/spec/fields/log.yaml, Unrendered);
 

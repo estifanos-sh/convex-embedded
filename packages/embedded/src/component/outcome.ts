@@ -24,7 +24,7 @@ import type {
 } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Forgotten } from "../../../../docs/spec/sync/reset.md";
 import type { Reconcile } from "../../../../docs/spec/storage/outbox.md";
-import type { Hold, Owed } from "../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
 /** {@link VerdictLaw} */
 export type Verdict = "merge" | "head" | "none";
@@ -75,7 +75,7 @@ export type Ran =
   | { readonly kind: "wrote"; readonly verdict: Verdict }
   | { readonly kind: "threw" | "oversized" | "limit" };
 
-/** {@link Hold}, {@link Owed} */
+/** {@link Hold} */
 export type Event<R extends Receipted = Receipted> =
   | {
       readonly kind:

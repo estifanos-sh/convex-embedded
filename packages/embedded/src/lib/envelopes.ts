@@ -4,13 +4,7 @@ import { type Infer, v } from "convex/values";
 export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
 export const answeredValidator = () =>
-  v.object({
-    writer: v.bytes(),
-    through: v.optional(v.number()),
-  });
-
-export const unshownValidator = () =>
-  v.object({ field: v.string(), replica: v.string(), counter: v.number() });
+  v.object({ writer: v.bytes(), through: v.optional(v.number()) });
 
 export const cursorValidator = () => v.object({ ts: v.int64(), seq: v.number() });
 
@@ -36,7 +30,6 @@ export const pullRequestValidator = () =>
     }),
     v.object({ kind: v.literal("contract") }),
     v.object({ kind: v.literal("lookup"), rows: v.array(rowValidator()) }),
-    v.object({ kind: v.literal("owed"), rows: v.array(unshownValidator()) }),
     v.object({ kind: v.literal("tail"), follows: v.array(tailFollowValidator()) }),
     v.object({
       kind: v.literal("status"),

@@ -19,7 +19,7 @@ import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Overrun } from "./overrun";
 import type { Loaded } from "./loaded";
-import type { Owed, Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type {
   Component,
   Convex,
@@ -161,12 +161,6 @@ export class Meter {
 
   /** {@link Guarded}, {@link Load} */
   static readonly CALL: Partial<Usage> = { databaseQueries: LIMITS.callIndexRanges };
-  /** {@link Owed} */
-  static readonly OWED: Partial<Usage> = {
-    databaseQueries: 6,
-    documentsRead: 6,
-    bytesRead: 2 * LIMITS.documentBytes + 4 * LIMITS.componentRowBytes,
-  };
 
   /** {@link Uncharged} */
   static readonly #CARRIED: ReadonlySet<Metric> = new Set<Metric>([

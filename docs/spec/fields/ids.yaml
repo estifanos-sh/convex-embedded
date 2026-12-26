@@ -114,7 +114,7 @@ Mismatch:
     Ids that do not hold, or an edit naming a container or item the state lacks, is
     `EMBEDDED_INVARIANT`: a device's feed page writes nothing and installs a snapshot, and its
     overlay folds every pending record but that one; on the deployment it is the settle's failure, a
-    bug that records `EMBEDDED_INVARIANT` for the field (fields/log.yaml, Wedged).
+    bug that records `EMBEDDED_INVARIANT` for the field.
   from: [Expected, principles.Typed]
 
 Replica:

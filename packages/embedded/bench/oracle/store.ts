@@ -1217,8 +1217,7 @@ class Txn {
       // convex-backend `database/src/transaction.rs`, `patch_inner`: an equal document is no write.
       if (Value.equal(doc, held)) return;
       const refused = this.versions.validator?.(Versions.named(table), doc);
-      // Convex's validator refuses a patch with a plain `Error`, which a settle tells from its own
-      // typed faults (docs/spec/fields/log.yaml, Wedged).
+      // Convex's validator refuses a patch with a plain `Error`.
       if (typeof refused === "string") throw new Error(refused);
       if (refused !== undefined) throw refused;
       this.versions.stored(table, doc);

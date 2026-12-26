@@ -35,7 +35,7 @@ import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Looked } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Owed, Spent } from "../../../../docs/spec/fields/log.yaml";
+import type { Spent } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
   Epoch,
@@ -44,7 +44,7 @@ import type {
 } from "../../../../docs/spec/sync/reset.md";
 
 /**
- * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed}, {@link Spent},
+ * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Spent},
  * {@link Looked}, {@link Tail}, {@link Ahead}, {@link Members}, {@link Homes}, {@link Said},
  * {@link Envelope}
  */
@@ -83,11 +83,6 @@ export const pullReturnsValidator = () =>
     }),
     /** {@link Homes} */
     v.object({ homes: v.array(homeValidator()) }),
-    /** {@link Owed} */
-    v.object({
-      owed: v.array(v.number()),
-      wedged: v.optional(v.string()),
-    }),
     /** {@link Tail} */
     v.object({ tails: tailsValidator() }),
     statusAnswerValidator(),
@@ -238,7 +233,6 @@ export class Pull {
         contracts: { wire: CURRENT_WIRE_CONTRACT_ID, link: CURRENT_LINK_CONTRACT_ID },
         release: RELEASE,
       };
-    if (args.kind === "owed") return { owed: [] };
     if (args.kind === "tail") return { tails: [] };
     if (args.kind === "lookup") return await this.lookup(ctx, args.rows);
     if (args.kind === "status") {

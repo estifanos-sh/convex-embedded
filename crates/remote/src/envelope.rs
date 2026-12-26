@@ -34,21 +34,6 @@ impl Wire for Answered<'_> {
     }
 }
 
-pub(crate) struct Unshown<'a> {
-    pub(crate) field: &'a str,
-    pub(crate) replica: &'a str,
-    pub(crate) counter: u64,
-}
-impl Wire for Unshown<'_> {
-    fn wire(self) -> Value {
-        Object::default()
-            .field("field", self.field)
-            .field("replica", self.replica)
-            .field("counter", self.counter)
-            .finish()
-    }
-}
-
 pub(crate) struct Cursor {
     pub(crate) ts: i64,
     pub(crate) seq: f64,
@@ -98,9 +83,6 @@ pub(crate) enum PullRequest<'a> {
     Lookup {
         rows: Vec<Row<'a>>,
     },
-    Owed {
-        rows: Vec<Unshown<'a>>,
-    },
     Tail {
         follows: Vec<TailFollow<'a>>,
     },
@@ -135,10 +117,6 @@ impl PullRequest<'_> {
             Self::Contract => Object::default().text("kind", "contract").request(),
             Self::Lookup { rows } => Object::default()
                 .text("kind", "lookup")
-                .field("rows", rows)
-                .request(),
-            Self::Owed { rows } => Object::default()
-                .text("kind", "owed")
                 .field("rows", rows)
                 .request(),
             Self::Tail { follows } => Object::default()

@@ -1581,9 +1581,6 @@ class Socket {
     return [];
   }
 
-  /** Every later patch of `table`'s rows `ids` refused as the application's validator refuses a
-   * value, or none once `rows` is absent: a held text's settle then flips the write it folds, a
-   * rich text's wedges its field (docs/spec/fields/log.yaml, Wedged). */
   /** Refuses the point read of each of `ids` in every later lookup run. */
   unlook(ids: readonly string[]): string[] {
     for (const id of ids) this.#unlooked.add(id);

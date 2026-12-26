@@ -444,12 +444,11 @@ Barred:
     A deferred mutation is a barrier at the highest commit sequence the device's queued pushes held
     when it was called: the push lane sends no push past the first barrier unanswered, and one
     answered behind it stays until it comes first. It is sent once every push up to its barrier has
-    settled, every record those carried is placed and the store holds no row the deployment may not
-    show, so its run reads each earlier write (mutations/online.yaml, Barrier); out of reach, a
+    settled and every record those carried is placed, so its run reads each earlier write
+    (mutations/online.yaml, Barrier); out of reach, a
     replicated one and a plain one alike wait for a session, and where no deployment can answer
     (none configured, or replication has ended: sync/replication.yaml, Terminal) a replicated one still at its barrier runs on
-    the device again and a plain one is refused (mutations/online.yaml, Offline); one
-    ready but for a wedged field is refused with the wedge (fields/log.yaml, Wedged). A reset's
+    the device again and a plain one is refused (mutations/online.yaml, Offline). A reset's
     reopen names each barrier by the first push queued past it and places it again among the pushes
     the reopened outbox replays, older than any deferred since; a failed read keeps naming or
     placement owed, while a failure that ends the store refuses each one unsent. An instance
@@ -460,14 +459,7 @@ Barred:
     deferred since (mutations/online.yaml, Offline). With no install
     underway a carried forwarded one is refused as a call before the pack's install is while a
     plain one is placed now (sync/reset.md, Carried).
-  from:
-    [
-      mutations/online.Barrier,
-      mutations/online.Offline,
-      fields/log.Wedged,
-      sync/reset.Carried,
-      principles.NoLoss,
-    ]
+  from: [mutations/online.Barrier, mutations/online.Offline, sync/reset.Carried, principles.NoLoss]
 
 Sessioned:
   rule: >-

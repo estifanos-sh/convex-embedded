@@ -11,28 +11,19 @@ Deployment:
 
 Barrier:
   rule: >-
-    The call is a barrier in the push queue, not the run queue: sent once earlier pushes settle,
-    their records are placed and the store holds no row the deployment may not show yet
-    (fields/log.yaml, Owed). While a call waits and such rows are held, the device watches
-    `embedded:pull` `owed` naming them, the first in key order, as many as Convex's index ranges a
-    query reads allow, and the next once those are answered; an answer at a transition reaching
-    every push the deployment answered ends the rows it does not name, and the call goes when none
-    is left. A call made while none is held goes at once, in the round trip of the call alone, the
-    first after a restart too, for the rows are the store's; the device reports itself owed only
-    while a call waits, so a row held with none waiting moves no count. So the deployment's run reads every
-    earlier write of the device as Convex runs a client's mutations in order, later pushes sent
-    once it is answered, while later mutations still run and resolve on the device; the barrier
-    outlives a close and a relaunch with the call that waits at it (Offline). A device's
-    call of a mutation the deployment alone runs is the same barrier, for Convex orders every
-    mutation of one client: out of reach it waits rather than run on the device, at its barrier
-    alone, so one with no push unsettled before it and no row held waits only for a session, as
+    The call is a barrier in the push queue, not the run queue: sent once earlier pushes settle
+    and their records are placed, a call with none before it at once, in the round trip of the
+    call alone. So the deployment's run reads every earlier write of the device as Convex runs a
+    client's mutations in order, later pushes sent once it is answered, while later mutations
+    still run and resolve on the device; the barrier outlives a close and a relaunch with the
+    call that waits at it (Offline). A device's call of a mutation the deployment alone runs is
+    the same barrier, for Convex orders every mutation of one client: out of reach it waits
+    rather than run on the device, at its barrier alone, so one with no push unsettled before it
+    waits only for a session, as
     Convex's client holds a mutation until its socket opens. Under a protocol mismatch, whose
     session runs while the pushes stop (sync/replication.yaml, Mismatch), such a call goes at once,
-    and one behind pushes the device has not sent, or made while a row from before the mismatch is
-    held unshown, which no `owed` watch answers until then, waits for the attach
-    (sync/replication.yaml, Unaccepted). A wedged field answers `wedged`, and a call ready but for it
-    is refused `EMBEDDED_INVARIANT`, as is one whose watch the deployment fails, with the failure's
-    code (fields/log.yaml, Wedged). A forward carries an argument the installed pack seals only in
+    and one behind pushes the device has not sent waits for the attach
+    (sync/replication.yaml, Unaccepted). A forward carries an argument the installed pack seals only in
     plain, so only to an audience the device verified keyless (Unheld; fields/sealed.yaml,
     Audience); an update of the application may seal one the call already holds. The step that sends
     a forward, one for every way a call comes back to its barrier, asks both: it waits, the device's
@@ -67,7 +58,6 @@ Barrier:
       principles.NoLoss,
       principles.Convex,
       sync/push.Settles,
-      fields/log.Owed,
       principles.Typed,
       sync/replication.Mismatch,
     ]

@@ -622,7 +622,7 @@ Closed:
     let go, as a read on the wire can leave it, the read is subscribed anew, so its query loads only
     until that answer lands. A field its pages disclose stops being followed with them, its read
     leaving the deployment, unless a page a client holds also lists its row, a device record of it
-    is unanswered, the deployment may not show the device a row of it yet (fields/log.yaml, Owed),
+    is unanswered,
     or its feed waits on an answer: a read on the wire, the log's next page
     (fields/log.yaml, Unrendered), an answer held behind a push, an `open` on the wire
     (fields/log.yaml, Followed). Followed on through those, it stops once they

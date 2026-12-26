@@ -12,8 +12,7 @@ Lag:
     `queued` until its feed brings the record's row, every collaborative kind alike, and shows its
     own write meanwhile, never the field without it (fields/log.yaml, Feed, Reread). A row no
     watched page lists has no page coming, so it holds no `idle` once it leaves the last of them,
-    nor does a row the device no longer holds (fields/log.yaml, Collected), and only an answered
-    row is owed, which the deployment answers for any row its device names (fields/log.yaml, Owed).
+    nor does a row the device no longer holds (fields/log.yaml, Collected).
     A wake folds rather than an action since a fold in a mutation is one transaction with its row.
     Rows fold in log order, which is their commit order, and an outside write a settle meets is
     adopted where it stands (fields/log.yaml, Adopted). The held fields of a row that are not read in
@@ -26,7 +25,6 @@ Lag:
       fields/log.Hold,
       fields/log.Settled,
       fields/log.Reread,
-      fields/log.Owed,
       sync/push.Settles,
     ]
 

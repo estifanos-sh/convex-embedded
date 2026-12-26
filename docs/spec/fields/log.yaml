@@ -933,21 +933,6 @@ Feed:
       principles.Convex,
     ]
 
-Owed:
-  rule: >-
-    A device is owed its own logged row until the field shows it, and nothing records that on the
-    deployment. The device keeps, per field and writer, its last logged row not yet shown, under
-    the replica that wrote it, and lets it go once a feed shows it or the log no longer holds it
-    (collected, reclaimed below the root, or of a field the schema no longer declares); a page the
-    app unsubscribes keeps its rows (sync/pages.yaml, Held). `embedded:pull` `owed` answers such
-    keys by field, replica and counter: whether the log holds the row and the field shows it, read
-    as a feed reads it, `gone` where the application row is gone (Collected) and `wedged` where its
-    control records a failure (Wedged). It reads only the caller's partition's replicas
-    (principles.Authorization), a key discloses no value, it reads at most what a transaction may
-    short of Convex's warning line and answers the rest owed for the next answer, and a key lives
-    only from a push to the row's first answer shown, so nothing grows with history.
-  from: [Shown, Collected, Wedged, Hold, principles.Cost, principles.Events]
-
 Reread:
   rule: >-
     A settle can pass a device's rows and change no row a page reads (rows that cancel, a key left
@@ -1104,7 +1089,7 @@ Settled:
     beside what committed before it (another field's rows, a plain write, an outside write, a mixed
     record) or its fold reads past what one transaction may. Its ops fold to nothing and its device
     keeps the write as a `rejected` revision (Flipped). So a settle folds or refuses its next row,
-    refuses only a pure one, and no record wedges a row; anything else a fold cannot apply is a bug (Wedged). A slice past
+    refuses only a pure one, and no record wedges a row. A slice past
     one transaction's limits folds a narrower slice, each a link of its own (Control), so a backlog
     folds in transactions within the limits and each row once; a slice of one row past them refuses
     that row, which only a pure record can be. A row deleted since is Collected. A row's room units,
@@ -1235,33 +1220,7 @@ Listed:
     may is refused `limitExceeded` (runtime/limits/transactions.yaml, Convex) at that record alone, by its settle or, where its push settles the row inline, by its push (Settled, Hold), kept on its device as a
     `rejected` revision, so a lag costs only the device that lagged and wedges no row.
   from:
-    [
-      fields/merge.Seed,
-      fields/merge.Frontier,
-      Stamped,
-      Dead,
-      Settled,
-      Wedged,
-      Collected,
-      principles.Cost,
-    ]
-
-Wedged:
-  rule: >-
-    A settle failure no record's premise explains is a bug. The settle's shell runs the fold in a
-    nested mutation whose `transactionLimits` keep back what recording the failure costs, since a
-    failed call's reads stay counted, and catches it, recording `EMBEDDED_INVARIANT` on the row's
-    control with the wedge pair, the component's code digest and the application settle module's,
-    which stops the row's settles. A fold that crosses one of Convex's limits a nested call can
-    catch narrows its slice down to one row and refuses that row, a pure one (Settled, Listed); what
-    the shell cannot catch, Convex's system timeout among it, which counts elapsed time, fails the
-    settle untyped, and its next wake folds again, narrowed (Control). A settle that reads the same
-    pair exits with no retry and no spin; a deploy that changes either digest ends the wait, and the
-    field's next write wakes a settle that folds again. A device waiting on the row learns it from
-    `owed`'s `wedged` (Owed) and refuses its waiting call `EMBEDDED_INVARIANT`, never sent, and the
-    pushes past its barrier go on (mutations/online.yaml, Barrier); a watch the deployment fails
-    refuses it the same way.
-  from: [Control, Settled, principles.Typed, principles.NoLoss]
+    [fields/merge.Seed, fields/merge.Frontier, Stamped, Dead, Settled, Collected, principles.Cost]
 
 Flipped:
   rule: >-
