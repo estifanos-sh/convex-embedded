@@ -157,8 +157,6 @@ pub fn written(value: &Value) -> Result<(&str, &[Value]), Error> {
     Ok((text, marks))
 }
 
-static NULL: Value = Value::Null;
-
 /// docs/spec/fields/kinds.yaml, Diff
 #[derive(Clone, Copy)]
 struct Mark<'a> {
@@ -170,7 +168,7 @@ struct Mark<'a> {
 
 impl<'a> Mark<'a> {
     fn read(mark: &'a Value, chars: usize) -> Result<Self, Error> {
-        let Some(Value::String(key)) = mark.get("key") else {
+        let (Some(Value::String(key)), Some(value)) = (mark.get("key"), mark.get("value")) else {
             return Err(unshaped("a mark is { from, to, key, value }"));
         };
         let from = unit(mark.get("from"))?;
@@ -179,7 +177,7 @@ impl<'a> Mark<'a> {
             from,
             key,
             to,
-            value: mark.get("value").unwrap_or(&NULL),
+            value,
         })
     }
 }

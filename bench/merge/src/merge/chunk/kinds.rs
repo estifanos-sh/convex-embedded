@@ -706,7 +706,7 @@ fn enriched(random: &mut Random, value: Option<&Value>) -> Value {
                 ("from", num(from)),
                 ("key", Value::String(key.to_owned())),
                 ("to", num(to)),
-                ("value", num(mark)),
+                ("value", if mark == 0 { Value::Null } else { num(mark) }),
             ]));
         }
     }

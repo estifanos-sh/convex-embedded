@@ -65,6 +65,7 @@ export class Valued {
       const last = entries[entries.length - 1];
       return last === undefined || last.id < id;
     });
-    return values[lo]?.get(id) ?? unvalued();
+    const value = values[lo]?.get(id);
+    return value === undefined ? unvalued() : value;
   }
 }

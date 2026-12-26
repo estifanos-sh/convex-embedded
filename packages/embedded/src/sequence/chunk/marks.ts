@@ -120,11 +120,12 @@ export class Marks {
     const out: Shown[] = [];
     for (const mark of marks) {
       const key = valueField(mark, "key");
-      if (valueObject(mark) === undefined || typeof key !== "string")
+      const value = valueField(mark, "value");
+      if (valueObject(mark) === undefined || typeof key !== "string" || value === undefined)
         throw new EmbeddedInvalidArgumentError("a mark is { from, to, key, value }");
       const from = unit(valueField(mark, "from"));
       const to = Math.min(unit(valueField(mark, "to")), chars);
-      out.push({ from, key, to, value: valueField(mark, "value") ?? null });
+      out.push({ from, key, to, value });
     }
     return [text, out];
   }

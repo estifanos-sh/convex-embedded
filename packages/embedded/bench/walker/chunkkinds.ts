@@ -516,7 +516,7 @@ const enriched = (random: Random, value: Value | undefined): Value => {
     const from = random.below(chars + 1);
     const to = from + random.below(chars - from + 1);
     const key = random.below(2) === 0 ? "b" : "i";
-    const mark = random.below(3);
+    const mark = [null, 1, 2][random.below(3)] ?? null;
     if (from < to) marks.push({ from, key, to, value: mark });
   }
   return { marks, text };
