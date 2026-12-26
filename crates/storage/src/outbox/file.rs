@@ -886,4 +886,5 @@ pub(super) enum Taken<'a> {
     Batch(u64),
     Item(&'a [u8]),
     Kept(&'a Kept),
+    Cut(&'a str),
 }

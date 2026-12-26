@@ -22,6 +22,8 @@ use value::Value;
 pub(super) const SETTLED: u8 = 3;
 pub(super) const BOUND: u8 = 4;
 pub(super) const KEPT: u8 = 5;
+/// docs/spec/storage/migration.md, Policy
+pub(super) const CUT: u8 = 6;
 /// docs/spec/storage/outbox.md, Coded
 pub(super) const CODED: u8 = 7;
 /// docs/spec/storage/outbox.md, Base
@@ -85,7 +87,7 @@ pub(super) fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>,
             .ok_or_else(|| unreadable("a record is cut short"))?;
         at = from + size;
         let record = match kind {
-            SETTLED..=KEPT => Record::Plain(Plain::decode(kind, body)?),
+            SETTLED..=CUT => Record::Plain(Plain::decode(kind, body)?),
             CODED => {
                 let (id, identity) = Called::head(body)?;
                 // docs/spec/storage/outbox.md, Base
@@ -195,6 +197,7 @@ pub(super) enum Plain<'a> {
         pairs: Cow<'a, [(String, String)]>,
     },
     Kept(Cow<'a, Kept>),
+    Cut(Cow<'a, str>),
 }
 
 impl Plain<'_> {
@@ -203,12 +206,14 @@ impl Plain<'_> {
             Self::Settled(_) => SETTLED,
             Self::Bound { .. } => BOUND,
             Self::Kept(_) => KEPT,
+            Self::Cut(_) => CUT,
         }
     }
 
     pub(super) fn payload(&self, out: &mut Vec<u8>) {
         let mut writer = value::Writer::extending(std::mem::take(out));
         match self {
+            Self::Cut(id) => id_write(&mut writer, id),
             Self::Settled(ids) => {
                 settled_write(&mut writer, ids.len(), &mut ids.iter().map(String::as_str));
             }
@@ -255,6 +260,7 @@ impl Plain<'_> {
                         .map(|_| id_read(&mut input))
                         .collect::<Result<_, _>>()?,
                 )),
+                CUT => Plain::Cut(Cow::Owned(id_read(&mut input)?)),
                 BOUND => Plain::Bound {
                     identity: Cow::Owned(input.str()?),
                     pairs: Cow::Owned(

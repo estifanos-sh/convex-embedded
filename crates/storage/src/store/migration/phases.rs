@@ -282,6 +282,8 @@ impl Txn<'_> {
         let contract = target.encode();
         let cutover = self.atomic(|| {
             self.bootstrap_activate(active_generation, generation, &contract)?;
+            // docs/spec/storage/migration.md, Policy
+            self.cut_marks(generation)?;
             if !due {
                 return Ok(());
             }
@@ -298,6 +300,18 @@ impl Txn<'_> {
         self.store().clock.lock().observe(candidate_high);
         *self.store().replica_id.lock() = None;
         self.store().held.lock().forget();
+        Ok(())
+    }
+
+    /// docs/spec/storage/migration.md, Policy
+    fn cut_marks(&self, generation: i64) -> Result<(), StorageError> {
+        let cut = self.driver.keys(&mut |keys| keys.origin_cuts(generation))?;
+        for record_key in cut {
+            let id = String::from_utf8(record_key).map_err(|_| {
+                StorageError::corrupt("a cut record", "its mutation id is not text".to_owned())
+            })?;
+            self.driver.outbox_stage(crate::outbox::Frame::Cut(id))?;
+        }
         Ok(())
     }
 

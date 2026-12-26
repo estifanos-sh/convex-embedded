@@ -14,7 +14,6 @@ use crate::keyspace::table::{Entries, Table};
 use crate::types::{IdMap, IdMappingContent, OriginKind};
 
 use super::{StorageError, Txn};
-use crate::store::remote::view::missing_envelope;
 
 /// docs/spec/sync/auth/partitions.yaml, Clear
 pub(super) struct Deferred {
@@ -398,7 +397,9 @@ impl Txn<'_> {
         let mut places = BTreeSet::new();
         let mut rows = BTreeSet::new();
         for (_, id) in &queued {
-            let push = self.queued_push_held(id)?.ok_or_else(missing_envelope)?;
+            let Some(push) = self.queued_uncut(id)? else {
+                continue;
+            };
             through = through.max(push.counter);
             for held in push.held {
                 rows.insert((held.table.clone(), held.row_id.clone()));

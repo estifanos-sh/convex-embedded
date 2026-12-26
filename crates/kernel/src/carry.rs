@@ -579,15 +579,7 @@ impl Core {
         Some(match (carry, landed) {
             (Carry::Requeue, Landed::Carried(requeued)) => {
                 self.rows_kept(requeued.filed);
-                // docs/spec/storage/migration.md, Policy
-                for cut in &requeued.cut {
-                    let framed = remote::link::room::Principal::framed(&cut.room, &cut.header);
-                    if let Some(principal) = framed {
-                        let cut_call = (principal, cut.mutation_id.as_str());
-                        self.peers
-                            .settled(&self.store, cut_call, (true, &cut.rooms));
-                    }
-                }
+                self.cut_told(&requeued.cut);
                 for durable in &requeued.gone {
                     self.outbox.ungive(durable);
                 }
@@ -658,10 +650,23 @@ impl Core {
                         failure: binding::Failure::coded("EMBEDDED_STORAGE", restored.report()),
                     });
                 }
+                self.cut_told(&restored.cut);
                 Carry::Place
             }
             _ => return None,
         })
+    }
+
+    /// docs/spec/storage/migration.md, Policy; docs/spec/sync/peers.yaml, Unsigned
+    fn cut_told(&mut self, cut: &[storage::CutFrames]) {
+        for cut in cut {
+            let framed = remote::link::room::Principal::framed(&cut.room, &cut.header);
+            if let Some(principal) = framed {
+                let cut_call = (principal, cut.mutation_id.as_str());
+                self.peers
+                    .settled(&self.store, cut_call, (true, &cut.rooms));
+            }
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Stored, Owes

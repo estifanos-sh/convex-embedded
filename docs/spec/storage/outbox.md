@@ -205,7 +205,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 29 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 30 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -234,7 +234,7 @@ its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x1D` and i
 of calls is of another format when a copy of its header is valid and its byte 8 is not `0x1D`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 29's whole layout: it holds no kept file's name in
+This section, Frame, Records and Items are format 30's whole layout: it holds no kept file's name in
 a header, no kept index's counts of the items a copy and the moves since it laid and of the
 partitions cleared since, and no chunk sealed apart from an item (Kept, Compact).
 
@@ -250,13 +250,14 @@ Counted), so no outbox nonce meets one of the engine's. A copy re-seals each fra
 and carries each whose does not, its payload sealed under 3 at its length, and the rest of a run
 whose length cannot be trusted in such frames of at most 64 KiB (Damaged), so a copy never makes
 damage read and never joins it to the partition's next run. In a file of calls the payload is one or
-more records (Records). A record of kind 3 to 5 is in the value codec's primitives (Coded):
+more records (Records). A record of kind 3 to 6 is in the value codec's primitives (Coded):
 
-| Kind   | Body                                                                                    | Holds                                                                                                             |
-| ------ | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `0x03` | a count, then each mutation id as Coded writes one                                      | `settled`: calls never to replay, answered or cut by a migration                                                  |
-| `0x04` | the partition, a count, then each rename's two ids                                      | `bound`: renames in that partition, a device id to its insert's hosted id or a recorded insert id to its replay's |
-| `0x05` | the kept file `0` or `1`, a count, then each run's partition, offset and length, `u64`s | `kept`, the kept index (Shelved): the runs of that kept file that hold each partition's kept items                |
+| Kind   | Body                                                                                    | Holds                                                                                                               |
+| ------ | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `0x03` | a count, then each mutation id as Coded writes one                                      | `settled`: calls never to replay, answered or cut by a migration                                                    |
+| `0x04` | the partition, a count, then each rename's two ids                                      | `bound`: renames in that partition, a device id to its insert's hosted id or a recorded insert id to its replay's   |
+| `0x05` | the kept file `0` or `1`, a count, then each run's partition, offset and length, `u64`s | `kept`, the kept index (Shelved): the runs of that kept file that hold each partition's kept items                  |
+| `0x06` | one mutation id as Coded writes one                                                     | `cut`: a call a migration cut, laid again after its call by a compaction or a rejoin (storage/migration.md, Policy) |
 
 ## Records
 
@@ -893,7 +894,9 @@ upload as when it was stored, streamed a chunk at a time, and each live kept pai
 the store neither files a row under nor holds an entry of is filed as its lineage (storage/ids.md, Reset), in the transaction of the rows read beside
 it; a pair of a table the schema no longer replicates stays kept, as such a row does. Each frame record whose newest item is a
 `frame` is written back, and each queued push whose newest item is a `pushed` is framed by it again,
-none where the item's contract id is not the store's; a restore signs nothing. A row the
+as is each call with no queued push and a `rejected` revision, whose rooms the commit that ends the
+restore owes a `rejected` of every unit, laying its `unpushed` (sync/peers.yaml, Unsigned); none
+where the item's contract id is not the store's; a restore signs nothing. A row the
 store holds stands over every item, an earlier restore's write or the application's since, but for a
 job it holds pending, over which a `job` item stands, writing it as it ended or, past its retention (mutations/scheduler.yaml, Retention),
 deleting it (mutations/scheduler.yaml, Ended). A `rejected` item that holds no `code` keeps an applied
@@ -910,7 +913,7 @@ document to its schema.
 ## Reconcile
 
 With the application's functions and a partition, a queued push the outbox lacks is appended, each
-live call of the partition whose push a migration cut is settled (storage/migration.md, Policy), and
+live call of the partition a migration cut, by the store's record or the outbox's `cut`, is settled (storage/migration.md, Policy), and
 each other live call of the partition the store lacks is queued again in written order: a forwarded
 one at the barrier of the pushes queued before it (Forwarded), any other as a push of no device run, under its mutation id, its receipt written in the same commit with the result read
 through the ids minted now, whichever way the store came to stand in the partition, the deployment's identity answer included.

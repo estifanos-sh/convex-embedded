@@ -17,7 +17,7 @@ pub fn revisions() -> std::sync::Arc<TableDef> {
     std::sync::Arc::new(TableDef {
         name: REVISIONS.to_owned(),
         placement: TablePlacement::Replicated,
-        columns: ["revId", "origin", "place", "createdAt"]
+        columns: ["revId", "mutationId", "origin", "place", "createdAt"]
             .into_iter()
             .map(|name| ColumnDef {
                 name: name.to_owned(),
@@ -28,6 +28,7 @@ pub fn revisions() -> std::sync::Arc<TableDef> {
         document: None,
         indexes: [
             ("by_revid", vec!["revId"]),
+            ("by_mutationid", vec!["mutationId"]),
             (
                 "by_origin_and_createdat_and_revid",
                 vec!["origin", "createdAt", "revId"],

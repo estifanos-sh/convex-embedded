@@ -6,6 +6,7 @@ use crate::keyspace::ledger::MutationRow;
 use crate::push::{Image, Push};
 use crate::store::keyrings::{handles, stored};
 use crate::store::outbox::{Held, Maker, Waited, Witness};
+use crate::store::remote::view::missing_envelope;
 use std::collections::BTreeSet;
 use value::Value;
 
@@ -1295,6 +1296,18 @@ impl Txn<'_> {
             };
             Ok(stands(OriginKind::PushEnvelope)? || stands(OriginKind::PushCut)?)
         })
+    }
+
+    /// docs/spec/storage/migration.md, Policy
+    pub(in super::super) fn queued_uncut(
+        &self,
+        mutation_id: &str,
+    ) -> Result<Option<Push>, StorageError> {
+        match self.queued_push_held(mutation_id)? {
+            Some(push) => Ok(Some(push)),
+            None if self.queued_push_stands(mutation_id)? => Ok(None),
+            None => Err(missing_envelope()),
+        }
     }
 
     pub(in super::super) fn queued_push_held(

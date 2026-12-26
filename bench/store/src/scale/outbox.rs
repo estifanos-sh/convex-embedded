@@ -850,23 +850,45 @@ fn store(n: usize) -> Result<bool, String> {
         "outbox migration failed past its policy, store emptied: cut calls queued again",
         "calls",
         n as u64,
-        (small.0, large.0),
+        (small.failed, large.failed),
     );
     pass &= super::none(
         "F8",
         "outbox migration cut over: cut calls queued again",
         "calls",
         n as u64,
-        small.1,
-        large.1,
+        small.replayed,
+        large.replayed,
     );
     pass &= super::none(
         "F8",
         "outbox migration cut over, store emptied: cut calls queued again",
         "calls",
         n as u64,
-        small.2,
-        large.2,
+        small.emptied,
+        large.emptied,
+    );
+    pass &= whole(
+        "F8",
+        "outbox migration cut over, not reconciled: calls the status counts",
+        "calls",
+        n as u64,
+        (small.counted, large.counted),
+    );
+    pass &= super::none(
+        "F8",
+        "outbox migration cut over, store emptied before the reconcile: cut calls queued again",
+        "calls",
+        n as u64,
+        small.early,
+        large.early,
+    );
+    pass &= whole(
+        "F8",
+        "outbox migration cut over, store emptied before the reconcile: cut calls kept as refused",
+        "calls",
+        n as u64,
+        (small.refused, large.refused),
     );
     pass &= cut_held(&dir, n)?;
     pass &= cleared(&dir, n)?;

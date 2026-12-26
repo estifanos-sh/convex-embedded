@@ -37,6 +37,7 @@ use super::record::BASED;
 use super::record::BATCH;
 use super::record::BOUND;
 use super::record::CODED;
+use super::record::CUT;
 use super::record::ITEM;
 use super::record::KEPT;
 use super::record::Kept;
@@ -468,6 +469,10 @@ impl Outbox {
                         pairs: Cow::Borrowed(pairs),
                     }
                     .payload(&mut staged.text);
+                }
+                Frame::Cut(id) => {
+                    staged.begin(CUT, Taken::Cut(id))?;
+                    Plain::Cut(Cow::Borrowed(id)).payload(&mut staged.text);
                 }
                 Frame::Cleared(_) => {}
             }

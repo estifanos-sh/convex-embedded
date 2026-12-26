@@ -208,9 +208,9 @@ impl Txn<'_> {
         let mut settled: FxHashMap<FieldPlace, u64> = FxHashMap::default();
         let mut pushes = Vec::with_capacity(queue.len());
         for id in queue {
-            let push = self
-                .queued_push_held(&id)?
-                .ok_or_else(|| corrupt("a queued record's envelope"))?;
+            let Some(push) = self.queued_uncut(&id)? else {
+                continue;
+            };
             renames.add(count(push.clock), count(push.minted), count(push.clock));
             renames.count(push.counter + 1, renames.counted() + 1);
             pushes.push((id, push));
@@ -304,9 +304,9 @@ impl Txn<'_> {
         let mut next = clock;
         let mut pushes = Vec::new();
         for id in queue {
-            let mut push = self
-                .queued_push_held(&id)?
-                .ok_or_else(|| corrupt("a queued record's envelope"))?;
+            let Some(mut push) = self.queued_uncut(&id)? else {
+                continue;
+            };
             if push.counter < counter {
                 continue;
             }

@@ -86,12 +86,17 @@ pub(super) fn kept(row: &mut value::Object) {
 /// docs/spec/mutations/revisions.yaml, Refused
 #[cfg(feature = "counters")]
 pub(crate) fn refused_all(txn: &Txn<'_>) -> Result<Vec<value::Value>, StorageError> {
+    indexed(txn, "by_origin_and_createdat_and_revid", "rejected")
+}
+
+/// docs/spec/mutations/revisions.yaml, Called
+fn indexed(txn: &Txn<'_>, index: &str, under: &str) -> Result<Vec<value::Value>, StorageError> {
     let runtime = txn.store().runtime(REVISIONS)?;
     let scan = super::documents::doc_scan(
         &runtime,
-        Some("by_origin_and_createdat_and_revid"),
+        Some(index),
         &[Bound::Eq {
-            value: ColValue::Text("rejected".to_owned()),
+            value: ColValue::Text(under.to_owned()),
         }],
         false,
     )?;
@@ -580,6 +585,13 @@ impl Txn<'_> {
             .is_some())
     }
 
+    /// docs/spec/storage/outbox.md, Restored
+    pub(super) fn rev_refused(&self, mutation_id: &str) -> Result<bool, StorageError> {
+        Ok(indexed(self, "by_mutationid", mutation_id)?
+            .iter()
+            .any(|row| row.get("origin").and_then(value::Value::as_str) == Some("rejected")))
+    }
+
     /// docs/spec/mutations/revisions.yaml, Called
     #[cfg(feature = "counters")]
     pub(super) fn rev_called_args(
@@ -587,24 +599,7 @@ impl Txn<'_> {
         mutation_id: &str,
         path: &str,
     ) -> Result<Option<value::Value>, StorageError> {
-        let runtime = self.store().runtime(REVISIONS)?;
-        let scan = super::documents::doc_scan(
-            &runtime,
-            Some("by_mutationid"),
-            &[Bound::Eq {
-                value: ColValue::Text(mutation_id.to_owned()),
-            }],
-            false,
-        )?;
-        let hits =
-            super::documents::doc_scan_run(self, &runtime, scan, usize::MAX, 0, &mut |_, _, _| {
-                Ok(true)
-            })?;
-        for hit in &hits.hits {
-            let Some(row) = self.doc_before(REVISIONS, hits.id(hit))? else {
-                continue;
-            };
-            let row = value::Value::Object(row.into_iter().collect());
+        for row in indexed(self, "by_mutationid", mutation_id)? {
             let (held, args) = match row.get(CALLED) {
                 Some(call) => (call.get("path"), call.get("args")),
                 None => (

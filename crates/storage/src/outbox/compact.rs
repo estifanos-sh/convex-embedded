@@ -597,7 +597,14 @@ impl Outbox {
         region
             .index
             .take_coded(&call.id, &call.identity, &body, spot)?;
-        Ok(spent + spot.weight)
+        spent += spot.weight;
+        if call.cut {
+            let frame = Plain::Cut(Cow::Borrowed(&call.id));
+            let spot = writer.written(&frame)?;
+            region.index.take(frame, spot);
+            spent += spot.weight;
+        }
+        Ok(spent)
     }
 
     /// docs/spec/storage/outbox.md, Kept, Compact

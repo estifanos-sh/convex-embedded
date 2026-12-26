@@ -3,6 +3,28 @@ use crate::keyspace::ledger::MutationRow;
 use crate::types::RowKey;
 
 impl Txn<'_> {
+    /// docs/spec/runtime/tabs.yaml, Receipt
+    pub(super) fn receipt_write(
+        &self,
+        owner: &str,
+        mutation_id: &str,
+        result: &value::Value,
+    ) -> Result<(), StorageError> {
+        let selector = &self.store().selector_key;
+        self.driver.keys(&mut |keys| {
+            keys.mutation_write(
+                selector,
+                owner,
+                mutation_id,
+                &MutationRow {
+                    status: MutationStatus::Committed,
+                    result: Some(result),
+                    error: None,
+                },
+            )
+        })
+    }
+
     #[inline(never)]
     pub(super) fn write_commit(
         &self,
@@ -16,19 +38,7 @@ impl Txn<'_> {
             result,
         } = &options.mutation
         {
-            let selector = &self.store().selector_key;
-            self.driver.keys(&mut |keys| {
-                keys.mutation_write(
-                    selector,
-                    owner,
-                    mutation_id,
-                    &MutationRow {
-                        status: MutationStatus::Committed,
-                        result: Some(result),
-                        error: None,
-                    },
-                )
-            })?;
+            self.receipt_write(owner, mutation_id, result)?;
         }
         self.receipts_drain()?;
         Ok(CommitResult {

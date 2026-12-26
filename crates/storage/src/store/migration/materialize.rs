@@ -124,8 +124,8 @@ impl Txn<'_> {
             Origin::PushEnvelope(envelope) => {
                 self.materialize_push_envelope(generation, record, &envelope)
             }
-            Origin::PushCut(_)
-            | Origin::QueuedBase(_)
+            Origin::PushCut(envelope) => self.materialize_push_cut(record, &envelope),
+            Origin::QueuedBase(_)
             | Origin::Removed { .. }
             | Origin::Unmade
             | Origin::QueuedRuntimes(_)
@@ -305,6 +305,22 @@ impl Txn<'_> {
             .origin_projection(table, id)?
             .is_some_and(|projection| projection.head.is_some());
         Ok(!accepted && self.remote_doc_read(table, id)?.is_some())
+    }
+
+    /// docs/spec/storage/migration.md, Policy
+    fn materialize_push_cut(
+        &self,
+        record: &OriginRecord,
+        envelope: &[u8],
+    ) -> Result<(), StorageError> {
+        let push = push_decode(record_mutation(record)?, envelope)?;
+        self.commit_seq_note(push.commit_seq);
+        self.header_write(
+            &record.identity_key,
+            push.commit_seq,
+            &push.mutation_id,
+            (0, push.counter),
+        )
     }
 
     fn materialize_push_envelope(

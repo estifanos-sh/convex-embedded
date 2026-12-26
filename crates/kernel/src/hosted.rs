@@ -359,6 +359,7 @@ impl Kept {
                 allocated: storage::outbox::Allocated::default(),
                 seals: storage::Seals::default(),
                 outcome: storage::Outcome::Forwarded(forward.clone()),
+                cut: false,
             };
             (
                 carried,

@@ -28,6 +28,8 @@ pub enum Frame {
     },
     /// docs/spec/storage/outbox.md, Live
     Settled(String),
+    /// docs/spec/storage/migration.md, Policy
+    Cut(String),
     /// docs/spec/storage/outbox.md, Renames
     Bound {
         identity: String,
@@ -130,6 +132,7 @@ impl Frame {
         match self {
             Self::Bound { pairs, .. } => pairs.len(),
             Self::Settled(_)
+            | Self::Cut(_)
             | Self::Call { .. }
             | Self::Based { .. }
             | Self::Item(_)
@@ -141,6 +144,7 @@ impl Frame {
         match self {
             Self::Bound { pairs, .. } => pairs.truncate(joined),
             Self::Settled(_)
+            | Self::Cut(_)
             | Self::Call { .. }
             | Self::Based { .. }
             | Self::Item(_)
@@ -607,6 +611,8 @@ pub struct Carried {
     pub seals: Seals,
     /// docs/spec/storage/outbox.md, Coded
     pub outcome: Outcome,
+    /// docs/spec/storage/migration.md, Policy
+    pub cut: bool,
 }
 
 /// docs/spec/storage/outbox.md, Coded

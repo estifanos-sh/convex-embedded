@@ -63,7 +63,8 @@ impl Changed {
             | Taken::Store(_)
             | Taken::Batch(_)
             | Taken::Item(_)
-            | Taken::Kept(_) => {}
+            | Taken::Kept(_)
+            | Taken::Cut(_) => {}
         }
     }
 }

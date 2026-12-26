@@ -24,6 +24,8 @@ pub(super) struct Call {
     pub(super) spot: Spot,
     pub(super) stands: Vec<Option<usize>>,
     pub(super) stance: Stance,
+    /// docs/spec/storage/migration.md, Policy
+    pub(super) cut: bool,
 }
 
 /// docs/spec/storage/outbox.md, Named, Parked
@@ -64,7 +66,7 @@ pub struct Rows {
     /// docs/spec/storage/outbox.md, Kept
     records: FxHashMap<(u64, usize), usize>,
     /// docs/spec/storage/outbox.md, Named, Parked
-    pub(super) vacated: Option<(String, usize, Stance)>,
+    pub(super) vacated: Option<(String, usize, (Stance, bool))>,
     /// docs/spec/storage/outbox.md, Compact
     pub(super) saved: Option<Saved>,
     /// docs/spec/storage/outbox.md, Compact
@@ -278,6 +280,7 @@ impl Index {
             }
             Plain::Bound { identity, pairs } => self.take_bound(&identity, &pairs, spot.weight),
             Plain::Kept(kept) => self.take_kept(kept.into_owned(), spot.weight),
+            Plain::Cut(id) => self.take_cut(&id, spot.weight),
         }
     }
 
@@ -311,6 +314,10 @@ impl Index {
             }
             Taken::Kept(kept) => {
                 self.take_kept(kept.clone(), spot.weight);
+                Ok(())
+            }
+            Taken::Cut(id) => {
+                self.take_cut(id, spot.weight);
                 Ok(())
             }
         }
@@ -377,22 +384,24 @@ impl Index {
         }
         self.called += spot.weight;
         self.calls += 1;
+        let vacated = held
+            .vacated
+            .take()
+            .filter(|(vacated, _, (was, _))| {
+                vacated == id && (*was == Stance::Named) == (stance == Stance::Named)
+            })
+            .map(|(_, at, (_, cut))| (at, cut));
+        // docs/spec/storage/migration.md, Policy
         let call = Some(Call {
             id: id.to_owned(),
             identity: identity.to_owned(),
             spot,
             stands: stood,
             stance,
+            cut: vacated.is_some_and(|(_, cut)| cut),
         });
-        let vacated = held
-            .vacated
-            .take()
-            .filter(|(vacated, _, was)| {
-                vacated == id && (*was == Stance::Named) == (stance == Stance::Named)
-            })
-            .map(|(_, at, _)| at);
         if let Some((at, entry)) =
-            vacated.and_then(|at| held.calls.get_mut(at).map(|entry| (at, entry)))
+            vacated.and_then(|(at, _)| held.calls.get_mut(at).map(|entry| (at, entry)))
         {
             *entry = call;
             held.at.insert(id.to_owned(), at);
@@ -453,7 +462,7 @@ impl Index {
             else {
                 continue;
             };
-            held.vacated = Some((call.id.clone(), index, call.stance));
+            held.vacated = Some((call.id.clone(), index, (call.stance, call.cut)));
             self.calls -= 1;
             self.called -= call.spot.weight;
             self.dead += call.spot.weight;
@@ -488,6 +497,17 @@ impl Index {
             {
                 saved.calls.entry(index).or_insert(call);
             }
+        }
+    }
+
+    /// docs/spec/storage/migration.md, Policy
+    fn take_cut(&mut self, id: &str, weight: u64) {
+        self.dead += weight;
+        if let Some(held) = self.rows.rows_mut()
+            && let Some(&at) = held.at.get(id)
+            && let Some(call) = held.calls.get_mut(at).and_then(Option::as_mut)
+        {
+            call.cut = true;
         }
     }
 

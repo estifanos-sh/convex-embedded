@@ -197,6 +197,7 @@ impl Outbox {
             allocated: called.allocated,
             seals: called.seals,
             outcome: called.outcome,
+            cut: call.cut,
         }))
     }
 }

@@ -1195,9 +1195,23 @@ pub fn wiped(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageError> {
     Ok((again, queued, owed(&copy)?))
 }
 
-/// docs/spec/storage/migration.md, Policy: the cut calls queued again by an emptied store after
-/// the migration failed past its policy, after it cut over, and by a copy then emptied.
-pub fn cut(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageError> {
+/// What a cut leaves of `held` calls.
+pub struct Cut {
+    /// Queued again by an emptied store after the migration failed past its policy.
+    pub failed: u64,
+    /// Queued again by the reconcile after the cutover.
+    pub replayed: u64,
+    /// Queued again by a copy emptied after that reconcile.
+    pub emptied: u64,
+    /// The status count between the cutover and its reconcile.
+    pub counted: u64,
+    /// Queued again by a copy emptied before that reconcile, and the refusals it kept.
+    pub early: u64,
+    pub refused: u64,
+}
+
+/// docs/spec/storage/migration.md, Policy.
+pub fn cut(dir: &Path, held: usize) -> Result<Cut, StorageError> {
     let target = storage::Target::new(local())?;
     let policy = |store: &EmbeddedStore| -> Result<i64, StorageError> {
         let candidate = store.migration().prepare(&local())?;
@@ -1220,11 +1234,40 @@ pub fn cut(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageError> {
     while !migration.check(&target, generation)?.done {}
     migration.unbind()?;
     migration.cutover(&schema, generation)?;
+    let counted = u64::try_from(store.remote().pending().queued()?.count).unwrap_or_default();
+    let before = fresh(dir, &format!("scale-cutover-{held}-before"));
+    image(&path, &before)?;
     let replayed = requeued(&store)?;
     let copy = fresh(dir, &format!("scale-cutover-{held}-emptied"));
     image(&path, &copy)?;
     let emptied = requeued(&reopen(&copy, true)?)?;
-    Ok((failed, replayed, emptied))
+    let store = reopen(&before, true)?;
+    store.migration().prepare(&local())?;
+    store.outbox().carried()?;
+    let early = store.outbox().carry(&[], &[])?.replays.len() as u64;
+    let (kept, _) = store.doc().page().read(&storage::ReadSpec {
+        table: crate::fixture::device::REVISIONS.to_owned(),
+        index: None,
+        bounds: None,
+        order: storage::Order::Asc,
+        page_size: None,
+        resume_after_key: None,
+    })?;
+    let mut refused = 0;
+    for row in kept.iter() {
+        let row = Value::decode(row.bytes)
+            .map_err(|refusal| StorageError::Invariant(refusal.to_string()))?;
+        refused += u64::from(row.get("origin").and_then(Value::as_str) == Some("rejected"));
+    }
+    store.close()?;
+    Ok(Cut {
+        failed,
+        replayed,
+        emptied,
+        counted,
+        early,
+        refused,
+    })
 }
 
 /// docs/spec/storage/outbox.md, Claim; docs/spec/mutations/admission.yaml, Clock: `n` calls made

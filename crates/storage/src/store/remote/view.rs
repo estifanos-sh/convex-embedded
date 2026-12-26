@@ -590,11 +590,15 @@ impl Txn<'_> {
         crate::Walked::enter();
         let records = self.queued_records(&mutation_id)?;
         let unfolded = self.held_unfolded(&records.reads)?;
-        let push = records
-            .push
-            .map(|push| self.queued_reread(push))
-            .transpose()?
-            .ok_or_else(missing_envelope)?;
+        // docs/spec/storage/migration.md, Policy
+        let Some(push) = records.push else {
+            return if self.queued_push_stands(&mutation_id)? {
+                Ok(None)
+            } else {
+                Err(missing_envelope())
+            };
+        };
+        let push = self.queued_reread(push)?;
         #[cfg(feature = "counters")]
         crate::Walked::leave();
         Ok(Some(crate::types::QueuedPush {
@@ -615,9 +619,9 @@ impl Txn<'_> {
         let Some(mutation_id) = self.push_after(from)? else {
             return Ok(None);
         };
-        let push = self
-            .queued_push_held(&mutation_id)?
-            .ok_or_else(missing_envelope)?;
+        let Some(push) = self.queued_uncut(&mutation_id)? else {
+            return Ok(None);
+        };
         let deleted = push
             .after_images
             .into_iter()

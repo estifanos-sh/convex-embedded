@@ -440,6 +440,8 @@ impl Outbox {
 pub struct Restored {
     pub written: usize,
     pub damaged: usize,
+    /// docs/spec/storage/outbox.md, Restored
+    pub cut: Vec<crate::store::outbox::CutFrames>,
 }
 
 impl Restored {

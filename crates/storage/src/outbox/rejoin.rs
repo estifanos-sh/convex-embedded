@@ -154,6 +154,11 @@ impl Outbox {
             };
             let spot = writer.record(CODED, &body)?;
             index.take_coded(&call.id, &call.identity, &body, spot)?;
+            if call.cut {
+                let frame = Plain::Cut(Cow::Borrowed(&call.id));
+                let spot = writer.written(&frame)?;
+                index.take(frame, spot);
+            }
         }
         // docs/spec/storage/outbox.md, Base
         for (base, stood) in left.stood.iter().enumerate() {

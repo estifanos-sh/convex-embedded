@@ -481,6 +481,28 @@ impl Keys<'_> {
         Ok(doomed.len())
     }
 
+    /// docs/spec/storage/layout.md, `OriginLog`; docs/spec/storage/migration.md, Policy
+    pub(crate) fn origin_cuts(&mut self, generation: i64) -> Result<Vec<Vec<u8>>, StorageError> {
+        let mut cut = Vec::new();
+        for identity in self.origin_identities(generation)? {
+            let prefix = self.origin_pushed(generation, &identity)?;
+            self.range(
+                prefix,
+                None,
+                lsm::Order::Asc,
+                usize::MAX,
+                &mut |mut fields, _| {
+                    let mutation_id = record_key(&mut fields)?;
+                    if fields.ordinal()?.cast_signed() == OriginKind::PushCut as i64 {
+                        cut.push(mutation_id);
+                    }
+                    Ok(true)
+                },
+            )?;
+        }
+        Ok(cut)
+    }
+
     pub(crate) fn origin_kind_has(
         &mut self,
         generation: i64,

@@ -43,12 +43,17 @@ store finds the rows it held.
 ## Policy
 
 Each identity's queue is cut at the first mutation the schema refuses (by placement, and after-images
-against the validator with collaborative fields optional), with what depends on it. Each cut call
-is settled in the outbox by the first reconcile of its partition after the cutover
-(storage/outbox.md, Reconcile), whose commit keeps it as a refusal would (storage/outbox.md,
+against the validator with collaborative fields optional), with what depends on it. A cut call keeps
+its place in the queue beside the store's record of it, with no row written, and the cutover's commit
+lays its `cut` in the outbox, one record a cut call, so that commit grows with the cut (Units). A call
+the deployment applied whose answer was lost is cut like any other. Each cut call, marked by the
+store or the outbox, is settled by the first reconcile of its partition after the cutover
+(storage/outbox.md, Reconcile), whose commit writes its receipt and keeps it as a refusal would (storage/outbox.md,
 Rejected): a `rejected` revision of each row it wrote in a table the target replicates, and the
 call with its arguments; its room frames owe a `rejected` of every unit (sync/peers.yaml,
-Unsigned). That commit undoes its revision writes and takes its held records out of
+Unsigned). Where an emptying took the store's record, the commit keeps the call and its arguments
+alone, and the partition's restore owes its rooms that `rejected` (storage/outbox.md, Restored).
+That commit undoes its revision writes and takes its held records out of
 each field the target still holds as chunks, the row's revision holding what the write showed
 there, so no such row shows its write (one the cut placed on the device
 keeps it, the device's own row). The copy carries no held state of a field the target holds no
@@ -57,7 +62,7 @@ view it showed. A migration that fails leaves every call live.
 
 ## Units
 
-Each unit is one bounded transaction behind the maintenance its commits owe, where its stage stands
+Each unit but the cutover (Policy) is one bounded transaction behind the maintenance its commits owe, where its stage stands
 committed with it; a crash or an instance's end resumes from the candidate where the last unit left
 it, each stage before that one run once more to find it done. Between its units the store takes no
 other write of a row, a call or an identity: what would make one waits for the install's answer
