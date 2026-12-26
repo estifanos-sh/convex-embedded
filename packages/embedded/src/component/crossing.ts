@@ -779,14 +779,10 @@ export class Cross {
     }
     if (run?.kind === "thrown") {
       const { error, audiences, files, stale } = run.thrown;
+      const judged = await this.#judged(pushed, prepared, [], files, audiences);
       return await this.#judge(
         pushed,
-        stale === true
-          ? { kind: "stale" }
-          : ((await this.#judged(pushed, prepared, [], files, audiences)) ?? {
-              kind: "refused",
-              error,
-            }),
+        judged ?? (stale === true ? { kind: "stale" } : { kind: "refused", error }),
       );
     }
     const ran = await this.#step(pushed, prepared, run);
@@ -886,6 +882,8 @@ export class Cross {
     files: Ran["files"],
     audiences: readonly Deferral["root"][],
   ): Promise<Extract<Found, { kind: "stale" | "refused" }> | undefined> {
+    const error = await this.#audited(audiences);
+    if (error !== undefined) return { kind: "refused", error };
     const stale = await this.#stale(pushed, prepared, argued, files);
     if (stale && pushed.prepared !== true) return { kind: "stale" };
     if (stale)
@@ -897,8 +895,7 @@ export class Cross {
           undefined,
         ),
       };
-    const error = await this.#audited(audiences);
-    return error === undefined ? undefined : { kind: "refused", error };
+    return undefined;
   }
 
   /** {@link Entrusted} */

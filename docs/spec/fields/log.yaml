@@ -135,7 +135,8 @@ Contained:
     A push not prepared hands no argument a field's head: its run is on its arguments as sent, and
     one that writes a field it names an argument for, or deletes that row, where the head with the
     record's edit is another value than the one sent, is answered `stale`, filing nothing, and goes
-    again prepared (Prepared). A prepared push that would hand one first runs on its arguments as
+    again prepared (Prepared), after the audiences its run wrote are judged (fields/sealed.yaml,
+    Rooted), so a write they refuse is refused whatever the head. A prepared push that would hand one first runs on its arguments as
     sent, in a mutation that commits nothing, whatever the head holds; its handler is then handed the
     head only for the fields that run wrote, or whose rows it deleted, each judged by its own entry,
     for one argument may name two fields, and where it wrote none, or threw, the record runs as sent.
