@@ -78,7 +78,7 @@ impl Reports {
             outbox.effect(&CoreEffect::Peers { report });
         }
         if self.keys.on() {
-            let report = outbox.sealer.report(store);
+            let report = outbox.sealer.report(store.embedded());
             if self.keys.sent().is_none_or(|sent| *sent != report) {
                 self.keys.send(report.clone());
                 outbox.effect(&CoreEffect::Keys { report });

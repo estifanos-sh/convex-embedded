@@ -171,12 +171,10 @@ impl<'a> Step<'a> {
     pub const fn joined(&self) -> bool {
         matches!(self.scope, crate::driver::Scope::Nested)
     }
-}
 
-impl std::ops::Deref for Step<'_> {
-    type Target = EmbeddedStore;
-
-    fn deref(&self) -> &Self::Target {
+    /// docs/spec/storage/lifecycle.yaml, Stepped
+    #[must_use]
+    pub const fn embedded(&self) -> &'a EmbeddedStore {
         self.store
     }
 }

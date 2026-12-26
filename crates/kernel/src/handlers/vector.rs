@@ -113,6 +113,7 @@ pub(crate) fn search(store: &Step<'_>, argument: &Value) -> Result<Value, Fault>
         pairs(expression, &mut filter)?;
     }
     let def = store
+        .embedded()
         .table(table)
         .map_err(|_| unsupported(&value::Reach::local(&value::Reach::table(table))))?;
     let name = format!("{table}.{index}");

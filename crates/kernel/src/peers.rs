@@ -429,7 +429,7 @@ impl Peers {
         for answer in client.carried() {
             if answer.rejected {
                 self.room_work(
-                    store,
+                    store.embedded(),
                     RoomWork::Refused(remote::link::room::Principal::replica(
                         &answer.replica,
                         answer.counter,

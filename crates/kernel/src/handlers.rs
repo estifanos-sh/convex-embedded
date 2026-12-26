@@ -2095,7 +2095,7 @@ impl Handlers {
         let finished = match finished {
             Ok(finished) => finished,
             // docs/spec/storage/end.md, Sync
-            Err(StorageError::CommitIndeterminate(_)) if !commit_ts && store.ended() => {
+            Err(StorageError::CommitIndeterminate(_)) if !commit_ts && store.embedded().ended() => {
                 return Ran::done(Done::Unsettled(bytes, pushed));
             }
             Err(error) => {

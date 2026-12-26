@@ -767,7 +767,7 @@ impl<'a> Retained<'a> {
     ) -> Result<Rows<'r>, StorageError> {
         let mut documents = BTreeMap::new();
         for (&(table, keys), ids) in by_read {
-            let def = self.store.table(table)?;
+            let def = self.store.embedded().table(table)?;
             for id in ids {
                 self.copied.row(
                     table,
@@ -968,6 +968,7 @@ fn mapped(
 
 fn replicated(store: &storage::Step<'_>, table: &str) -> bool {
     store
+        .embedded()
         .table(table)
         .is_ok_and(|def| def.placement == TablePlacement::Replicated)
 }

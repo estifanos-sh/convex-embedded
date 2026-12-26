@@ -1759,7 +1759,7 @@ impl Sealer {
         };
         let asking = self.stance.online();
         let Some(keys) = self.held.keys_mut() else {
-            return Err(self.unkeyed(store));
+            return Err(self.unkeyed(store.embedded()));
         };
         let plain = keys
             .open(
@@ -1918,7 +1918,7 @@ impl Sealer {
     ) -> Result<(bool, &mut Keys, BTreeMap<String, String>), Unsealed> {
         let asking = self.stance.online();
         let Some(keys) = self.held.keys_mut() else {
-            return Err(self.unkeyed(store));
+            return Err(self.unkeyed(store.embedded()));
         };
         let resolved = resolved(store, keys, rows).map_err(Failure::from)?;
         Ok((asking, keys, resolved))
@@ -2162,7 +2162,7 @@ impl Sealer {
         let keyed = self.keyed_doc(audience, &doc);
         let answerable = self.answerable();
         let Some(keys) = self.held.keys_mut() else {
-            return Err(self.unkeyed(store));
+            return Err(self.unkeyed(store.embedded()));
         };
         let rooted = keys
             .root_row(
@@ -2493,7 +2493,7 @@ impl Sealer {
         }
         let asking = self.stance.online();
         let Some(keys) = self.held.keys_mut() else {
-            return Err(self.unkeyed(store));
+            return Err(self.unkeyed(store.embedded()));
         };
         let mut moved = Vec::with_capacity(declared.len());
         for (field, audience, from, to, envelope) in declared {
@@ -3174,7 +3174,9 @@ impl Sealer {
             Err(error) => return Moved::Refused(error.code(), error.message()),
         };
         let online = self.stance.online();
-        self.moving(store, |keys| keys.invite(entropy, name, url, online))
+        self.moving(store.embedded(), |keys| {
+            keys.invite(entropy, name, url, online)
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Room

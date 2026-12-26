@@ -310,7 +310,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn def(&mut self, table: &str) -> Result<Arc<TableDef>, Fault> {
-        match self.env.store.table(table) {
+        match self.env.store.embedded().table(table) {
             Ok(def) => Ok(def),
             Err(_) => Err(self.deployment(&value::Reach::table(table))),
         }
@@ -868,7 +868,12 @@ impl<'a, 'e> Session<'a, 'e> {
                 "{write} {table} while the deployment would decide the call"
             ))));
         }
-        if !self.env.sealer.owable(self.env.store).map_err(Box::new)? {
+        if !self
+            .env
+            .sealer
+            .owable(self.env.store.embedded())
+            .map_err(Box::new)?
+        {
             self.state.waits(super::Unready::Unlanded);
             return Err(authored(StorageError::Unheld(format!(
                 "{write} {table} before this device holds its keys"
@@ -1360,7 +1365,12 @@ impl<'a, 'e> Session<'a, 'e> {
         };
         self.state.meter.write(written.written).map_err(authored)?;
         let named = match write {
-            RunWrite::Insert { .. } => self.env.store.named(&def.name).map_err(authored)?,
+            RunWrite::Insert { .. } => self
+                .env
+                .store
+                .embedded()
+                .named(&def.name)
+                .map_err(authored)?,
             _ => false,
         };
         let audience = self.env.sealer.audience(&def.name);

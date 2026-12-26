@@ -235,7 +235,7 @@ impl Rooms {
         let mut lands = Vec::new();
         let mut scopes = BTreeSet::new();
         for (table, row) in rows {
-            let roomed = match store.table(table) {
+            let roomed = match store.embedded().table(table) {
                 Ok(def) => def.placement == storage::TablePlacement::Replicated,
                 Err(StorageError::InvalidIdent(_)) => false,
                 Err(error) => return Err(error),

@@ -261,7 +261,7 @@ impl Session<'_, '_> {
             Some(id) => self.env.store.id().lineage(table, id).map_err(authored)?,
             None => row.to_owned(),
         };
-        let kept = self.env.store.named(table).map_err(authored)?;
+        let kept = self.env.store.embedded().named(table).map_err(authored)?;
         self.state
             .meter
             .addressed(row, kept, lineage != row, false, &[])

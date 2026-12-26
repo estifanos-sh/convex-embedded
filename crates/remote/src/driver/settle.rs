@@ -345,7 +345,7 @@ fn answered(
             fields,
             ..
         } => {
-            let def = minted.store.table(table)?;
+            let def = minted.store.embedded().table(table)?;
             let collaborative: Vec<&str> = def
                 .merge_fields
                 .iter()

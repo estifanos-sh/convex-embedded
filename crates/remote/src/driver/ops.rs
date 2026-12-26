@@ -348,7 +348,9 @@ impl Operations {
         let Some(posted) = self.post(op)? else {
             return Ok(());
         };
-        store.step(&mut |store| posted.settle(store, reply, false, now.now_ms()).map(drop))?;
+        store
+            .embedded()
+            .step(&mut |store| posted.settle(store, reply, false, now.now_ms()).map(drop))?;
         self.posted(op);
         Ok(())
     }

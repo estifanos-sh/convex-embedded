@@ -58,7 +58,7 @@ impl Session<'_, '_> {
             _ => return Ok(()),
         };
         let expected = Row::of(args);
-        if self.env.store.table(&expected.table).is_err() || system(&expected.table) {
+        if self.env.store.embedded().table(&expected.table).is_err() || system(&expected.table) {
             return Err(unsupported(&value::Reach::replicated(
                 &value::Reach::revisions(&expected.table),
             )));
@@ -77,13 +77,23 @@ impl Session<'_, '_> {
         let mut references = self.state.meter.replaying().then(Vec::new);
         let (rev_id, moved) = self.revision_address(&expected, references.as_mut())?;
         if let Some(references) = &references {
-            let kept = self.env.store.named(&expected.table).map_err(authored)?;
+            let kept = self
+                .env
+                .store
+                .embedded()
+                .named(&expected.table)
+                .map_err(authored)?;
             self.state
                 .meter
                 .addressed(&expected.id, kept, moved, true, references)
                 .map_err(authored)?;
         }
-        let def = self.env.store.table(&expected.table).map_err(authored)?;
+        let def = self
+            .env
+            .store
+            .embedded()
+            .table(&expected.table)
+            .map_err(authored)?;
         let Value::Object(fields) = args else {
             return Ok(());
         };
@@ -169,7 +179,7 @@ impl Session<'_, '_> {
 
     /// docs/spec/runtime/dispatch.yaml, Revised
     pub(super) fn table_walk(&self, table: &str) -> Result<Option<Arc<Walk>>, Fault> {
-        match self.env.store.walk(table) {
+        match self.env.store.embedded().walk(table) {
             Ok(walk) => Ok(walk),
             Err(StorageError::InvalidIdent(_)) => Ok(None),
             Err(error) => Err(authored(error)),
@@ -204,7 +214,7 @@ impl Session<'_, '_> {
         table: &str,
         id: value::RowId<'_>,
     ) -> Result<Option<String>, StorageError> {
-        if self.env.store.named(table)? {
+        if self.env.store.embedded().named(table)? {
             return match id {
                 value::RowId::Hosted { .. } => self.env.store.id().lineage(table, id).map(Some),
                 value::RowId::Minted { .. } => Ok(None),
@@ -312,7 +322,9 @@ impl Session<'_, '_> {
             }
             _ => None,
         };
-        table.map(|table| self.env.store.named(table)).transpose()
+        table
+            .map(|table| self.env.store.embedded().named(table))
+            .transpose()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Revised

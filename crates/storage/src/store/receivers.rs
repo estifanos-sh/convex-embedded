@@ -68,8 +68,14 @@ macro_rules! receivers {
         impl super::Step<'_> {
             $(
                 #[must_use]
+                pub fn $held(&self) -> $hmodule::$hview<'_> {
+                    $hmodule::$hview { store: self.store }
+                }
+            )*
+            $(
+                #[must_use]
                 pub fn $name(&self) -> $module::$view<'_> {
-                    $module::$view { store: self }
+                    $module::$view { store: self.store }
                 }
             )*
         }
