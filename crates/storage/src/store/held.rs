@@ -1,5 +1,7 @@
 //! docs/spec/fields/base.yaml, Device
 
+pub(crate) mod view;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::MutexGuard;
 

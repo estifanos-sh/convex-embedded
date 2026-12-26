@@ -36,7 +36,7 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 
 ### Store access: `Txn` and views
 
-- **Files:** `crates/storage/src/store/txn.rs`; `store/views/mod.rs` (`receivers!`); `store/core.rs` (`atomic`).
+- **Files:** `crates/storage/src/store/txn.rs`; `store/receivers.rs` (`receivers!`); `store/core.rs` (`atomic`).
 - **For:** every read and write of the store, as `store.noun().verb()` under the operation lock.
   `atomic` is one BEGIN/COMMIT and joins an outer transaction; `unit` is a savepoint that also
   rolls back the held journal and the field folds.

@@ -1,5 +1,7 @@
 //! docs/spec/fields/log.yaml
 
+pub(crate) mod view;
+
 mod answers;
 mod commit;
 mod faults;

@@ -135,13 +135,12 @@ ignores:
   - crates/storage/src/store/overlay.rs # 2 reasons
   - crates/storage/src/store/records.rs # 2 reasons
   - crates/storage/src/store/remote/adopt.rs # 1 reason
-  - crates/storage/src/store/views/clock.rs # 1 reason
-  - crates/storage/src/store/views/doc.rs # 1 reason
-  - crates/storage/src/store/views/fields.rs # 6 reasons
-  - crates/storage/src/store/views/replica.rs # 1 reason
-  - crates/storage/src/store/views/rooms.rs # 1 reason
-  - crates/storage/src/store/views/run.rs # 1 reason
-  - crates/storage/src/store/views/session.rs # 7 reasons
+  - crates/storage/src/store/clock.rs # 1 reason
+  - crates/storage/src/store/documents/view.rs # 1 reason
+  - crates/storage/src/store/fields/view.rs # 6 reasons
+  - crates/storage/src/store/replica/view.rs # 1 reason
+  - crates/storage/src/store/room/view.rs # 1 reason
+  - crates/storage/src/store/run/view.rs # 1 reason
   - crates/storage/src/types/run.rs # 1 reason
   - crates/value/src/region.rs # 5 reasons
   - crates/value/src/time.rs # 3 reasons

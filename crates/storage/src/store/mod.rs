@@ -33,17 +33,17 @@ pub use held::{Archived, HeldPlace, Holds, Moved, Passed, Rejected, Retaken, Wri
 mod content;
 mod core;
 mod dirty;
-mod documents;
+pub(crate) mod documents;
 pub(crate) use documents::Token;
-mod fields;
-mod file;
+pub(crate) mod fields;
+pub(crate) mod file;
 pub use file::SEALED;
-mod held;
-mod id;
+pub(crate) mod held;
+pub(crate) mod id;
 #[cfg(not(target_arch = "wasm32"))]
 mod lease;
 mod ledger;
-mod mutation;
+pub(crate) mod mutation;
 pub(crate) mod order;
 mod origin;
 mod overlay;
@@ -51,25 +51,40 @@ mod plan;
 #[cfg(feature = "counters")]
 mod records;
 mod refs;
-mod remote;
+pub(crate) mod remote;
 mod replaced;
 pub use replaced::{Named, Namers};
-mod replica;
-mod result;
+pub(crate) mod book;
+pub(crate) mod clock;
+pub(crate) mod deployment;
+pub(crate) mod download;
+pub(crate) mod fence;
+pub(crate) mod gate;
+pub(crate) mod identity;
+pub(crate) mod keyrings;
+pub(crate) mod maintenance;
+pub(crate) mod outbox;
+mod receivers;
+pub(crate) mod replica;
+pub(crate) mod result;
 mod revision;
 pub mod room;
-mod run;
-mod schedule;
+pub(crate) mod run;
+pub(crate) mod schedule;
 mod search;
 mod snapshot;
+pub(crate) mod stage;
 mod txn;
-mod upload;
+pub(crate) mod upload;
 mod vector;
-pub(crate) mod views;
+pub(crate) mod wal;
 pub mod walk;
 
+pub use documents::view::{Builds, Built, Documents};
 pub use held::{LeftHeld, PlacedHeld, Rendered};
+pub use maintenance::MaintenanceStep;
 pub use migration::target::Target;
+pub use receivers::FieldAt;
 #[cfg(feature = "counters")]
 pub use records::Samples;
 pub(crate) use revision::SETTLED;
@@ -78,7 +93,6 @@ pub use revision::archived_nested;
 use revision::devices_own;
 pub use revision::{CALLED, REVISIONS};
 pub(crate) use txn::Txn;
-pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
 
 #[cfg(not(target_arch = "wasm32"))]
 use lease::OwnerLease;
@@ -235,7 +249,7 @@ fn durable_doc_data(table: &TableDef, data: value::Value) -> value::Value {
 }
 
 pub(crate) mod codec;
-mod migration;
+pub(crate) mod migration;
 
 use codec::{origin_key, push_decode, push_record, record_mutation, resolve_pending_commit_ts};
 

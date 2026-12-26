@@ -1,3 +1,5 @@
+pub(crate) mod view;
+
 use super::{
     AuthoritativeRow, DeleteIn, DocWrite, EmbeddedStore, FxHashMap, FxHashSet, IdMap,
     IdMappingContent, RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite, RowHead,

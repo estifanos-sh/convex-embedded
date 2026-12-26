@@ -4,8 +4,8 @@ use super::super::{
 };
 use crate::keyspace::ledger::MutationRow;
 use crate::push::{Image, Push};
-use crate::store::views::keyrings::{handles, stored};
-use crate::store::views::outbox::{Held, Maker, Waited, Witness};
+use crate::store::keyrings::{handles, stored};
+use crate::store::outbox::{Held, Maker, Waited, Witness};
 use std::collections::BTreeSet;
 use value::Value;
 
@@ -203,7 +203,7 @@ impl Txn<'_> {
         let mut user = None;
         for proposed in proposed.filter(|proposed| !proposed.owed.is_empty()) {
             if user.is_none() {
-                user = Some(crate::store::views::identity::principal(self)?);
+                user = Some(crate::store::identity::principal(self)?);
             }
             let Some(Some(user)) = &user else {
                 return Ok(());
@@ -326,7 +326,7 @@ impl Txn<'_> {
             ..self.queued_seals(mutation_id)?
         };
         let mut seals = self.pushed_seals(&push, &self.queued_sealed(mutation_id)?, handed)?;
-        if let Some(user) = crate::store::views::identity::principal(self)? {
+        if let Some(user) = crate::store::identity::principal(self)? {
             let mut held = crate::KeyringsHeld::default();
             let principal = self.identity_key.read();
             self.driver
@@ -629,7 +629,7 @@ impl Txn<'_> {
     pub(in super::super) fn forward_next(
         &self,
         mutation_id: &str,
-        replica: crate::store::views::replica::Replica,
+        replica: crate::store::replica::view::Replica,
     ) -> Result<Option<u64>, StorageError> {
         let Some(crate::types::Origin::PushForwarded(crate::types::Forwarded { barrier })) =
             self.queued_origin(OriginKind::PushForwarded, mutation_id.as_bytes())?
@@ -707,7 +707,7 @@ impl Txn<'_> {
     /// docs/spec/mutations/revisions.yaml, Called; docs/spec/storage/outbox.md, Refused
     pub(in super::super) fn refused_file(&self) -> Result<Vec<crate::types::RowKey>, StorageError> {
         let mut kept = Vec::new();
-        let (standing, state) = crate::store::views::identity::state(self)?;
+        let (standing, state) = crate::store::identity::state(self)?;
         let Some(account) = state.and_then(|state| state.account()) else {
             return Ok(kept);
         };

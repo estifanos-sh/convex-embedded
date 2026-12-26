@@ -59,7 +59,7 @@ pub use outbox::{
     marks, typed,
 };
 pub use owed::Owed;
-pub use store::views::keyrings::{handles, stored};
+pub use store::keyrings::{handles, stored};
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "counters")]
 pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -269,13 +269,13 @@ pub fn operated(
 pub use store::Samples;
 #[cfg(feature = "counters")]
 pub use store::archived_nested;
-pub use store::views::deployment::Epoch;
-pub use store::views::fields::Fields;
-pub use store::views::file::{CHUNK_BYTES, CHUNK_ROOM, FileBody};
-pub use store::views::outbox::{
+pub use store::deployment::Epoch;
+pub use store::fields::view::Fields;
+pub use store::file::view::{CHUNK_BYTES, CHUNK_ROOM, FileBody};
+pub use store::outbox::{
     Batch, CutFrames, Held, Maker, Opened, Quotes, Replayed, Requeued, Waited, Witness,
 };
-pub use store::views::replica::{Replica, ReplicaName, Rotated};
+pub use store::replica::view::{Replica, ReplicaName, Rotated};
 pub use store::walk;
 pub use store::{
     Archived, Builds, Built, Documents, EmbeddedStore, FieldAt, HeldPlace, Holds, LeftHeld,

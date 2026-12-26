@@ -829,11 +829,11 @@ impl Txn<'_> {
     pub(in super::super) fn cut_frames_settle(
         &self,
         op_id: &str,
-    ) -> Result<Option<crate::store::views::outbox::CutFrames>, StorageError> {
+    ) -> Result<Option<crate::store::outbox::CutFrames>, StorageError> {
         let Some(first) = self.queued_frames(op_id)?.into_iter().next() else {
             return Ok(None);
         };
-        Ok(Some(crate::store::views::outbox::CutFrames {
+        Ok(Some(crate::store::outbox::CutFrames {
             mutation_id: op_id.to_owned(),
             room: first.room,
             header: first.header,

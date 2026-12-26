@@ -1,6 +1,6 @@
 //! docs/spec/storage/layout.md, Samples, Pinned
 
-use super::views::id::HOSTED_TABLE_META;
+use crate::store::id::view::HOSTED_TABLE_META;
 use std::iter::successors;
 
 use sequence::chunk::items::Index;
@@ -712,14 +712,12 @@ fn migration() -> Vec<(String, Vec<u8>)> {
     ));
     records.push((
         EPOCH_KEY.to_owned(),
-        crate::store::views::deployment::Epoch::Named(
-            "kd7c4w9v1m2q8e3r5t6y7u8i9o0p1a2s".to_owned(),
-        )
-        .encode(),
+        crate::store::deployment::Epoch::Named("kd7c4w9v1m2q8e3r5t6y7u8i9o0p1a2s".to_owned())
+            .encode(),
     ));
     records.push((
         format!("{EPOCH_KEY}:before"),
-        crate::store::views::deployment::Epoch::Before.encode(),
+        crate::store::deployment::Epoch::Before.encode(),
     ));
     records.push((
         DELETED_GENERATIONS_KEY.to_owned(),

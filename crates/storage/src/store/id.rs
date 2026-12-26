@@ -1,4 +1,6 @@
-use crate::store::views::id::{HOSTED_NUMBER_META, HOSTED_TABLE_META};
+pub(crate) mod view;
+
+use crate::store::id::view::{HOSTED_NUMBER_META, HOSTED_TABLE_META};
 use crate::types::{KeptIds, LocalDocumentId, Locus};
 
 use std::collections::hash_map::Entry;

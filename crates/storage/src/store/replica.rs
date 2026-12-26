@@ -1,9 +1,11 @@
+pub(crate) mod view;
+
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
 use sequence::Writer;
 
-use super::views::replica::Replica;
+use crate::store::replica::view::Replica;
 
 use crate::keyspace::counts::Count;
 use crate::keyspace::fields::Place;
@@ -11,8 +13,8 @@ use crate::keyspace::replicas::{ReplicaRecord, Retired};
 use crate::keyspace::table::{Entries, Table};
 use crate::types::{IdMap, IdMappingContent, OriginKind};
 
-use super::views::remote::missing_envelope;
 use super::{StorageError, Txn};
+use crate::store::remote::view::missing_envelope;
 
 /// docs/spec/sync/auth/partitions.yaml, Clear
 pub(super) struct Deferred {
@@ -267,7 +269,7 @@ impl Txn<'_> {
     pub(super) fn replica_rotate(
         &self,
         key: Option<[u8; 32]>,
-    ) -> Result<super::views::replica::Rotated, StorageError> {
+    ) -> Result<crate::store::replica::view::Rotated, StorageError> {
         let id = self.store().entropy.lock().uuid();
         let identity_key = self.identity_key.read();
         let released = self.atomic(|| {
@@ -321,7 +323,7 @@ impl Txn<'_> {
         })?;
         let replica = Replica { id, key };
         *self.store().replica_id.lock() = Some(replica);
-        Ok(super::views::replica::Rotated {
+        Ok(crate::store::replica::view::Rotated {
             replica,
             unkeyed: released.unkeyed,
             written: released.written,

@@ -1,3 +1,5 @@
+pub(crate) mod view;
+
 use super::Txn;
 use std::borrow::Cow;
 use std::collections::BTreeSet;

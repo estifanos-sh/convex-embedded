@@ -1,3 +1,5 @@
+pub(crate) mod view;
+
 use sequence::Kind;
 
 use super::batch::BatchRows;

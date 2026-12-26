@@ -233,7 +233,7 @@ impl EmbeddedStore {
         {
             let state = IdentityState::decode(&state)
                 .map_err(|error| StorageError::corrupt("identity state", error.to_string()))?;
-            super::views::identity::Identity { store: self }.write(
+            crate::store::identity::Identity { store: self }.write(
                 &state.identity_key,
                 state.identity.as_ref(),
                 state.user.as_deref(),

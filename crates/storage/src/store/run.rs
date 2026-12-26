@@ -1,5 +1,7 @@
 //! docs/spec/search/consistency.yaml, Queue
 
+pub(crate) mod view;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::hash::BuildHasher;

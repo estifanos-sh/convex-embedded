@@ -122,7 +122,7 @@ Rules:
 - `crates/storage/src/fields/` (`kinds.rs`, `meta.rs`, `names.rs`, `renames.rs`) and `crates/storage/src/store/fields`:
   `docs/spec/fields/base.yaml` (Device), `docs/spec/fields/log.yaml`, `docs/spec/storage/fields/cost.md` (the log, a resident
   fold, a reopen), `docs/spec/sync/reclaim.yaml` (reclaim).
-- `crates/storage/src/store/search.rs`, `store/views/gate.rs`: `docs/spec/search/` (ranking, consistency, cost, text). `store/documents.rs`:
+- `crates/storage/src/store/search.rs`, `store/gate.rs`: `docs/spec/search/` (ranking, consistency, cost, text). `store/documents.rs`:
   `docs/spec/mutations/commit/timestamps.yaml`. `store/replica.rs`: `docs/spec/sync/reclaim.yaml`, `docs/spec/fields/ids.yaml`
   (Root). `store/revision.rs`:
   `docs/spec/mutations/revisions.yaml`. `store/remote.rs`, `store/result.rs`: `docs/spec/sync/pages.yaml`, `docs/spec/queries/pagination.yaml`, `docs/spec/sync/push.yaml`. `store/dirty.rs`, `store/id.rs`:

@@ -40,7 +40,7 @@ checks. A harness (`bench/*`, `tools/derive`) waives a lint it needs at its crat
 
 The store's surface is borrowing views composed as `noun().noun().verb()`
 (`store.remote().pending().read()`), declared once by the `receivers!` macro in
-`crates/storage/src/store/views/mod.rs`. A view reaches the store only through its lock: `Txn`
+`crates/storage/src/store/receivers.rs`. A view reaches the store only through its lock: `Txn`
 (`crates/storage/src/store/txn.rs`) is the held operation lock, and everything that reads or writes
 the driver is a method on it, so code without the lock cannot call it. There are no `_unlocked`
 suffixes.
@@ -142,7 +142,7 @@ impl RemoteError {
     pub(crate) fn protocol(message: &str) -> Self { Self::Protocol(message.to_owned()) }
 }
 
-// crates/storage/src/store/views/remote.rs: a refusal that names a fixed case
+// crates/storage/src/store/remote/view.rs: a refusal that names a fixed case
 #[cold]
 #[optimize(size)]
 #[inline(never)]

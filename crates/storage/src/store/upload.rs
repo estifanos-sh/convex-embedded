@@ -1,3 +1,5 @@
+pub(crate) mod view;
+
 use super::{
     Lease, PendingUpload, StorageError, Txn, UploadClaim, UploadClaims, UploadPlace, UploadReceipt,
 };

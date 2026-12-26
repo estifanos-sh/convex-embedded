@@ -1,3 +1,5 @@
+pub(crate) mod view;
+
 use super::{
     FileMetadata, FileSeal, FileState, HostedFile, IdMap, IdMappingContent, Lease, PendingDownload,
     PendingUpload, RemoteFile, RemoteFileState, ServedFile, StorageError, Txn,

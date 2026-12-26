@@ -1,3 +1,5 @@
+pub(crate) mod view;
+
 use super::documents::Carry;
 use super::{IdMap, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Txn};
 use crate::keyspace::schedules::SCHEDULED_FUNCTIONS;

@@ -1,3 +1,5 @@
+pub(crate) mod view;
+
 use super::{MutationRecord, StorageError, Txn};
 
 impl Txn<'_> {

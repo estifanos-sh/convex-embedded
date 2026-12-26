@@ -1,5 +1,7 @@
 //! docs/spec/sync/peers.yaml, Room
 
+pub(crate) mod view;
+
 mod check;
 pub(crate) mod claims;
 pub(crate) mod landing;
