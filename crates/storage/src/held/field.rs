@@ -166,13 +166,6 @@ impl Field {
         }
     }
 
-    pub const fn containers_mut(&mut self) -> Option<&mut Containers> {
-        match self {
-            Self::Kinds(containers) => Some(containers),
-            Self::Text(_) => None,
-        }
-    }
-
     /// docs/spec/fields/kinds.yaml, Unwritten
     #[must_use]
     pub fn unwritten(&self) -> Option<Value> {

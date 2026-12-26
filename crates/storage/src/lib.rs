@@ -245,27 +245,6 @@ pub fn label(key: &[u8]) -> Result<String, StorageError> {
     keyspace::table::label(key)
 }
 #[cfg(feature = "counters")]
-pub fn operated(
-    work: &mut dyn FnMut() -> Result<(), StorageError>,
-) -> Result<std::collections::BTreeMap<String, [u64; 3]>, StorageError> {
-    lsm::counted::TOUCHED.record();
-    let done = work();
-    let keys = lsm::counted::TOUCHED.take();
-    done?;
-    let mut out = std::collections::BTreeMap::<String, [u64; 3]>::new();
-    for (touch, key) in keys {
-        let slot = match touch {
-            lsm::counted::Touch::Read => 0,
-            lsm::counted::Touch::Write => 1,
-            lsm::counted::Touch::Scan => 2,
-            lsm::counted::Touch::Visited => continue,
-        };
-        let label = keyspace::table::label(&key).unwrap_or_else(|_| "unbounded".to_owned());
-        out.entry(label).or_default()[slot] += 1;
-    }
-    Ok(out)
-}
-#[cfg(feature = "counters")]
 pub use store::Samples;
 #[cfg(feature = "counters")]
 pub use store::archived_nested;

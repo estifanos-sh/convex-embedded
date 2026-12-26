@@ -18,8 +18,6 @@ pub(crate) struct Store {
     partition: RefCell<Option<String>>,
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     root: RefCell<Option<(String, [u8; 16])>>,
-    #[cfg(feature = "counters")]
-    refusing: Cell<bool>,
 }
 
 #[cold]
@@ -43,8 +41,6 @@ impl Store {
             jobs: Cell::new(0),
             partition: RefCell::new(None),
             root: RefCell::new(None),
-            #[cfg(feature = "counters")]
-            refusing: Cell::new(false),
         }
     }
 
@@ -138,19 +134,5 @@ impl Store {
             result = work.take().map(|work| work(store));
         })?;
         result.unwrap_or_else(|| Err(terminated().into()))
-    }
-
-    /// docs/spec/sync/link.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub(crate) fn refuse(&self) {
-        self.refusing.set(true);
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) fn refused(&self) -> RemoteResult<()> {
-        if self.refusing.take() {
-            return Err(StorageError::withdrawn().into());
-        }
-        Ok(())
     }
 }

@@ -17,8 +17,6 @@ use super::file::Shut;
 use super::file::Writer;
 use super::file::zero;
 use super::frame::Called;
-#[cfg(feature = "counters")]
-use super::frame::Frame;
 use super::indeterminate;
 use super::index::Call;
 use super::index::Index;
@@ -148,39 +146,6 @@ enum Next {
 }
 
 impl Outbox {
-    /// docs/spec/storage/outbox.md, Compact
-    #[cfg(feature = "counters")]
-    pub fn compact_amid(
-        &mut self,
-        calls: Option<usize>,
-        frames: &[Frame],
-    ) -> Result<(), StorageError> {
-        self.region_open()?;
-        loop {
-            match std::mem::take(&mut self.compaction) {
-                Compaction::Region(region)
-                    if match (&region.next, calls) {
-                        (Next::Calls(at), Some(stop)) => *at < stop,
-                        (Next::Store | Next::Batches(_), _)
-                        | (Next::Calls(_) | Next::Bases(_) | Next::Newest(_), None) => true,
-                        _ => false,
-                    } =>
-                {
-                    self.region_share(region, 1)?;
-                }
-                compaction => {
-                    self.compaction = compaction;
-                    break;
-                }
-            }
-        }
-        self.append(frames)?;
-        while let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
-            self.region_share(region, u64::MAX)?;
-        }
-        Ok(())
-    }
-
     /// docs/spec/storage/outbox.md, Compact
     pub(crate) fn tidy(&mut self) -> Result<(), StorageError> {
         if self.end == 0 || self.other.left() {

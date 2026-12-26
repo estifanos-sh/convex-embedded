@@ -32,8 +32,6 @@ pub struct Bench {
     queue: crate::sealer::queue::Queue,
     /// docs/spec/sync/sealer.yaml, Asked
     asked: BTreeMap<remote::KeyringSource, BTreeMap<String, remote::KeyringRead>>,
-    /// docs/spec/sync/peers.yaml, Room
-    seen: Option<crate::sealer::Seen>,
 }
 
 impl Bench {
@@ -62,7 +60,6 @@ impl Bench {
             pushed,
             queue: crate::sealer::queue::Queue::default(),
             asked: BTreeMap::new(),
-            seen: None,
         })
     }
 
@@ -87,16 +84,6 @@ impl Bench {
         plaintext: &[u8],
     ) -> Result<Vec<u8>, String> {
         self.sealed(audience, place, plaintext, false)
-    }
-
-    /// docs/spec/fields/sealed.yaml, Unkeyed
-    pub fn seal_online(
-        &mut self,
-        audience: (&str, &str),
-        place: (&str, &str),
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        self.sealed(audience, place, plaintext, true)
     }
 
     fn unopened(unsealed: &Unopened) -> String {
@@ -244,18 +231,6 @@ impl Bench {
     ) -> Result<Vec<u8>, String> {
         self.keys
             .open(audience, place, envelope, false)
-            .map_err(|unopened| refusal(&unopened))
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn open_online(
-        &mut self,
-        audience: (&str, &str),
-        place: (&str, &str),
-        envelope: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        self.keys
-            .open(audience, place, envelope, true)
             .map_err(|unopened| refusal(&unopened))
     }
 
@@ -466,19 +441,6 @@ impl Bench {
         Some((log.rooted(named, account).is_ok(), log.removing()))
     }
 
-    /// docs/spec/sync/sealer.yaml, Needed, Counted
-    #[must_use]
-    pub fn held_length(&self, audience: (&str, &str)) -> (bool, u64) {
-        let name = (audience.0.to_owned(), audience.1.to_owned());
-        (
-            self.keys.current(&name),
-            self.keys
-                .audiences
-                .get(&name)
-                .map_or_default(|held| held.ring.length()),
-        )
-    }
-
     /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub fn owed(&self) -> usize {
@@ -577,17 +539,6 @@ impl Bench {
             .flatten()
             .map(|(key, read)| (key.clone(), read.clone()))
             .collect()
-    }
-
-    /// docs/spec/sync/sealer.yaml, Asked
-    pub fn handed_whole(&mut self) -> bool {
-        self.reads();
-        let mut handed = self.asked.clone();
-        handed.retain(|_, reads| !reads.is_empty());
-        self.keys.unhanded();
-        self.reads();
-        self.asked.retain(|_, reads| !reads.is_empty());
-        handed == self.asked
     }
 
     /// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Invited
@@ -713,23 +664,6 @@ impl Bench {
     #[must_use]
     pub fn resolving(&self) -> u64 {
         self.keys.resolving.get()
-    }
-
-    /// docs/spec/sync/peers.yaml, Room
-    pub fn reseated(&mut self, audience: (&str, &str)) -> bool {
-        let name = (audience.0.to_owned(), audience.1.to_owned());
-        let handed = self.keys.seats_since(self.seen.as_ref()).contains(&name);
-        self.seen = Some(self.keys.seen(0));
-        handed
-    }
-
-    /// docs/spec/sync/sealer.yaml, Counted
-    pub fn settle_owed(&mut self) -> bool {
-        self.keys.prune();
-        let unadded = self.keys.unadd(&mut self.entropy);
-        let completed = self.keys.complete(&mut self.entropy);
-        let registered = self.keys.register(&mut self.entropy);
-        unadded | completed | registered | self.keys.reanchor()
     }
 
     /// docs/spec/sync/keys.yaml, Trusted, Added

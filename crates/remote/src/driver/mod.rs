@@ -794,21 +794,6 @@ impl RemoteDriver {
 
     /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
-    pub fn refuse_write(&self) {
-        self.session.store.refuse();
-    }
-
-    /// docs/spec/sync/pages.yaml, Untaken
-    #[cfg(feature = "counters")]
-    pub fn untake_held(&self) -> RemoteResult<()> {
-        self.session.store.step(Partition, |store| {
-            store.remote().held().untake();
-            Ok(())
-        })
-    }
-
-    /// docs/spec/sync/remote.yaml, Counted
-    #[cfg(feature = "counters")]
     #[must_use]
     pub fn reads(&self) -> usize {
         self.pushes.reads()

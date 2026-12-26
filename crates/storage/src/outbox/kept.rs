@@ -15,8 +15,6 @@ use super::io;
 use super::item::Filed;
 use super::item::ItemRecord;
 use super::item::Keep;
-#[cfg(feature = "counters")]
-use super::item::created;
 use super::item::rebound;
 use super::items::Items;
 use super::oversized;
@@ -31,8 +29,6 @@ use crate::error::StorageError;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-#[cfg(feature = "counters")]
-use value::Object;
 use value::Value;
 
 impl Outbox {
@@ -193,24 +189,6 @@ impl Outbox {
         self.retire[file] = Shelf::Live;
         self.stash = Stash::Written(Vec::new());
         Ok(())
-    }
-
-    #[cfg(feature = "counters")]
-    pub fn keep_rows(
-        &mut self,
-        identity: &str,
-        table: &str,
-        rows: &[(String, Object)],
-    ) -> Result<(), StorageError> {
-        self.keep_items(
-            identity,
-            &mut rows.iter().map(|(id, value)| {
-                let (at, fields) = created(value.clone());
-                let mut item = ItemRecord::new(identity);
-                item.row(table, id, at, &fields);
-                item.finish()
-            }),
-        )
     }
 
     /// docs/spec/storage/outbox.md, Kept

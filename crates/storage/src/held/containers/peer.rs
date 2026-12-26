@@ -123,12 +123,6 @@ impl Containers {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/fields/merge.yaml, Last
-    #[must_use]
-    pub fn own_rank(&self, counter: i64) -> Option<(u64, u32, u64, i64)> {
-        self.records.rank_at(counter)
-    }
-
     /// docs/spec/sync/peers.yaml, Folded
     pub fn room_ranked(
         &mut self,

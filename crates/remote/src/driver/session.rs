@@ -1676,8 +1676,6 @@ impl Session {
 
     /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn deployment(&self, deployment: &Value) -> RemoteResult<()> {
-        #[cfg(feature = "counters")]
-        self.store.refused()?;
         self.store.step(Partition, |store| {
             Ok(store.deployment().write(deployment)?)
         })
