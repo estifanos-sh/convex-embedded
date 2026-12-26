@@ -146,7 +146,7 @@ struct Unadmitted {
 pub(crate) struct Identity {
     providers: BTreeMap<u32, Provider>,
     /// docs/spec/runtime/kernel.yaml, Gated
-    resumed: BTreeMap<u32, (u32, Read)>,
+    resumed: BTreeMap<u32, (u32, Read, bool)>,
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/end.md, Failed
     unadmitted: Vec<Unadmitted>,
     /// docs/spec/runtime/kernel.yaml, Admitted
@@ -194,8 +194,16 @@ impl Identity {
             .providers
             .iter()
             .filter_map(|(provider, entry)| match &entry.source.named {
-                Named::Named { read, .. } => {
-                    Some((*provider, (entry.source.generation, read.clone())))
+                Named::Named {
+                    read,
+                    refused,
+                    reported,
+                    ..
+                } => {
+                    let given = *refused
+                        && matches!(entry.state, State::SignedOut | State::Admitted)
+                        && *reported != Some(true);
+                    Some((*provider, (entry.source.generation, read.clone(), given)))
                 }
                 Named::Unnamed => None,
             })
@@ -237,17 +245,17 @@ impl Identity {
         let entry = self.providers.get_mut(&provider)?;
         self.reports.moved.insert(provider);
         let generation = generation.unwrap_or_else(|| entry.source.generation.wrapping_add(1));
-        let read = self
+        let (read, refused) = self
             .resumed
             .remove(&provider)
-            .filter(|(held, _)| *held == generation)
-            .map_or(Read::Unread, |(_, read)| read);
+            .filter(|(held, ..)| *held == generation)
+            .map_or((Read::Unread, false), |(_, read, refused)| (read, refused));
         entry.source = Source {
             generation,
             named: if source {
                 Named::Named {
                     read,
-                    refused: false,
+                    refused,
                     reported: None,
                     waits: false,
                 }
@@ -257,13 +265,13 @@ impl Identity {
             ..Source::default()
         };
         // docs/spec/sync/status.yaml, Paused
-        if source {
+        if source && !refused {
             stage.outbox.effect(&CoreEffect::Identity {
                 provider,
                 reported: Reported::Account { waits: false },
             });
         }
-        let next = if source {
+        let next = if source && !refused {
             Self::ask(provider, false, stage)
                 .map_or(State::Awaited, |op| State::Asked { op, forced: false })
         } else {

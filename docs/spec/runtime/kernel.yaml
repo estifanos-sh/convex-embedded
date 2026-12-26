@@ -205,7 +205,8 @@ Gated:
     one an open finds laid naming no account whose source did not survive the open, its read lost
     with the process, never guessed from the partition or whoever signs in next. A reopen in place
     (storage/end.md, Reopen) loses no read: its source keeps what its last read named while it reads
-    again, and the core keeps one entry per laid call, keyed by its durable id, holding its
+    again, save one a refusal left signed out, which stays so and is asked nothing until the host
+    sets it again. The core keeps one entry per laid call, keyed by its durable id, holding its
     arguments and stand as given and its account (the unread source until a read binds it), written
     where the call is laid, changed only by the binding step
     (`Ticket::bind`, which sets the call's account and its entry together and is the only writer of
