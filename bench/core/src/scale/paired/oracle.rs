@@ -2749,6 +2749,9 @@ pub(super) struct Rooms {
     caused: usize,
     /// Whether the deployment has reset its state.
     rotated: bool,
+    /// The rows' `_id`s its tables held as it was last reset, which the reset mints again
+    /// (docs/spec/sync/reset.md, Ids).
+    reminted: BTreeSet<String>,
     /// Each refusal a device removed, by its device and what it names (**called**).
     withdrawn: BTreeSet<(usize, Refusal)>,
     /// Each card a device's app cleared, by the refusal it showed.
@@ -2932,6 +2935,7 @@ impl Rooms {
             judged: 0,
             caused: 0,
             rotated: false,
+            reminted: BTreeSet::new(),
             withdrawn: BTreeSet::new(),
             cleared: BTreeMap::new(),
             places: Default::default(),
@@ -3385,6 +3389,14 @@ impl Rooms {
         then: &Then,
         saved: &[serde_json::Value],
     ) -> Expect {
+        let mut excuse = excuse;
+        // A cell edit naming a row's `_id` read before a reset finds no row, so its handler
+        // refuses it (docs/spec/sync/reset.md, Ids).
+        if let Then::Celled { row: (_, id), .. } = then
+            && self.reminted.contains(id)
+        {
+            excuse.widen(THROWN, "docs/spec/sync/reset.md, Ids");
+        }
         match excuse {
             Excuse::Either(allowed) => Expect::Either(allowed),
             Excuse::Taken => self.expect(at, then, true),
@@ -6832,6 +6844,11 @@ impl Rooms {
             }
             Act::Elapse => self.world.socket.elapse()?,
             Act::Rotate => {
+                for row in self.world.socket.rows("blocks")? {
+                    let ids = row["table"].as_array().into_iter().flatten();
+                    self.reminted
+                        .extend(ids.filter_map(|row| row["_id"].as_str().map(str::to_owned)));
+                }
                 self.world.socket.rotate()?;
                 self.rotated = true;
                 for made in self
