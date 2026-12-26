@@ -101,8 +101,6 @@ export interface Compiled {
 
 export class Author {
   private readonly now: number;
-  /** {@link Born} */
-  readonly born = new Set<string>();
 
   constructor(
     private readonly db: MutationCtx["db"],
@@ -199,8 +197,7 @@ export class Author {
   ): Promise<{ log: Id<"fieldLog">; passed: boolean }> {
     const born = await this.#started(named);
     const shown = tail.shown.get(row.writer.hex);
-    if (born) this.born.add(named.field);
-    else if (shown === 0)
+    if (!born && shown === 0)
       await this.db
         .query("fieldRoots")
         .withIndex("by_floored", (q) => q.eq("field", named.field).gt("floored", this.snapshot))
@@ -320,7 +317,7 @@ export class Author {
     let strays: Cut[] = [];
     if (head !== undefined && opened.root === null)
       strays = await this.adopt(named, head, seen, tail);
-    if (await this.#started(named)) this.born.add(named.field);
+    await this.#started(named);
     const [writer, counter] = dot;
     const { hex: deployment } = Writer.deployment();
     const at = typeof opened.root?.at === "bigint" ? opened.root.at : undefined;

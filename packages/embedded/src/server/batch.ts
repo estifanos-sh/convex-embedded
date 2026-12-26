@@ -676,7 +676,6 @@ export const steppedValidator = () =>
       ...loggingValidator().omit("envelope").fields,
       tails: tailsValidator(),
     }),
-    kinds: v.array(v.object({ field: v.string(), kind: v.any() })),
     /** {@link Rendered} */
     digests: v.array(v.object({ field: v.string(), digest: v.string() })),
     rows: v.array(changeValidator()),

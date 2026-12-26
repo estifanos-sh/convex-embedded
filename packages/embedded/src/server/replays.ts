@@ -974,7 +974,6 @@ export class Replays {
     });
     return {
       push: births.length === 0 ? args : { ...args, births: Paged.encode(births) },
-      kinds: verdicts.map(({ ref, kind }) => ({ field: ref, kind })),
       digests: [...merged].map(([field, { digest }]) => ({ field, digest })),
       rows: changes,
       ...(same.length === 0 ? {} : { same }),

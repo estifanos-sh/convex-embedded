@@ -26,7 +26,6 @@ import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 
 /** {@link Slice} */
 const SLICE_BYTES = 2_097_152;
-const SLICE_OPS = 2048;
 
 /** {@link Feed} {@link Tail} */
 export interface Allowance {
@@ -44,9 +43,6 @@ export interface Logged {
   readonly digest?: Shows | undefined;
   readonly rendered?: boolean | undefined;
 }
-
-/** {@link Shown} */
-export type Knows = (logged: Logged) => boolean | Promise<boolean>;
 
 /** {@link Seeded} */
 const logSeeded = (digest: Shows | undefined): string | undefined =>
@@ -230,51 +226,6 @@ export async function logFlagged(
     .order("desc")
     .first();
   return last?.counter ?? 0;
-}
-
-/** {@link Slice} */
-async function cutDocs(
-  docs: AsyncIterable<Doc<"fieldLog">> | Iterable<Doc<"fieldLog">>,
-  knows: Knows,
-  limit = Number.POSITIVE_INFINITY,
-): Promise<Logged[]> {
-  const out: Logged[] = [];
-  let bytes = 0;
-  let ops = 0;
-  let moves = false;
-  for await (const doc of docs) {
-    const logged = decodeLogged(doc);
-    bytes += doc.row.byteLength;
-    ops += logged.row.ops.length;
-    const unshown = !(await knows(logged));
-    if (
-      out.length > 0 &&
-      (bytes > SLICE_BYTES || ops > SLICE_OPS || out.length >= limit || (unshown && !moves))
-    )
-      return out;
-    moves ||= unshown;
-    out.push(logged);
-  }
-  return out;
-}
-
-/** {@link Born} */
-export async function logBorn(
-  db: QueryCtx["db"],
-  field: string,
-): Promise<{ slice: Logged[]; shown: View }> {
-  const docs = await db
-    .query("fieldLog")
-    .withIndex("by_cursor", (q) => q.eq("field", field))
-    .collect();
-  docs.sort((a, b) => a.seq - b.seq);
-  const shown = new View();
-  for (const { verdict, writer, counter } of docs)
-    if (verdict === "rendered") shown.raise(writer, counter);
-  return {
-    slice: await cutDocs(docs, ({ row }) => shown.knows(row.writer.hex, row.counter)),
-    shown,
-  };
 }
 
 /** {@link Born} */

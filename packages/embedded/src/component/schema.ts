@@ -183,7 +183,6 @@ export default defineSchema({
       }),
     ),
     through: v.optional(v.object({ ts: v.commitTs(), seq: v.number() })),
-    moved: v.optional(v.array(v.object({ field: v.string(), name: v.string() }))),
   }).index("by_row", ["table", "rowId"]),
   fieldNodes: defineTable({
     field: v.string(),

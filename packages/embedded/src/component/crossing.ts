@@ -10,7 +10,6 @@ import { record as recordOf } from "../lib/record";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { Writer } from "../sequence/writer";
 import { ReplicaName } from "./replicaname";
-import type { Kind } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { Embedded, type Written } from "../schema/embedded";
 import { DocumentSize } from "../lib/size";
@@ -27,9 +26,7 @@ import { ConvexStore } from "./chunked/store";
 import type { Usage } from "../lib/limit";
 import { Meter } from "./meter";
 import type { Prepared } from "./chunked/push";
-import { Controls } from "./sequenced/controls";
-import { ensureKind } from "./chunked/kind";
-import { Paged, pagedValidator } from "../server/paged";
+import { Paged } from "../server/paged";
 import {
   admissionValidator,
   answerValidator,
@@ -40,12 +37,11 @@ import {
 import { keptRows } from "./sequenced/claim";
 import { Collect, type Dropped } from "./sequenced/collect";
 import { type Cut, applyCuts, cutValidator } from "./sequenced/cut";
-import { Field } from "./sequenced/field";
 import { Insertions } from "./sequenced/insertions";
 import { Judged } from "./sequenced/judged";
 import { Handed } from "./sequenced/handed";
 import { Lineage } from "./sequenced/lineage";
-import { closedRow, logBorn, logPrior, stamp } from "./sequenced/log";
+import { closedRow, logPrior, stamp } from "./sequenced/log";
 import { Outcome } from "./outcome";
 import { Spent } from "./spent";
 import {
@@ -63,7 +59,6 @@ import { Taken } from "./sequenced/taken";
 import { Room as Rooms } from "./room";
 import { Stamp } from "./stamp";
 import { Tail, tailValidator } from "./sequenced/tail";
-import { View } from "./sequenced/view";
 import { Author } from "./sequenced/author";
 import { Uploads } from "./uploads";
 import type { Carried } from "./carried";
@@ -128,7 +123,6 @@ const loggedAnswerValidator = () =>
       }),
     ),
     tails: v.array(v.object({ field: v.string(), tail: tailValidator() })),
-    born: pagedValidator(v.string()),
     admission: admissionValidator(),
   });
 
@@ -440,7 +434,6 @@ const logged = async (
     stamp: now,
     rendered,
     tails: [...tails].map(([field, tail]) => ({ field, tail: tail.fresh() })),
-    born: Paged.encode([...writing.born]),
     admission: replicas.admission,
   };
 };
@@ -508,8 +501,6 @@ export class Cross {
   readonly #minted = new Map<string, string>();
   /** {@link Born} */
   readonly #inserted = new Rows<true>();
-  /** {@link Born} */
-  readonly #born = new Map<string, Kind>();
   readonly #landed: Landed[] = [];
   readonly #bare = new Map<string, Landed>();
   /** {@link Hold} */
@@ -1084,7 +1075,6 @@ export class Cross {
     if (this.#admitted.kind === "unread") return undefined;
     const logging = this.#spent.now();
     const admissions = this.#admissions;
-    if (this.#born.size > 0) await this.#birth();
     const owed = this.#flushed.length === 0 ? {} : this.#owed();
     const folded =
       this.#heads === undefined
@@ -1173,14 +1163,10 @@ export class Cross {
     {
       rendered,
       tails: _tails,
-      born,
       admission: _admission,
       ...answered
     }: Awaited<ReturnType<typeof logged>>,
   ): Promise<void> {
-    const births = new Set(Paged.decode(born));
-    for (const { field, kind } of ran.kinds)
-      if (births.has(field)) this.#born.set(field, ensureKind(kind));
     const digests = new Map(ran.digests.map(({ field, digest }) => [field, digest]));
     if (ran.push.rendering) await this.#render(ran, rendered, digests);
     this.#applied = true;
@@ -1406,28 +1392,6 @@ export class Cross {
         units: this.#room.written,
       },
     };
-  }
-
-  /** {@link Born} */
-  async #birth(): Promise<void> {
-    const { db } = this.ctx;
-    const snapshot = this.ctx.meta.getSnapshotTs();
-    const controls = new Controls(db);
-    for (const [field, kind] of this.#born) {
-      const { slice, shown } = await logBorn(db, field);
-      const tail = new Tail(new View(), new View(), [], shown, undefined, [], snapshot);
-      await (await Field.open(db, field, kind, snapshot, tail)).fold(db, slice, false);
-      const root = await db
-        .query("fieldRoots")
-        .withIndex("by_field", (q) => q.eq("field", field))
-        .unique();
-      const owner = root !== null && Field.stepping(root) ? await controls.field(field) : null;
-      const control = owner === null ? null : await controls.row(owner.table, owner.rowId);
-      if (owner !== null && control !== null)
-        await db.patch("rowControls", control._id, {
-          moved: [...(control.moved ?? []), { field, name: owner.name }],
-        });
-    }
   }
 
   static #unbound(this: void): Answer {
