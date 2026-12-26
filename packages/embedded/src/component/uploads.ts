@@ -15,7 +15,7 @@ import type {
   Reserve,
 } from "../../../../docs/spec/files/upload.yaml";
 import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
-import type { Named } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Attached, Named } from "../../../../docs/spec/fields/sealed.yaml";
 
 /** {@link Reserve} */
 const uploadKey = {
@@ -110,10 +110,7 @@ export class Uploads {
         `File ${request.storageId} was stored before ${request.localStorageId} reserved its upload.`,
       );
     }
-    const bound = await this.ctx.db
-      .query("uploads")
-      .withIndex("by_storageid", (q) => q.eq("status.storageId", request.storageId))
-      .first();
+    const bound = await Uploads.#stored(this.ctx.db, request.storageId);
     if (bound !== null) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
@@ -150,10 +147,7 @@ export class Uploads {
   ): Promise<Array<Carried | null>> {
     const out: Array<Carried | null> = [];
     for (const storageId of storageIds) {
-      const bound = await db
-        .query("uploads")
-        .withIndex("by_storageid", (q) => q.eq("status.storageId", storageId))
-        .first();
+      const bound = await Uploads.#stored(db, storageId);
       out.push(
         bound !== null && bound.identity === owner.identity && bound.replicaId === owner.replicaId
           ? { storageId, sha256: bound.sha256, size: bound.size }
@@ -181,10 +175,7 @@ export class Uploads {
     };
     const out: Seal[] = [];
     for (const storageId of storageIds) {
-      const bound = await ctx.db
-        .query("uploads")
-        .withIndex("by_storageid", (q) => q.eq("status.storageId", storageId))
-        .first();
+      const bound = await Uploads.#stored(ctx.db, storageId);
       if (bound === null || bound.sealed === false) {
         out.push("plain");
         continue;
@@ -193,6 +184,36 @@ export class Uploads {
       out.push(vault !== undefined && (await reads(vault)) ? vault : "sealed");
     }
     return out;
+  }
+
+  /** {@link Attached} */
+  static async roomed(
+    this: void,
+    db: QueryCtx["db"],
+    files: readonly (Vault & { readonly storageId: string })[],
+  ): Promise<boolean[]> {
+    const out: boolean[] = [];
+    for (const { storageId, table, row } of files) {
+      const bound = await Uploads.#stored(db, storageId);
+      const vault =
+        bound === null || bound.sealed === false
+          ? undefined
+          : await Uploads.#vault(db, bound.sealed, bound.status);
+      out.push(vault === undefined || (vault.table === table && vault.row === row));
+    }
+    return out;
+  }
+
+  /** {@link Provenance} */
+  static async #stored(
+    this: void,
+    db: QueryCtx["db"],
+    storageId: string,
+  ): Promise<Doc<"uploads"> | null> {
+    return await db
+      .query("uploads")
+      .withIndex("by_storageid", (q) => q.eq("status.storageId", storageId))
+      .first();
   }
 
   /** {@link Named} */
@@ -213,10 +234,7 @@ export class Uploads {
 
   /** {@link Provenance} */
   async forget(storageId: string): Promise<void> {
-    const bound = await this.ctx.db
-      .query("uploads")
-      .withIndex("by_storageid", (q) => q.eq("status.storageId", storageId))
-      .first();
+    const bound = await Uploads.#stored(this.ctx.db, storageId);
     if (bound !== null) await this.ctx.db.delete("uploads", bound._id);
   }
 

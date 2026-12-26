@@ -75,6 +75,7 @@ import type {
   Sourced,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type {
+  Attached,
   Audience,
   File,
   Image,
@@ -635,6 +636,37 @@ export class Capture implements HostedReader {
         `${table}.${field} of ${rowId} names a file sealed to the audience the row leaves: name one sealed to the audience it enters.`,
       );
     }
+    await this.#fitted();
+  }
+
+  /** {@link Attached} */
+  async #fitted(): Promise<void> {
+    const files: { storageId: string; table: string; row: string }[] = [];
+    const places: string[] = [];
+    for (const { table, rowId, field } of await this.enveloped()) {
+      const declared = this.installation.sealed.get(table)?.get(field);
+      if (declared === undefined || !Capture.filed(declared.validator)) continue;
+      const row = await this.known(table, rowId);
+      const storageId = row?.[field];
+      const audience = row?.[declared.audience];
+      if (typeof storageId !== "string" || typeof audience !== "string") continue;
+      const id = this.normalized(declared.table, audience);
+      if (id === null) continue;
+      files.push({
+        storageId,
+        table: declared.table,
+        row: await this.lineages.lineage(declared.table, id),
+      });
+      places.push(`${table}.${field} of ${rowId}`);
+    }
+    if (files.length === 0) return;
+    const roomed = await this.ask.runQuery(this.installation.component.protocol.roomed, { files });
+    const at = roomed.indexOf(false);
+    if (at >= 0)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        `${places[at]} names a file sealed to another audience than the row's: name one sealed to it.`,
+      );
   }
 
   /** {@link Audience} */

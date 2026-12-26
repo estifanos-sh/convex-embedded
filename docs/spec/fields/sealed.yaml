@@ -105,8 +105,9 @@ Attached:
     `EMBEDDED_INVALID_ARGUMENT`, writing nothing, and where the device knows neither, the file must
     open under the row's audience: with its bytes not landed, the run waits online and is refused
     `EMBEDDED_UNHELD` offline. A file the device has no record of, or holds as metadata alone, is
-    not judged, and neither is a call the deployment decides, so such a row can name a file its
-    members cannot open.
+    not judged there. The deployment judges each such field as its run settles, by the audience
+    the upload's sender was filed under (Named), and refuses another so, writing nothing; an upload
+    filed under no one vault is not judged.
   from: [File, Call, Unkeyed, Audience, files/upload.Order, principles.NoLoss, principles.Typed]
 
 Stated:

@@ -1384,6 +1384,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         string | null,
         Name
       >;
+      roomed: FunctionReference<
+        "query",
+        "internal",
+        { files: Array<{ row: string; storageId: string; table: string }> },
+        Array<boolean>,
+        Name
+      >;
       seals: FunctionReference<
         "query",
         "internal",
