@@ -3257,6 +3257,7 @@ impl Rooms {
         let waits = (self.ousted(at) && self.own(at) && laid(name))
             .then(|| self.user(at))
             .flatten();
+        let stranded = self.stranded(at, name);
         self.world.foreground(at)?;
         let emptied = self.emptied(at)?;
         let peer = self.world.peer_mut(at)?;
@@ -3325,6 +3326,9 @@ impl Rooms {
         }
         if let (Some(user), Excuse::None) = (waits, &excuse) {
             excuse = Excuse::Closed(user);
+        }
+        if stranded && !tabbed {
+            excuse.widen(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted");
         }
         let mutation = peer.driven.core.durable_of(call).map(str::to_owned);
         let pending = Unsettled {
@@ -6171,6 +6175,16 @@ impl Rooms {
     /// account (docs/spec/runtime/kernel.yaml, Gated).
     fn ousted(&self, at: usize) -> bool {
         self.tabs[at].is_some_and(|tab| tab.other)
+    }
+
+    /// Whether device `at`'s call of `name` is refused: its second tab's account holds the store,
+    /// no deployment can accept its own, and nothing lays the call
+    /// (docs/spec/runtime/kernel.yaml, Admitted).
+    fn stranded(&self, at: usize, name: &str) -> bool {
+        self.ousted(at)
+            && self.own(at)
+            && !laid(name)
+            && self.replication.get(at) != Some(&Replication::Started)
     }
 
     /// Whether device `at`'s own views load as the stated limit: its second tab, signed in to
