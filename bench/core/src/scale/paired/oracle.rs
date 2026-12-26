@@ -11873,7 +11873,14 @@ impl Rooms {
             }
         }
         // docs/spec/fields/log.yaml, Unlanded: a keystroke into a comment lands, whether or not
-        // its device held the body it typed into.
+        // its device held the body it typed into; one carried across a reset is refused
+        // ([`Self::crossed`]).
+        let rejected = self.world.socket.rejected()?;
+        let refused: BTreeSet<String> = rejected
+            .iter()
+            .filter(|record| record["path"] == "comments:edit" && self.crossed(record))
+            .filter_map(|record| record["args"]["body"].as_str().map(str::to_owned))
+            .collect();
         for made in self.pages.iter().filter(|made| made.bin == Bin::Out) {
             for (at, view) in made.views.iter().enumerate() {
                 let Some(thread) = view.as_ref().and_then(|view| view.thread.as_ref()) else {
@@ -11882,6 +11889,7 @@ impl Rooms {
                 for (id, _, shown) in self.comments(at, thread.watch) {
                     if let Some(typed) = thread.typed.get(&id)
                         && *typed != shown
+                        && !refused.contains(typed)
                     {
                         self.failed.push((
                             "typed",
