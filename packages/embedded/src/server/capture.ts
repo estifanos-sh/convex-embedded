@@ -1117,6 +1117,17 @@ export class Capture implements HostedReader {
     return [...handles.values()];
   }
 
+  /** docs/spec/sync/keys.yaml, Borne */
+  async sealing(): Promise<string[]> {
+    const audiences = new Set<string>();
+    for (const { table, rowId, field } of await this.enveloped()) {
+      if ((await this.known(table, rowId))?.[field] === undefined) continue;
+      for (const declared of this.installation.sealed.get(table)?.values() ?? [])
+        if (declared.field === field) audiences.add(declared.table);
+    }
+    return [...audiences];
+  }
+
   /** docs/spec/sync/keys.yaml, Withheld; docs/spec/mutations/nested.yaml, Seated */
   async enveloped(): Promise<Enveloped[]> {
     for (const [table, rowId, fields] of this.#enveloped.entries()) {

@@ -1328,16 +1328,18 @@ Borne:
     that id as its lineage (fields/lineage.yaml, Inline), once its signatures and the caller's
     account verify; and any root while another, staged, keyed, succeeded or keyless, names the row.
     Every such refusal is one refusal, which names neither the row nor which of these refused it
-    (fields/sealed.yaml, Looked). One root it drops instead: a carried keyless root of a row a
-    keyless keyring stands for, where the record could have rooted the row or that keyring seats the
-    caller, as a second device's that opened the row at once does. The record applies, its root's
-    call is not appended and the standing keyring stays the row's; nothing was sealed under the
-    dropped root (fields/sealed.yaml, Audience). A keyed root is never dropped, its device having
-    sealed under it (`lean/Embedded/Losing.lean`, `second_device`, `dropped_unsealed`,
-    `stranger_blind`, `keyed_drop_strands`). The keyring names no one new by a drop: another
-    user whose root is dropped is in the row by its membership alone, as one who inserts theirs
-    after the row is rooted is, and only a member's own write adds them (Added), so a deployment
-    never chooses a room's members (`second_user`). Signing in, which any user can, roots nothing keyless. A
+    (fields/sealed.yaml, Looked). One root it drops instead: a carried root of a row a keyring of its kind, keyed or keyless,
+    stands for, where the record could have rooted the row or that keyring seats the caller, as a
+    second device's that opened the row at once does, and, for a keyed root, the run leaves no
+    sealed value or sealed file in a row of its table's audiences. The record applies, its root's call is
+    not appended and the standing keyring stays the row's: nothing the record holds was sealed under
+    the dropped root. A value its device sealed under it in a later record, before it learned of the
+    drop, names a sender record that never files and is decided as Resealed says
+    (`lean/Embedded/Losing.lean`,
+    `second_device`, `dropped_unsealed`, `stranger_blind`, `keyed_refused`, `keyed_unsealed`). The
+    keyring names no one new by a drop: another user whose root is dropped is in the row by its
+    membership alone, as one who inserts theirs after the row is rooted is, and only a member's own
+    write adds them (Added), so a deployment never chooses a room's members (`second_user`). Signing in, which any user can, roots nothing keyless. A
     peer's carried copy of a record holds no root, so a peer roots no row; when the record's own
     author pushes it afterwards and a receipt of that copy answers it, the component appends the
     roots that push carries, checked as its replay checks them, while no root names their rows, and
@@ -1355,7 +1357,7 @@ Borne:
     when a session ends before it, the call is answered as unanswered and the device reads the
     log, every push waiting until that read answers while the carrier's insert stands unfiled, so
     the carrier never goes ahead of its root; an answer that filed the carrier's insert filed a
-    record whose transaction appended its root or dropped a keyless one, so no push waits on that
+    record whose transaction appended its root or dropped it, so no push waits on that
     read, a query whose
     answer a socket sending no transitions never brings, as no Convex mutation waits on a query:
     a log holding the root orders it (Ordered); otherwise, while the outbox still holds the

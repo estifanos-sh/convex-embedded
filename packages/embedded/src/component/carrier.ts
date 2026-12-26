@@ -43,7 +43,11 @@ export class Carrier {
   }
 
   /** {@link Borne} */
-  async decide(keyrings: Keyrings, inserts: string | undefined): Promise<Decision> {
+  async decide(
+    keyrings: Keyrings,
+    inserts: string | undefined,
+    seals: (table: string) => boolean = () => true,
+  ): Promise<Decision> {
     const denied: Decision = { kind: "denied" };
     if (inserts === undefined) return denied;
     const rows = new Rows<true>();
@@ -87,8 +91,8 @@ export class Carrier {
       if (carries && rooted === "unrooted") continue;
       // docs/spec/sync/keys.yaml, Borne
       if (
-        keyed ||
-        rooted !== "keyless" ||
+        rooted !== (keyed ? "keyed" : "keyless") ||
+        (keyed && seals(table)) ||
         !(carries || (await keyrings.find(call.principal, { table, row }, undefined)).length > 0)
       )
         return denied;

@@ -45,6 +45,8 @@ export const pushedValidator = () =>
     roots: v.optional(v.array(appendValidator())),
     /** docs/spec/sync/keys.yaml, Borne */
     stood: v.optional(v.array(stoodValidator())),
+    /** docs/spec/sync/keys.yaml, Borne */
+    sealing: v.optional(v.array(v.string())),
     seq: v.number(),
     rendering: v.boolean(),
     /** docs/spec/fields/log.yaml, Settled */

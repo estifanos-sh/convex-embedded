@@ -861,6 +861,7 @@ export class Cross {
         : await new Carrier(record.roots, record.stood ?? []).decide(
             new Keyrings(ctx),
             record.effects?.inserts ?? "",
+            (table) => (record.sealing ?? []).includes(table),
           );
     if (decided?.kind === "denied") throw hostedError("EMBEDDED_INVALID_ARGUMENT", DENIED);
     // docs/spec/fields/sealed.yaml, Audience; docs/spec/mutations/admission.yaml, Superseded

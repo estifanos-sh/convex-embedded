@@ -268,7 +268,7 @@ export class Replays {
     capture: Recorder,
     roots: NonNullable<Pushed["roots"]>,
     taken: readonly { table: string; id: string }[],
-  ): Promise<{ roots: Append[]; stood: Stood[] }> {
+  ): Promise<{ roots: Append[]; stood: Stood[]; sealing: string[] }> {
     const principal = await Principal.open(ctx);
     if (principal === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a keyring is read and written signed in");
@@ -282,7 +282,11 @@ export class Replays {
       principal.name,
       { calls: roots, inserted: taken },
     );
-    return { roots: roots.map((call) => ({ principal: principal.name, ...call })), stood };
+    return {
+      roots: roots.map((call) => ({ principal: principal.name, ...call })),
+      stood,
+      sealing: await capture.sealing(),
+    };
   }
 
   /** {@link ForwardLaw} {@link ForwardedRule}; docs/spec/storage/outbox.md, Twice */
