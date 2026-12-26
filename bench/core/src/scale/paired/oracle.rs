@@ -1245,8 +1245,10 @@ enum Then {
     Saved {
         page: usize,
     },
-    /// A page put back to a savepoint.
-    Reverted,
+    /// `page` put back to a savepoint.
+    Reverted {
+        page: usize,
+    },
     /// A file attached to `page` in a block under `key`, its file under the token `token-{key}`,
     /// `bytes` its content.
     Attached {
@@ -4281,12 +4283,21 @@ impl Rooms {
             | Then::Purge { page }
             | Then::Block { page, .. }
             | Then::Pried { page, .. }
-            | Then::Attached { page, .. } => page,
+            | Then::Attached { page, .. }
+            | Then::Saved { page }
+            | Then::Reverted { page } => page,
             Then::Typed { block, .. }
             | Then::Edited { block, .. }
             | Then::Marked { block, .. }
             | Then::Remove { block }
             | Then::Dragged { block } => self.blocks.get(block)?.page,
+            Then::Asked {
+                asked: Asked::Removed { ref row, .. },
+                ..
+            } => (0..self.pages.len()).find(|page| {
+                (0..DEVICES)
+                    .any(|at| self.named(at, *page).as_ref().and_then(Value::as_str) == Some(row))
+            })?,
             _ => return None,
         };
         Some(self.place(page))
@@ -4974,7 +4985,7 @@ impl Rooms {
                     thread.typed.insert(comment, body);
                 }
             }
-            Then::Reverted
+            Then::Reverted { .. }
             | Then::Asked { .. }
             | Then::Intruded
             | Then::Seated
@@ -8168,7 +8179,7 @@ impl Rooms {
                     "rev:restore",
                     &object(&[("id", id), ("revId", Value::String(rev))]),
                     self.trashed(page),
-                    Then::Reverted,
+                    Then::Reverted { page },
                 )?;
             }
             Act::Pin { at, page } => {
