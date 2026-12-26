@@ -861,7 +861,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// docs/spec/sync/keys.yaml, Owed
-    fn owing(&mut self, table: &str, write: &str) -> Result<(), Fault> {
+    fn owing(&mut self, table: &str, write: &str, adds: bool) -> Result<(), Fault> {
         self.state.members = true;
         if self.state.forwarded {
             return Err(authored(StorageError::Unheld(format!(
@@ -871,7 +871,7 @@ impl<'a, 'e> Session<'a, 'e> {
         if !self
             .env
             .sealer
-            .owable(self.env.store.embedded())
+            .owable(self.env.store.embedded(), adds)
             .map_err(Box::new)?
         {
             self.state.waits(super::Unready::Unlanded);
@@ -914,7 +914,7 @@ impl<'a, 'e> Session<'a, 'e> {
         if !moves {
             return Ok(());
         }
-        self.owing(&def.name, "a write to")?;
+        self.owing(&def.name, "a write to", true)?;
         let row = (def.name.clone(), id.to_owned());
         if !self.state.removable.contains(&row) {
             self.env
@@ -1420,7 +1420,7 @@ impl<'a, 'e> Session<'a, 'e> {
             )));
         }
         if self.state.mutation && self.env.sealer.membership(&def.name) {
-            self.owing(table, "an insert into")?;
+            self.owing(table, "an insert into", true)?;
         }
         let id = self
             .env
@@ -1671,7 +1671,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         self.state.meter.point(&def.name, &id).map_err(authored)?;
         if self.state.mutation && self.env.sealer.membership(&def.name) {
-            self.owing(&table, "a delete from")?;
+            self.owing(&table, "a delete from", false)?;
             if !self
                 .state
                 .removable
