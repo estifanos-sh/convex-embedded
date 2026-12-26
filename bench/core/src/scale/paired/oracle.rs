@@ -48,8 +48,8 @@
 //! made has settled, a stalled socket closed by its core's inactivity clock and dialed again first; **lost**, the deployment holds every
 //! space, page and block a device made and still holds, and every reaction and visit called but
 //! one a restart ended unrun (docs/spec/runtime/kernel.yaml, Admitted);
-//! **twice**, no reaction, visit or room page more than was called (docs/spec/storage/outbox.md,
-//! Twice);
+//! **twice**, no reaction, visit or room page more than was called, a reaction or visit a restored
+//! copy held waiting aside (docs/spec/storage/outbox.md, Twice);
 //! **keyed**, the deployment holds a keyring of every private space (docs/spec/sync/keys.yaml,
 //! Borne); **excluded**, a device removed from a private space holds no wrap of its newest
 //! generation, and its core opens no block a co-member made there after the removal, at `quiet`
@@ -2149,6 +2149,8 @@ struct SignedBackup {
     removed: Vec<(usize, Refusal)>,
     cleared: Vec<((usize, String), Cleared)>,
     replayed: Vec<(usize, String)>,
+    /// The id each reaction and visit the copy holds waiting counts.
+    waiting: Vec<String>,
 }
 
 /// Where `revision`'s card stands: a row's scope, else its row; a call's, its own revision
@@ -2571,6 +2573,9 @@ pub(super) struct Rooms {
     /// reaction or visit the deployment decides waits apart with nothing behind it
     /// (docs/spec/runtime/kernel.yaml, Loaded, Admitted).
     unrun: std::collections::BTreeMap<String, u32>,
+    /// Each reaction and visit a restored copy held waiting, by the id it counts: the copy may run
+    /// it once more, under a writer of its own (docs/spec/storage/outbox.md, Twice).
+    copied: std::collections::BTreeMap<String, u32>,
     /// Each reaction and visit pending as its device's process went, by the id it was laid under,
     /// kept across later relaunches: one still laid at the end as a gated call bound to an account no live provider
     /// of its device names stands, waiting for that account (docs/spec/runtime/kernel.yaml,
@@ -2849,6 +2854,7 @@ impl Rooms {
             handler: Handler::Sound,
             heard: std::collections::BTreeMap::new(),
             unrun: std::collections::BTreeMap::new(),
+            copied: std::collections::BTreeMap::new(),
             stood: BTreeMap::new(),
             forwards: BTreeMap::new(),
             pending: Vec::new(),
@@ -8176,6 +8182,15 @@ impl Rooms {
                     }
                 }
                 self.hand(at)?;
+                let waiting: Vec<String> = (self.pending.iter())
+                    .filter(|pending| pending.at == at && !unnamed.contains(&pending.call))
+                    .filter_map(|pending| match &pending.then {
+                        Then::Reacted { comment: id } | Then::Visited { page: id, .. } => {
+                            Some(id.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 // A title call the outbox holds as the process goes lands once though no caller
                 // hears it, unless a power cut or a restored backup drops it
                 // (docs/spec/storage/outbox.md, Live).
@@ -8259,6 +8274,7 @@ impl Rooms {
                             removed: removed.collect(),
                             cleared: cleared.collect(),
                             replayed: replayed.collect(),
+                            waiting,
                         },
                     );
                 }
@@ -8274,6 +8290,7 @@ impl Rooms {
                         removed,
                         cleared,
                         replayed,
+                        waiting,
                     } = self.signed_backup.get(&at).cloned().unwrap_or_default();
                     self.signed_off.retain(|(of, ..)| *of != at);
                     self.signed_off.extend(signed);
@@ -8283,6 +8300,9 @@ impl Rooms {
                     self.replayed.extend(replayed);
                     self.cleared.retain(|(of, _), _| *of != at);
                     self.cleared.extend(cleared);
+                    for id in waiting {
+                        *self.copied.entry(id).or_default() += 1;
+                    }
                     for asked in self.removals.iter_mut().filter(|asked| asked.at == at) {
                         asked.rewound = true;
                     }
@@ -11355,13 +11375,11 @@ impl Rooms {
                 }
                 None => 0,
             };
-            if held > i64::from(made) || held < i64::from(made) - i64::from(unrun) {
+            let copied = (row["_id"].as_str()).and_then(|id| self.copied.get(id));
+            let most = i64::from(made) + i64::from(copied.copied().unwrap_or_default());
+            if held > most || held < i64::from(made) - i64::from(unrun) {
                 self.failed.push((
-                    if held > i64::from(made) {
-                        "twice"
-                    } else {
-                        "lost"
-                    },
+                    if held > most { "twice" } else { "lost" },
                     format!(
                         "the deployment counts {held} reactions to a comment of the {made} made"
                     ),
@@ -11384,13 +11402,10 @@ impl Rooms {
                 + self.waiting(id)
                 + standing.get(id).copied().unwrap_or_default();
             let fewest = f64::from(made) - f64::from(unrun);
-            if held > f64::from(made) + 0.5 || held < fewest - 0.5 {
+            let most = f64::from(made + self.copied.get(id).copied().unwrap_or_default());
+            if held > most + 0.5 || held < fewest - 0.5 {
                 self.failed.push((
-                    if held > f64::from(made) {
-                        "twice"
-                    } else {
-                        "lost"
-                    },
+                    if held > most { "twice" } else { "lost" },
                     format!("the deployment counts {held} visits to a page of the {made} made"),
                 ));
             }
