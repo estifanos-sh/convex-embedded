@@ -18,7 +18,7 @@ use storage::{EmbeddedStore, Owed, RowKey, StorageError};
 use value::Value;
 
 use crate::broken::{Asked, Broken};
-use crate::handlers::{Done, Pins, ReadSet, Reads, Split};
+use crate::handlers::{Done, Ends, Pins, ReadSet, Reads, Split};
 use crate::outbox::Outbox;
 
 use self::hosted::{Answered, Hosts, Localized, View};
@@ -94,6 +94,8 @@ pub(crate) struct Watches {
     late: BTreeSet<Watch>,
     /// docs/spec/runtime/kernel.yaml, Reopened
     answered: Answered,
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/pagination.yaml, Pin
+    resumed: BTreeMap<Watch, Ends>,
     budgets: Budgets,
     #[cfg(feature = "counters")]
     kept_visits: u64,
@@ -153,6 +155,7 @@ impl Watches {
             based: 0,
             late: BTreeSet::new(),
             answered: Answered::default(),
+            resumed: BTreeMap::new(),
             budgets: Budgets::default(),
             #[cfg(feature = "counters")]
             kept_visits: 0,
@@ -191,7 +194,19 @@ impl Watches {
         self.reopened(watch);
         self.trail(watch);
         self.rescope(watch, outbox);
+        self.resume(watch, outbox);
         self.again(watch);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened
+    fn resume(&mut self, watch: Watch, outbox: &mut Outbox) {
+        let Some(ends) = self.resumed.remove(&watch) else {
+            return;
+        };
+        if let Some(entry) = self.watched.get_mut(&watch) {
+            entry.view.ends = ends;
+            self.ended(watch, &Ends::Unpinned, outbox);
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
@@ -205,6 +220,7 @@ impl Watches {
     pub(crate) fn unwatch(&mut self, watch: Watch, (outbox, broken): (&mut Outbox, &mut Broken)) {
         self.retire(watch, outbox);
         self.reopened(watch);
+        self.resumed.remove(&watch);
         let Some(mut gone) = self.watched.remove(&watch) else {
             return;
         };
@@ -240,6 +256,13 @@ impl Watches {
         self.version = ended.version;
         if !emptied {
             self.answered = ended.answered();
+            // docs/spec/runtime/kernel.yaml, Reopened
+            self.resumed = ended
+                .watched
+                .iter()
+                .map(|(watch, entry)| (*watch, entry.view.ends.clone()))
+                .chain(ended.resumed.clone())
+                .collect();
         }
     }
 

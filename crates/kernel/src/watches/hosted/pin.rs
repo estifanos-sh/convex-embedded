@@ -465,7 +465,7 @@ impl Watches {
         }
     }
 
-    pub(super) fn ended(&mut self, watch: Watch, before: &Ends, outbox: &mut Outbox) {
+    pub(in super::super) fn ended(&mut self, watch: Watch, before: &Ends, outbox: &mut Outbox) {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return;
         };
