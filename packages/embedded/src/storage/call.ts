@@ -100,14 +100,9 @@ export type ReadAnswer =
   | { kind: "stood"; serves: boolean; moves: number; identity?: ConvexValue }
   | { kind: "jobs"; jobs: ScheduledJob[] }
   | { kind: "failed"; failure: Failure };
-export interface ColumnDef {
-  name: string;
-  field?: string;
-}
 export interface IndexDef {
   name: string;
   fields: string[];
-  columns?: string[];
 }
 export interface VectorIndexDef {
   name: string;
@@ -155,7 +150,6 @@ export interface KeyedDef {
 export interface TableDef {
   name: string;
   placement: Placement;
-  columns: ColumnDef[];
   mergeFields?: MergeFieldDef[];
   sealedFields?: SealedFieldDef[];
   readers?: ReadersDef;
@@ -1015,27 +1009,11 @@ function readReadAnswer(input: Reader): ReadAnswer {
     }
   }
 }
-function writeColumnDef(out: Writer, value: ColumnDef): void {
-  out.str(value.name);
-  if (value.field === undefined || value.field === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.field);
-  }
-}
 function writeIndexDef(out: Writer, value: IndexDef): void {
   out.str(value.name);
   out.count(value.fields.length);
   for (const v0 of value.fields) {
     out.str(v0);
-  }
-  if (value.columns === undefined || value.columns === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.count(value.columns.length);
-    for (const v0 of value.columns) {
-      out.str(v0);
-    }
   }
 }
 function writeVectorIndexDef(out: Writer, value: VectorIndexDef): void {
@@ -1128,10 +1106,6 @@ function writeKeyedDef(out: Writer, value: KeyedDef): void {
 function writeTableDef(out: Writer, value: TableDef): void {
   out.str(value.name);
   writePlacement(out, value.placement);
-  out.count(value.columns.length);
-  for (const v0 of value.columns) {
-    writeColumnDef(out, v0);
-  }
   if (value.mergeFields === undefined || value.mergeFields === null) out.byte(0);
   else {
     out.byte(1);

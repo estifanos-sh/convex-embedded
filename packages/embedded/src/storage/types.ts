@@ -5,7 +5,6 @@ import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
   CallRequest,
-  ColumnDef,
   CoreAnswer,
   Failure,
   FileMetadata,
@@ -27,7 +26,6 @@ import type {
   WatchEdit,
 } from "./call";
 export type {
-  ColumnDef,
   FileMetadata,
   FileStoreInput,
   IndexDef,
@@ -113,7 +111,6 @@ export interface ReadersDef {
 export interface TableDef {
   name: string;
   placement: "replicated" | "device";
-  columns: ColumnDef[];
   mergeFields?: MergeFieldDef[];
   sealedFields?: SealedFieldDef[];
   readers?: ReadersDef;

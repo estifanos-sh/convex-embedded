@@ -1,8 +1,6 @@
 //! The harness's one table: rows of one text field, as the scale gates store them.
 
-use storage::{
-    ColumnDef, IndexDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement,
-};
+use storage::{IndexDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement};
 
 pub const TABLE: &str = "notes";
 pub const FIELD: &str = "body";
@@ -17,13 +15,6 @@ pub fn revisions() -> std::sync::Arc<TableDef> {
     std::sync::Arc::new(TableDef {
         name: REVISIONS.to_owned(),
         placement: TablePlacement::Replicated,
-        columns: ["revId", "mutationId", "origin", "place", "createdAt"]
-            .into_iter()
-            .map(|name| ColumnDef {
-                name: name.to_owned(),
-                field: Some(name.to_owned()),
-            })
-            .collect(),
         merge_fields: Vec::new(),
         document: None,
         indexes: [
@@ -42,7 +33,6 @@ pub fn revisions() -> std::sync::Arc<TableDef> {
         .map(|(name, fields)| IndexDef {
             name: name.to_owned(),
             fields: fields.into_iter().map(str::to_owned).collect(),
-            columns: None,
         })
         .collect(),
         search_indexes: Vec::new(),
@@ -58,7 +48,6 @@ pub fn schema() -> StoreSchema {
         tables: vec![std::sync::Arc::new(TableDef {
             name: TABLE.to_owned(),
             placement: TablePlacement::Replicated,
-            columns: Vec::new(),
             merge_fields: vec![MergeFieldDef {
                 field: FIELD.to_owned(),
                 kind: MergeFieldKind::Text,

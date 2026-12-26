@@ -120,8 +120,7 @@ export const BINDING_DECLARATION = {
         failed: { failure: "Failure" },
       },
     },
-    ColumnDef: { fields: { name: "str", field: "str?" } },
-    IndexDef: { fields: { name: "str", fields: "str[]", columns: "str[]?" } },
+    IndexDef: { fields: { name: "str", fields: "str[]" } },
     // docs/spec/search/vector.yaml, Defined
     VectorIndexDef: {
       fields: { name: "str", field: "str", dimensions: "u32", filters: "str[]", staged: "flag" },
@@ -155,7 +154,6 @@ export const BINDING_DECLARATION = {
       fields: {
         name: "str",
         placement: "Placement",
-        columns: "ColumnDef[]",
         mergeFields: "MergeFieldDef[]?",
         sealedFields: "SealedFieldDef[]?",
         readers: "ReadersDef?",

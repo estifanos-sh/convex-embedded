@@ -607,25 +607,9 @@ impl ReadAnswer {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct ColumnDef {
-    pub name: String,
-    pub field: Option<String>,
-}
-
-impl ColumnDef {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            name: input.str()?,
-            field: input.option(&mut |input| input.str())?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct IndexDef {
     pub name: String,
     pub fields: Vec<String>,
-    pub columns: Option<Vec<String>>,
 }
 
 impl IndexDef {
@@ -633,7 +617,6 @@ impl IndexDef {
         Ok(Self {
             name: input.str()?,
             fields: input.list(&mut |input| input.str())?,
-            columns: input.option(&mut |input| input.list(&mut |input| input.str()))?,
         })
     }
 }
@@ -873,7 +856,6 @@ impl KeyedDef {
 pub struct TableDef {
     pub name: String,
     pub placement: Placement,
-    pub columns: Vec<ColumnDef>,
     pub merge_fields: Option<Vec<MergeFieldDef>>,
     pub sealed_fields: Option<Vec<SealedFieldDef>>,
     pub readers: Option<ReadersDef>,
@@ -891,7 +873,6 @@ impl TableDef {
         Ok(Self {
             name: input.str()?,
             placement: Placement::decode(input)?,
-            columns: input.list(&mut |input| ColumnDef::decode(input))?,
             merge_fields: input
                 .option(&mut |input| input.list(&mut |input| MergeFieldDef::decode(input)))?,
             sealed_fields: input

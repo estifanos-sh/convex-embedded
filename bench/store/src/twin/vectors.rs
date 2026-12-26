@@ -30,7 +30,6 @@ fn schema(placement: TablePlacement, dimensions: usize) -> StoreSchema {
         tables: vec![std::sync::Arc::new(TableDef {
             name: ROWS.to_owned(),
             placement,
-            columns: Vec::new(),
             merge_fields: Vec::new(),
             document: None,
             indexes: Vec::new(),

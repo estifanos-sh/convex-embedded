@@ -2,7 +2,6 @@ import type { JSONValue, ObjectFieldType, ValidatorJSON } from "convex/values";
 
 import { record, text } from "../lib/record";
 import type {
-  ColumnDef,
   IndexDef,
   MergeFieldDef,
   ReadersDef,
@@ -157,19 +156,17 @@ export function decodeTable(value: unknown): TableDef | undefined {
   const table = record(value);
   const name = text(table?.name);
   const placement = table?.placement;
-  const columns = whole(array(table?.columns)?.map(decodeColumn));
   const indexes = whole(array(table?.indexes)?.map(decodeIndex));
   if (
     table === undefined ||
     name === undefined ||
     (placement !== "replicated" && placement !== "device") ||
-    columns === undefined ||
     indexes === undefined
   )
     return undefined;
   const merged = decodeMerged(table);
   if (merged === undefined) return undefined;
-  const decoded: TableDef = { name, placement, columns, indexes, ...merged };
+  const decoded: TableDef = { name, placement, indexes, ...merged };
   if (table.sealedFields !== undefined) {
     const sealedFields = whole(array(table.sealedFields)?.map(decodeSealedField));
     if (sealedFields === undefined) return undefined;
@@ -263,23 +260,11 @@ function decodeReaders(value: unknown): ReadersDef | undefined {
     : { field, audience, table, verified, sealer };
 }
 
-function decodeColumn(value: unknown): ColumnDef | undefined {
-  const column = record(value);
-  const name = text(column?.name);
-  const field = column?.field;
-  if (name === undefined) return undefined;
-  if (field === undefined) return { name };
-  return typeof field === "string" ? { name, field } : undefined;
-}
-
 function decodeIndex(value: unknown): IndexDef | undefined {
   const index = record(value);
   const name = text(index?.name);
   const fields = strings(index?.fields);
-  if (name === undefined || fields === undefined) return undefined;
-  if (index?.columns === undefined) return { name, fields };
-  const columns = strings(index.columns);
-  return columns === undefined ? undefined : { name, fields, columns };
+  return name === undefined || fields === undefined ? undefined : { name, fields };
 }
 
 function decodeMergeField(value: unknown): MergeFieldDef | undefined {

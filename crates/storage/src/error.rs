@@ -19,8 +19,6 @@ pub enum StorageError {
 
     InvalidIdent(String),
 
-    ReservedColumn(String),
-
     /// docs/spec/storage/layout.md, Emptied
     IncompatibleStore(String),
 
@@ -98,7 +96,6 @@ impl fmt::Display for StorageError {
             Self::Closed => f.write_str(value::Codes::embedded_closed()),
             Self::Invariant(what) => write!(f, "invariant broke: {what}"),
             Self::InvalidIdent(name) => write!(f, "invalid identifier: {name:?}"),
-            Self::ReservedColumn(name) => write!(f, "reserved column name: {name}"),
             Self::IncompatibleStore(what) => write!(f, "incompatible store: {what}"),
             Self::Layout(what) => write!(f, "store written under another layout: {what}"),
             Self::Outbox(what) => write!(f, "incompatible outbox: {what}"),
@@ -295,7 +292,6 @@ impl StorageError {
     pub const fn refuses(&self) -> bool {
         match self {
             Self::InvalidIdent(_)
-            | Self::ReservedColumn(_)
             | Self::Unsatisfiable(_)
             | Self::Rejected(_)
             | Self::Unheld(_)

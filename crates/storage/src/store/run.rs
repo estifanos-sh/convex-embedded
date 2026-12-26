@@ -2166,14 +2166,12 @@ struct Columns(Option<Vec<Option<Vec<u8>>>>);
 
 impl Columns {
     fn of(def: &crate::types::TableDef, keys: &[&str], row: &Object) -> Self {
-        let touched = def.columns.iter().any(|column| {
-            let field = column.field.as_deref().unwrap_or(&column.name);
-            keys.contains(&Data::head(field))
-        });
+        let slots = def.slots();
+        let touched = slots.iter().any(|field| keys.contains(&Data::head(field)));
         Self(touched.then(|| {
-            def.columns
+            slots
                 .iter()
-                .map(|column| column_encoded(row, column.field.as_deref().unwrap_or(&column.name)))
+                .map(|field| column_encoded(row, field))
                 .collect()
         }))
     }
@@ -2182,9 +2180,10 @@ impl Columns {
         let Some(before) = self.0 else {
             return true;
         };
-        def.columns.iter().zip(before).all(|(column, before)| {
-            column_encoded(merged, column.field.as_deref().unwrap_or(&column.name)) == before
-        })
+        def.slots()
+            .into_iter()
+            .zip(before)
+            .all(|(field, before)| column_encoded(merged, field) == before)
     }
 }
 

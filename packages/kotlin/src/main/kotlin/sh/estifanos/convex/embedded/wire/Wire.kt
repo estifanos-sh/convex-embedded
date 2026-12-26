@@ -91,9 +91,7 @@ sealed interface ReadAnswer {
   data class Failed(val failure: sh.estifanos.convex.embedded.wire.Failure) : ReadAnswer
 }
 
-data class ColumnDef(val name: String, val field: String? = null)
-
-data class IndexDef(val name: String, val fields: List<String>, val columns: List<String>? = null)
+data class IndexDef(val name: String, val fields: List<String>)
 
 data class VectorIndexDef(val name: String, val field: String, val dimensions: Long, val filters: List<String>, val staged: Boolean = false)
 
@@ -124,7 +122,7 @@ data class AudienceDef(val field: String, val table: String)
 
 data class KeyedDef(val field: String, val keyed: sh.estifanos.convex.embedded.wire.Value)
 
-data class TableDef(val name: String, val placement: sh.estifanos.convex.embedded.wire.Placement, val columns: List<sh.estifanos.convex.embedded.wire.ColumnDef>, val indexes: List<sh.estifanos.convex.embedded.wire.IndexDef>, val mergeFields: List<sh.estifanos.convex.embedded.wire.MergeFieldDef>? = null, val sealedFields: List<sh.estifanos.convex.embedded.wire.SealedFieldDef>? = null, val readers: sh.estifanos.convex.embedded.wire.ReadersDef? = null, val keyed: sh.estifanos.convex.embedded.wire.KeyedDef? = null, val audience: sh.estifanos.convex.embedded.wire.AudienceDef? = null, val scope: String? = null, val document: String? = null, val searchIndexes: List<String>? = null, val vectorIndexes: List<sh.estifanos.convex.embedded.wire.VectorIndexDef>? = null)
+data class TableDef(val name: String, val placement: sh.estifanos.convex.embedded.wire.Placement, val indexes: List<sh.estifanos.convex.embedded.wire.IndexDef>, val mergeFields: List<sh.estifanos.convex.embedded.wire.MergeFieldDef>? = null, val sealedFields: List<sh.estifanos.convex.embedded.wire.SealedFieldDef>? = null, val readers: sh.estifanos.convex.embedded.wire.ReadersDef? = null, val keyed: sh.estifanos.convex.embedded.wire.KeyedDef? = null, val audience: sh.estifanos.convex.embedded.wire.AudienceDef? = null, val scope: String? = null, val document: String? = null, val searchIndexes: List<String>? = null, val vectorIndexes: List<sh.estifanos.convex.embedded.wire.VectorIndexDef>? = null)
 
 data class Schema(val hash: String, val tables: List<sh.estifanos.convex.embedded.wire.TableDef>)
 
@@ -898,28 +896,15 @@ internal fun readReadAnswer(input: Reader): ReadAnswer {
   }
 }
 
-internal fun writeColumnDef(out: Writer, value: ColumnDef) {
-  out.str(value.name)
-  out.option(value.field) { o0 -> out.str(o0) }
-}
-
-internal fun readColumnDef(input: Reader): ColumnDef {
-  val f_name = input.str()
-  val f_field = input.option { input.str() }
-  return ColumnDef(name = f_name, field = f_field)
-}
-
 internal fun writeIndexDef(out: Writer, value: IndexDef) {
   out.str(value.name)
   out.list(value.fields) { v0 -> out.str(v0) }
-  out.option(value.columns) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
 }
 
 internal fun readIndexDef(input: Reader): IndexDef {
   val f_name = input.str()
   val f_fields = input.list { input.str() }
-  val f_columns = input.option { input.list { input.str() } }
-  return IndexDef(name = f_name, fields = f_fields, columns = f_columns)
+  return IndexDef(name = f_name, fields = f_fields)
 }
 
 internal fun writeVectorIndexDef(out: Writer, value: VectorIndexDef) {
@@ -1101,7 +1086,6 @@ internal fun readKeyedDef(input: Reader): KeyedDef {
 internal fun writeTableDef(out: Writer, value: TableDef) {
   out.str(value.name)
   writePlacement(out, value.placement)
-  out.list(value.columns) { v0 -> writeColumnDef(out, v0) }
   out.option(value.mergeFields) { o0 -> out.list(o0) { v1 -> writeMergeFieldDef(out, v1) } }
   out.option(value.sealedFields) { o0 -> out.list(o0) { v1 -> writeSealedFieldDef(out, v1) } }
   out.option(value.readers) { o0 -> writeReadersDef(out, o0) }
@@ -1117,7 +1101,6 @@ internal fun writeTableDef(out: Writer, value: TableDef) {
 internal fun readTableDef(input: Reader): TableDef {
   val f_name = input.str()
   val f_placement = readPlacement(input)
-  val f_columns = input.list { readColumnDef(input) }
   val f_mergeFields = input.option { input.list { readMergeFieldDef(input) } }
   val f_sealedFields = input.option { input.list { readSealedFieldDef(input) } }
   val f_readers = input.option { readReadersDef(input) }
@@ -1128,7 +1111,7 @@ internal fun readTableDef(input: Reader): TableDef {
   val f_indexes = input.list { readIndexDef(input) }
   val f_searchIndexes = input.option { input.list { input.str() } }
   val f_vectorIndexes = input.option { input.list { readVectorIndexDef(input) } }
-  return TableDef(name = f_name, placement = f_placement, columns = f_columns, mergeFields = f_mergeFields, sealedFields = f_sealedFields, readers = f_readers, keyed = f_keyed, audience = f_audience, scope = f_scope, document = f_document, indexes = f_indexes, searchIndexes = f_searchIndexes, vectorIndexes = f_vectorIndexes)
+  return TableDef(name = f_name, placement = f_placement, mergeFields = f_mergeFields, sealedFields = f_sealedFields, readers = f_readers, keyed = f_keyed, audience = f_audience, scope = f_scope, document = f_document, indexes = f_indexes, searchIndexes = f_searchIndexes, vectorIndexes = f_vectorIndexes)
 }
 
 internal fun writeSchema(out: Writer, value: Schema) {

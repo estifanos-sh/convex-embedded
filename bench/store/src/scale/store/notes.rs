@@ -23,7 +23,6 @@ pub fn notes() -> StoreSchema {
             std::sync::Arc::new(TableDef {
                 name: NOTES.to_owned(),
                 placement: TablePlacement::Replicated,
-                columns: Vec::new(),
                 merge_fields: Vec::new(),
                 document: None,
                 indexes: Vec::new(),

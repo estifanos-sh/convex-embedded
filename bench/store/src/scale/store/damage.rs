@@ -713,7 +713,6 @@ pub(super) fn local() -> StoreSchema {
     let notes = TableDef {
         name: NOTES.to_owned(),
         placement: TablePlacement::Device,
-        columns: Vec::new(),
         merge_fields: Vec::new(),
         document: None,
         indexes: Vec::new(),

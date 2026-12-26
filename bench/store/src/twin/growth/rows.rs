@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use storage::{
-    ColumnDef, EmbeddedStore, Holds, IndexDef, MergeFieldDef, MergeFieldKind, Rejected,
+    EmbeddedStore, Holds, IndexDef, MergeFieldDef, MergeFieldKind, Rejected,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteVerdicts, RunEffects, RunFinish, RunPush,
     RunStart, RunWrite, SettledRows, StorageError, StoreSchema, TableDef, TablePlacement, Value,
 };
@@ -46,7 +46,6 @@ fn listed() -> StoreSchema {
         tables: vec![std::sync::Arc::new(TableDef {
             name: NOTES.to_owned(),
             placement: TablePlacement::Replicated,
-            columns: Vec::new(),
             merge_fields: vec![MergeFieldDef {
                 field: "items".to_owned(),
                 kind: MergeFieldKind::List,
@@ -72,16 +71,11 @@ fn indexed() -> StoreSchema {
         tables: vec![std::sync::Arc::new(TableDef {
             name: NOTES.to_owned(),
             placement: TablePlacement::Replicated,
-            columns: vec![ColumnDef {
-                name: "text".to_owned(),
-                field: Some("text".to_owned()),
-            }],
             merge_fields: Vec::new(),
             document: None,
             indexes: vec![IndexDef {
                 name: "by_text".to_owned(),
                 fields: vec!["text".to_owned()],
-                columns: None,
             }],
             search_indexes: Vec::new(),
             vector_indexes: Vec::new(),

@@ -29,12 +29,12 @@ use crate::keyspace::marks::Mark;
 use crate::keyspace::revisions::Base;
 use crate::keyspace::table::{Entry, Table};
 use crate::types::{
-    ColValue, ColumnDef, FileMetadata, FileSeal, FileState, HostedFile, IdMap, IdMappingContent,
-    IndexDef, Lease, MergeFieldDef, MergeFieldKind, MutationStatus, Origin, OriginCursor,
-    OriginKind, OriginRecord, PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt,
-    RemotePrint, ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp, RowHead,
-    RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, ServedFile, StoreContract,
-    StoreSchema, TableDef, TablePlacement, Unreturned, UploadReceipt,
+    ColValue, FileMetadata, FileSeal, FileState, HostedFile, IdMap, IdMappingContent, IndexDef,
+    Lease, MergeFieldDef, MergeFieldKind, MutationStatus, Origin, OriginCursor, OriginKind,
+    OriginRecord, PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePrint,
+    ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp, RowHead, RowKey,
+    ScheduledFunctionKind, ScheduledJob, ScheduledState, ServedFile, StoreContract, StoreSchema,
+    TableDef, TablePlacement, Unreturned, UploadReceipt,
 };
 
 pub(super) const IDENTITY: &str = "identity";
@@ -852,43 +852,25 @@ fn table() -> TableDef {
     TableDef {
         name: TABLE.to_owned(),
         placement: TablePlacement::Replicated,
-        columns: vec![
-            ColumnDef {
-                name: "status".to_owned(),
-                field: None,
-            },
-            ColumnDef {
-                name: "parent".to_owned(),
-                field: None,
-            },
-            ColumnDef {
-                name: "labels".to_owned(),
-                field: None,
-            },
-        ],
         merge_fields: Vec::new(),
         document: Some(crate::json::text(&document())),
         indexes: vec![
             IndexDef {
                 name: "by_status".to_owned(),
                 fields: vec!["status".to_owned()],
-                columns: None,
             },
             IndexDef {
                 name: "by_parent".to_owned(),
                 fields: vec!["parent".to_owned()],
-                columns: None,
             },
             IndexDef {
                 name: "by_labels".to_owned(),
                 fields: vec!["labels".to_owned()],
-                columns: None,
             },
         ],
         search_indexes: vec![IndexDef {
             name: "search_title".to_owned(),
             fields: vec!["title".to_owned(), "status".to_owned(), "parent".to_owned()],
-            columns: None,
         }],
         vector_indexes: Vec::new(),
         staged_vectors: Vec::new(),
@@ -909,10 +891,6 @@ fn tables_declared() -> Vec<TableDef> {
             TablePlacement::Device => TableDef {
                 name: "drafts".to_owned(),
                 placement,
-                columns: vec![ColumnDef {
-                    name: "status".to_owned(),
-                    field: Some("status".to_owned()),
-                }],
                 merge_fields: field_kinds()
                     .flat_map(|kind| {
                         BRANCHES.map(|full| MergeFieldDef {
@@ -929,7 +907,6 @@ fn tables_declared() -> Vec<TableDef> {
                 indexes: vec![IndexDef {
                     name: "by_status".to_owned(),
                     fields: vec!["status".to_owned()],
-                    columns: Some(vec!["status".to_owned()]),
                 }],
                 search_indexes: Vec::new(),
                 vector_indexes: Vec::new(),
@@ -1001,7 +978,6 @@ fn revision(creation: Option<f64>) -> Vec<u8> {
 fn wide() -> TableDef {
     TableDef {
         name: "wide".to_owned(),
-        columns: Vec::new(),
         document: Some(crate::json::text(&wide_document())),
         indexes: Vec::new(),
         search_indexes: Vec::new(),

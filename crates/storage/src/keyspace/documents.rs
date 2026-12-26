@@ -35,8 +35,8 @@ const INDEX: u8 = 2;
 const SEARCH: u8 = 3;
 const VECTOR: u8 = 4;
 
-const CREATION_TIME: &str = "creation_time_ms";
-const ID: &str = "id";
+const CREATION_TIME: &str = "_creationTime";
+const ID: &str = "_id";
 
 /// docs/spec/storage/layout.md, Documents
 const MINTED: u8 = 1;
@@ -323,22 +323,23 @@ impl Layout {
     }
 
     pub(crate) fn new(def: &TableDef, document: Option<&value::Value>) -> Self {
+        let slots = def.slots();
         let indexes = def
             .indexes
             .iter()
-            .filter(|index| !index.built_in() && !Self::clustered(index.keys()))
+            .filter(|index| !index.built_in() && !Self::clustered(&index.fields))
             .map(|index| Index {
                 name: index.name.clone(),
                 columns: index
                     .physical()
                     .iter()
-                    .map(|column| match column.as_str() {
+                    .map(|field| match *field {
                         CREATION_TIME => Source::CreationTime,
                         ID => Source::Id,
                         name => Source::Column(
-                            def.columns
+                            slots
                                 .iter()
-                                .position(|declared| declared.name == name)
+                                .position(|slot| *slot == name)
                                 .unwrap_or(usize::MAX),
                         ),
                     })
@@ -417,7 +418,7 @@ impl Layout {
         if declared.built_in() {
             return Ok(Path::Ids);
         }
-        if Self::clustered(declared.keys()) {
+        if Self::clustered(&declared.fields) {
             return Ok(Path::Rows);
         }
         self.indexes

@@ -71,16 +71,13 @@ impl Data {
                     .collect::<Vec<_>>()
             });
         let mut columns: Vec<Column> = table
-            .columns
-            .iter()
+            .slots()
+            .into_iter()
             .enumerate()
-            .map(|(at, column)| {
-                let field = column.field.as_deref().unwrap_or(&column.name);
-                Column {
-                    field: Arc::from(field),
-                    at,
-                    ids: document.and_then(|document| Self::ids(document, field)),
-                }
+            .map(|(at, field)| Column {
+                field: Arc::from(field),
+                at,
+                ids: document.and_then(|document| Self::ids(document, field)),
             })
             .collect();
         columns.sort_by(|left, right| Self::head(&left.field).cmp(Self::head(&right.field)));

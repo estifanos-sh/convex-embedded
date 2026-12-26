@@ -19,7 +19,6 @@ pub(super) fn plain(name: &str, placement: TablePlacement) -> std::sync::Arc<Tab
     std::sync::Arc::new(TableDef {
         name: name.to_owned(),
         placement,
-        columns: Vec::new(),
         merge_fields: Vec::new(),
         document: None,
         indexes: Vec::new(),

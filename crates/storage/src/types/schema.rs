@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use super::{
-    ColumnDef, IndexDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement,
-    VectorIndexDef,
+    IndexDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement, VectorIndexDef,
 };
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
@@ -43,10 +42,6 @@ fn indexes(mut record: Record, indexes: &[IndexDef]) -> Record {
     record = record.count(indexes.len());
     for index in indexes {
         record = texts(record.text(&index.name), &index.fields);
-        record = match &index.columns {
-            None => record.flag(false),
-            Some(columns) => texts(record.flag(true), columns),
-        };
     }
     record
 }
@@ -57,11 +52,6 @@ fn read_indexes(values: &mut Values<'_>) -> Result<Vec<IndexDef>, StorageError> 
             Ok(IndexDef {
                 name: values.text()?,
                 fields: read_texts(values)?,
-                columns: if values.flag()? {
-                    Some(read_texts(values)?)
-                } else {
-                    None
-                },
             })
         })
         .collect()
@@ -82,11 +72,7 @@ const fn kind_tag(kind: MergeFieldKind) -> i64 {
 fn table(mut record: Record, table: &TableDef) -> Record {
     record = record
         .text(&table.name)
-        .flag(table.placement == TablePlacement::Device)
-        .count(table.columns.len());
-    for column in &table.columns {
-        record = record.text(&column.name).opt_text(column.field.as_deref());
-    }
+        .flag(table.placement == TablePlacement::Device);
     record = record.count(table.merge_fields.len());
     for field in &table.merge_fields {
         record = validator(
@@ -135,14 +121,6 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
     } else {
         TablePlacement::Replicated
     };
-    let columns = (0..values.count()?)
-        .map(|_| {
-            Ok(ColumnDef {
-                name: values.text()?,
-                field: values.opt_text()?,
-            })
-        })
-        .collect::<Result<_, StorageError>>()?;
     let merge_fields = (0..values.count()?)
         .map(|_| {
             Ok(MergeFieldDef {
@@ -167,7 +145,6 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
     Ok(TableDef {
         name,
         placement,
-        columns,
         merge_fields,
         document: values.opt_text()?,
         indexes: read_indexes(values)?,

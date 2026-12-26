@@ -3,7 +3,7 @@
 use crate::fixture::fresh;
 use std::path::Path;
 use storage::{
-    AuthoritativeRow, ColumnDef, EmbeddedStore, IndexDef, Rejection, RemoteIdMap, RemoteRowTarget,
+    AuthoritativeRow, EmbeddedStore, IndexDef, Rejection, RemoteIdMap, RemoteRowTarget,
     RemoteSettlementOutcome, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError,
     StoreSchema, TableDef, TablePlacement, Value,
 };
@@ -20,7 +20,6 @@ pub(super) fn bodied() -> StoreSchema {
     let notes = TableDef {
         name: NOTES.to_owned(),
         placement: TablePlacement::Replicated,
-        columns: Vec::new(),
         merge_fields: vec![MergeFieldDef {
             field: "body".to_owned(),
             kind: MergeFieldKind::Text,
@@ -196,14 +195,9 @@ fn indexed() -> StoreSchema {
     for table in &mut schema.tables {
         if table.name == NOTES {
             let table = std::sync::Arc::make_mut(table);
-            table.columns.push(ColumnDef {
-                name: "text".to_owned(),
-                field: Some("text".to_owned()),
-            });
             table.indexes.push(IndexDef {
                 name: "by_text".to_owned(),
                 fields: vec!["text".to_owned()],
-                columns: None,
             });
         }
     }

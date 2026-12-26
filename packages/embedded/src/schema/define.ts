@@ -842,59 +842,24 @@ function storeTable(
     }
     return { name: indexDescriptor, field: vectorField, dimensions, filters: filterFields, staged };
   });
-  const columns = new Map<string, string>();
-  const column = (field: string): string => {
-    if (field === "_id") return "id";
-    if (field === "_creationTime") return "creation_time_ms";
-    const known = columns.get(field);
-    if (known !== undefined) return known;
+  for (const field of indexes.flatMap((index) => index.fields)) {
+    if (field === "_id" || field === "_creationTime") continue;
     if (!declaresPath(document, field.split("."))) {
       throw new EmbeddedDefinitionError(
         `index field ${name}.${field} is not present in the table schema`,
       );
     }
-    const preferred = `idx_${sanitize(field)}`;
-    const taken = new Set(columns.values());
-    let named = preferred.slice(0, 64);
-    for (let suffix = 1; taken.has(named); suffix += 1) {
-      const tail = `_${suffix}`;
-      named = `${preferred.slice(0, 64 - tail.length)}${tail}`;
-    }
-    columns.set(field, named);
-    return named;
-  };
+  }
   const stored: TableDef = {
     name,
-    columns: [],
     ...(mergeFields.length === 0 ? {} : { mergeFields }),
     document,
-    indexes: indexes.map((index) => ({
-      name: index.name,
-      fields: index.fields,
-      columns: index.fields.map(column),
-    })),
+    indexes,
     ...(searchIndexes.length === 0 ? {} : { searchIndexes }),
     ...(vectorIndexes.length === 0 ? {} : { vectorIndexes }),
     placement: placement === "local" ? "device" : "replicated",
   };
-  stored.columns = [...columns].map(([field, named]) => ({ name: named, field }));
-  ensurePhysicalIdentifiers(stored);
   return stored;
-}
-
-export function ensurePhysicalIdentifiers(table: TableDef): void {
-  for (const identifier of [
-    `doc__${table.name}`,
-    ...[...table.indexes, ...(table.searchIndexes ?? [])].map(
-      (index) => `ix__${table.name}__${index.name}`,
-    ),
-  ]) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(identifier)) {
-      throw new EmbeddedDefinitionError(
-        `embedded storage physical identifier must be valid and at most 64 bytes: ${identifier}`,
-      );
-    }
-  }
 }
 
 /** {@link Stored} */
@@ -961,15 +926,4 @@ function requiredPath(validator: ValidatorJSON, path: string): string | undefine
       : nested;
   }
   return undefined;
-}
-
-function sanitize(field: string): string {
-  return (
-    field
-      .replaceAll(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
-      .replaceAll(/([a-z0-9])([A-Z])/g, "$1_$2")
-      .toLowerCase()
-      .replaceAll(/[^a-z0-9_]/g, "_")
-      .replaceAll(/^_+|_+$/g, "") || "field"
-  );
 }

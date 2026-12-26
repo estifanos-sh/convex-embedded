@@ -227,17 +227,9 @@ impl TryFrom<Schema> for storage::StoreSchema {
             let mut indexes = Vec::with_capacity(table.indexes.len());
             let mut search_indexes = Vec::new();
             for index in table.indexes {
-                if index
-                    .columns
-                    .as_ref()
-                    .is_some_and(|columns| columns.len() != index.fields.len())
-                {
-                    return Err(invalid("index storage columns"));
-                }
                 let index = storage::IndexDef {
                     name: index.name,
                     fields: index.fields,
-                    columns: index.columns,
                 };
                 if searched.contains(&index.name) {
                     search_indexes.push(index);
@@ -276,14 +268,6 @@ impl TryFrom<Schema> for storage::StoreSchema {
                     crate::Placement::Replicated => storage::TablePlacement::Replicated,
                     crate::Placement::Device => storage::TablePlacement::Device,
                 },
-                columns: table
-                    .columns
-                    .into_iter()
-                    .map(|column| storage::ColumnDef {
-                        name: column.name,
-                        field: column.field,
-                    })
-                    .collect(),
                 merge_fields,
                 document: table.document,
                 indexes,

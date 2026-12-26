@@ -285,18 +285,10 @@ enum Placed {
     After(u128),
 }
 
-/// docs/spec/storage/layout.md, Documents
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ColumnDef {
-    pub name: String,
-    pub field: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexDef {
     pub name: String,
     pub fields: Vec<String>,
-    pub columns: Option<Vec<String>>,
 }
 
 /// docs/spec/search/vector.yaml, Defined
@@ -312,7 +304,6 @@ pub struct VectorIndexDef {
 pub struct TableDef {
     pub name: String,
     pub placement: TablePlacement,
-    pub columns: Vec<ColumnDef>,
     pub merge_fields: Vec<MergeFieldDef>,
     // docs/spec/storage/layout.md, SchemaMeta
     pub document: Option<String>,
@@ -809,8 +800,6 @@ impl StoreSchema {
     }
 }
 
-const RESERVED: [&str; 4] = ["id", "identity_key", "creation_time_ms", "data"];
-
 /// docs/spec/runtime/schema.yaml, Reserved
 pub(crate) const EMBEDDED: &str = "embedded";
 
@@ -836,7 +825,6 @@ impl TableDef {
     /// docs/spec/storage/migration.md, Widened
     fn widens(&self, earlier: &Self, refused: bool) -> Result<bool, StorageError> {
         let kept = self.placement == earlier.placement
-            && self.columns == earlier.columns
             && self.merge_fields == earlier.merge_fields
             && self.indexes == earlier.indexes
             && self.search_indexes == earlier.search_indexes
@@ -869,19 +857,6 @@ impl TableDef {
     }
 
     fn decode_layout(&self) -> Result<(), StorageError> {
-        let mut columns = FxHashSet::default();
-        for column in &self.columns {
-            Ident::decode(&column.name)?;
-            if RESERVED.contains(&column.name.as_str()) {
-                return Err(StorageError::ReservedColumn(column.name.clone()));
-            }
-            if !columns.insert(column.name.as_str()) {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "duplicate column definition {}.{}",
-                    self.name, column.name
-                )));
-            }
-        }
         // docs/spec/principles.yaml, Typed
         if let Some(document) = self.document.as_deref() {
             Value::parse(document).map_err(|error| unparsed(&error))?;
@@ -913,29 +888,17 @@ impl TableDef {
                     self.name, index.name
                 )));
             }
-            let keys = index.keys();
-            if keys.is_empty() {
+            if index.fields.is_empty() {
                 return Err(StorageError::Unsatisfiable(format!(
-                    "index {}.{} has no columns",
+                    "index {}.{} has no fields",
                     self.name, index.name
                 )));
             }
             if index.name == "by_id" && !index.built_in() {
                 return Err(StorageError::Unsatisfiable(format!(
-                    "index {}.by_id must target only id",
+                    "index {}.by_id must target only _id",
                     self.name
                 )));
-            }
-            for column in keys {
-                Ident::decode(column)?;
-                if !matches!(column.as_str(), "id" | "creation_time_ms")
-                    && !columns.contains(column.as_str())
-                {
-                    return Err(StorageError::Unsatisfiable(format!(
-                        "index {}.{} references unknown column {column}",
-                        self.name, index.name
-                    )));
-                }
             }
         }
         for index in &self.search_indexes {
@@ -969,6 +932,19 @@ impl TableDef {
         Ok(())
     }
 
+    /// docs/spec/runtime/schema.yaml, Stored
+    pub(crate) fn slots(&self) -> Vec<&str> {
+        let mut slots = Vec::new();
+        for field in self.indexes.iter().flat_map(|index| &index.fields) {
+            if !matches!(field.as_str(), "_id" | "_creationTime")
+                && !slots.contains(&field.as_str())
+            {
+                slots.push(field.as_str());
+            }
+        }
+        slots
+    }
+
     pub(crate) fn commit_source<'a>(
         &self,
         options: &'a CommitOptions,
@@ -989,20 +965,16 @@ impl TableDef {
 }
 
 impl IndexDef {
-    pub(crate) fn keys(&self) -> &[String] {
-        self.columns.as_ref().unwrap_or(&self.fields)
-    }
-
     pub(crate) fn built_in(&self) -> bool {
-        self.name == "by_id" && matches!(self.keys(), [id] if id == "id")
+        self.name == "by_id" && matches!(self.fields.as_slice(), [id] if id == "_id")
     }
 
     /// docs/spec/storage/layout.md, Documents
-    pub(crate) fn physical(&self) -> Vec<String> {
-        let mut out = self.keys().to_vec();
-        for column in ["creation_time_ms", "id"] {
-            if !out.iter().any(|candidate| candidate == column) {
-                out.push(column.to_owned());
+    pub(crate) fn physical(&self) -> Vec<&str> {
+        let mut out = self.fields.iter().map(String::as_str).collect::<Vec<_>>();
+        for field in ["_creationTime", "_id"] {
+            if !out.contains(&field) {
+                out.push(field);
             }
         }
         out
@@ -1047,21 +1019,12 @@ impl<'a> Ident<'a> {
             && !bytes[0].is_ascii_digit()
             && bytes
                 .iter()
-                .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            && !KEYWORDS
-                .iter()
-                .any(|keyword| keyword.eq_ignore_ascii_case(name));
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
         valid
             .then_some(Self(name))
             .ok_or_else(|| StorageError::InvalidIdent(name.to_owned()))
     }
 }
-
-const KEYWORDS: [&str; 30] = [
-    "all", "and", "as", "by", "create", "delete", "drop", "exists", "from", "group", "if", "in",
-    "index", "insert", "into", "is", "key", "limit", "not", "null", "on", "or", "order", "primary",
-    "select", "table", "unique", "update", "values", "where",
-];
 
 #[cold]
 #[optimize(size)]

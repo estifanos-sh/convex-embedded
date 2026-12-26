@@ -437,7 +437,6 @@ impl Session<'_, '_> {
             Arc::new(TableDef {
                 name: named,
                 placement: storage::TablePlacement::Replicated,
-                columns: Vec::new(),
                 merge_fields: Vec::new(),
                 document: None,
                 indexes: Vec::new(),

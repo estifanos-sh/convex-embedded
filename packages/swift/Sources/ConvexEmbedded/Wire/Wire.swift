@@ -160,25 +160,13 @@ extension Wire {
     case failed(failure: Failure)
   }
 
-  struct ColumnDef {
-    var name: String
-    var field: String?
-
-    init(name: String, field: String? = nil) {
-      self.name = name
-      self.field = field
-    }
-  }
-
   struct IndexDef {
     var name: String
     var fields: [String]
-    var columns: [String]?
 
-    init(name: String, fields: [String], columns: [String]? = nil) {
+    init(name: String, fields: [String]) {
       self.name = name
       self.fields = fields
-      self.columns = columns
     }
   }
 
@@ -266,7 +254,6 @@ extension Wire {
   struct TableDef {
     var name: String
     var placement: Placement
-    var columns: [ColumnDef]
     var mergeFields: [MergeFieldDef]?
     var sealedFields: [SealedFieldDef]?
     var readers: ReadersDef?
@@ -278,10 +265,9 @@ extension Wire {
     var searchIndexes: [String]?
     var vectorIndexes: [VectorIndexDef]?
 
-    init(name: String, placement: Placement, columns: [ColumnDef], mergeFields: [MergeFieldDef]? = nil, sealedFields: [SealedFieldDef]? = nil, readers: ReadersDef? = nil, keyed: KeyedDef? = nil, audience: AudienceDef? = nil, scope: String? = nil, document: String? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil, vectorIndexes: [VectorIndexDef]? = nil) {
+    init(name: String, placement: Placement, mergeFields: [MergeFieldDef]? = nil, sealedFields: [SealedFieldDef]? = nil, readers: ReadersDef? = nil, keyed: KeyedDef? = nil, audience: AudienceDef? = nil, scope: String? = nil, document: String? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil, vectorIndexes: [VectorIndexDef]? = nil) {
       self.name = name
       self.placement = placement
-      self.columns = columns
       self.mergeFields = mergeFields
       self.sealedFields = sealedFields
       self.readers = readers
@@ -1611,28 +1597,15 @@ extension Wire {
     }
   }
 
-  static func writeColumnDef(_ out: Writer, _ value: ColumnDef) throws {
-    out.str(value.name)
-    try out.option(value.field) { o0 in out.str(o0) }
-  }
-
-  static func readColumnDef(_ input: Reader) throws -> ColumnDef {
-    let f_name = try input.str()
-    let f_field = try input.option { try input.str() }
-    return ColumnDef(name: f_name, field: f_field)
-  }
-
   static func writeIndexDef(_ out: Writer, _ value: IndexDef) throws {
     out.str(value.name)
     try out.list(value.fields) { v0 in out.str(v0) }
-    try out.option(value.columns) { o0 in try out.list(o0) { v1 in out.str(v1) } }
   }
 
   static func readIndexDef(_ input: Reader) throws -> IndexDef {
     let f_name = try input.str()
     let f_fields = try input.list { try input.str() }
-    let f_columns = try input.option { try input.list { try input.str() } }
-    return IndexDef(name: f_name, fields: f_fields, columns: f_columns)
+    return IndexDef(name: f_name, fields: f_fields)
   }
 
   static func writeVectorIndexDef(_ out: Writer, _ value: VectorIndexDef) throws {
@@ -1803,7 +1776,6 @@ extension Wire {
   static func writeTableDef(_ out: Writer, _ value: TableDef) throws {
     out.str(value.name)
     try Wire.writePlacement(out, value.placement)
-    try out.list(value.columns) { v0 in try Wire.writeColumnDef(out, v0) }
     try out.option(value.mergeFields) { o0 in try out.list(o0) { v1 in try Wire.writeMergeFieldDef(out, v1) } }
     try out.option(value.sealedFields) { o0 in try out.list(o0) { v1 in try Wire.writeSealedFieldDef(out, v1) } }
     try out.option(value.readers) { o0 in try Wire.writeReadersDef(out, o0) }
@@ -1819,7 +1791,6 @@ extension Wire {
   static func readTableDef(_ input: Reader) throws -> TableDef {
     let f_name = try input.str()
     let f_placement = try Wire.readPlacement(input)
-    let f_columns = try input.list { try Wire.readColumnDef(input) }
     let f_mergeFields = try input.option { try input.list { try Wire.readMergeFieldDef(input) } }
     let f_sealedFields = try input.option { try input.list { try Wire.readSealedFieldDef(input) } }
     let f_readers = try input.option { try Wire.readReadersDef(input) }
@@ -1830,7 +1801,7 @@ extension Wire {
     let f_indexes = try input.list { try Wire.readIndexDef(input) }
     let f_searchIndexes = try input.option { try input.list { try input.str() } }
     let f_vectorIndexes = try input.option { try input.list { try Wire.readVectorIndexDef(input) } }
-    return TableDef(name: f_name, placement: f_placement, columns: f_columns, mergeFields: f_mergeFields, sealedFields: f_sealedFields, readers: f_readers, keyed: f_keyed, audience: f_audience, scope: f_scope, document: f_document, indexes: f_indexes, searchIndexes: f_searchIndexes, vectorIndexes: f_vectorIndexes)
+    return TableDef(name: f_name, placement: f_placement, mergeFields: f_mergeFields, sealedFields: f_sealedFields, readers: f_readers, keyed: f_keyed, audience: f_audience, scope: f_scope, document: f_document, indexes: f_indexes, searchIndexes: f_searchIndexes, vectorIndexes: f_vectorIndexes)
   }
 
   static func writeSchema(_ out: Writer, _ value: Schema) throws {
