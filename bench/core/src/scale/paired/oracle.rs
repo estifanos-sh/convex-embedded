@@ -11113,8 +11113,8 @@ impl Rooms {
         // partition's next session (docs/spec/sync/auth/partitions.yaml, Unpushed;
         // docs/spec/storage/outbox.md, Live).
         let mut parted = BTreeSet::new();
-        // The pages whose refused create their maker keeps, with that maker: gone at the
-        // deployment, its view answers null as Convex's read of a missing row does (Principle 5).
+        // The pages whose refused create their maker keeps: gone at the deployment, a view of one
+        // answers null as Convex's read of a missing row does (Principle 5).
         let mut kept_refused = BTreeSet::new();
         let refused: BTreeSet<String> = if unheld.is_empty() {
             BTreeSet::new()
@@ -11154,7 +11154,7 @@ impl Rooms {
                 .is_some_and(|expelled| expelled.space == space);
             if self.refused_kept(&lists, by, "pages", &id) {
                 kept += 1;
-                kept_refused.insert((page, by));
+                kept_refused.insert(page);
             } else if newest.map_or(expelled && pushed, |newest| rejected(&newest).is_some()) {
                 kept += 1;
             }
@@ -11776,7 +11776,7 @@ impl Rooms {
                 if made.views[at].is_none()
                     || made.bin != Bin::Out
                     || parted.contains(&page)
-                    || kept_refused.contains(&(page, at))
+                    || kept_refused.contains(&page)
                     || foreign
                     || self.removed[at]
                         .as_ref()
@@ -12307,7 +12307,7 @@ impl Rooms {
     /// another client as envelopes, so its pages are held by **lost** and **online**.
     fn copied(
         &mut self,
-        kept_refused: &BTreeSet<(usize, usize)>,
+        kept_refused: &BTreeSet<usize>,
         parted: &BTreeSet<usize>,
     ) -> Result<(), String> {
         for page in 0..self.pages.len() {
@@ -12332,7 +12332,7 @@ impl Rooms {
                 // A missing create its maker keeps refused never landed, so no other client
                 // reads its page; its space still answers alike (docs/spec/mutations/revisions.yaml,
                 // Refused).
-                let created = !kept_refused.contains(&(page, at));
+                let created = !kept_refused.contains(&page);
                 let asked = [
                     (created.then_some(get), "pages:get", object(&[("id", id)])),
                     (
