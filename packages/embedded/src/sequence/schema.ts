@@ -5,7 +5,7 @@ import type { Path, Step } from "./op";
 import { valueField, valueObject } from "./values";
 import type { Unwritten, Composed } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Removed } from "../../../../docs/spec/fields/log.yaml";
-import type { Assigned, Holds } from "../../../../docs/spec/fields/merge.yaml";
+import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 
 export type Kind =
   | { readonly kind: "text" }
@@ -77,30 +77,6 @@ export function unnamedValue(kind: Kind, value: Value | undefined): boolean {
 
 export function itemKind(kind: Kind): Kind | undefined {
   return kind.kind === "list" || kind.kind === "tree" ? kind.item : undefined;
-}
-
-function enteredKind(kind: Kind): boolean {
-  switch (kind.kind) {
-    case "count":
-    case "set":
-    case "cell":
-      return true;
-    case "map":
-      return kind.fields.every(([, inner]) => enteredKind(inner));
-    default:
-      return false;
-  }
-}
-
-/** {@link Holds} */
-export function keyedItem(item: Kind): boolean {
-  return (
-    item.kind === "value" ||
-    (item.kind === "map" &&
-      item.fields.every(
-        ([, inner]) => enteredKind(inner) || inner.kind === "text" || inner.kind === "rich",
-      ))
-  );
 }
 
 export function plainKind(kind: Kind | undefined): boolean {

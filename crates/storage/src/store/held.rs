@@ -578,21 +578,7 @@ impl Holds {
 /// docs/spec/fields/merge.yaml, Holds
 #[must_use]
 pub(super) fn holds(kind: &Kind) -> bool {
-    !matches!(kind, Kind::Cell | Kind::Value) && keyed(kind)
-}
-
-fn keyed(kind: &Kind) -> bool {
-    match kind {
-        Kind::List(item) | Kind::Tree(item) => match &**item {
-            Kind::Value => true,
-            Kind::Map(fields) => fields
-                .iter()
-                .all(|(_, inner)| inner.entries() || matches!(inner, Kind::Text | Kind::Rich)),
-            _ => false,
-        },
-        Kind::Map(fields) => fields.iter().all(|(_, inner)| keyed(inner)),
-        Kind::Text | Kind::Rich | Kind::Set | Kind::Count | Kind::Cell | Kind::Value => true,
-    }
+    !matches!(kind, Kind::Cell | Kind::Value)
 }
 
 impl MergeFieldDef {

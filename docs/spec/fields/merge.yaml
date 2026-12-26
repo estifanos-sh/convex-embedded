@@ -505,10 +505,8 @@ Unlogged:
 
 Holds:
   rule: >-
-    A field is held when the chunk core keys every container its kind declares: a text, a rich
-    text, a set, a count, a list or tree whose item is a plain value or an object whose declared keys are texts,
-    rich texts, counts, sets, cells and maps of the last three, or a map whose fields are cells, values or such
-    kinds, on both sides by one test of the kind; every other field is the field log's. An item's text or rich
+    Every collaborative field is held, the containers its items nest at any depth with it, on both
+    sides by one test of the kind. An item's text or rich
     text is a container of its own (fields/kinds.yaml, Composed). An object item holds its other declared keys as its own entries,
     spelled in its list chunk after its value and folded by the keyed law a keyed container's
     entries are, their framed floors beside them (fields/kinds.yaml, Values), so a write of one item
