@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
+import type * as esbuild from "esbuild";
+import type { Metafile, OnResolveResult, PluginBuild } from "esbuild";
 
 import { record } from "../lib/record";
 import { encodeAnalysis } from "../schema/analysis";
@@ -38,58 +40,6 @@ type WorkerResult = { file: string; module: EvaluatedModule } | { file: string; 
 interface Entry {
   file: string;
   url: string;
-}
-
-interface ResolveArgs {
-  path: string;
-  importer: string;
-  resolveDir: string;
-  kind: string;
-  pluginData?: unknown;
-}
-
-type ResolveResult = { path: string; external?: boolean; namespace?: string };
-
-interface PluginBuild {
-  onResolve(
-    options: { filter: RegExp },
-    callback: (args: ResolveArgs) => Promise<ResolveResult | undefined>,
-  ): void;
-  onLoad(
-    options: { filter: RegExp; namespace: string },
-    callback: () => { contents: string; loader: "js"; resolveDir?: string },
-  ): void;
-  resolve(
-    specifier: string,
-    options: { kind: string; pluginData: unknown; resolveDir: string },
-  ): Promise<{ path: string; errors: readonly unknown[] }>;
-}
-
-interface Metafile {
-  inputs: Record<string, { format?: string }>;
-  outputs: Record<string, { entryPoint?: string }>;
-}
-
-/** {@link Evaluated} */
-interface Esbuild {
-  build(options: {
-    absWorkingDir: string;
-    bundle: true;
-    conditions: string[];
-    define: Record<string, string>;
-    entryPoints: string[];
-    format: "esm";
-    logLevel: "silent";
-    mainFields: string[];
-    metafile: true;
-    outbase: string;
-    outdir: string;
-    platform: "node";
-    plugins: Array<{ name: string; setup(build: PluginBuild): void }>;
-    splitting: boolean;
-    target: "esnext";
-    write: boolean;
-  }): Promise<{ metafile: Metafile }>;
 }
 
 const CONTRACT = "convex-embedded-contract";
@@ -174,7 +124,7 @@ export class Evaluator {
   readonly modules = new Map<string, EvaluatedModule>();
   /** {@link Evaluated} */
   readonly failures = new Map<string, string>();
-  private readonly esbuild: Esbuild;
+  private readonly esbuild: typeof esbuild;
   private readonly realRoot: string;
   /** {@link Evaluated} */
   private readonly nested = {};
@@ -211,7 +161,7 @@ export class Evaluator {
   }
 
   /** {@link Evaluated} */
-  private static esbuild(root: string): Esbuild {
+  private static esbuild(root: string): typeof esbuild {
     const { createRequire } = nodeModule();
     for (const from of [path.join(root, "package.json"), fileURLToPath(import.meta.url)]) {
       try {
@@ -366,7 +316,7 @@ export const { replicated, revisions } = new Module({
 }
 
 /** {@link Evaluated} */
-function source(file: string): ResolveResult {
+function source(file: string): OnResolveResult {
   return file.includes(NODE_MODULES)
     ? { external: true, path: pathToFileURL(file).href }
     : { path: file };
