@@ -17,6 +17,7 @@ import { scalarUnit } from "../../sequence/chunk/scalars";
 import { equalValues, valueObject } from "../../sequence/values";
 import type { Container } from "./container";
 import { Draft, type Folded, type Stood } from "./draft";
+import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Named } from "../../../../../docs/spec/fields/log.yaml";
 import type { Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
 
@@ -101,6 +102,8 @@ export class Part {
       folded.valued,
       folded.applied.dropped,
     );
+    /** {@link Composed} */
+    for (const map of folded.maps) this.maps.insert(map);
     this.#draft = this.#open();
     return folded;
   }
