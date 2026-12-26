@@ -65,8 +65,8 @@ impl Containers {
         self.sequence += 1;
         record.sequence = self.sequence;
         self.spell_unindexed(&mut record.edits);
-        self.hold_edits(&record)?;
         self.fresh()?;
+        self.hold_edits(&record)?;
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
         let folded = self.fold_into(
