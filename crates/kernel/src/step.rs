@@ -700,7 +700,11 @@ impl Core {
                         now,
                         (&core.store, step),
                         &core.slot,
-                        core.replication.runtime(),
+                        // docs/spec/runtime/kernel.yaml, Listened
+                        core.replication.runtime().map(|(contract, named)| {
+                            let installed = core.handlers.as_ref().map(|pack| pack.hashes().0);
+                            (contract, installed.unwrap_or(named))
+                        }),
                         (
                             &mut core.outbox,
                             core.client.active().and_then(crate::client::Client::paged),
