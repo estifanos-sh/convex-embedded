@@ -29,6 +29,10 @@
     "packages/embedded/src/contract/calls.ts",
     "packages/embedded/src/contract/push.ts",
     "packages/embedded/src/contract/envelopes.ts",
+    "packages/embedded/src/contract/read.ts",
+    "packages/embedded/src/contract/write.ts",
+    "packages/embedded/src/lib/read.ts",
+    "packages/embedded/src/lib/write.ts",
     "packages/embedded/src/contract/seal.ts",
     "packages/embedded/src/lib/sealed.ts",
     "packages/embedded/src/contract/limits.ts",
@@ -98,6 +102,8 @@
       "packages/embedded/src/lib/sealed.ts",
       "packages/embedded/src/native/contract.ts",
       "packages/embedded/src/lib/envelopes.ts",
+      "packages/embedded/src/lib/read.ts",
+      "packages/embedded/src/lib/write.ts",
       "packages/embedded/src/storage/call.ts",
       "packages/embedded/src/storage/contract.ts"
     ]

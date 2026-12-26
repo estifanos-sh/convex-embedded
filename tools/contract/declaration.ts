@@ -48,6 +48,14 @@ const envelopes = (data: Json) => {
   return { exchange, requests: roots[0], answers: roots[1] };
 };
 
+const transport = (data: Json) => {
+  const exchange = Exchange.decode({ types: data.types, operations: {} });
+  if (exchange === undefined || !Array.isArray(data.roots)) return undefined;
+  const declared = new Set(exchange.shapes.map((shape) => shape.name));
+  const roots = data.roots.map(String);
+  return roots.every((name: string) => declared.has(name)) ? { exchange, roots } : undefined;
+};
+
 const surface = (surface: Json): boolean => {
   if (Object.entries(ENDPOINTS).some(([name, value]) => surface.endpoints[name] !== value)) {
     return false;
@@ -94,6 +102,8 @@ export class Declaration {
         refusals: await load("ADMISSION_CODES", "../lib/refusal.ts"),
         reach: await load("REACH", "./reach.ts"),
         envelope: await load("ENVELOPE_DECLARATION", "./envelopes.ts"),
+        read: await load("READ_DECLARATION", "./read.ts"),
+        write: await load("WRITE_DECLARATION", "./write.ts"),
       }),
     );
     if (typeof data.surface === "object" && data.surface !== null) {
@@ -136,7 +146,9 @@ export class Declaration {
         Digests.decode(data.digest) !== undefined &&
         Exchange.decode(data.binding) !== undefined &&
         Object.keys(RECORDS).every((name) => codec(data[name]) !== undefined) &&
-        envelopes(data.envelope) !== undefined;
+        envelopes(data.envelope) !== undefined &&
+        transport(data.read) !== undefined &&
+        transport(data.write) !== undefined;
       return valid ? new Declaration(data) : undefined;
     } catch {
       return undefined;
@@ -180,6 +192,13 @@ export class Declaration {
       if (binding === undefined) throw new Error(`${PATH}: not a valid ${name} declaration`);
       return [name, binding];
     });
+  }
+
+  /** The declared read or write transport: its types and its messages. */
+  transport(name: "read" | "write") {
+    const declared = transport(this.data[name]);
+    if (declared === undefined) throw new Error(`${PATH}: not a valid ${name} declaration`);
+    return declared;
   }
 
   /** The declared envelopes: their types, and those a device writes and reads. */

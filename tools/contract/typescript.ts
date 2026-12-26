@@ -69,6 +69,8 @@ const READ: Record<string, string> = {
 };
 const VALIDATORS: Record<string, string> = {
   str: "v.string()",
+  id: "v.string()",
+  u32: "v.number()",
   bytes: "v.bytes()",
   bool: "v.boolean()",
   true: "v.literal(true)",

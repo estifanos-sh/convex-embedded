@@ -28,6 +28,8 @@ export const FILES = {
   "host.h": "crates/host/include/convex_embedded_host.h",
   "envelope.rs": "crates/remote/src/envelope.rs",
   "envelopes.ts": "packages/embedded/src/lib/envelopes.ts",
+  "read.ts": "packages/embedded/src/lib/read.ts",
+  "write.ts": "packages/embedded/src/lib/write.ts",
   "call.ts": "packages/embedded/src/storage/call.ts",
   "sealed.ts": "packages/embedded/src/lib/sealed.ts",
   "wire.ts": "packages/embedded/src/contract/generated.ts",
@@ -197,6 +199,10 @@ const render = (
     envelopes.exchange,
     HEADER,
   ).validators([...envelopes.requests, ...envelopes.answers]);
+  for (const name of ["read", "write"] as const) {
+    const { exchange, roots } = declaration.transport(name);
+    outputs[join(root, FILES[`${name}.ts`])] = new TypeScript(exchange, HEADER).validators(roots);
+  }
   for (const [name, record] of declaration.records)
     if (name === "seal")
       outputs[join(root, FILES["sealed.ts"])] = new TypeScript(record, HEADER).record();
