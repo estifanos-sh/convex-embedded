@@ -31,15 +31,6 @@ impl Kind {
     }
 
     #[must_use]
-    pub fn entries(&self) -> bool {
-        match self {
-            Self::Count | Self::Set | Self::Cell => true,
-            Self::Map(fields) => fields.iter().all(|(_, inner)| inner.entries()),
-            Self::Text | Self::Rich | Self::List(_) | Self::Tree(_) | Self::Value => false,
-        }
-    }
-
-    #[must_use]
     pub const fn tag(&self) -> u8 {
         match self {
             Self::Text => 0x01,
