@@ -9306,7 +9306,18 @@ impl Rooms {
                         .push(("called", format!("{found}\n  its arguments {args:?}")));
                     continue;
                 }
-                let excused = credit.is_some();
+                // A call naming the local id of a row the deployment refused to insert is refused by
+                // its device, never sent (docs/spec/runtime/kernel.yaml, Mapped).
+                let orphaned = named.is_none()
+                    && held.1.as_deref() == Some("EMBEDDED_DEPENDENCY_FAILED")
+                    && pushes
+                        .values()
+                        .any(|record| record["path"] == "pages:create")
+                    && args
+                        .and_then(|args| args.get("page"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|page| page.starts_with("pages|"));
+                let excused = credit.is_some() || orphaned;
                 if !excused && named.as_ref() != Some(&held) || !kept.insert(mutation.clone()) {
                     self.failed.push((
                         "called",
