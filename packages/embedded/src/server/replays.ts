@@ -328,12 +328,16 @@ export class Replays {
   async #crossed(capture: Recorder, authored: unknown): Promise<void> {
     const args = typeof authored === "object" && authored !== null ? Object.values(authored) : [];
     const { kinds } = this.mutation.installation;
-    for (const { table, id, field, value } of await capture.ledger.merged())
-      if (kinds.get(table)?.get(field)?.kind !== "count" && args.some((a) => equalValues(a, value)))
-        throw hostedError(
-          "EMBEDDED_REJECTED",
-          `${table}.${field} of ${id} was written from a state its device no longer holds.`,
-        );
+    for (const { table, id, field, value } of await capture.ledger.merged()) {
+      if (kinds.get(table)?.get(field)?.kind === "count") continue;
+      if (!args.some((a) => equalValues(a, value))) continue;
+      const held = await capture.base(table, id);
+      if (held !== null && equalValues(fieldValue(held, field), value)) continue;
+      throw hostedError(
+        "EMBEDDED_REJECTED",
+        `${table}.${field} of ${id} was written from a state its device no longer holds.`,
+      );
+    }
   }
 
   async joined(ctx: Ctx, authored: unknown, join: Join, opened: Opened): Promise<Joined> {
