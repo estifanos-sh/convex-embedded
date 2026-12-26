@@ -169,8 +169,9 @@ Restart:
     its replayed push (storage/outbox.md, Reconcile) names the call crossed, save one it already ran, whose receipt answers (storage/outbox.md,
     Twice); a crossed call that writes no held field, or writes one a value it made, runs as any
     call does. Neither refuses a count: its write is the difference from what the run read, and a
-    first increment equals the argument it was built from. Nor is a
-    write that leaves the field as its row holds it refused, by either, for it takes nothing out. A version is
+    first increment equals the argument it was built from. A write equal to an argument is refused
+    where it leaves the field as its row holds it too, or the refusal would answer whether a guess
+    is the field's value (principles.Authorization). A version is
     read from a token, or from the field in the transaction that uses it, and no caller keeps one
     across a reopen. One fact of a held field's view survives it too: while the view waits filed
     unrendered, the sequence its document shows, kept beside the field's state in an entry of its

@@ -320,8 +320,6 @@ export class Replays {
     for (const { table, id, field, value } of await capture.ledger.merged()) {
       if (kinds.get(table)?.get(field)?.kind === "count") continue;
       if (!args.some((a) => equalValues(a, value))) continue;
-      const held = await capture.base(table, id);
-      if (held !== null && equalValues(fieldValue(held, field), value)) continue;
       throw hostedError(
         "EMBEDDED_REJECTED",
         `${table}.${field} of ${id} was written from a state its device no longer holds.`,
