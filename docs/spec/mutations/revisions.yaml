@@ -179,6 +179,14 @@ Stored:
     short of 1 MiB.
   from: [principles.NoLoss, principles.Typed, runtime/limits/documents.Document]
 
+Linked:
+  rule: >-
+    The deployment names a linked row that its revised row's pairs do not (fields/lineage.yaml,
+    Inline), and its run holds no lineage of, by reading it, one index range of the transaction's
+    4,096 each, which the device's run does not count: a revision of a row naming that many is
+    refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, writing nothing.
+  from: [Content, principles.Convex, runtime/limits/transactions.Convex]
+
 Replicas:
   rule: >-
     A deployment revision replicates like a row, whoever wrote it: a page reading a row's revisions
