@@ -4,6 +4,7 @@ import { ConvexError, type Value as ConvexValue } from "convex/values";
 import { validateJson, worded } from "../client/validate";
 import { Value } from "../client/value";
 import { Mentions } from "../component/sequenced/mentions";
+import { answeredLists } from "../component/sequenced/answers";
 import { Overrun } from "../component/overrun";
 import { ReplicaId } from "../component/replicaid";
 import { ReplicaName } from "../component/replicaname";
@@ -173,7 +174,7 @@ export class Replay {
       }));
     };
     const run = await this.#ran(served, record, pushed, authored, unbound);
-    const { fields, hosted, housed, images } = await this.#fields(run, record);
+    const { fields, hosted, housed, images, gone } = await this.#fields(run, record);
     const { ran, taken } = run;
     const members = ran.inserts.some(({ table }) =>
       this.mutation.installation.memberships.has(table),
@@ -190,6 +191,7 @@ export class Replay {
       schedules: ran.schedules.map((id, ordinal) => ({ ordinal, id })),
       uploads: ran.uploads.map((url, ordinal) => ({ ordinal, url })),
       revisions: ran.revisions,
+      ...(gone.length === 0 ? {} : { gone }),
     };
     const units = ran.room?.units ?? [];
     const crossed: PushedRecord = {
@@ -254,9 +256,7 @@ export class Replay {
     const landed = Paged.decode(answered.landed);
     return {
       ...(taken.length === 0 ? {} : { ids: Paged.encode(Taken.decode(effects.inserts)) }),
-      ...(effects.schedules.length === 0 ? {} : { schedules: effects.schedules }),
-      ...(effects.uploads.length === 0 ? {} : { uploads: effects.uploads }),
-      ...(effects.revisions.length === 0 ? {} : { revisions: effects.revisions }),
+      ...answeredLists(effects),
       stamp: answered.stamp,
       ...(answered.seat === undefined ? {} : { seat: answered.seat }),
       ...(landed.length === 0 ? {} : { chunks: answered.landed }),
@@ -408,7 +408,13 @@ export class Replay {
   async #fields(
     { writer, args, bound, ran, taken }: Run,
     record: WriteRecord,
-  ): Promise<{ fields: NamedWrite[]; hosted: HeldWrite[]; housed: Housed[]; images: Image[] }> {
+  ): Promise<{
+    fields: NamedWrite[];
+    hosted: HeldWrite[];
+    housed: Housed[];
+    images: Image[];
+    gone: NonNullable<PushedRecord["effects"]["gone"]>;
+  }> {
     const { installation } = this.mutation;
     const sent = Paged.decode(record.held ?? []);
     for (const { table, rowId, name, field } of sent)
@@ -436,7 +442,8 @@ export class Replay {
     const read = new Rows<Seen | null>();
     const housed: Housed[] = [];
     const images = new Rows<Image>();
-    for (const entry of named) {
+    const gone = new Rows<true>();
+    for (const [at, entry] of named.entries()) {
       const { table, rowId, name } = entry;
       const kind = installation.kinds.get(table)?.get(name);
       const held = HeldKind.decode(kind);
@@ -461,10 +468,10 @@ export class Replay {
           ? entry.argument
           : undefined;
       const argument = passed === undefined ? undefined : bound[passed];
-      /** docs/spec/mutations/revisions.yaml, Displaced; docs/spec/fields/log.yaml, Collected */
+      /** docs/spec/mutations/revisions.yaml, Unwritten; docs/spec/fields/log.yaml, Collected */
       if (seen === null) {
-        if (entry.born) continue;
-        throw hostedError("EMBEDDED_REJECTED", `a held field refused (gone ${table}.${name})`);
+        if (!entry.born) gone.set(table, sent[at]?.rowId ?? rowId, true);
+        continue;
       }
       const { row, room } = seen;
       const entered = entryOf(row, name);
@@ -530,7 +537,13 @@ export class Replay {
       if (stored !== null && images.get(table, rowId) === undefined)
         images.set(table, rowId, this.#image(table, rowId, stored));
     }
-    return { fields, hosted, housed, images: [...images.entries()].map(([, , image]) => image) };
+    return {
+      fields,
+      hosted,
+      housed,
+      images: [...images.entries()].map(([, , image]) => image),
+      gone: [...gone.entries()].map(([table, rowId]) => ({ table, rowId })),
+    };
   }
 
   /** docs/spec/mutations/revisions.yaml, Displaced, Scope */

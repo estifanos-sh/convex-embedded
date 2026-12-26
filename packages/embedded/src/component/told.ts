@@ -42,7 +42,7 @@ export class Told {
 
   static #filed(this: void, { error, effects = {} }: Answered): Filed {
     if (error !== undefined) return { kind: "refused", error };
-    const { inserts, schedules, uploads, revisions } = effects;
+    const { inserts, schedules, uploads, revisions, gone } = effects;
     return {
       kind: "applied",
       receipt: {
@@ -50,6 +50,7 @@ export class Told {
         ...(schedules === undefined ? {} : { schedules }),
         ...(uploads === undefined ? {} : { uploads }),
         ...(revisions === undefined ? {} : { revisions }),
+        ...(gone === undefined ? {} : { gone }),
       },
     };
   }

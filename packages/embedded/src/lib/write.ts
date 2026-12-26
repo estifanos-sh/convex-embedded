@@ -337,6 +337,7 @@ export const receiptValidator = () =>
     revisions: v.optional(v.array(revisedValidator())),
     stamp: v.optional(v.number()),
     reminted: v.optional(v.array(remintedValidator())),
+    gone: v.optional(v.array(goneValidator())),
   });
 export type Receipt = Infer<ReturnType<typeof receiptValidator>>;
 
@@ -417,6 +418,7 @@ export const wroteValidator = () =>
     revisions: v.optional(v.array(revisedValidator())),
     stamp: v.optional(v.number()),
     reminted: v.optional(v.array(remintedValidator())),
+    gone: v.optional(v.array(goneValidator())),
     readyThrough: v.optional(v.number()),
     seat: v.optional(v.string()),
     chunks: v.optional(v.array(v.array(landedValidator()))),
@@ -428,6 +430,8 @@ export const resealValidator = () =>
 
 export const removalValidator = () =>
   v.object({ members: v.string(), member: v.string(), row: v.string(), user: v.string() });
+
+export const goneValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
 export const thrownValidator = () =>
   v.union(

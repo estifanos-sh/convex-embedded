@@ -61,6 +61,8 @@ pub struct Receipt {
     pub revisions: Vec<(u32, String)>,
     pub stamp: Option<u64>,
     pub reminted: Vec<Reminted>,
+    /// docs/spec/mutations/revisions.yaml, Unwritten
+    pub gone: Vec<(String, String)>,
 }
 
 /// docs/spec/mutations/admission.yaml, Reminted

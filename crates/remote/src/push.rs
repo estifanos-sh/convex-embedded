@@ -1078,13 +1078,14 @@ impl Reseal {
 pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
 
 /// docs/spec/sync/push.yaml, Answered
-const RECEIPT: [&str; 6] = [
+const RECEIPT: [&str; 7] = [
     "ids",
     "schedules",
     "uploads",
     "revisions",
     "stamp",
     "reminted",
+    "gone",
 ];
 
 /// docs/spec/mutations/admission.yaml, Resend
@@ -1107,6 +1108,13 @@ fn receipt(wire: &Spans<'_>) -> RemoteResult<Receipt> {
         reminted: match wire.listed("reminted")? {
             None => Vec::new(),
             Some(fields) => each(fields, reminted)?,
+        },
+        gone: match wire.listed("gone")? {
+            None => Vec::new(),
+            Some(rows) => each(rows, |row| {
+                let row = Spans::exact(row, "gone row", &["table", "rowId"])?;
+                Ok((row.string("table")?, row.string("rowId")?))
+            })?,
         },
     })
 }

@@ -1167,6 +1167,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | {
                       kind: "applied";
                       receipt: {
+                        gone?: Array<{ rowId: string; table: string }>;
                         ids?: Array<Array<string | null>>;
                         reminted?: Array<{
                           field: string;
@@ -1344,6 +1345,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             counter: number;
             declined?: true;
             effects: {
+              gone?: Array<{ rowId: string; table: string }>;
               inserts: string;
               revisions: Array<{ ordinal: number; revId: string }>;
               schedules: Array<{ id: string; ordinal: number }>;

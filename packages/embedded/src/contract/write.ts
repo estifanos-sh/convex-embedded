@@ -37,6 +37,8 @@ const RECEIPT = {
   revisions: "Revised[]?",
   stamp: "f64?",
   reminted: "Reminted[]?",
+  // docs/spec/mutations/revisions.yaml, Unwritten
+  gone: "Gone[]?",
 } as const;
 
 /** {@link Wire} */
@@ -266,6 +268,8 @@ export const WRITE_DECLARATION = {
     Reseal: { fields: { handle: "bytes", generation: "u32", row: "str" } },
     // docs/spec/sync/keys.yaml, Told
     Removal: { fields: { members: "str", member: "str", row: "str", user: "str" } },
+    // docs/spec/mutations/revisions.yaml, Unwritten
+    Gone: { fields: { table: "str", rowId: "id" } },
     Thrown: {
       tag: "kind",
       variants: {

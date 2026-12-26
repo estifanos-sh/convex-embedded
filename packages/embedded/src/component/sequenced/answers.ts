@@ -31,6 +31,8 @@ export const effectsValidator = () =>
     schedules: v.array(v.object({ ordinal: v.number(), id: v.string() })),
     uploads: v.array(v.object({ ordinal: v.number(), url: v.string() })),
     revisions: v.array(v.object({ ordinal: v.number(), revId: v.string() })),
+    /** docs/spec/mutations/revisions.yaml, Unwritten */
+    gone: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
   });
 export type Effects = Infer<ReturnType<typeof effectsValidator>>;
 
@@ -41,8 +43,19 @@ export const answeredEffectsValidator = () =>
     schedules: v.optional(effectsValidator().fields.schedules),
     uploads: v.optional(effectsValidator().fields.uploads),
     revisions: v.optional(effectsValidator().fields.revisions),
+    gone: effectsValidator().fields.gone,
   });
 export type AnsweredEffects = Infer<ReturnType<typeof answeredEffectsValidator>>;
+
+/** {@link AnsweredPush} */
+export function answeredLists({ schedules, uploads, revisions, gone }: Effects) {
+  return {
+    ...(schedules.length === 0 ? {} : { schedules }),
+    ...(uploads.length === 0 ? {} : { uploads }),
+    ...(revisions.length === 0 ? {} : { revisions }),
+    ...(gone === undefined ? {} : { gone }),
+  };
+}
 
 /** {@link Epoch} */
 export const epochValidator = () => v.union(v.string(), v.null());

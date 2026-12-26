@@ -15,7 +15,7 @@ use crate::store::refs::Settled as Named;
 use crate::store::revision::{Archive, Images, Left, Refused, Written};
 use crate::types::write::{Failure, Receipt, Record, Settled, Unreleased, WriteOutcome};
 use crate::types::{
-    Answered, CommitSeq, IdMap, IdMappingContent, OriginKind, REVISIONS, Released,
+    Answered, CommitSeq, IdMap, IdMappingContent, OriginKind, REVISIONS, Rejection, Released,
     RetainedRevision, RowChangeOp,
 };
 
@@ -64,6 +64,9 @@ impl Writes<'_, '_> {
                 )?;
             }
             WriteOutcome::Applied { at, receipt } => {
+                if !receipt.gone.is_empty() {
+                    settled.kept = self.unwritten(seq, &record, &receipt.gone, now_ms)?;
+                }
                 let docs = self.apply(seq, &record, &receipt, (now_ms, &mut moved))?;
                 self.respell(&record, &receipt, &mut settled)?;
                 applied.clone_from(&docs);
@@ -366,6 +369,37 @@ impl Writes<'_, '_> {
             keys.remove::<PendingWrites>(&(partition, seq));
             Ok(())
         })
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Unwritten
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn unwritten(
+        &self,
+        seq: CommitSeq,
+        record: &Record,
+        gone: &[(String, String)],
+        now_ms: i64,
+    ) -> Result<Vec<RetainedRevision>, StorageError> {
+        let mut record = record.clone();
+        self.whole(&mut record.push)?;
+        let rows = (gone.iter())
+            .map(|(table, id)| {
+                let local = self.txn.local_id_for_server(table, id)?;
+                Ok((table.as_str(), local.unwrap_or_else(|| id.clone())))
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        (record.push.after_images).retain(|image| {
+            let (table, id) = image.row();
+            rows.iter().any(|(gone, row)| *gone == table && row == id)
+        });
+        let failure = Failure {
+            rejection: Rejection::Rejected,
+            reason: None,
+            data: None,
+        };
+        self.archive(seq, &record, (&failure, &Left::default()), now_ms)
     }
 
     /// docs/spec/mutations/revisions.yaml, Refused, Archive

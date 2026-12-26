@@ -8,15 +8,16 @@ import { ReplicaName } from "../replicaname";
 import { first } from "../first";
 import { Stamp } from "../stamp";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
-import type {
-  Admission,
-  Answered,
-  AnsweredEffects,
-  Effects,
-  Receipt,
-  Refused,
-  Settled,
-  Caller,
+import {
+  answeredLists,
+  type Admission,
+  type Answered,
+  type AnsweredEffects,
+  type Effects,
+  type Receipt,
+  type Refused,
+  type Settled,
+  type Caller,
 } from "./answers";
 import { Hex } from "../../lib/digest";
 import { Ancestry, type Move } from "./ancestry";
@@ -441,9 +442,7 @@ export class Replicas {
     if (effects === undefined) return {};
     const answered: AnsweredEffects = {
       ...(effects.inserts.length === 0 ? {} : { inserts: effects.inserts }),
-      ...(effects.schedules.length === 0 ? {} : { schedules: effects.schedules }),
-      ...(effects.uploads.length === 0 ? {} : { uploads: effects.uploads }),
-      ...(effects.revisions.length === 0 ? {} : { revisions: effects.revisions }),
+      ...answeredLists(effects),
     };
     return Object.keys(answered).length === 0 ? {} : { effects: answered };
   }

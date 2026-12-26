@@ -34,9 +34,7 @@ Displaced:
     apply (principles.Authorization), and the push's answer says nothing of it. A row the record
     inserted keeps none, nothing standing under it. Its `mutationId` is the record's counter and its
     `createdAt` the record's time; a row too large to keep refuses the record `limitExceeded`,
-    writing nothing (principles.Typed). A record editing a held field of a row gone before its push
-    keeps none here and is refused (fields/merge.yaml, Refused): the deployment no longer knows the
-    row's scope, so the device, which does, keeps what it wrote (Archive, Scope).
+    writing nothing (principles.Typed). A row gone before the push keeps none here (Unwritten).
   from:
     [
       principles.NoLoss,
@@ -45,6 +43,16 @@ Displaced:
       fields/merge.Head,
       fields/log.Prepared,
     ]
+
+Unwritten:
+  rule: >-
+    A record the deployment applies whose edit of a held field meets its row gone, deleted before
+    the push and not by its run, writes nothing to it and commits everything else, as Convex runs
+    a handler that skips a missing row. The push's answer, and a resend's, names each such row by
+    the id the record sent, and the device keeps for each the revision a refused write keeps
+    (Archive), origin `rejected` with code `EMBEDDED_REJECTED`: the row as its run left it, under
+    its scope (Scope), which the deployment no longer knows.
+  from: [principles.Convex, principles.NoLoss, Archive, Scope]
 
 AfterImage:
   rule: >-
