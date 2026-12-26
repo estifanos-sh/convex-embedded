@@ -1,73 +1,96 @@
 import type { Wire } from "../../../../docs/spec/sync/contracts.yaml";
+import { EMBEDDED_ERROR_CODES } from "./codes.ts";
+
+const CARRIED = {
+  seed: "str",
+  counter: "u64",
+  clock: "u64",
+  minted: "u32?",
+  time: "f64",
+  idPaths: "str[]?",
+  // docs/spec/sync/push.yaml, Sent
+  inserts: "str?",
+  schedules: "u32?",
+  checkpoints: "Checkpoint[]?",
+  reads: "str?",
+  frames: "RoomFrame[]?",
+  claims: "RoomClaim[]?",
+  sealed: "SealedImage[]?",
+  roots: "Appended[]?",
+  crossed: "true?",
+  resealed: "bytes[]?",
+} as const;
+
+const WRITTEN = {
+  ...CARRIED,
+  uploads: "u32?",
+  files: "StoredFile[]?",
+  held: "HeldField[][]?",
+} as const;
+
+const RECEIPT = {
+  ids: "str|null[][]?",
+  schedules: "Scheduled[]?",
+  uploads: "Uploaded[]?",
+  revisions: "Revised[]?",
+  stamp: "f64?",
+  reminted: "Reminted[]?",
+} as const;
 
 /** {@link Wire} */
 export const WRITE_DECLARATION = {
-  roots: ["Write", "Tend", "SeatRequest", "Wrote", "Thrown", "Tended"],
+  roots: [
+    "Write",
+    "Ask",
+    "Wrote",
+    "Thrown",
+    "Asked",
+    "Stated",
+    "Pusher",
+    "WriteRecord",
+    "CarriedRecord",
+    "HeldField",
+    "Refusal",
+    "Receipt",
+    "Landed",
+    "AskedAnswer",
+  ],
   types: {
-    IdPair: { fields: { minted: "id", hosted: "id" } },
-    Write: {
-      fields: {
-        acked: "u64?",
-        contract: "str",
-        by: "By",
-        swaps: "IdPair[]",
-        push: "bytes",
-        record: "Sent",
-      },
-    },
-    Tend: {
-      fields: {
-        acked: "u64?",
-        contract: "str",
-        by: "By",
-        asked: "Ask[]",
-        refused: "Refusal[]",
-        retired: "str[]",
-      },
-    },
-    By: {
+    Write: { fields: { contract: "str", epoch: "str?", pusher: "Pusher", record: "Record" } },
+    Stated: {
       tag: "kind",
       variants: {
-        own: { seat: "id", guard: "str?", moved: "Moved?", replayed: "true?" },
-        carried: { replica: "str", root: "str", guard: "str" },
+        partition: { partition: "str", replica: "str", root: "str?" },
+        seat: { seat: "id", acked: "u64" },
+      },
+    },
+    Pusher: {
+      tag: "kind",
+      variants: {
+        own: {
+          standing: "Stated",
+          moved: "Moved?",
+          retired: "str[]?",
+          held: "HeldCall?",
+          replayed: "true?",
+        },
+        carried: { partition: "str", replica: "str", root: "str?" },
       },
     },
     Moved: { fields: { from: "u64", succeeds: "str" } },
-    Ask: { fields: { counter: "u64", seed: "str" } },
-    Refusal: {
-      fields: { counter: "u64", seed: "str", error: "value", claims: "RoomClaim[]" },
-    },
-    Sent: {
-      fields: {
-        held: "Held?",
-        seeds: "Seed[]",
-        reads: "str",
-        crossed: "true?",
-        sealed: "Sealed[]",
-        resealed: "bytes[]",
-        roots: "Appended[]",
-        frames: "RoomFrame[]",
-        claims: "RoomClaim[]",
-      },
-    },
-    Seed: { fields: { field: "u32", seed: "str" } },
-    Held: {
-      fields: {
-        writer: "str",
-        members: "str[]",
-        whole: "bool",
-        after: "i64?",
-        rows: "HeldSent[]",
-      },
-    },
-    HeldSent: {
+    // docs/spec/mutations/admission.yaml, Carried
+    Record: { variants: { written: WRITTEN, carried: CARRIED } },
+    WriteRecord: { fields: WRITTEN },
+    CarriedRecord: { fields: CARRIED },
+    HeldCall: { fields: { writer: "str", members: "str[]", whole: "bool", after: "i64?" } },
+    HeldField: {
       fields: {
         table: "str",
         rowId: "id",
         name: "str",
         field: "str",
         counter: "u64",
-        rows: "ContainerRow[]",
+        rows: "ContainerRow[][]",
         argument: "str?",
         edit: "bytes?",
         pair: "Pair",
@@ -77,7 +100,47 @@ export const WRITE_DECLARATION = {
     ContainerRow: { fields: { address: "str[]", row: "bytes" } },
     Version: { fields: { counter: "f64", nonce: "str" } },
     Pair: { fields: { control: "Version?", row: "Version?", seed: "str?" } },
-    Sealed: {
+    Call: { fields: { function: "str", index: "u32" } },
+    StoredFile: { fields: { ordinal: "u32", storageId: "str", frame: "Call[]" } },
+    Checkpoint: {
+      tag: "operation",
+      variants: {
+        create: { ordinal: "u32", frame: "Call[]", table: "str", rowId: "id", insert: "u32?" },
+        retain: { ordinal: "u32", frame: "Call[]", table: "str", rowId: "id", insert: "u32?" },
+        restore: {
+          ordinal: "u32",
+          frame: "Call[]",
+          table: "str",
+          rowId: "id",
+          revision: "RevisionRow",
+        },
+      },
+    },
+    RevisionOrigin: { values: ["rejected", "replaced", "savepoint", "displaced", "delete"] },
+    RevisionStatus: { values: ["active", "retained"] },
+    RevisionCode: { values: Object.keys(EMBEDDED_ERROR_CODES) },
+    RevisionSubject: { values: ["row"] },
+    RevisionCall: { fields: { path: "str", args: "value" } },
+    RevisionRow: {
+      fields: {
+        revId: "str",
+        mutationId: "str",
+        origin: "RevisionOrigin",
+        status: "RevisionStatus",
+        parentRevId: "str?",
+        createdAt: "f64",
+        code: "RevisionCode?",
+        data: "value?",
+        subject: "RevisionSubject",
+        table: "str",
+        rowId: "str",
+        deleted: "bool",
+        scope: "str?",
+        value: "value?",
+        call: "RevisionCall?",
+      },
+    },
+    SealedImage: {
       fields: { table: "str", rowId: "id", field: "str", reads: "bytes[]", envelope: "bytes" },
     },
     RoomFrame: { fields: { room: "str", header: "bytes", signature: "bytes" } },
@@ -111,47 +174,128 @@ export const WRITE_DECLARATION = {
         escrows: "Escrow[]?",
       },
     },
-    SeatRequest: { fields: { contract: "str", replica: "str", root: "str", epoch: "i64" } },
-    Keyed: {
-      fields: { at: "u64", field: "str", address: "str[]", row: "bytes", more: "true?" },
-    },
-    Bare: { fields: { field: "str", digest: "str", own: "u64?" } },
-    Remint: { fields: { address: "str[]", row: "bytes" } },
-    Reminted: { fields: { field: "str", rows: "Remint[]" } },
-    Wrote: {
-      fields: { ids: "IdPair[]", uploads: "str[]?", bare: "Bare[]?" },
-    },
-    Receipt: {
+    // docs/spec/mutations/admission.yaml, Asked
+    Ask: {
       fields: {
-        ids: "IdPair[]",
-        uploads: "str[]?",
-        at: "i64",
-        error: "value?",
-        keyed: "Keyed[]?",
-        bare: "Bare[]?",
-        reminted: "Reminted[]?",
+        contract: "str",
+        epoch: "str?",
+        standing: "Stated",
+        asked: "Counted[]",
+        retired: "str[]?",
+        held: "HeldCall?",
+        refused: "Unspent[]?",
       },
     },
-    Outcome: { values: ["behind", "acked", "taken", "reclaimed", "filed"] },
+    Counted: { fields: { counter: "u64", seed: "str" } },
+    Unspent: {
+      fields: { counter: "u64", seed: "str", error: "Refusal", claims: "RoomClaim[]?" },
+    },
+    Code: { values: ["EMBEDDED_REJECTED", "EMBEDDED_INADMISSIBLE"] },
+    Crossed: { values: ["limitExceeded"] },
+    Refusal: { fields: { code: "Code", refusal: "Crossed?", reason: "str?", data: "value?" } },
+    Scheduled: { fields: { ordinal: "u32", id: "str" } },
+    Uploaded: { fields: { ordinal: "u32", url: "str" } },
+    Revised: { fields: { ordinal: "u32", revId: "str" } },
+    Remint: { fields: { address: "str[]", row: "bytes" } },
+    Reminted: { fields: { field: "str", rows: "Remint[][]" } },
+    Receipt: { fields: RECEIPT },
+    // docs/spec/mutations/admission.yaml, Resend
+    Filed: { variants: { applied: RECEIPT, refused: { error: "Refusal" } } },
+    Segment: { fields: { name: "str", ms: "f64" } },
+    Trace: { fields: { segments: "Segment[]", read: "f64", written: "f64", contexts: "f64" } },
+    Landed: { fields: { field: "str", chunks: "Chunks" } },
+    Chunks: {
+      tag: "kind",
+      variants: {
+        unstarted: { row: "LandedRow", own: "f64?", value: "value?" },
+        started: {
+          control: "Version",
+          seed: "str",
+          seeded: "Version?",
+          floor: "f64?",
+          row: "LandedRow",
+          router: "bytes",
+          directory: "bytes?",
+          nested: "Nested[]",
+          chunks: "Chunk[]",
+          maps: "bytes[]",
+          retired: "f64?",
+          own: "f64?",
+          folded: "f64?",
+          members: "Member[]?",
+          raw: "value?",
+        },
+      },
+    },
+    LandedRow: { fields: { version: "Version?", digest: "str" } },
+    Chunk: { fields: { inc: "f64", chunk: "bytes" } },
+    Nested: {
+      fields: {
+        address: "str[]",
+        router: "bytes",
+        directory: "bytes?",
+        docs: "Chunk[]?",
+        maps: "bytes[]?",
+      },
+    },
+    Next: { fields: { writer: "str", from: "f64", ready: "f64?", index: "f64?" } },
+    Member: {
+      fields: {
+        writer: "str",
+        ready: "f64?",
+        index: "f64?",
+        next: "Next?",
+        sealed: "true?",
+        folded: "f64?",
+      },
+    },
+    Wrote: {
+      fields: {
+        ...RECEIPT,
+        readyThrough: "f64?",
+        seat: "id?",
+        chunks: "Landed[][]?",
+        trace: "Trace",
+      },
+    },
     Reseal: { fields: { handle: "bytes", generation: "u32", row: "str" } },
     Thrown: {
       tag: "kind",
       variants: {
-        refused: { code: "str", message: "str", data: "value?" },
-        resent: { receipt: "Receipt" },
-        told: { outcome: "Outcome", readyThrough: "f64" },
-        clock: { clock: "f64" },
-        reseal: { reseal: "Reseal[]" },
+        refused: { error: "Refusal", readyThrough: "f64" },
+        resent: { at: "i64", receipt: "Filed", readyThrough: "f64" },
+        filed: { readyThrough: "f64" },
+        acked: { readyThrough: "f64" },
+        behind: { readyThrough: "f64" },
+        clock: { clock: "f64", readyThrough: "f64" },
+        taken: { readyThrough: "f64" },
+        reclaimed: { readyThrough: "f64" },
+        reseal: { reseal: "Reseal[][]", readyThrough: "f64" },
+        rekey: {},
+        moved: {},
         unbound: {},
       },
     },
-    Answered: {
-      tag: "kind",
-      variants: {
-        receipt: { counter: "u64", receipt: "Receipt" },
-        told: { counter: "u64", outcome: "Outcome", readyThrough: "f64" },
+    // docs/spec/mutations/admission.yaml, Asked
+    Asked: {
+      fields: {
+        answers: "AskedAnswer[]",
+        sealed: "str[]?",
+        seat: "id?",
+        unbound: "true?",
+        chunks: "Landed[][]?",
+        trace: "Trace",
       },
     },
-    Tended: { fields: { answers: "Answered[]", readyThrough: "f64", reseal: "Reseal[]?" } },
+    AskedAnswer: {
+      tag: "kind",
+      variants: {
+        resent: { at: "i64", receipt: "Filed", readyThrough: "f64" },
+        acked: { readyThrough: "f64" },
+        behind: { readyThrough: "f64" },
+        taken: { readyThrough: "f64" },
+        reclaimed: { readyThrough: "f64" },
+      },
+    },
   },
 } as const;
