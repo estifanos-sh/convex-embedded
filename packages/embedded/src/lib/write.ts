@@ -162,11 +162,33 @@ export const seatRequestValidator = () =>
   v.object({ contract: v.string(), replica: v.string(), root: v.string(), epoch: v.int64() });
 export type SeatRequest = Infer<ReturnType<typeof seatRequestValidator>>;
 
+export const correctionValidator = () => v.object({ at: v.number(), correction: v.bytes() });
+
+export const judgedValidator = () =>
+  v.object({
+    each: v.string(),
+    code: v.optional(v.string()),
+    corrections: v.optional(v.array(correctionValidator())),
+  });
+
+export const keyedValidator = () =>
+  v.object({
+    at: v.number(),
+    field: v.string(),
+    address: v.array(v.string()),
+    row: v.bytes(),
+    more: v.optional(v.literal(true)),
+  });
+
+export const bareValidator = () =>
+  v.object({ field: v.string(), digest: v.string(), own: v.optional(v.number()) });
+
 export const wroteValidator = () =>
   v.object({
     ids: v.array(idPairValidator()),
     uploads: v.optional(v.array(v.string())),
-    heads: v.optional(v.bytes()),
+    verdicts: v.optional(judgedValidator()),
+    bare: v.optional(v.array(bareValidator())),
   });
 export type Wrote = Infer<ReturnType<typeof wroteValidator>>;
 
@@ -174,9 +196,11 @@ export const receiptValidator = () =>
   v.object({
     ids: v.array(idPairValidator()),
     uploads: v.optional(v.array(v.string())),
-    heads: v.optional(v.bytes()),
     at: v.int64(),
     error: v.optional(v.any()),
+    verdicts: v.optional(judgedValidator()),
+    keyed: v.optional(v.array(keyedValidator())),
+    bare: v.optional(v.array(bareValidator())),
   });
 
 export const outcomeValidator = () =>

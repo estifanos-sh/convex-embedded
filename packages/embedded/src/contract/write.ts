@@ -103,9 +103,25 @@ export const WRITE_DECLARATION = {
       },
     },
     SeatRequest: { fields: { contract: "str", replica: "str", root: "str", epoch: "i64" } },
-    Wrote: { fields: { ids: "IdPair[]", uploads: "str[]?", heads: "bytes?" } },
+    Correction: { fields: { at: "u64", correction: "bytes" } },
+    Judged: { fields: { each: "str", code: "str?", corrections: "Correction[]?" } },
+    Keyed: {
+      fields: { at: "u64", field: "str", address: "str[]", row: "bytes", more: "true?" },
+    },
+    Bare: { fields: { field: "str", digest: "str", own: "u64?" } },
+    Wrote: {
+      fields: { ids: "IdPair[]", uploads: "str[]?", verdicts: "Judged?", bare: "Bare[]?" },
+    },
     Receipt: {
-      fields: { ids: "IdPair[]", uploads: "str[]?", heads: "bytes?", at: "i64", error: "value?" },
+      fields: {
+        ids: "IdPair[]",
+        uploads: "str[]?",
+        at: "i64",
+        error: "value?",
+        verdicts: "Judged?",
+        keyed: "Keyed[]?",
+        bare: "Bare[]?",
+      },
     },
     Outcome: { values: ["behind", "acked", "taken", "reclaimed", "filed"] },
     Reseal: { fields: { handle: "bytes", generation: "u32", row: "str" } },
