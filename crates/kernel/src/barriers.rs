@@ -54,7 +54,7 @@ impl Barriers {
         let since = self.queue.split_off(ahead);
         let mut queue = Vec::from(std::mem::take(&mut self.queue));
         queue.extend(placed.filter(|(call, _, _)| self.unanswered.contains(call)));
-        queue.sort_by_key(|(call, at, _)| (*at, *call));
+        queue.sort_by_key(|(_, at, _)| *at);
         self.queue = queue.into();
         self.queue.extend(since);
     }

@@ -1216,7 +1216,7 @@ impl Core {
             }
         }
         hosted.barriers.place(barriers.into_iter());
-        deferred.sort_by_key(|(asked, barrier)| (*barrier, asked.call));
+        deferred.sort_by_key(|(_, barrier)| *barrier);
         deferred.append(&mut hosted.deferred);
         hosted.deferred = deferred;
         store.barrier().hold(hosted.barrier());
