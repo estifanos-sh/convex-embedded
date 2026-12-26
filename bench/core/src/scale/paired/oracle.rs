@@ -2255,6 +2255,12 @@ const UNINVITED: &[Refused] = &[
     Refused::Code("EMBEDDED_INVALID_ARGUMENT"),
     Refused::Code("EMBEDDED_UNHELD"),
 ];
+/// A recovery code or a request given `keys:unlock` once its store stands in another account.
+const UNKNOWN: &[Refused] = &[
+    Refused::Code("EMBEDDED_INVALID_ARGUMENT"),
+    Refused::Code("EMBEDDED_UNHELD"),
+    Refused::Code("EMBEDDED_OFFLINE"),
+];
 const STOPPED: &[Refused] = &[
     Refused::Code("EMBEDDED_UNHELD"),
     Refused::Code("EMBEDDED_OFFLINE"),
@@ -7676,6 +7682,11 @@ impl Rooms {
                         match then {
                             Then::Invited { .. } => {
                                 excuse.widen(UNINVITED, "docs/spec/sync/keys.yaml, Invited");
+                            }
+                            // Its code or request is the left account's, which the one the store
+                            // stands in does not know.
+                            Then::Recovered | Then::Approved { .. } => {
+                                excuse.widen(UNKNOWN, "docs/spec/sync/keys.yaml, Unlock");
                             }
                             _ => excuse.widen(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted"),
                         }
