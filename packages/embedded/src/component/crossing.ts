@@ -778,10 +778,10 @@ export class Cross {
       prepared = preparation.held;
     }
     if (run?.kind === "thrown") {
-      const { error, audiences, argued, files } = run.thrown;
+      const { error, audiences, files } = run.thrown;
       return await this.#judge(
         pushed,
-        (await this.#judged(pushed, prepared, argued, files, audiences)) ?? {
+        (await this.#judged(pushed, prepared, [], files, audiences)) ?? {
           kind: "refused",
           error,
         },
@@ -822,8 +822,8 @@ export class Cross {
       case "prepare": {
         const step = decodeValue(
           preparedCrossing.encode({
-            argued: prepared.flatMap(({ argument, expected }) =>
-              argument === undefined ? [] : [{ argument, value: expected ?? null }],
+            argued: prepared.flatMap(({ argument, expected }, at) =>
+              argument === undefined ? [] : [{ at, argument, value: expected ?? null }],
             ),
             expected: (pushed.held ?? []).flatMap(({ field }, index) => {
               const head = prepared[index];
@@ -858,13 +858,12 @@ export class Cross {
     argued: Ran["argued"],
     claims: Ran["files"],
   ): Promise<boolean> {
-    const handed = new Map(argued.map(({ argument, digest }) => [argument, digest]));
     const files = await this.#files(pushed, claims);
     return (
-      prepared.some(
-        ({ argument, expected }) =>
-          argument !== undefined && handed.get(argument) !== digest(expected ?? null),
-      ) ||
+      argued.some(({ at, digest: sent }) => {
+        const head = prepared[at];
+        return head?.argument !== undefined && sent !== digest(head.expected ?? null);
+      }) ||
       claims.some(
         ({ sha256, size }, at) => files[at]?.sha256 !== sha256 || files[at]?.size !== size,
       )

@@ -132,17 +132,27 @@ Entrusted:
 
 Contained:
   rule: >-
-    A run handed, for an argument its record names a field by, another value than the one sent (the
-    field's head with the record's edit, Prepared) commits only where its handlers wrote every such
-    field and left it holding that value, in a row they kept, judged before the record's sealed
-    values are written. Otherwise its record is refused
-    `EMBEDDED_REJECTED`, committing nothing, and so is one whose handler throws or crosses a limit,
-    or whose validator refuses the handed value: one error for all, carrying no handler data and no
-    row the run read. Its caller was shown the field (Entrusted) and perhaps never this value, so
-    the value stays only in a field the application's handler let that caller write
-    (principles.yaml, Authorization); a handler that transforms what it stores is refused, and one
-    that also returns, logs (a refused run's `console` output still leaves), schedules or copies the
-    argument carries the value to that caller too.
+    A record in which a field it names an argument for would hand that argument another value than
+    the one sent (the field's head with the record's edit, Prepared) first runs on its arguments as
+    sent, in a mutation that commits nothing. Its handler is then handed the head only for the
+    fields that run wrote, or whose rows it deleted, each judged by its own entry, for one argument
+    may name two fields; where it wrote none, or threw, the record runs as sent. A run handed the
+    head commits only where its handlers wrote every such field and left it holding that value, in a
+    row they kept, judged before the record's sealed values are written, and no run commits a write
+    of a field whose differing head it was not handed. Otherwise, as where a handed run throws or
+    crosses a limit or its validator refuses the handed value, the record is refused
+    `EMBEDDED_REJECTED`, committing nothing and carrying no handler data and no row the run read. So
+    whether an argument its caller chose is a field's head shows in no answer of a handler that does
+    not write that field for that caller (`lean/Embedded/Argued.lean`, `refusing_hides_head`), save
+    where its reads cross half a Convex limit: the run that commits nothing reads them again, so such
+    a record is refused `limitExceeded`, writing nothing and kept, only where its head moved. A
+    crossed record (fields/base.yaml, Restart) is handed nothing, so no answer of it turns on the
+    head. Its
+    caller was shown the field (Entrusted) and perhaps never this value, so the value stays only in
+    a field the application's handler let that caller write (principles.yaml, Authorization); a
+    handler that transforms what it stores is refused, and one that also returns, logs (a refused
+    run's `console` output still leaves), schedules or copies the argument carries the value to that
+    caller too.
   from: [Prepared, Entrusted, principles.Authorization]
 
 Render:
@@ -1192,10 +1202,14 @@ Prepared:
     handed its declared argument as its arguments carry it, `render(V + ops)`, the value its
     device's run was handed. The push's crossing, after the run, prepares `render(S + ops)` from the
     deployment's head (with the ids it found spelled hosted, fields/lineage.yaml, Respelled) and,
-    where it is not the value the run was handed, answers the record `stale`, filing nothing, and
-    the record goes again prepared first, its run handed that value inside that call (Hold), so the
-    run that files is always handed the deployment's; a field its record declares no argument of
-    hands its handler nothing to go stale. The crossing judges what the handler left of the field
+    where the run wrote the field, or deleted its row, and that is not the value it was handed,
+    answers the record `stale`, filing nothing, and the record goes again prepared first, its run
+    handed that value inside that call (Hold), so the run that writes the field is always handed the
+    deployment's. A run that threw, or left the field unwritten in a row it kept, stands as it ran
+    on its argument as sent, for an answer that turned on the head would tell its caller, one since
+    removed among them, whether an argument it chose is the value of a field it can no longer read
+    (principles.yaml, Authorization; `lean/Embedded/Argued.lean`, `refusing_hides_head`). A field
+    its record declares no argument of hands its handler nothing to go stale. The crossing judges what the handler left of the field
     by digests of the value it prepared: a field left as it was handed (or its unminted form where the
     record added a list item or tree node, fields/kinds.yaml, Diff) applies the ops as authored;
     one left unwritten, or written back as the run read it, logs its ops retracted

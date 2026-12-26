@@ -4,7 +4,7 @@ import { Cells } from "../lib/cells";
 import { Hex } from "../lib/hex";
 import { Watched } from "./watched";
 import { Tagged } from "./tagged";
-import type { Infer, Value, ValidatorJSON } from "convex/values";
+import { ConvexError, type Infer, type Value, type ValidatorJSON } from "convex/values";
 import { internalMutationGeneric } from "convex/server";
 import type { GenericDataModel, GenericMutationCtx, RegisteredMutation } from "convex/server";
 
@@ -16,7 +16,7 @@ import { keptRows } from "../component/sequenced/claim";
 import { type Cut } from "../component/sequenced/cut";
 import { Tail, type Tailed } from "../component/sequenced/tail";
 import { Domain } from "../lib/domain";
-import { hostedError, inadmissible } from "../lib/error";
+import { hostedError, inadmissible, unwound } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Lineages } from "./lineage";
@@ -63,7 +63,7 @@ import { HeldKind } from "./held";
 import { Inserts } from "./inserts";
 import { Taken } from "../component/sequenced/taken";
 import { Run } from "./run";
-import type { Snapped } from "./snapped";
+import { Snapped } from "./snapped";
 import { Swaps } from "./swaps";
 import type { Mutation } from "./mutation";
 import { Paged } from "./paged";
@@ -119,11 +119,15 @@ interface Unspelled {
 }
 
 /** {@link Contained} */
-interface Moved {
+interface Named {
   readonly table: string;
   readonly rowId: string;
   readonly field: string;
+}
+interface Moved extends Named {
   readonly value: Value;
+  readonly argument: string;
+  readonly at: number;
 }
 
 /** {@link Rendered}: a merge's row as its view's cuts render it, rendered once for its push and its store. */
@@ -222,6 +226,7 @@ export class Replays {
       this.replayable ? "public" : "internal",
     );
     if ("join" in transport) return await this.joined(guarded, authored, transport.join, opened);
+    if ("probe" in transport) return await this.#probing(guarded, sent, transport.probe, opened);
     const { name } = await guarded.meta.getFunctionMetadata();
     // A device calls only public functions, so its record names no internal one.
     if (!this.replayable)
@@ -230,6 +235,12 @@ export class Replays {
         `Embedded mutation replication cannot invoke internal mutation ${name}.`,
       );
     return await this.forwarded(guarded, authored, transport);
+  }
+
+  /** {@link Contained} */
+  async #probing(ctx: Ctx, sent: unknown, step: Step, opened: Opened): Promise<never> {
+    await this.replay(ctx, sent, step, opened, new Snapped(ctx, []), true);
+    throw hostedError("EMBEDDED_INVARIANT", "a probe of a record's run came to no end");
   }
 
   /**
@@ -412,13 +423,13 @@ export class Replays {
     this: void,
     source: Bases | undefined,
     fields: readonly PushedField[],
-  ): Promise<{ argument: string; value: Value }[]> {
-    const out: { argument: string; value: Value }[] = [];
+  ): Promise<{ at: number; argument: string; value: Value }[]> {
+    const out: { at: number; argument: string; value: Value }[] = [];
     if (source === undefined) return out;
-    for (const pushed of fields) {
+    for (const [at, pushed] of fields.entries()) {
       if (pushed.argument === undefined) continue;
       const value = await source.authored(pushed);
-      if (value !== undefined) out.push({ argument: pushed.argument, value });
+      if (value !== undefined) out.push({ at, argument: pushed.argument, value });
     }
     return out;
   }
@@ -433,31 +444,75 @@ export class Replays {
     return argued;
   }
 
+  /** docs/spec/fields/log.yaml, Prepared */
+  static #compared(
+    this: void,
+    { ledger }: Recorder,
+    pushed: Step["pushed"],
+    argued: ReadonlyMap<string, string>,
+    names: (table: string, rowId: string) => string,
+  ): { at: number; digest: string }[] {
+    const out: { at: number; digest: string }[] = [];
+    for (const [at, { table, rowId, name, argument }] of (pushed.held ?? []).entries()) {
+      const sent = argument === undefined ? undefined : argued.get(argument);
+      if (sent !== undefined && ledger.changed(table, names(table, rowId), name))
+        out.push({ at, digest: sent });
+    }
+    return out;
+  }
+
+  /** {@link Contained} */
+  static #changes(
+    this: void,
+    { ledger }: Recorder,
+    fields: readonly Named[],
+    names: (table: string, rowId: string) => string,
+  ): boolean {
+    return fields.some(({ table, rowId, field }) =>
+      ledger.changed(table, names(table, rowId), field),
+    );
+  }
+
+  /** {@link Contained} */
+  static #entries(this: void, pushed: Step["pushed"]) {
+    return [
+      ...(pushed.held ?? []).map(({ table, rowId, name, argument }) => ({
+        table,
+        rowId,
+        field: name,
+        argument,
+      })),
+      ...pushed.fields,
+    ];
+  }
+
+  /** {@link Contained} */
+  static #written(
+    this: void,
+    { ledger }: Recorder,
+    pushed: Step["pushed"],
+    names: (table: string, rowId: string) => string,
+  ): number[] {
+    return Replays.#entries(pushed).flatMap(({ table, rowId, field, argument }, at) =>
+      argument !== undefined && ledger.changed(table, names(table, rowId), field) ? [at] : [],
+    );
+  }
+
   /** {@link Contained} */
   static #rewritten(
     this: void,
     pushed: Step["pushed"],
     authored: unknown,
-    values: readonly { argument: string; value: Value }[],
+    values: readonly { at: number; argument: string; value: Value }[],
   ): Moved[] {
     const sent = recordOf(authored) ?? {};
-    const given = new Map(values.map(({ argument, value }) => [argument, value]));
-    const moved = (table: string, rowId: string, field: string, argument: string | undefined) => {
-      const value = argument === undefined ? undefined : given.get(argument);
-      return argument === undefined ||
-        value === undefined ||
-        digest(sent[argument]) === digest(value)
-        ? []
-        : [{ table, rowId, field, value }];
-    };
-    return [
-      ...(pushed.held ?? []).flatMap(({ table, rowId, name, argument }) =>
-        moved(table, rowId, name, argument),
-      ),
-      ...pushed.fields.flatMap(({ table, rowId, field, argument }) =>
-        moved(table, rowId, field, argument),
-      ),
-    ];
+    const entries = Replays.#entries(pushed);
+    return values.flatMap(({ at, argument, value }) => {
+      const entry = entries[at];
+      if (entry === undefined || digest(sent[argument]) === digest(value)) return [];
+      const { table, rowId, field } = entry;
+      return [{ table, rowId, field, value, argument, at }];
+    });
   }
 
   /** {@link Contained} {@link Respelled} */
@@ -501,29 +556,56 @@ export class Replays {
     return (table: string, rowId: string): string => hosted.get(table, rowId) ?? rowId;
   }
 
+  static #probed(this: void, written: number[]) {
+    return unwound({ embeddedProbe: written }, "embeddedProbe");
+  }
+
+  /** {@link Contained} */
+  async #probe(ctx: Ctx, step: Step): Promise<ReadonlySet<unknown>> {
+    try {
+      await ctx.runMutation(new Transport(step.functionName).reference<"mutation">(), {
+        [Transport.FIELD]: mutationTransportCrossing.encode({ probe: { ...step, args: null } }),
+        [Transport.ARGS]: step.args,
+      });
+    } catch (error) {
+      // docs/spec/fields/log.yaml, Contained
+      if (Unfiled.decode(error) !== undefined) return new Set();
+      const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+      const written = data?.embeddedProbe;
+      if (!Array.isArray(written)) throw error;
+      return new Set<unknown>(written);
+    }
+    throw hostedError("EMBEDDED_INVARIANT", "a probe of a record's run committed");
+  }
+
   /** {@link Rooted} */
-  async #handled(
-    ctx: Ctx,
-    run: Run,
-    pushed: Step["pushed"],
-    prepared: Step["prepared"],
-    authored: unknown,
-  ) {
+  async #handled(ctx: Ctx, run: Run, step: Step, authored: unknown, probe: boolean) {
+    const { pushed, prepared } = step;
     await this.mutation.declaration.sealed.ensure(run.capture, authored);
-    const argued = prepared?.argued ?? [];
-    const stated = await Replays.#authored(run.source, pushed.fields);
-    const handed = this.handed(authored, argued, stated);
-    const rewritten = Replays.#rewritten(pushed, authored, [...argued, ...stated]);
+    // docs/spec/fields/base.yaml, Restart; docs/spec/fields/log.yaml, Contained
+    const hands = !probe && pushed.crossed !== true;
+    const argued = hands ? (prepared?.argued ?? []) : [];
+    const stated = hands ? await Replays.#authored(run.source, pushed.fields) : [];
+    this.handed(authored, argued, stated);
+    const held = pushed.held?.length ?? 0;
+    const moved = Replays.#rewritten(pushed, authored, [
+      ...argued,
+      ...stated.map((each) => ({ ...each, at: held + each.at })),
+    ]);
+    let rewritten = moved;
+    // docs/spec/fields/log.yaml, Contained
+    if (moved.length > 0) {
+      const written = await this.#probe(ctx, step);
+      rewritten = moved.filter(({ at }) => written.has(at));
+    }
+    const kept = new Set(rewritten);
+    const handed = this.handed(authored, rewritten, []);
     const unfiled = (error: Refused): unknown =>
       Unfiled.encode({
         kind: "thrown",
         thrown: {
           error,
           audiences: rewritten.length > 0 ? [] : run.capture.cross(),
-          argued: [...Replays.#argued(pushed, handed)].map(([argument, digest]) => ({
-            argument,
-            digest,
-          })),
           files: run.files.claims,
         },
       });
@@ -562,6 +644,16 @@ export class Replays {
       } catch (error) {
         throw unfiled(await Runs.refusal(ctx, error, undefined));
       }
+    const names = Replays.#naming(inserts.taken);
+    if (probe) throw Replays.#probed(Replays.#written(run.capture, pushed, names));
+    if (
+      Replays.#changes(
+        run.capture,
+        moved.filter((each) => !kept.has(each)),
+        names,
+      )
+    )
+      throw unfiled(Replays.#unwritten);
     await new Swaps(run.capture).apply(pushed.sealed ?? [], run.opens);
     await run.settle();
     return { inserts, handed };
@@ -575,6 +667,7 @@ export class Replays {
     step: Step,
     opened: Opened,
     snapped: Snapped,
+    probe = false,
   ): Promise<Ran> {
     const { installation } = this.mutation;
     const authored = this.mutation.declaration.argued(sent);
@@ -614,7 +707,7 @@ export class Replays {
     if (pushed.frames !== undefined || pushed.claims !== undefined) run.capture.watch();
     const heldStep = step.held !== undefined;
     if (heldStep) run.capture.defer();
-    const { inserts, handed } = await this.#handled(ctx, run, pushed, prepared, authored);
+    const { inserts, handed } = await this.#handled(ctx, run, step, authored, probe);
     run.schedules.finish();
     run.uploads.finish();
     const capture = run.capture;
@@ -903,7 +996,7 @@ export class Replays {
       ...(refiled.length === 0 ? {} : { refiled }),
       ...(outweighed.length === 0 ? {} : { outweighed }),
       owed,
-      argued: [...argued].map(([argument, digest]) => ({ argument, digest })),
+      argued: Replays.#compared(capture, pushed, argued, names),
       files: run.files.claims,
       audiences: capture.cross().map(({ table, row, refuse, message }) => ({
         table,

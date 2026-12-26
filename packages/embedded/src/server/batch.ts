@@ -630,7 +630,8 @@ export type Root = Infer<ReturnType<typeof rootValidator>>;
 /** docs/spec/sync/push.yaml, Resent */
 export const preparedValidator = () =>
   v.object({
-    argued: v.array(v.object({ argument: v.string(), value: v.any() })),
+    /** {@link Contained} */
+    argued: v.array(v.object({ at: v.number(), argument: v.string(), value: v.any() })),
     /** docs/spec/fields/lineage.yaml, Respelled */
     expected: v.array(
       v.object({
@@ -711,7 +712,7 @@ export const steppedValidator = () =>
     /** docs/spec/fields/lineage.yaml, Inline */
     refiled: v.optional(refiledValidator()),
     /** docs/spec/fields/log.yaml, Prepared */
-    argued: arguedValidator(),
+    argued: v.array(v.object({ at: v.number(), digest: v.string() })),
     /** {@link Files} */
     files: v.array(claimValidator()),
     /** {@link Rooted} */
@@ -766,8 +767,6 @@ export const thrownValidator = () =>
     error: errorValidator(),
     /** {@link Rooted} */
     audiences: v.array(deferralValidator().fields.root),
-    /** docs/spec/fields/log.yaml, Prepared */
-    argued: arguedValidator(),
     /** docs/spec/files/storage.yaml, Replayed */
     files: v.array(claimValidator()),
   });
@@ -892,10 +891,6 @@ export const countersValidator = () =>
     contexts: v.number(),
   });
 export type Counters = Infer<ReturnType<typeof countersValidator>>;
-
-/** docs/spec/fields/log.yaml, Prepared */
-export const arguedValidator = () =>
-  v.array(v.object({ argument: v.string(), digest: v.string() }));
 
 /**
  * A file a device's run stored, by its ordinal among the files the run stored: what the replica's
@@ -1118,6 +1113,8 @@ export const keptCrossing = new Crossed(keptValidator);
 export const mutationTransportValidator = () =>
   v.union(
     v.object({ join: joinValidator() }),
+    /** {@link Contained} */
+    v.object({ probe: stepValidator() }),
     /** {@link ForwardLaw}; docs/spec/storage/outbox.md, Twice */
     v.object({
       forward: v.object({

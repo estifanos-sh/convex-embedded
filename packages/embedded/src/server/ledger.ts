@@ -207,6 +207,11 @@ export class Ledger {
     return this.#rows.get(id)?.inserted === true;
   }
 
+  /** {@link Contained} */
+  changed(table: string, id: string, field: string): boolean {
+    return this.#rows.get(id)?.deleted === true || this.#authored.has(table, id, field);
+  }
+
   rows(): IterableIterator<Readonly<Touched>> {
     this.#sort();
     return this.#rows.values();

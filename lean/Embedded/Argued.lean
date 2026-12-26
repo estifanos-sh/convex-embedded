@@ -339,4 +339,53 @@ theorem before_discloses_only_entitled {r : Row} (h : (before r).observesHead) :
       · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
       · rcases hc with h1 | h1 <;> exact absurd h1 (by simp)
 
+/-- What a run made of the named field, as a function of the value it was handed. -/
+inductive Run where
+  | threw (error : Nat)
+  | unwritten
+  | wrote
+deriving DecidableEq, Repr
+
+inductive Answer where
+  | threw (error : Nat)
+  | committed
+  | wrote (value : Nat)
+  | refused
+deriving DecidableEq, Repr
+
+/-- A run that stands: handed `value`, with no comparison of it. -/
+def stands (run : Run) (value : Nat) : Answer :=
+  match run with
+  | .threw error => .threw error
+  | .unwritten => .committed
+  | .wrote => .wrote value
+
+/-- The answer of a record whose argument is `sent` where the field's head is `head`
+(fields/log.yaml, Contained): where they differ, the run as sent first, which stands unless it
+writes the field; only then the run handed the head, refused unless it writes it too. -/
+def answered (run : Nat → Run) (sent head : Nat) : Answer :=
+  if sent = head then stands (run head) head
+  else
+    match run sent with
+    | .wrote =>
+      match run head with
+      | .wrote => .wrote head
+      | _ => .refused
+    | other => stands other sent
+
+/-- A handler that writes the named field for no value, an application refusing a removed member by
+a throw among them, answers the same whatever the head: its caller cannot test a guess of the field
+by choosing the argument. -/
+theorem refusing_hides_head (run : Nat → Run) (h : ∀ value, run value ≠ .wrote) (guess u v : Nat) :
+    answered run guess u = answered run guess v := by
+  have sent : ∀ head, answered run guess head = stands (run guess) guess := by
+    intro head
+    unfold answered
+    split
+    · next e => rw [e]
+    · split
+      · next w => exact absurd w (h guess)
+      · rfl
+  rw [sent u, sent v]
+
 end Embedded.Argued
