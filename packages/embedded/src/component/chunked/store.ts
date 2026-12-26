@@ -33,6 +33,8 @@ export interface Reads {
   /** {@link Parted} */
   parts(field: string, incs: readonly number[], address?: Address): Promise<Doc<"chunkBodies">[][]>;
   map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null>;
+  /** {@link Composed} */
+  ahead(field: string, runs: readonly (readonly Address[])[]): Promise<void>;
   name(field: string, writer: string): Promise<Doc<"chunkNames"> | null>;
   named(field: string, index: number): Promise<Doc<"chunkNames"> | null>;
   maps(field: string, since: number): Promise<Doc<"chunkMaps">[]>;
@@ -82,11 +84,14 @@ export class ConvexStore extends ConvexReads implements Store {
 
   insert<T extends Chunked>(table: T, value: Fields<T>): Promise<Id<T>> {
     const field: unknown = Reflect.get(value, "field");
-    const writer: unknown = Reflect.get(value, "writer");
+    const part: unknown =
+      table === "chunkBodies"
+        ? JSON.stringify(Reflect.get(value, "address"))
+        : Reflect.get(value, "writer");
     this.wrote(
       table,
       typeof field === "string" ? field : undefined,
-      typeof writer === "string" ? writer : "",
+      typeof part === "string" ? part : "",
     );
     return this.writer.db.insert(table, value);
   }

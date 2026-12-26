@@ -234,6 +234,10 @@ export class Container {
     throw new EmbeddedInvariantError(`chunked: ${part} ${number} read before it was loaded`);
   }
 
+  get loaded(): boolean {
+    return this.#chunks.size > 0;
+  }
+
   holds(number: Inc, part: Payload): boolean {
     switch (part) {
       case "chunk":

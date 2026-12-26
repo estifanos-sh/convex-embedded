@@ -2,6 +2,7 @@
 import { ConvexError, type Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
+import { compare } from "../../lib/compare";
 import { LIMITS } from "../../lib/limits";
 import { Reader } from "../../lib/reader";
 import { DocumentSize } from "../../lib/size";
@@ -599,6 +600,10 @@ export class Field {
   }
 
   async need(edits: readonly Edited[], own: number): Promise<void> {
+    const edited = new Set(
+      edits.map(({ address }) => named(Fold.named(address, [own]) ?? address)),
+    );
+    await new Asks(this.#ahead(edited)).answered();
     for (const edited of edits) {
       const part = this.#at(edited, own);
       const wanted = new Map<Inc, Payload>();
@@ -692,15 +697,33 @@ export class Field {
     return await new Asks(this.#whole()).answered();
   }
 
+  /** {@link Composed} */
+  *#ahead(wanted?: ReadonlySet<string>): Asked<void> {
+    if (this.#first !== undefined) return;
+    const items = [...this.#parts]
+      .filter(([, part]) => part.container.housed !== undefined)
+      .sort(([a], [b]) => compare(a, b));
+    const runs: Address[][] = [];
+    let open: Address[] | undefined;
+    for (const [name, part] of items)
+      if (wanted?.has(name) === false) open = undefined;
+      else if (open === undefined) runs.push((open = [part.address]));
+      else open.push(part.address);
+    if (runs.length > 0) yield { kind: "ahead", store: this.store, field: this.field, runs };
+  }
+
   *#whole(): Asked<Chunk[]> {
-    for (const part of this.#parts.values()) {
-      const container = part.container;
-      yield* container.whole();
-      if (container.content === "list" || container.content === "tree")
-        for (const ids of container.ids)
-          for (const entry of ids.entries) yield* this.#mapping(part, incOf(entry.run));
-    }
+    yield* this.#ahead();
+    for (const part of this.#parts.values()) yield* this.#filling(part);
     return this.#root.container.chunks;
+  }
+
+  *#filling(part: Part): Asked<void> {
+    const container = part.container;
+    yield* container.whole();
+    if (container.content === "list" || container.content === "tree")
+      for (const ids of container.ids)
+        for (const entry of ids.entries) yield* this.#mapping(part, incOf(entry.run));
   }
 
   /** {@link Composed} */
@@ -730,17 +753,67 @@ export class Field {
   *#splicing(opened: Value): Asked<Value> {
     if (this.#raw) return opened;
     if (this.#adopted) return yield* this.#loading(() => new Fold(this.kind).render(this.#views));
-    if (this.#composed) return yield* this.#rendering();
     const value = yield* Field.#naming(this.kind, opened, this.control.adopted);
-    return yield* this.#loading(() => {
-      this.#presence();
-      const each = new Map<string, Value>();
-      for (const part of this.#parts.values()) {
-        const empty = emptyValue(part.container.kind) ?? null;
-        each.set(named(part.address), part.spliced(Fold.reached(value, part.address) ?? empty));
+    yield* this.#loading(() => this.#presence());
+    const touched = this.#touched;
+    const each = new Map<string, Value>();
+    for (const address of new Fold(this.kind).addresses) {
+      const part = this.#part(address);
+      const empty = emptyValue(part.container.kind) ?? null;
+      const old = Fold.reached(value, address) ?? empty;
+      each.set(named(address), yield* this.#replaced(part, old, touched));
+    }
+    return new Fold(this.kind).placed((address) => each.get(named(address)) ?? null);
+  }
+
+  /** {@link Composed} */
+  get #touched(): ReadonlySet<string> {
+    const out = new Set<string>();
+    for (const { address, container } of this.#parts.values())
+      if (container.loaded)
+        for (let depth = 2; depth <= address.length; depth++)
+          out.add(named(address.slice(0, depth)));
+    return out;
+  }
+
+  /** {@link Composed} */
+  *#replaced(part: Part, old: Value | undefined, touched: ReadonlySet<string>): Asked<Value> {
+    const { kind } = part.container;
+    if (old === undefined) yield* this.#filling(part);
+    const shown = yield* this.#loading(() =>
+      old === undefined ? new Fold(kind).value(part.view) : part.spliced(old),
+    );
+    if (kind.kind !== "list" && kind.kind !== "tree") return shown;
+    const item = new Fold(kind.item);
+    const contained = item.contained;
+    if (contained.length === 0 || !Array.isArray(shown)) return shown;
+    const held = new Map(
+      Array.isArray(old) ? old.map((each) => [valueField(each, "_id"), each]) : [],
+    );
+    const out: Value[] = [];
+    for (const each of shown) {
+      const id = valueField(each, "_id");
+      if (typeof id !== "string")
+        throw new EmbeddedInvariantError("chunked: an object item without its _id");
+      const address = [...part.address, `$${id}`];
+      const was = held.get(id);
+      if (was === each && !touched.has(named(address))) {
+        out.push(each);
+        continue;
       }
-      return new Fold(this.kind).placed((address) => each.get(named(address)) ?? null);
-    });
+      let next = each;
+      for (const path of contained) {
+        const at = [...address, ...path];
+        const inner = was === undefined ? undefined : Fold.reached(was, path);
+        const value =
+          inner !== undefined && !touched.has(named(at))
+            ? inner
+            : yield* this.#replaced(this.#part(at), inner, touched);
+        next = Fold.lodged(next, path, value, true);
+      }
+      out.push(next);
+    }
+    return out;
   }
 
   #presence(): void {
@@ -1145,7 +1218,8 @@ export class Field {
   ): Promise<Edited[]> {
     const value = await Field.named(this.kind, opened, this.control.adopted);
     const composed = this.#composed;
-    if (composed) await this.all();
+    const stale = composed && (this.#adopted || this.#raw);
+    if (stale) await this.all();
     const correction = new Correction(this.kind, author, tie, false, this.control.floor);
     const sought: Sought[] = [];
     const lent: Lent[] = [];
@@ -1155,16 +1229,27 @@ export class Field {
       const empty = emptyValue(kind) ?? null;
       const row = address.length === 0 ? value : (Fold.reached(value, address) ?? empty);
       const now = address.length === 0 ? written : (Fold.reached(written, address) ?? empty);
-      const [each, shown] = await this.#sought(part, row, now, composed);
+      const [each, shown] = await this.#sought(part, row, now, composed, stale);
       sought.push(each);
-      if (composed)
-        lent.push(
-          ...(await this.#loaded(() =>
-            correction.lent(this.#views, kind, address, each.written, shown),
-          )),
-        );
+      if (!composed) continue;
+      const lends = (views: Views): Lent[] =>
+        correction.lent(views, kind, address, each.written, shown);
+      const wanted: Address[] = [];
+      lends({
+        view: (at) => {
+          wanted.push(at);
+          return Fold.empty(declared(this.kind, at), this.control.floor);
+        },
+      });
+      await new Asks(this.#opening(wanted)).answered();
+      lent.push(...(await this.#loaded(() => lends(this.#views))));
     }
     return correction.edits(sought, lent, counter, composed);
+  }
+
+  *#opening(addresses: readonly Address[]): Asked<void> {
+    yield* this.#ahead(new Set(addresses.map(named)));
+    for (const address of addresses) yield* this.#filling(this.#part(address));
   }
 
   /** {@link Diff} */
@@ -1173,17 +1258,17 @@ export class Field {
     row: Value,
     now: Value,
     composed: boolean,
+    stale: boolean,
   ): Promise<[Sought, shown: Value]> {
     const container = part.container;
     const kind = container.kind;
     const address = part.address;
-    const old = await this.#loaded(() =>
-      composed
-        ? new Fold(kind).value(part.view, [address, this.#views])
-        : this.#adopted
-          ? new Fold(kind).value(part.view)
-          : part.spliced(row),
-    );
+    const old =
+      stale || this.#adopted || (composed && container.content === "keyed")
+        ? await this.#loaded(() =>
+            new Fold(kind).value(part.view, composed ? [address, this.#views] : undefined),
+          )
+        : await new Asks(this.#replaced(part, row, this.#touched)).answered();
     if (old === undefined) throw new EmbeddedInvariantError("chunked: a container unspliced");
     const router = part.draft.router;
     const maps = part.maps;

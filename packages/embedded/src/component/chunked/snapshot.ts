@@ -132,6 +132,10 @@ export class Snapshot implements Reads {
     return incs.map((inc) => this.#bodies.get(held(field, inc, address)) ?? []);
   }
 
+  ahead(): Promise<void> {
+    return Promise.resolve();
+  }
+
   map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null> {
     return this.#one(
       this.#maps.get(held(field, inc, address)),

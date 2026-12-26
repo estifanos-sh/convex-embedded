@@ -68,6 +68,10 @@ export class Recorded implements Reads {
     return docs;
   }
 
+  async ahead(field: string, runs: readonly (readonly Address[])[]): Promise<void> {
+    await this.reads.ahead(field, runs);
+  }
+
   async map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null> {
     return this.#one(
       this.held.maps,

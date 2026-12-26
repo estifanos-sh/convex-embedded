@@ -108,15 +108,18 @@ export class ConvexReads implements Reads {
     return span;
   }
 
-  protected wrote(table: Chunked, field: string | undefined, writer: string, id?: string): void {
-    const key = ConvexReads.#keyed.has(table) ? writer : "";
+  protected wrote(table: Chunked, field: string | undefined, part: string, id?: string): void {
+    const key = ConvexReads.#keyed.has(table) ? part : "";
     const written =
       field === undefined
         ? id === undefined
           ? undefined
           : this.#fields.get(id)
         : { table, field, key };
-    if (written !== undefined) this.#written.add(written.table, written.field, written.key);
+    if (written !== undefined) {
+      this.#written.add(written.table, written.field, written.key);
+      this.#written.add(written.table, written.field, "");
+    }
     if (table === "chunkHeads") this.#generations.clear();
   }
 
@@ -130,7 +133,7 @@ export class ConvexReads implements Reads {
     return held;
   }
 
-  static readonly #keyed: ReadonlySet<Chunked> = new Set(["chunkNames"]);
+  static readonly #keyed: ReadonlySet<Chunked> = new Set(["chunkNames", "chunkBodies"]);
 
   async head(field: string): Promise<Doc<"chunkHeads"> | null> {
     const span = this.#span(field);
@@ -178,9 +181,9 @@ export class ConvexReads implements Reads {
     const at = address === undefined ? undefined : [...address];
     if (
       at?.some((key) => key.startsWith("$")) === true &&
-      !this.#written.has("chunkBodies", field, "")
+      !this.#written.has("chunkBodies", field, JSON.stringify(at))
     ) {
-      const held = await this.#itemised(field, generation);
+      const held = await this.#itemised(field, generation, [at]);
       return incs.map((inc) => held.get(JSON.stringify([at, inc])) ?? []);
     }
     return await Promise.all(
@@ -194,33 +197,50 @@ export class ConvexReads implements Reads {
   }
 
   /** {@link Composed} */
-  #itemised(
+  async ahead(field: string, runs: readonly (readonly Address[])[]): Promise<void> {
+    if (this.#written.has("chunkBodies", field, "")) return;
+    const generation = await this.#generation(field);
+    await Promise.all(runs.map((run) => this.#itemised(field, generation, run)));
+  }
+
+  /** {@link Composed} */
+  async #itemised(
     field: string,
     generation: string | undefined,
+    run: readonly (readonly string[])[],
   ): Promise<Map<string, Doc<"chunkBodies">[]>> {
-    const read = JSON.stringify([field, generation]);
-    let held = this.#items.get(read);
-    if (held === undefined) {
-      held = this.ctx.db
-        .query("chunkBodies")
-        .withIndex("by_inc", (q) =>
-          q.eq("field", field).eq("generation", generation).gte("address", []),
-        )
-        .collect()
-        .then((docs) => {
-          const out = new Map<string, Doc<"chunkBodies">[]>();
-          for (const doc of docs) {
-            this.#fields.set(doc._id, { table: "chunkBodies", field, key: "" });
-            const key = JSON.stringify([doc.address, doc.inc]);
-            const each = out.get(key);
-            if (each === undefined) out.set(key, [doc]);
-            else each.push(doc);
-          }
-          return out;
-        });
-      this.#items.set(read, held);
-    }
-    return held;
+    const keys = run.map((address) => JSON.stringify([field, generation, address]));
+    const cached = keys.map((key) => this.#items.get(key));
+    const [first] = cached;
+    if (first !== undefined && cached.every((each) => each !== undefined)) return await first;
+    const [from, to] = [run[0], run[run.length - 1]];
+    const held = this.ctx.db
+      .query("chunkBodies")
+      .withIndex("by_inc", (q) =>
+        q
+          .eq("field", field)
+          .eq("generation", generation)
+          .gte("address", [...(from ?? [])])
+          .lte("address", [...(to ?? [])]),
+      )
+      .collect()
+      .then((docs) => {
+        const out = new Map<string, Doc<"chunkBodies">[]>();
+        for (const doc of docs) {
+          this.#fields.set(doc._id, {
+            table: "chunkBodies",
+            field,
+            key: JSON.stringify(doc.address),
+          });
+          const key = JSON.stringify([doc.address, doc.inc]);
+          const each = out.get(key);
+          if (each === undefined) out.set(key, [doc]);
+          else each.push(doc);
+        }
+        return out;
+      });
+    for (const key of keys) this.#items.set(key, held);
+    return await held;
   }
 
   async map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null> {

@@ -16,6 +16,7 @@
  */
 import type { ObjectFieldType, ValidatorJSON, Value } from "convex/values";
 import { Seal } from "../../src/lib/seal";
+import { equalValues, valueField, valueObject } from "../../src/sequence/values";
 
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";
@@ -1406,6 +1407,49 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
+  /** docs/spec/principles.yaml, Cost: the documents read by a write of one node's text, and by one
+   * appending a node, in a tree of blocks each holding a rich text, at 400 nodes and 4,000. */
+  static async itemised(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const counted = async (n: number): Promise<[edit: number, append: number]> => {
+      const row = new Hosted({
+        kind: "tree",
+        item: { kind: "map", fields: [["content", { kind: "rich" }]] },
+      });
+      const content = (text: string): Value => ({ marks: [], text });
+      const blocks = (): Value[] => (Array.isArray(row.value) ? row.value : []);
+      await row.write(Array.from({ length: n }, () => ({ content: content("x") })));
+      const spent: number[] = [];
+      for (const written of [
+        () =>
+          blocks().map((each, at) =>
+            at === 1 ? { ...valueObject(each), content: content("xy") } : each,
+          ),
+        () => [...blocks(), { content: content("z") }],
+      ]) {
+        const next = written();
+        const kept = await row.write(next);
+        const shown = kept ?? next;
+        const [wrote, shows] = [next, shown].map((each) =>
+          Array.isArray(each) ? valueField(each[1], "content") : undefined,
+        );
+        if (
+          !Array.isArray(shown) ||
+          shown.length !== next.length ||
+          !equalValues(shows ?? null, wrote ?? null)
+        )
+          throw new EmbeddedInvariantError("growth: a block's write renders apart from it");
+        spent.push(row.store.spent?.documentsRead ?? 0);
+      }
+      return [spent[0] ?? 0, spent[1] ?? 0];
+    };
+    const [small, big] = [await counted(400), await counted(4000)];
+    const red = big.some((read, at) => read > 2 * (small[at] ?? 0));
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a write to one block of a tree of rich texts, documents read, 400 -> 4000 blocks: edit ${small[0]} -> ${big[0]}, append ${small[1]} -> ${big[1]}`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
   /** docs/spec/principles.yaml, Cost: the engine calls of a write emptying a list, each a whole
    * pass over the documents lent to it, at 400 items and 4,000. */
   static async emptied(this: void, print: (line: string) => void): Promise<{ failed: number }> {
@@ -2354,6 +2398,7 @@ export class Growth {
       reds += (await Growth.reseeded(print)).failed;
       reds += (await Growth.maximal(print)).failed;
       reds += (await Growth.emptied(print)).failed;
+      reds += (await Growth.itemised(print)).failed;
       reds += (await Growth.several(print)).failed;
       reds += (await Growth.gapped(print)).failed;
       reds += (await Growth.stamping(print)).failed;
