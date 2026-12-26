@@ -185,6 +185,7 @@ impl Core {
             fresh.landings = std::mem::take(&mut self.landings);
         }
         fresh.hosted.carry(&mut self.hosted);
+        fresh.calls.follow(&mut self.calls);
         // docs/spec/runtime/kernel.yaml, Barred
         fresh.store.barrier().hold(fresh.hosted.barrier());
         fresh.unread = self.unread.take();

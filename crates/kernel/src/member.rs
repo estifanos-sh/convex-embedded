@@ -338,6 +338,7 @@ impl Core {
                 return self.outbox.join(original, call, request);
             }
         }
+        self.calls.owe(call, request.kind);
         self.order(CoreInput::Call { call, request });
     }
 

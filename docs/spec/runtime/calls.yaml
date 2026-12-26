@@ -503,7 +503,8 @@ Took:
     (queries/watches.yaml, Taken). The core takes a mutation in the turn whose reply carries its
     settle, with every answer of its write, or in which it waits on its provider, on what Loaded
     names, or for the deployment (runtime/kernel.yaml, Gated, Loaded, Decided); a run still on the
-    device, or a commit that has not landed, leaves it untaken.
+    device, or a commit that has not landed, leaves it untaken. A mutation is taken once: a reopen
+    keeps which calls are untaken (runtime/kernel.yaml, Reopened).
   from: [queries/watches.Taken, runtime/kernel.Gated, runtime/kernel.Loaded, runtime/kernel.Decided]
 
 Share:

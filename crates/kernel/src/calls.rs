@@ -632,11 +632,6 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
-        if let CoreInput::Call { call, request } = &input
-            && request.kind == CallKind::Mutation
-        {
-            self.untaken.insert(CallId::Made(*call));
-        }
         match input {
             CoreInput::Call { call, request } => match refused {
                 None => {
@@ -742,6 +737,18 @@ impl Calls {
                 .collect(),
             waiters,
         }
+    }
+
+    /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
+    pub(crate) fn owe(&mut self, call: u32, kind: CallKind) {
+        if kind == CallKind::Mutation {
+            self.untaken.insert(CallId::Made(call));
+        }
+    }
+
+    /// docs/spec/runtime/calls.yaml, Took; docs/spec/runtime/kernel.yaml, Reopened
+    pub(crate) fn follow(&mut self, ended: &mut Self) {
+        self.untaken.append(&mut ended.untaken);
     }
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
