@@ -3477,6 +3477,21 @@ impl Rooms {
                 .iter()
                 .any(|row| row["token"].as_str() == Some(token.as_str()));
         }
+        // A call naming a file the emptying took may name one no upload will map
+        // (docs/spec/sync/hosted.yaml, Ids).
+        for pending in self.pending.iter_mut().filter(|pending| pending.at == at) {
+            if let Then::Attached { key, .. } = &pending.then {
+                let token = format!("token-{key}");
+                if !files
+                    .iter()
+                    .any(|row| row["token"].as_str() == Some(token.as_str()))
+                {
+                    pending
+                        .excuse
+                        .widen(UNMAPPED, "docs/spec/sync/hosted.yaml, Ids");
+                }
+            }
+        }
         Ok(())
     }
 

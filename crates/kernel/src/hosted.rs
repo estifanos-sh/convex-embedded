@@ -1624,8 +1624,11 @@ fn swap(
             let Some(table) = id.table() else {
                 return Ok(());
             };
+            // docs/spec/sync/hosted.yaml, Ids
+            let minted = matches!(id, value::RowId::Minted { .. });
             let filing = store.id().resolve(table, id)?;
-            if let Locus::Minted { hosted: None, .. } = filing {
+            let lost = minted && table == "_storage" && matches!(filing, Locus::Unbound { .. });
+            if lost || matches!(filing, Locus::Minted { hosted: None, .. }) {
                 blocked.push((table.to_owned(), filing.into_owned()));
             } else if let Some(hosted) = filing.hosted() {
                 *text = hosted;
