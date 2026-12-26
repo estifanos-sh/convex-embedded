@@ -7840,9 +7840,10 @@ impl Rooms {
                     if named {
                         excuse.widen(ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated");
                     }
-                    // A device call still waiting is its account's too, and its caller hears its
-                    // signout (docs/spec/runtime/kernel.yaml, Gated).
-                    if device {
+                    // A call never laid, a device's or a local one, is its account's too while it
+                    // waits, and its caller hears its signout (docs/spec/runtime/kernel.yaml,
+                    // Gated).
+                    if !laid(name) {
                         excuse.widen(ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated");
                     }
                     let (codes, rule) = match &*excuse {
