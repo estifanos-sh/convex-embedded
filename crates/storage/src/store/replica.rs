@@ -3,6 +3,7 @@ pub(crate) mod view;
 use sequence::Writer;
 
 use crate::types::Replica;
+use crate::types::write::Unreleased;
 
 use crate::keyspace::replicas::{ReplicaRecord, Retired};
 
@@ -65,13 +66,16 @@ impl Txn<'_> {
         let id = self.store().entropy.lock().uuid();
         let fresh = Replica { id, key }.writer();
         let through = self.commit_high(identity)?;
+        // docs/spec/sync/reclaim.yaml, Keyed
+        let answered = replica.retired.last().map(|retired| retired.through);
+        let sealed = keyed && self.writes().unanswered(answered)?.is_none();
         self.driver.keys(&mut |keys| {
             let mut fields = keys.field_replica_read(identity)?;
             // docs/spec/sync/reclaim.yaml, Keyed, Sealed
             replica.retired.push(Retired {
                 id: replica.id,
                 through,
-                sealed: keyed,
+                sealed,
                 draw: fields.draw,
                 from: fields.base - fields.drawn,
                 key: replica.key,
@@ -257,6 +261,24 @@ impl Txn<'_> {
             self.write_replica_for_identity(&identity_key, &replica)?;
             let fresh = replica.replica().writer();
             self.fields_rotate(fresh)?;
+            // docs/spec/storage/outbox.md, Claim
+            for (_, pending) in self.writes().waiting()? {
+                let (Unreleased::Queued(record) | Unreleased::Refused { record, .. }) = pending
+                else {
+                    continue;
+                };
+                let push = record.push;
+                let claim = crate::types::Claim {
+                    root: replica.root,
+                    writer: id,
+                    key,
+                    counter: push.counter,
+                    clock: push.clock,
+                    minted: push.minted,
+                    time: crate::clock::millis(push.mutation_time),
+                };
+                self.outbox_reclaimed(&push.mutation_id, claim)?;
+            }
             #[cfg(feature = "counters")]
             if crate::UNTAKEN.swap(false, std::sync::atomic::Ordering::Relaxed) {
                 return Ok(super::held::Retaken::default());

@@ -932,6 +932,10 @@ impl Txn<'_> {
             return Ok(());
         }
         let identity = self.store().identity_key.read();
+        // docs/spec/storage/layout.md, Marks
+        if self.commit_high(&identity)?.cast_unsigned() >= value {
+            return Ok(());
+        }
         self.driver
             .keys(&mut |keys| keys.mark_write(Mark::CommitSeq, &identity, value))
     }

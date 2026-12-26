@@ -305,6 +305,45 @@ impl Writes<'_, '_> {
         })
     }
 
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    pub(crate) fn waiting(&self) -> Result<Vec<(CommitSeq, Unreleased)>, StorageError> {
+        self.keys(&mut |keys, partition| {
+            let mut waiting = Vec::new();
+            keys.each::<PendingWrites, CommitSeq>(&|key| partition.put(key), &mut |seq, bytes| {
+                if !Unreleased::applied(bytes)? {
+                    let pending = Unreleased::decode(bytes)?;
+                    if let Unreleased::Queued(_) | Unreleased::Refused { .. } = pending {
+                        waiting.push((seq, pending));
+                    }
+                }
+                Ok(ControlFlow::Continue(()))
+            })?;
+            Ok(waiting)
+        })
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate; docs/spec/mutations/admission.yaml, Clock
+    pub(crate) fn renew(
+        &self,
+        renewed: &mut dyn FnMut(&mut Push),
+    ) -> Result<Option<u64>, StorageError> {
+        let waiting = self.waiting()?;
+        let mut first = None;
+        for (seq, mut pending) in waiting {
+            let (Unreleased::Queued(record) | Unreleased::Refused { record, .. }) = &mut pending
+            else {
+                continue;
+            };
+            first = first.or(Some(record.push.counter));
+            renewed(&mut record.push);
+            self.keys(&mut |keys, partition| {
+                keys.put::<PendingWrites>(&(partition, seq), &pending);
+                Ok(())
+            })?;
+        }
+        Ok(first)
+    }
+
     fn next_seq(&self) -> Result<Option<CommitSeq>, StorageError> {
         self.keys(&mut |keys, partition| {
             let mut next = None;

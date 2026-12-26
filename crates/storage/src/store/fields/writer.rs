@@ -130,21 +130,34 @@ impl Txn<'_> {
             self.fields_replica_write(&replica)?;
             return Ok(());
         };
+        let mut next = 0;
+        let first = self.writes().renew(&mut |push| {
+            push.counter = next;
+            next += 1;
+        })?;
         replica.writer = Some(to);
         replica.rows = 0;
-        (replica.base, replica.next) = (replica.base + replica.next, 0);
+        let first = first.unwrap_or(replica.next);
+        (replica.base, replica.next) = (replica.base + first, next);
         replica.reclaimed = None;
         replica.moved = None;
         self.fields_replica_write(&replica)
     }
 
     /// docs/spec/mutations/admission.yaml, Clock
-    pub(crate) fn fields_reclock(&self, _counter: u64, clock: u64) -> Result<(), StorageError> {
+    pub(crate) fn fields_reclock(&self, counter: u64, clock: u64) -> Result<(), StorageError> {
         let mut replica = self.fields_replica()?;
         if replica.writer.is_none() {
             return Ok(());
         }
-        replica.clock = clock;
+        let mut next = clock;
+        self.writes().renew(&mut |push| {
+            if push.counter >= counter {
+                push.clock = i64::try_from(next).unwrap_or(i64::MAX);
+                next += u64::try_from(push.minted).unwrap_or(0);
+            }
+        })?;
+        replica.clock = next;
         self.fields_replica_write(&replica)
     }
 }

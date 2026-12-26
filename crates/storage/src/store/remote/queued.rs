@@ -669,6 +669,28 @@ impl Txn<'_> {
         self.outbox_relaid(id, &call)
     }
 
+    /// docs/spec/storage/outbox.md, Claim; docs/spec/sync/reclaim.yaml, Rotate
+    pub(in super::super) fn outbox_reclaimed(
+        &self,
+        id: &str,
+        claim: crate::types::Claim,
+    ) -> Result<(), StorageError> {
+        let Some(mut call) = self.driver.outbox_read(&mut |outbox| outbox.read(id))? else {
+            return Ok(());
+        };
+        call.outcome = match call.outcome {
+            crate::outbox::Outcome::Run(_) => crate::outbox::Outcome::Run(claim),
+            crate::outbox::Outcome::Answered(receipt, _) => {
+                crate::outbox::Outcome::Answered(receipt, claim)
+            }
+            crate::outbox::Outcome::Forwarded(_)
+            | crate::outbox::Outcome::Parked(_)
+            | crate::outbox::Outcome::Gated { .. }
+            | crate::outbox::Outcome::Refused { .. } => return Ok(()),
+        };
+        self.outbox_relaid(id, &call)
+    }
+
     /// docs/spec/storage/outbox.md, Claim, Named
     pub(in super::super) fn outbox_relaid(
         &self,

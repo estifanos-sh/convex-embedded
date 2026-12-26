@@ -18,6 +18,7 @@ use crate::fields::Kinds;
 use crate::held::{Basis, Field, Mutation, Phase, Rendition, SHOWN, Shows, Unkeyed};
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::push::HeldRow;
+use crate::types::write::Unreleased;
 use crate::types::{
     CommitResult, DeleteIn, FieldWrite, Rejection, Reminted, RetainedRevision, RowKey, WriteBatch,
 };
@@ -1516,14 +1517,30 @@ impl Txn<'_> {
         if names.is_empty() {
             return Ok(Retaken::default());
         }
-        let (written, _, unsent) = self.held_unkeying(&names, &mut |_, field| {
-            let (_, refused) = field.retaken(own, &sealed, &|_| false)?;
+        let queued = self.held_queued()?;
+        let (written, _, unsent) = self.held_unkeying(&names, &mut |name, field| {
+            let carried = queued.get(name);
+            let (_, refused) = field.retaken(own, &sealed, &|counter| {
+                carried.is_some_and(|carried| carried.contains(&counter))
+            })?;
             Ok(refused)
         })?;
         Ok(Retaken {
             unkeyed: unsent,
             written,
         })
+    }
+
+    fn held_queued(&self) -> Result<BTreeMap<String, BTreeSet<i64>>, StorageError> {
+        let mut queued: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+        for (_, pending) in self.writes().waiting()? {
+            if let Unreleased::Queued(record) | Unreleased::Refused { record, .. } = pending {
+                for row in record.push.held {
+                    queued.entry(row.field).or_default().insert(row.counter);
+                }
+            }
+        }
+        Ok(queued)
     }
 
     /// docs/spec/sync/peers.yaml, Folded
