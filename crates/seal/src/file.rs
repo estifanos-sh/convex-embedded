@@ -2,7 +2,7 @@ use aes_gcm_siv::{AeadInOut as _, Aes256GcmSiv};
 use value::{Object, Reader, Value, Writer};
 use zeroize::Zeroize as _;
 
-use crate::envelope::{HEADER, NONCE, TAG, handle, padded};
+use crate::envelope::{HEADER, NONCE, TAG, handle, padded, sent_by};
 use crate::layout::{Header, Named};
 use crate::suite::Suite;
 use crate::{Bound, Entropy, Key, Message, SealError};
@@ -56,11 +56,7 @@ impl Stream {
             Suite::Hybrid => {}
         }
         let mut input = Reader::new(prefix);
-        Header::decode(&mut input).map_err(SealError::layout)?;
-        let named = Named::decode(&mut input).map_err(SealError::layout)?;
-        if named.sender != handle(key) {
-            return Err(SealError::malformed("a file under another sender"));
-        }
+        let named = sent_by(&mut input, key, "a file under another sender")?;
         let length = input.at();
         let mut header = [0; HEADER];
         header[..length].copy_from_slice(&prefix[..length]);

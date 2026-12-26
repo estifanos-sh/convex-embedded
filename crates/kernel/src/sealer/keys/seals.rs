@@ -4,8 +4,7 @@ use std::collections::BTreeSet;
 
 use super::{
     Audience, Bound, Digest, Entropy, Found, HANDLE, Hex, Holder, KEY_ID, Key, KeyringSender,
-    KeyringUnsent, Keys, Name, Place, Resend, Resolve, Sender, Tended, Unopened, audience_name,
-    encoded,
+    KeyringUnsent, Keys, Name, Resend, Resolve, Sender, Tended, Unopened, audience_name, encoded,
 };
 
 impl Keys {
@@ -111,7 +110,7 @@ impl Keys {
         let (bound, newest, sender) = self.sealing(entropy, audience, place, resolve, asking)?;
         let mut out = Vec::new();
         bound
-            .seal(entropy, &Place::Value, newest, &sender, plaintext, &mut out)
+            .seal(entropy, newest, &sender, plaintext, &mut out)
             .map_err(|_| Unopened::Unheld("sealed value within a document's bound"))?;
         self.counted.sealed += 1;
         Ok(out)

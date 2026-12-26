@@ -14,7 +14,7 @@ use value::{Hex, Reader};
 use super::{frozen, ops};
 
 /// Each vector's layout, its name and its frozen bytes.
-const VECTORS: [(&str, &str, &str); 26] = [
+const VECTORS: [(&str, &str, &str); 25] = [
     ("op", "ROOT_ACCOUNT", ops::ROOT_ACCOUNT),
     ("op", "ROOT_ROW", ops::ROOT_ROW),
     ("op", "ADD_DEVICE", ops::ADD_DEVICE),
@@ -39,7 +39,6 @@ const VECTORS: [(&str, &str, &str); 26] = [
     ("wrap", "ESCROW", ops::ESCROW),
     ("sender", "SENDER", frozen::SENDER),
     ("value", "VALUE", frozen::VALUE),
-    ("row", "ROW", frozen::ROW),
     ("file", "FILE_HEADER", frozen::FILE_HEADER),
 ];
 
@@ -296,14 +295,10 @@ fn line(layout: &str, name: &str, frozen: &str) -> Result<Json, String> {
         }
         _ => {
             let leading = Header::decode(&mut input).map_err(undecoded)?;
-            let sender = if layout == "row" {
-                None
-            } else {
-                Some(named(&Named::decode(&mut input).map_err(undecoded)?))
-            };
+            let sender = named(&Named::decode(&mut input).map_err(undecoded)?);
             object(vec![
                 ("header", Some(header(&leading))),
-                ("named", sender),
+                ("named", Some(sender)),
                 ("sealed", Some(json!(bytes.len() - input.at()))),
             ])
         }

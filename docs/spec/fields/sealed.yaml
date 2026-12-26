@@ -7,10 +7,7 @@ Envelope:
     codec value) ‖ tag`, 38 bytes over its padded plaintext below a keyring's 128th generation: the
     value in the binary codec, sealed under the sender key its keyring's generation (the ordinal of
     its `Key` entry, from 0) and the first 8 bytes of its id name, with a 12-byte nonce from the
-    sealing stream (sync/keys.yaml, Entropy). A row of a sealed field's log is `suite ‖ generation
-    ‖ AES-256-GCM-SIV(padded ops) ‖ tag`, 18 bytes over its padded ops: its sender is the one its
-    writer's sender record names under that generation, and its nonce is its counter, 8 bytes
-    little-endian and 4 zero bytes, never carried. AES-256-GCM-SIV is the one AEAD of values, rows, links, codes, labels and link pins: a nonce repeated
+    sealing stream (sync/keys.yaml, Entropy). AES-256-GCM-SIV is the one AEAD of values, links, codes, labels and link pins: a nonce repeated
     under a key, as a device restored from a backup repeats a counter, leaks only whether two sealed
     pairs of additional data and plaintext are identical. An opener tries each admitted sender of the
     generation the envelope's handle names, in id order, and an envelope none of them authenticates
@@ -28,24 +25,20 @@ Bound:
     validator sits at, or, for a sealed argument whose validator sits at no table field (Call), its
     function's path and its argument's name, which no table and field spell, since the path
     always names its export (`module:default` for a default export) and so holds a `:` no table
-    name does, then, for a log row, its row id, its writer, its counter and a digest of its
-    frontier's canonical spelling, each writer but its own in writer order with its counter, which
-    its author spells from the frontier it authored the row at and every reader from the row's named
-    spelling (fields/merge.yaml, Named), the deployment free to spell its header again, each under
-    its own label, then its header; a value or row moved to another keyring or field, or a row to
-    another dot or frontier, does not open. A value binds no row: the call seals it before its
+    name does, under its own label, then its header; a value moved to another keyring or field does
+    not open. A value binds no row: the call seals it before its
     handler runs, when an insert's row has no id, and a member other than its writer holds only the
     row's hosted id, never the id its writer minted (storage/ids.md, Named), so a deployment can move
     a sealed value between rows of one table and field, a stated limit. Binding any other plain
     field is a stated limit with no option; a table past Convex's longest identifier, a function
     path one of whose components (each directory, the module and the export) is past it, as Convex
-    bounds a path by its components alone, a field past its longest field name or a row id past
-    its longest id is refused `limitExceeded`.
-  from: [Envelope, sync/keys.Rooted, fields/merge.Named, principles.OnePath]
+    bounds a path by its components alone, or a field past its longest field name is refused
+    `limitExceeded`.
+  from: [Envelope, sync/keys.Rooted, principles.OnePath]
 
 Padded:
   rule: >-
-    Every plaintext, a value's and a log row's, is padded with zeros to its Padmé length before
+    Every plaintext is padded with zeros to its Padmé length before
     sealing, always and with no knob: a length `L` rounds up to a multiple of
     `2^(E − ⌊log₂ E⌋ − 1)`, `E = ⌊log₂ L⌋`, so it leaks `O(log log L)` bits and costs at most 11.6%;
     the codec value is self-delimiting, so a reader stops before the padding.

@@ -28,7 +28,7 @@ use remote::link::room;
 pub(crate) use seal::layout::Public;
 use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use seal::{
-    Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient, Under,
+    Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Recipient, Under,
 };
 use storage::{
     KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed, KeyringRecipient,

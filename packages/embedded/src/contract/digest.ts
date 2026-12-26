@@ -351,12 +351,6 @@ export const DIGEST_DECLARATION = {
     link: true,
     about: "A published public key's name: its suite and its bytes.",
   },
-  sealFrontier: {
-    path: "seal/frontier",
-    hash: "sha256",
-    link: true,
-    about: "The frontier a sealed log row's writer authored it at, which its envelope binds.",
-  },
   sealDraw: {
     path: "seal/draw",
     hash: "hmac",

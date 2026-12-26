@@ -18,21 +18,7 @@ pub(crate) const HEADER: usize = 10 + HANDLE + NONCE;
 
 /// docs/spec/sync/seal.yaml, Domains, Enveloped
 const VALUE: &[u8] = b"convex-embedded/seal/value\0";
-const ROW: &[u8] = b"convex-embedded/seal/row\0";
 const LINKED: &[u8] = b"convex-embedded/seal/linked\0";
-
-/// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Envelope
-pub enum Place<'a> {
-    /// docs/spec/sync/seal.yaml, Enveloped
-    Value,
-    /// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/merge.yaml, Named
-    Row {
-        row: &'a str,
-        writer: &'a [u8; 16],
-        counter: u64,
-        frontier: &'a [u8],
-    },
-}
 
 /// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Bound
 pub struct Bound {
@@ -68,40 +54,18 @@ impl Bound {
         &self.digest
     }
 
-    fn aad(&self, place: &Place<'_>, header: &[u8]) -> Result<Message, SealError> {
-        match place {
-            Place::Value => Message::new(VALUE, &mut |out| {
-                out.raw(&self.digest);
-                out.byte(0);
-                out.raw(header);
-            }),
-            Place::Row {
-                row,
-                writer,
-                counter,
-                frontier,
-            } => {
-                if row.len() > Limits::LONGEST_ID {
-                    return Err(SealError::limit("a sealed row's row id"));
-                }
-                let frontier = Domain::SEAL_FRONTIER.hash(frontier);
-                Message::new(ROW, &mut |out| {
-                    out.raw(&self.digest);
-                    out.str(row);
-                    out.raw(*writer);
-                    out.u64(*counter);
-                    out.raw(&frontier);
-                    out.raw(header);
-                })
-            }
-        }
+    fn aad(&self, header: &[u8]) -> Result<Message, SealError> {
+        Message::new(VALUE, &mut |out| {
+            out.raw(&self.digest);
+            out.byte(0);
+            out.raw(header);
+        })
     }
 
     /// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Padded
     pub fn seal(
         &self,
         entropy: &mut Entropy,
-        place: &Place<'_>,
         generation: u32,
         key: &Key,
         plaintext: &[u8],
@@ -114,17 +78,12 @@ impl Bound {
             generation,
         }
         .encode(&mut writer);
-        let nonce = match place {
-            Place::Value => {
-                let named = Named {
-                    sender: handle(key),
-                    nonce: entropy.bytes(),
-                };
-                named.encode(&mut writer);
-                named.nonce
-            }
-            Place::Row { counter, .. } => counted(*counter),
+        let named = Named {
+            sender: handle(key),
+            nonce: entropy.bytes(),
         };
+        named.encode(&mut writer);
+        let nonce = named.nonce;
         let length = writer
             .filled()
             .map_err(|_| SealError::malformed("an envelope's header"))?;
@@ -132,7 +91,7 @@ impl Bound {
         if padded > Limits::DOCUMENT_BYTES - length - TAG {
             return Err(SealError::limit("a sealed value"));
         }
-        let aad = self.aad(place, &spelled[..length])?;
+        let aad = self.aad(&spelled[..length])?;
         let start = out.len();
         out.reserve(length + padded + TAG);
         out.extend_from_slice(&spelled[..length]);
@@ -162,7 +121,6 @@ impl Bound {
     /// docs/spec/sync/seal.yaml, Enveloped
     pub fn open<'o>(
         &self,
-        place: &Place<'_>,
         key: &Key,
         envelope: &[u8],
         out: &'o mut Vec<u8>,
@@ -171,23 +129,13 @@ impl Bound {
             Suite::Hybrid => {}
         }
         let mut input = Reader::new(envelope);
-        Header::decode(&mut input).map_err(SealError::layout)?;
-        let nonce = match place {
-            Place::Value => {
-                let named = Named::decode(&mut input).map_err(SealError::layout)?;
-                if named.sender != handle(key) {
-                    return Err(SealError::malformed("an envelope under another sender"));
-                }
-                named.nonce
-            }
-            Place::Row { counter, .. } => counted(*counter),
-        };
+        let nonce = sent_by(&mut input, key, "an envelope under another sender")?.nonce;
         let (spelled, body) = envelope.split_at(input.at());
         let (body, tag) = body
             .split_at_checked(body.len().saturating_sub(TAG))
             .filter(|(_, tag)| tag.len() == TAG)
             .ok_or_else(|| SealError::malformed("an envelope's tag"))?;
-        let aad = self.aad(place, spelled)?;
+        let aad = self.aad(spelled)?;
         let tag: [u8; TAG] = tag
             .try_into()
             .map_err(|_| SealError::malformed("an envelope's tag"))?;
@@ -244,17 +192,24 @@ pub fn generation(envelope: &[u8]) -> Option<u32> {
     Some(header.generation)
 }
 
+/// docs/spec/sync/seal.yaml, Enveloped
+pub(crate) fn sent_by(
+    input: &mut Reader<'_>,
+    key: &Key,
+    other: &'static str,
+) -> Result<Named, SealError> {
+    Header::decode(input).map_err(SealError::layout)?;
+    let named = Named::decode(input).map_err(SealError::layout)?;
+    if named.sender != handle(key) {
+        return Err(SealError::malformed(other));
+    }
+    Ok(named)
+}
+
 pub(crate) fn handle(key: &Key) -> [u8; HANDLE] {
     let mut handle = [0; HANDLE];
     handle.copy_from_slice(&key.id()[..HANDLE]);
     handle
-}
-
-/// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Envelope
-fn counted(counter: u64) -> [u8; NONCE] {
-    let mut nonce = [0; NONCE];
-    nonce[..8].copy_from_slice(&counter.to_le_bytes());
-    nonce
 }
 
 /// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Padded

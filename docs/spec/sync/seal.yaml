@@ -4,7 +4,7 @@
 Domains:
   rule: >-
     Every signature, digest, HPKE info and AEAD additional data the crate makes covers one message:
-    its own NUL-terminated label (`convex-embedded/seal/value\0`, `row\0`, `linked\0`, `file\0`,
+    its own NUL-terminated label (`convex-embedded/seal/value\0`, `linked\0`, `file\0`,
     `wrapped\0`, `coded\0`, `labeled\0`, `joined\0`, `invited\0`, `signed-entry\0`, `signed-sender\0`) then the
     layout written after it, built on the stack with no allocation and at most 512 bytes beside the
     one public an entry may publish (Published), its suite and length at most 8 bytes more, the
@@ -170,14 +170,12 @@ Generational:
 Enveloped:
   rule: >-
     An envelope's header is its suite (fields/sealed.yaml, Suited), 2 for every envelope this
-    version seals, and a generation, of at most five varint bytes each, then, for a value, its sender's handle and nonce:
-    sealing adds 38 bytes to a padded value below the 128th generation and 18 to a row. A value's
-    additional data is the `value\0` message of its Bound digest, one zero byte and its header,
-    the byte frozen with the envelope though a value binds no row (fields/sealed.yaml, Bound);
-    a row's the `row\0` message of the Bound digest, its row id, writer, counter, the
-    `SEAL_FRONTIER` digest of its frontier's canonical spelling (fields/merge.yaml, Named) and its
-    header, each name past Convex's bound refused `limitExceeded` (fields/sealed.yaml, Bound). A
-    row's nonce is its counter (fields/sealed.yaml, Envelope). Sealing pads the plaintext to its Padmé length (fields/sealed.yaml, Padded), which
+    version seals, and a generation, of at most five varint bytes each, then its sender's handle and
+    nonce: sealing adds 38 bytes to a padded value below the 128th generation. Its additional data is
+    the `value\0` message of its Bound digest, one zero byte and its header, the byte frozen with the
+    envelope though a value binds no row (fields/sealed.yaml, Bound), each name past Convex's bound
+    refused `limitExceeded` (fields/sealed.yaml, Bound). Sealing pads the plaintext to its Padmé
+    length (fields/sealed.yaml, Padded), which
     cannot overflow since a slice is at most `isize::MAX` bytes, and appends the whole envelope or
     nothing; opening appends the padded plaintext, the self-delimiting codec value read before the
     padding. The generation and handle are read before any key is looked up, the opener trying
@@ -193,7 +191,6 @@ Enveloped:
       fields/sealed.Bound,
       fields/sealed.Padded,
       fields/sealed.Frozen,
-      fields/merge.Named,
     ]
 
 Streamed:

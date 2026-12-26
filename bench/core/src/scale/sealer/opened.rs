@@ -521,16 +521,7 @@ fn approved(
     let at = seal::sealed_under(envelope).map_err(fail)?.generation;
     envelope.clear();
     seal::Bound::new(root, FIELD.0, FIELD.1)
-        .and_then(|bound| {
-            bound.seal(
-                entropy,
-                &seal::Place::Value,
-                at,
-                &sender,
-                &Value::Null.encode(),
-                envelope,
-            )
-        })
+        .and_then(|bound| bound.seal(entropy, at, &sender, &Value::Null.encode(), envelope))
         .map_err(fail)?;
     Ok((account, cut))
 }
@@ -823,7 +814,6 @@ pub(super) fn prepared(members: usize, fault: Option<Fault>) -> Result<Prepared,
             .and_then(|bound| {
                 bound.seal(
                     &mut entropy,
-                    &seal::Place::Value,
                     1,
                     &sender,
                     &Value::Null.encode(),

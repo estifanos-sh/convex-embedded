@@ -141,8 +141,8 @@ export class Layouts {
     }
     const header = readHeader(input);
     writeHeader(out, header);
-    const named = layout === "row" ? undefined : readNamed(input);
-    if (named !== undefined) writeNamed(out, named);
+    const named = readNamed(input);
+    writeNamed(out, named);
     const sealed = input.rest;
     out.raw(sealed);
     return {

@@ -6,7 +6,7 @@ description: End-to-end sealing on the device, its keys, keyrings, wraps, sender
 `crates/seal` is what makes a sealed field readable by its audience's devices alone. It derives a
 device's keys from its replica's Ed25519 seed, verifies keyrings (each a signed hash-chain log of
 members and generations of a key), wraps a generation to each member with post-quantum hybrid HPKE, signs
-sender records, and seals and opens values, log rows, files, link codes and labels. It knows
+sender records, and seals and opens values, files, link codes and labels. It knows
 nothing of the store, the wire or the deployment: `crates/kernel` holds the keyrings a partition
 reads and seals a call's arguments, and `crates/remote` reads and appends keyring entries.
 
@@ -20,7 +20,7 @@ or a member is caught by a signature or a hash it cannot forge. A device signs w
 key and receives wraps at an X-Wing key derived from the same seed, which its account's log
 publishes when it adds the device (`docs/spec/sync/seal.yaml`, Published).
 
-[AES-GCM-SIV](https://www.rfc-editor.org/rfc/rfc8452) is the one AEAD of values, rows, links, codes and labels: a nonce repeated under a key, as
+[AES-GCM-SIV](https://www.rfc-editor.org/rfc/rfc8452) is the one AEAD of values, links, codes and labels: a nonce repeated under a key, as
 a device restored from a backup repeats a counter, leaks only whether two sealed plaintexts are
 equal. Every plaintext is padded to its Padmé length, so the length an envelope shows leaks little
 of the value's (`docs/spec/fields/sealed.yaml`, Padded). Wraps are [HPKE](https://www.rfc-editor.org/rfc/rfc9180) base mode, single shot, over
@@ -57,7 +57,7 @@ operating system.
 | `Log`, `Held`              | a keyring's log as one device verified it (`verify`, `extend`), and what a verifier holds beside it          |
 | `wrap`, `unwrap`           | a generation wrapped to a member's published key, and opened against the id the log names                    |
 | `Suite`                    | the suites this version reads, the number every sealed layout names first                                    |
-| `Bound`, `Place`           | an envelope's additional data, and where a sealed plaintext sits (a value, a log row)                        |
+| `Bound`                    | an envelope's additional data                                                                                |
 | `Stream`                   | one file's envelope: its chunks sealed and opened under one cipher and header                                |
 | `Code`, `label`, `unlabel` | a link or recovery code, and a device's sealed label of itself                                               |
 | `Fingerprint`              | an account root's text, as a QR carries it                                                                   |
@@ -88,8 +88,7 @@ hand-written. See [contracts and generated code](../contracts.md).
 
 ## Where the cost lives
 
-- Sealing adds 38 bytes to a value's padded plaintext and 18 to a log row's below a keyring's
-  128th generation; a row's nonce is its counter, never carried.
+- Sealing adds 38 bytes to a value's padded plaintext below a keyring's 128th generation.
 - A wrap is 1,172 bytes, almost all of it X-Wing's 1,120-byte encapsulation, and a published key
   1,216 bytes, so each member costs about 1.1 KB a generation and its key once in the log. Rows,
   commitments and wrap info name a key by its 32-byte digest.

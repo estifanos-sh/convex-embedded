@@ -2,8 +2,8 @@
 
 use super::{
     Audience, BTreeSet, Bound, Condition, Digest, Entropy, Found, HANDLE, Hex, KEY_ID, Key,
-    KeyringDeleted, KeyringSender, Keys, Log, Name, Owed, Place, Resolve, Sender, Tended, Under,
-    Unopened, Wrapped, audience_name, pending, removed_since, sender_of,
+    KeyringDeleted, KeyringSender, Keys, Log, Name, Owed, Resolve, Sender, Tended, Under, Unopened,
+    Wrapped, audience_name, pending, removed_since, sender_of,
 };
 
 impl Keys {
@@ -345,7 +345,7 @@ impl Keys {
         self.sender(audience, under, asking, &mut |root, key| {
             out.clear();
             Bound::new(root, place.0, place.1)
-                .and_then(|bound| bound.open(&Place::Value, key, envelope, &mut out))
+                .and_then(|bound| bound.open(key, envelope, &mut out))
                 .is_ok()
         })?;
         self.counted.opened += 1;

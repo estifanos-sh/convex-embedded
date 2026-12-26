@@ -55,12 +55,6 @@ pub(super) const VALUE: &str = "\
     82933d98b5596741a13819c46c983fe5621ec924717597e78b22f08cfadbf752\
     bf36772e47ea8db05bfa13d67563";
 
-/// docs/spec/fields/sealed.yaml, Frozen, Envelope: the envelope that key seals under that bound
-/// in a row's place: the row `row-of-the-vector`, the writer `[16; 16]` and the counter 300.
-pub(super) const ROW: &str = "\
-    0207d86ebb5791b8b161b311a0b3cbbe2bc86bf16ff96049c19b6e4ba568ca18\
-    5855e69ad73e";
-
 /// docs/spec/fields/sealed.yaml, Frozen; docs/spec/sync/seal.yaml, Entries: the `Add` of the
 /// account `[20; 32]`, its recipient `[21; 32]`, via `[22; 32]`, that the device of seed
 /// `[17; 32]` signs past the entry `[18; 32]`, anchored at length 5 and the tip `[19; 32]`.
