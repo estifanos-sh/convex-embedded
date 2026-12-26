@@ -10674,7 +10674,9 @@ impl Rooms {
         self.typed.clear();
         let rows = self.world.socket.rows("blocks")?;
         for (at, block, waits, typed, saved) in std::mem::take(&mut self.closed) {
-            if waits.is_some() && waits != self.account(at) {
+            // A turned device's views are not read (docs/spec/sync/status.yaml, Paused): judged
+            // once its tab closes.
+            if waits.is_some() && waits != self.account(at) || self.turned(at) {
                 self.closed.push((at, block, waits, typed, saved));
                 continue;
             }
