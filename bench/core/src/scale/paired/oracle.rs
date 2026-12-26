@@ -2722,9 +2722,10 @@ pub(super) struct Rooms {
     /// returned since the last quiet, each `(block, row, column, text)` (**tabled**).
     edits: BTreeMap<usize, usize>,
     celled: Vec<(usize, String, usize, String)>,
-    /// The forged argument rows that ran ([`Then::Pried`]), each its block's key, the key and
-    /// text of the block its row named, whether its device was shown that block, and its form.
-    pried: Vec<(String, String, String, bool, Forge)>,
+    /// The forged argument rows that ran ([`Then::Pried`]), each its device, its block's key, the
+    /// key and text of the block its row named, whether its device was shown that block, and its
+    /// form.
+    pried: Vec<(usize, String, String, String, bool, Forge)>,
     /// The letters `blocks:edit` has added, which pick the next, and each edit that returned
     /// since the last quiet with no rewrite of its block since, `(device, block, letter)`
     /// (**edited**).
@@ -4674,7 +4675,7 @@ impl Rooms {
                 ..
             } => {
                 if let Some((of, text)) = named {
-                    self.pried.push((key, of, text, shown, forge));
+                    self.pried.push((at, key, of, text, shown, forge));
                 }
             }
             Then::Edited { block, letter } => {
@@ -9664,7 +9665,7 @@ impl Rooms {
                 .is_some_and(|code| !code.starts_with("EMBEDDED_"));
             let forged = record["args"]["key"]
                 .as_str()
-                .is_some_and(|key| self.pried.iter().any(|(pried, ..)| pried == key));
+                .is_some_and(|key| self.pried.iter().any(|(_, pried, ..)| pried == key));
             let unkept = record["path"] == "blocks:image"
                 && self.attached.iter().any(|made| {
                     made.unkept && record["args"]["token"] == format!("token-{}", made.key)
@@ -9699,7 +9700,8 @@ impl Rooms {
     /// its replica is not inserted no block, and no
     /// push that carried it read a field's log (docs/spec/mutations/admission.yaml, Writer). One
     /// whose held entry names a reference that is not its cell's inserted no block and was refused
-    /// as naming it (docs/spec/fields/lineage.yaml, Aliased).
+    /// as naming it (docs/spec/fields/lineage.yaml, Aliased). The record of a device that has left
+    /// the partition it was made in is undecided until that partition's next session pushes it.
     fn entrusted(&mut self) -> Result<(), String> {
         if self.pried.is_empty() {
             return Ok(());
@@ -9725,7 +9727,7 @@ impl Rooms {
                 .and_then(|row| row["text"].as_str())
                 .filter(|text| !text.is_empty())
         };
-        for (key, of, text, shown, forge) in &self.pried {
+        for (at, key, of, text, shown, forge) in &self.pried {
             let written = texts(key);
             if let Some(forged) = match forge {
                 Forge::Foreign => {
@@ -9738,6 +9740,7 @@ impl Rooms {
             } {
                 let found = match (written, refusal(key)) {
                     (Some(_), _) => Some(format!("block {key} stands, {forged}")),
+                    (None, None) if record(key).is_none() && self.departed(*at) => None,
                     (None, None) => Some(format!(
                         "the deployment lists no refusal of block {key}'s record, {forged}"
                     )),
@@ -12914,6 +12917,11 @@ impl Rooms {
             .filter(|block| block.made.as_ref().is_some_and(|by| self.departed(by.by)))
             .map(|block| block.key.as_str())
             .chain(attached)
+            .chain(
+                (self.pried.iter())
+                    .filter(|(by, ..)| self.departed(*by))
+                    .map(|(_, key, ..)| key.as_str()),
+            )
             .filter(|key| !rows.iter().any(|row| row["key"].as_str() == Some(key)))
             .collect();
         let mut shown = Vec::new();
