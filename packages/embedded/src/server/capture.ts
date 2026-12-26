@@ -1651,7 +1651,7 @@ export class Capture implements HostedReader {
     const changes = [];
     for (const { table, id, inserted } of this.ledger.rows()) {
       const known = this.inserted.get(id) ?? (await this.known(table, id));
-      const current = known === null ? null : Capture.bare(known);
+      const current = known === null ? null : this.#answered(table, id, known);
       if (
         current === null
           ? inserted
@@ -1670,6 +1670,15 @@ export class Capture implements HostedReader {
       if (change !== undefined) changes.push(change);
     }
     return changes;
+  }
+
+  /** {@link Answered} */
+  #answered(table: string, id: string, row: GenericDocument): GenericDocument {
+    const answered: GenericDocument = { ...Capture.bare(row) };
+    for (const [field, value] of this.ledger.written(table, id))
+      if (value === null || this.restored(table, id, field)) delete answered[field];
+      else assignField(answered, field, value);
+    return answered;
   }
 
   /** {@link Removed} */

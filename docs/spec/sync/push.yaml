@@ -108,11 +108,15 @@ Answered:
     show at most a 32-bit fold of it, so no other party can shape a row to match a digest, against
     which SipHash is a PRF and a mismatch passes with probability 2⁻⁶⁴; a device can fool only its
     own copy, which the next page answers again by its plain hash (sync/pages.yaml, Fingerprint).
-    The answer names a matching row by its place alone, in alternating runs of places to pass and to
-    take (`same`), and any other row whole, each place at most once, or it is a protocol error; it
-    names no creation time, for Convex stamps an insert's `_creationTime` that only a later read of
-    the row tells, so the device keeps its own until a page answers the row (sync/pages.yaml,
-    Applied). An id inside an image the deployment hashes that an earlier unanswered record of the writer
+    The answer names a matching row by its place alone, in alternating runs of places to pass and
+    to take (`same`), and any other row whole, each place at most once, or it is a protocol error;
+    a collaborative field it carries holds what the run wrote, never the stored value the row keeps
+    until its fold (fields/merge.yaml, Head), which a run that replaced the row unread never handed
+    anyone (principles.Authorization), and none of a field the run restored there, whose value is a
+    stored one; it names no creation time for an insert, for Convex stamps an insert's
+    `_creationTime` that only a later read of the row tells, so the device keeps its own until a
+    page answers the row (sync/pages.yaml, Applied).
+    An id inside an image the deployment hashes that an earlier unanswered record of the writer
     minted is spelled as that minted id, as the device's image spells it (Chained), and each
     reference the row carries a lineage for is spelled as that lineage, as the device names it
     (fields/lineage.yaml, Inline); a whole row carries those lineages as `refs` beside its fields,
