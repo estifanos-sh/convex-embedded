@@ -8661,7 +8661,8 @@ impl Rooms {
     fn kept(&mut self) -> Result<(), String> {
         let opened = self.revisit()?;
         for at in 0..DEVICES {
-            if self.lock(at) != Lock::Open {
+            // docs/spec/sync/status.yaml, Paused: a turned device's own views load.
+            if self.lock(at) != Lock::Open || self.turned(at) {
                 continue;
             }
             for page in 0..self.pages.len() {
