@@ -14,8 +14,6 @@ mod key;
 pub mod leaf;
 pub mod marks;
 mod op;
-#[cfg(feature = "component")]
-mod prose;
 pub mod room;
 mod schema;
 pub mod shared;

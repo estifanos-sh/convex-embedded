@@ -1,6 +1,5 @@
 /** {@link Listed} */
 import encoded from "../../dist/wasm/sequence.js";
-import type { Value } from "convex/values";
 
 import {
   EmbeddedInadmissibleError,
@@ -10,27 +9,16 @@ import {
 import { unbase64 } from "../lib/base64";
 import { Reader } from "../lib/reader";
 import { Writer as Bytes } from "../lib/writer";
-import { checkFits, refuse } from "../sequence/fits";
-import type { Change } from "../sequence/op";
+import { refuse } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
 import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
-import type { Listed, Second } from "../../../../docs/spec/fields/log.yaml";
+import type { Listed } from "../../../../docs/spec/fields/log.yaml";
 import type { Typed } from "../../../../docs/spec/principles.yaml";
 
 const VERB = {
-  open: 0,
-  apply: 1,
-  spend: 2,
-  frontier: 3,
-  value: 4,
-  encode: 5,
-  write: 6,
-  settle: 7,
   correct: 8,
   chunks: 9,
-  changes: 10,
   windows: 11,
-  derive: 12,
 } as const;
 
 const STATUS = { answered: 0, invariant: 1, limited: 2, invalid: 3 } as const;
@@ -105,32 +93,6 @@ export class Engine {
   }
 
   /** {@link Diff} */
-  static changes(
-    this: void,
-    kind: Kind,
-    base: Value | undefined,
-    written: Value | undefined,
-  ): Change[] {
-    const to = written ?? { marks: [], text: "" };
-    checkFits(kind, to);
-    const reader = Engine.#stateless("changes", (out) => {
-      writeKind(out, kind);
-      out.value(base ?? null);
-      out.value(to);
-    });
-    return Array.from({ length: reader.count() }, (): Change => {
-      reader.count();
-      const tag = reader.byte();
-      if (tag === 0) return { kind: "insert", rank: reader.u32(), text: reader.str() };
-      if (tag === 1) return { kind: "delete", rank: reader.u32(), len: reader.u32() };
-      const [from, end, key] = [reader.u32(), reader.u32(), reader.str()];
-      const value = reader.bool() ? reader.value() : undefined;
-      reader.count();
-      return { kind: "mark", from, to: end, key, value };
-    });
-  }
-
-  /** {@link Diff} */
   static windows(this: void, base: string, written: string): Window[] {
     const reader = Engine.#stateless("windows", (out) => {
       out.str(base);
@@ -144,19 +106,7 @@ export class Engine {
     }));
   }
 
-  /** {@link Second} */
-  static derived(this: void, row: Uint8Array, delta: Uint8Array): Uint8Array | undefined {
-    const reader = Engine.#stateless("derive", (out) => {
-      out.bytes(row);
-      out.raw(delta);
-    });
-    return reader.bool() ? reader.rest : undefined;
-  }
-
-  static #stateless(
-    verb: "correct" | "chunks" | "changes" | "windows" | "derive",
-    write: (out: Bytes) => void,
-  ): Reader {
+  static #stateless(verb: "correct" | "chunks" | "windows", write: (out: Bytes) => void): Reader {
     const engine = Engine.#kept ?? new Engine();
     Engine.#kept = undefined;
     const answered = engine.call(verb, write);

@@ -2,17 +2,15 @@
 
 use std::cell::RefCell;
 
-use value::{Reader, Value, Writer as Bytes};
+use value::{Reader, Writer as Bytes};
 
 use crate::chunk::fold::correct::correct;
 use crate::chunk::fold::stored;
-use crate::codec::Writers;
 use crate::windows::streamed;
-use crate::{Edit, Error, Kind};
+use crate::{Error, Kind};
 
 const CORRECT: u8 = 8;
 const CHUNKS: u8 = 9;
-const CHANGES: u8 = 10;
 const WINDOWS: u8 = 11;
 
 const ANSWERED: u8 = 0;
@@ -93,7 +91,7 @@ pub extern "C" fn call() -> *const u8 {
         let input = std::mem::take(&mut instance.buffer);
         let mut answer = match answered(&input) {
             Ok(answer) => answer,
-            Err(error) => failed(&error, matches!(input.first(), Some(&(CORRECT | CHANGES)))),
+            Err(error) => failed(&error, matches!(input.first(), Some(&CORRECT))),
         };
         let length = u32::try_from(answer.len()).unwrap_or(u32::MAX);
         answer.splice(0..0, length.to_le_bytes());
@@ -131,29 +129,10 @@ fn answered(input: &[u8]) -> Result<Vec<u8>, Error> {
     match verb {
         CORRECT => correct(&kind(&mut reader)?, &mut reader, &mut out)?,
         CHUNKS => stored::write(kind, &mut reader, &mut out)?,
-        CHANGES => changes(&mut reader, &mut out)?,
         WINDOWS => windows(&mut reader, &mut out)?,
         _ => return Err(unknown()),
     }
     Ok(out.finish())
-}
-
-fn changes(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
-    let kind = kind(reader)?;
-    let base = Value::read(reader)?;
-    let written = Value::read(reader)?;
-    let (mut ids, mut edits, mut count) = (Writers::default(), Bytes::new(), 0);
-    crate::prose::prose(&kind, &base, &written, &mut |change| {
-        count += 1;
-        Edit {
-            path: Vec::new(),
-            change,
-        }
-        .write(&mut edits, &mut ids);
-    })?;
-    out.count(count);
-    out.raw(&edits.finish());
-    Ok(())
 }
 
 fn windows(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {

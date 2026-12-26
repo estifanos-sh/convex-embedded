@@ -88,7 +88,7 @@ export const CRATES: Record<string, Crate[]> = {
 // (docs/spec/storage/component/tables.md, Contract). The chunk fold holds the diff an outside
 // write's adoption mints by, which every reader of the field must share.
 const DECLARATIONS: Record<string, string[]> = {
-  wire: ["src/sequence/op.ts", "src/component/schema.ts", "src/sequence/chunk/fold.ts"],
+  wire: ["src/component/schema.ts", "src/sequence/chunk/fold.ts"],
   link: [],
   storage: [
     "src/storage/call.ts",
