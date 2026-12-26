@@ -78,7 +78,7 @@ enum Named {
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum Read {
     #[default]
     Unread,
@@ -145,6 +145,8 @@ struct Unadmitted {
 
 pub(crate) struct Identity {
     providers: BTreeMap<u32, Provider>,
+    /// docs/spec/runtime/kernel.yaml, Gated
+    resumed: BTreeMap<u32, (u32, Read)>,
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/end.md, Failed
     unadmitted: Vec<Unadmitted>,
     /// docs/spec/runtime/kernel.yaml, Admitted
@@ -169,6 +171,7 @@ impl Identity {
     pub(crate) fn new(signed_out: String) -> Self {
         Self {
             providers: BTreeMap::new(),
+            resumed: BTreeMap::new(),
             unadmitted: Vec::new(),
             next: 0,
             claims: Claims::default(),
@@ -184,9 +187,19 @@ impl Identity {
         &self.signed_out
     }
 
-    /// docs/spec/runtime/kernel.yaml, Admitted
-    pub(crate) const fn follow(&mut self, ended: &Self) {
+    /// docs/spec/runtime/kernel.yaml, Admitted, Gated
+    pub(crate) fn follow(&mut self, ended: &Self) {
         self.next = ended.next;
+        self.resumed = ended
+            .providers
+            .iter()
+            .filter_map(|(provider, entry)| match &entry.source.named {
+                Named::Named { read, .. } => {
+                    Some((*provider, (entry.source.generation, read.clone())))
+                }
+                Named::Unnamed => None,
+            })
+            .collect();
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted
@@ -223,11 +236,17 @@ impl Identity {
     ) -> Option<u32> {
         let entry = self.providers.get_mut(&provider)?;
         self.reports.moved.insert(provider);
+        let generation = generation.unwrap_or_else(|| entry.source.generation.wrapping_add(1));
+        let read = self
+            .resumed
+            .remove(&provider)
+            .filter(|(held, _)| *held == generation)
+            .map_or(Read::Unread, |(_, read)| read);
         entry.source = Source {
-            generation: generation.unwrap_or_else(|| entry.source.generation.wrapping_add(1)),
+            generation,
             named: if source {
                 Named::Named {
-                    read: Read::Unread,
+                    read,
                     refused: false,
                     reported: None,
                     waits: false,
