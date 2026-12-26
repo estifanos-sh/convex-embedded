@@ -3001,16 +3001,28 @@ impl Rooms {
         if let Some(replication) = self.replication.get_mut(at) {
             *replication = Replication::Stopped;
         }
-        for Unsettled { name, .. } in self.pending.iter().filter(|pending| pending.at == at) {
-            if laid(name) {
-                continue;
-            }
-            self.failed.push((
-                "stopped",
-                format!("device {at}'s {name} never settled once its host stopped replication"),
-            ));
-        }
+        let unsettled: Vec<_> = (self.pending.iter())
+            .filter(|pending| pending.at == at && !laid(&pending.name) && !self.left(pending))
+            .map(|pending| {
+                let name = &pending.name;
+                (
+                    "stopped",
+                    format!("device {at}'s {name} never settled once its host stopped replication"),
+                )
+            })
+            .collect();
+        self.failed.extend(unsettled);
         Ok(())
+    }
+
+    /// Whether `pending` is bound to an account its device then left for another, so it waits for
+    /// a provider naming it, whatever else its acts allow it, unless a sign-out already decided it
+    /// (docs/spec/runtime/kernel.yaml, Gated).
+    fn left(&self, pending: &Unsettled) -> bool {
+        !matches!(pending.excuse, Excuse::Ran(_) | Excuse::Ended)
+            && (pending.bind.account())
+                .zip(self.account(pending.at))
+                .is_some_and(|(bound, now)| bound != now)
     }
 
     /// A turn of the world's outside [`Self::settle`] may admit a store, one offline naming the
@@ -10972,7 +10984,6 @@ impl Rooms {
         for (at, trails) in trailing.iter_mut().enumerate() {
             *trails = self.trailing(at)?;
         }
-        let accounts: [Option<&str>; DEVICES] = std::array::from_fn(|at| self.account(at));
         let world = &self.world;
         let outboxed = |at: usize, call: u32| {
             world.peer(at).is_ok_and(|peer| {
@@ -10981,25 +10992,22 @@ impl Rooms {
                     .is_some_and(|held| matches!(core.outbox_call(held), Ok(Some(_))))
             })
         };
-        for Unsettled { at, name, .. } in self.pending.iter().filter(|pending| {
-            // A call bound to an account its device then left for another waits for a provider
-            // naming it, whatever else its acts allow it, unless a sign-out already decided it
-            // (docs/spec/runtime/kernel.yaml, Gated).
-            let left = !matches!(pending.excuse, Excuse::Ran(_) | Excuse::Ended)
-                && (pending.bind.account())
-                    .zip(accounts.get(pending.at).copied().flatten())
-                    .is_some_and(|(bound, now)| bound != now);
-            !(matches!(pending.excuse, Excuse::Account | Excuse::Closed(_))
-                || ousted.get(pending.at).copied().unwrap_or(false)
-                || trailing.get(pending.at).copied().unwrap_or(false)
-                    && outboxed(pending.at, pending.call)
-                || left)
-        }) {
-            self.failed.push((
-                "settled",
-                format!("device {at} {name} never settled once the world is quiet"),
-            ));
-        }
+        let unsettled: Vec<_> = (self.pending.iter())
+            .filter(|pending| {
+                !(matches!(pending.excuse, Excuse::Account | Excuse::Closed(_))
+                    || ousted.get(pending.at).copied().unwrap_or(false)
+                    || trailing.get(pending.at).copied().unwrap_or(false)
+                        && outboxed(pending.at, pending.call)
+                    || self.left(pending))
+            })
+            .map(|Unsettled { at, name, .. }| {
+                (
+                    "settled",
+                    format!("device {at} {name} never settled once the world is quiet"),
+                )
+            })
+            .collect();
+        self.failed.extend(unsettled);
         for (at, watch, _) in &self.joining {
             self.failed.push((
                 "joined",
