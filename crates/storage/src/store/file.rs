@@ -107,7 +107,10 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             Ok(keys.upload_read(&identity, storage_id)?.is_none()
-                && keys.file_read(&identity, storage_id)?.is_some())
+                // docs/spec/fields/sealed.yaml, Attached
+                && keys
+                    .file_read(&identity, storage_id)?
+                    .is_some_and(|file| !file.sealed()))
         })
     }
 
