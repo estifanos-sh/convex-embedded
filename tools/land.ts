@@ -54,7 +54,7 @@ const RUST: Step[] = [
     command: [
       "cargo",
       "clippy",
-      ..."kernel remote storage bench-core bench-store lsm sequence runtime value bench-driver"
+      ..."kernel remote storage bench-core bench-store lsm sequence runtime value"
         .split(" ")
         .flatMap((crate) => ["-p", crate]),
       "--all-features",
