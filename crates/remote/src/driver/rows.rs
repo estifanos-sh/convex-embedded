@@ -666,15 +666,32 @@ impl HeldPage {
     }
 
     /// docs/spec/sync/pages.yaml, Known
-    fn lacks(&self, names: &dyn Namer, page: &pull::PullPage) -> bool {
+    fn lacking<'a>(
+        &'a self,
+        names: &'a dyn Namer,
+        page: &'a pull::PullPage,
+    ) -> impl Iterator<Item = [u8; 8]> + 'a {
         page.members
             .iter()
             .filter(|member| member.sent == pull::Sent::Alone)
-            .any(|member| {
+            .filter(|member| {
                 !self
                     .prints
                     .names(names, member.print, &member.table, &member.id)
             })
+            .map(|member| member.print)
+    }
+
+    fn lacks(&self, names: &dyn Namer, page: &pull::PullPage) -> bool {
+        self.lacking(names, page).next().is_some()
+    }
+
+    /// docs/spec/sync/pages.yaml, Known
+    fn rewrote(&self, names: &dyn Namer, page: &pull::PullPage, known: &[u8]) -> bool {
+        let known = known.as_chunks::<8>().0;
+        let mut lacking = self.lacking(names, page).peekable();
+        lacking.peek().is_some()
+            && lacking.all(|print| known.binary_search(&print).is_ok() && !self.prints.holds(print))
     }
 
     /// docs/spec/sync/remote.yaml, Opened
@@ -858,6 +875,7 @@ enum Then {
     /// docs/spec/sync/remote.yaml, Opened
     Rerun {
         page_id: Arc<str>,
+        known: Vec<u8>,
     },
 }
 
@@ -3646,7 +3664,8 @@ impl RowsLane {
             known,
             named: texts,
         };
-        self.request(session, &request, Then::Rerun { page_id })?;
+        let known = request.known.clone();
+        self.request(session, &request, Then::Rerun { page_id, known })?;
         work.rerun = None;
         Ok(true)
     }
@@ -3679,7 +3698,7 @@ impl RowsLane {
                 );
                 subscriber
             }
-            Then::Rerun { page_id } => {
+            Then::Rerun { page_id, .. } => {
                 let journal = self
                     .pages
                     .get(page_id)
@@ -3866,12 +3885,12 @@ impl RowsLane {
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         let scope = match &then {
-            Then::Rerun { page_id } => self.pages.get(page_id).map(|page| &page.scope),
+            Then::Rerun { page_id, .. } => self.pages.get(page_id).map(|page| &page.scope),
             Then::Open { open, .. } => Some(&open.scope),
         };
         let (refused, code, refusal, data) = self.woken.read_failure(scope, result)?;
         match then {
-            Then::Rerun { page_id } => {
+            Then::Rerun { page_id, known } => {
                 self.unstand(session, standing);
                 let answer = PageAnswer::Refused {
                     page_id: page_id.to_string(),
@@ -3887,6 +3906,7 @@ impl RowsLane {
                     pulls,
                     (
                         &page_id,
+                        &known,
                         Read {
                             answers: vec![answer],
                         },
@@ -4011,7 +4031,7 @@ impl RowsLane {
     ) -> RemoteResult<Read> {
         let (page_id, seam) = match then {
             Then::Rerun { .. } if !self.reaches(session) => return Ok(Read::default()),
-            Then::Rerun { page_id } => {
+            Then::Rerun { page_id, .. } => {
                 let Some(held) = self.pages.get(&**page_id) else {
                     return Ok(Read::default());
                 };
@@ -4055,7 +4075,7 @@ impl RowsLane {
                 self.apply(session, names, pulls, owned, true, tick)
             }
             // docs/spec/queries/watches.yaml, Behind
-            Then::Rerun { page_id } if !self.reaches(session) => {
+            Then::Rerun { page_id, .. } if !self.reaches(session) => {
                 self.behind = true;
                 if self
                     .pages
@@ -4068,9 +4088,9 @@ impl RowsLane {
                 }
                 Ok(())
             }
-            Then::Rerun { page_id } => {
+            Then::Rerun { page_id, known } => {
                 self.ledger.moved(&page_id);
-                self.rerun(session, names, pulls, (&page_id, read), tick)
+                self.rerun(session, names, pulls, (&page_id, &known, read), tick)
             }
         }
     }
@@ -4131,14 +4151,14 @@ impl RowsLane {
         session: &mut Session,
         names: &mut dyn Namer,
         pulls: &mut PullLane,
-        (page_id, Read { answers }): (&str, Read),
+        (page_id, known, Read { answers }): (&str, &[u8], Read),
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         // docs/spec/sync/pages.yaml, Known
         self.reload(session, names, page_id)?;
         if let Some(page) = self.pages.get(page_id)
             && answers.iter().any(
-                |answer| matches!(answer, PageAnswer::Rows { page: rows, .. } if page.lacks(names, rows)),
+                |answer| matches!(answer, PageAnswer::Rows { page: rows, .. } if page.rewrote(names, rows, known)),
             )
         {
             self.backlog.push_back(self.page_key(page_id));
