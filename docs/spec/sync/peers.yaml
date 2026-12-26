@@ -1809,7 +1809,10 @@ Inserted:
     insert is (principles.Cost); the crossing renders the plain unit of a row the record inserted
     only where that unit names no source for a cell the record wrote (a row whose room is its id, a
     cell a later write of the run added, a row a nested call wrote), as it renders any written row,
-    and a frame it refuses refuses the push, so no row keeps a render of a frame it refused.
+    and a frame it refuses
+    refuses the push. Where it leaves a frame out (Verified), it renders every unit of a row its
+    run inserted again from the frames it admitted, so no row keeps a render of a frame it did
+    not admit.
   from: [Housed, Marked, principles.Convex, principles.Cost]
 
 Joined:
@@ -1845,7 +1848,10 @@ Verified:
     header's author signed it, the account the audience log's entry at the author's account place,
     at or before the anchor whose entry digest is the header's, admits, and the device that
     account's log seats at its device place (Room), never the directory's current row, and refuses
-    the record `EMBEDDED_INVALID_ARGUMENT` otherwise; the logs are append-only, so a device whose
+    the record `EMBEDDED_INVALID_ARGUMENT` otherwise, but for a frame whose anchor and digest name no
+    entry any keyring of its room holds, as one framed under a root the deployment dropped
+    (sync/keys.yaml, Borne): no end can verify it, so it is left out and the record applies without
+    it; the logs are append-only, so a device whose
     row a restore's new key replaced, a `Remove` deleted or a conviction ended still has the records
     it framed admitted (sync/keys.yaml, Slot), and no member's frame sets another's mark. The
     component's fold of a field-log field and a row's plain fields is unchanged

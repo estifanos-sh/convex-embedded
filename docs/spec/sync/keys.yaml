@@ -1334,7 +1334,10 @@ Borne:
     call is not appended and the standing keyring stays the row's; nothing was sealed under the
     dropped root (fields/sealed.yaml, Audience). A keyed root is never dropped, its device having
     sealed under it (`lean/Embedded/Losing.lean`, `second_device`, `dropped_unsealed`,
-    `stranger_blind`, `keyed_drop_strands`). Signing in, which any user can, roots nothing keyless. A
+    `stranger_blind`, `keyed_drop_strands`). The keyring names no one new by a drop: another
+    user whose root is dropped is in the row by its membership alone, as one who inserts theirs
+    after the row is rooted is, and only a member's own write adds them (Added), so a deployment
+    never chooses a room's members (`second_user`). Signing in, which any user can, roots nothing keyless. A
     peer's carried copy of a record holds no root, so a peer roots no row; when the record's own
     author pushes it afterwards and a receipt of that copy answers it, the component appends the
     roots that push carries, checked as its replay checks them, while no root names their rows, and

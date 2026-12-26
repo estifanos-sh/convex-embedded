@@ -19,6 +19,7 @@ export class UnitPlacement {
     private readonly writer: string,
     private readonly counter: number,
     frames: readonly Frame[],
+    carried = frames.length,
   ) {
     let account: Frame | undefined;
     for (const frame of frames) {
@@ -27,7 +28,8 @@ export class UnitPlacement {
       if (account === undefined && decodeNamed(room).kind === "account") account = frame;
     }
     this.#account = account;
-    this.#sole = frames.length === 1 ? frames[0] : undefined;
+    // {@link Housed}
+    this.#sole = carried === 1 ? frames[0] : undefined;
   }
 
   /** {@link Housed} */

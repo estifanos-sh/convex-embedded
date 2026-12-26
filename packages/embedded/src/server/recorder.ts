@@ -314,8 +314,9 @@ export class Recorder extends Capture implements HostedWriter {
     for (const [table, rowId, cells] of written.entries()) {
       if (!this.installation.roomed(table) && !this.accounted) continue;
       const latest = this.#lodged.get(table, rowId)?.placed;
+      const inserted = this.ledger.inserted(rowId) ? { inserted: true as const } : {};
       if (latest?.kind === "joined") {
-        out.push({ ...latest.unit, cells: [...cells] });
+        out.push({ ...latest.unit, ...inserted, cells: [...cells] });
         continue;
       }
       const left = this.left(table, rowId);
@@ -327,6 +328,7 @@ export class Recorder extends Capture implements HostedWriter {
         table,
         rowId,
         unit: "",
+        ...inserted,
         ...(typeof room === "string" ? { room } : {}),
         cells: [...cells],
         ...(sealed.length === 0 ? {} : { sealed }),

@@ -2,18 +2,13 @@ import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { Reader } from "../lib/reader";
 import { type Op, readEntry } from "../lib/sealed";
-import type { Author, Era } from "../sequence/room/rank";
+import type { Era } from "../sequence/room/rank";
 import { decodeNamed } from "../sequence/room/scope";
 import { Named as Logged } from "./named";
 import type { Signer } from "./sequenced/admissions";
 import type { Doc, QueryCtx } from "./server";
 import type { Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
-import type {
-  Room as RoomLaw,
-  Scope as ScopeLaw,
-  Eras,
-  Verified,
-} from "../../../../docs/spec/sync/peers.yaml";
+import type { Room as RoomLaw, Eras, Verified } from "../../../../docs/spec/sync/peers.yaml";
 
 /** {@link Verified} */
 export type Named = Pick<Signer, "room" | "anchor" | "log" | "account" | "device">;
@@ -31,50 +26,54 @@ export class Signers {
   /** {@link RoomLaw}; docs/spec/sync/keys.yaml, Slot */
   async find({ room, anchor, log, ...author }: Named): Promise<Found | undefined> {
     if (author.account < 1 || author.device < 1 || author.account > anchor) return undefined;
-    if (decodeNamed(room).kind === "account")
-      return await this.#accounted(room, author, anchor, log);
+    const accounted = decodeNamed(room).kind === "account";
+    if (accounted && author.device !== 1) return undefined;
+    const anchored = await this.anchored({ room, anchor, log });
+    if (anchored === undefined) return undefined;
+    const { audience: keyring, tip } = anchored;
+    if (accounted) {
+      const key = Signers.#seated(await this.#beside(tip, keyring, author.account - 1));
+      return key === undefined ? undefined : { key, era: await this.#era(keyring, tip) };
+    }
+    const admitted = Signers.#op(await this.#beside(tip, keyring, author.account - 1));
+    const account =
+      (admitted?.op === "root" || admitted?.op === "add") && admitted.member.kind === "account"
+        ? admitted.member.key
+        : admitted?.op === "invited"
+          ? admitted.member
+          : undefined;
+    if (account === undefined) return undefined;
+    const head = await this.ctx.db
+      .query("keyrings")
+      .withIndex("by_root", (q) => q.eq("root", Hex.encode(account)))
+      .unique();
+    if (head?.user === undefined) return undefined;
+    const key = Signers.#seated(await this.#entry(head, author.device - 1));
+    return key === undefined ? undefined : { key, era: await this.#era(keyring, tip) };
+  }
+
+  /** {@link Verified} */
+  async anchored({ room, anchor, log }: Pick<Named, "room" | "anchor" | "log">) {
+    if (anchor < 1) return undefined;
+    if (decodeNamed(room).kind === "account") {
+      const head = await this.ctx.db
+        .query("keyrings")
+        .withIndex("by_root", (q) => q.eq("root", room))
+        .unique();
+      if (head?.user === undefined || anchor > head.length) return undefined;
+      const tip = await this.#entry(head, anchor - 1);
+      return tip !== undefined && Signers.#chained(tip) === log
+        ? { audience: head, tip }
+        : undefined;
+    }
     for await (const audience of this.ctx.db
       .query("keyrings")
       .withIndex("by_row", (q) => q.eq("row", room))) {
       if (audience.user !== undefined || anchor > audience.length) continue;
       const tip = await this.#entry(audience, anchor - 1);
-      if (tip === undefined || Signers.#chained(tip) !== log) continue;
-      const admitted = Signers.#op(await this.#beside(tip, audience, author.account - 1));
-      const account =
-        (admitted?.op === "root" || admitted?.op === "add") && admitted.member.kind === "account"
-          ? admitted.member.key
-          : admitted?.op === "invited"
-            ? admitted.member
-            : undefined;
-      if (account === undefined) return undefined;
-      const head = await this.ctx.db
-        .query("keyrings")
-        .withIndex("by_root", (q) => q.eq("root", Hex.encode(account)))
-        .unique();
-      if (head?.user === undefined) return undefined;
-      const key = Signers.#seated(await this.#entry(head, author.device - 1));
-      return key === undefined ? undefined : { key, era: await this.#era(audience, tip) };
+      if (tip !== undefined && Signers.#chained(tip) === log) return { audience, tip };
     }
     return undefined;
-  }
-
-  /** {@link ScopeLaw} */
-  async #accounted(
-    room: string,
-    author: Author,
-    anchor: number,
-    log: string,
-  ): Promise<Found | undefined> {
-    if (author.device !== 1) return undefined;
-    const head = await this.ctx.db
-      .query("keyrings")
-      .withIndex("by_root", (q) => q.eq("root", room))
-      .unique();
-    if (head?.user === undefined || anchor > head.length) return undefined;
-    const tip = await this.#entry(head, anchor - 1);
-    if (tip === undefined || Signers.#chained(tip) !== log) return undefined;
-    const key = Signers.#seated(await this.#beside(tip, head, author.account - 1));
-    return key === undefined ? undefined : { key, era: await this.#era(head, tip) };
   }
 
   /** {@link Eras}, {@link Succeeded}, {@link Staged} */

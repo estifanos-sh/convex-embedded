@@ -75,6 +75,8 @@ export const roomUnitValidator = () =>
     unit: v.string(),
     room: v.optional(v.string()),
     cells: v.array(v.string()),
+    /** {@link Inserted} */
+    inserted: v.optional(v.literal(true)),
     /** {@link Audience} */
     sealed: v.optional(v.array(sealedHandleValidator())),
     ...heldFields(),
@@ -202,6 +204,7 @@ export class Room {
     const digests = new Map<string, string>();
     for (const frame of frames) {
       const verified = await this.#verify(frame);
+      if (verified === undefined && (await this.#unlogged(frame))) continue;
       if (
         verified === undefined ||
         verified.header.malformed ||
@@ -489,6 +492,14 @@ export class Room {
     )
       return undefined;
     return { ...read, room, digest: Hex.encode(read.digest) };
+  }
+
+  /** {@link VerifiedRule} */
+  async #unlogged({ room, header }: RoomFrame): Promise<boolean> {
+    const read = Room.read(room, header);
+    if (read === undefined) return false;
+    const named = Room.#named(room, read.header);
+    return (await new Signers(this.ctx).anchored(named)) === undefined;
   }
 
   /** {@link VerifiedRule}, {@link RoomLaw} */

@@ -119,6 +119,8 @@ interface Framed {
   readonly at: (table: string, rowId: string) => ArrayBuffer | undefined;
   readonly placing: UnitPlacement;
   readonly rooms: Rows<string>;
+  /** {@link Inserted} */
+  readonly left: boolean;
 }
 
 /** {@link Verified}, {@link SupersededLaw} */
@@ -143,7 +145,7 @@ const framing = async (
   const rooms = new Rows<string>();
   for (const { table, rowId, room: named } of pushed?.units ?? [])
     if (named !== undefined) rooms.set(table, rowId, named);
-  const placing = new UnitPlacement(writer, counter, frames);
+  const placing = new UnitPlacement(writer, counter, frames, (pushed?.frames ?? []).length);
   if (frames.length > 0)
     await room.supersede(
       frames,
@@ -158,11 +160,16 @@ const framing = async (
     at: (table, rowId) => placing.at(rooms.get(table, rowId)),
     placing,
     rooms,
+    left: frames.length < (pushed?.frames ?? []).length,
   };
 };
 
 /** {@link Housed}, {@link SupersededLaw} */
-const roomed = async (room: Rooms, record: Pushed, { placing, rooms }: Framed): Promise<void> => {
+const roomed = async (
+  room: Rooms,
+  record: Pushed,
+  { placing, rooms, left }: Framed,
+): Promise<void> => {
   const pushed = record.room;
   if (pushed === undefined) return;
   const writer = new Writer(new Uint8Array(record.writer)).hex;
@@ -170,12 +177,18 @@ const roomed = async (room: Rooms, record: Pushed, { placing, rooms }: Framed): 
     await room.pass(writer, pushed.claims ?? []);
     return;
   }
-  for (const { table, rowId, units, placed } of pushed.units ?? [])
-    room.holds(table, rowId, units ?? [], placed);
-  const rows = new Rows<true>();
-  for (const { table, rowId } of pushed.units ?? []) rows.set(table, rowId, true);
   const inserted = new Set(Taken.decode(record.effects?.inserts ?? ""));
-  const units = (pushed.units ?? []).filter(({ cells }) => cells.length > 0);
+  // {@link Inserted}
+  const reframed = new Set(
+    (left ? (pushed.units ?? []) : []).flatMap((unit) =>
+      unit.inserted === true ? [unit.rowId] : [],
+    ),
+  );
+  for (const { table, rowId, units, placed } of pushed.units ?? [])
+    room.holds(table, rowId, reframed.has(rowId) ? [] : (units ?? []), placed);
+  const units = (pushed.units ?? []).filter(
+    ({ rowId, cells }) => cells.length > 0 || reframed.has(rowId),
+  );
   const counter = record.envelope.mutationId;
   if (pushed.read !== undefined) {
     const wrote = new Cells();
@@ -190,7 +203,7 @@ const roomed = async (room: Rooms, record: Pushed, { placing, rooms }: Framed): 
     const plain = held?.find((each) => each.unit === "");
     const at = named === undefined ? "" : Hex.encode(new Uint8Array(UnitRow.room(named)));
     const was = stood === undefined ? "" : Hex.encode(new Uint8Array(stood));
-    if (inserted.has(rowId) && plain !== undefined && at === was)
+    if (inserted.has(rowId) && !reframed.has(rowId) && plain !== undefined && at === was)
       placed.set(table, rowId, new Set(plain.cells.map(({ cell }) => cell)));
   }
   for (const unit of units)
