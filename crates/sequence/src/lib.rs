@@ -11,7 +11,6 @@ mod fits;
 pub mod flat;
 mod id;
 mod key;
-pub mod leaf;
 pub mod marks;
 mod op;
 pub mod room;
