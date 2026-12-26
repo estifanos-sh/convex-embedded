@@ -492,7 +492,7 @@ export default defineSchema({
     seeded: v.optional(versionValidator()),
     /** docs/spec/fields/merge.yaml, Assigned */
     adopted: v.optional(v.number()),
-    /** docs/spec/fields/merge.yaml, Floor; docs/spec/fields/log.yaml, Follow */
+    /** docs/spec/fields/merge.yaml, Floor; docs/spec/fields/log.yaml, Keeps */
     folds: v.optional(v.bytes()),
     /** docs/spec/sync/peers.yaml, Indexed */
     last: v.optional(

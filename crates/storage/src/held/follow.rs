@@ -1,4 +1,4 @@
-//! docs/spec/fields/log.yaml, Follow
+//! docs/spec/fields/log.yaml, Keeps
 
 use rustc_hash::FxHashMap;
 use sequence::Writer;
@@ -14,7 +14,7 @@ use super::{Chars, Phase, Version, View};
 use crate::error::StorageError;
 use crate::fields::followed;
 
-/// docs/spec/fields/log.yaml, Follow
+/// docs/spec/fields/log.yaml, Keeps
 #[derive(Clone, Copy, Debug)]
 pub struct Answered<'a> {
     pub records: &'a [Landed],
@@ -44,7 +44,7 @@ impl Chunks for Headed<'_> {
 }
 
 impl Chars {
-    /// docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/log.yaml, Keeps
     pub fn followed(
         &mut self,
         folds: &[Answered<'_>],

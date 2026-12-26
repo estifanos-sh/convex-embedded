@@ -1,4 +1,4 @@
-//! docs/spec/fields/log.yaml, Follow
+//! docs/spec/fields/log.yaml, Keeps
 
 use sequence::Kind;
 use sequence::chunk::codec::Chunk;
@@ -47,14 +47,14 @@ impl Chunks for Held<'_> {
     }
 }
 
-/// docs/spec/fields/log.yaml, Follow
+/// docs/spec/fields/log.yaml, Keeps
 pub struct Written {
     pub head: Head,
     pub dropped: Vec<Inc>,
 }
 
 impl Docs {
-    /// docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/log.yaml, Keeps
     pub fn fold(
         &self,
         (content, kind): (Content, &Kind),

@@ -121,7 +121,7 @@ export class Stale implements Source {
     const at = seed === undefined ? version : folds.rendered(seed);
     if (at === undefined) return undefined;
     if (sameVersion(head.version, at)) return [];
-    return folds.since(at)?.map(({ records }) => records);
+    return folds.since(at);
   }
 
   /** {@link Hold} {@link Cut} */

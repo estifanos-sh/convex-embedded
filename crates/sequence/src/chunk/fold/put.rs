@@ -186,7 +186,7 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/log.yaml, Keeps
     pub(super) fn placing(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
         let mut docs = std::mem::take(&mut self.docs);
         let ran = match op {

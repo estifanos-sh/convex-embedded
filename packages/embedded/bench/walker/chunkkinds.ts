@@ -58,7 +58,7 @@ import { Random, TIE } from "./chunk";
 import { Tie } from "../../src/sequence/chunk/tie";
 import { DEPLOYMENT, fnv, hex } from "./chunklists";
 import { Nested } from "./nested";
-import type { Follow } from "../../../../docs/spec/fields/log.yaml";
+import type { Keeps } from "../../../../docs/spec/fields/log.yaml";
 
 /** Small, so chunks re-key and split and keyed chunks split. */
 const BOUND: Bound = { bytes: 160, chars: 24, runs: Fold.RUNS };
@@ -253,7 +253,7 @@ class Container {
   readonly maps = new KeyMaps();
   readonly next: Next = { inc: 1 };
   version = 1;
-  /** Records an op of which did not take effect whole ({@link Follow}). */
+  /** Records an op of which did not take effect whole ({@link Keeps}). */
   partial = 0;
 
   constructor(readonly kind: Kind) {

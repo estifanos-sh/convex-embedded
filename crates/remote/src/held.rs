@@ -68,7 +68,7 @@ pub enum Chunks {
     },
 }
 
-/// docs/spec/fields/log.yaml, Follow
+/// docs/spec/sync/pages.yaml, Brought
 #[derive(Clone, Debug)]
 pub enum Delivery {
     Chunks {

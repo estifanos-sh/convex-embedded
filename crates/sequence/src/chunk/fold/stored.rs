@@ -507,7 +507,7 @@ impl Fold<'_> {
         chunk.item(&self.router, &key, |item| item.value.clone())
     }
 
-    /// docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/log.yaml, Keeps
     fn stands(&mut self, id: ItemId) -> Result<bool, Error> {
         Ok(self.indexed_entry(id)?.is_some())
     }
@@ -974,7 +974,7 @@ fn valued(
     )
 }
 
-/// docs/spec/fields/log.yaml, Follow, Paged, Bounded, Valued
+/// docs/spec/fields/log.yaml, Keeps, Paged, Bounded, Valued
 pub(crate) fn write(kinds: Kinds, reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
     let (write, mut lent) = Write::read(reader, kinds)?;
     let mut passed = pass(&write, &mut lent, true, write.finishing.is_none());

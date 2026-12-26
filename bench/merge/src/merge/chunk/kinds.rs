@@ -242,7 +242,7 @@ struct Container {
     next: Inc,
     version: u32,
     refused: usize,
-    /// Records an op of which did not take effect whole (docs/spec/fields/log.yaml, Follow).
+    /// Records an op of which did not take effect whole (docs/spec/fields/log.yaml, Keeps).
     partial: usize,
 }
 

@@ -286,18 +286,18 @@ Floor:
     folding a row above it.
 
     A held field's floor is the version its oldest kept fold folded past: each fold that moves a
-    started field's version keeps the records it applied (fields/log.yaml, Follow) in the field's
+    started field's version keeps the records it applied (fields/log.yaml, Keeps) in the field's
     head, in the one write the fold makes of it, and drops the oldest kept while those kept, each
-    weighed whole (its records and the version, digest and entries beside them, so a fold of
+    weighed whole (its records and the version and digest beside them, so a fold of
     writes that change nothing weighs too), outweigh the head's own state, its first chunk and its
     route, though never the newest, so a short field still merges a write made one fold back, and
     drops any the document has no room for (runtime/limits/documents.yaml, Document). A head is so
     at most twice its state, or its state and its newest fold, and a fold reads and writes no other
     document for what it keeps (`lean/Embedded/Chunks.lean`, `head_bound`). A
     fold that re-seeds after an outside write, holds the field raw or numbers a document (a split or
-    a re-key, fields/log.yaml, Repointed) keeps nothing and drops those before it, so no follow
+    a re-key, fields/log.yaml, Repointed) keeps nothing and drops those before it, so no restore
     reaches past it. Dropping a fold leaves the chunks at every version at or past the new floor as
-    they were (`lean/Embedded/Held.lean`, `collect_same`), and a follower below it is answered the
+    they were (`lean/Embedded/Held.lean`, `collect_same`), and a device below it is answered the
     documents written past its version.
 
     A text's re-key maps are weighed by the same yardstick. Its control keeps their running total,

@@ -1,4 +1,4 @@
-/** {@link Follow}, {@link Floor} */
+/** {@link Keeps}, {@link Floor} */
 import { Hex } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
@@ -7,26 +7,19 @@ import type { Chunk } from "../../sequence/chunk/codec";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import { Dropped } from "../../sequence/chunk/dropped";
-import { Rank } from "../../sequence/chunk/rank";
 import { Addressed } from "./addressed";
 import { writerTie } from "./records";
 import { type Fields, stored } from "./store";
 import { type Version, sameVersion } from "./version";
-import type { Follow } from "../../../../../docs/spec/fields/log.yaml";
+import type { Keeps } from "../../../../../docs/spec/fields/log.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
 
+/** {@link Keeps} */
 export interface Landed {
   readonly writer: string;
   readonly index: number;
-  readonly counter: number;
   readonly ops: readonly Edited[];
-  readonly rank?: Rank;
-}
-
-/** {@link Follow} */
-export interface Applied extends Landed {
-  readonly whole: boolean;
 }
 
 /** {@link Patch} */
@@ -35,25 +28,12 @@ export interface Undone {
   readonly edits: readonly Edited[];
 }
 
-export interface Folded {
-  readonly counter: number;
-  readonly nonce: string;
-  readonly next: number;
-  readonly records: Uint8Array;
-  /** {@link Follow} */
-  readonly entries: Uint8Array;
-}
-
 /** {@link Floor} */
 interface Kept {
   readonly nonce: string;
   /** {@link Patch} */
   readonly digest: string;
-  readonly next: number;
-  readonly entries: Uint8Array;
   readonly records: Uint8Array;
-  /** {@link Follow} */
-  readonly whole: boolean;
 }
 
 type Head = Pick<Fields<"chunkHeads">, "version" | "digest" | "folds">;
@@ -73,22 +53,14 @@ export class Folds {
       kept.push({
         nonce: Hex.encode(reader.bytes()),
         digest: Hex.encode(reader.bytes()),
-        next: reader.u32(),
-        entries: reader.bytes(),
         records: reader.bytes(),
-        whole: reader.bool(),
       });
     return new Folds(head, kept);
   }
 
   /** {@link Floor} */
   keep(
-    {
-      landed,
-      ...fold
-    }: Omit<Kept, "nonce" | "records"> & {
-      readonly landed: readonly Applied[];
-    },
+    { digest, landed }: { readonly digest: string; readonly landed: readonly Landed[] },
     { weight, room }: { readonly weight: number; readonly room: number },
   ): ArrayBuffer | undefined {
     const records = new Bytes();
@@ -96,12 +68,7 @@ export class Folds {
     for (const each of landed) records.raw(Folds.#record(each));
     const folds = [
       ...this.kept,
-      {
-        ...fold,
-        nonce: this.head.version.nonce,
-        records: records.finish(),
-        whole: fold.whole && landed.every(({ whole }) => whole),
-      },
+      { digest, nonce: this.head.version.nonce, records: records.finish() },
     ];
     const encoded: Uint8Array[] = [];
     let bytes = 0;
@@ -126,21 +93,11 @@ export class Folds {
   }
 
   /** {@link Patch} */
-  since(version: Version): Folded[] | undefined {
-    const at = this.#at(version);
-    return at === undefined ? undefined : this.#past(at);
-  }
-
-  #at(version: Version): number | undefined {
+  since(version: Version): Uint8Array[] | undefined {
     const at = this.kept.length - (this.head.version.counter - version.counter);
-    return at < this.kept.length && sameVersion(this.#from(at), version) ? at : undefined;
-  }
-
-  #past(at: number): Folded[] {
-    return this.kept.slice(at).flatMap(({ next, entries, records }, past) => {
-      const to = this.#from(at + past + 1);
-      return to === undefined ? [] : [{ ...to, next, entries, records }];
-    });
+    return at < this.kept.length && sameVersion(this.#from(at), version)
+      ? this.kept.slice(at).map(({ records }) => records)
+      : undefined;
   }
 
   #from(at: number): Version | undefined {
@@ -156,10 +113,7 @@ export class Folds {
     const out = new Bytes();
     out.bytes(Folds.#hex(fold.nonce));
     out.bytes(Folds.#hex(fold.digest));
-    out.u32(fold.next);
-    out.bytes(fold.entries);
     out.bytes(fold.records);
-    out.bool(fold.whole);
     return out.finish();
   }
 
@@ -170,7 +124,7 @@ export class Folds {
     return bytes;
   }
 
-  /** {@link Follow} */
+  /** {@link Keeps} */
   static entries(this: void, chunks: readonly Chunk[]): Uint8Array {
     const out = new Bytes();
     out.count(chunks.length);
@@ -181,17 +135,14 @@ export class Folds {
     return out.finish();
   }
 
-  /** {@link Follow} */
+  /** {@link Keeps} */
   static #landed(this: void, records: Uint8Array): Landed[] {
     const reader = new Reader(records);
     const landed: Landed[] = [];
     for (let left = reader.count(); left > 0; left -= 1) {
       const writer = Hex.encode(reader.bytes());
       const index = reader.u32();
-      const counter = reader.i64();
-      const ops = Addressed.decode(reader.bytes(), writerTie(writer));
-      const rank = reader.bool() ? Rank.read(reader) : undefined;
-      landed.push({ writer, index, counter, ops, ...(rank === undefined ? {} : { rank }) });
+      landed.push({ writer, index, ops: Addressed.decode(reader.bytes(), writerTie(writer)) });
     }
     reader.finish();
     return landed;
@@ -235,10 +186,7 @@ export class Folds {
     const out = new Bytes();
     out.bytes(Folds.#hex(landed.writer));
     out.u32(landed.index);
-    out.i64(landed.counter);
     out.bytes(Addressed.encode(landed.ops, writerTie(landed.writer)));
-    out.bool(landed.rank !== undefined);
-    landed.rank?.write(out);
     return out.finish();
   }
 }

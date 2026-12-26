@@ -163,7 +163,7 @@ impl Fold<'_> {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/log.yaml, Keeps
     fn filed(&mut self, name: &[u8]) -> Result<&Slots, Error> {
         let number = self.directory.find(name)?;
         self.slots
@@ -239,7 +239,7 @@ impl Fold<'_> {
     }
 }
 
-/// docs/spec/fields/conflicts.yaml, Framed; docs/spec/fields/log.yaml, Follow
+/// docs/spec/fields/conflicts.yaml, Framed; docs/spec/fields/log.yaml, Keeps
 pub(super) struct Judged {
     admitted: bool,
     pub(super) floored: bool,
@@ -293,7 +293,7 @@ impl Judged {
     }
 }
 
-/// docs/spec/fields/log.yaml, Follow
+/// docs/spec/fields/log.yaml, Keeps
 pub(super) fn changed(was: Option<&Value>, now: Option<&Value>) -> bool {
     match (was, now) {
         (None, None) => false,
@@ -302,7 +302,7 @@ pub(super) fn changed(was: Option<&Value>, now: Option<&Value>) -> bool {
     }
 }
 
-/// docs/spec/fields/conflicts.yaml, Framed; docs/spec/fields/log.yaml, Follow
+/// docs/spec/fields/conflicts.yaml, Framed; docs/spec/fields/log.yaml, Keeps
 pub(super) fn apply(
     slots: &mut Slots,
     plan: Plan<'_>,

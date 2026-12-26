@@ -205,7 +205,7 @@ Sealed:
     Refused). Any other page is plain: it reads the application's rows and the pairs of ids their
     lineages name, none of which a reset clears (sync/reset.md, Kept), so it answers whatever the
     stamp says, as plain Convex does (`lean/Embedded/Plain.lean`, `whole`, `through`). A plain
-    answer hands no capability, and what presents one, a field's follow and tail (fields/log.yaml, Follow; fields/feeds.yaml, Tail), a snapshot's open and a push's record, names a field another answer or a push
+    answer hands no capability, and what presents one, a field's tail (fields/feeds.yaml, Tail), a snapshot's open and a push's record, names a field another answer or a push
     handed one for, never one a plain answer's rows leave out. So a deployment holding no secret
     refuses a read that needs it itself, never a page of it, and its identity read answers `reset`,
     whose `reset` makes the secret; a capability sealed under another key's id, before

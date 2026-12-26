@@ -126,14 +126,14 @@ impl Fold<'_> {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/log.yaml, Keeps
     fn sent(&mut self, span: &Span, names: &[u32], pieces: &mut Vec<Span>) -> Result<(), Error> {
         let from = pieces.len();
         self.current(span, names, pieces)?;
         self.named_now(span, names, pieces.get(from..).unwrap_or_default())
     }
 
-    /// docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/log.yaml, Keeps
     pub(super) fn named_now(
         &mut self,
         span: &Span,

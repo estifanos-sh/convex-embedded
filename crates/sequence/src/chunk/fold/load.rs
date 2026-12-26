@@ -181,7 +181,7 @@ impl Fold<'_> {
         lacking.map_or(Ok(None), Err)
     }
 
-    /// docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/log.yaml, Keeps
     pub(super) fn ran(&mut self, op: &Op, whole: bool) {
         if let Some(applied) = &mut self.applied {
             applied.ops.push(op.clone());
@@ -189,14 +189,14 @@ impl Fold<'_> {
         }
     }
 
-    /// docs/spec/fields/conflicts.yaml, Framed; docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/conflicts.yaml, Framed; docs/spec/fields/log.yaml, Keeps
     pub(super) fn floors(&mut self, floored: bool) {
         if let Some(applied) = &mut self.applied {
             applied.floored |= floored;
         }
     }
 
-    /// docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/log.yaml, Keeps
     #[must_use]
     pub const fn applied(&self) -> Option<&Applied> {
         self.applied.as_ref()

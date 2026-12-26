@@ -28,7 +28,7 @@ import { Dictionary, type Entry, type Last } from "./dictionary";
 import { type Logged, Records, writerTie } from "./records";
 import { Imprint } from "./imprint";
 import { Bodies } from "./bodies";
-import { Folds, type Applied } from "./folds";
+import { Folds, type Landed } from "./folds";
 import { type Fields, type Patch, type Store, stored } from "./store";
 import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version";
 import type {
@@ -73,7 +73,6 @@ interface Writer {
   readonly sent: boolean;
   readonly taken: readonly {
     readonly submitted: Submitted;
-    readonly counter: number;
     readonly ops: readonly Edited[];
   }[];
 }
@@ -183,7 +182,7 @@ export class Folder {
   /** {@link Indexed} */
   readonly #entries = new Map<string, Entry>();
   #head: { readonly last?: Last } | null = null;
-  readonly #landed: Applied[] = [];
+  readonly #landed: Landed[] = [];
   /** {@link Floor} */
   #mapped: { weight: number; least: number } | undefined;
 
@@ -633,9 +632,6 @@ export class Folder {
       : Folds.decode(control).keep(
           {
             digest: starting ? field.digest(from) : control.digest,
-            next: control.next,
-            entries: Folds.entries(text?.chunks ?? []),
-            whole: folded.every((each) => each.folded.maps.length === 0),
             landed: this.#landed,
           },
           {
@@ -710,7 +706,7 @@ export class Folder {
       const edits = Records.folded(record);
       const rank = rooms?.get(record.record)?.rank;
       const submitted = { edits, own, rank, judge: "held" as const, limit: bound };
-      taken.push({ submitted, counter: record.counter, ops: record.ops });
+      taken.push({ submitted, ops: record.ops });
     }
     return { writer: row.writer, index: own, tie, sent, taken };
   }
@@ -721,23 +717,15 @@ export class Folder {
     recorded: readonly Recorded[],
   ): number | undefined {
     let landed = sent;
-    for (const [at, { submitted, counter, ops }] of taken.entries()) {
+    for (const [at, { submitted, ops }] of taken.entries()) {
       const ran = recorded[at];
       if (ran === undefined) throw new EmbeddedInvariantError("chunked: a record with no outcome");
       if (ran.refused === "held") throw new ConvexError({ code: FLIPS.held });
       if (ran.refused === "over") throw new ConvexError({ code: FLIPS.bound });
       if (submitted.edits.length === 0) continue;
-      const { refused: _, floored, ...applied } = ran;
-      if (Hex.encode(Addressed.encode(applied.ops, tie)) !== Hex.encode(Addressed.encode(ops, tie)))
+      if (Hex.encode(Addressed.encode(ran.ops, tie)) !== Hex.encode(Addressed.encode(ops, tie)))
         landed = false;
-      const { rank } = submitted;
-      this.#landed.push({
-        writer,
-        index,
-        counter,
-        ...applied,
-        ...(rank === undefined || !floored ? {} : { rank }),
-      });
+      this.#landed.push({ writer, index, ops: ran.ops });
     }
     return landed ? index : undefined;
   }

@@ -125,8 +125,7 @@ deriving DecidableEq, Repr
 the generation and the value (`docs/spec/fields/log.yaml`, Reseeded); the value it renders,
 which stands for the digest a push compares the row with; its first chunk; the route to the
 bodies after it, each with its first place and its size; the records of its latest folds, the
-newest last, which a follower a few versions behind is answered instead of documents
-(`docs/spec/fields/log.yaml`, Follow); and its last writer with that writer's watermark, one
+newest last, which a restore reads (`docs/spec/fields/log.yaml`, Keeps); and its last writer with that writer's watermark, one
 past the greatest of its counters the field folded (`docs/spec/sync/peers.yaml`, Placed). -/
 structure Head where
   gen : Nat

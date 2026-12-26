@@ -249,18 +249,8 @@ class Chunks {
   static folds(): Sample {
     const head = { version: { counter: 1, nonce: "0102" }, digest: "0304", folds: undefined };
     const landed = { writer: ALICE.hex, index: 55, counter: 56, ops: Chunks.edits() };
-    const entries = Folds.entries([new Chunk(57, Chunks.text(1, "abc"))]);
     const kept = Folds.decode(head).keep(
-      {
-        digest: "050607",
-        next: 58,
-        entries,
-        whole: true,
-        landed: [
-          { ...landed, whole: true, rank: Chunks.RANK },
-          { ...landed, counter: 59, whole: true },
-        ],
-      },
+      { digest: "050607", landed: [landed, landed] },
       { weight: 1 << 20, room: 1 << 20 },
     );
     if (kept === undefined) throw new Error("the kept fold's sample is past its room");

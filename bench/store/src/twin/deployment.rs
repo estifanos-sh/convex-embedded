@@ -922,11 +922,8 @@ impl Deployment {
     }
 
     /// `records` folded at the current version, each admitted first where `admit` asks (a
-    /// correction the deployment authored itself is not), by the fold a device follows them with
-    /// ([`Docs::fold`]), and kept for a device at the version before (docs/spec/fields/log.yaml,
-    /// Follow): one that numbers a document, or a second fold at one version, which the
-    /// component's one fold of a version never is, breaks the chain instead
-    /// (docs/spec/fields/merge.yaml, Floor).
+    /// correction the deployment authored itself is not), by the fold a device's chunks are
+    /// ([`Docs::fold`]).
     fn fold(&mut self, records: &[Record], admit: bool) -> Out<()> {
         let version = self.version;
         self.hold_items(records)?;

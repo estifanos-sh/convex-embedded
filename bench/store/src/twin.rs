@@ -2449,7 +2449,7 @@ fn copies(model: &mut Model) -> bool {
 /// retired writers the device has not named, each of whom wrote one character it holds, and one
 /// from each of `n` other writers, at `n` 100 and 1000: the retired writers, pieces and records the
 /// naming reads a record stay within 2x, for a delivery reads each retired writer once and renames
-/// every piece and record in one pass (docs/spec/fields/log.yaml, Follow; docs/spec/sync/peers.yaml,
+/// every piece and record in one pass (docs/spec/fields/log.yaml, Keeps; docs/spec/sync/peers.yaml,
 /// Indexed; principles.Cost).
 fn retired() -> bool {
     let mut read = Vec::new();

@@ -30,7 +30,7 @@ import { writeMaps } from "./correction";
 import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type {
   Bounded,
-  Follow,
+  Keeps,
   Hold,
   Paged,
   Valued as Held,
@@ -93,9 +93,9 @@ export interface Ran {
   /** {@link Bounded} */
   readonly refused: (typeof REFUSED)[number];
   readonly bytes: number;
-  /** {@link Follow} */
+  /** {@link Keeps} */
   readonly whole: boolean;
-  /** {@link Follow} */
+  /** {@link Keeps} */
   readonly floored: boolean;
   readonly applied: readonly {
     readonly change: number;
@@ -302,7 +302,7 @@ export class Draft {
     this.#residue = { ...this.#residue, chunks: new Set([...this.#residue.chunks, inc]) };
   }
 
-  /** {@link Bounded} {@link Framed} {@link Follow} {@link Paged} */
+  /** {@link Bounded} {@link Framed} {@link Keeps} {@link Paged} */
   static write(this: void, call: Call): Outcome {
     const at = new Map(call.parts.map(({ draft }, index) => [draft, index]));
     const loans = call.parts.map(({ draft }) => new Loan(draft.reader));

@@ -49,7 +49,7 @@ import type { Assigned, Born, Floor } from "../../../../../docs/spec/fields/merg
 import type {
   Adopted,
   Bounded,
-  Follow,
+  Keeps,
   Hold,
   Hosted,
   Intervals,
@@ -168,7 +168,7 @@ export interface Submitted {
   readonly limit?: number | undefined;
 }
 
-/** {@link Follow} {@link Bounded} */
+/** {@link Keeps} {@link Bounded} */
 export interface Recorded {
   readonly ops: readonly Edited[];
   readonly whole: boolean;
@@ -967,7 +967,7 @@ export class Field {
     for (const id of ids) this.#fallen.add(named([...part.address, Fold.segment(id)]));
   }
 
-  /** {@link Bounded} {@link Framed} {@link Follow} */
+  /** {@link Bounded} {@link Framed} {@link Keeps} */
   async write(submitted: readonly Submitted[], version?: number): Promise<Recorded[]> {
     for (const { edits, own } of submitted) await this.need(edits, own);
     return await this.#loaded(() => this.#write(submitted, version));

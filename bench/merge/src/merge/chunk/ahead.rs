@@ -126,7 +126,7 @@ struct Field {
     bound: Bound,
     kept: usize,
     met: usize,
-    /// Whether each record took effect whole (docs/spec/fields/log.yaml, Follow).
+    /// Whether each record took effect whole (docs/spec/fields/log.yaml, Keeps).
     whole: Vec<bool>,
     /// The next fold's records' ranks, each by its place among them, and whether each was kept with
     /// its record.
@@ -430,7 +430,7 @@ fn items(content: Content, again: bool) -> Out<bool> {
 }
 
 /// Every way an op of a list or a tree takes effect whole or in part, one a record
-/// (docs/spec/fields/log.yaml, Follow), each beside whether it did and whether its rank was kept.
+/// (docs/spec/fields/log.yaml, Keeps), each beside whether it did and whether its rank was kept.
 fn partial(content: Content) -> Out<bool> {
     let tree = content == Content::Tree;
     let mut field = Field::new(content, usize::MAX)?;

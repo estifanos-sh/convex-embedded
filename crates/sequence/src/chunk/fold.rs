@@ -515,7 +515,7 @@ pub struct Scratch {
 
 static CELL: Kind = Kind::Cell;
 
-/// docs/spec/fields/log.yaml, Follow
+/// docs/spec/fields/log.yaml, Keeps
 #[derive(Clone, Debug, Default)]
 pub struct Applied {
     pub ops: Vec<Op>,
@@ -569,7 +569,7 @@ pub struct Fold<'a> {
     marked: usize,
     kept: usize,
     met: usize,
-    /// docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/log.yaml, Keeps
     applied: Option<Applied>,
     /// docs/spec/fields/conflicts.yaml, Framed
     rank: Option<Rank>,
@@ -677,7 +677,7 @@ impl<'a> Fold<'a> {
         self
     }
 
-    /// docs/spec/fields/log.yaml, Follow
+    /// docs/spec/fields/log.yaml, Keeps
     pub fn following(&mut self) {
         self.applied = Some(Applied::default());
     }

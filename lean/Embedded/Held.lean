@@ -37,12 +37,8 @@ room row, its text, its marks and its items' nested containers alike, folds by t
 under the room's one principal, the held rule for every kind (`docs/spec/sync/peers.yaml,
 Folded`; owner, 2026-12-10).
 
-The follow (`docs/spec/fields/merge.yaml, Holds`; `docs/spec/sync/driver.yaml, Heard`) lands a
-field as the records past the device's version, folded in cursor order by the fold the
-deployment's chunks are, or as the chunks whole where the device holds no version or one below
-the field's floor: `follow_same` proves either lands the chunks at the answer's version, and
-`collect_same` that moving the floor keeps every version at or past it, so a row's fields, all
-answered at one version, land at one state (`follow_row`).
+A device reads a field's chunks whole or past its version (`docs/spec/sync/pages.yaml, Brought`);
+`collect_same` proves that moving the field's floor keeps every version at or past it.
 -/
 
 namespace Embedded.Held
@@ -423,63 +419,6 @@ structure Log (S O : Type) where
 def Log.chunks (ap : S → Rec O → S) (g : Log S O) (v : Nat) : S :=
   refold ap g.base (g.kept.take (v - g.floor))
 
-/-- A follow's answer for one field: the records past the device's version, or the chunks. -/
-inductive Answer (S O : Type) where
-  | past (records : List (Rec O))
-  | start (chunks : S)
-
-/-- The answer at version `w` to a device holding version `held`: a version below the floor
-lands as no version does. -/
-def Log.follow (ap : S → Rec O → S) (g : Log S O) (held : Option Nat) (w : Nat) : Answer S O :=
-  match held with
-  | some v => if g.floor ≤ v then .past ((g.kept.drop (v - g.floor)).take (w - v))
-    else .start (g.chunks ap w)
-  | none => .start (g.chunks ap w)
-
-def Answer.land (ap : S → Rec O → S) (s : S) : Answer S O → S
-  | .past rs => refold ap s rs
-  | .start c => c
-
-/-- A device holds `s` at version `held`: the chunks there, or anything where it holds none. -/
-def Log.At (ap : S → Rec O → S) (g : Log S O) (held : Option Nat) (s : S) : Prop :=
-  ∀ v, held = some v → s = g.chunks ap v
-
-/-- **Records past a cursor land as the chunks do.** -/
-theorem follow_same (ap : S → Rec O → S) (g : Log S O) (held : Option Nat) (w : Nat) (s : S)
-    (h : g.At ap held s) (hw : ∀ v, held = some v → v ≤ w) :
-    (g.follow ap held w).land ap s = g.chunks ap w := by
-  cases held with
-  | none => rfl
-  | some v =>
-    have hv := hw v rfl
-    by_cases hf : g.floor ≤ v
-    · simp only [Log.follow, hf, ite_true, Answer.land]
-      rw [h v rfl, Log.chunks, ← refold_append, ← List.take_add]
-      unfold Log.chunks
-      congr 2
-      omega
-    · simp [Log.follow, hf, Answer.land]
-
-/-- The records a fold applied, each as it applied it over the state before it: what a follow
-carries of a held text, an ahead delete as the delete it made and an insert an ahead span met
-followed by the delete of what the span consumed (`docs/spec/sync/peers.yaml`, `Ahead`). -/
-def applied {E : Type} (ap : S → Rec O → S) (eff : S → Rec O → E) : S → List (Rec O) → List E
-  | _, [] => []
-  | s, r :: rs => eff s r :: applied ap eff (ap s r) rs
-
-/-- **Records as applied land as the chunks do.** A device holding a view of the chunks applies
-each record as the fold applied it; where that, over the view of the state the fold applied it
-to, is the view of the state after it, the device lands the view of the chunks the records fold
-to, reading no chunk and holding no span the fold keeps ahead. -/
-theorem applied_same {V E : Type} (ap : S → Rec O → S) (eff : S → Rec O → E) (dp : V → E → V)
-    (view : S → V) (h : ∀ s r, dp (view s) (eff s r) = view (ap s r)) :
-    ∀ (s : S) (rs : List (Rec O)),
-      (applied ap eff s rs).foldl dp (view s) = view (refold ap s rs)
-  | _, [] => rfl
-  | s, r :: rs => by
-    simp only [applied, List.foldl_cons, h]
-    exact applied_same ap eff dp view h (ap s r) rs
-
 /-- The floor moved to `f`: the chunks there become the base and the records below it go. -/
 def Log.collect (ap : S → Rec O → S) (g : Log S O) (f : Nat) : Log S O :=
   { floor := f, base := g.chunks ap f, kept := g.kept.drop (f - g.floor) }
@@ -491,20 +430,5 @@ theorem collect_same (ap : S → Rec O → S) (g : Log S O) (f w : Nat) (hf : g.
   rw [← refold_append, ← List.take_add]
   congr 2
   omega
-
-/-- **A row lands at one state.** Each of a row's fields, answered at one version, lands its
-chunks there. -/
-theorem follow_row (ap : S → Rec O → S) (row : List (Log S O × Option Nat × S)) (w : Nat)
-    (h : ∀ p ∈ row, p.1.At ap p.2.1 p.2.2 ∧ ∀ v, p.2.1 = some v → v ≤ w) :
-    row.map (fun p => (p.1.follow ap p.2.1 w).land ap p.2.2) = row.map (fun p => p.1.chunks ap w) :=
-  List.map_congr_left fun p hp => follow_same ap p.1 p.2.1 w p.2.2 (h p hp).1 (h p hp).2
-
-/-- A held field's landing from the follow is its landing from the chunks. -/
-theorem follow_land (ap : S → Rec O → S) (f : Field S O) (g : Log S O) (held : Option Nat)
-    (w : Nat) (s : S) (gone : List (Nat × Nat)) (h : g.At ap held s)
-    (hw : ∀ v, held = some v → v ≤ w) :
-    f.step ap (.land ((g.follow ap held w).land ap s) gone) =
-      f.step ap (.land (g.chunks ap w) gone) := by
-  rw [follow_same ap g held w s h hw]
 
 end Embedded.Held
