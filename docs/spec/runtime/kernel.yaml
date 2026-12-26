@@ -728,9 +728,10 @@ Lent:
 Listened:
   rule: >-
     The core asks the host to hold its endpoint open while the device's key is held, once
-    replication names the runtime its links speak, at the home relay the directory names
-    (sync/peers.yaml, Admitted); it closes as the key goes and opens again where that relay
-    moves or the store reopens in place (storage/end.md, Reopen). The endpoint is one state, moved by the core's own asks and the host's `endpoint`
+    replication has named the runtime its links speak, which a stop and a reopen keep, at the home
+    relay the directory names (sync/peers.yaml, Admitted); it closes as the key goes and opens again
+    where that relay moves or the store reopens in place (storage/end.md, Reopen). The endpoint is
+    one state, moved by the core's own asks and the host's `endpoint`
     inputs alone: closed; asked, a `listen` its input ends; open; fenced, an `unlisten` its
     input ends; rehomed, that `unlisten` with a `listen` behind it; or
     failed. A `listen` the host could not open is answered closed with its failure

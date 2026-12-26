@@ -85,6 +85,8 @@ impl Config {
 #[derive(Default)]
 pub(crate) struct Replication {
     config: Config,
+    /// docs/spec/runtime/kernel.yaml, Listened
+    schema: Option<String>,
     /// docs/spec/runtime/kernel.yaml, Supervised
     holder: Option<(u32, u32)>,
     attach: Attach,
@@ -184,12 +186,7 @@ impl Replication {
     /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/peers.yaml, Gated
     /// docs/spec/sync/upgrade.yaml, Dependency
     pub(crate) fn runtime(&self) -> Option<(&str, &str)> {
-        self.config.options().map(|options| {
-            (
-                storage::CURRENT_LINK_CONTRACT_ID,
-                options.schema_hash.as_str(),
-            )
-        })
+        (self.schema.as_deref()).map(|schema| (storage::CURRENT_LINK_CONTRACT_ID, schema))
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised
@@ -276,6 +273,7 @@ impl Replication {
     pub(crate) fn follow(&mut self, ended: &Self) {
         self.attach = Attach::Reopened;
         self.connections = ended.connections;
+        self.schema.clone_from(&ended.schema);
     }
 
     fn fault(&self) -> Option<&Failure> {
@@ -320,6 +318,7 @@ impl Core {
         }
         self.slot.deploy(config.deployment_url.origin().to_owned());
         self.replication.config.end(None);
+        self.replication.schema = Some(options.schema_hash.clone());
         self.hosted.stir();
         if self.replication.config.options() != Some(&options) {
             // docs/spec/sync/upgrade.yaml, Held
