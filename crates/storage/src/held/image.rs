@@ -39,13 +39,13 @@ impl Chars {
             .get(&counter)
             .map_or(self.sequence, |record| record.sequence);
         let mut later = Later::default();
-        let mut shown = self.standing();
+        let mut changed = BTreeMap::new();
         for (_, record) in self.records.range(counter + 1..) {
             Self::past(&mut later, record);
         }
         self.since(&mut later, at, u64::MAX);
-        self.settle(&mut later, &mut shown);
-        shown.values().copied().collect()
+        self.settle(&mut later, &mut changed);
+        self.shown(&changed)
     }
 
     /// docs/spec/mutations/revisions.yaml, Shown
@@ -64,15 +64,15 @@ impl Chars {
             return;
         };
         let mut later = Later::default();
-        let mut shown = self.standing();
+        let mut changed = BTreeMap::new();
         let mut above = u64::MAX;
         let mut kept = Vec::new();
         for (each, record) in self.records.range(lowest..).rev() {
             self.since(&mut later, record.sequence, above);
             above = record.sequence;
             if !self.images.contains_key(&each) {
-                self.settle(&mut later, &mut shown);
-                kept.push((each, shown.values().copied().collect()));
+                self.settle(&mut later, &mut changed);
+                kept.push((each, self.shown(&changed)));
             }
             Self::past(&mut later, record);
         }
@@ -120,17 +120,7 @@ impl Chars {
         }
     }
 
-    fn standing(&self) -> BTreeMap<u64, &str> {
-        let mut place = 0;
-        let runs = self.view.tree.spans().filter_map(|piece| {
-            let at = place;
-            place += u64::from(piece.len);
-            (piece.hidden == 0).then(|| (at, piece.text()))
-        });
-        runs.collect()
-    }
-
-    fn settle<'a>(&'a self, later: &mut Later, shown: &mut BTreeMap<u64, &'a str>) {
+    fn settle<'a>(&'a self, later: &mut Later, changed: &mut BTreeMap<u64, Option<&'a str>>) {
         for (first, len) in std::mem::take(&mut later.touched) {
             for handle in first..first + len {
                 let Some(at) = self.view.tree.find(handle) else {
@@ -139,33 +129,39 @@ impl Chars {
                 let (before, ()) = self.view.tree.prefix(at);
                 let piece = self.view.tree.span(at);
                 let place = before.items + u64::from(at.item);
-                cut(shown, place);
-                if later.shows(handle, piece.hidden) {
-                    shown.insert(place, piece.chars(at.item, 1));
+                let showed = later.shows(handle, piece.hidden);
+                if showed == (piece.hidden == 0) {
+                    changed.remove(&place);
+                } else {
+                    changed.insert(place, showed.then(|| piece.chars(at.item, 1)));
                 }
             }
         }
     }
-}
 
-/// docs/spec/mutations/revisions.yaml, Shown
-fn cut(shown: &mut BTreeMap<u64, &str>, place: u64) {
-    let Some((&start, &run)) = shown.range(..=place).next_back() else {
-        return;
-    };
-    let Ok(into) = usize::try_from(place - start) else {
-        return;
-    };
-    let Some((offset, found)) = run.char_indices().nth(into) else {
-        return;
-    };
-    let (head, tail) = run.split_at(offset);
-    if head.is_empty() {
-        shown.remove(&start);
-    } else {
-        shown.insert(start, head);
-    }
-    if let Some(tail) = tail.get(found.len_utf8()..).filter(|tail| !tail.is_empty()) {
-        shown.insert(place + 1, tail);
+    fn shown(&self, changed: &BTreeMap<u64, Option<&str>>) -> String {
+        let mut out = String::new();
+        let mut ahead = changed.iter().peekable();
+        let mut visible = 0;
+        while let Some(found) = self.view.tree.seek(&|sum| sum.shown, visible) {
+            let piece = self.view.tree.span(found.at);
+            let start = found.before.items;
+            visible += u64::from(piece.len);
+            while let Some((_, then)) = ahead.next_if(|(place, _)| **place < start) {
+                out.extend(*then);
+            }
+            let mut from = 0;
+            while let Some((place, then)) =
+                ahead.next_if(|(place, _)| **place < start + u64::from(piece.len))
+            {
+                let at = u32::try_from(place - start).unwrap_or(piece.len);
+                out.push_str(piece.chars(from, at - from));
+                out.extend(*then);
+                from = at + 1;
+            }
+            out.push_str(piece.chars(from, piece.len - from));
+        }
+        out.extend(ahead.filter_map(|(_, then)| *then));
+        out
     }
 }
