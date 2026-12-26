@@ -2373,6 +2373,9 @@ struct Block {
     removed: Removal,
     /// The block it was split from: a removal of that one, landing first, refuses the split.
     from: Option<usize>,
+    /// The sample block it stands beneath, whose removal takes it too, as `blocks:remove` deletes
+    /// everything beneath what it names, until a call moves it out.
+    under: Option<usize>,
     /// The device whose call made it in this history, that call, and what that device met from
     /// the quiet before the call to the quiet after it: what a **lost** block was lost to.
     made: Option<Made>,
@@ -2822,6 +2825,7 @@ impl Rooms {
                 text: Default::default(),
                 removed: Removal::Kept,
                 from: None,
+                under: None,
                 made: None,
                 pasted: false,
                 row,
@@ -3179,8 +3183,8 @@ impl Rooms {
         for (block, made) in self.blocks.iter().enumerate() {
             let (by, lists) = match (&made.made, &made.removed) {
                 (_, Removal::Removed(removed)) => (removed, false),
-                (Some(making), Removal::Kept) => (making, true),
-                (_, Removal::Went) | (None, Removal::Kept) => continue,
+                (Some(making), Removal::Kept) if !self.removed(block) => (making, true),
+                (_, Removal::Went | Removal::Kept) => continue,
             };
             let page = self.pages.get(made.page);
             if by.since != Since::Unsent
@@ -4610,7 +4614,10 @@ impl Rooms {
                     }
                     block
                 });
+                // A split's new block stands beside the one it splits.
+                let under = from.and_then(|from| self.blocks.get(from)?.under);
                 self.blocks.push(Block {
+                    under,
                     page,
                     key,
                     text,
@@ -4937,11 +4944,16 @@ impl Rooms {
             Then::Reverted
             | Then::Asked { .. }
             | Then::Intruded
-            | Then::Dragged { .. }
             | Then::Seated
             | Then::Commented
             | Then::Reacted { .. }
             | Then::Visited { .. } => {}
+            // `blocks:move` to the top level takes the block out from under its parent.
+            Then::Dragged { block } => {
+                if let Some(made) = self.blocks.get_mut(block) {
+                    made.under = None;
+                }
+            }
             Then::Forged { key, held } => {
                 self.forgers.push((at, key, held));
             }
@@ -6584,8 +6596,19 @@ impl Rooms {
                 };
                 let made = self.pages.len();
                 self.pages.push(page);
-                for (key, text, row) in blocks {
+                let first = self.blocks.len();
+                let held = self.world.socket.rows("blocks")?;
+                let parent = |key: &str| {
+                    let row = held.iter().find(|row| row["key"] == key)?;
+                    let above = held.iter().find(|above| above["_id"] == row["parent"])?;
+                    let above = above["key"].as_str()?;
+                    Some(first + blocks.iter().position(|(key, ..)| key == above)?)
+                };
+                let under: Vec<Option<usize>> =
+                    blocks.iter().map(|(key, ..)| parent(key)).collect();
+                for ((key, text, row), under) in blocks.into_iter().zip(under) {
                     self.blocks.push(Block {
+                        under,
                         page: made,
                         key,
                         text: std::array::from_fn(|_| text.clone()),
@@ -12738,10 +12761,12 @@ impl Rooms {
         false
     }
 
-    /// Whether block `block` itself was removed, or a removal of it is waiting.
+    /// Whether block `block` itself, or one it stands beneath, was removed, or a removal of it is
+    /// waiting.
     fn removed(&self, block: usize) -> bool {
         self.blocks.get(block).is_some_and(|made| {
-            !matches!(made.removed, Removal::Kept)
+            made.under.is_some_and(|under| self.removed(under))
+                || !matches!(made.removed, Removal::Kept)
                 || self.pending.iter().any(
                     |pending| matches!(pending.then, Then::Remove { block: removed } if removed == block),
                 )
