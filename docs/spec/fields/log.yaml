@@ -148,7 +148,12 @@ Contained:
     a limit or its validator refuses the handed value, the record is refused `EMBEDDED_REJECTED`,
     committing nothing and carrying no handler data and no row the run read. So whether an argument
     its caller chose is a field's head shows in no answer of a handler that does not write that field
-    for that caller (`lean/Embedded/Argued.lean`, `first_hides_head`, `refusing_hides_head`). A
+    for that caller (`lean/Embedded/Argued.lean`, `first_hides_head`, `refusing_hides_head`). One
+    that writes it without checking access answers `stale` before the sender of what it writes is
+    checked (sync/keys.yaml, Withheld), so a caller since removed learns whether a value it held is
+    still the head (principles.yaml, Authorization). The crossing reads a named head before it
+    answers any run, one that threw among them, so a push's time grows with the field's stored size,
+    as a Convex run that reads a row before refusing does. A
     prepared push that would hand a head counts its handler's reads twice, so above half a Convex
     limit it is refused `limitExceeded`, writing nothing and kept, whatever the head holds. A crossed
     record (fields/base.yaml, Restart) is handed nothing, so no answer of it turns on the head. Its
