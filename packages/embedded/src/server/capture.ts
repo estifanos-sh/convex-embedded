@@ -1651,7 +1651,8 @@ export class Capture implements HostedReader {
     const changes = [];
     for (const { table, id, inserted } of this.ledger.rows()) {
       const known = this.inserted.get(id) ?? (await this.known(table, id));
-      const current = known === null ? null : this.#answered(table, id, known);
+      const current =
+        known === null ? null : inserted ? Capture.bare(known) : this.#answered(table, id, known);
       if (
         current === null
           ? inserted
