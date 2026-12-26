@@ -1261,12 +1261,15 @@ impl Txn<'_> {
                         last.insert(record.mutation.id.clone(), record.counter);
                     }
                 }
-                if let Some(&first) = counters.iter().min() {
-                    field.freeze(first);
-                }
-                for (mutation_id, counter) in last {
+                let mut last: Vec<(i64, String)> = last
+                    .into_iter()
+                    .map(|(mutation_id, counter)| (counter, mutation_id))
+                    .collect();
+                last.sort_unstable();
+                let ascending: Vec<i64> = last.iter().map(|(counter, _)| *counter).collect();
+                let images = field.images(&ascending)?;
+                for ((_, mutation_id), image) in last.into_iter().zip(images) {
                     let at = (place.table.clone(), place.row.clone(), place.name.clone());
-                    let image = field.image(counter)?;
                     shows.entry(mutation_id).or_default().push((at, image));
                 }
                 field.refuse(&counters)?;

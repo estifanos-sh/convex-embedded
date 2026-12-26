@@ -201,35 +201,54 @@ impl Containers {
 
     /// docs/spec/fields/base.yaml, Device
     fn extend(&self, kept: &mut Kept) -> Result<bool, StorageError> {
-        let laid: Vec<&Draft> = self
+        let mut laid: Vec<&Draft> = self
             .records
             .values()
             .rev()
             .take_while(|record| record.sequence > kept.at)
             .collect();
-        let mut window = kept.base.window.clone();
-        let mut records = Vec::with_capacity(laid.len());
-        let mut last = kept.last;
-        for record in laid.into_iter().rev() {
-            let seen = Self::sees(kept.version, kept.client, record.client, record.sequence);
+        let (version, client) = (kept.version, kept.client);
+        laid.reverse();
+        let mut laid = laid.into_iter().map(|record| {
+            let seen = Self::sees(version, client, record.client, record.sequence);
+            (record, seen)
+        });
+        if !self.extend_by(&mut kept.base, &mut kept.last, &mut laid)? {
+            return Ok(false);
+        }
+        kept.at = self.sequence;
+        Ok(true)
+    }
+
+    /// docs/spec/fields/base.yaml, Device
+    pub(super) fn extend_by(
+        &self,
+        base: &mut Base,
+        last: &mut Option<Rank>,
+        laid: &mut dyn Iterator<Item = (&Draft, bool)>,
+    ) -> Result<bool, StorageError> {
+        let mut window = base.window.clone();
+        let mut records = Vec::new();
+        let mut top = *last;
+        for (record, seen) in laid {
             if seen && !self.edits_in(record, &window) {
                 continue;
             }
             let rank = self.rank(record);
-            if self.spread(record, &mut window) || (seen && last.is_some_and(|last| rank <= last)) {
+            if self.spread(record, &mut window) || (seen && top.is_some_and(|top| rank <= top)) {
                 return Ok(false);
             }
             if seen {
-                last = Some(rank);
+                top = Some(rank);
                 records.push(record);
             }
         }
         if !records.is_empty()
             && self
                 .fold_into(
-                    &kept.base.before,
+                    &base.before,
                     &Layer::new(),
-                    &mut kept.base.over,
+                    &mut base.over,
                     &records,
                     &mut Traces::default(),
                 )?
@@ -237,9 +256,8 @@ impl Containers {
         {
             return Ok(false);
         }
-        kept.base.folded = records.len() as u64;
-        kept.at = self.sequence;
-        kept.last = last;
+        base.folded = records.len() as u64;
+        *last = top;
         Ok(true)
     }
 

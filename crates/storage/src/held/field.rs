@@ -921,10 +921,26 @@ impl Field {
     }
 
     /// docs/spec/mutations/revisions.yaml, Shown
-    pub(crate) fn freeze(&mut self, counter: i64) {
-        if let Self::Text(chars) = self {
-            chars.freeze(counter);
+    pub(crate) fn images(&mut self, counters: &[i64]) -> Result<Vec<Value>, StorageError> {
+        if self.raw().is_none() {
+            match self {
+                Self::Text(chars) => {
+                    if let Some(&first) = counters.first() {
+                        chars.freeze(first);
+                    }
+                }
+                Self::Kinds(containers) => {
+                    let images = containers.images(counters)?.into_iter().zip(counters);
+                    return Ok(images
+                        .map(|(value, &counter)| self.imaged(value, counter))
+                        .collect());
+                }
+            }
         }
+        counters
+            .iter()
+            .map(|&counter| self.image(counter))
+            .collect()
     }
 
     /// docs/spec/mutations/revisions.yaml, Shown
@@ -937,8 +953,12 @@ impl Field {
             Self::Text(chars) => Value::String(chars.image(counter)),
             Self::Kinds(containers) => containers.image(counter)?,
         };
+        Ok(self.imaged(value, counter))
+    }
+
+    fn imaged(&self, value: Value, counter: i64) -> Value {
         let keyed = self.record_removed(counter).map(|removed| !removed);
-        Ok(self.shown(value, keyed))
+        self.shown(value, keyed)
     }
 
     fn record_removed(&self, counter: i64) -> Option<bool> {

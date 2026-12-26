@@ -1,5 +1,7 @@
 //! docs/spec/fields/held.yaml, Minted
 
+use std::collections::BTreeSet;
+use std::ops::Bound;
 use std::rc::Rc;
 
 use rustc_hash::FxHashSet;
@@ -16,7 +18,7 @@ use sequence::chunk::key::{Author, Tie, Who};
 use sequence::chunk::op::Op;
 use value::Value;
 
-use super::{Containers, UNINDEXED};
+use super::{Base, Containers, Rank, UNINDEXED};
 
 impl Containers {
     /// docs/spec/sync/peers.yaml, Indexed
@@ -320,19 +322,59 @@ impl Containers {
     }
 
     /// docs/spec/mutations/revisions.yaml, Shown
-    // docs/spec/mutations/revisions.yaml, Shown
     pub fn image(&mut self, counter: i64) -> Result<Value, StorageError> {
+        self.images(&[counter])?.pop().ok_or_else(|| lost("record"))
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Shown; docs/spec/fields/base.yaml, Device
+    pub fn images(&mut self, counters: &[i64]) -> Result<Vec<Value>, StorageError> {
         self.fresh()?;
-        let at = self
-            .records
-            .get(&counter)
-            .map(|record| record.sequence)
-            .ok_or_else(|| lost("record"))?;
-        let (base, _) = self.taken(at, &|record| match record.author {
-            None => record.counter <= counter,
-            Some(_) => record.sequence <= at,
-        })?;
-        fold::render(&self.kind, &self.over(Some(&base))).map_err(crate::fields::engine)
+        let mut images = Vec::with_capacity(counters.len());
+        let elsewhere: BTreeSet<u64> = self
+            .foreign
+            .values()
+            .chain(
+                self.retained
+                    .values()
+                    .flat_map(|landing| landing.folded.iter().map(|record| &**record)),
+            )
+            .map(|each| each.sequence)
+            .collect();
+        let mut below: Option<(u64, i64, Option<Rank>, Base)> = None;
+        for &counter in counters {
+            let at = self
+                .records
+                .get(&counter)
+                .map(|record| record.sequence)
+                .ok_or_else(|| lost("record"))?;
+            let extended = match &mut below {
+                Some((was, after, last, base))
+                    if *was <= at && {
+                        let since = (Bound::Excluded(*was), Bound::Included(at));
+                        elsewhere.range(since).next().is_none()
+                            && self.retained.range(since).next().is_none()
+                    } =>
+                {
+                    *was = at;
+                    let laid = (Bound::Excluded(*after), Bound::Included(counter));
+                    *after = counter;
+                    let mut laid = self.records.range(laid).map(|(_, record)| (record, true));
+                    self.extend_by(base, last, &mut laid)?
+                }
+                _ => false,
+            };
+            if !extended {
+                let (base, last) = self.taken(at, &|record| match record.author {
+                    None => record.counter <= counter,
+                    Some(_) => record.sequence <= at,
+                })?;
+                below = Some((at, counter, last, base));
+            }
+            let base = below.as_ref().map(|(.., base)| base);
+            let image = fold::render(&self.kind, &self.over(base));
+            images.push(image.map_err(crate::fields::engine)?);
+        }
+        Ok(images)
     }
 }
 

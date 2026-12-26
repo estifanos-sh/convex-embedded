@@ -6,18 +6,24 @@ use super::Chars;
 use super::record::Record;
 use super::view::Handle;
 
+#[derive(Default)]
 struct Later {
+    touched: Vec<(Handle, u32)>,
     chars: BTreeSet<Handle>,
     hides: BTreeMap<Handle, u32>,
     placed: BTreeMap<Handle, Handle>,
 }
 
 impl Later {
-    fn placed(&self, cells: std::ops::Range<Handle>) -> bool {
-        self.placed
-            .range(..cells.end)
-            .next_back()
-            .is_some_and(|(_, end)| *end > cells.start)
+    fn shows(&self, handle: Handle, hidden: u32) -> bool {
+        let unhidden = self.hides.get(&handle).copied().unwrap_or(0);
+        hidden.saturating_sub(unhidden) == 0
+            && !self.chars.contains(&handle)
+            && self
+                .placed
+                .range(..=handle)
+                .next_back()
+                .is_none_or(|(_, end)| *end <= handle)
     }
 }
 
@@ -32,16 +38,14 @@ impl Chars {
             .records
             .get(&counter)
             .map_or(self.sequence, |record| record.sequence);
-        let mut later = Later {
-            chars: BTreeSet::new(),
-            hides: BTreeMap::new(),
-            placed: BTreeMap::new(),
-        };
+        let mut later = Later::default();
+        let mut shown = self.standing();
         for (_, record) in self.records.range(counter + 1..) {
             Self::past(&mut later, record);
         }
         self.since(&mut later, at, u64::MAX);
-        self.shown(&later)
+        self.settle(&mut later, &mut shown);
+        shown.values().copied().collect()
     }
 
     /// docs/spec/mutations/revisions.yaml, Shown
@@ -59,18 +63,16 @@ impl Chars {
         else {
             return;
         };
-        let mut later = Later {
-            chars: BTreeSet::new(),
-            hides: BTreeMap::new(),
-            placed: BTreeMap::new(),
-        };
+        let mut later = Later::default();
+        let mut shown = self.standing();
         let mut above = u64::MAX;
         let mut kept = Vec::new();
         for (each, record) in self.records.range(lowest..).rev() {
             self.since(&mut later, record.sequence, above);
             above = record.sequence;
             if !self.images.contains_key(&each) {
-                kept.push((each, self.shown(&later)));
+                self.settle(&mut later, &mut shown);
+                kept.push((each, shown.values().copied().collect()));
             }
             Self::past(&mut later, record);
         }
@@ -82,11 +84,13 @@ impl Chars {
 
     fn past(later: &mut Later, record: &Record) {
         for insert in record.inserts() {
+            later.touched.push((insert.handle, insert.len));
             later
                 .chars
                 .extend(insert.handle..insert.handle + insert.len);
         }
         for delete in record.deletes() {
+            later.touched.push((delete.handle, delete.len));
             for handle in delete.handle..delete.handle + delete.len {
                 *later.hides.entry(handle).or_default() += 1;
             }
@@ -102,6 +106,9 @@ impl Chars {
             .range(at + 1..=through)
             .map(|(_, arrived)| arrived)
         {
+            later
+                .touched
+                .extend(arrived.placed.iter().chain(&arrived.hid));
             for (handle, len) in &arrived.placed {
                 later.placed.insert(*handle, handle + len);
             }
@@ -113,29 +120,52 @@ impl Chars {
         }
     }
 
-    fn shown(&self, later: &Later) -> String {
-        let mut out = String::new();
-        for piece in self.view.tree.spans() {
-            let cells = piece.first..piece.first.saturating_add(piece.len);
-            if !later.placed(cells.clone())
-                && later.chars.range(cells.clone()).next().is_none()
-                && later.hides.range(cells).next().is_none()
-            {
-                if piece.hidden == 0 {
-                    out.push_str(piece.text());
-                }
-                continue;
-            }
-            for (handle, c) in (piece.first..).zip(piece.text().chars()) {
-                let unhidden = later.hides.get(&handle).copied().unwrap_or(0);
-                if !later.placed(handle..handle + 1)
-                    && !later.chars.contains(&handle)
-                    && piece.hidden.saturating_sub(unhidden) == 0
-                {
-                    out.push(c);
+    fn standing(&self) -> BTreeMap<u64, &str> {
+        let mut place = 0;
+        let runs = self.view.tree.spans().filter_map(|piece| {
+            let at = place;
+            place += u64::from(piece.len);
+            (piece.hidden == 0).then(|| (at, piece.text()))
+        });
+        runs.collect()
+    }
+
+    fn settle<'a>(&'a self, later: &mut Later, shown: &mut BTreeMap<u64, &'a str>) {
+        for (first, len) in std::mem::take(&mut later.touched) {
+            for handle in first..first + len {
+                let Some(at) = self.view.tree.find(handle) else {
+                    continue;
+                };
+                let (before, ()) = self.view.tree.prefix(at);
+                let piece = self.view.tree.span(at);
+                let place = before.items + u64::from(at.item);
+                cut(shown, place);
+                if later.shows(handle, piece.hidden) {
+                    shown.insert(place, piece.chars(at.item, 1));
                 }
             }
         }
-        out
+    }
+}
+
+/// docs/spec/mutations/revisions.yaml, Shown
+fn cut(shown: &mut BTreeMap<u64, &str>, place: u64) {
+    let Some((&start, &run)) = shown.range(..=place).next_back() else {
+        return;
+    };
+    let Ok(into) = usize::try_from(place - start) else {
+        return;
+    };
+    let Some((offset, found)) = run.char_indices().nth(into) else {
+        return;
+    };
+    let (head, tail) = run.split_at(offset);
+    if head.is_empty() {
+        shown.remove(&start);
+    } else {
+        shown.insert(start, head);
+    }
+    if let Some(tail) = tail.get(found.len_utf8()..).filter(|tail| !tail.is_empty()) {
+        shown.insert(place + 1, tail);
     }
 }
