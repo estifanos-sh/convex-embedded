@@ -8300,6 +8300,8 @@ impl Rooms {
                 } else {
                     Keychain::Read
                 };
+                // A fresh process opens each space again, so it asks its seat again.
+                self.seated.retain(|(seated, _)| *seated != at);
                 // An open ends each call still laid naming no account `signedOut`: no token named
                 // anyone before the process went, and it never runs (docs/spec/runtime/kernel.yaml,
                 // Gated).
