@@ -1380,17 +1380,6 @@ fn chain(ring: &Ring, log: &Log, successions: u32) -> Chain {
     chain
 }
 
-/// docs/spec/sync/keys.yaml, Rooted, Hosted
-fn named_row(ring: &Ring, table: &str, row: &str, resolve: Resolve<'_>) -> String {
-    ring.entries
-        .iter()
-        .find_map(|entry| match &entry.body.op {
-            Op::Named { row } => resolve(table, row),
-            _ => None,
-        })
-        .unwrap_or_else(|| row.to_owned())
-}
-
 /// docs/spec/sync/keys.yaml, Rooted
 pub(crate) type Resolve<'r> = &'r dyn Fn(&str, &str) -> Option<String>;
 
@@ -2116,7 +2105,7 @@ impl Keys {
                     keys.rings.insert(root, ring);
                 }
                 Some(Name::Row { table, row, .. }) => {
-                    let named = (table.clone(), named_row(&ring, table, row, resolve));
+                    let named = (table.clone(), row.clone());
                     audiences.push((named, root, ring));
                 }
                 None => {}

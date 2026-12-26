@@ -7,7 +7,7 @@ Keyring:
     a member's device, an audience's entries carrying their signer's anchor and an account's none
     (Anchored), and only a successor's re-append a `from` (Reappended),
     over the ops `Root{name, member, public}`, `Add{member, recipient, via, public}`, `Remove`, `Key{id, recipient, members, prev}`,
-    `Pin{root}`, `Reset{keep, public}`, `Named{row}`, `Linked{key, nonce, sealed, public}`, `Labeled{nonce, sealed}`,
+    `Pin{root}`, `Reset{keep, public}`, `Linked{key, nonce, sealed, public}`, `Labeled{nonce, sealed}`,
     `Succeeds{root, length, tip}`, `Approved{member, proof, public}`, the add of a device a device of
     the account approved by its request (Approved), each `public`, and a `Key`'s and an
     `Invite`'s `recipient`, the public its entry publishes, every other recipient its 32-byte name (sync/seal.yaml, Published), `Invite{key, recipient}` and
@@ -32,7 +32,7 @@ Keyring:
     A `Key` naming an id or a public half an earlier generation of its log named is refused.
     A root's `name` is an account's `account{user}`, or an audience row's `row{table, row,
     keyed}`, the row by the id its creating device minted and whether the row's audience is keyed
-    (Generation). `Named` is a `row` root's alone (Hosted).
+    (Generation).
   from: [sync/peers.Link, principles.Authorization, principles.Deterministic]
   source:
     - name: Keybase, Per-user keys and Sigchain
@@ -51,8 +51,7 @@ Rooted:
     Principal), the Convex Auth user or else the `tokenIdentifier`, which Convex does not bound, so
     only the signed entry naming it bounds it; an audience's its (table, row id), bounded by
     Convex's longest identifier and id, the row id a `row` root's the one its creating device
-    minted, and once that root's `Named` is admitted also the hosted id it names (Hosted), each
-    naming the one row. A name past its bound is refused `limitExceeded`. A device
+    minted. A name past its bound is refused `limitExceeded`. A device
     seals to a row only under the keyring whose verified root names that row, only once that log's
     first `Key` has admitted the entries before it (a keyless `row` root, which holds no `Key`, is
     admitted by its anchor as its other entries are, Generation), only while it admits its own account, and only
@@ -65,14 +64,7 @@ Hosted:
     row's lineage, which every member files the row under (storage/ids.md, First), so the device
     seals to a row it inserted offline before its insert settles and every member finds the
     keyring by the id it reads. The component files the keyring under that lineage alone, and every
-    reader asks it by the lineage (fields/lineage.yaml, Inline). No device appends `Named{row}`; the
-    logs are frozen (fields/sealed.yaml, Frozen), so a verifier still admits one `Named` in a log
-    written before, only of a `row` root, only signed by the device that signed the root and, at
-    the component, only naming the hosted id its `mints` block names (fields/lineage.yaml, Filed);
-    a device reads the hosted id it names as the row's lineage (Rooted), and the component files
-    nothing under it, noting it on the keyring's head alone, so a second `Named` is refused.
-    An envelope binds its root's digest and no row id (fields/sealed.yaml, Bound), so a value
-    sealed before a `Named` opens after it. An audience a device holds by a minted id it has not
+    reader asks it by the lineage (fields/lineage.yaml, Inline). An audience a device holds by a minted id it has not
     rooted ends once `find` answers it no keyring and that id names no row its store holds, or a
     run that minted it superseded, save one whose value a run opens, needed as any (sync/sealer.yaml,
     Needed), and save one a waiting push names, which stays until that push reads the

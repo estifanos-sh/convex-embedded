@@ -1,4 +1,3 @@
-import { Keyrings } from "./keyring";
 import { Meter } from "./meter";
 import type { Receipt } from "./sequenced/answers";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
@@ -22,24 +21,6 @@ export class Reset {
     let index = resume?.index ?? 0;
     const kept = (): { index?: number } => (index === 0 ? {} : { index });
     const line = Meter.plus(Meter.STEP, Meter.LINE);
-    if (resume === undefined || resume.kind === "read") {
-      const keyrings = new Keyrings(ctx);
-      const after = resume?.table === "keyrings" ? resume.after : 0;
-      for await (const head of ctx.db
-        .query("keyrings")
-        .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
-        await keyrings.refile(ctx, head);
-        if ((await meter.shortfall(line)) !== undefined) {
-          await Stamp.start(ctx, {
-            kind: "read",
-            table: "keyrings",
-            after: head._creationTime,
-            ...kept(),
-          });
-          return;
-        }
-      }
-    }
     const cleared = resume?.kind === "clear" ? resume : undefined;
     // {@link Slices}
     const walked = [...CLEARED, ...SCRUBBED];

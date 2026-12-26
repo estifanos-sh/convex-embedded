@@ -25,7 +25,6 @@ export const SEAL_DECLARATION = {
         key: { id: "b16", recipient: "Public", members: "b32", prev: "Link?" },
         pin: { root: "b32" },
         reset: { keep: "b32", public: "Public" },
-        named: { row: "str" },
         linked: { key: "b32", nonce: "b12", sealed: "b32", public: "Public" },
         labeled: { nonce: "b12", sealed: "bytes" },
         succeeds: {

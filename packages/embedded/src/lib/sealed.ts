@@ -25,7 +25,6 @@ export type Op =
   | { op: "key"; id: Uint8Array; recipient: Public; members: Uint8Array; prev?: Link }
   | { op: "pin"; root: Uint8Array }
   | { op: "reset"; keep: Uint8Array; public: Public }
-  | { op: "named"; row: string }
   | { op: "linked"; key: Uint8Array; nonce: Uint8Array; sealed: Uint8Array; public: Public }
   | { op: "labeled"; nonce: Uint8Array; sealed: Uint8Array }
   | {
@@ -236,24 +235,20 @@ export function writeOp(out: Writer, value: Op): void {
       out.raw(value.keep);
       writePublic(out, value.public);
       return;
-    case "named":
-      out.u32(6);
-      out.str(value.row);
-      return;
     case "linked":
-      out.u32(7);
+      out.u32(6);
       out.raw(value.key);
       out.raw(value.nonce);
       out.raw(value.sealed);
       writePublic(out, value.public);
       return;
     case "labeled":
-      out.u32(8);
+      out.u32(7);
       out.raw(value.nonce);
       out.bytes(value.sealed);
       return;
     case "succeeds":
-      out.u32(9);
+      out.u32(8);
       out.raw(value.root);
       out.u32(value.length);
       out.raw(value.tip);
@@ -261,18 +256,18 @@ export function writeOp(out: Writer, value: Op): void {
       out.u32(value.generations);
       return;
     case "approved":
-      out.u32(10);
+      out.u32(9);
       out.raw(value.member);
       out.raw(value.proof);
       writePublic(out, value.public);
       return;
     case "invite":
-      out.u32(11);
+      out.u32(10);
       out.raw(value.key);
       writePublic(out, value.recipient);
       return;
     case "invited":
-      out.u32(12);
+      out.u32(11);
       out.raw(value.member);
       out.raw(value.recipient);
       out.raw(value.invite);
@@ -280,18 +275,18 @@ export function writeOp(out: Writer, value: Op): void {
       writeAnchor(out, value.inviter);
       return;
     case "anchor":
-      out.u32(13);
+      out.u32(12);
 
       return;
     case "joined":
-      out.u32(14);
+      out.u32(13);
       out.raw(value.nonce);
       out.raw(value.sealed);
       return;
   }
 }
 export function readOp(input: Reader): Op {
-  switch (input.tag(15)) {
+  switch (input.tag(14)) {
     case 0: {
       const $name = readName(input);
       const $member = readMember(input);
@@ -341,11 +336,6 @@ export function readOp(input: Reader): Op {
       return result;
     }
     case 6: {
-      const $row = input.str();
-      const result: Extract<Op, { op: "named" }> = { op: "named", row: $row };
-      return result;
-    }
-    case 7: {
       const $key = input.take(32);
       const $nonce = input.take(12);
       const $sealed = input.take(32);
@@ -359,7 +349,7 @@ export function readOp(input: Reader): Op {
       };
       return result;
     }
-    case 8: {
+    case 7: {
       const $nonce = input.take(12);
       const $sealed = input.bytes();
       const result: Extract<Op, { op: "labeled" }> = {
@@ -369,7 +359,7 @@ export function readOp(input: Reader): Op {
       };
       return result;
     }
-    case 9: {
+    case 8: {
       const $root = input.take(32);
       const $length = input.u32();
       const $tip = input.take(32);
@@ -385,7 +375,7 @@ export function readOp(input: Reader): Op {
       };
       return result;
     }
-    case 10: {
+    case 9: {
       const $member = input.take(32);
       const $proof = input.take(32);
       const $public = readPublic(input);
@@ -397,7 +387,7 @@ export function readOp(input: Reader): Op {
       };
       return result;
     }
-    case 11: {
+    case 10: {
       const $key = input.take(32);
       const $recipient = readPublic(input);
       const result: Extract<Op, { op: "invite" }> = {
@@ -407,7 +397,7 @@ export function readOp(input: Reader): Op {
       };
       return result;
     }
-    case 12: {
+    case 11: {
       const $member = input.take(32);
       const $recipient = input.take(32);
       const $invite = input.take(32);
@@ -423,7 +413,7 @@ export function readOp(input: Reader): Op {
       };
       return result;
     }
-    case 13: {
+    case 12: {
       const result: Extract<Op, { op: "anchor" }> = { op: "anchor" };
       return result;
     }

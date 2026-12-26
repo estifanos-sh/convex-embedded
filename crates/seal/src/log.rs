@@ -205,10 +205,6 @@ impl Invite {
 pub struct Log {
     root: Digest,
     name: Name,
-    /// docs/spec/sync/keys.yaml, Hosted
-    creator: [u8; 32],
-    /// docs/spec/sync/keys.yaml, Hosted
-    hosted: Option<String>,
     tip: Digest,
     length: u64,
     members: BTreeMap<[u8; 32], Kind>,
@@ -392,8 +388,6 @@ impl Log {
         let mut log = Self {
             root,
             name: name.clone(),
-            creator: first.body.signer,
-            hosted: None,
             tip: root,
             length: 1,
             members: BTreeMap::from([(member.key, member.kind)]),
@@ -813,7 +807,6 @@ impl Log {
             Name::Row { keyed: false, .. } if Self::keyed_form(&entry.body.op) => {
                 return Err(SealError::unadmitted("a keyed entry in a keyless audience"));
             }
-            Name::Row { keyed: false, .. } if matches!(entry.body.op, Op::Named { .. }) => true,
             Name::Row { keyed: false, .. } => {
                 newest.is_none()
                     && matches!(
@@ -995,16 +988,6 @@ impl Log {
                     successions: *successions,
                     generations: *generations,
                 });
-            }
-            // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Hosted
-            Op::Named { row } => {
-                if !matches!(self.name, Name::Row { .. })
-                    || self.hosted.is_some()
-                    || signer != self.creator
-                {
-                    return Err(SealError::unadmitted("a `Named` its signer may not make"));
-                }
-                self.hosted = Some(row.clone());
             }
             // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Keyring
             _ => return Err(SealError::unadmitted("an audience entry")),
@@ -1691,7 +1674,7 @@ impl Log {
                     row: id,
                     ..
                 },
-            ) => table == asked && (row == id || self.hosted.as_ref() == Some(id)),
+            ) => table == asked && row == id,
             (held, asked) => held == asked,
         }
     }
@@ -1832,12 +1815,6 @@ impl Log {
             ));
         }
         Ok(())
-    }
-
-    /// docs/spec/sync/keys.yaml, Hosted
-    #[must_use]
-    pub fn hosted(&self) -> Option<&str> {
-        self.hosted.as_deref()
     }
 
     #[must_use]
@@ -2129,7 +2106,6 @@ fn bounded(op: &Op) -> Result<(), SealError> {
                 && (row.len() <= Limits::LONGEST_ID
                     || value::Minted::decode(row).is_some_and(|minted| minted.table == table))
         }
-        Op::Named { row } => row.len() <= Limits::LONGEST_ID,
         _ => true,
     };
     if fits {

@@ -197,9 +197,6 @@ pub enum Op {
         keep: [u8; 32],
         public: Public,
     },
-    Named {
-        row: String,
-    },
     Linked {
         key: [u8; 32],
         nonce: [u8; 12],
@@ -249,14 +246,13 @@ impl Op {
             Self::Key { .. } => self.encode_key(out),
             Self::Pin { .. } => self.encode_pin(out),
             Self::Reset { .. } => self.encode_reset(out),
-            Self::Named { .. } => self.encode_named(out),
             Self::Linked { .. } => self.encode_linked(out),
             Self::Labeled { .. } => self.encode_labeled(out),
             Self::Succeeds { .. } => self.encode_succeeds(out),
             Self::Approved { .. } => self.encode_approved(out),
             Self::Invite { .. } => self.encode_invite(out),
             Self::Invited { .. } => self.encode_invited(out),
-            Self::Anchor => out.u64(13),
+            Self::Anchor => out.u64(12),
             Self::Joined { .. } => self.encode_joined(out),
         }
     }
@@ -352,15 +348,6 @@ impl Op {
     }
 
     #[inline(never)]
-    fn encode_named(&self, out: &mut Writer) {
-        let Self::Named { row } = self else {
-            return;
-        };
-        out.u64(6);
-        out.str(row);
-    }
-
-    #[inline(never)]
     fn encode_linked(&self, out: &mut Writer) {
         let Self::Linked {
             key,
@@ -371,7 +358,7 @@ impl Op {
         else {
             return;
         };
-        out.u64(7);
+        out.u64(6);
         out.raw(key);
         out.raw(nonce);
         out.raw(sealed);
@@ -383,7 +370,7 @@ impl Op {
         let Self::Labeled { nonce, sealed } = self else {
             return;
         };
-        out.u64(8);
+        out.u64(7);
         out.raw(nonce);
         out.bytes(sealed);
     }
@@ -400,7 +387,7 @@ impl Op {
         else {
             return;
         };
-        out.u64(9);
+        out.u64(8);
         out.raw(root);
         out.u32(*length);
         out.raw(tip);
@@ -418,7 +405,7 @@ impl Op {
         else {
             return;
         };
-        out.u64(10);
+        out.u64(9);
         out.raw(member);
         out.raw(proof);
         public.encode(out);
@@ -429,7 +416,7 @@ impl Op {
         let Self::Invite { key, recipient } = self else {
             return;
         };
-        out.u64(11);
+        out.u64(10);
         out.raw(key);
         recipient.encode(out);
     }
@@ -446,7 +433,7 @@ impl Op {
         else {
             return;
         };
-        out.u64(12);
+        out.u64(11);
         out.raw(member);
         out.raw(recipient);
         out.raw(invite);
@@ -459,27 +446,26 @@ impl Op {
         let Self::Joined { nonce, sealed } = self else {
             return;
         };
-        out.u64(14);
+        out.u64(13);
         out.raw(nonce);
         out.raw(sealed);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(15)? {
+        Ok(match input.tag(14)? {
             0 => Self::decode_root(input)?,
             1 => Self::decode_add(input)?,
             2 => Self::decode_remove(input)?,
             3 => Self::decode_key(input)?,
             4 => Self::decode_pin(input)?,
             5 => Self::decode_reset(input)?,
-            6 => Self::decode_named(input)?,
-            7 => Self::decode_linked(input)?,
-            8 => Self::decode_labeled(input)?,
-            9 => Self::decode_succeeds(input)?,
-            10 => Self::decode_approved(input)?,
-            11 => Self::decode_invite(input)?,
-            12 => Self::decode_invited(input)?,
-            13 => Self::Anchor,
+            6 => Self::decode_linked(input)?,
+            7 => Self::decode_labeled(input)?,
+            8 => Self::decode_succeeds(input)?,
+            9 => Self::decode_approved(input)?,
+            10 => Self::decode_invite(input)?,
+            11 => Self::decode_invited(input)?,
+            12 => Self::Anchor,
             _ => Self::decode_joined(input)?,
         })
     }
@@ -533,11 +519,6 @@ impl Op {
             keep: input.array::<32>()?,
             public: Public::decode(input)?,
         })
-    }
-
-    #[inline(never)]
-    fn decode_named(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Named { row: input.str()? })
     }
 
     #[inline(never)]

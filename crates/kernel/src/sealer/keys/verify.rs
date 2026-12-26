@@ -693,14 +693,11 @@ impl Keys {
             Some(Name::Row { row, .. }) => Some(row.as_str()),
             _ => None,
         };
-        let hosted = audience.ring.log.as_ref().and_then(Log::hosted);
-        for row in [rooted, hosted].into_iter().flatten() {
-            if row != name.1 {
-                self.aliases
-                    .entry((name.0.clone(), row.to_owned()))
-                    .or_default()
-                    .insert(name.clone());
-            }
+        if let Some(row) = rooted.filter(|row| *row != name.1) {
+            self.aliases
+                .entry((name.0.clone(), row.to_owned()))
+                .or_default()
+                .insert(name.clone());
         }
         let behind = audience
             .ring

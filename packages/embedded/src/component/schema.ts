@@ -443,8 +443,6 @@ export default defineSchema({
     succeeds: v.optional(v.string()),
     members: v.optional(v.number()),
     reappended: v.optional(v.number()),
-    /** docs/spec/sync/keys.yaml, Hosted */
-    hosted: v.optional(v.string()),
   })
     .index("by_root", ["root"])
     .index("by_row", ["row"])

@@ -143,7 +143,7 @@ impl Keys {
             Some(Name::Row { row, .. }) => Some(row.as_str()),
             _ => None,
         };
-        let rows = [Some(name.1.as_str()), rooted, log.hosted()];
+        let rows = [Some(name.1.as_str()), rooted];
         let joined = rows.into_iter().flatten().any(|row| {
             self.owed
                 .about(&(name.0.clone(), row.to_owned()))

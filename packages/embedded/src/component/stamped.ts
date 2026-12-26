@@ -18,7 +18,6 @@ const place = {
 /** {@link Slices}, {@link Ids}, {@link Minted} */
 const resumeValidator = () =>
   v.union(
-    v.object({ kind: v.literal("read"), ...place }),
     v.object({ kind: v.literal("clear"), ...place }),
     v.object({ kind: v.literal("remint"), ...place, id: v.optional(v.string()) }),
   );

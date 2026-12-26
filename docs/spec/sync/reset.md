@@ -104,7 +104,7 @@ rendered in them (fields/log.yaml, Rendered).
 ## Kept
 
 It keeps each row's lineage, every keyring's log, which it files again (a row's keyring under its
-root's lineage and its one `Named` noted on its head, sync/keys.yaml, Hosted; a reaped head, whose
+root's lineage, sync/keys.yaml, Hosted; a reaped head, whose
 log the reaper took, as it stands) before the next contract reads it, the revisions, the `contracts` row, whose epoch
 its end moves (Epoch) and which keeps the deployment's secret and the application's step (Minted), the index the latest reset
 minted under (Ids), each field's kept clock (Ids) and the driver's row. It keeps what the deployment ran: each
