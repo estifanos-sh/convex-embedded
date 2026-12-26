@@ -2797,6 +2797,7 @@ impl Rooms {
         drop(std::fs::remove_dir_all(dir));
         super::super::device::entropy_reset();
         remote::restated::clear();
+        remote::ARGUED.with_borrow_mut(Vec::clear);
         let (mut world, space, held) = super::space(pack, program, dir, entropy)?;
         let mut second = Peer::new("alice", 3, Driven::apart(pack, &dir.join("alice-second"))?);
         second.boot()?;
