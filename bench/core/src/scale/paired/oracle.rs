@@ -1273,6 +1273,7 @@ enum Then {
     /// A block inserted under a forged id ([`Act::Block`]): the device's run returns it, the
     /// deployment holds none; under a miswritten header, `held`, the deployment holds it.
     Forged {
+        page: usize,
         key: String,
         held: bool,
     },
@@ -1419,6 +1420,7 @@ impl Then {
             Self::Page { .. }
                 | Self::Title { .. }
                 | Self::Block { .. }
+                | Self::Forged { .. }
                 | Self::Pried { .. }
                 | Self::Typed { .. }
                 | Self::Edited { .. }
@@ -1923,16 +1925,17 @@ impl Expect {
     }
 
     /// principles.yaml, Authorization: a viewer's write may also be refused by the app's own check,
-    /// and a refusal a rule requires stays required. An unslotted write's comes at its commit,
-    /// which the handler's refusal comes before (docs/spec/runtime/kernel.yaml, Slotted).
+    /// which its handler runs before any refusal at the commit, and a refusal a rule requires
+    /// stays required.
     fn forbidden(self) -> Self {
         let forbidden = (FORBIDDEN, "principles.yaml, Authorization");
         match self {
             Self::Returns => Self::Either(vec![forbidden]),
-            Self::Refuses { codes, rule } if rule == "docs/spec/runtime/kernel.yaml, Slotted" => {
-                Self::RefusesAny(vec![forbidden, (codes, rule)])
+            Self::Refuses { codes, rule } => Self::RefusesAny(vec![forbidden, (codes, rule)]),
+            Self::RefusesAny(mut allowed) => {
+                allowed.insert(0, forbidden);
+                Self::RefusesAny(allowed)
             }
-            Self::Refuses { .. } | Self::RefusesAny(_) => self,
             Self::Either(mut allowed) => {
                 allowed.push(forbidden);
                 Self::Either(allowed)
@@ -4301,6 +4304,7 @@ impl Rooms {
             | Then::Restore { page }
             | Then::Purge { page }
             | Then::Block { page, .. }
+            | Then::Forged { page, .. }
             | Then::Pried { page, .. }
             | Then::Attached { page, .. }
             | Then::Saved { page }
@@ -4309,7 +4313,8 @@ impl Rooms {
             | Then::Edited { block, .. }
             | Then::Marked { block, .. }
             | Then::Remove { block }
-            | Then::Dragged { block } => self.blocks.get(block)?.page,
+            | Then::Dragged { block }
+            | Then::Celled { block, .. } => self.blocks.get(block)?.page,
             Then::Asked {
                 asked: Asked::Removed { ref row, .. },
                 ..
@@ -5017,7 +5022,7 @@ impl Rooms {
                     made.under = None;
                 }
             }
-            Then::Forged { key, held } => {
+            Then::Forged { key, held, .. } => {
                 self.forgers.push((at, key, held));
             }
             Then::Foreign => self.failed.push((
@@ -7072,7 +7077,11 @@ impl Rooms {
                         "blocks:insert",
                         &self.paragraph(page, id, &key, String::new()),
                         self.trashed(page),
-                        Then::Forged { key, held: false },
+                        Then::Forged {
+                            page,
+                            key,
+                            held: false,
+                        },
                     )?;
                     return Ok(());
                 }
@@ -7087,7 +7096,11 @@ impl Rooms {
                     &self.paragraph(page, id, &key, String::new()),
                     self.trashed(page),
                     if miswritten {
-                        Then::Forged { key, held: true }
+                        Then::Forged {
+                            page,
+                            key,
+                            held: true,
+                        }
                     } else {
                         Then::Block {
                             page,
