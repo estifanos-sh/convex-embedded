@@ -661,7 +661,7 @@ Release:
     (fields/merge.yaml, Verdicts) on a row this device inserted that no page has carried stays too,
     one a row and field at the newest of their commits, so the row never reads empty or older than
     the device's writes; a retracted or corrected write on such a row shows until a page at or past
-    its commit carries the row (`lean/Embedded/Retire.lean`, `inserted_shows_retracted`).
+    the record's newest commit carries the row (`lean/Embedded/Retire.lean`, `inserted_shows_retracted`).
   from: [Held, principles.Deterministic]
 
 Dropped:

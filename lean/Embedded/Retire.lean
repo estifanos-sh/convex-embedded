@@ -20,6 +20,8 @@ a restart or an offline reopen is no event: it is a run with no transition.
 After any events (`invariant`):
 
 - the stored row holds only what the deployment held (`stored_answered`);
+- on a watched row, a write the run kept stays shown, where each transition brings every watched
+  row changed at or before its version (`kept_shown`);
 - on a row a page carried, no record outlives the transition that reached its commit, so what the
   deployment retracted stops showing (`settled_goes`);
 - every write on an inserted row no page has carried stays shown (`uncarried_shown`);
@@ -445,6 +447,340 @@ theorem uncarried_shown (es : List Event) (op : Nat) (key : Key)
   obtain ⟨r, m, k, o⟩ := (invariant es).shown op key at' un
   exact List.mem_append_right _
     (List.mem_flatMap.2 ⟨r, List.mem_filter.2 ⟨m, by simp [k]⟩, o⟩)
+
+/-! ## A kept write stays shown on a watched row -/
+
+/-- A transition brings every watched row holding a change at or before its version that the device
+does not store: a page that answers and leaves a text unlanded brings nothing of it. -/
+def Brings (watched : Nat → Bool) (w : World) : Event → Prop
+  | .transition version rows =>
+    ∀ e ∈ w.log, e.2.2 ≤ version → watched e.1.1 = true → e.1.1 ∈ rows ∨ (e.1, e.2.1) ∈ w.stored
+  | _ => True
+
+inductive Run (watched : Nat → Bool) : World → Prop
+  | start : Run watched {}
+  | step : Run watched w → (e : Event) → Brings watched w e → Run watched (step .design w e)
+
+structure Seen (watched : Nat → Bool) (w : World) : Prop where
+  ran : ∀ op c, (op, c) ∈ w.ran → ∀ key, w.wrote[op]? = some key →
+    op ∈ w.retracted ∨ (key, op, c) ∈ w.log
+  answered : ∀ r ∈ w.records, ∀ c, r.commit = some c → ∀ op ∈ r.ops,
+    w.wrote[op]? = some r.key ∧ ∃ c' ≤ c, (op, c') ∈ w.ran
+  named : ∀ op c, (op, c) ∈ w.ran → ∃ key, w.wrote[op]? = some key
+  stored : ∀ e ∈ w.log, e.2.2 ≤ w.version → watched e.1.1 = true → (e.1, e.2.1) ∈ w.stored
+  shown : ∀ op key, w.wrote[op]? = some key → watched key.1 = true → op ∉ w.retracted →
+    op ∈ w.shows key
+
+theorem run_inv {watched : Nat → Bool} {w : World} (r : Run watched w) : Inv w := by
+  induction r with
+  | start => exact inv_start
+  | step _ e _ ih => exact inv_step ih e
+
+theorem lookup_mem {l : List (Nat × Nat)} {k v : Nat} (h : l.lookup k = some v) : (k, v) ∈ l := by
+  induction l with
+  | nil => simp at h
+  | cons e l ih =>
+    obtain ⟨a, b⟩ := e
+    simp only [List.lookup_cons] at h
+    split at h
+    · rename_i eq
+      simp only [beq_iff_eq] at eq
+      cases h
+      exact eq ▸ List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (ih h)
+
+theorem shows_of {w : World} {key : Key} {op : Nat} :
+    op ∈ w.shows key ↔
+      (key, op) ∈ w.stored ∨ ∃ r ∈ w.records, r.key = key ∧ op ∈ r.ops := by
+  unfold World.shows
+  simp only [List.mem_append, List.mem_map, List.mem_filter, List.mem_flatMap, beq_iff_eq]
+  constructor
+  · rintro (⟨⟨k, o⟩, ⟨m, rfl⟩, rfl⟩ | ⟨r, ⟨m, k⟩, o⟩)
+    · exact .inl m
+    · exact .inr ⟨r, m, k, o⟩
+  · rintro (m | ⟨r, m, k, o⟩)
+    · exact .inl ⟨(key, op), ⟨m, rfl⟩, rfl⟩
+    · exact .inr ⟨r, ⟨m, k⟩, o⟩
+
+theorem seen_settle {watched : Nat → Bool} {w : World} (I : Inv w) (S : Seen watched w)
+    (op c : Nat) (r : Record) (found : w.records.find? (waits op) = some r)
+    (at' : (op, c) ∈ w.ran) : Seen watched (settle .design w r.key op c) := by
+  have rm := List.mem_of_find?_eq_some found
+  obtain ⟨_, _, wr⟩ := waits_one I rm (List.find?_some found)
+  have sub : (w.records.filter (!waits op ·)).Sublist w.records := List.filter_sublist
+  have mine : ∀ op' key', w.wrote[op']? = some key' → op' ∈ w.shows key' →
+      (key', op') ∈ w.stored ∨
+        (∃ x ∈ w.records.filter (!waits op ·), x.key = key' ∧ op' ∈ x.ops) ∨
+        (op' = op ∧ key' = r.key) := by
+    intro op' key' wk h
+    rcases shows_of.1 h with s | ⟨x, xm, xk, xo⟩
+    · exact .inl s
+    cases q : waits op x with
+    | false => exact .inr (.inl ⟨x, List.mem_filter.2 ⟨xm, by simp [q]⟩, xk, xo⟩)
+    | true =>
+      obtain ⟨_, one, _⟩ := waits_one I xm q
+      rw [one] at xo
+      obtain rfl : op' = op := by simpa using xo
+      rw [wk] at wr
+      exact .inr (.inr ⟨rfl, by simpa using wr⟩)
+  have fresh : ∀ o ∈ [op], w.wrote[o]? = some r.key ∧ ∃ c' ≤ c, (o, c') ∈ w.ran := by
+    intro o m
+    obtain rfl := List.mem_singleton.1 m
+    exact ⟨wr, c, Nat.le_refl _, at'⟩
+  simp only [settle, reduceCtorEq, ↓reduceIte]
+  split
+  · refine { S with answered := ?_, shown := ?_ }
+    · intro x m c' h o om
+      rcases List.mem_append.1 m with m | m
+      · exact S.answered x (sub.subset (List.mem_filter.1 m).1) c' h o om
+      · obtain rfl := List.mem_singleton.1 m
+        have bound := le_newest ((w.records.filter (!waits op ·)).filter (twin r.key)) c
+        simp only [coalesced, Option.some.injEq] at h
+        rcases List.mem_append.1 om with om | om
+        · obtain ⟨t, tm, to⟩ := List.mem_flatMap.1 om
+          obtain ⟨tm', tw⟩ := List.mem_filter.1 tm
+          simp only [twin, Bool.and_eq_true, beq_iff_eq, Option.isSome_iff_exists] at tw
+          obtain ⟨⟨tc, htc⟩, tk⟩ := tw
+          obtain ⟨a, c'', le, rn⟩ := S.answered t (sub.subset tm') tc htc o to
+          refine ⟨tk ▸ a, c'', Nat.le_trans le (h ▸ ?_), rn⟩
+          have : ∀ (l : List Record) (n : Nat), t ∈ l →
+              tc ≤ l.foldl (fun c r => max c (r.commit.getD 0)) n := by
+            intro l
+            induction l with
+            | nil => intro n m; simp at m
+            | cons y l ih =>
+              intro n m
+              rcases List.mem_cons.1 m with rfl | m
+              · refine Nat.le_trans ?_ (le_newest l _)
+                simp [htc, Nat.le_max_right]
+              · exact ih _ m
+          exact this _ _ tm
+        · obtain ⟨a, c'', le, rn⟩ := fresh o om
+          exact ⟨a, c'', Nat.le_trans le (h ▸ bound), rn⟩
+    · intro op' key' wk wa kept
+      rcases mine op' key' wk (S.shown op' key' wk wa kept) with s | ⟨x, xm, xk, xo⟩ | ⟨rfl, rfl⟩
+      · exact shows_of.2 (.inl s)
+      · refine shows_of.2 (.inr ?_)
+        cases t : twin r.key x with
+        | false =>
+          exact ⟨x, List.mem_append_left _ (List.mem_filter.2 ⟨xm, by simp [t]⟩), xk, xo⟩
+        | true =>
+          have k : x.key = r.key := by
+            simp only [twin, Bool.and_eq_true, beq_iff_eq] at t; exact t.2
+          refine ⟨_, List.mem_append_right _ (List.mem_singleton_self _), k.symm.trans xk, ?_⟩
+          exact List.mem_append_left _ (List.mem_flatMap.2 ⟨x, List.mem_filter.2 ⟨xm, t⟩, xo⟩)
+      · exact shows_of.2 (.inr ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl,
+          List.mem_append_right _ (List.mem_singleton_self _)⟩)
+  · split
+    · rename_i passed
+      refine { S with answered := ?_, shown := ?_ }
+      · exact fun x m => S.answered x (sub.subset m)
+      · intro op' key' wk wa kept
+        rcases mine op' key' wk (S.shown op' key' wk wa kept) with s | h | ⟨rfl, rfl⟩
+        · exact shows_of.2 (.inl s)
+        · exact shows_of.2 (.inr h)
+        · refine shows_of.2 (.inl ?_)
+          have entry := (S.ran op' c at' r.key wr).resolve_left kept
+          exact S.stored _ entry passed wa
+    · refine { S with answered := ?_, shown := ?_ }
+      · intro x m c' h o om
+        rcases List.mem_append.1 m with m | m
+        · exact S.answered x (sub.subset m) c' h o om
+        · obtain rfl := List.mem_singleton.1 m
+          obtain rfl : c = c' := by simpa using h
+          exact fresh o om
+      · intro op' key' wk wa kept
+        rcases mine op' key' wk (S.shown op' key' wk wa kept) with s | ⟨x, xm, xk, xo⟩ | ⟨rfl, rfl⟩
+        · exact shows_of.2 (.inl s)
+        · exact shows_of.2 (.inr ⟨x, List.mem_append_left _ xm, xk, xo⟩)
+        · exact shows_of.2 (.inr ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl,
+            List.mem_singleton_self _⟩)
+
+structure Past (w : World) : Prop where
+  version : w.version ≤ w.now
+  log : ∀ e ∈ w.log, e.2.2 ≤ w.now
+  ops : ∀ e ∈ w.log, (e.2.1, e.2.2) ∈ w.ran
+
+theorem run_past {watched : Nat → Bool} {w : World} (r : Run watched w) : Past w := by
+  induction r with
+  | start => exact ⟨Nat.le_refl _, by simp, by simp⟩
+  | @step w _ e _ ih =>
+    cases e with
+    | insert row =>
+      simp only [step]; split <;> exact { ih with }
+    | write key => exact { ih with }
+    | commit op keeps =>
+      simp only [step]
+      split
+      · exact ih
+      split
+      · exact ih
+      refine ⟨Nat.le_succ_of_le ih.version, ?_, ?_⟩
+      · intro x m
+        cases keeps
+        · exact Nat.le_succ_of_le (ih.log x m)
+        · rcases List.mem_append.1 m with m | m
+          · exact Nat.le_succ_of_le (ih.log x m)
+          · obtain rfl := List.mem_singleton.1 m; exact Nat.le_refl _
+      · intro x m
+        cases keeps
+        · exact List.mem_append_left _ (ih.ops x m)
+        · rcases List.mem_append.1 m with m | m
+          · exact List.mem_append_left _ (ih.ops x m)
+          · obtain rfl := List.mem_singleton.1 m
+            exact List.mem_append_right _ (List.mem_singleton_self _)
+    | other => exact ⟨Nat.le_succ_of_le ih.version, fun x m => Nat.le_succ_of_le (ih.log x m), ih.ops⟩
+    | answer op =>
+      simp only [step]
+      split
+      · simp only [settle, reduceCtorEq, ↓reduceIte]
+        split
+        · exact { ih with }
+        · split <;> exact { ih with }
+      · exact ih
+    | transition version rows =>
+      simp only [step]
+      split
+      · rename_i h; exact ⟨h.2, ih.log, ih.ops⟩
+      · exact ih
+
+theorem run_seen {watched : Nat → Bool} {w : World} (run : Run watched w) : Seen watched w := by
+  induction run with
+  | start => constructor <;> simp
+  | @step w before e brings S =>
+    have I := run_inv before
+    have P := run_past before
+    cases e with
+    | insert row =>
+      simp only [step]
+      split <;> exact { S with }
+    | write key =>
+      have old : ∀ (o : Nat) k, w.wrote[o]? = some k → (w.wrote ++ [key])[o]? = some k := by
+        intro o k h
+        rw [List.getElem?_append_left (List.getElem?_eq_some_iff.1 h).1, h]
+      refine { S with ran := ?_, answered := ?_, named := ?_, shown := ?_ }
+      · intro o c m k h
+        obtain ⟨k', h'⟩ := S.named o c m
+        have h2 := old o k' h'
+        simp only [step] at h
+        rw [h2] at h
+        obtain rfl : k' = k := by simpa using h
+        exact S.ran o c m k' h'
+      · intro r m c h o om
+        rcases List.mem_append.1 m with m | m
+        · obtain ⟨a, b⟩ := S.answered r m c h o om
+          exact ⟨old o _ a, b⟩
+        · obtain rfl := List.mem_singleton.1 m; simp at h
+      · intro o c m
+        obtain ⟨k, h⟩ := S.named o c m
+        exact ⟨k, old o k h⟩
+      · intro o k h wa kept
+        simp only [step] at h kept ⊢
+        refine shows_of.2 ?_
+        rcases Nat.lt_or_ge o w.wrote.length with lt | ge
+        · rw [List.getElem?_append_left lt] at h
+          rcases shows_of.1 (S.shown o k h wa kept) with s | ⟨r, m, a, b⟩
+          · exact .inl s
+          · exact .inr ⟨r, List.mem_append_left _ m, a, b⟩
+        · rw [List.getElem?_append_right ge] at h
+          have z : o - w.wrote.length = 0 := by
+            have := (List.getElem?_eq_some_iff.1 h).1
+            simp at this; omega
+          rw [z] at h
+          obtain rfl : key = k := by simpa using h
+          obtain rfl : o = w.wrote.length := by omega
+          exact .inr ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, by simp⟩
+    | commit op keeps =>
+      simp only [step]
+      split
+      · exact S
+      rename_i key at'
+      split
+      · exact S
+      refine { S with ran := ?_, answered := ?_, named := ?_, stored := ?_, shown := ?_ }
+      · intro o c m k h
+        rcases List.mem_append.1 m with m | m
+        · rcases S.ran o c m k h with x | x
+          · exact .inl (by cases keeps <;> simp [x])
+          · exact .inr (by cases keeps <;> simp [x])
+        · have m := List.mem_singleton.1 m
+          simp only [Prod.mk.injEq] at m
+          obtain ⟨rfl, rfl⟩ := m
+          rw [at'] at h
+          obtain rfl : key = k := by simpa using h
+          cases keeps
+          · exact .inl (by simp)
+          · exact .inr (by simp)
+      · intro r m c h o om
+        obtain ⟨a, c', le, rn⟩ := S.answered r m c h o om
+        exact ⟨a, c', le, List.mem_append_left _ rn⟩
+      · intro o c m
+        rcases List.mem_append.1 m with m | m
+        · exact S.named o c m
+        · have m := List.mem_singleton.1 m
+          simp only [Prod.mk.injEq] at m
+          exact ⟨key, m.1 ▸ at'⟩
+      · intro x m le wa
+        have v := P.version
+        cases keeps
+        · exact S.stored x m le wa
+        · rcases List.mem_append.1 m with m | m
+          · exact S.stored x m le wa
+          · obtain rfl := List.mem_singleton.1 m
+            simp only at le
+            omega
+      · intro o k h wa kept
+        have was : o ∉ w.retracted := by
+          intro x; apply kept; cases keeps <;> simp [x]
+        exact S.shown o k h wa was
+    | other => exact { S with }
+    | answer op =>
+      simp only [step]
+      split
+      · rename_i r c found looked
+        exact seen_settle I S op c r found (lookup_mem looked)
+      · exact S
+    | transition version rows =>
+      simp only [step]
+      split
+      case isFalse => exact S
+      rename_i h
+      have new : ∀ x ∈ w.log, x.2.2 ≤ version → watched x.1.1 = true →
+          (x.1, x.2.1) ∈ w.stored.filter (!rows.contains ·.1.1) ++
+            (w.log.filter fun e => rows.contains e.1.1 && decide (e.2.2 ≤ version)).map
+              fun e => (e.1, e.2.1) := by
+        intro x m le wa
+        by_cases got : x.1.1 ∈ rows
+        · exact List.mem_append_right _ (List.mem_map.2 ⟨x, List.mem_filter.2
+            ⟨m, by simp [got, le]⟩, rfl⟩)
+        · exact List.mem_append_left _ (List.mem_filter.2
+            ⟨(brings x m le wa).resolve_left got, by simp [got]⟩)
+      refine { S with answered := ?_, stored := new, shown := ?_ }
+      · exact fun r m => S.answered r (List.mem_filter.1 m).1
+      · intro o k wk wa kept
+        refine shows_of.2 ?_
+        rcases shows_of.1 (S.shown o k wk wa kept) with s | ⟨r, m, a, b⟩
+        · obtain ⟨c, le, m⟩ := I.stored (k, o) s
+          exact .inl (new _ m (Nat.le_trans le h.1) wa)
+        · cases gone : ended version (stays .design w.wrote
+              (w.uncarried.filter (!rows.contains ·))) r with
+          | false => exact .inr ⟨r, List.mem_filter.2 ⟨m, by simpa using gone⟩, a, b⟩
+          | true =>
+            unfold ended at gone
+            cases hc : r.commit with
+            | none => simp [hc] at gone
+            | some c =>
+              simp only [hc, Bool.and_eq_true, decide_eq_true_eq] at gone
+              obtain ⟨wk', c', le, rn⟩ := S.answered r m c hc o b
+              have entry := (S.ran o c' rn r.key wk').resolve_left kept
+              exact .inl (a ▸ new _ entry (Nat.le_trans le gone.1) (a ▸ wa))
+
+/-- **A kept write on a watched row stays shown**, before its answer, after it, and once the
+transition that reaches its commit has ended its record. -/
+theorem kept_shown {watched : Nat → Bool} {w : World} (run : Run watched w) (op : Nat) (key : Key)
+    (at' : w.wrote[op]? = some key) (wa : watched key.1 = true) (kept : op ∉ w.retracted) :
+    op ∈ w.shows key :=
+  (run_seen run).shown op key at' wa kept
 
 theorem bounded (es : List Event) :
     let w := after .design es

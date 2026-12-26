@@ -447,7 +447,12 @@ Verdicts:
     The device keeps a settled record of a field its push folded with the answer's commit, its ops
     over the row as the deployment last answered it, never as the device's run wrote it, and lets
     it go as the write's rows are released (sync/pages.yaml, Applied), never folding its ops into
-    that row; on a row no page has carried it stays (sync/pages.yaml, Release).
+    that row, so a write the run kept stays shown on a row a watched page lists (`kept_shown`); a
+    page that answered and left the record's text unlanded (sync/pages.yaml, Restated) does not
+    release it. A row only unwatched pages list then shows what they last answered, without the
+    write, offline too. On a row no page has carried the record stays (sync/pages.yaml, Release).
+    The answer names only a resend's reminted rows (mutations/admission.yaml, Reminted), whatever
+    the run did with the field.
   from: [Turn, principles.Authorization, principles.NoLoss, principles.Cost]
 
 Versioned:
