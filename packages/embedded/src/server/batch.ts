@@ -221,6 +221,8 @@ export const pushedValidator = () =>
     oversize: v.optional(v.number()),
     /** docs/spec/sync/push.yaml, Resent */
     prepared: v.optional(v.literal(true)),
+    /** docs/spec/fields/base.yaml, Restart */
+    crossed: v.optional(v.literal(true)),
     /** docs/spec/sync/keys.yaml, Resealed */
     resealed: v.optional(v.array(v.bytes())),
     /** The eight-byte digest of each row it wrote as its device holds it. */
@@ -247,7 +249,7 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * revision checkpoints, `o` and `x` a stub's size and failure, `y` its room frames, `z` its claims of foreign room records, `j` the
  * sealed values its device sealed at the run's commit ({@link Image}) and `g` the roots of the
  * audience rows it inserted ({@link Borne}), `v` that it goes prepared first (docs/spec/sync/push.yaml,
- * Resent), `l` the handles a `reseal` named (docs/spec/sync/keys.yaml, Resealed). A list it holds nothing in is absent.
+ * Resent), `b` that its call was replayed (docs/spec/storage/outbox.md, Reconcile), `l` the handles a `reseal` named (docs/spec/sync/keys.yaml, Resealed). A list it holds nothing in is absent.
  */
 export const sentValidator = () => {
   const pushed = pushedValidator().fields;
@@ -283,6 +285,7 @@ export const sentValidator = () => {
     j: pushed.sealed,
     g: pushed.roots,
     v: pushed.prepared,
+    b: pushed.crossed,
     l: pushed.resealed,
   });
 };
@@ -301,6 +304,7 @@ export function decodeSent(sent: SentRecord): Pushed {
   return {
     functionName: sent.n,
     args: sent.a,
+    ...(sent.b === undefined ? {} : { crossed: sent.b }),
     counter: sent.c,
     clock: sent.k,
     minted: sent.m ?? 0,

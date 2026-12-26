@@ -11,6 +11,8 @@ pub struct QueuedPush {
     pub frames: Vec<crate::room::Pushed>,
     /// docs/spec/fields/sealed.yaml, Image
     pub sealed: Vec<SealedImage>,
+    /// docs/spec/fields/base.yaml, Restart
+    pub crossed: bool,
 }
 
 /// docs/spec/fields/sealed.yaml, Image

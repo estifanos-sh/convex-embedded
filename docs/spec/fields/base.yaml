@@ -158,8 +158,8 @@ Restart:
     at the sequence the field reopened at, or forwarded to the deployment, which diffs it at its
     head, a set's, map's or list's write would take out what the landings past that state added, a
     lost update. A crossed call's declared write of a held field is
-    refused by its device where the store holds the row and by the deployment where its forward
-    names the call crossed, save one it already ran, whose receipt answers (storage/outbox.md,
+    refused by its device where the store holds the row and by the deployment where its forward or
+    its replayed push (storage/outbox.md, Reconcile) names the call crossed, save one it already ran, whose receipt answers (storage/outbox.md,
     Twice); a crossed call that writes no held field, or writes one a value it made, runs as any
     call does. Neither refuses a count: its write is the difference from what the run read, and a
     first increment equals the argument it was built from. A version is

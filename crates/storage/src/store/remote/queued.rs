@@ -1047,6 +1047,7 @@ impl Txn<'_> {
                                 records.sealed = sealed;
                             }
                         }
+                        OriginKind::PushReplayed => records.crossed = true,
                         _ => {}
                     }
                     Ok(())
@@ -1418,6 +1419,7 @@ pub(in super::super) struct QueuedRecords {
     pub(in super::super) shown: Vec<(String, String)>,
     pub(in super::super) frames: Vec<crate::room::Pushed>,
     pub(in super::super) sealed: Vec<crate::types::SealedImage>,
+    pub(in super::super) crossed: bool,
 }
 
 /// docs/spec/sync/keys.yaml, Resealed

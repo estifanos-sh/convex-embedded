@@ -116,7 +116,9 @@ impl super::Rooms {
                     key: writer.key,
                 };
                 // docs/spec/files/upload.yaml, Order
-                if !push.held.is_empty()
+                // docs/spec/fields/base.yaml, Restart
+                if queued.crossed
+                    || !push.held.is_empty()
                     || !queued.sealed.is_empty()
                     || !push.files.is_empty()
                     || push.uploads > 0

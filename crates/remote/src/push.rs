@@ -113,6 +113,8 @@ pub struct PushEnvelope {
     pub sealed: Vec<storage::SealedImage>,
     /// docs/spec/sync/keys.yaml, Borne
     pub roots: Vec<(u64, value::Object)>,
+    /// docs/spec/fields/base.yaml, Restart
+    pub crossed: bool,
 }
 
 /// docs/spec/fields/log.yaml, Prepared
@@ -213,6 +215,7 @@ impl PushEnvelope {
             frames: queued.frames,
             sealed: queued.sealed,
             roots: Vec::new(),
+            crossed: queued.crossed,
             mutation_id: push.mutation_id,
             commit_seq: push.commit_seq,
             runtime: RuntimeWireIdentity {
@@ -233,6 +236,9 @@ impl PushEnvelope {
     /// docs/spec/sync/push.yaml, Sent, Answered
     pub(crate) fn pushed(&self) -> Json<'_> {
         let mut entry = vec![("a", Json::Value(&self.args))];
+        if self.crossed {
+            entry.push(("b", Json::Owned(Value::Boolean(true))));
+        }
         entry.push(("c", Json::Owned(count(self.counter))));
         listed(
             &mut entry,

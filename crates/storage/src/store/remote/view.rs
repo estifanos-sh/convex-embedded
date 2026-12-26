@@ -608,6 +608,7 @@ impl Txn<'_> {
             unfolded,
             frames: records.frames,
             sealed: records.sealed,
+            crossed: records.crossed,
         }))
     }
 

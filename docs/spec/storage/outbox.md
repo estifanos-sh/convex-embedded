@@ -924,7 +924,7 @@ call laid after an emptying waits for its partition's admission, which the carry
 refused `EMBEDDED_INVARIANT`. The call is queued under its claim's writer, counter, clock and
 minted count, its field-log rows authored again under that writer from that clock, that writer
 retired unsealed through the call's commit unless it is the store's own (sync/reclaim.yaml,
-Fresh), and is sent as every record of a retired writer is, a replay the deployment answers from
+Fresh), and is sent as every record of a retired writer is, marked crossed (fields/base.yaml, Restart), a replay the deployment answers from
 its receipt where it filed one of the call's seed, and runs at that counter where it filed none,
 across the gap its writer's settled counters leave (mutations/admission.yaml, Resend, Clock, Gap). A replay of its client's then reads that receipt as it
 would have read the one the store lost (runtime/tabs.yaml, Suspended); a call the deployment answered

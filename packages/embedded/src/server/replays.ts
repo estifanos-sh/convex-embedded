@@ -305,25 +305,24 @@ export class Replays {
 
   async #forwarded(ctx: Ctx, authored: unknown, crossed: boolean): Promise<Forwarded> {
     const { result, capture } = await this.mutation.run(ctx, authored);
-    /** {@link Restart} */
-    if (crossed) {
-      const args = typeof authored === "object" && authored !== null ? Object.values(authored) : [];
-      const { kinds } = this.mutation.installation;
-      for (const { table, id, field, value } of await capture.ledger.merged())
-        if (
-          kinds.get(table)?.get(field)?.kind !== "count" &&
-          args.some((a) => equalValues(a, value))
-        )
-          throw hostedError(
-            "EMBEDDED_REJECTED",
-            `${table}.${field} of ${id} was written from a state its device no longer holds.`,
-          );
-    }
+    if (crossed) await this.#crossed(capture, authored);
     await capture.decides(new Digests(undefined, new Map(), "", new Map()));
     const value = result === undefined ? null : result;
     const refused = this.mutation.refusal(value, capture);
     if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
     return { value };
+  }
+
+  /** {@link Restart} */
+  async #crossed(capture: Recorder, authored: unknown): Promise<void> {
+    const args = typeof authored === "object" && authored !== null ? Object.values(authored) : [];
+    const { kinds } = this.mutation.installation;
+    for (const { table, id, field, value } of await capture.ledger.merged())
+      if (kinds.get(table)?.get(field)?.kind !== "count" && args.some((a) => equalValues(a, value)))
+        throw hostedError(
+          "EMBEDDED_REJECTED",
+          `${table}.${field} of ${id} was written from a state its device no longer holds.`,
+        );
   }
 
   async joined(ctx: Ctx, authored: unknown, join: Join, opened: Opened): Promise<Joined> {
@@ -557,6 +556,12 @@ export class Replays {
     run.capture.lineages.took(inserts.taken);
     if (!(await Replays.#kept(run.capture, received, inserts.taken)))
       throw unfiled(Replays.#unwritten);
+    if (pushed.crossed === true)
+      try {
+        await this.#crossed(run.capture, authored);
+      } catch (error) {
+        throw unfiled(await Runs.refusal(ctx, error, undefined));
+      }
     await new Swaps(run.capture).apply(pushed.sealed ?? [], run.opens);
     await run.settle();
     return { inserts, handed };

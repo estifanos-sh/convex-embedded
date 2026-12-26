@@ -1160,7 +1160,8 @@ Carried:
     names (Scope), so a record never crosses principals (`lean/Embedded/RoomStore.lean`,
     `carry_principal`, `audience_carries_none`), and only by custody: while an end's lane to the
     deployment is down, each record it queued, in counter order up to the first with files,
-    uploads, held fields or sealed after-images (fields/sealed.yaml, Image) or naming a file still
+    uploads, held fields or sealed after-images (fields/sealed.yaml, Image), of a replayed call, whose
+    push alone says it is crossed (fields/base.yaml, Restart), or naming a file still
     uploading, which only its author can send (files/upload.yaml, Order), or sealed under a sender
     record the deployment has not filed (sync/keys.yaml, Withheld), whose call and fence are
     its author's device's (mutations/admission.yaml, Carried), goes once to one linked device of
