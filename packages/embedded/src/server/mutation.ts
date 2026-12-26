@@ -1,10 +1,9 @@
 import { Rows as Keyed } from "../lib/rows";
 import { Loaded } from "../component/loaded";
 import { asObjectValidator } from "convex/values";
-import type { GenericValidator, PropertyValidators, ValidatorJSON, Value } from "convex/values";
+import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
 import type {
   FunctionVisibility,
-  GenericDocument,
   GenericDataModel,
   GenericMutationCtx,
   MutationBuilder,
@@ -13,10 +12,8 @@ import type {
 
 import { Rows } from "../component/sequenced/dropped";
 import { Meter } from "../component/meter";
-import { type Cut, applyCuts } from "../component/sequenced/cut";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
 import { type HostedIds, validateJson, worded } from "../client/validate";
-import { fieldValue } from "../schema/field";
 import { sealedAudiences } from "../schema/meta";
 import type { Handles } from "../component/handles";
 import type { Deferral, HostedRow } from "./batch";
@@ -354,16 +351,5 @@ export class Mutation {
     } catch (error) {
       return errorMessage(error);
     }
-  }
-
-  async rendered(
-    capture: Recorder,
-    row: GenericDocument,
-    table: string,
-    field: string,
-    cuts: readonly Cut[],
-  ): Promise<Value | undefined> {
-    const moved = applyCuts(fieldValue(row, field), cuts);
-    return moved === undefined ? undefined : await capture.lineages.hosted(table, field, moved);
   }
 }

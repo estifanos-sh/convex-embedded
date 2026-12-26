@@ -13,16 +13,12 @@ import type { Stood } from "../component/carrier";
 import { Meter, type Opened } from "../component/meter";
 import type { Beyond } from "../component/pushed";
 import { keptRows } from "../component/sequenced/claim";
-import { type Cut } from "../component/sequenced/cut";
-import { Tail, type Tailed } from "../component/sequenced/tail";
-import { Domain } from "../lib/domain";
 import { hostedError, inadmissible, unwound } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Lineages } from "./lineage";
 import { Forwards } from "./forwards";
 import { DocumentSize } from "../lib/size";
-import { hashValue } from "../lib/hash";
 import { worded, validateJson } from "../client/validate";
 import { Returned } from "../lib/returned";
 import { Walked } from "./walked";
@@ -38,7 +34,6 @@ import {
   mutationTransportCrossing,
   type mutationTransportValidator,
   type Pushed,
-  type PushedField,
   type HeldValue,
   type HostedRow,
   type Step,
@@ -52,7 +47,7 @@ import type { Refused } from "../component/sequenced/answers";
 import { Lineage } from "../component/sequenced/lineage";
 import { Nest } from "./nest";
 import { Bases } from "./bases";
-import type { Recorder, Render } from "./recorder";
+import type { Recorder } from "./recorder";
 import type { Installation } from "./installation";
 import { Principal } from "./principal";
 import { Digests } from "./digests";
@@ -128,14 +123,6 @@ interface Moved extends Named {
   readonly value: Value;
   readonly argument: string;
   readonly at: number;
-}
-
-/** {@link Rendered}: a merge's row as its view's cuts render it, rendered once for its push and its store. */
-interface Merged {
-  readonly value: Value | undefined;
-  readonly digest: string;
-  readonly unmoved: boolean;
-  readonly held: Value | undefined;
 }
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -425,22 +412,6 @@ export class Replays {
     return handed;
   }
 
-  /** {@link Needed}: each field row's declared argument as its row renders applied at the head. */
-  static async #authored(
-    this: void,
-    source: Bases | undefined,
-    fields: readonly PushedField[],
-  ): Promise<{ at: number; argument: string; value: Value }[]> {
-    const out: { at: number; argument: string; value: Value }[] = [];
-    if (source === undefined) return out;
-    for (const [at, pushed] of fields.entries()) {
-      if (pushed.argument === undefined) continue;
-      const value = await source.authored(pushed);
-      if (value !== undefined) out.push({ at, argument: pushed.argument, value });
-    }
-    return out;
-  }
-
   /** docs/spec/fields/log.yaml, Prepared */
   static #argued(this: void, pushed: Step["pushed"], handed: unknown) {
     const argued = new Map<string, string>();
@@ -592,16 +563,11 @@ export class Replays {
     // docs/spec/fields/base.yaml, Restart; docs/spec/fields/log.yaml, Contained
     const hands = !probe && pushed.crossed !== true;
     const argued = hands ? (prepared?.argued ?? []) : [];
-    const stated = hands ? await Replays.#authored(run.source, pushed.fields) : [];
-    this.handed(authored, argued, stated);
-    const held = pushed.held?.length ?? 0;
-    const moved = Replays.#rewritten(pushed, authored, [
-      ...argued,
-      ...stated.map((each) => ({ ...each, at: held + each.at })),
-    ]);
+    this.handed(authored, argued, []);
+    const moved = Replays.#rewritten(pushed, authored, argued);
     // docs/spec/fields/log.yaml, Contained
     const written =
-      prepared !== undefined && (argued.length > 0 || stated.length > 0)
+      prepared !== undefined && argued.length > 0
         ? await this.#probe(ctx, step)
         : new Set<unknown>();
     const rewritten = moved.filter(({ at }) => written.has(at));
@@ -693,21 +659,7 @@ export class Replays {
       {
         replay: step,
         files,
-        source: (capture) =>
-          new Bases(
-            ctx,
-            installation,
-            Bases.named(pushed.fields, ReplicaName.held(step.replicaId).writer.hex),
-            async (table: string, field: string, value: Value) =>
-              await capture().lineages.hosted(table, field, value),
-            (table: string, field: string, value: Value) =>
-              capture().lineages.placed(table, field, value),
-            (pairs) => capture().lineages.hand(pairs, []),
-            async (table: string, rowId: string) => await capture().base(table, rowId),
-            new Inserts(pushed.inserts).minted,
-            snapped,
-            async () => (await Principal.open(ctx))?.key,
-          ),
+        source: () => new Bases(snapped),
       },
       undefined,
       opened,
@@ -733,9 +685,6 @@ export class Replays {
     }
     const author = new Writes(capture, this.mutation.installation);
     const names = Replays.#naming(inserts.taken);
-    const filed = await Promise.all(
-      pushed.fields.map(async (field) => (await run.source?.filed(field)) ?? field),
-    );
     const verdicts = await author.verdicts(pushed.fields, names);
     const holding = new Set(
       (pushed.held ?? []).map(({ table, rowId, name }) =>
@@ -772,9 +721,6 @@ export class Replays {
       this.#rendering(capture, verdicts, pushed.held ?? [], run, joined, beyond) ||
       unheld.length > 0 ||
       starts.length > 0;
-    const named = run.source?.rows ?? [];
-    if (rendering) await capture.again(named);
-    const started = await this.#started(verdicts, run);
     const written = verdicts.flatMap((verdict) => (verdict.verdict === "refused" ? [] : [verdict]));
     // docs/spec/fields/merge.yaml, Head; docs/spec/fields/log.yaml, Lapsed, Born
     const outcome =
@@ -783,15 +729,13 @@ export class Replays {
         : written.length > 0 || (pushed.held?.length ?? 0) > 0
           ? "merge"
           : "none";
-    const merged = new Map<string, Merged>();
-    const viewed = await this.#viewed(rendering, verdicts, run);
     const args: LogEntry = {
       writer,
       root: step.replicaRoot,
       clock: pushed.clock,
       minted: pushed.minted,
       ...(step.moved === undefined ? {} : { moved: step.moved }),
-      rows: filed.map(({ row }) => row),
+      rows: pushed.fields.map(({ row }) => row),
       ...keptRows(pushed),
       acked: step.acked,
       epoch: step.epoch,
@@ -824,27 +768,16 @@ export class Replays {
       }),
       seq: step.seq,
       fields: await Promise.all(
-        verdicts.map(async (verdict) => {
-          const cuts = viewed.get(verdict);
-          return Replays.#field(
+        verdicts.map(async (verdict) =>
+          Replays.#field(
             verdict,
-            started.has(verdict.ref),
             verdict.verdict === "head" ? await author.hosting(verdict) : undefined,
-            cuts,
-            rendering ? await this.#held(capture, run.source, verdict, cuts, merged) : undefined,
-            filed.some((field) => "second" in field && field.second),
-          );
-        }),
+            rendering ? await this.#held(capture, verdict) : undefined,
+          ),
+        ),
       ),
       rendering,
       ...(beyond === undefined ? {} : { beyond }),
-      tails: Replays.#handed(run.source?.tails(names) ?? [], verdicts, step.replicaId),
-      adopted: (run.source?.adopted ?? []).map(({ table, rowId, field, ref, kind, step }) => ({
-        field: ref,
-        owner: { table, rowId, name: field },
-        kind,
-        step,
-      })),
       ...(starts.length === 0
         ? {}
         : {
@@ -934,7 +867,6 @@ export class Replays {
     const same = Same.encode(digests.places);
     let outweighed: string[] = [];
     if (rendering) {
-      await this.#rendered(capture, verdicts, merged);
       const folds = await this.#folds(ctx, capture, unheld, carried);
       outweighed = folds.outweighed;
       if (held !== undefined && folds.hosted.length > 0) held = { ...held, hosted: folds.hosted };
@@ -974,7 +906,6 @@ export class Replays {
     });
     return {
       push: births.length === 0 ? args : { ...args, births: Paged.encode(births) },
-      digests: [...merged].map(([field, { digest }]) => ({ field, digest })),
       rows: changes,
       ...(same.length === 0 ? {} : { same }),
       contexts: opened.count,
@@ -999,27 +930,6 @@ export class Replays {
         message,
       })),
     };
-  }
-
-  /** {@link Rendered} */
-  async #rendered(
-    capture: Recorder,
-    verdicts: readonly Verdict[],
-    merged: ReadonlyMap<string, Merged>,
-  ): Promise<void> {
-    const renders: Render[] = [];
-    for (const { ref, table, rowId, field } of verdicts) {
-      const kept = merged.get(ref);
-      if (kept === undefined) continue;
-      renders.push({
-        table,
-        rowId,
-        field,
-        value: kept.value,
-        compared: { held: kept.held, unmoved: kept.unmoved },
-      });
-    }
-    await capture.render(renders);
   }
 
   /** `carried`: the held fields `Call.#enter` writes back over their seats ({@link Versioned}).
@@ -1102,35 +1012,6 @@ export class Replays {
   }
 
   /** {@link Settled}: a field's whole tail where the record compiles it, else what its write reads. */
-  static #handed(
-    this: void,
-    tails: readonly { field: string; tail: Tailed }[],
-    verdicts: readonly Verdict[],
-    replicaId: string,
-  ): { field: string; tail: Tailed }[] {
-    const compiled = new Set(
-      verdicts.flatMap(({ ref, verdict }) => (verdict === "head" ? [ref] : [])),
-    );
-    const writer = ReplicaName.held(replicaId).writer.hex;
-    return tails.map(({ field, tail }) => ({
-      field,
-      tail: compiled.has(field) ? tail : Tail.slim(tail, writer),
-    }));
-  }
-
-  /** {@link Rendered}: the cuts of each merge a rendering push renders, in one view ({@link Room}). */
-  async #viewed(
-    rendering: boolean,
-    verdicts: readonly Verdict[],
-    run: Run,
-  ): Promise<ReadonlyMap<Verdict, Cut[]>> {
-    const source = run.source;
-    if (!rendering || source === undefined) return new Map();
-    const merges = verdicts.filter(({ verdict, at }) => verdict === "merge" && at !== undefined);
-    const cuts = await source.rendered(merges);
-    return new Map(merges.map((verdict, at) => [verdict, cuts[at] ?? []]));
-  }
-
   /** {@link Hold} */
   static #beyond(this: void, capture: Recorder, run: Run): Beyond | undefined {
     let plain = 0;
@@ -1167,39 +1048,15 @@ export class Replays {
     return false;
   }
 
-  async #started(verdicts: readonly Verdict[], run: Run): Promise<Set<string>> {
-    const out = new Set<string>();
-    const source = run.source;
-    if (source === undefined) return out;
-    for (const { table, rowId, field, ref, verdict } of verdicts) {
-      if (verdict === "refused" || !source.names(table, rowId)) continue;
-      const row = await run.capture.base(table, rowId);
-      if (row !== null && (await source.based(table, rowId, field, row)).started) out.add(ref);
-    }
-    return out;
-  }
-
   /** {@link Rendered}, {@link Calls} */
-  async #held(
-    capture: Recorder,
-    source: Bases | undefined,
-    verdict: Verdict,
-    cuts: readonly Cut[] | undefined,
-    merged: Map<string, Merged>,
-  ): Promise<{ value?: Value } | { digest: string; unmoved: boolean } | undefined> {
+  async #held(capture: Recorder, verdict: Verdict): Promise<{ value?: Value } | undefined> {
     if (verdict.verdict === "refused") return undefined;
     const row = await capture.base(verdict.table, verdict.rowId);
     if (row === null) return undefined;
     const value = fieldValue(row, verdict.field);
     const [moved = []] = await capture.lineages.ids(verdict.table, verdict.field, [value]);
     if (moved.length > 0) return undefined;
-    if (cuts === undefined) return value === undefined ? {} : { value };
-    const rendered = await this.mutation.rendered(capture, row, verdict.table, verdict.field, cuts);
-    const digest = hashValue(Domain.PLAIN, rendered ?? null);
-    const unmoved =
-      digest === (source?.digest(verdict.ref, value) ?? hashValue(Domain.PLAIN, value ?? null));
-    merged.set(verdict.ref, { value: rendered, digest, unmoved, held: value });
-    return { digest, unmoved };
+    return value === undefined ? {} : { value };
   }
 
   /** {@link Removed}: the kind's empty value, which a handler's removal of a held field writes
@@ -1234,22 +1091,18 @@ export class Replays {
   static #field(
     this: void,
     verdict: Verdict,
-    started: boolean,
     hosting: Hosted | undefined,
-    rendered: Cut[] | undefined,
-    held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
-    second: boolean,
+    held: { value?: Value } | undefined,
   ) {
     const { ref, kind, table, rowId, field } = verdict;
     const base = {
       field: ref,
       owner: { table, rowId, name: field },
       kind,
-      started,
+      started: false,
       ...(held === undefined ? {} : { held }),
       ...(verdict.cap === undefined ? {} : { cap: verdict.cap }),
       ...(verdict.upTo === undefined ? {} : { upTo: verdict.upTo }),
-      ...(rendered === undefined ? {} : { rendered }),
     };
     switch (verdict.verdict) {
       case "refused":
@@ -1267,7 +1120,6 @@ export class Replays {
             ...(hosting?.heads === undefined ? {} : { heads: hosting.heads }),
             ...(hosting?.written === undefined ? {} : { written: hosting.written }),
             ...(hosting?.ids === undefined ? {} : { ids: hosting.ids }),
-            ...(second ? { second } : {}),
           },
         };
     }

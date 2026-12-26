@@ -26,7 +26,7 @@ import { changeValidator } from "../component/model";
 import type { Same } from "./same";
 import { namedValidator } from "../component/sequenced/lineage";
 import { checkpointValidator, frameValidator } from "../component/viewed";
-import { pushedValidator as loggingValidator, tailsValidator } from "../component/pushed";
+import { pushedValidator as loggingValidator } from "../component/pushed";
 import { carriedValidator } from "../component/carried";
 import { appendValidator, appendedValidator } from "../component/keyring";
 import { stoodValidator } from "../component/carrier";
@@ -674,10 +674,7 @@ export const steppedValidator = () =>
     /** {@link Hold} */
     push: v.object({
       ...loggingValidator().omit("envelope").fields,
-      tails: tailsValidator(),
     }),
-    /** {@link Rendered} */
-    digests: v.array(v.object({ field: v.string(), digest: v.string() })),
     rows: v.array(changeValidator()),
     same: recordAnswerValidator().fields.same,
     contexts: v.number(),

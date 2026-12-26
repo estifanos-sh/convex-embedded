@@ -146,10 +146,6 @@ export class Run {
       placing,
       placing?.accounted === true || joining?.accounted === true,
     );
-    if (this.source !== undefined)
-      this.capture.lineages.expect(
-        this.source.rows.map(({ table, rowId }) => ({ table, id: rowId })),
-      );
     this.#handed = joining?.named ?? [];
     this.capture.lineages.hand(this.#handed, joining?.numbers ?? [], joining?.deleted);
     const pushed = replay?.pushed;
@@ -295,7 +291,7 @@ export class Run {
 
   /** {@link Seated} */
   async close(): Promise<void> {
-    await this.capture.seat([], true);
+    await this.capture.seat(true);
     await this.#collect();
     this.#refuse();
   }
@@ -382,17 +378,14 @@ export class Run {
 
   /** {@link Snapshot} */
   get unmetered(): Read {
-    return this.source === undefined ? this.#calls : Meter.more(this.source.unmetered, this.#calls);
+    return this.#calls;
   }
 
   /** {@link Seated} */
   async #seat(): Promise<void> {
     try {
       await this.source?.stand();
-      const views =
-        (await this.source?.seat(async (table, rowId) => await this.capture.base(table, rowId))) ??
-        [];
-      await this.capture.seat(views);
+      await this.capture.seat();
       await this.capture.flush();
       await this.capture.join();
     } catch (error) {

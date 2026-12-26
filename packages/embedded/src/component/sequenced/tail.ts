@@ -3,7 +3,6 @@ import { Rows } from "../../lib/rows";
 import { Cells } from "../../lib/cells";
 import { type Infer, v } from "convex/values";
 
-import { Hex } from "../../lib/digest";
 import { LIMITS } from "../../lib/limits";
 import { Row } from "../../sequence/fold/row";
 import { Absorbed, absorbedValidator } from "./absorbed";
@@ -267,26 +266,6 @@ export class Tail {
 
   static key(this: void, held: { readonly ts: bigint; readonly seq: number }): string {
     return at(held);
-  }
-
-  /** {@link Settled} */
-  static slim(this: void, held: Tailed, writer: string): Tailed {
-    const { covered, fixed, shown, digest, opened, rows } = held;
-    const mine = Hex.decode(writer);
-    let last: Tailed["rows"][number] | undefined;
-    for (const candidate of rows) {
-      const bytes = new Uint8Array(candidate.row);
-      if (mine === undefined || mine.some((byte, index) => bytes[index] !== byte)) continue;
-      if (last === undefined || pastOrder(last, candidate) < 0) last = candidate;
-    }
-    return {
-      covered,
-      fixed,
-      shown,
-      ...(digest === undefined ? {} : { digest }),
-      ...(opened === undefined ? {} : { opened }),
-      rows: last === undefined ? [] : [last],
-    };
   }
 
   get held(): Logged[] {

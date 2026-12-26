@@ -1,13 +1,11 @@
 import { Rows as Keyed } from "../lib/rows";
 import type { RegisteredMutation } from "convex/server";
-import { ConvexError, type Infer, v, type Value } from "convex/values";
+import { type Infer, v, type Value } from "convex/values";
 import { rootedValidator } from "./roots";
 
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
-import { Row } from "../sequence/fold/row";
-import { Writer } from "../sequence/writer";
 import { ReplicaName } from "./replicaname";
 import type { Kind } from "../sequence/schema";
 import { internalQuery, mutation, type MutationCtx, query, type QueryCtx } from "./server";
@@ -15,7 +13,6 @@ import { Pass } from "./pass";
 import { Cross } from "./crossing";
 import { handlesValidator } from "./handles";
 import type { CrossAsk, CrossReply } from "../server/batch";
-import { rowValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { Keyrings } from "./keyring";
 import { Signers } from "./signers";
@@ -25,363 +22,43 @@ import { hostedFields, hostedFieldValidator, hostingFieldValidator, owedValidato
 import { followFields, tailsValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
 import { Collect } from "./sequenced/collect";
-import { type Begun, Controls } from "./sequenced/controls";
+import { Controls } from "./sequenced/controls";
 import { Rows } from "./sequenced/dropped";
-import { type Cut, cutValidator } from "./sequenced/cut";
-import { Field, STATE_SCALARS } from "./sequenced/field";
+import { Field } from "./sequenced/field";
 import {
   Lineage,
   type Named,
-  namedValidator,
   type Placed,
   type Positions,
   positionsValidator,
 } from "./sequenced/lineage";
-import { Meter, readValidator } from "./meter";
-import {
-  closedRow,
-  logAffords,
-  logFeed,
-  logFirst,
-  stamp,
-  logDot,
-  logPrior,
-  logRanged,
-  logSeed,
-  logWithin,
-} from "./sequenced/log";
+import { Meter } from "./meter";
+import { logAffords, logFeed, logDot, logSeed, logWithin } from "./sequenced/log";
 import { Render } from "./sequenced/render";
 import { Receipts } from "./sequenced/receipts";
 import { Replicas } from "./sequenced/replicas";
 import { Senders, sendersValidator } from "./senders";
 import { Secret } from "./sequenced/secret";
 import { Display } from "./sequenced/display";
-import { Tail, tailValidator } from "./sequenced/tail";
-import { ownerValidator, stepValidator } from "./pushed";
-import { View } from "./sequenced/view";
+import { ownerValidator } from "./pushed";
 import { Author } from "./sequenced/author";
 import type {
-  Adopted,
   Collected,
-  Dead,
-  Faithful,
   Hold,
   Hosted,
   Owed,
   Seeded,
   Settled,
   Snapshot,
-  Stated,
   Wedged,
-  Outrun,
-  Entrusted,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Compared } from "../../../../docs/spec/fields/cost.yaml";
 import type { CapabilityRefused, Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Calls, Runs, Transport } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Calls, Transport } from "../../../../docs/spec/mutations/replay.yaml";
 
 export const experimental_reuseContext = true;
-
-const NOTHING = hashValue(Domain.PLAIN, null);
-
-const askValidator = () =>
-  v.object({
-    field: v.string(),
-    kind: v.any(),
-    tail: v.optional(tailValidator()),
-    row: v.optional(v.bytes()),
-    dot: v.optional(v.object({ writer: v.bytes(), counter: v.number() })),
-    owner: v.optional(rowValidator()),
-    at: v.optional(v.int64()),
-    framed: v.optional(v.literal(true)),
-    /** {@link Entrusted} */
-    entrusted: v.optional(
-      v.object({
-        identity: v.optional(v.string()),
-        owner: ownerValidator(),
-        cap: v.optional(v.string()),
-        upTo: v.optional(v.int64()),
-      }),
-    ),
-    holds: v.optional(
-      v.object({
-        digest: v.string(),
-        seed: v.optional(v.string()),
-        carried: v.optional(
-          v.object({ value: v.optional(v.any()), ids: v.optional(v.array(positionsValidator())) }),
-        ),
-      }),
-    ),
-  });
-
-const seenValidator = () =>
-  v.object({
-    tail: tailValidator(),
-    started: v.boolean(),
-    cuts: v.array(cutValidator()),
-    through: v.optional(v.array(cutValidator())),
-    full: v.boolean(),
-    digest: v.optional(v.string()),
-    unstated: v.boolean(),
-    lagged: v.boolean(),
-    below: v.boolean(),
-    /** {@link Unplaced} */
-    unplaced: v.optional(v.literal(true)),
-    rendered: v.optional(v.array(cutValidator())),
-    read: v.optional(readValidator()),
-    adopted: v.optional(stepValidator()),
-    differs: v.optional(v.literal(true)),
-    unseeded: v.optional(v.literal(true)),
-    named: v.optional(v.array(namedValidator())),
-    handed: v.optional(tailValidator()),
-    chained: v.optional(v.literal(true)),
-    /** {@link Entrusted} */
-    ungranted: v.optional(v.literal(true)),
-  });
-
-/**
- * {@link Outrun}: whether the field's first state is not the seed of the value whose digest
- * `seed` is, which a device's rows on a field it inserted are keyed on: a log's first row the
- * deployment's of that digest, or, the log holding none, a field no write started whose row (or
- * this call's adoption of it) holds that value.
- */
-const unseeding = async (
-  db: QueryCtx["db"],
-  opened: Field,
-  seed: string,
-  held: string,
-): Promise<{ unseeded?: true }> => {
-  const first = await logFirst(db, opened.ref);
-  const seeded =
-    first === undefined ? opened.root === null && (opened.digest ?? held) === seed : first === seed;
-  return seeded ? {} : { unseeded: true };
-};
-
-/** `framed` asks the record's row applied at its frontier, where a restore's device built its
- * edit, in place of the head ({@link Patch}); a floor past the frontier answers it below. */
-export const viewed = async (
-  ctx: Pick<QueryCtx, "db" | "meta">,
-  entered: boolean,
-  { field, kind, tail, row, dot, at, framed, holds }: Infer<ReturnType<typeof askValidator>>,
-  inserting: ReadonlySet<string>,
-  started?: Begun,
-): Promise<Infer<ReturnType<typeof seenValidator>>> => {
-  const snapshot = ctx.meta.getSnapshotTs();
-  const quiet =
-    row === undefined &&
-    dot !== undefined &&
-    started !== undefined &&
-    (await new Controls(ctx.db).shows(
-      started,
-      field,
-      new Writer(new Uint8Array(dot.writer)).hex,
-      dot.counter,
-    ));
-  const opened = await Field.open(
-    ctx.db,
-    field,
-    kind,
-    snapshot,
-    Tail.decode(tail),
-    entered,
-    quiet ? new Set() : started?.fields,
-  );
-  // A field never started holds no row (log.yaml, Started), and one its writer left nothing
-  // unshown in before the record is shown at its head (Reads): either reads as the row holds it.
-  if (row === undefined && opened.root === null)
-    return {
-      tail: opened.tail.delta,
-      started: quiet,
-      cuts: [],
-      full: false,
-      unstated: false,
-      lagged: false,
-      below: false,
-    };
-  const unseeded =
-    holds?.seed === undefined ? {} : await unseeding(ctx.db, opened, holds.seed, holds.digest);
-  const differs = holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest;
-  if (differs && (!entered || holds.carried === undefined))
-    return {
-      tail: opened.tail.delta,
-      started: opened.root !== null,
-      cuts: [],
-      full: false,
-      unstated: false,
-      lagged: false,
-      below: false,
-      differs,
-      ...unseeded,
-    };
-  const placed =
-    !differs || holds.carried === undefined
-      ? []
-      : Lineage.placed(holds.carried.value, holds.carried.ids ?? []);
-  const unhosted =
-    placed.length === 0
-      ? undefined
-      : await unhosting(ctx.db, opened, placed, placed, holds?.digest);
-  const pairs = placed.map(({ table, id }, at) => ({
-    table,
-    id,
-    lineage: unhosted?.lineages[at] ?? id,
-  }));
-  const of = new Keyed<string>();
-  for (const { table, id, lineage } of pairs) of.set(table, id, lineage);
-  const carried =
-    unhosted === undefined
-      ? holds?.carried?.value
-      : Lineage.rewrite(holds?.carried?.value, placed, (table, id) => of.get(table, id) ?? id);
-  const { step: adopted, strays } =
-    differs && holds !== undefined
-      ? await Author.adoption(opened, carried, holds.digest, stamp(snapshot), snapshot, entered)
-      : { step: undefined, strays: [] };
-  const held =
-    adopted === undefined
-      ? opened
-      : await Field.open(ctx.db, field, kind, snapshot, opened.tail, entered);
-  const decoded = row === undefined ? undefined : Row.decode(new Uint8Array(row));
-  const prior =
-    decoded === undefined ? undefined : await logPrior(ctx.db, field, decoded, held.tail.rows);
-  const lagged =
-    decoded !== undefined &&
-    new View(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
-  const base = {
-    ...unseeded,
-    lagged,
-    started: held.root !== null || adopted !== undefined,
-    ...(adopted === undefined ? {} : { adopted }),
-    full: held.scalars > STATE_SCALARS,
-    ...(held.digest === undefined ? {} : { digest: held.digest }),
-  };
-  const answer = async (
-    moved: Cut[],
-    more: {
-      unstated?: true;
-      below?: true;
-      unplaced?: true;
-      through?: Cut[];
-      rendered?: Cut[];
-    } = {},
-  ) => {
-    const cuts = [...strays, ...moved];
-    const rest = {
-      ...more,
-      ...(more.through === undefined ? {} : { through: [...strays, ...more.through] }),
-      ...(more.rendered === undefined ? {} : { rendered: [...strays, ...more.rendered] }),
-    };
-    const minted = Lineage.minting(
-      Lineage.values([...cuts, ...(rest.through ?? []), ...(rest.rendered ?? [])]),
-    );
-    const named = await new Lineage(ctx.db).pairs(
-      [...minted.keys()].filter((lineage) => !inserting.has(lineage)),
-    );
-    return {
-      ...base,
-      ...(named.length === 0 ? {} : { named }),
-      tail: held.tail.delta,
-      cuts,
-      unstated: rest.unstated === true,
-      below: rest.below === true,
-      ...(rest.through === undefined ? {} : { through: rest.through }),
-      ...(rest.rendered === undefined ? {} : { rendered: rest.rendered }),
-    };
-  };
-  if (decoded === undefined) {
-    if (dot === undefined)
-      throw new ConvexError({
-        code: "EMBEDDED_INVALID_ARGUMENT",
-        message: "a field view names neither a row nor a record",
-      });
-    const head = await held.head(new Writer(new Uint8Array(dot.writer)).hex, dot.counter);
-    return head === undefined ? answer([], { below: true }) : answer(head.cuts);
-  }
-  const pushed = closedRow(decoded, prior);
-  const stated = new View(pushed.frontier);
-  if (await held.unstated(stated, pushed.writer.hex)) return answer([], { unstated: true });
-  if (framed === true) {
-    if (held.below(stated, logRanged(pushed))) return answer([], { below: true });
-    const past = stated.copy;
-    past.raise(pushed.writer.hex, pushed.counter);
-    const through = await held.through(past, pushed);
-    return through === undefined ? answer([], { below: true }) : answer([], { through });
-  }
-  const head = await held.head(pushed.writer.hex, pushed.counter, pushed);
-  if (head === undefined) return answer([], { below: true });
-  const { view, cuts } = head;
-  const past = view.copy;
-  past.raise(pushed.writer.hex, pushed.counter);
-  const through = await held.through(past, pushed);
-  if (through === undefined) return answer(cuts, { below: true, unplaced: true });
-  if (!entered && at !== snapshot) return answer(cuts, { through });
-  return answer(cuts, { through, rendered: through });
-};
-
-/** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead}, {@link Settled}, {@link Runs} */
-export const view = query({
-  get args() {
-    return {
-      entered: v.boolean(),
-      fields: v.array(askValidator()),
-      inserting: v.array(v.string()),
-    };
-  },
-  get returns() {
-    return v.object({ fields: v.array(seenValidator()), ended: v.optional(v.string()) });
-  },
-  handler: async (ctx, { entered, fields, inserting }) => {
-    const seen: Infer<ReturnType<typeof seenValidator>>[] = [];
-    const own = new Set(inserting);
-    // An entered view reads in its push's transaction, where the row's control a fold writes must
-    // not be read (docs/spec/fields/log.yaml, Reads): it is asked a field beside only where the
-    // stale view found its writer's rows unshown, and opens it whole.
-    const started = entered
-      ? []
-      : await new Controls(ctx.db).started(fields.map(({ owner }) => owner));
-    let before = Meter.UNREAD;
-    let capabilities: Capabilities | undefined;
-    /** {@link Entrusted} */
-    const ungranted = async ({ entrusted }: (typeof fields)[number]) => {
-      if (entrusted === undefined) return undefined;
-      capabilities ??= new Capabilities(await Secret.find(ctx.db));
-      const { identity, owner, cap, upTo } = entrusted;
-      return capabilities.refusal(identity, owner, upTo, cap) === undefined
-        ? undefined
-        : {
-            tail: new Tail().delta,
-            started: false,
-            cuts: [],
-            full: false,
-            unstated: false,
-            lagged: false,
-            below: false,
-            ungranted: true as const,
-          };
-    };
-    for (const [at, ask] of fields.entries()) {
-      const answered =
-        (await ungranted(ask)) ?? (await viewed(ctx, entered, ask, own, started[at]));
-      if (entered) {
-        seen.push(answered);
-        continue;
-      }
-      const after = await Meter.read(ctx.meta);
-      seen.push({
-        ...answered,
-        read: {
-          databaseQueries: after.databaseQueries - before.databaseQueries,
-          documentsRead: after.documentsRead - before.documentsRead,
-          bytesRead: after.bytesRead - before.bytesRead,
-        },
-      });
-      before = after;
-    }
-    return { fields: seen };
-  },
-});
 
 /** {@link Snapshot}; docs/spec/sync/push.yaml, Chained */
 export const snapshot = internalQuery({

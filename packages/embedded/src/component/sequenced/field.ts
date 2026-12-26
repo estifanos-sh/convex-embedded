@@ -27,7 +27,6 @@ import {
   logDots,
   logEarliest,
   logFlagged,
-  logDot,
   logNamed,
   logPast,
   logRanged,
@@ -55,7 +54,6 @@ import { View } from "./view";
 import type {
   Adopted,
   Born,
-  Bounded,
   Containers,
   Control,
   Dead,
@@ -74,7 +72,6 @@ import type {
   Split,
   Started,
   State,
-  Stated,
   Unplaced,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Omitted, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
@@ -87,9 +84,6 @@ export interface Owner {
   readonly rowId: string;
   readonly name: string;
 }
-
-/** {@link Bounded} */
-export const STATE_SCALARS = 2_097_152;
 
 const BURY_PAGES = 64;
 
@@ -141,12 +135,8 @@ export class Field {
     snapshot: bigint,
     tail = new Tail(),
     entered = true,
-    started?: ReadonlySet<string>,
   ): Promise<Field> {
-    const { root, rendered } =
-      started?.has(ref) === false
-        ? { root: null, rendered: null }
-        : await Field.caught(db, ref, snapshot, tail);
+    const { root, rendered } = await Field.caught(db, ref, snapshot, tail);
     return new Field(db, ref, kind, root, rendered, tail, entered);
   }
 
@@ -282,6 +272,7 @@ export class Field {
     return this.kind.kind === "text" || this.kind.kind === "rich";
   }
 
+  /** {@link State} */
   get state(): View {
     return this.root === null ? new View() : View.decode(this.root.state);
   }
@@ -300,14 +291,6 @@ export class Field {
 
   get past(): Past {
     return this.root === null ? ORIGIN : logPast(this.root.upTo);
-  }
-
-  /** {@link State} */
-  get scalars(): number {
-    return (this.root?.containers ?? []).reduce(
-      (sum, { entries }) => sum + entries.reduce((held, { n, live }) => held + (live ?? n), 0),
-      0,
-    );
   }
 
   /** {@link Dead} */
@@ -338,33 +321,6 @@ export class Field {
     view.raise(writer, stated === undefined ? counter - 1 : stated.get(writer));
     const cuts = await this.through(view, undefined, writer);
     return cuts === undefined ? undefined : { view, cuts };
-  }
-
-  /** {@link Dead}, {@link Released} */
-  get burying(): boolean {
-    const { root } = this;
-    return root !== null && Field.#buries(root, this.#folded ?? root.containers);
-  }
-
-  /** {@link Split}, {@link Dead}, {@link Control} */
-  static stepping(this: void, root: Doc<"fieldRoots">): boolean {
-    return (root.moving?.length ?? 0) > 0 || Field.#buries(root, root.containers);
-  }
-
-  /** {@link Dead}, {@link Released} */
-  static #buries(this: void, root: Doc<"fieldRoots">, containers: readonly Container[]): boolean {
-    const deleted = containers.reduce(
-      (sum, { entries }) =>
-        sum + entries.reduce((held, { n, live, vis }) => held + (live ?? n) - vis, 0),
-      0,
-    );
-    return (
-      root.reclaim?.kind === "paused" ||
-      deleted >= 2 * (root.remainder ?? 0) + PAGE_SCALARS ||
-      (root.reclaim?.kind === "pinned" &&
-        root.reclaim.pinners.length === 0 &&
-        (root.remainder ?? 0) >= PAGE_SCALARS)
-    );
   }
 
   /** {@link FloorLaw}, {@link Released} */
@@ -883,15 +839,6 @@ export class Field {
       if (error instanceof UnplacedRow) return undefined;
       throw error;
     }
-  }
-
-  /** {@link Stated} */
-  async unstated(after: View, writer: string): Promise<boolean> {
-    const { shown } = this;
-    for (const [named, counter] of after.held)
-      if (named !== writer && counter > shown.get(named))
-        if ((await logDot(this.db, this.ref, named, counter)) === null) return true;
-    return false;
   }
 
   /** {@link Adopted} */

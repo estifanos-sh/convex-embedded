@@ -8,7 +8,6 @@ import type { Shows } from "./shows";
 import { View } from "./view";
 import type {
   Born,
-  Control,
   Cursor,
   Feed,
   Listed,
@@ -70,8 +69,6 @@ export const ORIGIN: Past = { ts: 0n, seq: 0 };
 /** {@link Stamped} */
 export const stamp = (ts: bigint): number => Number(ts / 1000n);
 
-/** {@link Cursor} */
-export const CLOSED = Number.MAX_SAFE_INTEGER;
 /** {@link Tail} */
 export const LOG_PAGE: Allowance = {
   bytes: SLICE_BYTES,
@@ -233,29 +230,6 @@ export function logStamped(db: MutationCtx["db"], ts: bigint): Doc<"fieldLog">["
   return ts === OWN ? db.vars.commitTs : ts;
 }
 
-/** {@link Control} */
-export async function logAfter(
-  db: QueryCtx["db"],
-  table: string,
-  rowId: string,
-  past: Past,
-): Promise<Doc<"fieldLog"> | null> {
-  return (
-    (past.seq === CLOSED
-      ? null
-      : await db
-          .query("fieldLog")
-          .withIndex("by_row", (q) =>
-            q.eq("table", table).eq("rowId", rowId).eq("ts", past.ts).gt("seq", past.seq),
-          )
-          .first()) ??
-    (await db
-      .query("fieldLog")
-      .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId).gt("ts", past.ts))
-      .first())
-  );
-}
-
 /** {@link Feed}, {@link Diverged} */
 export async function logFeed(
   db: QueryCtx["db"],
@@ -378,17 +352,6 @@ export async function logMoved(db: QueryCtx["db"], field: string, at: Past): Pro
     .withIndex("by_field", (q) => q.eq("field", field))
     .first();
   return rendered !== null;
-}
-
-/** {@link Seeded} */
-export async function logFirst(db: QueryCtx["db"], field: string): Promise<string | undefined> {
-  const first = await db
-    .query("fieldLog")
-    .withIndex("by_dot", (q) =>
-      q.eq("field", field).eq("writer", Writer.deployment().hex).eq("counter", 1),
-    )
-    .first();
-  return logSeeded(first?.digest);
 }
 
 /** {@link Seeded} */

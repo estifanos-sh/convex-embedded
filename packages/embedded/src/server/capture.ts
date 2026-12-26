@@ -57,7 +57,6 @@ import { Minted as MintedId } from "../lib/minted";
 import { TableNumber } from "../lib/table";
 import type {
   Collected,
-  Faithful,
   Hold,
   Hosted,
   Inserted,
@@ -738,15 +737,6 @@ export class Capture implements HostedReader {
     return hashed;
   }
 
-  /** {@link Snapshot} */
-  async again(rows: readonly { table: string; rowId: string }[]): Promise<void> {
-    for (const { table, rowId } of rows) {
-      const id = this.real.normalizeId(table, rowId);
-      if (id === null) this.#rows.read(table, rowId, null);
-      else await this.row(table, id);
-    }
-  }
-
   /** {@link Patch} */
   restore(table: string, rowId: string): void {
     this.#restoring.set(table, rowId, true);
@@ -825,34 +815,6 @@ export class Capture implements HostedReader {
     if (held !== undefined) return held;
     const found = this.real.normalizeId(table, id);
     return found === null ? null : this.row(table, found);
-  }
-
-  /** {@link Patch} */
-  async frame(
-    pushed: readonly {
-      readonly table: string;
-      readonly rowId: string;
-      readonly field: string;
-      readonly hosted: string;
-    }[],
-  ): Promise<void> {
-    if (this.source === undefined || pushed.length === 0) return;
-    const asked = [];
-    for (const { hosted, ...field } of pushed)
-      asked.push({ pushed: field, row: await this.base(field.table, hosted) });
-    await this.source.frame(asked);
-  }
-
-  /** {@link Faithful}, {@link Patch} */
-  async faithful(
-    pushed: { readonly table: string; readonly rowId: string; readonly field: string },
-    rowId: string,
-    expected: ConvexValue | undefined,
-    restored = false,
-  ): Promise<boolean> {
-    if (this.source === undefined) return true;
-    const row = await this.base(pushed.table, rowId);
-    return await this.source.faithful(pushed, rowId, row, expected, restored);
   }
 
   protected unkeyed(
@@ -1029,12 +991,6 @@ export class Capture implements HostedReader {
         ? new Map<string, Kind>()
         : this.views.held(table);
     if (declared === undefined) return { rowId, row, viewing: held };
-    for (const [field, overlay] of Object.entries(
-      (await this.source?.overlay(table, value)) ?? {},
-    )) {
-      if (row === value) row = { ...value };
-      assignField(row, field, overlay ?? DELETE_FIELD);
-    }
     let unwritten: Map<string, Kind> | undefined;
     for (const [field, written] of this.ledger.written(table, rowId)) {
       if (held.has(field)) (unwritten ??= new Map(held)).delete(field);

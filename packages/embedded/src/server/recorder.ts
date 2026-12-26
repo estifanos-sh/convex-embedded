@@ -775,18 +775,8 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   /** {@link Seated}, {@link Inserted} */
-  async seat(
-    views: readonly {
-      table: string;
-      rowId: string;
-      field: string;
-      value: ConvexValue | undefined;
-    }[] = [],
-    inserted = false,
-  ): Promise<number> {
+  async seat(inserted = false): Promise<number> {
     const rows: Written = new Rows();
-    for (const { table, rowId, field, value } of views)
-      fieldsOf(rows, table, rowId).set(field, value);
     for (const { table, id, fields } of this.ledger.unseated(inserted))
       for (const { field, value } of fields) {
         if (value === null || value === undefined || !this.ledger.inserted(id)) {

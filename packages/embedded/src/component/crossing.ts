@@ -39,7 +39,6 @@ import { Collect, type Dropped } from "./sequenced/collect";
 import { type Cut, applyCuts, cutValidator } from "./sequenced/cut";
 import { Insertions } from "./sequenced/insertions";
 import { Judged } from "./sequenced/judged";
-import { Handed } from "./sequenced/handed";
 import { Lineage } from "./sequenced/lineage";
 import { closedRow, logPrior, stamp } from "./sequenced/log";
 import { Outcome } from "./outcome";
@@ -354,8 +353,6 @@ const logged = async (
     return closedRow(row, prior);
   };
   const appending = spent.now();
-  for (const { step, ...named } of args.adopted)
-    await writing.apply({ ...named, started: false }, step);
   // docs/spec/fields/feeds.yaml, Birth
   const named = new Cells<string>();
   for (const start of args.starts ?? []) {
@@ -1011,10 +1008,9 @@ export class Cross {
     const { ctx } = this;
     const logging = this.#spent.now();
     const admissions = this.#admissions;
-    const { tails: sent, ...unclaimed } = pending.ran.push;
     const identity = this.#identity;
     const record = {
-      ...unclaimed,
+      ...pending.ran.push,
       ...(identity === undefined ? {} : { identity }),
       envelope: enveloped(this.args.replicaId, pending.pushed),
     };
@@ -1035,14 +1031,6 @@ export class Cross {
       });
     const sealed = await this.#sealed(record, decided?.rows);
     if (sealed !== undefined) throw this.#unfiled(sealed);
-    const handed = new Map<string, Handed>();
-    for (const { field, tail } of sent)
-      handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
-    const tails = await Author.handed(
-      ctx.db,
-      ctx.meta.getSnapshotTs(),
-      [...handed].map(([field, tail]) => ({ field, tail: tail.wire })),
-    );
     const replicas = await admissions.next({ ...record, ...this.#gap });
     const framed = await framing(
       this.#room,
@@ -1053,7 +1041,7 @@ export class Cross {
     const answered = await logged(
       ctx,
       record,
-      tails,
+      new Map(),
       { replicas, admissions, insertions: this.#insertions },
       this.#spent,
       framed.at,
@@ -1167,8 +1155,7 @@ export class Cross {
       ...answered
     }: Awaited<ReturnType<typeof logged>>,
   ): Promise<void> {
-    const digests = new Map(ran.digests.map(({ field, digest }) => [field, digest]));
-    if (ran.push.rendering) await this.#render(ran, rendered, digests);
+    if (ran.push.rendering) await this.#render(ran, rendered);
     this.#applied = true;
     this.#answer({
       ...answered,
@@ -1180,15 +1167,10 @@ export class Cross {
   }
 
   /** {@link Hold}, {@link Rendered} */
-  async #render(
-    ran: Ran,
-    rendered: Awaited<ReturnType<typeof logged>>["rendered"],
-    digests: ReadonlyMap<string, string>,
-  ): Promise<void> {
+  async #render(ran: Ran, rendered: Awaited<ReturnType<typeof logged>>["rendered"]): Promise<void> {
     const writes = new Map(ran.push.fields.map((write) => [write.field, write]));
     const starts = new Map((ran.push.starts ?? []).map((start) => [start.field, start]));
     for (const { field, cuts } of rendered) {
-      if (digests.has(field)) continue;
       const write = writes.get(field);
       const start = starts.get(field);
       const owner = write?.owner ?? start?.owner;

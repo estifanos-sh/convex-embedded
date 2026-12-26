@@ -145,14 +145,6 @@ export class Writes {
     const entries = (await this.entries()).filter(
       (entry) => HeldKind.decode(entry.kind) === undefined && !entry.inserted,
     );
-    await this.capture.frame(
-      entries.flatMap(({ table, rowId, field, ref }) => {
-        const held = carried.get(ref);
-        return held === undefined || !this.capture.restored(table, rowId, field)
-          ? []
-          : [{ table: held.table, rowId: held.rowId, field: held.field, hosted: rowId }];
-      }),
-    );
     for (const entry of entries) {
       const held = carried.get(entry.ref);
       carried.delete(entry.ref);
@@ -166,18 +158,12 @@ export class Writes {
         ...(held?.cap === undefined ? {} : { cap: held.cap }),
         ...(held?.upTo === undefined ? {} : { upTo: held.upTo }),
       };
-      if (
-        held !== undefined &&
-        (await this.capture.faithful(held, entry.rowId, entry.value, restored))
-      )
-        out.push({ ...entry, ...bound, verdict: "merge", at: held.at });
-      else
-        out.push({
-          ...entry,
-          ...bound,
-          verdict: "head",
-          ...(held === undefined ? {} : { at: held.at }),
-        });
+      out.push({
+        ...entry,
+        ...bound,
+        verdict: "head",
+        ...(held === undefined ? {} : { at: held.at }),
+      });
     }
     for (const [ref, { table, rowId, field, at, cap, upTo }] of carried)
       out.push({

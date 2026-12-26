@@ -10,8 +10,6 @@ import {
 import { envelopeValidator } from "./sequenced/claim";
 import { cutValidator } from "./sequenced/cut";
 import { positionsValidator } from "./sequenced/lineage";
-import { showsValidator } from "./sequenced/shows";
-import { tailValidator } from "./sequenced/tail";
 import { roomPushValidator } from "./room";
 import { sendersValidator } from "./senders";
 import { appendValidator } from "./keyring";
@@ -21,9 +19,6 @@ import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
 export const ownerValidator = () =>
   v.object({ table: v.string(), rowId: v.string(), name: v.string() });
-
-export const stepValidator = () =>
-  v.object({ digest: showsValidator(), row: v.optional(v.bytes()) });
 
 /** {@link Hold} */
 export const beyondValidator = () =>
@@ -71,8 +66,6 @@ const startValidator = () =>
     ids: v.optional(v.array(positionsValidator())),
   });
 
-export const tailsValidator = () => v.array(v.object({ field: v.string(), tail: tailValidator() }));
-
 export const pushedValidator = () =>
   v.object({
     writer: v.bytes(),
@@ -104,14 +97,6 @@ export const pushedValidator = () =>
     rendering: v.boolean(),
     /** docs/spec/fields/log.yaml, Settled */
     beyond: v.optional(beyondValidator()),
-    adopted: v.array(
-      v.object({
-        field: v.string(),
-        owner: ownerValidator(),
-        kind: v.any(),
-        step: stepValidator(),
-      }),
-    ),
     /** docs/spec/fields/merge.yaml, Assigned */
     starts: v.optional(v.array(startValidator())),
     /** docs/spec/fields/feeds.yaml, Birth */

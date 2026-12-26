@@ -18,7 +18,7 @@ import { appendLog, logDots, logDot, logNamed, stamp } from "./log";
 import { Render } from "./render";
 import { pathSlot } from "./route";
 import type { Shows } from "./shows";
-import { Tail, type Tailed } from "./tail";
+import { Tail } from "./tail";
 import { View } from "./view";
 import type {
   Beside,
@@ -143,26 +143,6 @@ export class Author {
 
   async #started({ field, started, owner }: Named): Promise<boolean> {
     return !started && (await Field.start(this.db, field, owner));
-  }
-
-  /** {@link Shown}, {@link Snapshot} */
-  static async handed(
-    this: void,
-    db: QueryCtx["db"],
-    snapshot: bigint,
-    tails: readonly { field: string; tail: Tailed }[],
-  ): Promise<Map<string, Tail>> {
-    return new Map(
-      await Promise.all(
-        tails.map(async ({ field, tail }) => {
-          const decoded = Tail.decode(tail);
-          const { opened } = decoded;
-          if (opened !== undefined && opened < snapshot)
-            await Field.caught(db, field, snapshot, decoded);
-          return [field, decoded] as const;
-        }),
-      ),
-    );
   }
 
   /** {@link Hold} */
@@ -497,12 +477,6 @@ export class Author {
       ...(row.ops.length === 0 ? {} : { row: arrayBuffer(row.encode()) }),
     };
     return { step, strays };
-  }
-
-  /** {@link Adopted}, {@link Snapshot} */
-  async apply(named: Named, step: Step): Promise<void> {
-    await this.#started(named);
-    await this.adopted(named.field, named.owner, step);
   }
 
   /** {@link Adopted} */
