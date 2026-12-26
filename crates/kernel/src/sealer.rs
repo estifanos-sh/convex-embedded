@@ -2641,9 +2641,20 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Owed
-    pub(crate) fn owable(&self, store: &EmbeddedStore) -> Result<bool, Failure> {
-        if !self.sealing() || self.held.keys().is_some() {
+    pub(crate) fn owable(&self, store: &EmbeddedStore, adds: bool) -> Result<bool, Failure> {
+        if !self.sealing() {
             return Ok(true);
+        }
+        if let Some(keys) = self.held.keys() {
+            if !adds || keys.signs() {
+                return Ok(true);
+            }
+            if keys.unkeyed() != Some(true) && self.answerable() {
+                return Ok(false);
+            }
+            return Err(unheld(
+                "this device holds no key of the signed-in user's account",
+            ));
         }
         self.unloaded(store).map(|()| false)
     }

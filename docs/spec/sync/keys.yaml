@@ -1445,8 +1445,12 @@ Loaded:
     state reads moves: the slot's answer, the deployment's identity or reachability, the keys' load;
     every later mutation of the device runs behind it (fields/disclosure.yaml, Behind). It is
     refused only with what `keys.state` then answers, `EMBEDDED_UNHELD` once no keys can come, never
-    while they may.
-  from: [Added]
+    while they may. A locked device (Unlocked) trusts no audience, so adds no member (Trusted), a
+    rooted audience's included: its run that inserts into a membership table or moves a row of one
+    is refused `EMBEDDED_UNHELD` at once, since a wait would hold every later mutation of the device
+    until another approved it, and a row it pushed for an audience with no root would stand beside
+    none for good (Borne).
+  from: [Added, Borne, Trusted]
 
 Refused:
   rule: >-
