@@ -18,7 +18,7 @@ impl Txn<'_> {
         &self,
         subscription: &str,
         members: Option<&Membership>,
-        (stands, read_at): (bool, Option<i64>),
+        stands: bool,
         (disclosure, located): (&ResultDisclosure<'_>, &Located),
         projection: &mut AuthoritativeApplyResult,
     ) -> Result<Membered, StorageError> {
@@ -72,7 +72,6 @@ impl Txn<'_> {
             {
                 continue;
             }
-            self.fields_unlisting(exited.clone(), read_at)?;
             unlisted
                 .extend(self.fields_named(std::slice::from_ref(exited), &super::Ids::default())?);
             if self.membership_projection_delete(exited, projection)? {

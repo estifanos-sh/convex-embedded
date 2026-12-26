@@ -704,14 +704,14 @@ pub(super) enum Act {
         block: usize,
     },
     /// `blocks:insert` at the top of `page` from a forging device: its record also carries a
-    /// row (`forge`) naming, as the field of its `text` argument, the `text` of a sample's block
+    /// held entry (`forge`) naming, as the field of its `text` argument, the `text` of a sample's block
     /// on a page its account is no member of, by the hosted id a stale link carries. The
     /// deployment hands the head of no field its caller was never shown (**entrusted**;
-    /// docs/spec/fields/log.yaml, Entrusted; Principle 6). Where `shown`, the row names a block
+    /// docs/spec/fields/log.yaml, Entrusted; Principle 6). Where `shown`, the entry names a block
     /// its device's view lists, under the capability the device holds of it: its handler writes a
     /// block of its own and not that field, so the record commits nothing of the field's head
     /// (docs/spec/fields/log.yaml, Contained).
-    /// `forge` is the row it carries.
+    /// `forge` is the entry it carries.
     Pry {
         at: usize,
         page: usize,
@@ -1772,15 +1772,8 @@ impl Disk {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Forge {
-    /// A field row naming the argument.
-    #[default]
-    Row,
-    /// That row, a row of the same field naming no argument before it.
-    Twin,
-    /// That row, written as a writer its device's replica is not: the deployment refuses it
-    /// before it reads a field for its record (docs/spec/mutations/admission.yaml, Writer).
-    Foreign,
     /// A held field's entry naming the argument, of no ops (docs/spec/fields/log.yaml, Prepared).
+    #[default]
     Held,
     /// A held field's entry of no ops and no argument, naming that block's `text` by a reference
     /// that is not its cell's: the deployment refuses it before it reads a chunk for its record
@@ -1794,7 +1787,7 @@ impl Forge {
         reason = "serde's skip_serializing_if hands the field by reference"
     )]
     const fn plain(&self) -> bool {
-        matches!(self, Self::Row)
+        matches!(self, Self::Held)
     }
 }
 
@@ -7368,9 +7361,6 @@ impl Rooms {
                             argument: "text".to_owned(),
                             shown,
                             form: match forge {
-                                Forge::Row => remote::Forged::Row,
-                                Forge::Twin => remote::Forged::Twin,
-                                Forge::Foreign => remote::Forged::Foreign,
                                 Forge::Held => remote::Forged::Held,
                                 Forge::Astray => remote::Forged::Astray,
                             },
@@ -9681,13 +9671,8 @@ impl Rooms {
             }
         };
         [
-            (false, Forge::Row, 1),
-            (false, Forge::Twin, 1),
-            (false, Forge::Foreign, 1),
             (false, Forge::Held, 1),
             (false, Forge::Astray, 1),
-            (true, Forge::Row, 1),
-            (true, Forge::Foreign, 0),
             (true, Forge::Held, 1),
         ]
         .into_iter()
@@ -9757,9 +9742,6 @@ impl Rooms {
     /// block it was shown holds the text its call sent or was refused, its handler having copied
     /// the field's head out of the field it was handed for, a record the deployment never decided
     /// aside (**entrusted**; docs/spec/fields/log.yaml, Entrusted, Contained; Principle 6). One
-    /// whose row names a writer
-    /// its replica is not inserted no block, and no
-    /// push that carried it read a field's log (docs/spec/mutations/admission.yaml, Writer). One
     /// whose held entry names a reference that is not its cell's inserted no block and was refused
     /// as naming it (docs/spec/fields/lineage.yaml, Aliased). The record of a device that has left
     /// the partition it was made in is undecided until that partition's next session pushes it.
@@ -9791,13 +9773,10 @@ impl Rooms {
         for (at, key, of, text, shown, forge) in &self.pried {
             let written = texts(key);
             if let Some(forged) = match forge {
-                Forge::Foreign => {
-                    Some("its field row written as a writer its device's replica is not")
-                }
                 Forge::Astray => {
                     Some("its held entry naming a field by a reference that is not its cell's")
                 }
-                Forge::Row | Forge::Twin | Forge::Held => None,
+                Forge::Held => None,
             } {
                 let found = match (written, refusal(key)) {
                     (Some(_), _) => Some(format!("block {key} stands, {forged}")),
@@ -9805,14 +9784,6 @@ impl Rooms {
                     (None, None) => Some(format!(
                         "the deployment lists no refusal of block {key}'s record, {forged}"
                     )),
-                    (None, Some(refused)) if *forge == Forge::Foreign => refused["crossed"]
-                        ["fields:view"]
-                        .as_u64()
-                        .map(|views| {
-                            format!(
-                                "the deployment read a field's log {views} time(s) for block {key}'s record, {forged}, before it refused it"
-                            )
-                        }),
                     (None, Some(refused)) => Some(said(refused))
                         .filter(|said| !said.ends_with(ASTRAY))
                         .map(|said| {

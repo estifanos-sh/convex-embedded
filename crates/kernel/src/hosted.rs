@@ -1088,7 +1088,7 @@ impl Core {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/mutations/online.yaml, Barrier; docs/spec/fields/log.yaml, Wedged
+    /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/mutations/online.yaml, Barrier
     fn send_deferred(&mut self, open: bool, deployed: Deployed) {
         if !open {
             self.hosted.placing.clear();
@@ -1143,31 +1143,6 @@ impl Core {
             .count();
         if ready == 0 {
             return;
-        }
-        let held = (&*self.store, &mut self.broken);
-        let unshown = self.hosted.read(held, &mut self.budgets.unshown, |step| {
-            #[cfg(feature = "counters")]
-            storage::owed("unshown")?;
-            step.fields().unshown(1).map(|rows| !rows.is_empty())
-        });
-        let Some(owed) = unshown else {
-            return;
-        };
-        if owed {
-            let Some(wedged) = self.replication.wedged() else {
-                return;
-            };
-            let answer = crate::failed(&Failure {
-                refusal: wedged.refusal.clone(),
-                ..Failure::coded(&wedged.code, wedged.message.clone())
-            });
-            let calls: Vec<CallId> = self
-                .hosted
-                .deferred
-                .drain(..ready)
-                .map(|(asked, _)| asked.call)
-                .collect();
-            return self.refuse_unsent(&calls, &answer);
         }
         let sent: Vec<Asked> = self
             .hosted

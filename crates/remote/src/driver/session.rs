@@ -21,7 +21,7 @@ use crate::{
     config::{EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, RemoteConfig, RemoteFunction},
     envelope::PushRequest,
     protocol,
-    push::{CAPABILITY_REFUSALS, ReplicaId},
+    push::ReplicaId,
     store::Store,
     sync::{
         Answered, AuthenticationToken, ClientMessage, FunctionResult, SerializedArgs,
@@ -1943,30 +1943,6 @@ pub(crate) fn function_result_error(function_name: &str, result: &FunctionResult
             )),
         },
     }
-}
-
-/// docs/spec/sync/remote.yaml, Identified
-pub(crate) fn capability_refused(result: &FunctionResult) -> Option<(&'static str, &str)> {
-    let FunctionResult::ConvexError(error) = result else {
-        return None;
-    };
-    if convex_error_code(&error.data) != Some("EMBEDDED_INVALID_ARGUMENT") {
-        return None;
-    }
-    let Value::Object(fields) = &error.data else {
-        return None;
-    };
-    let refusal = match fields.get("refusal") {
-        Some(Value::String(refusal)) => CAPABILITY_REFUSALS
-            .into_iter()
-            .find(|known| known == refusal)?,
-        _ => return None,
-    };
-    let message = match fields.get("message") {
-        Some(Value::String(message)) => message.as_str(),
-        _ => error.message.as_str(),
-    };
-    Some((refusal, message))
 }
 
 fn convex_error_code(data: &Value) -> Option<&str> {

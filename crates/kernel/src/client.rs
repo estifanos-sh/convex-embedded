@@ -274,11 +274,6 @@ impl Client {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Followed
-    pub(crate) fn wanted(&mut self, now: Time, watches: &mut Watches) {
-        self.driver.wanted(watches.turn(now));
-    }
-
     /// docs/spec/fields/ids.yaml, Owner
     pub(crate) fn keyed(&mut self, now: Time, key: Option<[u8; 32]>, watches: &mut Watches) {
         self.driver.key(watches.turn(now), key);

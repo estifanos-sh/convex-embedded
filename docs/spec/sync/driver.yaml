@@ -110,57 +110,6 @@ Reset:
           Reconnect: [Contested, Answered],
         }
 
-Seed:
-  rule: >-
-    Where a held field's `embedded:push open` stands: unopened while no open answers the bound the
-    field holds; on the wire under the number it went with, current while the field holds the bound
-    it was sent for, and holding whether a feed answered the field unseeded meanwhile, its answer
-    ending the wait and one for another number stale; opened once an open answered the bound the
-    field holds or none is owed for it. An answer, applied or refused, applies only to the follow its
-    open was sent for: one for a field handed another capability since writes, drops and releases
-    nothing, and opens the field again at once under the capability it now holds where a feed
-    answered it unseeded meanwhile (fields/feeds.yaml, Unrevoked).
-  from: [fields/log.Seeded, fields/feeds.Unrevoked, Ends]
-  machine:
-    states:
-      Unopened: {}
-      Wire: { holds: { open: id, current: bool, unseeded: bool }, ends: [Answered] }
-      Opened: {}
-    inputs:
-      {
-        Sent: {},
-        Answered: { holds: { open: id } },
-        Moved: {},
-        Settled: {},
-        Ungranted: {},
-        Unseeded: {},
-      }
-    transitions:
-      Unopened:
-        {
-          Sent: [Wire, Unopened],
-          Moved: Unopened,
-          Settled: Opened,
-          Ungranted: Opened,
-          Unseeded: [Wire, Unopened],
-        }
-      Wire:
-        {
-          Answered: [Opened, Unopened, Wire],
-          Moved: Wire,
-          Settled: Wire,
-          Ungranted: Opened,
-          Unseeded: Wire,
-        }
-      Opened:
-        {
-          Sent: [Wire, Unopened],
-          Moved: Unopened,
-          Settled: Opened,
-          Ungranted: Opened,
-          Unseeded: [Wire, Opened],
-        }
-
 Link:
   rule: >-
     The session's link is down, holding why (nothing asked for it yet, a failure the reconnect clock

@@ -205,7 +205,6 @@ pub struct EmbeddedStore {
     clock: Guarded<Clock>,
     replica_id: Guarded<Option<crate::Replica>>,
     acks: Guarded<Vec<(String, String)>>,
-    fields: Guarded<fields::Residents>,
     held: Guarded<held::Holds>,
     /// docs/spec/sync/peers.yaml, Room
     rooms: Guarded<order::Orders>,
@@ -213,17 +212,6 @@ pub struct EmbeddedStore {
     spare: Guarded<run::Spare>,
     names: Guarded<value::Names>,
     met: AtomicU64,
-    /// docs/spec/fields/log.yaml, Lapsed
-    let_go: AtomicU64,
-    /// docs/spec/fields/log.yaml, Flipped
-    flipped: AtomicU64,
-    /// docs/spec/fields/log.yaml, Born
-    sown: AtomicU64,
-    /// docs/spec/mutations/online.yaml, Barrier
-    owed: AtomicU64,
-    rendered: AtomicU64,
-    replayed: AtomicU64,
-    retried: AtomicU64,
     #[cfg(feature = "counters")]
     writers: AtomicU64,
     stages: Guarded<content::Stages>,

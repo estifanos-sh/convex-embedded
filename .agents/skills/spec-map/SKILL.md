@@ -117,9 +117,9 @@ Rules:
 
 ### Device store and replication: `crates/storage/`, `crates/remote/`, `crates/lsm/`
 
-- `crates/storage/src/fields/` (`kinds.rs`, `meta.rs`, `names.rs`, `renames.rs`) and `crates/storage/src/store/fields`:
-  `docs/spec/fields/base.yaml` (Device), `docs/spec/fields/log.yaml`, `docs/spec/storage/fields/cost.md` (the log, a resident
-  fold, a reopen), `docs/spec/sync/reclaim.yaml` (reclaim).
+- `crates/storage/src/fields/` (`kinds.rs`, `meta.rs`) and `crates/storage/src/store/fields`:
+  `docs/spec/fields/base.yaml` (Device), `docs/spec/fields/disclosure.yaml`, `docs/spec/storage/fields/cost.md`,
+  `docs/spec/sync/reclaim.yaml` (reclaim).
 - `crates/storage/src/store/search.rs`, `store/gate.rs`: `docs/spec/search/` (ranking, consistency, cost, text). `store/documents.rs`:
   `docs/spec/mutations/commit/timestamps.yaml`. `store/replica.rs`: `docs/spec/sync/reclaim.yaml`, `docs/spec/fields/ids.yaml`
   (Root). `store/revision.rs`:
@@ -130,8 +130,7 @@ Rules:
 - `crates/storage/src/query/`: `docs/engineering/shape.yaml` (Filter), `docs/spec/search/rank.yaml`.
 - `crates/remote/src/driver/dispatch.rs`, `settle.rs`, `backlog.rs` and `crates/remote/src/push.rs`: `docs/spec/sync/push.yaml`,
   `docs/spec/mutations/admission.yaml`, `docs/spec/sync/reclaim.yaml`. `rows.rs`, `scope.rs`, `subscription.rs` and `crates/remote/src/page.rs`:
-  `docs/spec/sync/pages.yaml`. `feeds.rs`: `docs/spec/fields/log.yaml`,
-  `docs/spec/fields/disclosure.yaml` (capabilities). `uploads.rs`, `downloads.rs`, `crates/remote/src/upload.rs`:
+  `docs/spec/sync/pages.yaml`. `uploads.rs`, `downloads.rs`, `crates/remote/src/upload.rs`:
   `docs/spec/files/upload.yaml`, `docs/spec/files/hosted.yaml`. `session.rs`, `crates/remote/src/store.rs`: `docs/spec/sync/auth/` (sessions, the partition fence in `remote/src/store.rs`; `claims.rs`, the provider that holds the session),
   `docs/spec/sync/frames.yaml`.
 - `crates/lsm/`: `docs/spec/storage/maintenance.md`, `segments.md`, `arenas.md`, `durability.md`.

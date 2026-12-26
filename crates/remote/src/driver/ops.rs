@@ -25,8 +25,6 @@ pub(crate) enum Waiter {
     Page,
     /// docs/spec/sync/remote.yaml, Tabled
     Open { open: u64 },
-    /// docs/spec/fields/log.yaml, Seeded
-    Seed { open: u32 },
     /// docs/spec/sync/remote.yaml, Tabled
     Upload,
     /// docs/spec/sync/remote.yaml, Tabled
@@ -452,9 +450,7 @@ impl Operations {
     pub(crate) fn lanes(&self) -> impl Iterator<Item = (SessionRequestSeqNumber, &Waiter)> + '_ {
         self.mutations
             .iter()
-            .filter(|(_, waiter)| {
-                matches!(waiter, Waiter::Push | Waiter::Upload | Waiter::Seed { .. })
-            })
+            .filter(|(_, waiter)| matches!(waiter, Waiter::Push | Waiter::Upload))
             .map(|(request, waiter)| (*request, waiter))
     }
 

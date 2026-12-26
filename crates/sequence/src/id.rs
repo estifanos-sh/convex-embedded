@@ -202,9 +202,4 @@ impl Id {
             clock: self.clock + u64::from(by),
         }
     }
-
-    #[must_use]
-    pub fn precedes(&self, next: &Self) -> bool {
-        self.writer == next.writer && self.clock + 1 == next.clock
-    }
 }

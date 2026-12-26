@@ -1,6 +1,6 @@
 [package]
 name = "bench-merge"
-description = "The merge race, never shipped: the chunk core and the fold, their laws and their TypeScript port's parity, and the engine's cost laws"
+description = "The merge race, never shipped: the chunk core, its laws and their TypeScript port's parity, and the engine's cost laws"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

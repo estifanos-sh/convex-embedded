@@ -173,20 +173,12 @@ impl EmbeddedStore {
                 clock: Guarded::new(Clock::new(now)),
                 replica_id: Guarded::new(None),
                 acks: Guarded::new(Vec::new()),
-                fields: Guarded::new(super::fields::Residents::default()),
                 rooms: Guarded::new(super::order::Orders::default()),
                 held: Guarded::new(super::held::Holds::default()),
                 run: Guarded::new(None),
                 spare: Guarded::new(super::run::Spare::default()),
                 names: Guarded::new(value::Names::default()),
                 met: super::AtomicU64::new(0),
-                let_go: super::AtomicU64::new(0),
-                flipped: super::AtomicU64::new(0),
-                sown: super::AtomicU64::new(0),
-                owed: super::AtomicU64::new(0),
-                rendered: super::AtomicU64::new(0),
-                replayed: super::AtomicU64::new(0),
-                retried: super::AtomicU64::new(0),
                 #[cfg(feature = "counters")]
                 writers: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),
@@ -482,7 +474,6 @@ impl EmbeddedStore {
 
     /// docs/spec/sync/auth/partitions.yaml, Clear
     pub(super) fn partition_forget(&self) {
-        self.fields.lock().forget();
         *self.held.lock() = super::held::Holds::default();
         self.rowed.write(None);
         self.lease.write(self.entropy.lock().uuid());
@@ -674,7 +665,6 @@ impl Txn<'_> {
             }
         }
         *self.store().replica_id.lock() = None;
-        self.fields_forget();
         self.store().reset_commit_seq_cache(0);
         Ok(())
     }
@@ -824,12 +814,10 @@ impl Txn<'_> {
 
     /// docs/spec/storage/durability.md, Cached
     pub(super) fn rolled_back(&self) {
-        self.fields_forget();
         self.filed.take();
         self.store().rowed.write(None);
         self.store().held.lock().undo(None);
         self.store().rooms.lock().undo(0);
-        self.store().fields.lock().roomed.undo(0);
     }
 
     pub(super) fn reset_candidate_projection(
@@ -1014,7 +1002,6 @@ impl Txn<'_> {
         self.driver.commit()?;
         self.store().held.lock().committed();
         self.store().rooms.lock().committed();
-        self.store().fields.lock().roomed.committed();
         if let Some(reading) = unmarked {
             self.store().clock.lock().mark(reading);
         }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use value::{Object, Value};
 
-use super::fields::{Roomed, Stored};
+use super::fields::Stored;
 use super::origin::Projection;
 use super::{
     CommitOptions, CommitSource, DeleteIn, DocWrite, Rendered, RowKey, StorageError, Txn,
@@ -239,13 +239,11 @@ impl Txn<'_> {
         written: &mut Vec<RowKey>,
     ) -> Result<Rendered, StorageError> {
         let (table, id, cells) = (&*render.table, &*render.id, &render.cells);
-        let mut logged: Vec<Roomed<'_>> = Vec::new();
         let mut held: Vec<(&str, &Shown)> = Vec::new();
         let mut own = &Shown::Landed;
         let mut plain: Vec<(&str, &Shown)> = Vec::new();
         for (field, shown) in cells {
             match shown {
-                Shown::Logged { rows, taken } => logged.push((field, rows, taken)),
                 Shown::Held { .. } => held.push((field, shown)),
                 _ if field.is_empty() => own = shown,
                 _ => plain.push((field, shown)),
@@ -253,7 +251,7 @@ impl Txn<'_> {
         }
         let layered = !matches!(own, Shown::Landed)
             || plain.iter().any(|(_, shown)| match shown {
-                Shown::Landed | Shown::Logged { .. } | Shown::Held { .. } => false,
+                Shown::Landed | Shown::Held { .. } => false,
                 Shown::Summed(sum) => *sum != 0,
                 Shown::Value(_) | Shown::Deleted | Shown::Withheld => true,
             });
@@ -295,11 +293,9 @@ impl Txn<'_> {
             ..Rendered::default()
         };
         // docs/spec/sync/pages.yaml, Rewritten
-        let placed = cells.iter().any(|(_, shown)| match shown {
-            Shown::Held { placed, .. } => !placed.is_empty(),
-            Shown::Logged { rows, .. } => !rows.is_empty(),
-            _ => false,
-        });
+        let placed = cells
+            .iter()
+            .any(|(_, shown)| matches!(shown, Shown::Held { placed, .. } if !placed.is_empty()));
         let switched = projection
             .as_ref()
             .is_some_and(|projection| projection.standing.switched);
@@ -307,7 +303,6 @@ impl Txn<'_> {
             self.remote_row_unprint(table, id, &mut rendered.unprinted)?;
         }
         if !present {
-            self.fields_hidden((table, id), &logged)?;
             return Ok(rendered);
         }
         for (field, shown) in held {
@@ -330,9 +325,6 @@ impl Txn<'_> {
                     rendered.unlanded.push((table.to_owned(), id.to_owned()));
                 }
             }
-        }
-        if !logged.is_empty() {
-            rendered.moved |= self.fields_logged((table, id), &logged, inserted)?;
         }
         Ok(rendered)
     }
@@ -799,7 +791,10 @@ fn collaborative(
         None if inserted => {
             for (def, kind) in kinds.iter().zip(&runtime.kinds) {
                 if !def.optional && !fields.contains_key(&def.field) {
-                    fields.insert(def.field.as_str(), super::fields::empty(kind)?);
+                    fields.insert(
+                        def.field.as_str(),
+                        crate::held::Field::seed(kind, None)?.read()?,
+                    );
                 }
             }
         }

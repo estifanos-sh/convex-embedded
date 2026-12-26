@@ -65,18 +65,6 @@ Tail:
       principles.Cost,
     ]
 
-Walked:
-  rule: >-
-    A tail read is metered by Convex's limits alone, the fields sharing them as Tail says, so it is
-    never refused for its tails: a field it could not read answers its cursor and `more` unread and
-    stays `behind`. A tail of `more` is read again once, for the `behind` it leaves, and the
-    read stands, as any read does, until what it read changes: nothing spins and nothing times out.
-    A run the deployment fails is reported with its typed code and stands, as Convex's client keeps
-    a failed query, until it runs again.
-    Reads stay the deployment's copy and no write is lost, a device's write of the field merging at
-    the deployment on its push (fields/merge.yaml, Head).
-  from: [Tail, principles.Convex, principles.Events, principles.NoLoss]
-
 CapabilityRefused:
   rule: >-
     A field an `open` names under no capability, or another caller's or field's, is refused

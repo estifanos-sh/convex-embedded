@@ -160,18 +160,6 @@ Ready:
     cannot fold, are refused `EMBEDDED_INVARIANT`, never queued behind.
   from: [Fold, Replaced, principles.Typed]
 
-Withheld:
-  rule: >-
-    A held row out of the fold holds out with it its writer's later held rows and every held row
-    whose frontier names it, with what depends on them, so a fold never holds a row whose frontier
-    names a row it lacks; a row naming a withheld row is ready, and held out with it. A record is
-    held out of every field of its row it wrote at once, at its one place (Cut). A counter spent, or at or below one a settled or applied row's frontier
-    names, holds out nothing, for the deployment has folded or spent it, and a row of its reader's
-    own writer is never held out by another: its author saw the fold without that row, and the
-    deployment spends what it names before holding it. A withheld row returns, in the order rows
-    were held, once the row that held it out returns, is spent or is answered.
-  from: [Fold, Ready, Dependents, Unheld]
-
 Filter:
   rule: >-
     A view at frontier F is the fold filtered to the rows F names and the row being read or
@@ -224,16 +212,6 @@ Replaced:
     alone; the fold of what is committed is one value, and a device with no such row holds what it
     would hold had it held its rows afresh.
   from: [Dependents, Answered, Fold]
-
-Rigid:
-  rule: >-
-    A replaced row's insert that moves takes what stands on it through anchors along, so the items
-    beneath it keep their order among themselves. A held delete or mark of another row whose two
-    ends stand beneath one such moved insert, or beneath one held run that does not move, encloses
-    the same items after the move, and keeps its covers on them rather than leaving and returning,
-    unless a moved insert's anchor before or after the move stands beneath that same insert or run,
-    or a held row outside the move stands on an unchanged insert of the replaced row there.
-  from: [Replaced, fields/conflicts.Seat]
 
 Answered:
   rule: >-

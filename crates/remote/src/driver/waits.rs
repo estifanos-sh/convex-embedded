@@ -11,18 +11,11 @@ use crate::sync::Timestamp;
 pub(super) enum Home {
     #[default]
     Awake,
-    Lingers(Check),
+    Lingers,
     /// docs/spec/storage/durability.md, Cached
     Dormant {
         unread: bool,
     },
-}
-
-/// docs/spec/sync/pages.yaml, Closed
-#[derive(Debug)]
-pub(super) enum Check {
-    Unread,
-    Listed(BTreeSet<String>),
 }
 
 /// docs/spec/sync/remote.yaml, Watched
@@ -195,8 +188,8 @@ impl Waits {
     fn dues(&self) -> [Option<Due>; DUES] {
         let home = match self.home {
             Home::Dormant { .. } => Some(Due::Dormant),
-            Home::Lingers(Check::Unread) => Some(Due::Unsettled),
-            Home::Awake | Home::Lingers(Check::Listed(_)) => None,
+            Home::Lingers => Some(Due::Unsettled),
+            Home::Awake => None,
         };
         let owed = self.watch.owes().then_some(Due::Owed);
         let close = matches!(self.watch, Watch::Renew(_) | Watch::Close(_)).then_some(Due::Close);

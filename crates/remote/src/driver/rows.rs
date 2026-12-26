@@ -17,7 +17,7 @@ use super::{
     scope::{Key, Scope},
     session::Session,
     subscription::{PendingRemoteWrite, PullLane, RemoteWrite, Settle, WriteQueue},
-    waits::{Check, Confirm, Due, Home, Index, Look, Waits, Watch},
+    waits::{Confirm, Due, Home, Index, Look, Waits, Watch},
     woken::Woken,
 };
 use storage::Namer;
@@ -42,7 +42,6 @@ pub(crate) const FENCE: &str = PAGE_KEY;
 /// docs/spec/sync/remote.yaml, Refusals
 const ORPHAN_KEY: &str = "orphan:";
 /// docs/spec/fields/feeds.yaml, Tail
-const TAIL_KEY: &str = "tail:";
 /// docs/spec/sync/remote.yaml, Positioned
 const SEGMENT: usize = 4;
 const FIRST: &str = "0000";
@@ -180,8 +179,6 @@ pub(crate) struct HeldPage {
     /// docs/spec/sync/pages.yaml, Owed
     owed: bool,
     again: Option<Box<Again>>,
-    /// docs/spec/fields/feeds.yaml, Durable
-    handed: Option<i64>,
     stage: Staged,
     /// docs/spec/sync/remote.yaml, Restored
     landed: bool,
@@ -560,7 +557,6 @@ impl HeldPage {
             part: page.part.map(String::into_boxed_str),
             owed: page.owed,
             again: None,
-            handed: None,
             stage: if page.answered {
                 Staged::Settled
             } else {
@@ -640,7 +636,6 @@ impl HeldPage {
             part: self.part.clone(),
             owed: false,
             again: None,
-            handed: None,
             stage: Staged::Asked,
             landed: false,
             pace: Pace::Current,
@@ -714,7 +709,6 @@ impl HeldPage {
         std::mem::replace(&mut self.prints, prints).release(names);
         self.owed = false;
         self.again = None;
-        self.handed = page.up_to;
         let result = page.result.take();
         self.answer(names, result.as_ref());
         result
@@ -737,7 +731,6 @@ impl HeldPage {
             prints: self.prints.fork(names),
             owed: self.owed,
             again: self.again.clone(),
-            handed: self.handed,
             stage: self.stage.fork(names),
             landed: self.landed,
             pace: self.pace,
@@ -1279,12 +1272,6 @@ pub(crate) struct RowsLane {
     pub pages: BTreeMap<Arc<str>, Box<HeldPage>>,
     /// docs/spec/sync/peers.yaml, Landed
     roomed: Vec<(String, String, Vec<u8>)>,
-    /// docs/spec/fields/feeds.yaml, Tail
-    pub tails: super::tails::Tails,
-    /// docs/spec/fields/feeds.yaml, Tail
-    retails: BTreeSet<Arc<str>>,
-    /// docs/spec/fields/feeds.yaml, Unrevoked, Durable
-    pub ungranted: super::tails::Ungranted,
     /// docs/spec/sync/remote.yaml, Positioned
     entries: BTreeMap<(Key, Box<str>), Arc<str>>,
     restored: bool,
@@ -1411,7 +1398,7 @@ impl RowsLane {
 
     fn lingers(&self, page_id: &str) -> bool {
         self.waits(page_id)
-            .is_some_and(|waits| matches!(waits.home, Home::Lingers(_)))
+            .is_some_and(|waits| matches!(waits.home, Home::Lingers))
     }
 
     fn owes_watch(&self, page_id: &str) -> bool {
@@ -1556,7 +1543,7 @@ impl RowsLane {
             Arc::clone(&page_id),
         );
         let dormant =
-            !self.subscribed.contains(&page.scope) && !matches!(page.waits.home, Home::Lingers(_));
+            !self.subscribed.contains(&page.scope) && !matches!(page.waits.home, Home::Lingers);
         let slept = matches!(page.waits.home, Home::Dormant { .. });
         let woke = !dormant && slept;
         if dormant {
@@ -1567,9 +1554,7 @@ impl RowsLane {
             self.woken.stir();
         } else if woke {
             page.waits.home = Home::Awake;
-            self.tails.relist(&page_id);
         }
-        self.retails.insert(Arc::clone(&page_id));
         if !page.stage.answered() && !dormant {
             self.pendings
                 .insert((page.function().to_owned(), Arc::clone(&page_id)));
@@ -1837,8 +1822,6 @@ impl RowsLane {
         self.tally(std::mem::take(&mut held.landed), false);
         self.recount(page_id, held.currency, Currency::Unread);
         held.currency = Currency::Unread;
-        self.tails.left(page_id);
-        self.retails.insert(Arc::clone(page_id));
         self.unfile(held.result_key(), page_id);
         let refused = held.waits.refusing.is_some();
         self.index
@@ -1883,12 +1866,11 @@ impl RowsLane {
         // docs/spec/storage/durability.md, Cached
         let mut pages = Vec::new();
         for (_, page_id) in self.entry_pages(key) {
-            let disclosed =
-                if self.asks_again(page_id) || self.answering(session, names, page_id)? {
-                    None
-                } else {
-                    Some(Self::disclosed(session, page_id)?)
-                };
+            let disclosed = if self.asks_again(page_id) {
+                None
+            } else {
+                Some(Self::disclosed(session, page_id)?)
+            };
             pages.push((Arc::clone(page_id), disclosed));
         }
         self.subscribed.remove(key);
@@ -1936,9 +1918,7 @@ impl RowsLane {
         if let Some(mut page) = self.forget(page_id) {
             page.landed = true;
             self.hold(names, Arc::clone(page_id), page);
-            self.tails.relist(page_id);
             behind.moved.extend(disclosed);
-            self.retails.insert(Arc::clone(page_id));
         }
     }
 
@@ -1959,7 +1939,7 @@ impl RowsLane {
             self.seats.unseat(page_id);
         }
         self.turn(page_id, &mut |waits| {
-            waits.home = Home::Lingers(Check::Unread);
+            waits.home = Home::Lingers;
         });
     }
 
@@ -2269,7 +2249,7 @@ impl RowsLane {
             .collect::<Vec<_>>();
         for page_id in pages {
             self.turn(&page_id, &mut |waits| {
-                if matches!(waits.home, Home::Lingers(_)) {
+                if matches!(waits.home, Home::Lingers) {
                     waits.home = Home::Awake;
                 }
             });
@@ -2532,21 +2512,9 @@ impl RowsLane {
         if self.restored {
             return Ok(());
         }
-        let (held, keys, pending) = session.store.step(Partition, |store| {
+        let (held, keys) = session.store.step(Partition, |store| {
             let remote = store.remote();
-            let fields = store.fields();
-            let mut pending = BTreeSet::new();
-            for follow in fields.followed()? {
-                let place = (follow.table, follow.row, follow.field);
-                if fields.pending(&place)? {
-                    pending.extend(fields.disclosers(&place.0, &place.1)?);
-                }
-            }
-            Ok((
-                remote.held().list()?,
-                remote.subscription().list()?,
-                pending,
-            ))
+            Ok((remote.held().list()?, remote.subscription().list()?))
         })?;
         for page in held {
             let Some(page_id) = Self::page_id(&page.subscription) else {
@@ -2559,22 +2527,19 @@ impl RowsLane {
             };
             let page_id = Arc::<str>::from(page_id);
             let subscribed = self.subscribed.contains(&scope);
-            let lingers = pending.contains(&page.subscription) && !subscribed;
             if !self.standings.contains_key(&scope) && subscribed {
                 self.superseded.push(page.subscription);
                 continue;
             }
             self.land(&page_id, true);
-            let prints = if lingers || subscribed {
+            let prints = if subscribed {
                 Self::stored_prints(session, &page_id)?
             } else {
                 Arc::from([])
             };
             let mut page = HeldPage::stored(names, page, &prints, scope);
             page.landed = true;
-            page.waits.home = if lingers {
-                Home::Lingers(Check::Unread)
-            } else if subscribed {
+            page.waits.home = if subscribed {
                 Home::Awake
             } else {
                 Home::Dormant { unread: true }
@@ -2789,9 +2754,6 @@ impl RowsLane {
             before.release(names);
         }
         self.stood(page_id, read_at);
-        if newest {
-            self.retails.insert(Arc::clone(page_id));
-        }
     }
 
     /// docs/spec/queries/watches.yaml, Rewritten
@@ -2859,10 +2821,6 @@ impl RowsLane {
         }
         let id = self.page_key(page_id);
         self.recount(&id, before, after);
-        // docs/spec/sync/pages.yaml, `CatchUp`
-        if !before.current() && after.current() {
-            self.tails.relist(page_id);
-        }
     }
 
     /// docs/spec/sync/remote.yaml, Watched
@@ -2981,9 +2939,6 @@ impl RowsLane {
                 waits.watch = Watch::None;
             });
         }
-        self.tails.clear(session);
-        self.retails.clear();
-        self.ungranted.clear();
         for failing in std::mem::take(&mut self.failing).into_values() {
             session.base.unsubscribe(failing.subscriber);
         }
@@ -3140,12 +3095,6 @@ impl RowsLane {
             && self.repinning.is_empty()
             && self.landed == self.pages.len()
             && !self.unobserved(session)
-    }
-
-    /// docs/spec/queries/pagination.yaml, Complete
-    #[must_use]
-    pub(crate) fn quiet(&self, session: &Session) -> bool {
-        self.releasable(session) && !self.asking_again(session)
     }
 
     /// docs/spec/sync/pages.yaml, Restated
@@ -3515,7 +3464,6 @@ impl RowsLane {
             part: None,
             owed: false,
             again: None,
-            handed: None,
             stage: Staged::Asked,
             landed: false,
             pace: Pace::Current,
@@ -3603,7 +3551,6 @@ impl RowsLane {
         self.changed(session);
         self.stands_again(session);
         // docs/spec/storage/durability.md, Cached
-        self.tail_answers(session, names, pulls, tick)?;
         let ((watched, results), fault) = self.watch_answers(session, names);
         let answered = !watched.is_empty();
         if answered {
@@ -4206,7 +4153,7 @@ impl RowsLane {
                 continue;
             }
             if answer.page_id() != page_id && self.lingers(page_id) {
-                page.waits.home = Home::Lingers(Check::Unread);
+                page.waits.home = Home::Lingers;
             }
             owned.push((answer, page));
         }
@@ -4383,8 +4330,7 @@ impl RowsLane {
 
     /// docs/spec/sync/remote.yaml, Watched
     fn watched(&mut self, session: &mut Session, names: &mut dyn Namer) -> RemoteResult<bool> {
-        let mut changed = !self.retails.is_empty();
-        self.retailed(session, names)?;
+        let mut changed = false;
         let mut ended = self
             .index
             .of(Due::Close)
@@ -4467,93 +4413,6 @@ impl RowsLane {
         }));
     }
 
-    /// docs/spec/fields/feeds.yaml, Tail
-    fn retailed(&mut self, session: &mut Session, names: &dyn Namer) -> RemoteResult<()> {
-        while let Some(page_id) = self.retails.first().cloned() {
-            match self.pages.get(&page_id) {
-                Some(page) if !self.sleeps(&page_id) => {
-                    self.tails
-                        .tail(session, &page_id, &page.prints.spell(names)?)?;
-                }
-                _ => self.tails.close(session, &page_id),
-            }
-            self.retails.remove(&page_id);
-        }
-        Ok(())
-    }
-
-    /// docs/spec/fields/feeds.yaml, Tail, Walked, Unrevoked
-    fn tail_answers(
-        &mut self,
-        session: &mut Session,
-        names: &mut dyn Namer,
-        pulls: &mut PullLane,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<()> {
-        self.tails.answer(session, tick)?;
-        while let Some(refused) = self.tails.refused.front() {
-            let (cap, up_to) = &refused.grant;
-            let unprinted = session.store.step(Partition, |store| {
-                Ok(store
-                    .fields()
-                    .ungrant(&refused.place, Some((cap, *up_to)))?)
-            })?;
-            let Some(refused) = self.tails.refused.pop_front() else {
-                break;
-            };
-            tick.notice(RemoteMutationCause::new(
-                Some("EMBEDDED_INVALID_ARGUMENT"),
-                refused.refusal,
-            ));
-            self.unprint(names, &unprinted);
-            self.retails.extend(self.tails.naming(&refused.place));
-            self.ungranted.insert(refused.place, refused.grant);
-        }
-        while let Some((page_id, tails)) = self.tails.landed.pop_front() {
-            let (tails, again) = self.tails.taken(&page_id, tails);
-            if tails.is_empty() {
-                continue;
-            }
-            let key = format!("{TAIL_KEY}{page_id}");
-            let (mut write, _) = PullLane::prepare_page(
-                session,
-                Self::empty(None),
-                &key,
-                storage::Membership::Whole(Arc::from([])),
-            )?;
-            write.kept = true;
-            write.tails = tails;
-            self.queue(
-                names,
-                pulls,
-                PendingRemoteWrite {
-                    subscription: key,
-                    write: RemoteWrite::Tail {
-                        page_id,
-                        write: Box::new(write),
-                        again,
-                    },
-                },
-            );
-        }
-        Ok(())
-    }
-
-    /// docs/spec/fields/feeds.yaml, Walked
-    pub(crate) fn tail_landed(
-        &mut self,
-        session: &mut Session,
-        names: &mut dyn Namer,
-        page_id: Arc<str>,
-        again: &BTreeSet<String>,
-    ) -> RemoteResult<()> {
-        if !again.is_empty() {
-            self.tails.close(session, &page_id);
-            self.retails.insert(page_id);
-        }
-        self.retailed(session, names)
-    }
-
     #[cfg(feature = "counters")]
     pub(crate) fn stall(&self, session: &Session) -> String {
         self.pages
@@ -4564,7 +4423,7 @@ impl RowsLane {
                     concat!(
                         "{} fresh={} live={} part={} dormant={} subscribed={} watched={} ",
                         "answered={} names={} lingering={} unwatched={} ",
-                        "unheld={} named={:?}"
+                        "unheld={}"
                     ),
                     page,
                     held.stage.waits(),
@@ -4582,78 +4441,10 @@ impl RowsLane {
                     self.lingers(page),
                     held.waits.watch.owes(),
                     matches!(held.waits.watch, Watch::Renew(_) | Watch::Close(_)),
-                    self.tails.named(page),
                 )
             })
-            .chain(std::iter::once(format!("tails: {}", self.tails.seen())))
             .collect::<Vec<_>>()
             .join("; ")
-    }
-
-    /// docs/spec/sync/pages.yaml, Closed
-    fn answering(&self, session: &Session, names: &dyn Namer, page_id: &str) -> RemoteResult<bool> {
-        match self.pages.get(page_id) {
-            Some(page) => {
-                Ok(!Self::pending_fields(session, &page.prints.spell(names)?)?.is_empty())
-            }
-            None => Ok(false),
-        }
-    }
-
-    fn pending_fields(
-        session: &Session,
-        prints: &[storage::RemotePrint],
-    ) -> RemoteResult<BTreeSet<String>> {
-        let rows = prints
-            .iter()
-            .map(|print| (&*print.table, &*print.id))
-            .collect::<Vec<_>>();
-        session.store.step(Partition, |store| {
-            Ok(store
-                .fields()
-                .follows(&rows)?
-                .into_iter()
-                .filter(|field| field.pending)
-                .map(|field| field.reference)
-                .collect())
-        })
-    }
-
-    /// docs/spec/fields/feeds.yaml, Tail; docs/spec/sync/pages.yaml, Closed
-    pub(crate) fn followed(
-        &mut self,
-        session: &mut Session,
-        names: &mut dyn Namer,
-        keys: &[String],
-    ) -> RemoteResult<()> {
-        let mut any = false;
-        for key in keys {
-            let Some(page_id) = Self::page_id(key).map(|id| self.page_key(id)) else {
-                continue;
-            };
-            if !self.pages.contains_key(&page_id) {
-                continue;
-            }
-            if self.sleeps(&page_id) {
-                if self.unread_prints(&page_id) {
-                    let prints = Self::stored_prints(session, &page_id)?;
-                    if Self::pending_fields(session, &prints)?.is_empty() {
-                        continue;
-                    }
-                    self.load(names, &page_id, &prints);
-                } else if !self.answering(session, names, &page_id)? {
-                    continue;
-                }
-                self.rouse_page(&page_id);
-                self.turn(&page_id, &mut |waits| waits.watch.owe());
-            }
-            self.retails.insert(page_id);
-            any = true;
-        }
-        if any {
-            self.watched(session, names)?;
-        }
-        Ok(())
     }
 
     /// docs/spec/sync/pages.yaml, Closed
@@ -4689,7 +4480,6 @@ impl RowsLane {
             if self.sleeps(&page_id) {
                 self.reload(session, names, &page_id)?;
                 self.rouse_page(&page_id);
-                self.retails.insert(Arc::clone(&page_id));
             }
             let again = Obligation::Named(page_id);
             self.ledger.end(&again);
@@ -4760,101 +4550,35 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/pages.yaml, Closed
-    fn unkept(
-        &mut self,
-        session: &Session,
-        names: &dyn Namer,
-        ready: &mut BTreeSet<Arc<str>>,
-    ) -> RemoteResult<()> {
-        let unsettled: Vec<_> = self.index.of(Due::Unsettled).map(Arc::clone).collect();
-        for page_id in unsettled {
-            let Some(page) = self.pages.get(&page_id) else {
-                continue;
-            };
-            if page.again.is_some()
-                || (matches!(page.seam, Some(Value::Object(_))) && page.waits.watch.owes())
-            {
-                continue;
-            }
-            let pending = Self::pending_fields(session, &page.prints.spell(names)?)?;
-            if pending.is_empty() {
-                ready.insert(page_id);
-            } else {
-                let mut pending = Some(pending);
-                self.turn(&page_id, &mut |waits| {
-                    if let Some(pending) = pending.take() {
-                        waits.home = Home::Lingers(Check::Listed(pending));
-                    }
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// docs/spec/sync/pages.yaml, Closed
     pub(crate) fn unlinger(
         &mut self,
         session: &mut Session,
         names: &mut dyn Namer,
         behind: &mut super::held::Paged,
-        moved: &[(String, String, String)],
     ) -> RemoteResult<()> {
-        for page in self.tails.renamed() {
-            if self.lingers(&page) {
-                self.turn(&page, &mut |waits| {
-                    waits.home = Home::Lingers(Check::Unread);
-                });
-            }
-        }
-        let asked = moved
-            .iter()
-            .filter(|place| self.tails.naming_place(place).is_some())
-            .collect::<Vec<_>>();
-        let mut ready = BTreeSet::new();
-        if !asked.is_empty() {
-            let pending = session.store.step(Partition, |store| {
-                let fields = store.fields();
-                let mut pending = Vec::with_capacity(asked.len());
-                for place in &asked {
-                    pending.push(fields.pending(place)?);
-                }
-                Ok(pending)
-            })?;
-            for (place, owes) in asked.into_iter().zip(pending) {
-                let Some((reference, pages)) = self.tails.naming_place(place) else {
-                    continue;
-                };
-                for page in pages {
-                    let Some(Home::Lingers(Check::Listed(pending))) =
-                        self.pages.get_mut(page).map(|page| &mut page.waits.home)
-                    else {
-                        continue;
-                    };
-                    if owes {
-                        pending.insert(reference.to_owned());
-                    } else {
-                        pending.remove(reference);
-                        if pending.is_empty() {
-                            ready.insert(Arc::clone(page));
-                        }
-                    }
-                }
-            }
-        }
-        self.unkept(session, names, &mut ready)?;
+        let ready: BTreeSet<Arc<str>> = self
+            .index
+            .of(Due::Unsettled)
+            .filter(|page_id| {
+                self.pages.get(*page_id).is_some_and(|page| {
+                    page.again.is_none()
+                        && !(matches!(page.seam, Some(Value::Object(_))) && page.waits.watch.owes())
+                })
+            })
+            .map(Arc::clone)
+            .collect();
         let mut slept = false;
         for page_id in ready {
-            if self.waits(&page_id).is_none_or(|waits| match &waits.home {
-                Home::Lingers(Check::Listed(pending)) => !pending.is_empty(),
-                Home::Lingers(Check::Unread) => false,
-                Home::Awake | Home::Dormant { .. } => true,
-            }) {
+            if self
+                .waits(&page_id)
+                .is_none_or(|waits| !matches!(waits.home, Home::Lingers))
+            {
                 continue;
             }
             // docs/spec/sync/driver.yaml, Heard
             if self.asks_again(&page_id) {
                 self.turn(&page_id, &mut |waits| {
-                    waits.home = Home::Lingers(Check::Unread);
+                    waits.home = Home::Lingers;
                 });
                 continue;
             }
@@ -4866,97 +4590,6 @@ impl RowsLane {
             self.watched(session, names)?;
         }
         Ok(())
-    }
-
-    /// docs/spec/fields/log.yaml, Reread
-    pub(crate) fn owed_field(
-        &mut self,
-        session: &mut Session,
-        names: &mut dyn Namer,
-        place: &(String, String, String),
-    ) -> RemoteResult<()> {
-        let pages = self.tails.naming(place);
-        if pages.is_empty() {
-            return Ok(());
-        }
-        self.retails.extend(pages);
-        self.watched(session, names)?;
-        Ok(())
-    }
-
-    /// docs/spec/fields/feeds.yaml, Tail
-    pub(crate) fn unpark(
-        &mut self,
-        session: &mut Session,
-        names: &mut dyn Namer,
-    ) -> RemoteResult<()> {
-        let pages = self.tails.unpark();
-        if pages.is_empty() {
-            return Ok(());
-        }
-        for page_id in &pages {
-            self.tails.close(session, page_id);
-        }
-        self.retails.extend(pages);
-        self.watched(session, names)?;
-        Ok(())
-    }
-
-    /// docs/spec/fields/feeds.yaml, Unrevoked, Durable
-    pub(crate) fn reask(
-        &mut self,
-        session: &mut Session,
-        names: &mut dyn Namer,
-    ) -> RemoteResult<()> {
-        if self.ungranted.is_empty() {
-            return Ok(());
-        }
-        let rows = session.store.step(Partition, |store| {
-            let fields = store.fields();
-            let mut rows: BTreeMap<(String, String), i64> = BTreeMap::new();
-            for ((table, row, field), grant) in &self.ungranted {
-                if fields
-                    .read_grant(table, row, field)?
-                    .is_none_or(|held| held == *grant)
-                {
-                    rows.entry((table.clone(), row.clone()))
-                        .and_modify(|oldest| *oldest = grant.1.min(*oldest))
-                        .or_insert(grant.1);
-                }
-            }
-            Ok(rows)
-        })?;
-        for (table, row) in rows.keys() {
-            let unprinted = session
-                .store
-                .step(Partition, |store| Ok(store.fields().unprint(table, row)?))?;
-            self.unprint(names, &unprinted);
-        }
-        let asks = session.store.step(Partition, |store| {
-            let fields = store.fields();
-            let mut asks: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-            for ((table, row), oldest) in &rows {
-                let newest = fields
-                    .disclosers(table, row)?
-                    .into_iter()
-                    .filter(|key| self.awake(key))
-                    .filter_map(|key| {
-                        let handed = self.pages.get(Self::page_id(&key)?)?.handed?;
-                        Some((handed, key))
-                    })
-                    .max();
-                if let Some((handed, key)) = newest
-                    && handed > *oldest
-                {
-                    asks.entry(key)
-                        .or_default()
-                        .push((table.clone(), fields.hosted(table, row)?));
-                }
-            }
-            Ok(asks)
-        })?;
-        self.ungranted.clear();
-        self.again(session, names, asks.into_iter().collect())
     }
 
     /// docs/spec/fields/log.yaml, Reread
@@ -5099,7 +4732,6 @@ impl RowsLane {
                         .file(id, &mut page.waits, &mut self.seats.unanswered);
                 }
             }
-            self.tails.changed(query);
         }
         self.seen = results.latest();
     }
@@ -5273,12 +4905,6 @@ impl RowsLane {
                 }
                 Effect::Held => {
                     self.clear_behind_page(page_id);
-                    // docs/spec/fields/feeds.yaml, Durable
-                    if let (Some(PageAnswer::Rows { page, .. }), Some(held)) =
-                        (answer.as_deref(), self.pages.get_mut(&**page_id))
-                    {
-                        held.handed = page.up_to;
-                    }
                     self.held(session, page_id, latest);
                     if self
                         .pages
@@ -6102,7 +5728,6 @@ impl RowsLane {
             files: Vec::new(),
             result: None,
             read_at,
-            up_to: None,
             seam: None,
         }
     }

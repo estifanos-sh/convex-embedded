@@ -213,7 +213,7 @@ impl Txn<'_> {
         })?;
         if let Some((id, field)) = lacking {
             self.fields_met();
-            return Err(super::fields::pending(table, &id, field));
+            return Err(super::held::pending(table, &id, field));
         }
         Ok(out)
     }

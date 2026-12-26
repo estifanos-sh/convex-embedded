@@ -143,7 +143,6 @@ pub struct Counts {
     pub rows: u64,
     pub cells: u64,
     pub offered: u64,
-    pub logged: u64,
 }
 
 /// docs/spec/sync/peers.yaml, Link, Room
@@ -570,7 +569,7 @@ impl Draft<'_> {
         }
         let rule = std::rc::Rc::clone(&self.rule);
         let resolve = |table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed());
-        let (mut walked, mut rows, mut cells, mut offered, mut logged) = (0, 0, 0, 0, 0);
+        let (mut walked, mut rows, mut cells, mut offered) = (0, 0, 0, 0);
         let renders = order.renders(
             (&self.tables, again),
             &|table, id, switched| match self.covers {
@@ -584,10 +583,8 @@ impl Draft<'_> {
                     rows += 1;
                     cells += u64::try_from(render.cells.len()).unwrap_or(u64::MAX);
                     for (_, cell) in &render.cells {
-                        match cell {
-                            storage::room::Shown::Held { placed, .. } => offered += placed.len(),
-                            storage::room::Shown::Logged { rows, .. } => logged += rows.len(),
-                            _ => {}
+                        if let storage::room::Shown::Held { placed, .. } = cell {
+                            offered += placed.len();
                         }
                     }
                 },
@@ -605,7 +602,6 @@ impl Draft<'_> {
         self.counts.rows += rows;
         self.counts.cells += cells;
         self.counts.offered += u64::try_from(offered).unwrap_or(u64::MAX);
-        self.counts.logged += u64::try_from(logged).unwrap_or(u64::MAX);
         let Some((rows, rendered)) = order.facts.render(&renders) else {
             return Moved::default();
         };

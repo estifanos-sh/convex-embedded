@@ -39,7 +39,7 @@ pub use contract::{
 };
 pub use driver::Fence;
 pub use error::{StorageError, panic_message};
-pub use fields::{Cursor, Fed, Follow, Followed, Move, Stand, Tail, TailRow, Unshown};
+pub use fields::Move;
 pub use keyspace::book::{Addresses, Member};
 #[cfg(feature = "counters")]
 pub use keyspace::documents::keyed;
@@ -293,9 +293,9 @@ pub use types::{
     HeldWritten, HostedFile, IdMap, IdMappingContent, IndexDef, JobCompletion, Lease, Locus,
     Membership, MergeFieldDef, MergeFieldKind, MigrationCandidate, MigrationStep, MutationRecord,
     MutationStatus, Name, Namer, Order, OriginCursor, Overlay, OverlayRow, Packed, Page,
-    PageLimits, PageRow, PageStand, PageTail, Paired, Pairs, Patched, PendingDownload,
-    PendingUpload, Plan, PlanAnswer, Queued, QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile,
-    RemoteFileState, RemoteHeldPage, RemoteHeldWrite, RemoteIdMap, RemoteMember, RemotePageAttempt,
+    PageLimits, PageRow, PageStand, Paired, Pairs, Patched, PendingDownload, PendingUpload, Plan,
+    PlanAnswer, Queued, QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile, RemoteFileState,
+    RemoteHeldPage, RemoteHeldWrite, RemoteIdMap, RemoteMember, RemotePageAttempt,
     RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
     RemotePrint, RemoteRevisionMap, RemoteRowTarget, RemoteScheduleMap, RemoteSettlementOutcome,
     RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, ResultParts, ResultRow,

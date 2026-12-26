@@ -109,7 +109,6 @@ impl Txn<'_> {
             fields.reclaimed = None;
             keys.field_replica_write(identity, &fields)
         })?;
-        self.store().fields.lock().clear();
         Ok(replica)
     }
 
@@ -186,16 +185,6 @@ impl Txn<'_> {
         }
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh, Sealed
-    pub(super) fn replica_named(&self, writer: &Writer) -> Result<Option<Replica>, StorageError> {
-        let Some(replica) = self.read_replica_for_identity(&self.identity_key.read())? else {
-            return Ok(None);
-        };
-        Ok(std::iter::once(replica.replica())
-            .chain(replica.retired.iter().map(Retired::replica))
-            .find(|each| each.writer() == *writer))
-    }
-
     pub(super) fn replica_writers(&self) -> Result<Vec<Writer>, StorageError> {
         #[cfg(feature = "counters")]
         self.store()
@@ -245,18 +234,9 @@ impl Txn<'_> {
         if sealed.is_empty() {
             return Ok(false);
         }
-        let holding = self.driver.keys(&mut |keys| {
-            let mut holding = keys.field_pending_writers(identity, &sealed)?;
-            let rest: Vec<Writer> = sealed
-                .iter()
-                .filter(|writer| !holding.contains(writer))
-                .copied()
-                .collect();
-            if !rest.is_empty() {
-                holding.extend(keys.held_writers(identity, &rest)?);
-            }
-            Ok(holding)
-        })?;
+        let holding = self
+            .driver
+            .keys(&mut |keys| keys.held_writers(identity, &sealed))?;
         let before = replica.retired.len();
         replica
             .retired

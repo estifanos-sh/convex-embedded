@@ -1,13 +1,13 @@
 //! docs/spec/sync/remote.yaml, Scoped, Staged
 
 use crate::store::Access::Partition;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use storage::AuthoritativeRow;
 
-use super::{RemoteSubscription, feeds::Feeds, scope::Scope, session::Session};
-use crate::{ChangedRow, RemoteError, RemoteResult, RemoteTick, TickEvent, pull, sync::Timestamp};
+use super::{RemoteSubscription, scope::Scope, session::Session};
+use crate::{RemoteError, RemoteResult, RemoteTick, TickEvent, pull, sync::Timestamp};
 
 pub(crate) struct PendingRemoteWrite {
     pub subscription: String,
@@ -22,13 +22,6 @@ pub(crate) enum RemoteWrite {
     },
     /// docs/spec/sync/remote.yaml, Staged
     Result(Box<storage::RemotePageWrite>),
-    /// docs/spec/fields/feeds.yaml, Walked
-    Tail {
-        page_id: Arc<str>,
-        write: Box<storage::RemotePageWrite>,
-        /// docs/spec/fields/feeds.yaml, Tail
-        again: BTreeSet<String>,
-    },
     SubscriptionDelete,
     /// docs/spec/sync/remote.yaml, Staged
     Supersede {
@@ -52,13 +45,6 @@ pub(crate) enum Written {
     /// docs/spec/sync/pages.yaml, Untaken
     Held(Result<Vec<Unit>, storage::StorageError>),
     Other(Result<Box<storage::RemotePageWriteResult>, storage::StorageError>),
-    /// docs/spec/fields/feeds.yaml, Walked
-    Tail {
-        page_id: Arc<str>,
-        /// docs/spec/fields/feeds.yaml, Tail
-        again: BTreeSet<String>,
-        written: Result<Box<storage::RemotePageWriteResult>, storage::StorageError>,
-    },
 }
 
 /// docs/spec/sync/remote.yaml, Staged
@@ -147,7 +133,6 @@ impl WriteQueue {
 pub(crate) struct PullLane {
     pub scope: Scope,
     pub writes: WriteQueue,
-    pub feeds: Feeds,
     /// docs/spec/sync/remote.yaml, Transited
     pub paged: super::held::Paged,
 }
@@ -207,7 +192,6 @@ impl PullLane {
             stands: false,
             observed: session.observed(),
             read_at: authoritative_at.map(i64::from),
-            tails: Vec::new(),
             landed,
             carried: Vec::new(),
         };
@@ -251,7 +235,7 @@ impl PullLane {
         };
         let result = match &pending.write {
             RemoteWrite::Held { .. } => return self.write_held(session),
-            RemoteWrite::Result(page) | RemoteWrite::Tail { write: page, .. } => session
+            RemoteWrite::Result(page) => session
                 .store
                 .step(Partition, |store| Ok(store.remote().page().write(&**page)))?,
             RemoteWrite::SubscriptionDelete => session.store.step(Partition, |store| {
@@ -273,22 +257,8 @@ impl PullLane {
                 Err(error.into())
             }
             written => {
-                let tail = match &pending.write {
-                    RemoteWrite::Tail { page_id, again, .. } => {
-                        Some((Arc::clone(page_id), again.clone()))
-                    }
-                    _ => None,
-                };
                 self.writes.next();
-                let written = written.map(Box::new);
-                Ok(Some(match tail {
-                    Some((page_id, again)) => Written::Tail {
-                        page_id,
-                        again,
-                        written,
-                    },
-                    None => Written::Other(written),
-                }))
+                Ok(Some(Written::Other(written.map(Box::new))))
             }
         }
     }
@@ -386,20 +356,7 @@ impl PullLane {
         if emit_result && let Some(key) = apply.result_changed {
             tick.result(key);
         }
-        tick.revisions(apply.flipped, crate::Retained::Flip);
         tick.named.extend(apply.filed);
         tick.paired.extend(apply.paired);
-        for row in apply.tailed.iter().flat_map(|commit| &commit.rows) {
-            tick.row(ChangedRow {
-                table: row.table.clone(),
-                id: row.document_id.clone(),
-                fields: Vec::new(),
-                paged: false,
-                deleted: false,
-            });
-        }
-        for commit in &apply.tailed {
-            tick.committed(commit);
-        }
     }
 }

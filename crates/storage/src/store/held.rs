@@ -19,8 +19,7 @@ use crate::keyspace::fields::{FieldPlace, Place};
 use crate::push::HeldRow;
 use crate::store::codec::push_seq;
 use crate::types::{
-    CommitResult, DeleteIn, FieldWrite, MergeFieldDef, OriginKind, Rejection, RetainedRevision,
-    RowKey, WriteBatch,
+    CommitResult, DeleteIn, FieldWrite, OriginKind, Rejection, RetainedRevision, RowKey, WriteBatch,
 };
 
 /// docs/spec/sync/peers.yaml, Enrolled
@@ -577,24 +576,6 @@ impl Holds {
     }
 }
 
-/// docs/spec/fields/merge.yaml, Holds
-#[must_use]
-pub(super) fn holds(kind: &Kind) -> bool {
-    !matches!(kind, Kind::Cell | Kind::Value)
-}
-
-impl MergeFieldDef {
-    pub(crate) fn held(&self) -> Result<bool, StorageError> {
-        let shape = self
-            .shape
-            .as_ref()
-            .map(value::Encoded::value)
-            .transpose()
-            .map_err(|refusal| StorageError::unread("a held validator", &refusal))?;
-        Ok(holds(&Kinds::of(self.kind, shape.as_ref())))
-    }
-}
-
 impl Txn<'_> {
     fn held_named(
         &self,
@@ -660,22 +641,6 @@ impl Txn<'_> {
             }
         }
         Ok(None)
-    }
-
-    pub(super) fn held_split(
-        &self,
-        writes: Vec<FieldWrite>,
-    ) -> Result<(Vec<FieldWrite>, Vec<FieldWrite>), StorageError> {
-        let mut held = Vec::new();
-        let mut logged = Vec::with_capacity(writes.len());
-        for write in writes {
-            if holds(&self.fields_kind(&write.row.table, &write.field)?) {
-                held.push(write);
-            } else {
-                logged.push(write);
-            }
-        }
-        Ok((held, logged))
     }
 
     /// docs/spec/fields/base.yaml, Restart
@@ -747,7 +712,7 @@ impl Txn<'_> {
         value: &Value,
     ) -> Result<(), StorageError> {
         let kind = self.fields_kind(table, field)?;
-        if crate::fields::Names::unnamed(&kind, value) {
+        if Kinds::unnamed(&kind, value) {
             let shown = Field::seed(&kind, Some(value))?.read()?;
             if shown != *value {
                 let place = (table.to_owned(), document_id.to_owned(), field.to_owned());
@@ -767,8 +732,8 @@ impl Txn<'_> {
         for (table, row) in rows {
             let runtime = self.store().runtime(table)?;
             let mut doc = None;
-            for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
-                if !holds(kind) || self.fields_grant(table, row, &def.field)?.is_none() {
+            for def in &runtime.def.merge_fields {
+                if self.fields_grant(table, row, &def.field)?.is_none() {
                     continue;
                 }
                 // docs/spec/fields/sealed.yaml, Unindexed
@@ -895,7 +860,7 @@ impl Txn<'_> {
                     continue;
                 }
                 holds.unwrite(&written)?;
-                return Err(super::fields::pending(&table, &document_id, &field));
+                return Err(pending(&table, &document_id, &field));
             };
             if !before.contains_key(&name) {
                 holds.touch(&name);
@@ -967,6 +932,13 @@ impl Txn<'_> {
     }
 }
 
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+pub(super) fn pending(table: &str, row: &str, field: &str) -> StorageError {
+    StorageError::Unheld(format!("{table}.{field} of {row}"))
+}
+
 /// docs/spec/fields/base.yaml, Declared
 fn argument<'a>(
     args: &Value,
@@ -1007,22 +979,6 @@ impl Shown {
     }
 }
 
-/// docs/spec/fields/merge.yaml, Holds
-#[derive(Clone, Copy)]
-enum Pass {
-    Taken { ts: i64 },
-    Untaken,
-}
-
-impl Pass {
-    const fn ts(self) -> Option<i64> {
-        match self {
-            Self::Taken { ts } => Some(ts),
-            Self::Untaken => None,
-        }
-    }
-}
-
 /// docs/spec/sync/reclaim.yaml, Rotate
 #[derive(Debug, Default)]
 pub struct Retaken {
@@ -1050,7 +1006,7 @@ impl Txn<'_> {
         names: &[String],
         work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
     ) -> Result<Written, StorageError> {
-        self.held_pass(names, Pass::Untaken, &mut |holds| {
+        self.held_pass(names, &mut |holds| {
             work(holds)?;
             Ok((Shown::Every, Passed::default()))
         })
@@ -1062,7 +1018,7 @@ impl Txn<'_> {
         names: &[String],
         work: &mut dyn FnMut(&mut Holds) -> Result<Vec<Rejected>, StorageError>,
     ) -> Result<Written, StorageError> {
-        self.held_pass(names, Pass::Untaken, &mut |holds| {
+        self.held_pass(names, &mut |holds| {
             let rejected = work(holds)?;
             Ok((
                 Shown::Every,
@@ -1078,19 +1034,15 @@ impl Txn<'_> {
     pub(crate) fn held_taken(
         &self,
         names: &[String],
-        ts: i64,
         work: &mut dyn FnMut(&mut Holds) -> Result<Passed, StorageError>,
     ) -> Result<Written, StorageError> {
-        self.held_pass(names, Pass::Taken { ts }, &mut |holds| {
-            Ok((Shown::Every, work(holds)?))
-        })
+        self.held_pass(names, &mut |holds| Ok((Shown::Every, work(holds)?)))
     }
 
     #[inline(never)]
     fn held_pass(
         &self,
         names: &[String],
-        pass: Pass,
         work: &mut dyn FnMut(&mut Holds) -> Result<Worked, StorageError>,
     ) -> Result<Written, StorageError> {
         #[cfg(feature = "counters")]
@@ -1111,7 +1063,7 @@ impl Txn<'_> {
         self.held_landed(&mut holds, &before, true)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         let answered = shown.answering(&before);
-        let (moved, mut filed) = holds.moved(&answered, &unborn, &withdrawn)?;
+        let (moved, filed) = holds.moved(&answered, &unborn, &withdrawn)?;
         #[cfg(feature = "counters")]
         let refused = rejected
             .iter()
@@ -1126,20 +1078,15 @@ impl Txn<'_> {
             let Some(HeldPlace { table, row, name }) = place else {
                 continue;
             };
-            let deferred = crate::fields::Deferred {
-                mutation_id: rejected.mutation_id,
-                time: rejected.time,
-            };
             written.committed.extend(self.fields_refused_archive(
                 &(table, row, name),
                 super::fields::stays(rejected.shown),
-                &deferred,
+                (&rejected.mutation_id, rejected.time),
                 &rejected.archived,
                 &mut written.kept,
             )?);
         }
         let committed = &mut written.committed;
-        let mut rows: BTreeMap<(String, String), bool> = BTreeMap::new();
         let mut rendered = Vec::new();
         for Moved {
             field,
@@ -1152,10 +1099,6 @@ impl Txn<'_> {
                 Presence::Rowed if self.held_unkeyed(&place)? => continue,
                 Presence::Withdrawn => view = Value::Null,
                 Presence::Rowed | Presence::Written => {}
-            }
-            if self.held_holding(&mut rows, &place, pass.ts())? {
-                filed.push(field);
-                continue;
             }
             rendered.push(field);
             let runtime = self.store().runtime(&place.table)?;
@@ -1214,21 +1157,6 @@ impl Txn<'_> {
         }
         self.held_flush(&mut holds, names)
     }
-
-    fn held_holding(
-        &self,
-        rows: &mut BTreeMap<(String, String), bool>,
-        place: &HeldPlace,
-        at: Option<i64>,
-    ) -> Result<bool, StorageError> {
-        let row = (place.table.clone(), place.row.clone());
-        if let Some(holding) = rows.get(&row) {
-            return Ok(*holding);
-        }
-        let holding = self.fields_holding(&row.0, &row.1, at)?;
-        rows.insert(row, holding);
-        Ok(holding)
-    }
 }
 
 impl Txn<'_> {
@@ -1251,10 +1179,7 @@ impl Txn<'_> {
         };
         let mut names = Vec::with_capacity(holding.len());
         for (name, place) in holding {
-            if self
-                .fields_kind(&place.table, &place.name)
-                .is_ok_and(|kind| holds(&kind))
-            {
+            if self.fields_kind(&place.table, &place.name).is_ok() {
                 names.push(name);
             }
         }
@@ -1327,10 +1252,7 @@ impl Txn<'_> {
         }
         for (table, id) in rows {
             let runtime = self.store().runtime(table)?;
-            for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
-                if !holds(kind) {
-                    continue;
-                }
+            for def in &runtime.def.merge_fields {
                 let name = super::spelled_reference(table, id, &def.field);
                 if held.places.contains_key(&*name) && held.fallen.insert(name.to_string()) {
                     held.note(Undo::Fell(name.to_string()));
@@ -1352,12 +1274,11 @@ impl Txn<'_> {
         let held = self.holds()?;
         for (table, id) in rows {
             let runtime = self.store().runtime(table)?;
-            for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
-                if holds(kind)
-                    && held
-                        .fields
-                        .get(&super::reference(table, id, &def.field))
-                        .is_some_and(Field::pending)
+            for def in &runtime.def.merge_fields {
+                if held
+                    .fields
+                    .get(&super::reference(table, id, &def.field))
+                    .is_some_and(Field::pending)
                 {
                     out.push((table.clone(), id.clone(), def.field.clone()));
                 }
@@ -1380,7 +1301,7 @@ impl Txn<'_> {
                 Err(error) => return Err(error),
             };
             for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
-                if holds(kind) && !matches!(kind, Kind::Text) {
+                if !matches!(kind, Kind::Text) {
                     names.push(super::reference(row.table, row.minted, &def.field));
                 }
             }
@@ -1435,7 +1356,7 @@ impl Txn<'_> {
         verdicts: &mut dyn RemoteVerdicts,
     ) -> Result<Written, StorageError> {
         let names = verdicts.names();
-        self.held_pass(&names, Pass::Untaken, &mut |holds| {
+        self.held_pass(&names, &mut |holds| {
             let (shown, rejected) = verdicts.answer(holds)?;
             Ok((
                 Shown::Answered(shown),
@@ -1486,37 +1407,6 @@ impl Txn<'_> {
             });
         }
         Ok(standing)
-    }
-
-    /// docs/spec/fields/merge.yaml, Holds
-    pub(crate) fn held_waiting(
-        &self,
-        names: &[String],
-        ts: i64,
-    ) -> Result<BTreeSet<String>, StorageError> {
-        let places: Vec<(String, HeldPlace)> = {
-            let holds = self.holds()?;
-            names
-                .iter()
-                .filter_map(|name| Some((name.clone(), holds.places.get(name)?.clone())))
-                .collect()
-        };
-        let mut rows: BTreeMap<(String, String), bool> = BTreeMap::new();
-        let mut waiting = BTreeSet::new();
-        for (name, HeldPlace { table, row, .. }) in places {
-            let key = (table, row);
-            let waits = if let Some(waits) = rows.get(&key) {
-                *waits
-            } else {
-                let waits = self.fields_pinned(&key.0, &key.1, ts)?;
-                rows.insert(key, waits);
-                waits
-            };
-            if waits {
-                waiting.insert(name);
-            }
-        }
-        Ok(waiting)
     }
 
     /// docs/spec/storage/fields/cost.md, Resident
@@ -1826,9 +1716,6 @@ impl Txn<'_> {
                     return Ok(Placement::default());
                 }
                 let kind = self.fields_kind(table, field)?;
-                if !self::holds(&kind) {
-                    return Ok(Placement::default());
-                }
                 let seed = self
                     .doc_before(table, id)?
                     .and_then(|mut doc| doc.remove(field));
@@ -1865,7 +1752,7 @@ impl Txn<'_> {
         // docs/spec/sync/peers.yaml, Placed
         let files =
             |record: &&crate::room::Placed| inserted || stands.is_none() || record.seed == stands;
-        let written = self.held_pass(std::slice::from_ref(&name), Pass::Untaken, &mut |holds| {
+        let written = self.held_pass(std::slice::from_ref(&name), &mut |holds| {
             let mut passed = Passed::default();
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Ok((Shown::Every, passed));

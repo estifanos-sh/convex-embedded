@@ -1740,16 +1740,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.settled_write(IDENTITY, 1, TABLE, "front")?;
             keys.settled_delete(IDENTITY, 1, TABLE, "front")?;
         }
-        Table::FieldMeta
-        | Table::FieldRows
-        | Table::FieldReplica
-        | Table::FieldUnanswered
-        | Table::FieldCaps
-        | Table::FieldDeferred
-        | Table::FieldBases
-        | Table::FieldKept
-        | Table::FieldOwed
-        | Table::FieldWindow => field_samples(keys)?,
+        Table::FieldReplica | Table::FieldCaps | Table::FieldKept => field_samples(keys)?,
         Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords => held_samples(keys)?,
         Table::FieldReplaced => {
             let place = crate::keyspace::fields::Place {
@@ -1851,105 +1842,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// docs/spec/fields/merge.yaml, Row
-fn logged_ops(writer: sequence::Writer) -> Vec<sequence::fold::Op> {
-    use sequence::fold::{Form, Op, Side};
-    let id = |byte: u8, clock: u64| sequence::Id {
-        writer: if byte == 1 {
-            writer
-        } else {
-            sequence::Writer([byte; sequence::WRITER])
-        },
-        clock,
-    };
-    let at = |path: Vec<sequence::Step>, form: Form| Op { path, form };
-    let key = || vec![sequence::Step::Key("items".to_owned())];
-    let item = || {
-        vec![
-            sequence::Step::Item(id(2, 1)),
-            sequence::Step::Key("t".to_owned()),
-        ]
-    };
-    vec![
-        at(
-            item(),
-            Form::Insert {
-                left: Some(id(1, 1)),
-                right: None,
-                side: Side::Left,
-                first: id(1, 2),
-                text: "ab".to_owned(),
-            },
-        ),
-        at(
-            item(),
-            Form::Delete {
-                first: id(1, 2),
-                last: id(1, 3),
-            },
-        ),
-        at(
-            item(),
-            Form::Mark {
-                first: id(3, 1),
-                last: id(4, 1),
-                key: "bold".to_owned(),
-                value: Some(value::Value::Boolean(true)),
-            },
-        ),
-        at(
-            key(),
-            Form::Place {
-                parent: Some(id(2, 1)),
-                left: None,
-                right: Some(id(3, 2)),
-                side: Side::Right,
-                first: id(1, 4),
-                values: vec![value()],
-            },
-        ),
-        at(
-            key(),
-            Form::Move {
-                item: id(2, 1),
-                key: id(1, 5),
-                parent: None,
-                left: Some(id(4, 2)),
-                right: None,
-                side: Side::Left,
-            },
-        ),
-        at(
-            key(),
-            Form::Retract {
-                items: vec![id(2, 1), id(4, 2)],
-            },
-        ),
-        at(
-            Vec::new(),
-            Form::Assign {
-                key: "k".to_owned(),
-                value: value(),
-            },
-        ),
-        at(
-            Vec::new(),
-            Form::Unset {
-                key: "k".to_owned(),
-            },
-        ),
-        at(Vec::new(), Form::Add { value: value() }),
-        at(Vec::new(), Form::Remove { value: value() }),
-        at(Vec::new(), Form::Count { diff: -2 }),
-        at(Vec::new(), Form::Cell { value: value() }),
-        at(Vec::new(), Form::Clear),
-    ]
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "one sample of each followed-field table, side by side"
-)]
 fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let writer = sequence::Writer([1; sequence::WRITER]);
     let place = crate::keyspace::fields::Place {
@@ -1958,129 +1850,6 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         row: ROW,
         field: "body",
     };
-    keys.field_meta_write(place, &crate::fields::Meta::default())?;
-    let item = |id: &str| {
-        value::Value::Array(vec![value::Value::Object(value::Object::from([(
-            "_id".to_owned(),
-            value::Value::String(id.to_owned()),
-        )]))])
-    };
-    keys.field_names_write(
-        place,
-        &crate::fields::Names::new(
-            &sequence::Kind::List(Box::new(sequence::Kind::Map(Vec::new()))),
-            &item("real"),
-            &item("local"),
-        ),
-    )?;
-    keys.field_meta_write(
-        crate::keyspace::fields::Place {
-            field: "landed",
-            ..place
-        },
-        &crate::fields::Meta {
-            ground: crate::fields::Ground::Landed,
-            cursor: Some(crate::fields::Cursor { ts: 1, seq: 2 }),
-            round: Some(crate::fields::Round {
-                bound: None,
-                reach: crate::fields::Reach::Reached,
-            }),
-            ..crate::fields::Meta::default()
-        },
-    )?;
-    keys.field_meta_write(
-        crate::keyspace::fields::Place {
-            field: "title",
-            ..place
-        },
-        &crate::fields::Meta {
-            ground: crate::fields::Ground::Unlanded(crate::fields::Unlanded {
-                base: "base".to_owned(),
-                grant: crate::fields::Grant {
-                    cap: "cap".to_owned(),
-                    up_to: 1,
-                },
-                next: 1,
-                opened: true,
-            }),
-            known: sequence::fold::Frontier::new(vec![(writer, 3)]),
-            rendered: Some(sequence::fold::Frontier::new(vec![(writer, 1)])),
-            round: Some(crate::fields::Round {
-                bound: Some(4),
-                reach: crate::fields::Reach::Short,
-            }),
-            read: Some(2),
-            shown: 1,
-            stood: vec![(writer, 1)],
-            passed: Some((writer, 2)),
-            spent: vec![(writer, 1, 0)],
-            unlogged: vec![(writer, 2, 1)],
-            retired: Some(crate::fields::Retired {
-                through: 1,
-                writers: vec![(writer, 1)],
-            }),
-            seed: Some("seed".to_owned()),
-            window: Some(crate::fields::Window {
-                pages: 1,
-                known: sequence::fold::Frontier::new(vec![(writer, 3)]),
-            }),
-            ..crate::fields::Meta::default()
-        },
-    )?;
-    keys.field_base_write(
-        place,
-        &writer,
-        &sequence::fold::Base {
-            counter: 2,
-            stamp: 3,
-            frontier: sequence::fold::Frontier::new(vec![(writer, 1)]),
-        },
-    )?;
-    keys.field_row_write(place, 0, &crate::fields::Logged::Spent(writer, 1))?;
-    keys.field_row_write(
-        place,
-        2,
-        &crate::fields::Logged::Held(
-            sequence::fold::Row {
-                writer,
-                counter: 4,
-                stamp: 3,
-                frontier: sequence::fold::Frontier::new(vec![(writer, 3)]),
-                ops: logged_ops(writer),
-            },
-            sequence::fold::Second::Sole,
-        ),
-    )?;
-    keys.field_row_file(
-        place,
-        1,
-        1,
-        &crate::fields::Logged::Settled(
-            sequence::fold::Row {
-                writer,
-                counter: 2,
-                stamp: 1,
-                frontier: sequence::fold::Frontier::default(),
-                ops: Vec::new(),
-            },
-            sequence::fold::Frontier::new(vec![(writer, 1)]),
-        ),
-    )?;
-    keys.field_own_write(place, &writer, 1, 0)?;
-    keys.field_window_write(
-        place,
-        (0, 0),
-        (
-            &sequence::fold::Row {
-                writer,
-                counter: 3,
-                stamp: 2,
-                frontier: sequence::fold::Frontier::new(vec![(writer, 2)]),
-                ops: Vec::new(),
-            },
-            true,
-        ),
-    )?;
     keys.field_grant_write(
         place,
         &crate::fields::Grant {
@@ -2101,33 +1870,6 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             },
         },
     )?;
-    keys.field_deferred_write(
-        place,
-        &writer,
-        1,
-        &crate::fields::Deferred {
-            mutation_id: "mutation".to_owned(),
-            time: 1.0,
-        },
-    )?;
-    keys.field_was_write(place, 1, (&writer, 2), None)?;
-    keys.field_was_write(
-        place,
-        2,
-        (&writer, 2),
-        Some(&crate::fields::Logged::Spent(writer, 1)),
-    )?;
-    keys.field_typed_write(
-        place,
-        3,
-        &crate::fields::Typed {
-            mutation_id: "typed".to_owned(),
-            offset: 1,
-            digest: "digest".to_owned(),
-        },
-    )?;
-    keys.field_owed_write(place, &writer, "replica", 1)?;
-    keys.field_shown_write(place, &writer, 1, &value::Value::String("shown".to_owned()))?;
     for (identity, reclaimed) in [(IDENTITY, Some(1)), ("unreclaimed", None)] {
         keys.field_replica_write(
             identity,

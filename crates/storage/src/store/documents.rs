@@ -624,7 +624,7 @@ impl Txn<'_> {
                 .iter()
                 .any(|def| def.field == field && def.optional);
             if !optional {
-                return Err(super::fields::pending(table, &id, &field));
+                return Err(super::held::pending(table, &id, &field));
             }
         }
         Ok(Page {
@@ -728,49 +728,19 @@ impl Txn<'_> {
         let writes = std::mem::take(&mut batch.field_writes);
         #[cfg(feature = "counters")]
         let held_phase = crate::Phase::enter("held");
-        let (held, writes) = self.held_split(writes)?;
-        let (held, minted) = self.held_written(batch, held, options.push.as_ref(), minted)?;
+        let (held, minted) = self.held_written(batch, writes, options.push.as_ref(), minted)?;
         #[cfg(feature = "counters")]
         drop(held_phase);
-        #[cfg(feature = "counters")]
-        let fields_phase = crate::Phase::enter("fields");
-        let fresh = batch.fresh_ids.clone();
-        let absent = self.fields_absent_before(&writes)?;
-        let before = self.fields_held_before(&writes)?;
-        let authored = match &options.push {
-            Some(push) => {
-                let base = Some((push.handed, &push.record.args));
-                let authored = self.fields_commit(
-                    (&push.mutation_id, minted),
-                    &fresh,
-                    &absent,
-                    &before,
-                    writes,
-                    (base, push.under.claim()),
-                )?;
-                Self::fields_rendered(batch, &authored.rendered)?;
-                Some(authored)
-            }
-            None if writes.is_empty() => None,
-            None => {
-                let rendered = self.fields_folded(&fresh, &absent, writes)?;
-                Self::fields_rendered(batch, &rendered)?;
-                None
-            }
-        };
-        #[cfg(feature = "counters")]
-        drop(fields_phase);
+        let authored = options
+            .push
+            .as_ref()
+            .map(|push| self.fields_numbered(minted, push.under.claim()))
+            .transpose()?;
         let mut result = self.commit(batch, &options)?;
-        if let (Some(mut push), Some(authored)) = (options.push.take(), authored) {
+        if let (Some(mut push), Some((counter, clock, minted))) = (options.push.take(), authored) {
             #[cfg(feature = "counters")]
             let _named = crate::Phase::enter("named");
             let mut named: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
-            for (table, row, field) in &authored.named {
-                named
-                    .entry((table.as_str(), row.as_str()))
-                    .or_default()
-                    .push(field.clone());
-            }
             for row in &held {
                 named
                     .entry((row.table.as_str(), row.row_id.as_str()))
@@ -779,13 +749,9 @@ impl Txn<'_> {
             }
             name(&mut push.record.after_images, &named);
             drop(named);
-            for (place, value) in authored.shown {
-                self.fields_show(&mut push.record.after_images, &place, value)?;
-            }
-            push.record.counter = authored.counter;
-            push.record.clock = authored.clock;
-            push.record.minted = authored.minted;
-            push.record.fields = authored.fields;
+            push.record.counter = counter;
+            push.record.clock = clock;
+            push.record.minted = minted;
             push.record.held = held;
             // docs/spec/mutations/commit/timestamps.yaml, Creation
             for image in &push.record.after_images {

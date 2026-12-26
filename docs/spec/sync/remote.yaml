@@ -507,14 +507,6 @@ Relayed:
     its author unless it applied (sync/peers.yaml, Carried).
   from: [mutations/admission.Carried, sync/push.Batch, sync/peers.Return, sync/reset.Pushed]
 
-Metered:
-  rule: >-
-    A watch over the deployment's log names at most the rows Convex's index ranges a query reads
-    allow, less one, over what a row costs its `embedded:pull` read (four), and
-    answers which of them are owed; an owed count moves pending only while a
-    barrier holds.
-  from: [fields/log.Owed, runtime/limits/transactions.Convex]
-
 Counted:
   rule: >-
     The driver reports to the bench what its lanes did (records its mints

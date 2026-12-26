@@ -1,8 +1,7 @@
 //! The sequenced protocol's wire fixtures (`wire` contract, docs/spec/sync/contracts.yaml,
 //! Identities): fixed messages of every form, written by the shipped codec, and the digests both
 //! languages derive, one line each as `name hex`. `tools/generate.ts` digests this output.
-use sequence::fold::Fold;
-use sequence::{Change, Edit, Id, Key, Kind, Step, Writer};
+use sequence::{Change, Edit, Id, Key, Step, Writer};
 use value::{Hex, Object, Value};
 
 fn string(text: &str) -> Value {
@@ -15,124 +14,6 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
 
 fn line(name: &str, bytes: &[u8]) {
     println!("{name} {}", Hex::encode(bytes));
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "one fixture per seed shape, spelled out"
-)]
-fn seeds(writer: Writer) {
-    let other = Writer::replica("other");
-    let mark = |from: f64, key: &str, to: f64, value: Value| {
-        object(vec![
-            ("from", Value::Float64(from)),
-            ("key", string(key)),
-            ("to", Value::Float64(to)),
-            ("value", value),
-        ])
-    };
-    let rich = |text: &str, marks: Vec<Value>| {
-        object(vec![("marks", Value::Array(marks)), ("text", string(text))])
-    };
-    let item = |body: Value| object(vec![("body", body)]);
-    let list = |body: Kind| Kind::List(Box::new(Kind::Map(vec![("body".to_owned(), body)])));
-    let typed = |words: &[&str]| words.iter().map(|word| (writer, string(word))).collect();
-    for (name, kind, written) in [
-        (
-            "seed.text",
-            Kind::Text,
-            vec![(writer, string("hello")), (other, string("hel-lo!"))],
-        ),
-        (
-            "seed.rich",
-            Kind::Rich,
-            vec![
-                (
-                    writer,
-                    rich("hello", vec![mark(1.0, "b", 3.0, Value::Boolean(true))]),
-                ),
-                (
-                    other,
-                    rich("hel-lo", vec![mark(1.0, "b", 3.0, Value::Null)]),
-                ),
-            ],
-        ),
-        (
-            "seed.nested",
-            list(Kind::Text),
-            vec![(
-                writer,
-                Value::Array(vec![item(string("ab")), item(string("cd"))]),
-            )],
-        ),
-        (
-            "seed.backward",
-            Kind::Text,
-            typed(&["a", "ba", "cba", "dcba"]),
-        ),
-        (
-            "seed.deleted",
-            Kind::Text,
-            typed(&["a", "ab", "abc", "abcd", "abcde", "abde"]),
-        ),
-        (
-            "seed.marks",
-            Kind::Rich,
-            vec![
-                (writer, rich("hello", Vec::new())),
-                (
-                    writer,
-                    rich("hello", vec![mark(0.0, "b", 2.0, Value::Boolean(true))]),
-                ),
-                (
-                    other,
-                    rich(
-                        "hello",
-                        vec![
-                            mark(0.0, "b", 2.0, Value::Boolean(true)),
-                            mark(2.0, "b", 5.0, string("red")),
-                            mark(1.0, "c", 4.0, Value::Boolean(true)),
-                        ],
-                    ),
-                ),
-            ],
-        ),
-        (
-            "seed.nestedrich",
-            list(Kind::Rich),
-            vec![(
-                writer,
-                Value::Array(vec![
-                    item(rich("ab", vec![mark(0.0, "b", 1.0, Value::Boolean(true))])),
-                    item(rich("cd", Vec::new())),
-                ]),
-            )],
-        ),
-    ] {
-        let mut fold = Fold::new(kind, Fold::TOP);
-        let mut clocks: Vec<(Writer, u64, u64)> = Vec::new();
-        let mut seeded = Ok(());
-        for (at, (by, value)) in written.iter().enumerate() {
-            let held = clocks.iter().position(|(named, _, _)| named == by);
-            let slot = held.unwrap_or_else(|| {
-                clocks.push((*by, 0, 0));
-                clocks.len() - 1
-            });
-            let (_, counter, clock) = &mut clocks[slot];
-            *counter += 1;
-            let (counter, mint) = (*counter, *clock);
-            seeded = seeded
-                .and_then(|()| fold.write(None, (by, counter), (by, mint), value))
-                .and_then(|ops| {
-                    *clock += ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
-                    fold.settle(by, counter, at as u64 + 1)
-                });
-        }
-        match seeded.and_then(|()| fold.encode()) {
-            Ok(bytes) => line(name, &bytes),
-            Err(_) => println!("{name} refused"),
-        }
-    }
 }
 
 #[expect(
@@ -256,5 +137,4 @@ pub(crate) fn run() {
         line(&format!("key.{at}"), &Key::of(value));
         line(&format!("value.{at}"), &value.encode());
     }
-    seeds(writer);
 }

@@ -4,9 +4,9 @@ use storage::{
 };
 
 use crate::{
-    ConvexArgs, RemoteResult,
+    RemoteResult,
     config::RemoteFunction,
-    envelope::{Answered, PullRequest, Unshown},
+    envelope::{Answered, PullRequest},
     json::Json,
     sync::{ConvexError, SerializedArgs, Value},
 };
@@ -58,19 +58,6 @@ fn written(json: &Json<'_>) -> SerializedArgs {
     json.write(&mut out);
     out.push(']');
     SerializedArgs::new(out)
-}
-
-/// docs/spec/fields/log.yaml, Owed
-pub(crate) fn owed_args(rows: &[storage::Unshown]) -> ConvexArgs {
-    let rows = rows
-        .iter()
-        .map(|row| Unshown {
-            field: &row.field,
-            replica: &row.replica,
-            counter: row.counter,
-        })
-        .collect();
-    PullRequest::Owed { rows }.args()
 }
 
 /// docs/spec/sync/reset.md, Refused

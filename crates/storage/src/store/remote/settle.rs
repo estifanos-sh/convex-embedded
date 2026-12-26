@@ -60,18 +60,11 @@ impl Txn<'_> {
             .map(super::super::codec::push_view)
             .transpose()?;
         let whole = std::cell::OnceCell::new();
-        let mut settling = super::super::revision::Subject::new(
+        let settling = super::super::revision::Subject::new(
             settlement.mutation_id,
             record.as_deref().zip(envelope.as_ref()),
             &whole,
         );
-        if let (Some(rows), Some(envelope)) = (&settlement.rows, &envelope)
-            && rows.archives()
-            && !envelope.fields.is_empty()
-            && let Some(push) = settling.push(self)?
-        {
-            settling.left = super::super::revision::Left::new(self.fields_images(push)?);
-        }
         #[cfg(feature = "counters")]
         drop(read);
         #[cfg(feature = "counters")]
@@ -113,14 +106,7 @@ impl Txn<'_> {
         projection.committed.extend(self.refs_filed()?);
         let (respelled, refused, unkeyed) = self.held_respelled(&settled)?;
         projection.committed.extend(respelled.committed);
-        let mut flipped = respelled.kept;
-        if let (Some(rows), Some(envelope)) = (&settlement.rows, &envelope) {
-            projection.committed.extend(self.fields_settle(
-                (settlement.mutation_id, envelope),
-                rows,
-                &mut flipped,
-            )?);
-        }
+        let flipped = respelled.kept;
         Ok(RemoteSettlementWriteResult {
             projection,
             flipped,

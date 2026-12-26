@@ -129,8 +129,6 @@ pub(crate) struct Paged {
     pub(crate) brought: Vec<pull::PullText>,
     /// docs/spec/sync/pages.yaml, Abreast
     texts: Vec<(Name, pull::PullText)>,
-    /// docs/spec/fields/merge.yaml, Holds
-    back: BTreeMap<Name, pull::PullText>,
 }
 
 impl Paged {
@@ -163,11 +161,6 @@ impl Paged {
             self.rows.remove(table);
         }
         placed.map(|placed| placed.field)
-    }
-
-    /// docs/spec/fields/merge.yaml, Holds
-    pub(crate) fn withholding(&self) -> bool {
-        !self.back.is_empty()
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -573,7 +566,7 @@ impl Watch {
         seats: &mut super::rows::Seats,
     ) -> RemoteResult<()> {
         let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
-        self.bring(session, held, paged, seats, ts)?;
+        self.bring(session, held, paged, seats)?;
         if let Some(taken) = self.take(session, held, paged, seats, ts)? {
             super::dispatch::told(tick, taken);
         }
@@ -589,21 +582,18 @@ impl Watch {
         held: &Held,
         paged: &mut Paged,
         seats: &mut super::rows::Seats,
-        ts: u64,
     ) -> RemoteResult<()> {
-        if paged.brought.is_empty() && paged.back.is_empty() {
+        if paged.brought.is_empty() {
             return Ok(());
         }
         let brought = std::mem::take(&mut paged.brought);
-        let ts = i64::try_from(ts).unwrap_or(i64::MAX);
         session.store.step(Partition, |store| {
             let places: Vec<(&str, &str, &str)> = brought
                 .iter()
                 .map(|text| (&*text.table, &*text.row, &*text.name))
                 .collect();
             let names = store.fields().texts(&places)?;
-            let mut turn: Vec<(Name, pull::PullText)> =
-                std::mem::take(&mut paged.back).into_iter().collect();
+            let mut turn: Vec<(Name, pull::PullText)> = Vec::new();
             for (text, name) in brought.into_iter().zip(names) {
                 let Some(name) = name.filter(|name| held.holds(name)) else {
                     continue;
@@ -618,21 +608,7 @@ impl Watch {
                 turn.push((name, text));
             }
             turn.sort_by_key(|(name, _)| *name);
-            let mut names: Vec<String> = turn.iter().map(|(name, _)| name.owned()).collect();
-            names.dedup();
-            let waiting = store.fields().waiting(&names, ts)?;
-            for (name, text) in turn {
-                if !waiting.contains(&*name.text()) {
-                    paged.texts.push((name, text));
-                } else if left(&text)?.is_none()
-                    || match paged.back.get(&name) {
-                        Some(kept) => left(kept)?.is_some(),
-                        None => true,
-                    }
-                {
-                    paged.back.insert(name, text);
-                }
-            }
+            paged.texts.extend(turn);
             Ok(())
         })
     }
@@ -716,10 +692,7 @@ impl Watch {
         // docs/spec/sync/pages.yaml, Brought
         unlanded.extend(answered.into_keys().filter(|name| {
             let text = name.text();
-            held.holds(&text)
-                && !held.current(&text)
-                && !paged.back.contains_key(name)
-                && !limit.contains(name)
+            held.holds(&text) && !held.current(&text) && !limit.contains(name)
         }));
         for name in unlanded {
             if let Some(row) = self.rows.get(&name) {
@@ -845,7 +818,6 @@ impl Watch {
         for name in candidates {
             crate::visit(1);
             if !held.placing(&name.text())
-                || paged.back.contains_key(&name)
                 || paged
                     .texts
                     .binary_search_by_key(&name, |(brought, _)| *brought)
@@ -874,10 +846,9 @@ impl Watch {
         touched.extend(plan.chunks.iter().map(|read| read.0.owned()));
         touched.sort_unstable();
         touched.dedup();
-        let ts = i64::try_from(plan.edits.ts).unwrap_or(i64::MAX);
         session.store.step(Partition, |store| {
             let ((settled, delta, names), written) =
-                store.fields().transition(&touched, ts, |holds| {
+                store.fields().transition(&touched, |holds| {
                     let mut transition = plan.edits.clone();
                     // docs/spec/sync/pages.yaml, Abreast
                     let mut fits: BTreeMap<Name, Option<Chunks>> = BTreeMap::new();

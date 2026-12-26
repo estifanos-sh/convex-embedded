@@ -684,25 +684,10 @@ pub struct RemotePageWrite {
     pub observed: Option<i64>,
     /// docs/spec/queries/pagination.yaml, Complete
     pub read_at: Option<i64>,
-    /// docs/spec/fields/feeds.yaml, Tail
-    pub tails: Vec<PageTail>,
     /// docs/spec/sync/peers.yaml, Landed
     pub landed: crate::room::LandedUnits,
     /// docs/spec/sync/driver.yaml, Heard
     pub carried: Vec<RemoteMember>,
-}
-
-/// docs/spec/fields/feeds.yaml, Tail
-#[derive(Debug, Clone, PartialEq)]
-pub struct PageTail {
-    pub table: String,
-    pub row: String,
-    pub field: String,
-    pub tail: crate::fields::Tail,
-    pub up_to: i64,
-    pub named: Vec<RemoteIdMap>,
-    /// docs/spec/fields/feeds.yaml, Walked
-    pub walked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -886,9 +871,6 @@ pub struct RemotePageWriteResult {
     pub stale: bool,
     pub files: Vec<String>,
     pub downloads: bool,
-    pub fed: Vec<((String, String, String), crate::fields::Fed)>,
-    pub tailed: Vec<CommitResult>,
-    pub flipped: Vec<RetainedRevision>,
     pub filed: Vec<String>,
     /// docs/spec/runtime/dispatch.yaml, Localized
     pub paired: Vec<String>,

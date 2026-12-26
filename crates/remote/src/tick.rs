@@ -8,10 +8,6 @@ pub struct RemoteWork {
     pub refused: usize,
     pub scope: usize,
     pub settlements: usize,
-    /// docs/spec/mutations/online.yaml, Barrier
-    pub owed: bool,
-    /// docs/spec/fields/log.yaml, Wedged
-    pub wedged: Option<Box<Wedged>>,
     pub uploads: usize,
     /// docs/spec/sync/status.yaml, Paused
     pub paused: Option<Paused>,
@@ -24,22 +20,6 @@ pub enum Paused {
     Token,
     /// docs/spec/sync/auth/switch.yaml, Paused
     Identity,
-}
-
-impl RemoteWork {
-    /// docs/spec/mutations/online.yaml, Barrier
-    #[must_use]
-    pub const fn holds(&self) -> bool {
-        self.owed && self.wedged.is_none()
-    }
-}
-
-/// docs/spec/fields/log.yaml, Wedged
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Wedged {
-    pub code: String,
-    pub refusal: Option<String>,
-    pub message: String,
 }
 
 /// docs/spec/sync/link.yaml, Failed

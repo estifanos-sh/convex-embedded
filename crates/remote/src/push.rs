@@ -89,8 +89,6 @@ pub struct PushEnvelope {
     pub counter: u64,
     pub clock: u64,
     pub minted: u64,
-    /// docs/spec/fields/log.yaml, Faithful
-    pub fields: Vec<FieldRow>,
     /// docs/spec/fields/log.yaml, Hold, Faithful
     pub held: Vec<HeldEntry>,
     pub uploads: usize,
@@ -135,22 +133,6 @@ fn unnamed(
 impl PushEnvelope {
     pub fn decode(fields: &storage::Fields<'_>, queued: QueuedPush) -> RemoteResult<Self> {
         let push = queued.push;
-        let rows = push
-            .fields
-            .into_iter()
-            .map(|row| {
-                Ok(FieldRow {
-                    grant: fields.grant(&row.table, &row.row_id, &row.field)?,
-                    seed: fields.born(&row.table, &row.row_id, &row.field)?,
-                    table: row.table,
-                    row_id: row.row_id,
-                    field: row.field,
-                    row: row.row,
-                    argument: row.argument,
-                    delta: row.delta,
-                })
-            })
-            .collect::<RemoteResult<Vec<_>>>()?;
         let held = push
             .held
             .into_iter()
@@ -193,7 +175,6 @@ impl PushEnvelope {
             counter: push.counter,
             clock: u64::try_from(push.clock).unwrap_or(0),
             minted: u64::try_from(push.minted).unwrap_or(0),
-            fields: rows,
             held,
             written: push
                 .after_images
@@ -294,11 +275,6 @@ impl PushEnvelope {
         entry.push((SENT_SEED, Json::Text(&self.mutation_id)));
         entry.push(("t", Json::Owned(Value::Float64(self.mutation_time_hlc))));
         counted(&mut entry, "u", self.uploads);
-        paged(
-            &mut entry,
-            "w",
-            self.fields.iter().map(FieldRow::json).collect(),
-        );
         self.rooms(&mut entry);
         Json::Object(entry)
     }
@@ -580,38 +556,6 @@ fn bounded<'a>(
     Json::Object(entry)
 }
 
-/// docs/spec/fields/log.yaml, Faithful, Prepared, Stated
-#[derive(Debug, Clone, PartialEq)]
-pub struct FieldRow {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub row: Vec<u8>,
-    pub grant: Option<(String, i64)>,
-    pub argument: Option<String>,
-    /// docs/spec/fields/log.yaml, Second
-    pub delta: Option<Vec<u8>>,
-    /// docs/spec/fields/log.yaml, Born
-    pub seed: Option<String>,
-}
-
-impl FieldRow {
-    fn json(&self) -> Json<'_> {
-        let mut entry = entrusted(8, self.argument.as_deref(), self.grant.as_ref());
-        if let Some(delta) = &self.delta {
-            entry.push(("delta", Json::Owned(Value::Bytes(delta.clone()))));
-        }
-        entry.push(("field", Json::Text(&self.field)));
-        entry.push(("row", Json::Owned(Value::Bytes(self.row.clone()))));
-        entry.push(("rowId", Json::Text(&self.row_id)));
-        if let Some(seed) = &self.seed {
-            entry.push(("seed", Json::Text(seed)));
-        }
-        entry.push(("table", Json::Text(&self.table)));
-        bounded(entry, self.grant.as_ref())
-    }
-}
-
 /// docs/spec/fields/log.yaml, Hold, Faithful
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldEntry {
@@ -739,9 +683,6 @@ impl HeldCall {
         Json::Object(members)
     }
 }
-
-/// docs/spec/fields/log.yaml, Prepared
-pub(crate) const CAPABILITY_REFUSALS: [&str; 2] = ["capabilityMissing", "capabilityForeign"];
 
 /// docs/spec/sync/push.yaml, Forward
 pub(crate) struct Forward<'a> {

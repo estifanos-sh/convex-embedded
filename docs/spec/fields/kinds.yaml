@@ -14,10 +14,6 @@ Plain:
     decides only how concurrent writes merge.
   from: [principles.Convex]
 
-Scalars:
-  rule: Text indexes count Unicode scalar values.
-  from: [principles.Deterministic]
-
 Diff:
   rule: |-
     A write authors the diff of the written value against its base `B`:

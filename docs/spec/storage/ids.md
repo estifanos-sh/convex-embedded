@@ -129,11 +129,6 @@ deployment does not hold and an older spelling only `normalizeId` still reads ar
 An id is decoded once on entering the store (`value::RowId`); every lookup by id goes through
 `store.id().resolve`.
 
-## Dropped
-
-An insert leaving the device unsettled drops its records; one never settled nor dropped keeps them
-while the outbox holds its write.
-
 ## Tables
 
 The device keeps the number of each table a page or settlement carried a row of, so an id given

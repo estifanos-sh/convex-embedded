@@ -164,14 +164,13 @@ impl<'a> Txn<'a> {
             self.filed.borrow_mut().open(),
             self.store().held.lock().mark(),
             self.store().rooms.lock().mark(),
-            self.store().fields.lock().roomed.mark(),
             self.store().replica_id.read(),
         ))
     }
 
     fn unit_end(
         &self,
-        (savepoint, unnamed, filed, held, rooms, waiting, replica_id): &Unit,
+        (savepoint, unnamed, filed, held, rooms, replica_id): &Unit,
         kept: bool,
     ) -> Result<(), StorageError> {
         if kept {
@@ -181,14 +180,12 @@ impl<'a> Txn<'a> {
         self.driver.rollback_to(savepoint)?;
         self.unnamed.borrow_mut().truncate(*unnamed);
         self.filed.borrow_mut().undo(*filed);
-        self.fields_forget();
         self.store().rowed.write(None);
         self.store().replica_id.write(*replica_id);
         if let Some(held) = held {
             self.store().held.lock().undo(Some(*held));
         }
         self.store().rooms.lock().undo(*rooms);
-        self.store().fields.lock().roomed.undo(*waiting);
         Ok(())
     }
 }
@@ -199,7 +196,6 @@ type Unit = (
     usize,
     usize,
     Option<super::held::Mark>,
-    usize,
     usize,
     Option<crate::Replica>,
 );

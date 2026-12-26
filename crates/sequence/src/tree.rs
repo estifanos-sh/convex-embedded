@@ -314,21 +314,6 @@ impl<U: Unit> Tree<U> {
     }
 
     #[must_use]
-    pub fn leftmost(&self) -> Option<u32> {
-        let mut node = self.root;
-        loop {
-            #[cfg(feature = "counters")]
-            self.step();
-            let held = &self.nodes[wide(node)];
-            let child = *held.children.first()?;
-            if held.leaves {
-                return Some(child);
-            }
-            node = child;
-        }
-    }
-
-    #[must_use]
     pub fn item(&self, mut at: At) -> Option<At> {
         loop {
             let leaf = &self.leaves[wide(at.leaf)];

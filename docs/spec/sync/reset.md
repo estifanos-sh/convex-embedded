@@ -58,12 +58,6 @@ refused wrote nothing, so no answer of the read follows from it: its refusal is 
 status, typed, and the device sends it again on the read's next answer, whatever it says, or on its
 next connect, whichever comes first.
 
-## Unreached
-
-Convex gives a component no deploy hook, so a deployment no device of the release reaches keeps its
-stamp, and nothing waits on it: a hosted read answers from the rows and a hosted write begins the
-reset itself (Hosted), so the state a device of the release first reaches may be reset already.
-
 ## Hosted
 
 A hosted read of a replicated query answers from the rows, which stand (Kept): it reads no stamp and

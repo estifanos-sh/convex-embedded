@@ -247,11 +247,6 @@ impl Replication {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Wedged
-    pub(crate) fn wedged(&self) -> Option<&remote::Wedged> {
-        self.pending.as_ref()?.wedged.as_deref()
-    }
-
     fn held(&self) -> Option<&Failure> {
         match &self.attach {
             Attach::Detached | Attach::Reopened => None,
@@ -708,7 +703,7 @@ impl Core {
             }
             self.unroomed(now);
             let replication = &mut self.replication;
-            if tick.placed > 0 || !tick.pending.as_ref().is_none_or(RemoteWork::holds) {
+            if tick.placed > 0 || tick.pending.is_some() {
                 self.hosted.settled();
             }
             if tick.reconnected {

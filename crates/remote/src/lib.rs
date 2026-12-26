@@ -5,6 +5,7 @@ mod claims;
 mod codec;
 mod config;
 pub mod driver;
+#[expect(dead_code, reason = "docs/spec/sync/contracts.yaml, Identities")]
 mod envelope;
 mod error;
 mod fields;
@@ -40,7 +41,7 @@ pub use push::{Hosted, Reseal, RuntimeWireIdentity};
 pub use sync::AuthenticationToken;
 pub use tick::{
     ChangedRow, Paused, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome,
-    RemoteMutationSettlement, RemoteTick, RemoteWork, Retained, TickEvent, Wedged,
+    RemoteMutationSettlement, RemoteTick, RemoteWork, Retained, TickEvent,
 };
 
 /// docs/spec/sync/link.yaml, Counted; docs/spec/storage/durability.md, Atomicity
@@ -152,22 +153,10 @@ impl Argued {
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Forged {
-    Row,
-    /// docs/spec/fields/log.yaml, Entrusted
-    Twin,
-    /// docs/spec/mutations/admission.yaml, Writer
-    Foreign,
     /// docs/spec/fields/log.yaml, Prepared
     Held,
     /// docs/spec/fields/lineage.yaml, Aliased
     Astray,
-}
-
-#[cfg(feature = "counters")]
-impl Forged {
-    const fn held(self) -> bool {
-        matches!(self, Self::Held | Self::Astray)
-    }
 }
 
 #[cfg(feature = "counters")]
@@ -179,69 +168,6 @@ thread_local! {
 
 /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/log.yaml, Entrusted
 #[cfg(feature = "counters")]
-pub(crate) fn argued(
-    fields: &storage::Fields<'_>,
-    writer: sequence::Writer,
-    (args, counter): (&value::Value, u64),
-    mut rows: Vec<push::FieldRow>,
-) -> RemoteResult<Vec<push::FieldRow>> {
-    let written = rows
-        .first()
-        .and_then(|row| sequence::fold::Row::decode(&row.row).ok());
-    let row = match written {
-        Some(written) => sequence::fold::Row {
-            ops: Vec::new(),
-            ..written
-        },
-        None => sequence::fold::Row {
-            writer,
-            counter: counter + 1,
-            stamp: sequence::fold::PENDING,
-            frontier: sequence::fold::Frontier::default(),
-            ops: Vec::new(),
-        },
-    }
-    .encode();
-    ARGUED.with_borrow(|argued| {
-        for forged in argued
-            .iter()
-            .filter(|forged| !forged.form.held() && forged.marks(args))
-        {
-            let grant = if forged.shown {
-                fields.grant(&forged.table, &forged.row_id, &forged.field)?
-            } else {
-                None
-            };
-            let row = match (forged.form, sequence::fold::Row::decode(&row)) {
-                (Forged::Foreign, Ok(mut own)) => {
-                    if let Some(last) = own.writer.0.last_mut() {
-                        *last ^= 1;
-                    }
-                    own.encode()
-                }
-                _ => row.clone(),
-            };
-            let named = |argument: Option<String>, grant| push::FieldRow {
-                table: forged.table.clone(),
-                row_id: forged.row_id.clone(),
-                field: forged.field.clone(),
-                row: row.clone(),
-                grant,
-                argument,
-                delta: None,
-                seed: None,
-            };
-            if forged.form == Forged::Twin {
-                rows.push(named(None, None));
-            }
-            rows.push(named(Some(forged.argument.clone()), grant));
-        }
-        Ok(rows)
-    })
-}
-
-/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/log.yaml, Entrusted
-#[cfg(feature = "counters")]
 pub(crate) fn pried(
     fields: &storage::Fields<'_>,
     (args, counter): (&value::Value, u64),
@@ -249,7 +175,7 @@ pub(crate) fn pried(
     ARGUED.with_borrow(|argued| {
         argued
             .iter()
-            .filter(|forged| forged.form.held() && forged.marks(args))
+            .filter(|forged| forged.marks(args))
             .map(|forged| {
                 Ok(push::HeldEntry {
                     grant: if forged.shown {
@@ -275,11 +201,7 @@ pub(crate) fn pried(
 /// docs/spec/runtime/dispatch.yaml, Harness
 #[cfg(feature = "counters")]
 pub(crate) fn prying(args: &value::Value) -> bool {
-    ARGUED.with_borrow(|argued| {
-        argued
-            .iter()
-            .any(|forged| forged.form.held() && forged.marks(args))
-    })
+    ARGUED.with_borrow(|argued| argued.iter().any(|forged| forged.marks(args)))
 }
 
 /// docs/spec/storage/ids.md, Behind

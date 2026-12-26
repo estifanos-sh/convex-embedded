@@ -62,7 +62,6 @@ pub fn removed(dir: &Path) -> Result<Removed, StorageError> {
             stands: false,
             observed: None,
             read_at: None,
-            tails: Vec::new(),
             landed: Vec::new(),
             carried: Vec::new(),
         })

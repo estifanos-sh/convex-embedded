@@ -376,9 +376,7 @@ impl Txn<'_> {
                 continue;
             }
             for field in &table.merge_fields {
-                if field.held()? {
-                    held.insert((table.name.clone(), field.field.clone()));
-                }
+                held.insert((table.name.clone(), field.field.clone()));
             }
         }
         Ok(held)

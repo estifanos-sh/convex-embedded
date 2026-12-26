@@ -613,11 +613,6 @@ was queued at and its record's counter), so the queue's front answers the counte
 envelope. Each commit queues at most one push. The queue's last push keeps the commit sequence it
 took in place of the identity's mark, so the mark takes it once the push leaves.
 
-## Landings
-
-A field's rows are filed in arrival order, each under its landing, and a row rewritten stays at the
-landing it was filed at, so the landings stay in the order of the rows.
-
 ## Held
 
 The device's held fields (docs/spec/storage/fields/cost.md, Resident), each under

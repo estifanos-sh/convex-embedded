@@ -443,7 +443,6 @@ fn landed(store: &EmbeddedStore, rows: &[(usize, Row)]) -> Result<(), StorageErr
         stands: false,
         observed: None,
         read_at: None,
-        tails: Vec::new(),
         landed: Vec::new(),
         carried: Vec::new(),
     })?;

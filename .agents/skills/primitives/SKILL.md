@@ -109,19 +109,6 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 - **Never build:** a second document writer with its own commit per row (the old
   `overlay.rs::room_render`), or a read-time overlay (P2).
 
-### The field log (collaborative rows by anyone)
-
-- **Files:** `store/fields/commit.rs` (`fields_commit`), `store/fields/placed.rs` (another writer's
-  rows, waiting on their frontier), `keyspace/fields.rs`.
-- **For:** the rows a collaborative field's writes author, own and foreign. A foreign row files as
-  its writer's pending row once its frontier is held.
-- **Cost:** for each field written, 1 meta read plus 3 writes (row, own, meta), and the replica
-  read and write once a record. Placement costs what it files.
-- **Use this for:** any collaborative write that arrives from a peer, a room member or the
-  deployment.
-- **Never build:** a mirror of which rows were offered or filed (`logged`, `offered`, `spent`).
-  Ask the field.
-
 ### The held engine (held collaborative fields)
 
 - **Files:** `crates/storage/src/held/` (`field.rs` `Field`; `mod.rs` `Chars`; `containers/`

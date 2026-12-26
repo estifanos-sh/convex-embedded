@@ -183,17 +183,6 @@ Restart:
     field maps those tokens to its own sequence.
   from: [Landed, Trailed, principles.Deterministic, principles.NoLoss, principles.Typed]
 
-Shown:
-  rule: >-
-    A write diffed against a base short of head leaves the field's fold holding its argument and
-    every row filed after `V`, and the document shows that fold, not the argument: the answers its
-    client is handed next, and the landing its next call names, hold those rows, so that call's
-    base keeps them. A document showing the argument would hand the client a value without rows
-    filed at or before the landing it names, and its next write would delete what they inserted.
-    That fold renders within Depth, for no merge of written rows passes it (fields/log.yaml,
-    Judged).
-  from: [Device, Landed, principles.NoLoss, fields/log.Judged]
-
 Declared:
   rule: >-
     A written value is the call's when it equals one of the call's top-level arguments, the value

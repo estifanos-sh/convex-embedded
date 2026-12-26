@@ -1,7 +1,5 @@
 use sequence::Writer;
 
-use crate::fields::{Follow, Followed, Unshown};
-use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::store::receivers::scoped;
 
@@ -24,59 +22,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    #[must_use]
-    pub fn rendered(&self) -> u64 {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.fields_rendered_count()))
-            .unwrap_or(0)
-    }
-
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
-    )]
-    pub fn followed(&self) -> Result<Vec<Follow>, StorageError> {
-        self.store.read(|txn| txn.fields_followed())
-    }
-
-    /// docs/spec/fields/log.yaml, Followed
-    pub fn wanting(&self) -> Result<bool, StorageError> {
-        self.store.read(|txn| Ok(txn.fields_wanting()))
-    }
-
-    pub fn changed(&self) -> Result<Vec<Follow>, StorageError> {
-        self.store.read(|txn| {
-            txn.fields_follow_wanted()?;
-            txn.fields_changed()
-        })
-    }
-
-    /// docs/spec/storage/end.md, Failed
-    pub fn told(&self) {
-        self.store.fields.lock().told();
-    }
-
-    /// docs/spec/fields/log.yaml, Unlisted
-    pub fn unlisting(&self, table: &str, row: &str) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            let member = crate::types::RemoteMember {
-                table: table.to_owned(),
-                server_document_id: txn.fields_hosted(table, row)?,
-            };
-            txn.fields_unlisting(member, None)
-        })
-    }
-
-    /// docs/spec/fields/log.yaml, Unlisted
-    pub fn unlisted(&self, through: i64) -> Result<(), StorageError> {
-        self.store.read(|txn| txn.fields_unlisted(through))
-    }
-
-    /// docs/spec/fields/feeds.yaml, Tail
-    pub fn follows(&self, members: &[(&str, &str)]) -> Result<Vec<Followed>, StorageError> {
-        self.store.read(|txn| txn.fields_follows(members))
-    }
-
     /// docs/spec/sync/pages.yaml, Abreast
     pub fn texts(&self, texts: &[(&str, &str, &str)]) -> Result<Vec<Option<String>>, StorageError> {
         self.store.read(|txn| txn.fields_texts(texts))
@@ -91,59 +36,8 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_disclosers(table, row))
     }
 
-    pub fn pending(&self, place: &FieldPlace) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.fields_pending(place))
-    }
-
     pub fn hosted(&self, table: &str, row: &str) -> Result<String, StorageError> {
         self.store.read(|txn| txn.fields_hosted(table, row))
-    }
-
-    /// docs/spec/mutations/online.yaml, Barrier
-    pub fn unshown(&self, limit: usize) -> Result<Vec<Unshown>, StorageError> {
-        self.store.read(|txn| txn.fields_unshown(limit))
-    }
-
-    /// docs/spec/mutations/online.yaml, Barrier
-    pub fn owed_changes(&self) -> Result<u64, StorageError> {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.fields_owed_changes()))
-    }
-
-    /// docs/spec/mutations/online.yaml, Barrier
-    pub fn confirmed(&self, rows: &[Unshown]) -> Result<(), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.fields_confirmed(rows)))
-    }
-
-    pub fn owed(&self, place: &FieldPlace) -> Result<Option<u64>, StorageError> {
-        self.store.read(|txn| txn.fields_owed(place))
-    }
-
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
-    )]
-    pub fn ended(&self) -> Result<Vec<String>, StorageError> {
-        self.store.read(|txn| txn.fields_ended())
-    }
-
-    /// docs/spec/storage/fields/cost.md, Resident
-    pub fn unfollowed(&self, place: &FieldPlace) -> Result<(), StorageError> {
-        self.store.read(|txn| txn.fields_unfollowed(place))
-    }
-
-    /// docs/spec/storage/fields/cost.md, Resident
-    pub fn reading(&self, places: &[FieldPlace]) -> Result<(), StorageError> {
-        self.store.read(|txn| txn.fields_reading(places))
-    }
-
-    /// docs/spec/storage/fields/cost.md, Resident
-    pub fn unfollowed_all(&self) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.fields_unfollowed_all();
-            Ok(())
-        })
     }
 
     #[cfg(feature = "counters")]
@@ -175,24 +69,10 @@ impl Fields<'_> {
         self.store.read(|txn| Ok(txn.fields_replica()?.writer))
     }
 
-    /// docs/spec/fields/log.yaml, Reread
-    pub fn own(&self, place: &FieldPlace) -> Result<Option<String>, StorageError> {
-        self.store.read(|txn| txn.fields_own(place))
-    }
-
     /// docs/spec/sync/reclaim.yaml, Refused
     pub fn reclaimed(&self, through: u64) -> Result<(), StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.fields_reclaimed(through)))
-    }
-
-    pub fn grant(
-        &self,
-        table: &str,
-        row: &str,
-        field: &str,
-    ) -> Result<Option<(String, i64)>, StorageError> {
-        self.store.read(|txn| txn.fields_grant(table, row, field))
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -204,17 +84,6 @@ impl Fields<'_> {
     ) -> Result<Option<(String, i64)>, StorageError> {
         self.store
             .read(|txn| txn.fields_read_grant(table, row, field))
-    }
-
-    /// docs/spec/fields/log.yaml, Born
-    pub fn born(
-        &self,
-        table: &str,
-        row: &str,
-        field: &str,
-    ) -> Result<Option<String>, StorageError> {
-        self.store
-            .read(|txn| txn.fields_seeded(&(table.to_owned(), row.to_owned(), field.to_owned())))
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked, Birth
@@ -240,21 +109,11 @@ impl Fields<'_> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 for (table, row, field, cap, up_to) in grants {
-                    txn.fields_opened(table, row, field, cap, *up_to)?;
+                    txn.fields_grants(table, row, &[(field.clone(), cap.clone(), *up_to)])?;
                 }
                 Ok(())
             })
         })
-    }
-
-    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/pages.yaml, Rewritten
-    pub fn unreached(&self, place: &FieldPlace) -> Result<Vec<(String, [u8; 8])>, StorageError> {
-        self.unprinted(&mut |txn, unprinted| txn.fields_unreached(place, unprinted))
-    }
-
-    /// docs/spec/fields/log.yaml, Seeded
-    pub fn proof(&self, place: &FieldPlace) -> Result<String, StorageError> {
-        self.store.read(|txn| txn.fields_proof(place))
     }
 
     /// docs/spec/fields/base.yaml, Landed
@@ -292,15 +151,6 @@ impl Fields<'_> {
                 .map(|(table, row, field)| crate::store::reference(table, row, field))
                 .collect())
         })
-    }
-
-    /// docs/spec/fields/merge.yaml, Holds
-    pub fn waiting(
-        &self,
-        names: &[String],
-        ts: i64,
-    ) -> Result<std::collections::BTreeSet<String>, StorageError> {
-        self.store.read(|txn| txn.held_waiting(names, ts))
     }
 
     /// docs/spec/sync/peers.yaml, Enrolled
@@ -346,13 +196,12 @@ impl Fields<'_> {
     pub fn transition<T>(
         &self,
         names: &[String],
-        ts: i64,
         work: impl Fn(&mut crate::store::Holds) -> Result<Transitioned<T>, StorageError>,
     ) -> Result<(T, crate::store::Written), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let mut out = None;
-                let committed = txn.held_taken(names, ts, &mut |holds| {
+                let committed = txn.held_taken(names, &mut |holds| {
                     let (value, passed) = work(holds)?;
                     out = Some(value);
                     Ok(passed)
@@ -391,36 +240,6 @@ impl Fields<'_> {
         self.store.read(|txn| txn.held_replaced())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
-    pub fn landing(&self, push: &crate::push::Push) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.fields_landing(push))
-    }
-
-    #[cfg(feature = "counters")]
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
-    )]
-    pub fn stall(&self) -> Result<Vec<String>, StorageError> {
-        self.store.read(|txn| txn.fields_stall())
-    }
-
-    /// docs/spec/fields/log.yaml, Born
-    #[must_use]
-    pub fn sown(&self) -> u64 {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.fields_sown_count()))
-            .unwrap_or(0)
-    }
-
-    /// docs/spec/fields/log.yaml, Lapsed
-    #[must_use]
-    pub fn let_go(&self) -> u64 {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.fields_let_go_count()))
-            .unwrap_or(0)
-    }
-
     /// docs/spec/sync/pages.yaml, Rewritten
     fn unprinted(
         &self,
@@ -441,26 +260,6 @@ impl Fields<'_> {
     /// docs/spec/sync/pages.yaml, Rewritten
     pub fn unprint(&self, table: &str, row: &str) -> Result<Unprinted, StorageError> {
         self.unprinted(&mut |txn, unprinted| txn.remote_row_unprint(table, row, unprinted))
-    }
-
-    /// docs/spec/fields/feeds.yaml, Unrevoked; docs/spec/sync/pages.yaml, Rewritten
-    pub fn ungrant(
-        &self,
-        place: &FieldPlace,
-        refused: Option<(&str, i64)>,
-    ) -> Result<Vec<(String, [u8; 8])>, StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let mut unprinted = Vec::new();
-                let held = txn.fields_grant(&place.0, &place.1, &place.2)?;
-                if held.as_ref().map(|(cap, up_to)| (cap.as_str(), *up_to)) != refused {
-                    return Ok(unprinted);
-                }
-                txn.fields_unreached(place, &mut unprinted)?;
-                txn.fields_ungrant(place, &mut unprinted)?;
-                Ok(unprinted)
-            })
-        })
     }
 
     pub fn acked(&self) -> Result<Option<u64>, StorageError> {
@@ -494,20 +293,6 @@ impl Fields<'_> {
     pub fn reclock(&self, counter: u64, clock: u64) -> Result<(), StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.fields_reclock(counter, clock)))
-    }
-
-    #[must_use]
-    pub fn resident(&self) -> usize {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.store().fields.lock().resident()))
-            .unwrap_or(0)
-    }
-
-    #[must_use]
-    pub fn reads(&self) -> usize {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.store().fields.lock().reads()))
-            .unwrap_or(0)
     }
 }
 

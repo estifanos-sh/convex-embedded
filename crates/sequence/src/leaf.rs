@@ -5,8 +5,6 @@ use std::sync::Arc;
 use value::Value;
 
 use crate::error::Error;
-use crate::key::Key;
-use crate::values::Values;
 
 #[derive(Clone, Debug)]
 pub struct Leaf {
@@ -192,23 +190,6 @@ fn claimed(data: &[u8]) -> (u64, Option<&[u8]>) {
     }
 }
 
-struct Claim([u8; 9], usize);
-
-impl Claim {
-    fn new(claim: u64) -> Self {
-        let mut head = [CLAIMED; 9];
-        head[1..].copy_from_slice(&claim.to_be_bytes());
-        Self(head, if claim == 0 { 0 } else { head.len() })
-    }
-
-    fn data<'a>(&'a self, value: Option<&'a Value>) -> Option<Data<'a>> {
-        (value.is_some() || self.1 > 0).then(|| Data {
-            head: &self.0[..self.1],
-            value,
-        })
-    }
-}
-
 pub struct Set;
 
 impl Set {
@@ -217,17 +198,5 @@ impl Set {
             Some((_, Some(member))) => Ok(Value::decode(member)?),
             _ => Err(Error::mismatch("a set leaf with no member")),
         }
-    }
-
-    pub(crate) fn added(value: &Value, claim: u64) -> Result<Leaf, value::Refusal> {
-        let len = Key::len(value);
-        let [a, b, c, d] = u32::try_from(len).unwrap_or(u32::MAX).to_be_bytes();
-        Leaf::filled(
-            &[0x06, a, b, c, d],
-            len,
-            &mut |out| Key::fill(value, out),
-            &Values::digest(value),
-            Claim::new(claim).data(Some(value)),
-        )
     }
 }

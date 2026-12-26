@@ -1,12 +1,9 @@
-//! docs/spec/fields/log.yaml
+//! docs/spec/fields/base.yaml, Device
 
-use sequence::fold::Fold;
-use sequence::{Kind, Step, Writer};
-use value::{Domain, Hasher, Hex, Value};
+use value::Value;
 
 use crate::data::at_path;
 use crate::error::StorageError;
-use crate::fields::engine;
 
 pub(super) fn paged(row: &value::Shared, path: &str) -> Result<Option<Value>, StorageError> {
     let refused =
@@ -32,30 +29,7 @@ pub(in crate::store) fn entry_at<'a>(
     })
 }
 
-/// docs/spec/fields/log.yaml, Removed
+/// docs/spec/fields/base.yaml, Device
 pub(in crate::store) fn stays(value: Value) -> Option<Value> {
     (!matches!(value, Value::Null)).then_some(value)
-}
-
-pub(in crate::store) fn empty(kind: &Kind) -> Result<Value, StorageError> {
-    Fold::new(kind.clone(), Fold::TOP)
-        .value(None)
-        .map_err(engine)
-}
-
-/// docs/spec/fields/log.yaml, Seeded
-pub(super) fn seeds(kind: &Kind, value: &Value) -> Result<Option<bool>, StorageError> {
-    let deployment = Writer::deployment();
-    match Fold::new(kind.clone(), Fold::TOP).write(None, (&deployment, 1), (&deployment, 1), value)
-    {
-        Ok(ops) => Ok(Some(ops.iter().any(|op| !Step::present(&op.path)))),
-        Err(sequence::Error::Invalid(_)) => Ok(None),
-        Err(error) => Err(engine(error)),
-    }
-}
-
-pub(super) fn digest_of(value: &Value) -> String {
-    let mut hasher = Hasher::new(Domain::PLAIN);
-    hasher.value(value);
-    Hex::encode(&hasher.finish())
 }

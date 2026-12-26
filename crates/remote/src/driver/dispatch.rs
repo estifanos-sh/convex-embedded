@@ -821,16 +821,11 @@ impl Behind {
             .held
             .iter()
             .map(|entry| (&entry.table, &entry.row_id, &entry.name));
-        let rows = envelope
-            .fields
-            .iter()
-            .map(|row| (&row.table, &row.row_id, &row.field));
         let unfolded = envelope
             .unfolded
             .iter()
             .map(|(table, row_id, name)| (table, row_id, name));
-        held.chain(rows)
-            .chain(unfolded)
+        held.chain(unfolded)
             .map(|(table, row_id, name)| storage::reference(table, row_id, name))
     }
 
@@ -2437,10 +2432,9 @@ impl PushLane {
         let mut waits = None;
         let mut stall = Stall::Owed;
         while let Some(mut item) = queued.take() {
-            if fields.landing(&item.push)?
-                || limit
-                    .synced
-                    .is_none_or(|synced| item.push.commit_seq > synced)
+            if limit
+                .synced
+                .is_none_or(|synced| item.push.commit_seq > synced)
             {
                 break;
             }
@@ -2455,15 +2449,6 @@ impl PushLane {
             let bound = storage::Phase::enter("dispatch: envelope bound");
             let shown = std::mem::take(&mut item.shown);
             let mut envelope = PushEnvelope::decode(&fields, item)?;
-            #[cfg(feature = "counters")]
-            {
-                envelope.fields = crate::argued(
-                    &fields,
-                    batch,
-                    (&envelope.args, envelope.counter),
-                    std::mem::take(&mut envelope.fields),
-                )?;
-            }
             if envelope.runtime.contract_id != runtime.contract_id {
                 return Err(RemoteError::foreign(format!(
                     "queued mutation {} uses wire contract {} (this app uses {}); local data was preserved, so update the app before replaying it",
@@ -2675,11 +2660,6 @@ pub(super) fn bind(ids: &mut Resolved<'_, '_>, envelope: &mut PushEnvelope) -> R
             ids.bind(value)?;
         }
         row.plain();
-    }
-    for row in &mut envelope.fields {
-        if let Some(hosted) = ids.hosted(&row.table, &row.row_id)? {
-            row.row_id = hosted;
-        }
     }
     for (table, row_id) in &mut envelope.reads {
         if let Some(hosted) = ids.hosted(table, row_id)? {

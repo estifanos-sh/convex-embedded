@@ -103,10 +103,6 @@ impl Writers {
         .ok_or_else(|| reader.refusal_at(at, "a writer of the message"))
     }
 
-    pub fn read_writer(&mut self, reader: &mut Reader<'_>) -> Result<Writer, Refusal> {
-        Ok(self.slot(reader)?.0)
-    }
-
     pub fn read_id(&mut self, reader: &mut Reader<'_>) -> Result<Id, Refusal> {
         let (writer, last) = self.slot(reader)?;
         let at = reader.at();

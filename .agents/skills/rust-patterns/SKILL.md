@@ -98,7 +98,7 @@ the host hands the driver inputs and performs the effects it answers with.
 `Dialed { socket }`, `Open { socket }`, `Ended`), advanced by `token`, `connected`, `closed`,
 `retry` and `network`; and `crates/remote/src/driver/ops.rs`, the one table of outstanding
 operations every completion is looked up in, a stale one dropped and counted. A lane's round trip
-names its continuation (`rows.rs`'s `Then`, `feeds.rs`'s `Step`) and its answer resumes it.
+names its continuation (`rows.rs`'s `Then`) and its answer resumes it.
 
 The enum is the only place a phase lives (`docs/spec/principles.yaml`, Explicit). Here that is:
 

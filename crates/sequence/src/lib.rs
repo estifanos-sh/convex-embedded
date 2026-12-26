@@ -9,13 +9,13 @@ mod dir;
 mod error;
 mod fits;
 pub mod flat;
-pub mod fold;
 mod id;
 mod key;
 pub mod leaf;
 pub mod marks;
-pub mod mint;
 mod op;
+#[cfg(feature = "component")]
+mod prose;
 pub mod room;
 mod schema;
 pub mod shared;
@@ -23,9 +23,8 @@ pub mod tree;
 mod values;
 pub mod windows;
 
-pub use diff::{Base, Diff, Prose};
+pub use diff::Diff;
 pub use error::Error;
-pub use fits::Fits;
 pub use id::{ID, Id, SAFE, WRITER, Writer};
 pub use key::Key;
 pub use op::{Change, Edit, Path, Step};

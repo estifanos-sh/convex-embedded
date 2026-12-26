@@ -1,4 +1,4 @@
-use sequence::Kind;
+use sequence::{Kind, Values};
 use value::Value;
 
 use crate::types::MergeFieldKind;
@@ -16,6 +16,21 @@ impl Kinds {
             (MergeFieldKind::Object | MergeFieldKind::List | MergeFieldKind::Tree, shape) => shape
                 .and_then(Self::shape)
                 .unwrap_or_else(|| Kind::Map(Vec::new())),
+        }
+    }
+
+    /// docs/spec/fields/kinds.yaml, Opaque
+    pub(crate) fn unnamed(kind: &Kind, value: &Value) -> bool {
+        match (kind, value) {
+            (Kind::Map(keys), Value::Object(fields)) => keys.iter().any(|(key, nested)| {
+                fields
+                    .get(key)
+                    .is_some_and(|value| Self::unnamed(nested, value))
+            }),
+            (Kind::List(item) | Kind::Tree(item), Value::Array(values)) if !kind.plain() => values
+                .iter()
+                .any(|value| Values::get(value, "_id").is_none() || Self::unnamed(item, value)),
+            _ => false,
         }
     }
 

@@ -1,9 +1,8 @@
-//! docs/spec/fields/log.yaml
+//! docs/spec/fields/disclosure.yaml
 
-use super::places::at_place;
 use crate::error::StorageError;
 use crate::fields::{Grant, Kept};
-use crate::keyspace::fields::{FieldPlace, Place};
+use crate::keyspace::fields::Place;
 use crate::store::Txn;
 
 impl Txn<'_> {
@@ -43,10 +42,9 @@ impl Txn<'_> {
             };
             let kept = self.driver.keys(&mut |keys| {
                 // docs/spec/fields/feeds.yaml, Reasked
-                if keys.field_meta_read(at)?.is_some_and(|meta| meta.landed())
-                    || keys
-                        .field_grant_read(at)?
-                        .is_none_or(|held| held.cap.is_empty())
+                if keys
+                    .field_grant_read(at)?
+                    .is_none_or(|held| held.cap.is_empty())
                 {
                     keys.field_kept_delete(at)?;
                     return Ok(false);
@@ -131,7 +129,7 @@ impl Txn<'_> {
         self.fields_grants(table, row, &later)
     }
 
-    /// docs/spec/fields/log.yaml, Feed
+    /// docs/spec/fields/feeds.yaml, Birth
     pub(crate) fn fields_grants(
         &self,
         table: &str,
@@ -146,70 +144,17 @@ impl Txn<'_> {
                 row,
                 field,
             };
-            let followed = self.driver.keys(&mut |keys| {
+            self.driver.keys(&mut |keys| {
                 keys.field_grant_write(
                     at,
                     &Grant {
                         cap: cap.clone(),
                         up_to: *up_to,
                     },
-                )?;
-                Ok(keys.field_meta_read(at)?.is_some())
+                )
             })?;
-            if followed {
-                self.store().fields.lock().changed.insert((
-                    table.to_owned(),
-                    row.to_owned(),
-                    field.clone(),
-                ));
-            }
         }
         Ok(())
-    }
-
-    /// docs/spec/fields/log.yaml, Seeded
-    pub(crate) fn fields_opened(
-        &self,
-        table: &str,
-        row: &str,
-        field: &str,
-        cap: &str,
-        up_to: i64,
-    ) -> Result<(), StorageError> {
-        let identity = self.fields_identity();
-        let at = Place {
-            identity: &identity,
-            table,
-            row,
-            field,
-        };
-        self.driver.keys(&mut |keys| {
-            if let Some(mut meta) = keys.field_meta_read(at)?
-                && let Some(unlanded) = meta.unlanded_mut()
-            {
-                unlanded.grant = Grant {
-                    cap: cap.to_owned(),
-                    up_to,
-                };
-                unlanded.opened = true;
-                keys.field_meta_write(at, &meta)?;
-            }
-            Ok(())
-        })?;
-        self.fields_grants(table, row, &[(field.to_owned(), cap.to_owned(), up_to)])
-    }
-
-    /// docs/spec/fields/feeds.yaml, Unrevoked; docs/spec/sync/pages.yaml, Rewritten
-    pub(crate) fn fields_ungrant(
-        &self,
-        place: &FieldPlace,
-        unprinted: &mut Vec<(String, [u8; 8])>,
-    ) -> Result<(), StorageError> {
-        let identity = self.fields_identity();
-        self.driver
-            .keys(&mut |keys| keys.field_grant_delete(at_place(&identity, place)))?;
-        self.remote_row_unprint(&place.0, &place.1, unprinted)?;
-        self.fields_released(place)
     }
 
     /// docs/spec/sync/pages.yaml, Paired; docs/spec/fields/feeds.yaml, Reasked;

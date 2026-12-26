@@ -22,9 +22,6 @@ fn unwritten() -> RemotePageWriteResult {
         stale: false,
         files: Vec::new(),
         downloads: false,
-        fed: Vec::new(),
-        tailed: Vec::new(),
-        flipped: Vec::new(),
         filed: Vec::new(),
         paired: Vec::new(),
         unlisted: Vec::new(),
@@ -78,7 +75,7 @@ impl Subscription<'_> {
                 let membered = txn.membership_snapshot_write(
                     subscription,
                     Some(&Membership::Whole(std::sync::Arc::from([]))),
-                    (false, None),
+                    false,
                     (&ResultDisclosure::default(), &Located::default()),
                     &mut projection,
                 )?;
@@ -697,16 +694,14 @@ impl Settlement<'_> {
     ) -> Result<(RemoteSettlementWriteResult, Written), StorageError> {
         self.store.read(|txn| {
             txn.store().validate_remote_push_settlement(settlement)?;
-            let (result, written) = txn
-                .atomic(|| {
-                    let result = txn.remote_settlement_write(settlement)?;
-                    let written = match verdicts {
-                        Some(verdicts) => txn.held_verdicts(verdicts)?,
-                        None => Written::default(),
-                    };
-                    Ok((result, written))
-                })
-                .inspect_err(|_| txn.fields_forget())?;
+            let (result, written) = txn.atomic(|| {
+                let result = txn.remote_settlement_write(settlement)?;
+                let written = match verdicts {
+                    Some(verdicts) => txn.held_verdicts(verdicts)?,
+                    None => Written::default(),
+                };
+                Ok((result, written))
+            })?;
             txn.store()
                 .observe_commit_results(&result.projection.committed);
             let projections = match &settlement.outcome {

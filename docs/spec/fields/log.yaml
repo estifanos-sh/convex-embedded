@@ -1656,13 +1656,6 @@ Refused:
     each keyed over it.
   from: [Rekeyed, fields/kinds.Commands, principles.NoLoss]
 
-Planted:
-  rule: >-
-    A log-kind field of a row the device inserted is landed at its insert on its seed (Born); its
-    records carry that seed's digest until the feed brings the deployment's first row or an answer
-    merges one, and a push whose field the seed does not start runs at head as a let-go field's.
-  from: [Unlanded, Outrun]
-
 Rewritten:
   rule: >-
     A seed's key and a log's key can be one key naming different chars, so each record the alignment

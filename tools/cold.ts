@@ -40,20 +40,9 @@ export class Capabilities {
       ["node", "web", "endpoint"],
     ],
     merge: [
-      ...[
-        "chunk",
-        "diff",
-        "dir",
-        "fits",
-        "flat",
-        "fold",
-        "leaf",
-        "marks",
-        "mint",
-        "op",
-        "shared",
-        "tree",
-      ].map((module) => ["sequence", module]),
+      ...["chunk", "diff", "dir", "fits", "flat", "leaf", "marks", "op", "shared", "tree"].map(
+        (module) => ["sequence", module],
+      ),
       ["storage", "held"],
     ],
     search: [

@@ -763,9 +763,7 @@ impl Txn<'_> {
                 Err(StorageError::InvalidIdent(_)) => continue,
                 Err(error) => return Err(error),
             };
-            if runtime.def.placement != TablePlacement::Replicated
-                || !runtime.kinds.iter().any(super::held::holds)
-            {
+            if runtime.def.placement != TablePlacement::Replicated || runtime.kinds.is_empty() {
                 continue;
             }
             out.extend(
@@ -1876,9 +1874,7 @@ impl Txn<'_> {
             .def
             .merge_fields
             .iter()
-            .position(|merged| merged.field == field)
-            .and_then(|at| runtime.kinds.get(at))
-            .is_some_and(super::held::holds);
+            .any(|merged| merged.field == field);
         let walk = runtime.walk.as_ref().filter(|_| !held);
         let Some(walk) = walk.and_then(|walk| walk.field(field)) else {
             return Ok(value);
@@ -1928,7 +1924,7 @@ fn placed(runtime: &TableRuntime, fields: &[Arc<str>]) -> Vec<RunMerged> {
                 .position(|held| *held.field == **field)
                 .and_then(|at| runtime.kinds.get(at));
             let containers = kind.map_or_default(sequence::Kind::containers);
-            let held = kind.is_some_and(super::held::holds);
+            let held = kind.is_some();
             RunMerged {
                 field: Arc::clone(field),
                 containers,
@@ -1958,7 +1954,6 @@ fn presence(
             .iter()
             .position(|held| *held.field == **field)
             .and_then(|at| runtime.kinds.get(at))
-            .filter(|kind| super::held::holds(kind))
         else {
             return false;
         };

@@ -287,34 +287,6 @@ fn field(hash: &mut Hasher, name: &str, value: &[u8]) {
         .fixed(value);
 }
 
-/// docs/spec/fields/lineage.yaml, Pair
-fn paired(table: &str, hosted: &str, lineage: &str) -> bool {
-    value::Minted::decode(lineage).is_some_and(|minted| minted.table == table)
-        && value::Hosted::decode(hosted).is_some()
-}
-
-/// docs/spec/storage/ids.md, Named
-fn named(values: Items<'_>) -> RemoteResult<Vec<storage::RemoteIdMap>> {
-    each(values, |pair| {
-        let pair = Spans::exact(pair, "named row", &["table", "id", "lineage"])?;
-        let named = storage::RemoteIdMap {
-            table: pair.string("table")?,
-            server_document_id: pair.string("id")?,
-            local_document_id: pair.string("lineage")?,
-        };
-        if !paired(
-            &named.table,
-            &named.server_document_id,
-            &named.local_document_id,
-        ) {
-            return Err(RemoteError::protocol(
-                "a named row pairs no minted lineage with a hosted id",
-            ));
-        }
-        Ok(named)
-    })
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullMember {
     pub table: std::sync::Arc<str>,
@@ -486,94 +458,7 @@ pub struct PullPage {
     pub result: Option<PullResult>,
     /// docs/spec/sync/pages.yaml, Lean, Applied
     pub read_at: Option<Timestamp>,
-    /// docs/spec/fields/feeds.yaml, Durable
-    pub up_to: Option<i64>,
     pub seam: Option<Value>,
-}
-
-/// docs/spec/fields/feeds.yaml, Tail
-#[derive(Debug, Clone, PartialEq)]
-pub struct PullTail {
-    pub field: String,
-    pub tail: storage::Tail,
-    pub up_to: i64,
-    pub named: Vec<storage::RemoteIdMap>,
-    /// docs/spec/fields/log.yaml, Reread
-    pub shown: Option<u64>,
-}
-
-/// docs/spec/fields/feeds.yaml, `CapabilityRefused`
-pub(crate) type Refusals = Vec<(String, &'static str)>;
-
-impl PullTail {
-    /// docs/spec/fields/feeds.yaml, Tail, `CapabilityRefused`
-    pub(crate) fn answered(value: &[u8]) -> RemoteResult<(Vec<Self>, Refusals)> {
-        let answer = Spans::exact(value, "tail answer", &["tails"])?;
-        let (mut tails, mut refused) = (Vec::new(), Vec::new());
-        for entry in answer.array("tails")? {
-            if Spans::open(entry, "page tail")?
-                .optional("refusal")
-                .is_none()
-            {
-                tails.push(Self::decode(entry)?);
-                continue;
-            }
-            let entry = Spans::exact(entry, "refused tail", &["field", "refusal"])?;
-            let refusal = entry.word("refusal")?;
-            let refusal = crate::push::CAPABILITY_REFUSALS
-                .into_iter()
-                .find(|known| *known == refusal)
-                .ok_or_else(|| {
-                    RemoteError::protocol("a tail's refusal names no capability refusal")
-                })?;
-            refused.push((entry.string("field")?, refusal));
-        }
-        Ok((tails, refused))
-    }
-
-    fn decode(value: &[u8]) -> RemoteResult<Self> {
-        let tail = Spans::exact(
-            value,
-            "page tail",
-            &[
-                "field", "rows", "prefix", "cursor", "more", "named", "diverged", "shown", "upTo",
-            ],
-        )?;
-        // docs/spec/sync/drift.yaml, Diverged
-        if tail.optional_boolean("diverged")?.unwrap_or(false) {
-            return Err(RemoteError::Epoch);
-        }
-        let field = tail.string("field")?;
-        let rows = each(tail.array("rows")?, |row| {
-            let row = Spans::exact(row, "tail row", &["row", "refused"])?;
-            Ok(storage::TailRow {
-                row: row.bytes("row")?,
-                refused: row.optional_boolean("refused")?.unwrap_or(false),
-            })
-        })?;
-        let cursor = match tail.required("cursor")? {
-            [Tag::NULL] => None,
-            cursor => {
-                let cursor = Spans::exact(cursor, "tail cursor", &["ts", "seq"])?;
-                Some(storage::Cursor {
-                    ts: cursor.integer("ts")?,
-                    seq: cursor.integer("seq")?,
-                })
-            }
-        };
-        Ok(Self {
-            field,
-            tail: storage::Tail {
-                rows,
-                prefix: usize::try_from(tail.count("prefix")?).unwrap_or(usize::MAX),
-                cursor,
-                more: tail.boolean("more")?,
-            },
-            up_to: tail.integer("upTo")?,
-            named: named(tail.array("named")?)?,
-            shown: tail.optional_count("shown")?,
-        })
-    }
 }
 
 impl PullPage {
@@ -676,7 +561,6 @@ impl PullPage {
             files,
             result: Some(result),
             read_at: None,
-            up_to,
             seam,
         })
     }

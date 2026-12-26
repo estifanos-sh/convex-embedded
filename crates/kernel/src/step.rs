@@ -22,7 +22,6 @@ pub(super) struct Budgets {
     pub(super) admit: Owed<()>,
     pub(super) keep: Owed<()>,
     pub(super) withheld: Owed<()>,
-    pub(super) wanting: Owed<()>,
     pub(super) turned: Owed<()>,
     pub(super) linked: Owed<()>,
     pub(super) present: Owed<()>,
@@ -31,7 +30,6 @@ pub(super) struct Budgets {
     pub(super) unit: Owed<()>,
     pub(super) posted: Owed<()>,
     pub(super) found: Owed<()>,
-    pub(super) unshown: Owed<()>,
     pub(super) counted: Owed<()>,
     pub(super) driven: Owed<()>,
     pub(super) keys: Owed<()>,
@@ -65,7 +63,6 @@ impl Default for Budgets {
             admit: Owed::Fresh(()),
             keep: Owed::Fresh(()),
             withheld: Owed::Fresh(()),
-            wanting: Owed::Fresh(()),
             turned: Owed::Fresh(()),
             linked: Owed::Fresh(()),
             present: Owed::Fresh(()),
@@ -74,7 +71,6 @@ impl Default for Budgets {
             unit: Owed::Fresh(()),
             posted: Owed::Fresh(()),
             found: Owed::Fresh(()),
-            unshown: Owed::Fresh(()),
             counted: Owed::Fresh(()),
             driven: Owed::Fresh(()),
             keys: Owed::Fresh(()),
@@ -363,12 +359,6 @@ impl Core {
                 (withheld, None),
                 (store, &mut self.outbox, &mut self.watches, &mut self.broken),
             );
-        }
-        let wanting = (self.broken).read(&self.store, &mut self.budgets.wanting, |step| {
-            step.fields().wanting()
-        });
-        if wanting == Some(true) {
-            client.wanted(now, &mut self.watches);
         }
         client.keyrings(
             now,

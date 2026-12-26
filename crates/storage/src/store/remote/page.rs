@@ -274,7 +274,7 @@ impl Txn<'_> {
         } = self.membership_snapshot_write(
             &pull.subscription,
             (!pull.kept).then_some(&pull.members),
-            (pull.stands, pull.read_at),
+            pull.stands,
             (&disclosure, &located),
             &mut projection,
         )?;
@@ -291,23 +291,19 @@ impl Txn<'_> {
         let members = (!pull.kept).then_some((pull.subscription.as_str(), &pull.members));
         let result_changed =
             self.remote_results_write(results, (&dropped, &mut files), pull.read_at, members)?;
-        let mut written = RemotePageWriteResult {
+        let written = RemotePageWriteResult {
             projection,
             projection_deleted,
             result_changed,
             stale: false,
             files,
             downloads,
-            fed: Vec::new(),
-            tailed: Vec::new(),
-            flipped: Vec::new(),
             filed: Vec::new(),
             paired,
             unlisted,
             landed,
             named: self.fields_named(&pull.carried, &ids)?,
         };
-        self.fields_page_tails(&pull.tails, &mut written)?;
         Ok(written)
     }
 

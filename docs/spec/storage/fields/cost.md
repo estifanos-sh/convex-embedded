@@ -3,12 +3,6 @@
 A collaborative field is read whole, as a column: a read costs the value it returns times a log
 factor, never hidden or deleted history.
 
-## Log
-
-A device field is the value its row holds (fields/log.yaml, Rendered) and its log: every row the field
-was filed, in arrival order (`crates/storage/src/keyspace/fields.rs`). Nothing compacts the log, so its
-length `L` is the field's lifetime history, not its value's size.
-
 ## Resident
 
 A decoded field stays only while work touches it, and each reason ends at an event, never a size, a

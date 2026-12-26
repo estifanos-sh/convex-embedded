@@ -46,10 +46,6 @@ pub enum Shown {
     Value(Option<value::Value>),
     Deleted,
     Withheld,
-    Logged {
-        rows: Vec<Vec<u8>>,
-        taken: Vec<Vec<u8>>,
-    },
     Summed(i64),
     Held {
         principal: [u8; sequence::chunk::rank::PRINCIPAL],
@@ -313,13 +309,6 @@ type Op = (Author, u32, u32);
 /// docs/spec/sync/peers.yaml, Overlaid
 type Left = (Op, bool, Option<Value>);
 
-/// docs/spec/sync/peers.yaml, Overlaid
-#[derive(Clone, Copy, Debug, Default)]
-struct Carries {
-    held: bool,
-    row: bool,
-}
-
 /// docs/spec/sync/peers.yaml, Tied, Indexed
 type Record<'a> = (
     sequence::Writer,
@@ -364,15 +353,8 @@ pub(super) fn record_of(value: Option<&Value>) -> Option<Record<'_>> {
     ))
 }
 
-fn carrying(me: Author, key: &Op, value: Option<&Value>) -> Carries {
-    Carries {
-        held: key.0 != me && record_of(value).is_some(),
-        row: key.0.account != me.account && matches!(value, Some(Value::Bytes(_))),
-    }
-}
-
-fn carries(room: &Room, key: &Op) -> Carries {
-    carrying(room.me(), key, room.value(key.0, key.1, key.2))
+fn records(me: Author, key: &Op, value: Option<&Value>) -> bool {
+    key.0 != me && record_of(value).is_some()
 }
 
 /// docs/spec/sync/peers.yaml, Projected
@@ -565,51 +547,16 @@ impl Order<'_, '_> {
         };
         *walked += u64::try_from(placed.len() + left.len()).unwrap_or(u64::MAX);
         let room = &*self.room;
-        let moved: Vec<Carries> = placed
-            .iter()
-            .map(|key| carries(room, key))
-            .chain(
-                left.iter()
-                    .map(|(key, _, value)| carrying(me, key, value.as_ref())),
-            )
-            .collect();
-        let standing = || {
-            room.writes(cell)
-                .map(|key| carries(room, &key))
-                .find(|carries| carries.held || carries.row)
-        };
-        let found = moved
-            .iter()
-            .find(|carries| carries.held || carries.row)
-            .copied()
-            .or_else(standing)
-            .unwrap_or_default();
-        if found.held {
+        let held = |key: &Op| records(me, key, room.value(key.0, key.1, key.2));
+        if placed.iter().any(held)
+            || left
+                .iter()
+                .any(|(key, _, value)| records(me, key, value.as_ref()))
+            || room.writes(cell).any(|key| held(&key))
+        {
             return self.held_shown(&placed, &left);
         }
-        let row = |key: &Op| match room.value(key.0, key.1, key.2) {
-            Some(Value::Bytes(row)) => Some(row.clone()),
-            _ => None,
-        };
-        if found.row {
-            Shown::Logged {
-                rows: placed
-                    .iter()
-                    .filter(|(author, ..)| author.account != me.account)
-                    .filter_map(row)
-                    .collect(),
-                taken: left
-                    .iter()
-                    .filter(|((author, ..), live, _)| author.account != me.account && !*live)
-                    .filter_map(|(_, _, value)| match value {
-                        Some(Value::Bytes(row)) => Some(row.clone()),
-                        _ => None,
-                    })
-                    .collect(),
-            }
-        } else {
-            Shown::Summed(room.summed(cell, &|_| true))
-        }
+        Shown::Summed(room.summed(cell, &|_| true))
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Offered

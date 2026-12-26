@@ -136,14 +136,14 @@ impl Named {
                 writes.push(reset);
             }
         }
-        for (table, row, field, sum, value) in Self::fielded(push, held) {
+        for (table, row, field, value) in Self::fielded(push, held) {
             if rows.contains(&(table.as_str(), row.as_str())) || ours(table, row, None)? {
                 writes.push(Self {
                     table: table.clone(),
                     row: row.clone(),
                     field: field.clone(),
                     own: true,
-                    effect: sum.map_or(Effect::Reset, Effect::Sum),
+                    effect: Effect::Reset,
                     motion: Motion::Stay,
                     value,
                 });
@@ -156,22 +156,8 @@ impl Named {
     fn fielded<'a>(
         push: &'a Push,
         held: &'a [Framed],
-    ) -> impl Iterator<
-        Item = (
-            &'a String,
-            &'a String,
-            &'a String,
-            Option<i64>,
-            Option<Value>,
-        ),
-    > + 'a {
-        let logged = push.fields.iter().map(|field| {
-            let sum = Self::sum(&field.row);
-            let value = sum.is_none().then(|| Value::Bytes(field.row.clone()));
-            (&field.table, &field.row_id, &field.field, sum, value)
-        });
-        let records = push
-            .held
+    ) -> impl Iterator<Item = (&'a String, &'a String, &'a String, Option<Value>)> + 'a {
+        push.held
             .iter()
             .zip(held.iter().map(Some).chain(std::iter::repeat(None)))
             .map(|(record, spelled)| {
@@ -188,24 +174,8 @@ impl Named {
                         ])
                     },
                 );
-                (&record.table, &record.row_id, &record.name, None, value)
-            });
-        logged.chain(records)
-    }
-
-    /// docs/spec/sync/peers.yaml, Floored
-    fn sum(row: &[u8]) -> Option<i64> {
-        let row = sequence::fold::Row::decode(row).ok()?;
-        let mut sum: i64 = 0;
-        for op in &row.ops {
-            match op.form {
-                sequence::fold::Form::Count { diff } if op.path.is_empty() => {
-                    sum = sum.checked_add(diff)?;
-                }
-                _ => return None,
-            }
-        }
-        (!row.ops.is_empty()).then_some(sum)
+                (&record.table, &record.row_id, &record.name, value)
+            })
     }
 
     fn reset(table: &str, row: &str, field: &str, own: bool) -> Self {
