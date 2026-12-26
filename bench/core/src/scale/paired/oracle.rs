@@ -4012,6 +4012,15 @@ impl Rooms {
             Then::Seated if self.lock(at) != Lock::Open => {
                 Expect::Either(vec![(UNHELD, "docs/spec/sync/keys.yaml, Loaded")])
             }
+            // A rewound device whose keychain dropped no key since is the device its log names,
+            // and unlocks once it reads that log, which may be before the world is quiet.
+            _ if written.is_some()
+                && then.signs()
+                && matches!(self.lock(at), Lock::Rewound { rolled }
+                    if self.world.peer(at).is_ok_and(|peer| peer.rolled == rolled)) =>
+            {
+                Expect::Either(vec![(UNHELD, "docs/spec/sync/keys.yaml, Unlocked")])
+            }
             // A locked device trusts no account until its own secret's proof arrives, so it
             // writes into no audience, a keyless one included, whose root it cannot tell from
             // one the deployment forged (docs/spec/fields/sealed.yaml, Rooted).
