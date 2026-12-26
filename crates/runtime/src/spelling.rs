@@ -4,6 +4,7 @@ use std::ffi::CStr;
 use std::mem::MaybeUninit;
 use std::ptr;
 
+use crate::engine::property;
 use crate::native::Text;
 use crate::sys::{self, JSAtom, JSClassID, JSContext, JSValue};
 
@@ -388,18 +389,6 @@ impl Speller {
             _ => source,
         }
     }
-}
-
-/// docs/spec/runtime/engine.yaml, Returned
-fn property(ctx: *mut JSContext, object: JSValue, name: &CStr) -> JSValue {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    let value = unsafe { sys::JS_GetPropertyStr(ctx, object, name.as_ptr()) };
-    if value.is_exception() {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
-        return JSValue::UNDEFINED;
-    }
-    value
 }
 
 /// docs/spec/runtime/engine.yaml, Returned

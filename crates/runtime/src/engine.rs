@@ -1563,7 +1563,7 @@ fn spelled(ctx: *mut JSContext, value: JSValue) -> Option<Vec<u8>> {
 }
 
 /// docs/spec/runtime/engine.yaml, Returned
-fn property(ctx: *mut JSContext, object: JSValue, name: &CStr) -> JSValue {
+pub(crate) fn property(ctx: *mut JSContext, object: JSValue, name: &CStr) -> JSValue {
     if !object.is_object() {
         return JSValue::UNDEFINED;
     }
@@ -1718,24 +1718,13 @@ unsafe extern "C" fn track(
 ) {
     // SAFETY: docs/spec/runtime/engine.yaml, Entered
     let state = unsafe { &mut *opaque.cast::<State>() };
-    let rejected = &mut state.rejected;
     if handled {
-        if let Some(at) = rejected
-            .iter()
-            .position(|held| held.promise.ptr() == promise.ptr())
-        {
-            let held = rejected.remove(at);
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                sys::JS_FreeValue(ctx, held.promise);
-                sys::JS_FreeValue(ctx, held.reason);
-            }
-        }
+        state.handled(ctx, promise);
         return;
     }
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe {
-        rejected.push(Unhandled {
+        state.rejected.push(Unhandled {
             run: state.segment.run,
             importing: state.segment.importing,
             promise: sys::JS_DupValue(ctx, promise),

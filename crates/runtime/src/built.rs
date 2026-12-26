@@ -8,6 +8,7 @@ use rustc_hash::FxBuildHasher;
 
 use value::{Limits, Minted, Reader, Refusal, Tag, Writer};
 
+use crate::disclosure::text;
 use crate::sys::{self, JSContext, JSValue};
 
 #[derive(Default)]
@@ -67,12 +68,12 @@ impl Builder {
             Tag::FLOAT64 => JSValue::number(input.f64()?),
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             Tag::INT64 => unsafe { sys::JS_NewBigInt64(ctx, input.i64()?) },
-            Tag::STRING => string(ctx, input.text()?),
+            Tag::STRING => text(ctx, input.text()?),
             Tag::ID => {
                 let id = Minted::read(input)?;
                 self.text.clear();
                 id.push(&mut self.text);
-                string(ctx, &self.text)
+                text(ctx, &self.text)
             }
             Tag::BYTES => {
                 let bytes = input.slice()?;
@@ -267,9 +268,4 @@ impl Builder {
             unsafe { sys::JS_FreeValue(ctx, value) };
         }
     }
-}
-
-fn string(ctx: *mut JSContext, text: &str) -> JSValue {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe { sys::JS_NewStringLen(ctx, text.as_ptr().cast(), text.len()) }
 }

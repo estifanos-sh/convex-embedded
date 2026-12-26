@@ -305,7 +305,7 @@ fn string(ctx: *mut JSContext, value: JSValue) -> Option<Box<str>> {
     }
 }
 
-fn text(ctx: *mut JSContext, text: &str) -> JSValue {
+pub(crate) fn text(ctx: *mut JSContext, text: &str) -> JSValue {
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe { sys::JS_NewStringLen(ctx, text.as_ptr().cast(), text.len()) }
 }
