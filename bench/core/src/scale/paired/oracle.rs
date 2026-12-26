@@ -3714,11 +3714,10 @@ impl Rooms {
                 self.orphaned.len() - 1
             });
             self.leave(at, name, (bind, tabbed), mutation, orphan);
-        } else if let Then::Edited { .. } = then
-            && laid
-        {
-            // docs/spec/fields/base.yaml, Restart: its device refuses the whole value of the call
-            // its reopened store carries, with no caller left to hear it.
+        } else if laid && (unsynced || matches!(then, Then::Edited { .. })) {
+            // Its caller heard it indeterminate and it stays laid, so its device may refuse it
+            // with no caller left to hear (docs/spec/mutations/revisions.yaml, Called); a whole
+            // value so carried is refused (docs/spec/fields/base.yaml, Restart).
             self.leave(at, name, (bind, tabbed), mutation, None);
         } else if let Then::Reacted { comment: ref id } = then
             && let Some((_, made)) = self.reacted.get_mut(id)
