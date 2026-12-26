@@ -76,9 +76,12 @@ Trailed:
     sent to the deployment, whose head holds text its client was not shown and the write would
     delete; for that head holds the device's own write too, one naming a landing of a span such a
     write ended, which only another client of the store does (queries/watches.yaml, Taken), is
-    refused `EMBEDDED_REJECTED` (Restart). Any other naming a landing the row stood ahead at, or
-    none, and a value the handler made, commits and records nothing: the device holds no state its
-    handler read, so the items it names by `_id` and every key, count or character it leaves as it
+    refused `EMBEDDED_REJECTED` (Restart). A value the handler made of a field standing ahead, in
+    a call that also types a value it names (Declared), commits and records nothing of that field,
+    which the replay writes, for the deployment handed the call would diff what it typed at its
+    head. Any other naming a landing the row stood ahead at, or none, and any other value the
+    handler made, commits and records nothing of the call: the device holds no state its handler
+    read, so the items it names by `_id` and every key, count or character it leaves as it
     read them stand in nothing a diff could author against, and a diff against the head would refuse
     those ids or author again what others wrote. Reachable, the deployment runs the call
     (mutations/online.yaml, Deployment), whose run reads the row as the device showed it or later,
@@ -88,7 +91,8 @@ Trailed:
     a row is followed, its chunks are owed and replication reads `queued` (sync/status.yaml, Idle).
     A row no held page returns any more (sync/driver.yaml, Heard) is owed none and keeps the value it
     shows, still ahead, until a page returns the row and its chunks render
-    (`lean/Embedded/Ahead.lean`, `typed_base`, `fold_runs`, `page_asks`, `old_deletes`).
+    (`lean/Embedded/Ahead.lean`, `typed_base`, `fold_runs`, `page_asks`, `old_deletes`,
+    `typed_stays`, `old_hands`).
   from: [Device, principles.Convex, principles.NoLoss, principles.Deterministic]
 
 Landed:

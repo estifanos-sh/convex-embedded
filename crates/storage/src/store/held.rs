@@ -867,6 +867,8 @@ impl Txn<'_> {
         let mut commands = 0;
         let mut written = Vec::new();
         let fresh = BatchRows::new(batch);
+        let named = |w: &FieldWrite| argument(args, declared, (&w.field, &w.value)).is_some();
+        let typed = writes.iter().any(named);
         for FieldWrite { row, field, value } in writes {
             let RowKey { table, document_id } = row;
             if fresh.fresh(&table, &document_id) {
@@ -887,15 +889,19 @@ impl Txn<'_> {
             if !holds.fields.contains_key(&name) {
                 self.held_seeded(&mut holds, &name, (&table, &document_id, &field), handed)?;
             }
+            let Some((version, at)) = holds.based(&name, handed) else {
+                // docs/spec/fields/base.yaml, Trailed
+                if argument.is_none() && typed {
+                    continue;
+                }
+                holds.unwrite(&written)?;
+                return Err(super::fields::pending(&table, &document_id, &field));
+            };
             if !before.contains_key(&name) {
                 holds.touch(&name);
                 let sequence = holds.fields.get(&name).map_or_default(Field::sequence);
                 before.insert(name.clone(), sequence);
             }
-            let Some((version, at)) = holds.based(&name, handed) else {
-                holds.unwrite(&written)?;
-                return Err(super::fields::pending(&table, &document_id, &field));
-            };
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());
             };
@@ -904,10 +910,9 @@ impl Txn<'_> {
             }
             let (value, keyed) = self.held_named(held, (&table, &document_id, &field), value)?;
             let rendered_as_written = at.is_none() && held.writes_view(&value, version);
-            let argued = argument.is_some() && mutation.is_some();
             let counter = held.write(
                 &value,
-                (version, argued),
+                (version, argument.is_some() && mutation.is_some()),
                 (0, mutation.cloned().unwrap_or_default()),
                 &mut || keyed.map_or_else(|| self.held_keyed(&table, &document_id, &field), Ok),
             )?;
@@ -942,11 +947,9 @@ impl Txn<'_> {
                 });
             }
         }
-        if mutation.is_none() {
-            for (name, counter) in written {
-                if let Some(held) = holds.fields.get_mut(&name) {
-                    held.fold(counter)?;
-                }
+        for (name, counter) in written.into_iter().filter(|_| mutation.is_none()) {
+            if let Some(held) = holds.fields.get_mut(&name) {
+                held.fold(counter)?;
             }
         }
         for name in before.keys() {

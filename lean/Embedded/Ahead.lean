@@ -16,6 +16,13 @@ none holds a landing of the span while its screen shows the fold. `queries/watch
 it while the chunks are read, for it releases such a client nothing, and once the link drops the
 client is released the row as it stands with the landing it stands at.
 
+A call writes several fields. Handed to the deployment whole, its declared text is diffed at the
+deployment's head, so a call that types into a fold and also writes a field standing ahead, one its
+handler made, deletes what others added to the text (`old_hands`). The device commits such a call
+and records nothing of the field standing ahead, which the replay writes (`hand`, `typed_stays`). A
+declared write typed into a page's text still hands the whole call over, the writes typed into a
+fold among them (`mixed_hands`; Embedded/Rendered.lean is the design that does not).
+
 A version is what the other writers' records had made of the text; the device's own records stand on
 every one of them and are left out. Reopening drops the history and keeps `ahead` and `mark`.
 -/
@@ -206,5 +213,58 @@ theorem old_deletes : ∃ s, Reached 0 s ∧ ∃ c ∈ s.clients, c.version = 0 
     s.old c.token = .page ∧ s.base c.token = .fold 0 :=
   ⟨_, .step (.step .initial (.hand _)) (.page _ 1 rfl), ⟨0, 0, true⟩, by simp [initial], rfl,
     rfl, rfl⟩
+
+/-- A field a call writes: whether the client handed its value, and what it is diffed against. -/
+structure Write where
+  declared : Bool
+  base : Entry
+deriving DecidableEq, Repr
+
+def Write.paged (w : Write) : Bool := w.base == .page
+
+/-- Where a call goes: the device commits the writes named, or the deployment runs it whole. -/
+inductive Sent where
+  | device (committed : List Write)
+  | deployment
+deriving DecidableEq, Repr
+
+def hand (writes : List Write) : Sent :=
+  if writes.any (fun w => w.declared && w.paged) ||
+      (writes.all (fun w => !w.declared) && writes.any Write.paged) then
+    .deployment
+  else .device (writes.filter (fun w => !w.paged))
+
+/-- **A call that typed only into folds stays on the device**, with every write it typed, whatever
+else of it stands ahead. -/
+theorem typed_stays (writes : List Write) (typed : writes.any (fun w => w.declared) = true)
+    (folded : ∀ w ∈ writes, w.declared = true → w.paged = false) :
+    ∃ committed, hand writes = .device committed ∧
+      ∀ w ∈ writes, w.declared = true → w ∈ committed := by
+  have none_paged : writes.any (fun w => w.declared && w.paged) = false := by
+    rw [List.any_eq_false]
+    intro w mem both
+    simp only [Bool.and_eq_true] at both
+    rw [folded w mem both.1] at both
+    exact Bool.noConfusion both.2
+  have some_declared : writes.all (fun w => !w.declared) = false := by
+    obtain ⟨w, mem, declared⟩ := List.any_eq_true.mp typed
+    rw [List.all_eq_false]
+    exact ⟨w, mem, by simp [declared]⟩
+  refine ⟨writes.filter (fun w => !w.paged), by simp [hand, none_paged, some_declared],
+    fun w mem declared => ?_⟩
+  exact List.mem_filter.mpr ⟨mem, by simp [folded w mem declared]⟩
+
+/-- A call its handler alone wrote goes where it did. -/
+theorem made_hands (writes : List Write) (made : writes.all (fun w => !w.declared) = true)
+    (ahead : writes.any Write.paged = true) : hand writes = .deployment := by
+  simp [hand, made, ahead]
+
+/-- The rule before handed this call over for `seen`, and its text ran at the deployment's head. -/
+theorem old_hands :
+    [⟨true, .fold 0⟩, ⟨false, .page⟩].any Write.paged = true ∧
+    hand [⟨true, .fold 0⟩, ⟨false, .page⟩] = .device [⟨true, .fold 0⟩] := by decide
+
+/-- A declared write typed into a page takes a write typed into a fold to the deployment with it. -/
+theorem mixed_hands : hand [⟨true, .fold 0⟩, ⟨true, .page⟩] = .deployment := by decide
 
 end Embedded.Ahead
