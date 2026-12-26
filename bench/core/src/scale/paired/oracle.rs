@@ -1912,6 +1912,17 @@ impl Expect {
         }
     }
 
+    /// An unslotted device's keyed write: its refusal comes at the commit, after the handler's
+    /// own over a taken target (docs/spec/runtime/kernel.yaml, Slotted).
+    fn slotted(taken: bool) -> Self {
+        let slotted = (UNSLOTTED, "docs/spec/runtime/kernel.yaml, Slotted");
+        Self::RefusesAny(if taken {
+            vec![(THROWN, "Principle 1"), slotted]
+        } else {
+            vec![slotted]
+        })
+    }
+
     /// principles.yaml, Authorization: a viewer's write may also be refused by the app's own check,
     /// and a refusal a rule requires stays required. An unslotted write's comes at its commit,
     /// which the handler's refusal comes before (docs/spec/runtime/kernel.yaml, Slotted).
@@ -3966,10 +3977,7 @@ impl Rooms {
             )]),
             // A device whose host refused its slot holds no key to sign a field with until it
             // opens again; the refusal names the keys or the slot's own failure.
-            _ if self.unslotted(at) && then.keyed() => Expect::Refuses {
-                codes: UNSLOTTED,
-                rule: "docs/spec/runtime/kernel.yaml, Slotted",
-            },
+            _ if self.unslotted(at) && then.keyed() => Expect::slotted(taken),
             // A keyed space the deployment's code inserted is rooted by the device's own seat,
             // whose order it has not read before the deployment went out of reach: a sealed write
             // into it waits on that log, refused once the device is unreachable. A keyless one is
