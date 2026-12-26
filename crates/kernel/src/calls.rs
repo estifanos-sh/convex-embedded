@@ -1371,7 +1371,14 @@ impl Calls {
         self.gates.remove(&provider);
         self.changes = self.changes.wrapping_add(1);
         let ended = self.unready(Some(provider));
-        for waiting in self.blocked_on(provider).into_iter().chain(ended) {
+        let unbound = self.records.drain(Queue::On(Kind::Unbound, provider));
+        let unbound = unbound.into_iter().map(Held::into_ticket);
+        for waiting in self
+            .blocked_on(provider)
+            .into_iter()
+            .chain(ended)
+            .chain(unbound)
+        {
             match &waiting.account {
                 Some(Account::Named(subject)) => match naming.get(subject).copied() {
                     Some(to) => self.rehome(waiting, Some(to), (store, &mut *broken), outbox),

@@ -197,7 +197,8 @@ Gated:
     keeps it with its account. A mutation that is not replicated, as `keys.unlock` is, is bound the
     same way where it cannot run as the core takes it, and any call that waits once taken up is
     bound to the account it ran under; such a call is never laid, and a provider the host retires
-    answers it left where it waits there for a person no other live provider names. A later event
+    answers left each such call standing on it whose person no other live provider names (one an
+    emptying carried while no provider named its person stands on none, and waits). A later event
     moves it to another provider, never to another
     subject: it runs only as its account, on its provider while that provider names it and the
     store stands in that account, else on another live provider naming it, else on the next whose
