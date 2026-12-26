@@ -53,7 +53,7 @@ impl Wire for Unshown<'_> {
 
 pub(crate) struct Cursor {
     pub(crate) ts: i64,
-    pub(crate) seq: u64,
+    pub(crate) seq: f64,
 }
 impl Wire for Cursor {
     fn wire(self) -> Value {

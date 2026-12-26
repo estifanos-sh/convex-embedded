@@ -74,6 +74,7 @@ const VALIDATORS: Record<string, string> = {
   true: "v.literal(true)",
   strOrFalse: "v.union(v.literal(false), v.string())",
   u64: "v.number()",
+  f64: "v.number()",
   i64: "v.int64()",
   value: "v.any()",
 };

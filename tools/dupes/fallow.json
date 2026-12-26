@@ -38,7 +38,7 @@
     "tools/build.ts:1502-1507|tools/build.ts:2843-2848",
     "packages/embedded/src/runtime/globals/fetch/request.ts:270-278|packages/embedded/src/runtime/globals/fetch/response.ts:170-178",
     "demos/notes/web/src/theme.css:57-66|demos/notes/web/src/theme.css:69-78",
-    "tools/contract/kotlin.ts:150-160|tools/contract/swift.ts:192-202|tools/contract/typescript.ts:211-221",
+    "tools/contract/kotlin.ts:150-160|tools/contract/swift.ts:192-202|tools/contract/typescript.ts:212-222",
     "packages/embedded/src/worker/leader.ts:507-516|packages/embedded/src/worker/runtime.ts:120-129",
     "packages/embedded/src/schema/define.ts:321-331|packages/embedded/src/schema/define.ts:359-368",
     "demos/notes/local/pins.ts:39-44|demos/notes/local/recent.ts:28-34",

@@ -9,6 +9,7 @@ use storage::PageTail;
 use super::session::{Session, read_failure};
 use crate::{
     RemoteMutationCause, RemoteResult, RemoteTick,
+    codec::Number,
     envelope::{Cursor, PullRequest, TailFollow},
     pull::PullTail,
     sync::{FunctionResult, QueryId, SubscriberId},
@@ -45,7 +46,7 @@ impl Follows {
             up_to,
             cursor: self.cursor.map(|cursor| Cursor {
                 ts: cursor.ts,
-                seq: u64::try_from(cursor.seq).unwrap_or(0),
+                seq: Number::encode(cursor.seq),
             }),
             own: self.own.as_deref(),
             bound: self.up_to,

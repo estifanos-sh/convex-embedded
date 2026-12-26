@@ -64,6 +64,12 @@ impl Wire for bool {
     }
 }
 
+impl Wire for f64 {
+    fn wire(self) -> Value {
+        Value::Float64(self)
+    }
+}
+
 impl Wire for u64 {
     fn wire(self) -> Value {
         crate::push::count(self)
