@@ -10049,7 +10049,14 @@ impl Rooms {
     /// Block `block`'s key and the text device `at`'s editor shows of it.
     fn typed(&self, at: usize, block: usize) -> Option<(String, String)> {
         let made = self.blocks.get(block)?;
-        Some((made.key.clone(), made.text.get(at)?.clone()))
+        // A refused write leaves the view, so the last text a call wrote may stand no more.
+        let listed = self.listed(at, block);
+        let shown = listed
+            .as_ref()
+            .and_then(|row| row.get("text"))
+            .and_then(Value::as_str);
+        let text = shown.map_or_else(|| made.text.get(at).cloned(), |text| Some(text.to_owned()));
+        Some((made.key.clone(), text?))
     }
 
     /// Whether device `at` has a turn to take: its socket's frames, its host's effects, the
