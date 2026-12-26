@@ -1448,6 +1448,9 @@ struct Attached {
     page: usize,
     key: String,
     bytes: Vec<u8>,
+    /// Its upload still waited when its device's store was emptied unread, which keeps no
+    /// waiting file (docs/spec/storage/outbox.md, Kept).
+    unkept: bool,
 }
 
 /// A device's open search palette: its `pages:search` watch, its query, and who ranked its answer.
@@ -3404,6 +3407,19 @@ impl Rooms {
             .then(|| filed.to_owned()))
     }
 
+    /// Marks each attachment of device `at` whose upload still waits as one an emptying that
+    /// reads nothing of its store takes (docs/spec/storage/outbox.md, Kept).
+    fn unkeep(&mut self, at: usize) -> Result<(), String> {
+        let files = self.world.socket.rows("files")?;
+        for attached in self.attached.iter_mut().filter(|made| made.by == at) {
+            let token = format!("token-{}", attached.key);
+            attached.unkept |= !files
+                .iter()
+                .any(|row| row["token"].as_str() == Some(token.as_str()));
+        }
+        Ok(())
+    }
+
     /// The emptyings device `at`'s store has met, counting those its core reopened emptied since
     /// last read, and the throws its core replaced since, each matched to its stayed call
     /// (docs/spec/mutations/online.yaml, Crossed).
@@ -4600,6 +4616,7 @@ impl Rooms {
                     page,
                     key,
                     bytes,
+                    unkept: false,
                 });
             }
             Then::Saved { page } => {
@@ -7821,6 +7838,9 @@ impl Rooms {
             }
             Act::Corrupt { at } | Act::Unsync { at } | Act::Rot { at, .. } => {
                 self.hand(at)?;
+                if !matches!(act, Act::Unsync { .. }) {
+                    self.unkeep(at)?;
+                }
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 if let Act::Rot { block, .. } = *act {
                     if !peer.driven.rotted()? {
@@ -8047,6 +8067,7 @@ impl Rooms {
                 let crash = matches!(act, Act::Crash { .. });
                 let empty = matches!(act, Act::Empty { .. });
                 if empty {
+                    self.unkeep(at)?;
                     // The emptied store holds no space row until a view the app reopens loads it
                     // (docs/spec/fields/sealed.yaml, Looked).
                     self.seated.retain(|(device, _)| *device != at);
@@ -9394,8 +9415,10 @@ impl Rooms {
     }
 
     /// Embedded refuses a record its device applied only where this history made the cause, a
-    /// handler it failed or an argument row it forged; a refusal under the application's own code
-    /// is its handler's (**caused**; `docs/spec/principles.yaml`, `NoLoss`, `Typed`).
+    /// handler it failed, an argument row it forged or a waiting file it emptied unread, whose call
+    /// names a file no upload will map (docs/spec/files/upload.yaml, Named); a refusal under the
+    /// application's own code is its handler's (**caused**; `docs/spec/principles.yaml`,
+    /// `NoLoss`, `Typed`).
     fn caused(&mut self) -> Result<(), String> {
         let rejected = self.world.socket.rejected()?;
         for record in rejected
@@ -9408,7 +9431,11 @@ impl Rooms {
             let forged = record["args"]["key"]
                 .as_str()
                 .is_some_and(|key| self.pried.iter().any(|(pried, ..)| pried == key));
-            if !own && !forged && record["planted"] != true {
+            let unkept = record["path"] == "blocks:image"
+                && self.attached.iter().any(|made| {
+                    made.unkept && record["args"]["token"] == format!("token-{}", made.key)
+                });
+            if !own && !forged && !unkept && record["planted"] != true {
                 self.failed.push((
                     "caused",
                     format!(
