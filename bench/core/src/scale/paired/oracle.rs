@@ -2226,6 +2226,8 @@ fn left(
 }
 
 const UNHELD: &[Refused] = &[Refused::Code("EMBEDDED_UNHELD")];
+/// [`UNHELD`] as a forwarded call's caller hears it, its code in the error's data.
+const UNHELD_HEAD: &[Refused] = &[Refused::Data("EMBEDDED_UNHELD")];
 const THROWN: &[Refused] = &[Refused::Thrown];
 /// The app's refusal of a role below the one a write needs (`lib/access.ts`, `member`).
 const FORBIDDEN: &[Refused] = &[Refused::Data("FORBIDDEN")];
@@ -4063,6 +4065,11 @@ impl Rooms {
                     codes: UNHELD,
                     rule: "docs/spec/sync/keys.yaml, Invited",
                 }
+            }
+            // A reset left the device no row of the space, so its run threw and the deployment's
+            // would insert a membership no device's record names.
+            Then::Seated if self.rotated => {
+                Expect::Either(vec![(UNHELD_HEAD, "docs/spec/sync/keys.yaml, Forwarded")])
             }
             _ if self.stopping(at) => {
                 Expect::Either(vec![(STOPPED, "docs/spec/runtime/kernel.yaml, Loaded")])
