@@ -790,6 +790,8 @@ pub struct Containers {
     opened: u64,
     /// docs/spec/fields/base.yaml, Restart
     carried: u64,
+    /// docs/spec/fields/base.yaml, Restart
+    rekeyed_carried: u64,
     retained: BTreeMap<u64, Landed>,
     kept: Option<Box<Kept>>,
     pub acks: BTreeMap<u32, u64>,
@@ -1052,6 +1054,7 @@ impl Containers {
             token: 0,
             opened: 0,
             carried: 0,
+            rekeyed_carried: 0,
             retained: BTreeMap::new(),
             kept: None,
             acks: BTreeMap::new(),

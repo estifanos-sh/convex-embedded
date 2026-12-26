@@ -1136,6 +1136,15 @@ impl Field {
     }
 
     /// docs/spec/fields/base.yaml, Restart
+    #[must_use]
+    pub const fn rekeyed_past(&self, version: u64) -> bool {
+        match self {
+            Self::Text(_) => false,
+            Self::Kinds(containers) => containers.rekeyed_past(version),
+        }
+    }
+
+    /// docs/spec/fields/base.yaml, Restart
     pub fn landed_at(&mut self, token: u64) {
         match self {
             Self::Text(chars) => chars.token = token,

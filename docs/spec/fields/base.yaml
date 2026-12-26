@@ -35,7 +35,8 @@ Device:
     (fields/log.yaml, Reseeded) is taken back by none, nor any landing before it, for the records
     after it are keyed in its keys alone and no take-back puts them in the keys it replaced, so a
     call naming a landing before it is diffed against the head from it on, as one naming none
-    would be; every other container is the view's, which a fold of
+    would be, save a declared write across one that changed what the field renders, which is
+    refused (Restart); every other container is the view's, which a fold of
     every record leaves alike (`lean/Embedded/Rebase.lean`, `rebase_window`, `rebase_empty`). A
     client's base is kept for its next call past the same `V` and takes the records written since,
     each folded once over it, while none widens its window or ranks below one it folded; a
@@ -148,8 +149,10 @@ Restart:
     whole chunks files each character under the author its run names and each delete, whose author
     no chunk names, as another writer's). It holds no state that a token before the one it held when
     the field was read in names, none for a landing nothing kept (runtime/kernel.yaml, Acked), as
-    one let go before its client attached is, and none for any landing a call an emptying crossed
-    (storage/outbox.md, Crossed) names. A declared write is diffed against the state its landing
+    one let go before its client attached is, none before a landing that keyed its records again
+    and left the field rendering another value than the oldest landing a client still names
+    (fields/log.yaml, Reseeded), which no take-back passes, and none
+    for any landing a call an emptying crossed (storage/outbox.md, Crossed) names. A declared write is diffed against the state its landing
     names; where the store no longer holds that state, it is refused `EMBEDDED_REJECTED`, online or
     not, as any refusal of its own run is, a parked call no caller is left to hear keeping its text
     as a `rejected` revision (mutations/revisions.yaml, Called), and its client writes again from

@@ -452,6 +452,8 @@ impl Holds {
                         self.landing_at(name, handed).first(),
                         Some((_, Landed::Page { written: true }))
                     )
+                    || (self.version(name, Some(handed)))
+                        .is_some_and(|version| field.rekeyed_past(version))
             }
             None => !self.replaced.named(handed),
         }

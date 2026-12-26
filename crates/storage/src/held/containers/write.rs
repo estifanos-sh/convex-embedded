@@ -329,6 +329,9 @@ impl Containers {
         {
             self.owned(own);
         }
+        // docs/spec/fields/base.yaml, Restart
+        let floor = self.floor();
+        let shown = self.based(floor, 0)?;
         let records = unsent
             .iter()
             .map(|counter| {
@@ -393,6 +396,10 @@ impl Containers {
         if let (Some(low), Some(top)) = (taken.first(), taken.last()) {
             let resolved = self.records.settle(low.counter, top.counter);
             self.relent(resolved, true);
+        }
+        // docs/spec/fields/base.yaml, Restart
+        if self.read()? != shown {
+            self.rekeyed_carried = self.sequence;
         }
         if refused.is_empty() {
             return Ok(Vec::new());

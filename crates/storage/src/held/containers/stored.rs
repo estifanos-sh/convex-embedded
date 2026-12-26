@@ -313,6 +313,12 @@ impl Containers {
 
     /// docs/spec/fields/base.yaml, Restart
     #[must_use]
+    pub const fn rekeyed_past(&self, version: u64) -> bool {
+        version < self.rekeyed_carried
+    }
+
+    /// docs/spec/fields/base.yaml, Restart
+    #[must_use]
     pub const fn carried(&self) -> u64 {
         self.carried
     }
