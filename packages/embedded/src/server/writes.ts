@@ -1,22 +1,15 @@
 import type { ValidatorJSON, Value } from "convex/values";
 
-import { hashValue } from "../lib/hash";
-import { Domain } from "../lib/domain";
-import { Lineage, type Positions } from "../component/sequenced/lineage";
+import { Lineage } from "../component/sequenced/lineage";
 import { EmbeddedInadmissibleError, hostedError, inadmissible } from "../lib/error";
 import { worded, validateJson } from "../client/validate";
-import { fieldValue } from "../schema/field";
 import { checkFits } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
-import type { PushedField } from "./batch";
-import { HeldKind } from "./held";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
-import type { Born, Faithful, Once } from "../../../../docs/spec/fields/log.yaml";
+import type { Once } from "../../../../docs/spec/fields/log.yaml";
 import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
-import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Schema } from "../../../../docs/spec/fields/kinds.yaml";
-import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
 export interface Entry {
   readonly table: string;
@@ -27,40 +20,6 @@ export interface Entry {
   readonly inserted: boolean;
   readonly value: Value | undefined;
 }
-
-export interface Hosted {
-  readonly field: string;
-  readonly owner: { readonly table: string; readonly rowId: string; readonly name: string };
-  readonly kind: Kind | undefined;
-  readonly head?: Value;
-  readonly headDigest?: string;
-  readonly held?: Value;
-  readonly heads?: Positions[];
-  readonly written?: Value;
-  readonly ids?: Positions[];
-  readonly digest: string;
-}
-
-interface Bound {
-  readonly cap?: string;
-  readonly upTo?: bigint;
-}
-
-/** {@link Faithful} */
-export type Verdict =
-  | (Entry & { readonly verdict: "merge"; readonly at: number } & Bound)
-  | (Entry & { readonly verdict: "head"; readonly at?: number } & Bound)
-  | {
-      readonly verdict: "refused";
-      readonly table: string;
-      readonly rowId: string;
-      readonly field: string;
-      readonly ref: string;
-      readonly kind: Kind | undefined;
-      readonly at: number;
-      readonly cap?: string;
-      readonly upTo?: bigint;
-    };
 
 /** {@link Once} */
 export class Writes {
@@ -94,89 +53,6 @@ export class Writes {
       this.check(table, field, held);
       out.push({ table, rowId, field, ref, kind, inserted, value: held });
     }
-    return out;
-  }
-
-  /** {@link Unhosted} */
-  async hosting(entry: Entry): Promise<Hosted> {
-    const { table, rowId, field, ref, kind, value } = entry;
-    const { lineages } = this.capture;
-    const head = entry.inserted ? undefined : await this.#held(entry);
-    const based = head === undefined ? undefined : lineages.placed(table, field, head);
-    const written = value === undefined ? undefined : lineages.placed(table, field, value);
-    return {
-      field: ref,
-      owner: { table, rowId, name: field },
-      kind,
-      ...(head === undefined || based === undefined
-        ? {}
-        : {
-            head: based.value,
-            headDigest: hashValue(Domain.PLAIN, head),
-            ...(based.value === head ? {} : { held: head }),
-            ...(based.ids.length === 0 ? {} : { heads: based.ids }),
-          }),
-      ...(written === undefined
-        ? {}
-        : { written: written.value, ...(written.ids.length === 0 ? {} : { ids: written.ids }) }),
-      digest: hashValue(Domain.PLAIN, value ?? null),
-    };
-  }
-
-  async #held({ table, rowId, field }: Entry): Promise<Value | undefined> {
-    const row = await this.capture.base(table, rowId);
-    if (row === null)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${rowId}`);
-    return fieldValue(row, field);
-  }
-
-  /** {@link Faithful}, {@link Born}, {@link Patch} */
-  async verdicts(
-    pushed: readonly PushedField[],
-    names: (table: string, rowId: string) => string,
-  ): Promise<Verdict[]> {
-    const carried = new Map(
-      pushed.map((field, at) => [
-        Lineage.ref(field.table, names(field.table, field.rowId), field.field),
-        { ...field, at },
-      ]),
-    );
-    const out: Verdict[] = [];
-    const entries = (await this.entries()).filter(
-      (entry) => HeldKind.decode(entry.kind) === undefined && !entry.inserted,
-    );
-    for (const entry of entries) {
-      const held = carried.get(entry.ref);
-      carried.delete(entry.ref);
-      const restored = this.capture.restored(entry.table, entry.rowId, entry.field);
-      if (held === undefined && restored) continue;
-      if (held === undefined && entry.value === undefined) {
-        if ((await this.#held(entry)) === undefined) continue;
-      }
-      // docs/spec/mutations/admission.yaml, Based
-      const bound = {
-        ...(held?.cap === undefined ? {} : { cap: held.cap }),
-        ...(held?.upTo === undefined ? {} : { upTo: held.upTo }),
-      };
-      out.push({
-        ...entry,
-        ...bound,
-        verdict: "head",
-        ...(held === undefined ? {} : { at: held.at }),
-      });
-    }
-    for (const [ref, { table, rowId, field, at, cap, upTo }] of carried)
-      out.push({
-        verdict: "refused",
-        ...(cap === undefined ? {} : { cap }),
-        ...(upTo === undefined ? {} : { upTo }),
-        table,
-        rowId: names(table, rowId),
-        field,
-        ref,
-        kind: this.installation.kinds.get(table)?.get(field),
-        at,
-      });
     return out;
   }
 

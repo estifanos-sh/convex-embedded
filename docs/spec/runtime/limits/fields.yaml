@@ -64,10 +64,3 @@ Batch:
       principles.OnePath,
       principles.NoLoss,
     ]
-
-Feed:
-  rule: >-
-    A feed answers whole records, the first always, more while the answer stays within the entries
-    asked, one Convex array (`arrayItems`), twice its bytes within 16 MiB (`functionResultBytes`),
-    and the meter can read another.
-  from: [principles.Convex, fields/log.Bounded]

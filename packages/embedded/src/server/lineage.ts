@@ -667,13 +667,6 @@ export class Lineages {
     }
   }
 
-  stray(fields: readonly { table: string; rowId: string }[]): string | undefined {
-    return fields.find(({ table, rowId }) => {
-      const owner = Minted.owner(rowId);
-      return owner !== undefined && (owner !== table || !this.installation.replicated.has(table));
-    })?.rowId;
-  }
-
   async bindFields<Field extends { table: string; rowId: string }>(
     fields: readonly Field[],
   ): Promise<Field[]> {

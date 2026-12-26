@@ -11,7 +11,6 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
 import { type Collection, Pass } from "../pass";
-import { Controls } from "./controls";
 import { Resumed } from "./resumed";
 import type { Id, MutationCtx } from "../server";
 import type { Collected } from "../../../../../docs/spec/fields/log.yaml";
@@ -19,28 +18,8 @@ import type { Collected } from "../../../../../docs/spec/fields/log.yaml";
 const STEP_DOCUMENTS = 2048;
 const STEP_BYTES = 2_097_152;
 
-type Created =
-  | "fieldLive"
-  | "fieldRendered"
-  | "fieldSeeds"
-  | "fieldNodes"
-  | "fieldRoots"
-  | "fieldClocks"
-  | "fieldControl"
-  | "chunkHeads"
-  | "chunkHosted";
-type Indexed =
-  | "fieldLog"
-  | "fieldLists"
-  | "fieldSeeded"
-  | "fieldKeys"
-  | "fieldReached"
-  | "fieldIds"
-  | "fieldMoves"
-  | "fieldPages"
-  | "chunkBodies"
-  | "chunkMaps"
-  | "chunkNames";
+type Created = "chunkHeads" | "chunkHosted";
+type Indexed = "chunkBodies" | "chunkMaps" | "chunkNames";
 type Range =
   | { kind: "created"; table: Created }
   | { kind: "indexed"; table: Indexed; index: string; columns: readonly string[] };
@@ -104,18 +83,9 @@ export class Collect {
     for (const page of Pass.pages(copied)) await pass.start({ pass: "collect", rows: page });
   }
 
-  async #held({ table, rowId, fields }: Dropped): Promise<boolean> {
-    if ((await new Controls(this.db).row(table, rowId)) !== null) return true;
+  async #held({ fields }: Dropped): Promise<boolean> {
     for (const field of fields)
       if (
-        (await this.db
-          .query("fieldControl")
-          .withIndex("by_field", (q) => q.eq("field", field))
-          .first()) !== null ||
-        (await this.db
-          .query("fieldClocks")
-          .withIndex("by_field", (q) => q.eq("field", field))
-          .first()) !== null ||
         (await this.db
           .query("chunkHeads")
           .withIndex("by_field", (q) => q.eq("field", field))
@@ -134,7 +104,7 @@ export class Collect {
     for (let row = from?.row ?? 0; row < work.rows.length; row += 1) {
       const dropped = work.rows[row];
       if (dropped === undefined) continue;
-      const { table, rowId, fields } = dropped;
+      const { fields } = dropped;
       const resumed = from?.row === row ? from : undefined;
       if (resumed === undefined && (await this.#meter.spent()))
         return { ...work, resume: { row, field: 0, range: 0 } };
@@ -161,34 +131,12 @@ export class Collect {
             }
         }
       }
-      const control = await new Controls(this.db).row(table, rowId);
-      if (control !== null) await this.db.delete(control._id);
     }
     return null;
   }
 
   /** {@link Collected} */
   static readonly #RANGES: readonly Range[] = [
-    { kind: "created", table: "fieldLive" },
-    { kind: "created", table: "fieldRendered" },
-    { kind: "indexed", table: "fieldLog", index: "by_cursor", columns: ["ts", "seq"] },
-    { kind: "indexed", table: "fieldLists", index: "by_cursor", columns: ["slot", "ts", "seq"] },
-    { kind: "indexed", table: "fieldSeeded", index: "by_slot", columns: ["slot", "ts", "seq"] },
-    { kind: "created", table: "fieldSeeds" },
-    {
-      kind: "indexed",
-      table: "fieldKeys",
-      index: "by_key",
-      columns: ["slot", "key", "stamp", "writer", "counter", "index"],
-    },
-    { kind: "indexed", table: "fieldReached", index: "by_slot", columns: ["slot", "writer"] },
-    { kind: "indexed", table: "fieldIds", index: "by_lo", columns: ["writer", "lo"] },
-    { kind: "indexed", table: "fieldMoves", index: "by_k", columns: ["k"] },
-    { kind: "indexed", table: "fieldPages", index: "by_key", columns: ["slot", "k"] },
-    { kind: "created", table: "fieldNodes" },
-    { kind: "created", table: "fieldRoots" },
-    { kind: "created", table: "fieldClocks" },
-    { kind: "created", table: "fieldControl" },
     { kind: "created", table: "chunkHeads" },
     {
       kind: "indexed",

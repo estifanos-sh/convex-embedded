@@ -410,45 +410,6 @@ Itemized:
     one, which answers it at once, so the answer is a fold of every record again's.
   from: [Viewed, Repointed, principles.Cost]
 
-Filed:
-  rule: >-
-    A placed run's ids are filed at the key of the page it lands in, and a run continuing the clocks
-    of a row its fold looked up at that key, or the one row ending just before it, read when no origin
-    named it, extends that row rather than filing another, a page's runs filed in clock order so a
-    run that stands left of the one before it in the text, a down run, still finds the row ending
-    below it, so the ids
-    filed at a page are about one row per run it holds, never one per push that typed into it, and a
-    split page's ids are filed anew in a settle step of their own (Split), never in the fold that
-    split it.
-  from: [Paged, Settled, principles.Cost]
-
-Split:
-  rule: >-
-    A page split as it grows keeps its key for its first part, and the fold that splits it writes
-    one moves document at that key, each moved run's span with its part's key, and names the key
-    moving on the root: a fold writes one document of id work per page it splits, so what it costs is
-    the pages its own rows touch and split, never the ids those pages hold, and no row is flipped
-    (Settled) for the ids a split moves. An id resolves through its filed row overlaid by the moves
-    at that row's key, every slot's, all read on one snapshot (Snapshot); the root names each key
-    that has moves, so a lookup at a key it does not name reads the row alone. A settle files one
-    moving key a step, before any fold: the ids filed at it are rewritten from one ranged read of
-    them, each moved run's to its part and spans that continue each other at one key joined, about
-    one row per run (Filed), so a step writes at most about twice a page's runs (Paged), and it
-    deletes the key's moves and drops it from the root in the same transaction, so every snapshot
-    sees a key moving with its moves or its ids filed anew. The steps together write what filing in
-    the fold would, a few documents more per page, each within its own call. A fold never starts
-    while a key is moving, so a split moves only ids filed at its own page, and a moved id no row
-    files there is `EMBEDDED_INVARIANT` when its key is filed; no row flips while a key is moving,
-    so a step that fails is Wedged, never narrowed onto a row. Only a fold splits, and a settle or a
-    field's birth runs it, never a push between its records, so a key a push keeps (Settled) names
-    the page holding its id for the whole push. A split moves only runs a page already held, and a
-    field's birth holds no page, so a birth's fold files every run it places and never names a key
-    moving. A step reads the rows at its key whole: no run leaves a page but by a split, which files
-    its rows with it, and a page holds at most twice a chunk's runs, so those rows are about as many.
-    A step that follows an adopt takes no tail, for the tail holds only what its fold re-reads from
-    the committed rows (Shown).
-  from: [Paged, Settled, Filed, Snapshot, principles.Cost]
-
 Runs:
   rule: >-
     A run is one writer's scalars at consecutive clocks, whose inserting counter and each of its
@@ -462,30 +423,6 @@ Runs:
     - name: Run-length encoding
       what: a sequence stored as runs of a value and its count, here of a clock and its counters' steps
       url: https://en.wikipedia.org/wiki/Run-length_encoding
-
-Edges:
-  rule: >-
-    A view answers a text as one cut per span of runs its two views render apart, the spans parted
-    at each run both show alike and a plain text's trimmed to the scalars that differ, so what a view
-    returns and what applying it copies is what the rows changed, never the pages around it. A cut
-    names its place twice, in scalars and in UTF-16 units, the units counted as the scalars are:
-    each tree entry holds the units of what it shows, `u`, beside `vis`, and a group's runs sum
-    theirs, so applying a cut copies around its place and never scans the text before it.
-  from: [Runs, Rendered, principles.Cost]
-
-Moved:
-  rule: >-
-    Each entry of a page tree stands at the commit of the fold that last rewrote it, a node's at its
-    newest child's, so an entry holds no row logged after it. A view moving a field back to a
-    frontier reads, for each writer the frontier lags, the earliest row it lacks, which is that
-    writer's earliest past it for a writer's rows are logged in counter order, and descends only
-    the entries at or after the earliest of those: a text reads one row per lagging writer and the
-    pages rewritten since its lag began, never the rows behind it, however often it is sent again
-    while other writers move the field, and an entry's size never grows with the field's writers. A
-    field of any other kind reads the rows it moves back over, for its slots and registers are found
-    by them, a text nested in it descending the same entries. The earliest row present is the earliest
-    a frontier lacks only because a log's rows are deleted together, never one by one (Collected).
-  from: [Paged, Cursor, Reads, Collected, principles.Cost]
 
 Valued:
   rule: >-
@@ -512,15 +449,6 @@ Valued:
     ids or moves its last value chunk folds the view again from the head.
   from: [Parted, principles.Cost, principles.OnePath, fields/conflicts.Marks]
 
-Containers:
-  rule: >-
-    An op's path routes it by its schema: a text or rich slot to pages, a map's key, a set's member and
-    a cell to their own documents, a count to the exact sum, a list or tree to its whole fold. A list or
-    tree view costs the list's live items, the positions its hidden items and moves left, and the
-    rows past its seed (Listed); a tree's covered moves leave its log of moves and its places stand
-    as they folded (fields/merge.yaml, Purged).
-  from: [principles.OnePath, Paged, Keyed, Exact]
-
 Keyed:
   rule: >-
     A map key, set member or cell is one insert-only document per write, the highest `(stamp, writer,
@@ -530,12 +458,6 @@ Keyed:
     exceeds `floor(ts / 1000)` of the cursor (Stamped), and an unfolded write stamped past that is rendered without reading
     them.
   from: [fields/conflicts.Keyed]
-
-Exact:
-  rule: >-
-    A count is the exact sum of its writers' diffs as an arbitrary-precision integer in the root, and
-    a view of it adds its tail: no float accumulates.
-  from: [fields/conflicts.Exact]
 
 Root:
   rule: >-
@@ -665,13 +587,6 @@ Hold:
       principles.Deterministic,
     ]
 
-State:
-  rule: >-
-    The state a fold keeps past its slice is what a later view needs of the rows it folded: a text its
-    page runs with their writers, marks and deletes; a key its standing write; a list its own rows. A
-    retracted row keeps its dot readable and folds to nothing, so a counter never leaves a gap.
-  from: [Root]
-
 Whole:
   rule: >-
     A write at head takes the row's whole value and compiles the ops that reach `written` from what
@@ -679,47 +594,6 @@ Whole:
     that place each change and the pages its side walk climbs (Located), in the transaction, or on
     its snapshot for a run no device made (Hosted); an adoption still renders the whole text.
   from: [Faithful, fields/kinds.Diff]
-
-Located:
-  rule: >-
-    A compile reads of a text the pages its tail's rows touch (Settled) and the pages a frontier's
-    lag moved (Moved), and finds every other position by the scalars each tree entry shows, `vis`,
-    which is what the view shows of an entry neither read: a rank past the pages read, each shifted
-    by what the view shows of them less what their entries count, descends one path to the page
-    holding it. An insert's right origin is the first item past its left one, read on into each next
-    page, a left origin the pages read do not hold read first on the page its row files it at
-    (Filed); its side is read up the tree, from the right origin through its left-side steps until the
-    first right-side one, which stands under the left origin exactly when the right origin is in the
-    left one's right subtree, and from the left origin through its right-side steps, whose first
-    left-side step standing under the right origin ends the walk the other way (fields/conflicts.yaml,
-    Origins). An item stands after the anchor it is a right-side step from and before the one it is
-    a left-side step from (fields/conflicts.yaml, Seat), so the walk from the right origin reads on
-    into each next page in key order and the walk from the left origin into each previous one,
-    from the pages holding the two origins, and never asks which page files an id. A range's ops
-    read the pages between their ends, and each op is placed before the next is resolved; a page
-    read is parsed once and joined to the pages beside it. Every id a compiled op names is one its
-    frontier's rows or the row itself minted (Unplaced), so each walk ends on a page the tree holds;
-    an all-dead page a read left as a stub (Dead) is read whole and set in its place among the pages
-    beside it when a walk misses on them or the first item past a left origin can stand on it, for a
-    dead item still anchors live ones and counts as a right origin (fields/conflicts.yaml, Origins).
-    A single-character edit reads one path of the tree and the pages it lands on, never the whole
-    text; the side walk costs the depth of the anchor chain it climbs, linear in it and not
-    logarithmic, and reads the pages that chain spans, about one per 128 to 256 steps of
-    a chain of concurrent inserts at one place, and never more pages than the whole text holds, so
-    a compile costs what it reads (principles.yaml, Cost).
-  from:
-    [
-      Whole,
-      Paged,
-      Settled,
-      Moved,
-      Filed,
-      Intervals,
-      Unplaced,
-      fields/conflicts.Origins,
-      fields/conflicts.Seat,
-      principles.Cost,
-    ]
 
 Faithful:
   rule: >-
@@ -761,18 +635,6 @@ Second:
     the one whose record arrives first is refused what it wrote there. A retired writer of the
     device is another writer here.
   from: [fields/merge.Frontier, principles.Convex, principles.NoLoss, principles.Cost]
-
-Beside:
-  rule: >-
-    A record filed in its second form is refused where its handler, run at the head, adds more
-    characters or plain items to a text or a list its device's row did not make than that row adds,
-    or changes a count by another amount: it writes again what the row the log lacks will bring.
-    Declaring the argument (fields/base.Declared) hands the handler the row applied at the head
-    (Reads), so such a write adds its own change alone. An object item or a tree's node is judged by
-    its `_id` alone (fields/kinds.Opaque), so one a handler adds with none beside a missing row's is
-    not told apart from it, nor is an undeclared value that keeps a missing row's characters and has
-    dropped as many of its own row's.
-  from: [Stated, fields/kinds.Opaque, principles.Convex]
 
 Adopted:
   rule: >-
@@ -851,29 +713,6 @@ Spent:
     that row, so none passes the kept one again.
     A row before a spent row is below it, whatever a malformed frontier names.
   from: [Feed, sync/peers.Placed, sync/peers.Withdrawn, sync/peers.Link, principles.Events]
-
-Unplaced:
-  rule: >-
-    A row naming an id neither its frontier's rows nor the row itself minted is never placed: at
-    the push its handler reads the head (Reads), what is shown with its writer's rows its frontier
-    names on top, its own earlier rows' Heads among them, for plain Convex's next mutation reads
-    what the last one wrote, and its write is a Head compiled at that same view, diffed and placed there from
-    what is shown without its writer's rows not yet shown, which the row does not hold and the
-    Head's dot shows by prefix (Rendered), and a Head carrying no row, of a field beside those its
-    record names, at what is shown with its writer's rows before the record, the head its run read
-    that field at (Reads), so a shown row the frontier does not name, read with the head, is never written again, a refused run costs the rows
-    built on it their merge and not their text, and a later row built on a Head's ids is unplaced in
-    turn; at a fold, through Settled, and at a call's own fold, by failing the call (Born). A
-    frontier below the floor, or one naming a row its own view cannot place, reads and compiles at
-    what is shown (Dead): the record is a Head, never refused for a row another write left unplaced.
-    A list's seed is no floor (Listed): a write behind it compiles at the head its run read, from
-    the newest seed that head covers, but one holding a range the seed passed reads and compiles at
-    what is shown, as a frontier below the floor does. Every way the Head's base is the state its
-    run read, the field's one answer to both (Reads), named or beside: where the run read the row
-    as stored, a row of its writer not yet shown is no part of the base, and the Head, concurrent
-    with it, leaves it standing; where it read a row of its writer the row does not render, the
-    base holds it, and a write of the value read leaves it standing too.
-  from: [Stated, Settled, Dead, fields/merge.Head, principles.Convex]
 
 Issued:
   rule: >-
@@ -1350,25 +1189,6 @@ Dead:
     when its replica retires (`replicas:retire`) or at a reset, the events that say a device is
     gone, never elapsed time.
   from: [fields/merge.Floor, Bounded, Control, Paged, principles.Cost]
-
-Released:
-  rule: >-
-    A pass that leaves a page or more deleted but not dead records on the root the clocks its
-    remainder was deleted at, the join of the deleters of every scalar its walk left and of every
-    delete a fold took in while it ran, and its pinners, the device writers whose latest logged row
-    does not cover those clocks; a pass that leaves less records neither, nor does one whose pinners
-    are none and whose floor covers them. Freeing the remainder needs the floor to cover its
-    deletions alone, never the state, so a writer that covers them but not a later insert pins
-    nothing. A fold drops a pinner whose row covers the clocks and adds a writer whose row does not,
-    frontiers only rising, so the pinners are always exactly the writers holding the meet below
-    them, and the fold that drops the last one is the event that releases the pin: the settle it
-    ends in starts a pass. A pass of several steps applies the floor its first step met, so where
-    every writer covered the deletions by its last step its pinners are already none and the next
-    settle starts that pass at once. The released pass's floor covers the clocks, so it frees at
-    least what the last one left and walks less than three times what it frees, and with no write
-    between them it leaves nothing a pin is recorded for. No count of writers or elapsed time
-    decides it, and a writer that never returns keeps the pin as Dead says.
-  from: [Dead, fields/merge.Floor, principles.Events, principles.Cost]
 
 Listed:
   rule: >-

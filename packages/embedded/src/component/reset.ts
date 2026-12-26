@@ -1,8 +1,6 @@
 import { Keyrings } from "./keyring";
 import { Meter } from "./meter";
-import { View } from "./sequenced/view";
 import type { Receipt } from "./sequenced/answers";
-import { Writer } from "../sequence/writer";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { CLEARED, Contract } from "./contract";
 import { SCRUBBED, Stamp } from "./stamp";
@@ -55,7 +53,6 @@ export class Reset {
         .query(table)
         .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
         if ("writers" in doc) index = Math.max(index, doc.writers);
-        if ("clocks" in doc) await Reset.#clock(ctx, doc.field, doc.clocks);
         if (table === "admissions" || table === "receipts") await Reset.#scrub(ctx, doc);
         else await ctx.db.delete(doc._id);
         if ((await meter.shortfall(line)) !== undefined) {
@@ -103,23 +100,6 @@ export class Reset {
     if (!("held" in receipt || "bare" in receipt || "keyed" in receipt)) return receipt;
     const { held: _held, bare: _bare, keyed: _keyed, ...rest } = receipt;
     return rest;
-  }
-
-  /** {@link Ids} */
-  static async #clock(
-    this: void,
-    ctx: MutationCtx,
-    field: string,
-    clocks: ArrayBuffer,
-  ): Promise<void> {
-    const clock = View.decode(clocks).get(Writer.deployment().hex);
-    if (clock === 0) return;
-    const kept = await ctx.db
-      .query("fieldClocks")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .unique();
-    if (kept === null) await ctx.db.insert("fieldClocks", { field, clock });
-    else if (kept.clock < clock) await ctx.db.patch("fieldClocks", kept._id, { clock });
   }
 
   /** {@link Folded} */

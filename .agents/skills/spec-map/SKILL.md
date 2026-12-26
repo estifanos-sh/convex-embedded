@@ -43,13 +43,11 @@ Rules:
 
 ## By code area
 
-### Deployment: `packages/embedded/src/component/sequenced/` (the field log)
+### Deployment: `packages/embedded/src/component/sequenced/`
 
 | Files                                                                                     | Rules                                                                                                      |
 | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `log.ts`, `field.ts`, `author.ts`, `view.ts`, `compile.ts`                               | `docs/spec/fields/log.yaml`, `docs/spec/fields/sequencer.yaml`, `docs/spec/fields/merge.yaml`             |
-| `fragment.ts`, `placed.ts`, `tree.ts`, `keys.ts`, `ids.ts`, `route.ts`, `cut.ts`         | `docs/spec/fields/log.yaml` (Paged, Intervals, Forced), `docs/spec/fields/conflicts.yaml`                 |
-| `keyed.ts`, `lists.ts`                                                                    | `docs/spec/fields/log.yaml` (Keyed, Containers, Exact), `docs/spec/fields/kinds.yaml`                     |
+| `cut.ts`                                                                                  | `docs/spec/fields/log.yaml`, `docs/spec/fields/conflicts.yaml`                                            |
 | `replicas.ts`, `claim.ts`, `answers.ts`                                                   | `docs/spec/mutations/admission.yaml`                                                                      |
 | `capabilities.ts`, `secret.ts`                                                            | `docs/spec/fields/disclosure.yaml`, `docs/spec/fields/feeds.yaml`                                         |
 | `lineage.ts`, `ancestry.ts`                                                               | `docs/spec/fields/lineage.yaml`, `docs/spec/sync/reclaim.yaml`                                            |

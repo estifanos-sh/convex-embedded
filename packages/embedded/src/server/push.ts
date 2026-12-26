@@ -48,7 +48,6 @@ import { Lineages } from "./lineage";
 import { Settles } from "./settles";
 import { ensureReplicated } from "./query";
 import { Principal } from "./principal";
-import { Settle } from "./settle";
 import { Transport } from "./transport";
 import { Forwards } from "./forwards";
 import { Call } from "./call";
@@ -111,7 +110,7 @@ export class Push {
           case "uploaded":
             return await this.upload(ctx, request);
           case "open":
-            return await this.open(ctx, request);
+            return this.open(request);
           case "forward":
             return await this.forward(ctx, request);
           case "refuse":
@@ -393,8 +392,8 @@ export class Push {
   }
 
   /** {@link Seeded} */
-  private async open(ctx: Ctx, request: Extract<Request, { kind: "open" }>): Promise<OpenAnswer> {
+  private open(request: Extract<Request, { kind: "open" }>): OpenAnswer {
     wireContractId(request.contract);
-    return { fields: await Settle.seed(ctx, this.installation, request.fields) };
+    return { fields: [] };
   }
 }

@@ -8,8 +8,6 @@ import {
   settledValidator,
 } from "./sequenced/answers";
 import { envelopeValidator } from "./sequenced/claim";
-import { cutValidator } from "./sequenced/cut";
-import { positionsValidator } from "./sequenced/lineage";
 import { roomPushValidator } from "./room";
 import { sendersValidator } from "./senders";
 import { appendValidator } from "./keyring";
@@ -17,54 +15,10 @@ import { stoodValidator } from "./carrier";
 import { pagedValidator } from "../server/paged";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
-export const ownerValidator = () =>
-  v.object({ table: v.string(), rowId: v.string(), name: v.string() });
-
 /** {@link Hold} */
 export const beyondValidator = () =>
   v.object({ plain: v.number(), deleted: v.number(), files: v.number(), removed: v.number() });
 export type Beyond = Infer<ReturnType<typeof beyondValidator>>;
-
-const writeValidator = () =>
-  v.object({
-    field: v.string(),
-    owner: ownerValidator(),
-    kind: v.any(),
-    started: v.boolean(),
-    wake: v.optional(v.string()),
-    at: v.optional(v.number()),
-    compile: v.optional(
-      v.object({
-        head: v.optional(v.any()),
-        digest: v.optional(v.string()),
-        written: v.optional(v.any()),
-        heads: v.optional(v.array(positionsValidator())),
-        ids: v.optional(v.array(positionsValidator())),
-        /** docs/spec/fields/log.yaml, Stated: the record is filed in its second form. */
-        second: v.optional(v.literal(true)),
-      }),
-    ),
-    refused: v.optional(v.literal(true)),
-    cap: v.optional(v.string()),
-    upTo: v.optional(v.int64()),
-    rendered: v.optional(v.array(cutValidator())),
-    held: v.optional(
-      v.union(
-        v.object({ value: v.optional(v.any()) }),
-        v.object({ digest: v.string(), unmoved: v.boolean() }),
-      ),
-    ),
-  });
-
-const startValidator = () =>
-  v.object({
-    field: v.string(),
-    owner: ownerValidator(),
-    kind: v.any(),
-    written: v.optional(v.any()),
-    digest: v.string(),
-    ids: v.optional(v.array(positionsValidator())),
-  });
 
 export const pushedValidator = () =>
   v.object({
@@ -76,7 +30,6 @@ export const pushedValidator = () =>
     minted: v.number(),
     /** docs/spec/sync/peers.yaml, Moved */
     moved: v.optional(v.object({ from: v.number(), succeeds: v.string() })),
-    rows: v.array(v.bytes()),
     keyed: v.optional(keyedValidator()),
     acked: v.number(),
     epoch: epochValidator(),
@@ -93,12 +46,9 @@ export const pushedValidator = () =>
     /** docs/spec/sync/keys.yaml, Borne */
     stood: v.optional(v.array(stoodValidator())),
     seq: v.number(),
-    fields: v.array(writeValidator()),
     rendering: v.boolean(),
     /** docs/spec/fields/log.yaml, Settled */
     beyond: v.optional(beyondValidator()),
-    /** docs/spec/fields/merge.yaml, Assigned */
-    starts: v.optional(v.array(startValidator())),
     /** docs/spec/fields/feeds.yaml, Birth */
     births: v.optional(pagedValidator(birthValidator())),
     /** docs/spec/sync/peers.yaml, Headed */

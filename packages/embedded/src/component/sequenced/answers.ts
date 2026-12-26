@@ -1,7 +1,7 @@
 import { type Infer, v } from "convex/values";
 
 import { namedValidator } from "./lineage";
-import { cursorValidator, tailFollowValidator } from "../../lib/envelopes";
+import { cursorValidator } from "../../lib/envelopes";
 import { rowValidator } from "../../schema/embedded";
 import { pagedValidator } from "../../server/paged";
 import type {
@@ -235,12 +235,6 @@ export type RetireAt = Infer<ReturnType<typeof retireAtValidator>>;
 /** {@link Held} */
 export const admissionRowValidator = () => admittedValidator().extend({ _id: v.id("admissions") });
 export type Admission = Infer<ReturnType<typeof admissionValidator>>;
-
-/** {@link Tail} */
-export const followFields = () => {
-  const { table: _, rowId: __, name: ___, ...fields } = tailFollowValidator().fields;
-  return fields;
-};
 
 /** {@link Feed}, {@link Diverged}, {@link Reread} */
 export const feedValidator = () =>

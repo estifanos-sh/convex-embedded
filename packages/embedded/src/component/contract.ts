@@ -15,21 +15,6 @@ import type {
 import type { Priced, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
 export const CLEARED = [
-  "fieldControl",
-  "rowControls",
-  "fieldLive",
-  "fieldRendered",
-  "fieldRoots",
-  "fieldLists",
-  "fieldSeeds",
-  "fieldSeeded",
-  "fieldReached",
-  "fieldKeys",
-  "fieldIds",
-  "fieldMoves",
-  "fieldNodes",
-  "fieldPages",
-  "fieldLog",
   "chunkHeads",
   "chunkBodies",
   "chunkMaps",

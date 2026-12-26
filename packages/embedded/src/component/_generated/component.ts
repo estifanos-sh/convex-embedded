@@ -301,91 +301,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           },
         Name
       >;
-      owed: FunctionReference<
-        "query",
-        "internal",
-        {
-          identity?: string;
-          rows: Array<{ counter: number; field: string; replica: string }>;
-        },
-        {
-          controls: Array<{
-            failure?: string;
-            field: string;
-            name: string;
-            table: string;
-          }>;
-          owed: Array<number>;
-        },
-        Name
-      >;
       push: FunctionReference<
         "mutation",
         "internal",
         { request: any },
         any,
-        Name
-      >;
-      seed: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          identity?: string;
-          writes: Array<{
-            cap?: string;
-            field: string;
-            named: string;
-            owner: { name: string; rowId: string; table: string };
-            proof?: {
-              digest: string;
-              heads: Array<{
-                count?: number;
-                from?: number;
-                path: string;
-                table: string;
-              }>;
-              kind: any;
-              value?: any;
-            };
-            upTo?: bigint;
-          }>;
-        },
-        Array<{ cap: string; field: string; seeded: boolean; upTo: bigint }>,
-        Name
-      >;
-      tails: FunctionReference<
-        "query",
-        "internal",
-        {
-          fields: Array<{
-            bound?: bigint;
-            cap?: string;
-            cursor: { seq: number; ts: bigint } | null;
-            field: string;
-            own?: string;
-            owner: { name: string; rowId: string; table: string };
-            upTo?: bigint;
-          }>;
-          identity?: string;
-          room: { bytes: number; documents: number; ranges: number };
-        },
-        Array<
-          | {
-              cursor: { seq: number; ts: bigint } | null;
-              diverged?: true;
-              field: string;
-              more: boolean;
-              named: Array<{ id: string; lineage: string; table: string }>;
-              prefix: number;
-              rows: Array<{ refused?: true; row: ArrayBuffer }>;
-              shown?: number;
-              upTo: bigint;
-            }
-          | {
-              field: string;
-              refusal: "capabilityMissing" | "capabilityForeign";
-            }
-        >,
         Name
       >;
     };

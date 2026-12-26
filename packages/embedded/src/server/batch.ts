@@ -57,7 +57,6 @@ import type {
 } from "../../../../docs/spec/sync/push.yaml";
 import type {
   Born,
-  Faithful,
   Hold,
   Reads,
   Snapshot,
@@ -86,23 +85,6 @@ import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
  * `EMBEDDED_PROTOCOL_MISMATCH` rather than an untyped argument error.
  */
 export const contractValidator = () => v.string();
-
-/** {@link Faithful}, {@link Stated} */
-export const pushedFieldValidator = () =>
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    field: v.string(),
-    row: v.bytes(),
-    cap: v.optional(v.string()),
-    upTo: v.optional(v.int64()),
-    argument: v.optional(v.string()),
-    delta: v.optional(v.bytes()),
-    /** {@link Digested}: the digest of the value its device seeded a field of a row it inserted
-     * from, carried until the device holds the field's log. */
-    seed: v.optional(v.string()),
-  });
-export type PushedField = Infer<ReturnType<typeof pushedFieldValidator>>;
 
 /** A held field's place: its row and its name there. */
 export const cellFields = () => ({ ...rowValidator().fields, name: v.string() });
@@ -196,7 +178,6 @@ export const pushedValidator = () =>
     counter: v.number(),
     clock: v.number(),
     minted: v.number(),
-    fields: v.array(pushedFieldValidator()),
     held: v.optional(v.array(heldFieldValidator())),
     idPaths: v.optional(v.any()),
     mutationTime: v.number(),
@@ -263,7 +244,6 @@ export const sentValidator = () => {
     t: pushed.mutationTime,
     p: v.optional(v.bytes()),
     i: v.optional(v.string()),
-    w: v.optional(pagedValidator(pushedFieldValidator())),
     h: v.optional(
       pagedValidator(
         v.object({
@@ -312,7 +292,6 @@ export function decodeSent(sent: SentRecord): Pushed {
     mutationTime: sent.t,
     ...(sent.p === undefined ? {} : { rows: sent.p }),
     inserts,
-    fields: sent.w === undefined ? [] : Paged.decode(sent.w),
     ...(sent.h === undefined
       ? {}
       : { held: Paged.decode(sent.h).map((held) => ({ ...held, rows: Paged.decode(held.rows) })) }),

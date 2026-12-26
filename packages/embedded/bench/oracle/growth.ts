@@ -692,7 +692,7 @@ export class Growth {
         try {
           for (let at = 0; at < n; at += 1)
             run.capture.lodge([{ table: "t0", rowId: "row", unit: "", cells: [`c${at}`] }], []);
-          named = new Set(run.capture.lodging([]).flatMap(({ cells }) => cells)).size;
+          named = new Set(run.capture.lodging().flatMap(({ cells }) => cells)).size;
         } finally {
           Set.prototype.add = add;
         }
@@ -761,7 +761,7 @@ export class Growth {
         for (let at = 0; at < n; at += 1)
           await run.capture.insert("t1", { room, s0: new ArrayBuffer(64) });
         visited = 0;
-        named = run.capture.lodging([]).filter(({ sealed }) => sealed?.length === 1).length;
+        named = run.capture.lodging().filter(({ sealed }) => sealed?.length === 1).length;
       });
       if (named !== n) throw new TypeError(`${named} of ${n} rows named their envelope`);
       return visited / n;

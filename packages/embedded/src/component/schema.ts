@@ -5,8 +5,6 @@ import { v } from "convex/values";
 import { handlesValidator } from "./handles";
 import { workValidator } from "./pass";
 import { admittedValidator, receiptValidator } from "./sequenced/answers";
-import { showsValidator } from "./sequenced/shows";
-import { containerValidator, entryValidator } from "./sequenced/tree";
 import { versionValidator } from "./chunked/version";
 import {
   revisionCalledValidator,
@@ -58,7 +56,6 @@ import type { Validated } from "../../../../docs/spec/sync/reset.md";
 import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 import { contractStatusValidator, sliceStatusValidator } from "./stamped";
-import { narrowedValidator } from "./status";
 
 /** docs/spec/fields/sealed.yaml, Named */
 const claimValidator = () =>
@@ -97,157 +94,6 @@ const contained = {
 };
 
 export default defineSchema({
-  fieldLog: defineTable({
-    field: v.string(),
-    table: v.string(),
-    rowId: v.string(),
-    ts: v.commitTs(),
-    seq: v.number(),
-    writer: v.string(),
-    counter: v.number(),
-    row: v.bytes(),
-    lead: v.bytes(),
-    verdict: v.optional(v.union(v.literal("rendered"), v.literal("refused"))),
-    digest: v.optional(showsValidator()),
-    wake: v.optional(v.string()),
-    /** {@link Housed} */
-    room: v.optional(v.bytes()),
-  })
-    .index("by_cursor", ["field", "ts", "seq"])
-    .index("by_row", ["table", "rowId", "ts", "seq"])
-    .index("by_dot", ["field", "writer", "counter"])
-    .index("by_rendered", ["field", "verdict", "ts", "seq"])
-    .index("by_flagged", ["field", "verdict", "writer", "counter"]),
-  /** docs/spec/sync/reset.md, Ids; docs/spec/fields/log.yaml, Collected */
-  fieldClocks: defineTable({ field: v.string(), clock: v.number() }).index("by_field", ["field"]),
-  fieldRoots: defineTable({
-    field: v.string(),
-    upTo: v.object({ ts: v.commitTs(), seq: v.number() }),
-    state: v.bytes(),
-    clocks: v.bytes(),
-    counts: v.array(v.object({ slot: v.string(), sum: v.string() })),
-    floor: v.optional(v.bytes()),
-    floored: v.optional(v.commitTs()),
-    folded: v.optional(v.array(v.object({ writer: v.string(), counter: v.number() }))),
-    seeded: v.optional(v.bytes()),
-    remainder: v.optional(v.number()),
-    reclaim: v.optional(
-      v.union(
-        v.object({
-          kind: v.literal("paused"),
-          slot: v.string(),
-          after: v.string(),
-          deleted: v.bytes(),
-        }),
-        v.object({ kind: v.literal("pinned"), deleted: v.bytes(), pinners: v.array(v.string()) }),
-      ),
-    ),
-    moving: v.optional(v.array(v.string())),
-    containers: v.array(containerValidator()),
-    removed: v.optional(v.literal(true)),
-    digest: v.optional(v.string()),
-    at: v.optional(v.commitTs()),
-  })
-    .index("by_field", ["field"])
-    .index("by_floored", ["field", "floored"]),
-  fieldRendered: defineTable({ field: v.string(), shown: v.bytes() }).index("by_field", ["field"]),
-  fieldLive: defineTable({ field: v.string() }).index("by_field", ["field"]),
-  fieldControl: defineTable({
-    field: v.string(),
-    table: v.string(),
-    rowId: v.string(),
-    name: v.string(),
-  })
-    .index("by_field", ["field"])
-    .index("by_row", ["table", "rowId"]),
-  /** docs/spec/fields/log.yaml, Control */
-  rowControls: defineTable({
-    table: v.string(),
-    rowId: v.string(),
-    term: v.number(),
-    /** docs/spec/fields/log.yaml, Wedged */
-    link: v.union(
-      v.object({ kind: v.literal("idle") }),
-      v.object({
-        kind: v.literal("linked"),
-        job: v.string(),
-        bound: v.commitTs(),
-        /** docs/spec/fields/log.yaml, Slice */
-        narrowed: v.optional(narrowedValidator()),
-      }),
-      v.object({
-        kind: v.literal("wedged"),
-        code: v.string(),
-        message: v.string(),
-        digest: v.string(),
-      }),
-    ),
-    through: v.optional(v.object({ ts: v.commitTs(), seq: v.number() })),
-  }).index("by_row", ["table", "rowId"]),
-  fieldNodes: defineTable({
-    field: v.string(),
-    level: v.number(),
-    entries: v.array(entryValidator()),
-  }).index("by_field", ["field"]),
-  fieldPages: defineTable({
-    field: v.string(),
-    slot: v.string(),
-    k: v.string(),
-    body: v.string(),
-  }).index("by_key", ["field", "slot", "k"]),
-  fieldIds: defineTable({
-    field: v.string(),
-    writer: v.string(),
-    lo: v.number(),
-    hi: v.number(),
-    k: v.string(),
-  })
-    .index("by_lo", ["field", "writer", "lo"])
-    .index("by_k", ["field", "k"]),
-  fieldMoves: defineTable({
-    field: v.string(),
-    k: v.string(),
-    moved: v.array(v.object({ writer: v.string(), lo: v.number(), hi: v.number(), k: v.string() })),
-  }).index("by_k", ["field", "k"]),
-  fieldKeys: defineTable({
-    field: v.string(),
-    slot: v.string(),
-    key: v.string(),
-    stamp: v.number(),
-    writer: v.string(),
-    counter: v.number(),
-    index: v.number(),
-    value: v.optional(v.any()),
-  }).index("by_key", ["field", "slot", "key", "stamp", "writer", "counter", "index"]),
-  fieldReached: defineTable({
-    field: v.string(),
-    slot: v.string(),
-    writer: v.string(),
-    counter: v.number(),
-  }).index("by_slot", ["field", "slot", "writer"]),
-  fieldLists: defineTable({
-    field: v.string(),
-    slot: v.string(),
-    ts: v.commitTs(),
-    seq: v.number(),
-    row: v.bytes(),
-  }).index("by_cursor", ["field", "slot", "ts", "seq"]),
-  fieldSeeds: defineTable({
-    field: v.string(),
-    bytes: v.bytes(),
-  }).index("by_field", ["field"]),
-  fieldSeeded: defineTable({
-    field: v.string(),
-    slot: v.string(),
-    ts: v.int64(),
-    seq: v.number(),
-    rows: v.number(),
-    frontier: v.bytes(),
-    stamp: v.number(),
-    parts: v.array(v.id("fieldSeeds")),
-    kept: v.array(v.object({ mark: v.id("fieldSeeded"), rows: v.number() })),
-  }).index("by_slot", ["field", "slot", "ts", "seq"]),
-
   /** {@link Bound}; docs/spec/sync/drift.yaml, Diverged */
   ancestry: defineTable({
     root: v.string(),

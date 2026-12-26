@@ -535,7 +535,7 @@ function decodeRefused(message: string, data: string | undefined, embedded: bool
 }
 
 export function componentIdentity(component: EmbeddedComponent): string {
-  const path = referencePath(component.fields.tails);
+  const path = referencePath(component.fields.push);
   if (path === undefined) {
     throw hostedError(
       "EMBEDDED_INVARIANT",

@@ -395,7 +395,7 @@ export class Call {
   /** {@link RefusedLaw}, {@link Untyped} */
   async #record(pushed: Pushed, principal: Principal | undefined): Promise<Crossable> {
     const { ctx, installation } = this;
-    let error = Call.#unrun(pushed, this.#lineages.stray(pushed.fields));
+    let error = Call.#unrun(pushed);
     if (error === undefined)
       try {
         ensureReplicated(installation.manifest, pushed.functionName, "mutation");
@@ -457,14 +457,13 @@ export class Call {
     for (const { table, rowId, name, field } of sent ?? [])
       if (Lineage.ref(table, rowId, name) !== field)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field ${field} is not ${table}.${name}`);
-    const fields = await lineages.bindFields(pushed.fields);
-    if (sent === undefined) return { ...pushed, fields };
+    if (sent === undefined) return pushed;
     const held = (await lineages.bindFields(sent)).map((entry, at) =>
       entry.rowId === sent[at]?.rowId
         ? entry
         : { ...entry, field: Lineage.ref(entry.table, entry.rowId, entry.name) },
     );
-    return { ...pushed, fields, held };
+    return { ...pushed, held };
   }
 
   /** {@link Hold} */
@@ -508,7 +507,7 @@ export class Call {
 
   /** {@link Snapshot} */
   #existing(pushes: readonly Pushed[]): { table: string; rowId: string }[] {
-    return this.#unborn(pushes.flatMap(({ fields, held }) => [...fields, ...(held ?? [])]));
+    return this.#unborn(pushes.flatMap(({ held }) => held ?? []));
   }
 
   static #budgeted(this: void, args: CrossingArgs): void {
@@ -830,11 +829,7 @@ export class Call {
   }
 
   /** {@link RefusedLaw}, {@link Untyped} */
-  static #unrun(this: void, pushed: Pushed, stray: string | undefined): Refused | undefined {
-    const row =
-      stray === undefined
-        ? undefined
-        : `Embedded field row ${stray} is not an id of its replicated table.`;
+  static #unrun(this: void, pushed: Pushed): Refused | undefined {
     const oversize =
       pushed.oversize === undefined ? undefined : Limit.arguments(PUSH, pushed.oversize);
     const failed = pushed.failed?.error;
@@ -849,8 +844,7 @@ export class Call {
             },
             failed.reason ?? "",
             failed.data,
-          )) ??
-      Call.#refused({ kind: "stub", refusal: "rejected" }, row)
+          ))
     );
   }
 

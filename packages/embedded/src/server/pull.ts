@@ -14,17 +14,14 @@ import {
   selectWireContractId,
 } from "../contract/wire";
 import { ReplicaWriter } from "../component/replicawriter";
-import { Lineage } from "../component/sequenced/lineage";
 import { tailsValidator } from "../component/sequenced/answers";
-import { LOG_FIELD } from "../component/sequenced/log";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import type { CapabilityRefused, Tail } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import { homeValidator, listedValidator } from "../component/listed";
 import { memberValidator, statusAnswerValidator } from "../component/status";
 import { errorMessage, hostedError } from "../lib/error";
 import { Limit } from "../lib/limit";
-import { Meter } from "../component/meter";
 import { type PullRequest, pullRequestValidator } from "../lib/envelopes";
 import { Roots } from "./roots";
 import type { Installation } from "./installation";
@@ -38,7 +35,7 @@ import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Looked } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Owed, Spent, Wedged } from "../../../../docs/spec/fields/log.yaml";
+import type { Owed, Spent } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
   Epoch,
@@ -241,8 +238,8 @@ export class Pull {
         contracts: { wire: CURRENT_WIRE_CONTRACT_ID, link: CURRENT_LINK_CONTRACT_ID },
         release: RELEASE,
       };
-    if (args.kind === "owed") return await this.owed(ctx, args.rows);
-    if (args.kind === "tail") return await this.tail(ctx, args.follows);
+    if (args.kind === "owed") return { owed: [] };
+    if (args.kind === "tail") return { tails: [] };
     if (args.kind === "lookup") return await this.lookup(ctx, args.rows);
     if (args.kind === "status") {
       if (ReplicaWriter.decode(args.writer) === undefined)
@@ -260,62 +257,5 @@ export class Pull {
       ...(identity === undefined ? {} : { identity }),
       writer: args.member,
     });
-  }
-
-  /** {@link Tail}, {@link CapabilityRefused} */
-  private async tail(
-    ctx: GenericQueryCtx<GenericDataModel>,
-    follows: Extract<PullRequest, { kind: "tail" }>["follows"],
-  ): Promise<Infer<ReturnType<typeof pullReturnsValidator>>> {
-    const identity = (await Principal.open(ctx))?.key;
-    const named = new Set<string>();
-    const fields = [];
-    for (const { table, rowId, name, field, ...entry } of follows) {
-      if (Lineage.ref(table, rowId, name) !== field)
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field ${field} is not ${table}.${name}`);
-      if (named.has(field)) continue;
-      named.add(field);
-      fields.push({ owner: { table, rowId, name }, field, ...entry });
-    }
-    const left = await new Meter(ctx).residual(
-      Meter.plus(Meter.CALL, {
-        documentsRead: LOG_FIELD.documents,
-        databaseQueries: LOG_FIELD.ranges,
-      }),
-    );
-    const room = {
-      bytes: left.bytesRead - LIMITS.documentBytes,
-      documents: left.documentsRead,
-      ranges: left.databaseQueries,
-    };
-    return {
-      tails: await ctx.runQuery(this.installation.component.fields.tails, {
-        ...(identity === undefined ? {} : { identity }),
-        fields,
-        room,
-      }),
-    };
-  }
-
-  /** {@link Owed}, {@link Wedged} */
-  private async owed(
-    ctx: GenericQueryCtx<GenericDataModel>,
-    rows: { field: string; replica: string; counter: number }[],
-  ): Promise<{ owed: number[]; wedged?: string }> {
-    const identity = (await Principal.open(ctx))?.key;
-    const answer = await ctx.runQuery(this.installation.component.fields.owed, {
-      ...(identity === undefined ? {} : { identity }),
-      rows,
-    });
-    const controls = new Map(answer.controls.map((control) => [control.field, control]));
-    const owed = answer.owed.filter((at) => {
-      const control = controls.get(rows[at]?.field ?? "");
-      return (
-        control === undefined ||
-        this.installation.kinds.get(control.table)?.has(control.name) === true
-      );
-    });
-    const first = owed[0] === undefined ? undefined : controls.get(rows[owed[0]]?.field ?? "");
-    return first?.failure === undefined ? { owed } : { owed, wedged: first.failure };
   }
 }

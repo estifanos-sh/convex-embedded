@@ -1,20 +1,17 @@
 import type { TransactionMetrics } from "convex/server";
 import type { Skip } from "./sequenced/skips";
-import { ConvexError, type Infer, v, type Value } from "convex/values";
+import { type Infer, v } from "convex/values";
 import { decodeValue } from "../runtime/context/values";
 
-import { Domain } from "../lib/domain";
 import { hostedError, movedRefused } from "../lib/error";
-import { hashValue, plainDigest } from "../lib/hash";
 import { record as recordOf } from "../lib/record";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { Writer } from "../sequence/writer";
 import { ReplicaName } from "./replicaname";
-import { equalValues } from "../sequence/values";
 import { Embedded, type Written } from "../schema/embedded";
 import { DocumentSize } from "../lib/size";
 import { Patched } from "./chunked/patched";
-import { type Id, type MutationCtx, type QueryCtx } from "./server";
+import { type MutationCtx } from "./server";
 import { DENIED, Keyrings } from "./keyring";
 import { type AudienceHandle, MOVED, Senders } from "./senders";
 import { Secret } from "./sequenced/secret";
@@ -30,17 +27,13 @@ import { Paged } from "../server/paged";
 import {
   admissionValidator,
   answerValidator,
-  type Committed,
   type Refused,
   type Caller,
 } from "./sequenced/answers";
 import { keptRows } from "./sequenced/claim";
 import { Collect, type Dropped } from "./sequenced/collect";
-import { type Cut, applyCuts, cutValidator } from "./sequenced/cut";
 import { Insertions } from "./sequenced/insertions";
 import { Judged } from "./sequenced/judged";
-import { Lineage } from "./sequenced/lineage";
-import { closedRow, logPrior, stamp } from "./sequenced/log";
 import { Outcome } from "./outcome";
 import { Spent } from "./spent";
 import {
@@ -57,14 +50,11 @@ import { Hex } from "../lib/digest";
 import { Taken } from "./sequenced/taken";
 import { Room as Rooms } from "./room";
 import { Stamp } from "./stamp";
-import { Tail, tailValidator } from "./sequenced/tail";
-import { Author } from "./sequenced/author";
 import { Uploads } from "./uploads";
 import type { Carried } from "./carried";
 import { Unfiled } from "./unfiled";
 import { digest } from "./chunked/version";
 import type { pushedValidator } from "./pushed";
-import { Row } from "../sequence/fold/row";
 import {
   type Deferral,
   type HandedRow,
@@ -112,16 +102,6 @@ import type { Line, Ranged } from "../../../../docs/spec/runtime/limits/transact
 const loggedAnswerValidator = () =>
   v.object({
     ...answerValidator().fields,
-    rendered: v.array(
-      v.object({
-        field: v.string(),
-        cuts: v.array(cutValidator()),
-        log: v.string(),
-        passed: v.boolean(),
-        digest: v.optional(v.string()),
-      }),
-    ),
-    tails: v.array(v.object({ field: v.string(), tail: tailValidator() })),
     admission: admissionValidator(),
   });
 
@@ -170,7 +150,7 @@ const framing = async (
       (pushed?.units ?? []).flatMap(({ table, rowId, unit, cells }) =>
         unit === "" ? cells.map((cell) => ({ table, rowId, cell })) : [],
       ),
-      pushed?.plain === true && record.fields.length === 0,
+      pushed?.plain === true,
       { writer, claimed },
     );
   return {
@@ -195,16 +175,7 @@ const roomed = async (room: Rooms, record: Pushed, { placing, rooms }: Framed): 
   const rows = new Rows<true>();
   for (const { table, rowId } of pushed.units ?? []) rows.set(table, rowId, true);
   const inserted = new Set(Taken.decode(record.effects?.inserts ?? ""));
-  const units = [
-    ...(pushed.units ?? []).filter(({ cells }) => cells.length > 0),
-    ...(record.rendering
-      ? record.fields.flatMap(({ owner, refused }) =>
-          refused === true || !rows.has(owner.table, owner.rowId)
-            ? []
-            : [{ ...owner, unit: owner.name, cells: [owner.name] }],
-        )
-      : []),
-  ];
+  const units = (pushed.units ?? []).filter(({ cells }) => cells.length > 0);
   const counter = record.envelope.mutationId;
   if (pushed.read !== undefined) {
     const wrote = new Cells();
@@ -233,40 +204,25 @@ const roomed = async (room: Rooms, record: Pushed, { placing, rooms }: Framed): 
 /** {@link Hold} */
 const ensureDeferred = ({
   effects,
-  fields,
-  beyond,
-}: Pick<Infer<ReturnType<typeof pushedValidator>>, "effects" | "fields" | "beyond">): void => {
-  if ((effects?.revisions.length ?? 0) > 0 || fields.some(({ compile }) => compile !== undefined))
-    throw hostedError("EMBEDDED_INVARIANT", "a deferred record writes at head or names a revision");
-  const rows = new Rows<true>();
-  for (const { owner } of fields) rows.set(owner.table, owner.rowId, true);
-  if (
-    rows.size > 1 ||
-    (rows.size === 1 &&
-      (beyond !== undefined ||
-        (effects !== undefined &&
-          (effects.inserts !== "" || effects.schedules.length > 0 || effects.uploads.length > 0))))
-  )
-    throw hostedError("EMBEDDED_INVARIANT", "a deferred record's effect lies beyond one row");
+}: Pick<Infer<ReturnType<typeof pushedValidator>>, "effects">): void => {
+  if ((effects?.revisions.length ?? 0) > 0)
+    throw hostedError("EMBEDDED_INVARIANT", "a deferred record names a revision");
 };
 
 const logged = async (
   ctx: MutationCtx,
   args: Infer<ReturnType<typeof pushedValidator>>,
-  tails: Map<string, Tail>,
   {
     replicas,
     admissions,
     insertions,
   }: { replicas: Replicas; admissions: Admissions; insertions: Insertions },
   spent: Spent,
-  room: (table: string, rowId: string) => ArrayBuffer | undefined = () => undefined,
 ): Promise<
   Omit<Infer<ReturnType<typeof loggedAnswerValidator>>, "admission"> & {
     admission: SettledRow | null;
   }
 > => {
-  const from = admissions.from;
   const counter = args.envelope.mutationId;
   // docs/spec/mutations/replay.yaml, Admitted
   const behind = replicas.answer();
@@ -280,7 +236,6 @@ const logged = async (
       },
     });
   }
-  const dot = counter + 1;
   if (!args.rendering) ensureDeferred(args);
   const writer = new Writer(new Uint8Array(args.writer));
   const inserted = await insertions.insert(
@@ -303,150 +258,22 @@ const logged = async (
     });
   if (inserted.through !== undefined) admissions.raise(writer.hex, "minted", inserted.through);
   const snapshot = ctx.meta.getSnapshotTs();
-  const now = stamp(snapshot);
-  const writing = new Author(ctx.db, snapshot);
-  const committed: Committed[] = [];
-  const rendered: {
-    field: string;
-    cuts: Cut[];
-    log: string;
-    passed: boolean;
-    digest?: string;
-  }[] = [];
-  const tailed = (field: string): Tail => {
-    const held = tails.get(field) ?? new Tail();
-    tails.set(field, held);
-    return held;
-  };
-  const stamped = async (
-    field: string,
-    cuts: Cut[],
-    log: Id<"fieldLog">,
-    passed: boolean,
-    held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
-  ): Promise<string | undefined> => {
-    if (held === undefined) {
-      rendered.push({ field, cuts, log, passed });
-      return undefined;
-    }
-    const { digest, unmoved } = "digest" in held ? held : await hosting(ctx.db, held.value, cuts);
-    await ctx.db.patch("fieldLog", log, { digest });
-    tailed(field).rendered(digest);
-    if (passed && unmoved) await writing.unmoved(log);
-    rendered.push({ field, cuts, log, passed, digest });
-    return digest;
-  };
-  const admitted = (at: number): Row => {
-    const bytes = args.rows[at];
-    if (bytes === undefined)
-      throw new ConvexError({
-        code: "EMBEDDED_INVALID_ARGUMENT",
-        message: "a record's write names a row it does not carry",
-      });
-    return Author.admit(bytes, writer, dot, args.clock, args.minted, now);
-  };
-  const closed = async (at: number, field: string): Promise<Row> => {
-    const row = admitted(at);
-    const reading = spent.now();
-    const prior = await logPrior(ctx.db, field, row, tailed(field).below(row), from);
-    spent.add("prior", reading);
-    return closedRow(row, prior);
-  };
-  const appending = spent.now();
-  // docs/spec/fields/feeds.yaml, Birth
-  const named = new Cells<string>();
-  for (const start of args.starts ?? []) {
-    const { field, owner, kind } = start;
-    const begun = await writing.start({ field, owner, kind, started: false }, start);
-    if (begun?.written?.row === undefined) continue;
-    const row = Row.decode(new Uint8Array(begun.written.row));
-    const log = await writing.hosted(field, owner, row, begun.written.digest);
-    const digest = await stamped(field, begun.cuts, log, false, { value: undefined });
-    if (digest !== undefined) named.set(owner.table, owner.rowId, owner.name, plainDigest(digest));
-  }
-  const births =
-    args.births === undefined || named.size === 0
-      ? args.births
-      : Paged.encode(
-          Paged.decode(args.births).map(({ table, rowId, digests }) => ({
-            table,
-            rowId,
-            digests: digests.map(({ name, digest }) => ({
-              name,
-              digest: named.get(table, rowId, name) ?? digest,
-            })),
-          })),
-        );
-  for (const { compile, at, refused, cap, upTo, rendered: cuts, held, ...named } of args.fields) {
-    if (compile !== undefined) {
-      const { cuts, log, passed } = await writing.head(
-        named,
-        compile,
-        [writer, dot],
-        args.seq,
-        tailed(named.field),
-        at === undefined ? undefined : await closed(at, named.field),
-      );
-      if (args.rendering) await stamped(named.field, cuts, log, passed, held);
-    } else if (at === undefined)
-      throw new ConvexError({
-        code: "EMBEDDED_INVALID_ARGUMENT",
-        message: "a record's write names neither a row nor a value",
-      });
-    else if (refused === true) {
-      const capabilities = await admissions.capabilities();
-      const disclosed = capabilities.refusal(args.identity, named.owner, upTo, cap) === undefined;
-      const row = await closed(at, named.field);
-      await writing.refuse(named, row, args.seq, disclosed, tailed(named.field));
-      committed.push({ field: named.field });
-    } else {
-      const row = await closed(at, named.field);
-      const tail = tailed(named.field);
-      if (!args.rendering)
-        await writing.defer(named, row, args.seq, tail, room(named.owner.table, named.owner.rowId));
-      else if (cuts === undefined)
-        throw new ConvexError({
-          code: "EMBEDDED_INVALID_ARGUMENT",
-          message: "a rendering record's write names no rendered view",
-        });
-      else {
-        const { log, passed } = await writing.render(named, row, args.seq, tail);
-        await stamped(named.field, cuts, log, passed, held);
-      }
-    }
-  }
-  spent.add("append", appending);
+  /** {@link Stamped} */
+  const now = Number(snapshot / 1000n);
   const settling = spent.now();
   const answered = await replicas.settle(
     args.outcome,
     args.effects,
     undefined,
-    committed,
     undefined,
-    births,
+    undefined,
+    args.births,
   );
   spent.add("settle", settling);
   return {
     ...answered,
     stamp: now,
-    rendered,
-    tails: [...tails].map(([field, tail]) => ({ field, tail: tail.fresh() })),
     admission: replicas.admission,
-  };
-};
-
-const hosting = async (
-  db: QueryCtx["db"],
-  value: Value | undefined,
-  cuts: readonly Cut[],
-): Promise<{ digest: string; unmoved: boolean }> => {
-  const hosted = new Map(
-    (await new Lineage(db).pairs(Lineage.values(cuts))).map(({ id, lineage }) => [lineage, id]),
-  );
-  const rendered = Lineage.hosting(applyCuts(value, cuts), hosted) ?? null;
-  return {
-    digest: hashValue(Domain.PLAIN, rendered),
-    unmoved: equalValues(rendered, value ?? null),
   };
 };
 
@@ -1041,10 +868,8 @@ export class Cross {
     const answered = await logged(
       ctx,
       record,
-      new Map(),
       { replicas, admissions, insertions: this.#insertions },
       this.#spent,
-      framed.at,
     );
     const { signer } = this.#room;
     if (signer !== undefined) admissions.settle({ signer });
@@ -1148,14 +973,8 @@ export class Cross {
 
   async #settled(
     { pushed, ran, verdicts }: Unflushed,
-    {
-      rendered,
-      tails: _tails,
-      admission: _admission,
-      ...answered
-    }: Awaited<ReturnType<typeof logged>>,
+    { admission: _admission, ...answered }: Awaited<ReturnType<typeof logged>>,
   ): Promise<void> {
-    if (ran.push.rendering) await this.#render(ran, rendered);
     this.#applied = true;
     this.#answer({
       ...answered,
@@ -1164,49 +983,6 @@ export class Cross {
       ...(verdicts.length === 0 ? {} : { held: Judged.encode(verdicts) }),
       counter: pushed.counter,
     });
-  }
-
-  /** {@link Hold}, {@link Rendered} */
-  async #render(ran: Ran, rendered: Awaited<ReturnType<typeof logged>>["rendered"]): Promise<void> {
-    const writes = new Map(ran.push.fields.map((write) => [write.field, write]));
-    const starts = new Map((ran.push.starts ?? []).map((start) => [start.field, start]));
-    for (const { field, cuts } of rendered) {
-      const write = writes.get(field);
-      const start = starts.get(field);
-      const owner = write?.owner ?? start?.owner;
-      if (owner === undefined) continue;
-      const held = write?.held;
-      if (
-        write !== undefined &&
-        (held === undefined || (!("value" in held) && !(start !== undefined)))
-      )
-        if (held === undefined || "digest" in held) continue;
-      const base: Value | undefined =
-        held !== undefined && "value" in held ? decodeValue(held.value) : undefined;
-      this.#rendered.set(owner.table, owner.rowId, owner.name, {
-        table: owner.table,
-        rowId: owner.rowId,
-        field: owner.name,
-        ...(await Cross.#rendering(this.ctx.db, base, cuts)),
-      });
-    }
-  }
-
-  /** {@link Rendered} */
-  static async #rendering(
-    this: void,
-    db: QueryCtx["db"],
-    value: Value | undefined,
-    cuts: readonly Cut[],
-  ): Promise<{ value?: Value }> {
-    const hosted = new Map(
-      (await new Lineage(db).pairs([...Lineage.values(cuts), value])).map(({ id, lineage }) => [
-        lineage,
-        id,
-      ]),
-    );
-    const rendered = Lineage.hosting(applyCuts(value, cuts), hosted);
-    return rendered === undefined ? {} : { value: rendered };
   }
 
   #answer(held: Answer): void {

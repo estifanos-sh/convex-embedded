@@ -301,7 +301,7 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   /** {@link Joined} */
-  lodging(also: readonly { table: string; rowId: string }[]): RoomUnit[] {
+  lodging(): RoomUnit[] {
     const written = new Rows<Set<string>>();
     const add = (table: string, rowId: string, cells: Iterable<string>) => {
       const held = written.get(table, rowId) ?? new Set<string>();
@@ -310,7 +310,6 @@ export class Recorder extends Capture implements HostedWriter {
     };
     for (const [table, rowId, { cells }] of this.cells.entries()) add(table, rowId, cells);
     for (const [table, rowId, { cells }] of this.#lodged.entries()) add(table, rowId, cells);
-    for (const { table, rowId } of also) add(table, rowId, []);
     const out: RoomUnit[] = [];
     for (const [table, rowId, cells] of written.entries()) {
       if (!this.installation.roomed(table) && !this.accounted) continue;

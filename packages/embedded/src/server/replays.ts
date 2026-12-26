@@ -69,8 +69,8 @@ import { Runs } from "./runs";
 import { decodeValue } from "../runtime/context/values";
 import { Unfiled } from "../component/unfiled";
 import type { RoomPush } from "../component/room";
-import { type Entry, type Hosted, type Verdict, Writes } from "./writes";
-import { emptyValue, unnamedValue } from "../sequence/schema";
+import { type Entry, Writes } from "./writes";
+import { emptyValue } from "../sequence/schema";
 import type {
   Born,
   Hold,
@@ -101,7 +101,6 @@ import type { Restart } from "../../../../docs/spec/fields/base.yaml";
 import type {
   Admitted,
   Argued,
-  Calls,
   Transport as ReplayTransport,
 } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -362,7 +361,7 @@ export class Replays {
     const refused = this.mutation.refusal(value, run.capture);
     const answered = await run.answer();
     const read = Watched.listed(run.capture.fields);
-    const units = run.capture.lodging([]);
+    const units = run.capture.lodging();
     const asked = run.capture.tally?.asked;
     const joined = {
       ...answered,
@@ -453,15 +452,12 @@ export class Replays {
 
   /** {@link Contained} */
   static #entries(this: void, pushed: Step["pushed"]) {
-    return [
-      ...(pushed.held ?? []).map(({ table, rowId, name, argument }) => ({
-        table,
-        rowId,
-        field: name,
-        argument,
-      })),
-      ...pushed.fields,
-    ];
+    return (pushed.held ?? []).map(({ table, rowId, name, argument }) => ({
+      table,
+      rowId,
+      field: name,
+      argument,
+    }));
   }
 
   /** {@link Contained} */
@@ -685,7 +681,6 @@ export class Replays {
     }
     const author = new Writes(capture, this.mutation.installation);
     const names = Replays.#naming(inserts.taken);
-    const verdicts = await author.verdicts(pushed.fields, names);
     const holding = new Set(
       (pushed.held ?? []).map(({ table, rowId, name }) =>
         Lineage.ref(table, names(table, rowId), name),
@@ -705,37 +700,20 @@ export class Replays {
       if (found === null || !equalValues(value, fieldValue(found, field))) unheld.push(entry);
     }
     const headed = unheld.some(({ inserted }) => !inserted);
-    const starts = entries.filter(
-      ({ inserted, kind, value }) =>
-        inserted &&
-        kind !== undefined &&
-        HeldKind.decode(kind) === undefined &&
-        unnamedValue(kind, value),
-    );
     const joined = run.joined;
     // docs/spec/fields/log.yaml, Collected
     const dropped = capture.dropped.splice(0);
     await run.close();
     const beyond = Replays.#beyond(capture, run);
-    const rendering =
-      this.#rendering(capture, verdicts, pushed.held ?? [], run, joined, beyond) ||
-      unheld.length > 0 ||
-      starts.length > 0;
-    const written = verdicts.flatMap((verdict) => (verdict.verdict === "refused" ? [] : [verdict]));
-    // docs/spec/fields/merge.yaml, Head; docs/spec/fields/log.yaml, Lapsed, Born
-    const outcome =
-      headed || written.some(({ verdict }) => verdict === "head")
-        ? "head"
-        : written.length > 0 || (pushed.held?.length ?? 0) > 0
-          ? "merge"
-          : "none";
+    const rendering = this.#rendering(pushed.held ?? [], run, joined) || unheld.length > 0;
+    // docs/spec/fields/merge.yaml, Head; docs/spec/fields/log.yaml, Lapsed
+    const outcome = headed ? "head" : (pushed.held?.length ?? 0) > 0 ? "merge" : "none";
     const args: LogEntry = {
       writer,
       root: step.replicaRoot,
       clock: pushed.clock,
       minted: pushed.minted,
       ...(step.moved === undefined ? {} : { moved: step.moved }),
-      rows: pushed.fields.map(({ row }) => row),
       ...keptRows(pushed),
       acked: step.acked,
       epoch: step.epoch,
@@ -755,7 +733,7 @@ export class Replays {
         : await this.#roots(ctx, capture, pushed.roots, inserts.taken)),
       ...(senders.length === 0 ? {} : await Principal.signs(ctx, senders)),
       ...(pushed.resealed === undefined ? {} : { resealed: pushed.resealed.map(Hex.encode) }),
-      ...Replays.#room(capture, pushed, verdicts, {
+      ...Replays.#room(capture, pushed, {
         plain:
           inserts.taken.length === 0 &&
           run.schedules.list().length === 0 &&
@@ -763,38 +741,11 @@ export class Replays {
           pushed.files.length === 0 &&
           run.removed === 0 &&
           (pushed.held ?? []).length === 0 &&
-          verdicts.length === 0 &&
           ![...capture.ledger.rows()].some(({ deleted }) => deleted),
       }),
       seq: step.seq,
-      fields: await Promise.all(
-        verdicts.map(async (verdict) =>
-          Replays.#field(
-            verdict,
-            verdict.verdict === "head" ? await author.hosting(verdict) : undefined,
-            rendering ? await this.#held(capture, verdict) : undefined,
-          ),
-        ),
-      ),
       rendering,
       ...(beyond === undefined ? {} : { beyond }),
-      ...(starts.length === 0
-        ? {}
-        : {
-            starts: await Promise.all(
-              starts.map(async (entry) => {
-                const { field, owner, kind, written, ids, digest } = await author.hosting(entry);
-                return {
-                  field,
-                  owner,
-                  kind,
-                  digest,
-                  ...(written === undefined ? {} : { written }),
-                  ...(ids === undefined ? {} : { ids }),
-                };
-              }),
-            ),
-          }),
     };
     let unspelled: Unspelled | undefined;
     const unspelling = (): Unspelled => (unspelled ??= Replays.#unspelled(minted));
@@ -990,11 +941,10 @@ export class Replays {
     this: void,
     capture: Recorder,
     pushed: Pick<Pushed, "frames" | "claims">,
-    verdicts: readonly Pick<Entry, "table" | "rowId">[],
     { plain }: { plain: boolean },
   ): { room?: RoomPush } {
     const { frames, claims } = pushed;
-    const units = capture.lodging(verdicts);
+    const units = capture.lodging();
     if (frames === undefined && claims === undefined && units.length === 0) return {};
     return {
       room: {
@@ -1024,39 +974,10 @@ export class Replays {
     return plain + deleted + beyond.files + beyond.removed === 0 ? undefined : beyond;
   }
 
-  /** {@link Hold}: a record defers where it writes at head nowhere, names no revision and
-   * joins no nested call, and names no collaborative row, or one row's whose collaborative fields
-   * are its whole effect and which its transaction does not hold. */
-  #rendering(
-    capture: Recorder,
-    verdicts: readonly Verdict[],
-    heads: readonly { table: string; rowId: string }[],
-    run: Run,
-    joined: boolean,
-    beyond: Beyond | undefined,
-  ): boolean {
-    if (joined || heads.length > 0 || run.revisions.named().length > 0) return true;
-    const rows = new Rows<true>();
-    for (const { verdict, table, rowId } of verdicts) {
-      if (verdict === "head" || capture.transacted(table, rowId)) return true;
-      rows.set(table, rowId, true);
-    }
-    if (rows.size === 0) return false;
-    if (rows.size > 1 || beyond !== undefined || run.schedules.count > 0 || run.uploads.count > 0)
-      return true;
-    for (const { inserted } of capture.ledger.rows()) if (inserted) return true;
-    return false;
-  }
-
-  /** {@link Rendered}, {@link Calls} */
-  async #held(capture: Recorder, verdict: Verdict): Promise<{ value?: Value } | undefined> {
-    if (verdict.verdict === "refused") return undefined;
-    const row = await capture.base(verdict.table, verdict.rowId);
-    if (row === null) return undefined;
-    const value = fieldValue(row, verdict.field);
-    const [moved = []] = await capture.lineages.ids(verdict.table, verdict.field, [value]);
-    if (moved.length > 0) return undefined;
-    return value === undefined ? {} : { value };
+  /** {@link Hold}: a record defers where it writes at head nowhere, names no revision, joins no
+   * nested call and names no collaborative row. */
+  #rendering(heads: readonly unknown[], run: Run, joined: boolean): boolean {
+    return joined || heads.length > 0 || run.revisions.named().length > 0;
   }
 
   /** {@link Removed}: the kind's empty value, which a handler's removal of a held field writes
@@ -1086,42 +1007,5 @@ export class Replays {
     if (Array.isArray(value)) return value.some((item) => Replays.#names(item, ids));
     if (typeof value !== "object" || value === null || value instanceof ArrayBuffer) return false;
     return Object.entries(value).some(([key, item]) => ids.has(key) || Replays.#names(item, ids));
-  }
-
-  static #field(
-    this: void,
-    verdict: Verdict,
-    hosting: Hosted | undefined,
-    held: { value?: Value } | undefined,
-  ) {
-    const { ref, kind, table, rowId, field } = verdict;
-    const base = {
-      field: ref,
-      owner: { table, rowId, name: field },
-      kind,
-      started: false,
-      ...(held === undefined ? {} : { held }),
-      ...(verdict.cap === undefined ? {} : { cap: verdict.cap }),
-      ...(verdict.upTo === undefined ? {} : { upTo: verdict.upTo }),
-    };
-    switch (verdict.verdict) {
-      case "refused":
-        return { ...base, at: verdict.at, refused: true as const };
-      case "merge":
-        return { ...base, ...(verdict.at === undefined ? {} : { at: verdict.at }) };
-      case "head":
-        return {
-          ...base,
-          ...(verdict.at === undefined ? {} : { at: verdict.at }),
-          compile: {
-            ...(hosting?.head === undefined
-              ? {}
-              : { head: hosting.head, digest: hosting.headDigest }),
-            ...(hosting?.heads === undefined ? {} : { heads: hosting.heads }),
-            ...(hosting?.written === undefined ? {} : { written: hosting.written }),
-            ...(hosting?.ids === undefined ? {} : { ids: hosting.ids }),
-          },
-        };
-    }
   }
 }

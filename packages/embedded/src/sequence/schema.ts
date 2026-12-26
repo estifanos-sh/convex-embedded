@@ -1,10 +1,8 @@
 /** {@link Composed} */
 import type { Value } from "convex/values";
 
-import type { Path, Step } from "./op";
 import { valueField, valueObject } from "./values";
 import type { Unwritten, Composed } from "../../../../docs/spec/fields/kinds.yaml";
-import type { Removed } from "../../../../docs/spec/fields/log.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 
 export type Kind =
@@ -17,16 +15,6 @@ export type Kind =
   | { readonly kind: "count" }
   | { readonly kind: "cell" }
   | { readonly kind: "value" };
-
-const PRESENCE = "$presence";
-
-/** {@link Removed} */
-export const PRESENCE_PATH: Path = [{ key: PRESENCE }];
-
-export function atPresence(path: Path): boolean {
-  const [step] = path;
-  return path.length === 1 && step !== undefined && "key" in step && step.key === PRESENCE;
-}
 
 /** {@link Unwritten} */
 export function emptyValue(kind: Kind): Value | undefined {
@@ -81,14 +69,4 @@ export function itemKind(kind: Kind): Kind | undefined {
 
 export function plainKind(kind: Kind | undefined): boolean {
   return kind?.kind === "list" && kind.item.kind === "value";
-}
-
-export function kindAt(kind: Kind, path: readonly Step[]): Kind | undefined {
-  if (atPresence(path)) return { kind: "cell" };
-  let at: Kind | undefined = kind;
-  for (const step of path) {
-    if (at === undefined) return undefined;
-    at = "key" in step ? fieldKind(at, step.key) : itemKind(at);
-  }
-  return at;
 }

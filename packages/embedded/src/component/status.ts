@@ -1,15 +1,7 @@
 import { v } from "convex/values";
 
-import type { Settled, Slice } from "../../../../docs/spec/fields/log.yaml";
 import type { Indexed, Moved } from "../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
-
-/** {@link Slice}, {@link Settled} */
-export const narrowedValidator = () =>
-  v.union(
-    v.object({ kind: v.literal("rows"), limit: v.number() }),
-    v.object({ kind: v.literal("flip") }),
-  );
 
 /** {@link Moved} */
 export const nextValidator = () =>

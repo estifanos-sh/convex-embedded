@@ -14,18 +14,9 @@ import { State } from "../../packages/embedded/src/component/chunked/state.ts";
 import { Revisions } from "../../packages/embedded/src/component/revision.ts";
 import { Room } from "../../packages/embedded/src/component/room.ts";
 import schema from "../../packages/embedded/src/component/schema.ts";
-import { Fold } from "../../packages/embedded/src/component/sequenced/fold.ts";
-import { Fragment } from "../../packages/embedded/src/component/sequenced/fragment.ts";
 import { Judged } from "../../packages/embedded/src/component/sequenced/judged.ts";
-import {
-  between,
-  FIRST_KEY,
-  MIN_KEY,
-} from "../../packages/embedded/src/component/sequenced/keys.ts";
 import { Receipts } from "../../packages/embedded/src/component/sequenced/receipts.ts";
-import { pathSlot } from "../../packages/embedded/src/component/sequenced/route.ts";
 import { Taken } from "../../packages/embedded/src/component/sequenced/taken.ts";
-import { View } from "../../packages/embedded/src/component/sequenced/view.ts";
 import { UnitRow } from "../../packages/embedded/src/component/unitrow.ts";
 import { Hex } from "../../packages/embedded/src/lib/digest.ts";
 import {
@@ -61,12 +52,8 @@ import { type Span, Text } from "../../packages/embedded/src/sequence/chunk/text
 import { Tie } from "../../packages/embedded/src/sequence/chunk/tie.ts";
 import { Valued } from "../../packages/embedded/src/sequence/chunk/valued.ts";
 import { Values } from "../../packages/embedded/src/sequence/chunk/values.ts";
-import { Frontier } from "../../packages/embedded/src/sequence/fold/frontier.ts";
-import { type Form, type Op as LogOp, Row } from "../../packages/embedded/src/sequence/fold/row.ts";
-import { Id } from "../../packages/embedded/src/sequence/id.ts";
 import { Rank as Order } from "../../packages/embedded/src/sequence/room/rank.ts";
 import { Reference } from "../../packages/embedded/src/sequence/room/reference.ts";
-import type { Kind } from "../../packages/embedded/src/sequence/schema.ts";
 import { Writer } from "../../packages/embedded/src/sequence/writer.ts";
 
 type Sample = Uint8Array | ArrayBuffer | string;
@@ -271,132 +258,6 @@ class Chunks {
   }
 }
 
-/** The sequenced log's layouts (docs/spec/fields/log.yaml, Root, Whole). */
-class Log {
-  static readonly BASE = new Row(ALICE, 1, 2, new Frontier([[BOB, 3]]), []);
-
-  static row(): Row {
-    const id = new Id(ALICE, 4);
-    const other = new Id(BOB, 5);
-    const between = { left: id, right: other };
-    const forms: { [K in Form["kind"]]: Extract<Form, { kind: K }> } = {
-      insert: { kind: "insert", ...between, side: "left", first: id.add(6), text: "hé" },
-      delete: { kind: "delete", first: id, last: id.add(7) },
-      mark: { kind: "mark", first: id, last: id.add(8), key: "bold", value: VALUE },
-      place: {
-        kind: "place",
-        parent: other,
-        ...between,
-        side: "right",
-        first: id.add(9),
-        values: [VALUE],
-      },
-      move: {
-        kind: "move",
-        item: id,
-        key: other.add(10),
-        parent: undefined,
-        ...between,
-        side: "right",
-      },
-      retract: { kind: "retract", items: [id, other] },
-      assign: { kind: "assign", key: "k", value: VALUE },
-      unset: { kind: "unset", key: "u" },
-      add: { kind: "add", value: "a" },
-      remove: { kind: "remove", value: "r" },
-      count: { kind: "count", diff: -11 },
-      cell: { kind: "cell", value: VALUE },
-      clear: { kind: "clear" },
-    };
-    const path = [{ key: "blocks" }, { item: other }];
-    const ops = Object.values(forms).map((form): LogOp => ({ path, form }));
-    const frontier = new Frontier([
-      [ALICE, 12],
-      [BOB, 13],
-    ]);
-    return new Row(ALICE, 14, 15, frontier, ops);
-  }
-
-  static view(from: number): ArrayBuffer {
-    return new View([
-      [ALICE.hex, 2 ** 33 + from],
-      [BOB.hex, from + 1],
-    ]).bytes;
-  }
-
-  /** A fold of every kind, written by one writer and written over by another. */
-  static fold(): Uint8Array {
-    const kind: Kind = {
-      kind: "map",
-      fields: [
-        ["cell", { kind: "cell" }],
-        ["count", { kind: "count" }],
-        ["list", { kind: "list", item: { kind: "map", fields: [["body", { kind: "text" }]] } }],
-        ["rich", { kind: "rich" }],
-        ["set", { kind: "set" }],
-        ["tree", { kind: "tree", item: { kind: "value" } }],
-      ],
-    };
-    const mark = { from: 0, key: "bold", to: 2, value: true };
-    const values: [Writer, Value][] = [
-      [
-        ALICE,
-        {
-          cell: 1,
-          count: 2,
-          list: [{ body: "ab" }, { body: "cd" }],
-          rich: { marks: [mark], text: "héy" },
-          set: ["p", "q"],
-          tree: [{ t: "n" }],
-        },
-      ],
-      [
-        BOB,
-        {
-          cell: "c",
-          count: 5,
-          list: [{ body: "ef" }],
-          rich: { marks: [{ ...mark, from: 1, value: "red" }], text: "hy" },
-          set: ["q", "r"],
-          tree: [],
-        },
-      ],
-    ];
-    const fold = new Fold(kind, Fold.TOP);
-    values.forEach(([writer, value], at) => {
-      fold.write(undefined, [writer, 1], [writer, 0], value);
-      fold.settle(writer, 1, at + 1);
-    });
-    return fold.encode();
-  }
-
-  static fragment(): string {
-    const mark = { key: "bold", stamp: 16, writer: BOB.hex, counter: 17, index: 18, value: VALUE };
-    return Fragment.encode(
-      [
-        {
-          first: new Id(ALICE, 19),
-          len: 2,
-          text: "ab",
-          anchor: new Id(BOB, 20),
-          side: "left",
-          down: true,
-          writer: BOB.hex,
-          counter: 21,
-          rise: 1,
-          deleters: [{ writer: ALICE.hex, counter: 22, rise: 1 }],
-          marks: [mark],
-          page: 0,
-          placed: true,
-          dead: false,
-        },
-      ],
-      () => true,
-      () => false,
-    ).body;
-  }
-}
-
 /** A room's layouts (docs/spec/sync/peers.yaml, Housed). */
 class Rooms {
   static readonly ROOM = "00".repeat(31) + "01";
@@ -512,33 +373,19 @@ class Seals {
  * holds no layout: `whole` names it so, that one added is never passed by unread.
  */
 const samples = (): Record<string, "whole" | readonly Sample[]> => {
-  const row = Log.row();
-  const rows = [row.encode()];
   return {
-    "fieldLog.row": [row.encode(), Chunks.records()],
-    "fieldLog.lead": [row.lead(Log.BASE), row.lead(undefined)],
-    "fieldLog.room": [Rooms.framed("team"), Rooms.framed(Rooms.ROOM)],
-    "fieldRoots.state": [Log.view(1)],
-    "fieldRoots.clocks": [Log.view(2)],
-    "fieldRoots.floor": [Log.view(3)],
-    "fieldRoots.seeded": [Log.view(4)],
-    "fieldRoots.reclaim.deleted": [Log.view(5)],
-    "fieldRendered.shown": [Log.view(6)],
-    "fieldLists.row": rows,
-    "fieldSeeds.bytes": [Log.fold()],
-    "fieldSeeded.frontier": [Log.view(7)],
     "ancestry.writer": [ALICE.bytes],
     "ancestry.prior": [ALICE.bytes],
     "ancestry.succeeds": [BOB.bytes],
     "admissions.signer.key": "whole",
     "admissions.slot.seed": "whole",
     "admissions.slot.held.corrections.correction": [Chunks.correction()],
-    "admissions.slot.held.keyed.row": rows,
-    "admissions.slot.keyed.row": rows,
+    "admissions.slot.held.keyed.row": [Chunks.records()],
+    "admissions.slot.keyed.row": [Chunks.records()],
     "receipts.entries.seed": "whole",
     "receipts.entries.held.corrections.correction": [Chunks.correction()],
-    "receipts.entries.held.keyed.row": rows,
-    "receipts.entries.keyed.row": rows,
+    "receipts.entries.held.keyed.row": [Chunks.records()],
+    "receipts.entries.keyed.row": [Chunks.records()],
     "contracts.secret": "whole",
     "revisions.value": [Revisions.encoded(VALUE)],
     "chunkHeads.state": [Chunks.state()],
@@ -570,29 +417,6 @@ const samples = (): Record<string, "whole" | readonly Sample[]> => {
  * {@link Stored.texts}, that none is passed by unread.
  */
 const PLAIN: Record<string, readonly string[]> = {
-  fieldLog: ["field", "table", "rowId", "writer", "digest", "digest.seed", "wake"],
-  fieldClocks: ["field"],
-  fieldRoots: [
-    "field",
-    "counts.sum",
-    "folded.writer",
-    "reclaim.pinners",
-    "containers.entries.id",
-    "digest",
-  ],
-  fieldRendered: ["field"],
-  fieldLive: ["field"],
-  fieldControl: ["field", "table", "rowId", "name"],
-  rowControls: ["table", "rowId", "link.job", "link.code", "link.message", "link.digest"],
-  fieldNodes: ["field", "entries.id"],
-  fieldPages: ["field"],
-  fieldIds: ["field", "writer"],
-  fieldMoves: ["field", "moved.writer"],
-  fieldKeys: ["field", "key", "writer"],
-  fieldReached: ["field", "writer"],
-  fieldLists: ["field"],
-  fieldSeeds: ["field"],
-  fieldSeeded: ["field"],
   ancestry: ["root", "hex", "identity"],
   admissions: [
     "writer",
@@ -728,17 +552,6 @@ export class Stored {
     ]).bytes;
   }
 
-  /** Order keys minted before, between and after one another until every digit but the lowest has led one. */
-  static keys(): string[] {
-    let keys = [FIRST_KEY];
-    for (let round = 0; round < 5; round++)
-      keys = [MIN_KEY, ...keys].flatMap((key, at) => [
-        ...(key === MIN_KEY ? [] : [key]),
-        between(key, keys[at]),
-      ]);
-    return keys;
-  }
-
   /**
    * The text columns a writer packs, which a schema shows no layout of either. Every other column of
    * text is in {@link PLAIN}.
@@ -751,28 +564,9 @@ export class Stored {
     const verdicts = (["applied", "reminted", "replaced", "refused"] as const).map((verdict) => ({
       verdict,
     }));
-    const slot = [pathSlot([{ key: "blocks" }, { item: new Id(ALICE, 1) }, { key: "body" }])];
     const taken = [Taken.encode(inserts)];
     const each = [Judged.encode(verdicts).each];
-    const keys = Stored.keys();
     return {
-      "fieldRoots.counts.slot": slot,
-      "fieldRoots.reclaim.slot": slot,
-      "fieldRoots.containers.slot": slot,
-      "fieldPages.slot": slot,
-      "fieldKeys.slot": slot,
-      "fieldReached.slot": slot,
-      "fieldLists.slot": slot,
-      "fieldSeeded.slot": slot,
-      "fieldPages.body": [Log.fragment()],
-      "fieldRoots.reclaim.after": keys,
-      "fieldRoots.moving": keys,
-      "fieldRoots.containers.entries.k": keys,
-      "fieldNodes.entries.k": keys,
-      "fieldPages.k": keys,
-      "fieldIds.k": keys,
-      "fieldMoves.k": keys,
-      "fieldMoves.moved.k": keys,
       "receipts.text": Object.values(Receipts.written({ value: VALUE })),
       "receipts.refusal": Object.values(
         Receipts.written({ refused: { message: "m", code: "C", data: VALUE } }),
