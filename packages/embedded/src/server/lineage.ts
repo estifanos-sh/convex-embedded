@@ -288,6 +288,31 @@ export class Lineages {
   }
 
   /** {@link RowLaw} */
+  /** docs/spec/mutations/revisions.yaml, Content */
+  async #carried(
+    table: string,
+    id: string,
+    references: readonly { table: string; id: string }[],
+  ): Promise<ReadonlyMap<string, string>> {
+    const carried = new Map<string, string>();
+    const loose = [...references, { table, id }].filter(
+      (reference) => !this.installation.named.has(reference.table),
+    );
+    if (loose.length === 0) return carried;
+    const normalized = this.ctx.db.normalizeId(table, id);
+    const row = normalized === null ? null : await this.rows.get(table, normalized);
+    const held = row === null ? undefined : Embedded.decode(row);
+    if (held?.lineage !== undefined) carried.set(id, held.lineage);
+    for (const reference of loose) {
+      if (reference.id === id) continue;
+      carried.set(
+        reference.id,
+        held?.paired(reference.id) ?? (await this.lineage(reference.table, reference.id)),
+      );
+    }
+    return carried;
+  }
+
   async row(
     table: string,
     id: string,
@@ -296,7 +321,12 @@ export class Lineages {
     const walk = this.installation.walks.get(table);
     const references =
       walk === undefined || value === undefined ? [] : this.#typed(walk.references(value));
-    const named = await this.#named([...references, { table, id }]);
+    const kept = await this.#named([...references, { table, id }]);
+    const carried = await this.#carried(table, id, references);
+    const named = (reference: { table: string; id: string }) =>
+      this.installation.named.has(reference.table)
+        ? kept(reference)
+        : (carried.get(reference.id) ?? kept(reference));
     if (value === undefined || references.length === 0) return { id: named({ table, id }), value };
     const copy = Value.clone(value);
     for (const reference of references) {

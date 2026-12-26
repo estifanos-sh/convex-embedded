@@ -208,17 +208,26 @@ impl Session<'_, '_> {
         Ok(row)
     }
 
-    /// docs/spec/fields/lineage.yaml, Filed; docs/spec/mutations/revisions.yaml, Content
+    /// docs/spec/mutations/revisions.yaml, Content
     fn revision_lineage(
         &self,
         table: &str,
         id: value::RowId<'_>,
     ) -> Result<Option<String>, StorageError> {
+        match id {
+            value::RowId::Hosted { .. } => self.env.store.id().lineage(table, id).map(Some),
+            value::RowId::Minted { .. } => Ok(None),
+        }
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Content
+    fn revision_deleted(
+        &self,
+        table: &str,
+        id: value::RowId<'_>,
+    ) -> Result<Option<String>, StorageError> {
         if self.env.store.embedded().named(table)? {
-            return match id {
-                value::RowId::Hosted { .. } => self.env.store.id().lineage(table, id).map(Some),
-                value::RowId::Minted { .. } => Ok(None),
-            };
+            return self.revision_lineage(table, id);
         }
         Ok(match id {
             value::RowId::Minted { .. } => self
@@ -267,10 +276,13 @@ impl Session<'_, '_> {
             .map_err(authored)?;
         }
         let lineage = match value::RowId::decode(&row.id) {
-            Some(id) => self
-                .revision_lineage(&row.table, id)
-                .map_err(authored)?
-                .unwrap_or_else(|| row.id.clone()),
+            Some(id) => if row.deleted {
+                self.revision_deleted(&row.table, id)
+            } else {
+                self.revision_lineage(&row.table, id)
+            }
+            .map_err(authored)?
+            .unwrap_or_else(|| row.id.clone()),
             None => row.id.clone(),
         };
         let moved = lineage != row.id;

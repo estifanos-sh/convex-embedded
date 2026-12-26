@@ -122,11 +122,14 @@ Denial:
 
 Content:
   rule: >-
-    Any other revision is named by its content: `revId` hashes table, row and values, ids the table
-    types named by lineage id (fields/lineage.yaml, Filed: a row no collaborative value may name is
-    its own lineage once its insert settles), so one state of a row is one revision on every
-    replica, held once by each, and a `create` or `retain` of a held state is that revision.
-  from: [principles.Cost]
+    Any other revision is named by its content: `revId` hashes table, row and values, the row and
+    each id the table types named by the lineage its row carries (fields/lineage.yaml, Inline),
+    which its insert's settlement leaves as it is, so a `revId` a caller holds keeps naming its
+    revision, one state of a row is one revision on every replica, held once by each, and a
+    `create` or `retain` of a held state is that revision. A deleted row of a table no
+    collaborative value may name leaves the deployment no lineage (Bound) and is named by its
+    hosted id.
+  from: [principles.Convex, principles.Cost, fields/lineage.Inline]
 
 Derived:
   rule: >-
