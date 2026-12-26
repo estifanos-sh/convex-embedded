@@ -33,6 +33,7 @@ import type {
 import type { Behind, Spelled } from "../../../../docs/spec/storage/ids.md";
 import type { Addressed, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Reads as Needed } from "../../../../docs/spec/fields/log.yaml";
+import type { Linked } from "../../../../docs/spec/mutations/revisions.yaml";
 import type {
   Uninserted,
   Row as RowLaw,
@@ -304,6 +305,7 @@ export class Lineages {
     const row = normalized === null ? null : await this.rows.get(table, normalized);
     const held = row === null ? undefined : Embedded.decode(row);
     if (held?.lineage !== undefined) carried.set(id, held.lineage);
+    /** {@link Linked} */
     for (const reference of loose) {
       if (reference.id === id) continue;
       carried.set(
