@@ -194,7 +194,11 @@ Gated:
     deployment's accepted identity or the store's held one as the call runs, never as a token's
     claims. The turn that binds it lays it in the outbox naming that account, or none while unread,
     guessed or no one's, before it waits (storage/outbox.md, Parked); a close, an emptying or a relaunch
-    keeps it with its account. A later event moves it to another provider, never to another
+    keeps it with its account. A mutation that is not replicated, as `keys.unlock` is, is bound the
+    same way where it cannot run as the core takes it, and any call that waits once taken up is
+    bound to the account it ran under; such a call is never laid, and a provider the host retires
+    answers it left where it waits there for a person no other live provider names. A later event
+    moves it to another provider, never to another
     subject: it runs only as its account, on its provider while that provider names it and the
     store stands in that account, else on another live provider naming it, else on the next whose
     token names it, in arrival order and ahead of the calls made since. A call no admission can now

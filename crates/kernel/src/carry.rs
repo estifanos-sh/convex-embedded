@@ -194,12 +194,10 @@ impl Core {
             }) {
                 return self.entered(before);
             }
-            if self.outbox.waited(call).is_some() {
-                bound.clone_from(&made);
-            }
+            bound.clone_from(&made);
         }
         // docs/spec/runtime/kernel.yaml, Gated
-        if replicated && matches!(made, Some(crate::calls::Account::Nobody)) {
+        if matches!(made, Some(crate::calls::Account::Nobody)) {
             bound = made;
         }
         self.calls.take(
@@ -543,7 +541,7 @@ impl Core {
             };
             let arrival = self.calls.relaunching();
             match gated {
-                Some(account) => regated.push(((call, request, account), arrival)),
+                Some(account) => regated.push(((call, request, account), arrival, true)),
                 None => reloaded.push((call, request, arrival)),
             }
         }

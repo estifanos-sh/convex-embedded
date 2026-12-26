@@ -380,6 +380,13 @@ impl Core {
                 .map(|((call, request, _), arrival)| (call, request, arrival))
                 .collect(),
         );
+        let gated = gated
+            .into_iter()
+            .map(|(bound, arrival)| {
+                let replicated = self.replicated(&bound.1);
+                (bound, arrival, replicated)
+            })
+            .collect();
         self.calls.regate(
             gated,
             &self.identity.named(),

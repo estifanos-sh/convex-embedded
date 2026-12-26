@@ -772,13 +772,13 @@ impl Calls {
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
     pub(crate) fn regate(
         &mut self,
-        calls: Vec<(Bound, Arrival)>,
+        calls: Vec<(Bound, Arrival, bool)>,
         live: &[(u32, Subject)],
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
         let naming = self.naming(live, None);
-        for ((call, mut request, account), arrival) in calls {
+        for ((call, mut request, account), arrival, replicated) in calls {
             let Some(account) = account else {
                 outbox.settle((store, &mut *broken), call, signed_out());
                 continue;
@@ -796,7 +796,7 @@ impl Calls {
                 arrival,
                 account: Some(account),
                 until: Until::Turn,
-                replicated: true,
+                replicated,
             };
             match named {
                 Some(subject) => {
@@ -1297,9 +1297,15 @@ impl Calls {
 
     /// docs/spec/runtime/kernel.yaml, Gated
     fn made_as(&self, waiting: &Ticket) -> Option<Account> {
-        if !waiting.replicated || crate::provider_of(&waiting.request.stand).is_none() {
+        if !waiting.replicated {
             return None;
         }
+        self.standing_as(&waiting.request.stand)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn standing_as(&self, stand: &Stand) -> Option<Account> {
+        crate::provider_of(stand)?;
         self.stands
             .identity
             .as_ref()
@@ -1367,10 +1373,10 @@ impl Calls {
         let ended = self.unready(Some(provider));
         for waiting in self.blocked_on(provider).into_iter().chain(ended) {
             match &waiting.account {
-                Some(Account::Named(subject)) => {
-                    let to = naming.get(subject).copied();
-                    self.rehome(waiting, to, (store, &mut *broken), outbox);
-                }
+                Some(Account::Named(subject)) => match naming.get(subject).copied() {
+                    Some(to) => self.rehome(waiting, Some(to), (store, &mut *broken), outbox),
+                    None => self.arrive(waiting, (store, &mut *broken), outbox),
+                },
                 Some(Account::Unread { .. } | Account::Guessed { .. } | Account::Nobody) => {
                     outbox.settle((store, &mut *broken), waiting.call, signed_out());
                 }
@@ -1565,7 +1571,9 @@ impl Calls {
                 self.wait(call, Wait::Provider);
             }
             // docs/spec/runtime/kernel.yaml, Gated
-            Verdict::Left if matches!(waiting.account, Some(Account::Named(_))) => {
+            Verdict::Left
+                if waiting.replicated && matches!(waiting.account, Some(Account::Named(_))) =>
+            {
                 self.unbound(waiting);
             }
             Verdict::Left => outbox.settle((store, &mut *broken), waiting.call, CoreAnswer::Left),

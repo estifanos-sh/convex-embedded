@@ -261,6 +261,8 @@ impl Core {
         until: Until,
         account: Option<crate::calls::Account>,
     ) {
+        // docs/spec/runtime/kernel.yaml, Gated
+        let account = account.or_else(|| self.calls.standing_as(&request.stand));
         let made = account.as_ref().and_then(crate::calls::Account::record);
         if self.outbox.waited(call).is_none()
             && !self.lay((call, account.as_ref()), &request, &|receipt| match &made {
