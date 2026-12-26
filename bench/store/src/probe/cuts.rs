@@ -302,6 +302,7 @@ impl Play {
                     | Keep::Job { id, .. }
                     | Keep::Framed { id, .. }
                     | Keep::Pushed { id, .. } => id,
+                    Keep::Keyring { .. } => continue,
                 };
                 index += 1;
                 if even && index % 2 == 1 {
@@ -812,7 +813,8 @@ fn verify(
                 Keep::Gone { .. }
                 | Keep::Retracted { .. }
                 | Keep::Framed { .. }
-                | Keep::Pushed { .. } => {}
+                | Keep::Pushed { .. }
+                | Keep::Keyring { .. } => {}
             }
         }
         tally.items_damaged += items.damaged() as u64;

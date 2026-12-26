@@ -55,6 +55,7 @@ impl Items {
                 Keep::File { size, .. } => *size,
                 Keep::Row { .. }
                 | Keep::Pair { .. }
+                | Keep::Keyring { .. }
                 | Keep::Gone { .. }
                 | Keep::Rejected { .. }
                 | Keep::Retracted { .. }

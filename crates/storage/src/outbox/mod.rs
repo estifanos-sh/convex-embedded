@@ -114,7 +114,7 @@ use std::sync::Arc;
 use std::sync::Weak;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 30;
+const VERSION: u8 = 31;
 pub(crate) const MAGIC: &[u8; 8] = b"CEOUTBOX";
 /// docs/spec/storage/outbox.md, Version
 #[cfg_attr(

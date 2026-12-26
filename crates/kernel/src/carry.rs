@@ -635,6 +635,10 @@ impl Core {
                 if batch.written() > 0 {
                     self.replication.owe();
                 }
+                // docs/spec/sync/keys.yaml, Borne
+                if batch.keyed() {
+                    self.outbox.sealer.unload();
+                }
                 if restoring.land(batch) {
                     Carry::Shelve(restoring)
                 } else {

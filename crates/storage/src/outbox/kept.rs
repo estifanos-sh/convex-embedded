@@ -29,6 +29,7 @@ use super::record::subtract;
 use super::rename::rename;
 use crate::error::StorageError;
 use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 #[cfg(feature = "counters")]
 use value::Object;
@@ -223,6 +224,22 @@ impl Outbox {
             &mut pairs.iter().map(|(table, id, to)| {
                 let mut item = ItemRecord::new(identity);
                 item.pair(table, id, to);
+                item.finish()
+            }),
+        )
+    }
+
+    /// docs/spec/storage/outbox.md, Kept
+    pub(crate) fn keep_keyrings(
+        &mut self,
+        identity: &str,
+        roots: &BTreeMap<[u8; 32], Vec<Vec<u8>>>,
+    ) -> Result<(), StorageError> {
+        self.keep_items(
+            identity,
+            &mut roots.iter().map(|(root, entries)| {
+                let mut item = ItemRecord::new(identity);
+                item.keyring(root, entries);
                 item.finish()
             }),
         )

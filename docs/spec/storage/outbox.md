@@ -205,7 +205,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 30 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 31 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -234,7 +234,7 @@ its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x1D` and i
 of calls is of another format when a copy of its header is valid and its byte 8 is not `0x1D`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 30's whole layout: it holds no kept file's name in
+This section, Frame, Records and Items are format 31's whole layout: it holds no kept file's name in
 a header, no kept index's counts of the items a copy and the moves since it laid and of the
 partitions cleared since, and no chunk sealed apart from an item (Kept, Compact).
 
@@ -385,6 +385,7 @@ its kind holds:
 | `0x08` | `unpushed`, that push settled: nothing                                                                                                                                                                                                                                                                                                         |
 | `0x09` | a kept pair (Kept), its row a device id of its table: the hosted id its row is filed under, or the id a replay minted again for it, a length and UTF-8 bytes                                                                                                                                                                                   |
 | `0x0A` | a kept file (Kept), its table empty and its row the file: its content type and the deployment URL it was last served at, `sealed` for a sealed file (fields/sealed.yaml, Stated), each `0` or `1` and a length and UTF-8 bytes, its creation time, `i64`, and its size, `u64`, its bytes the chunk frames after it                             |
+| `0x0B` | kept keyring calls (Kept), its table empty and its row the root in hex: a count, then each entry as a call's `Seals` holds it (Seals), a length and bytes, all a length and bytes                                                                                                                                                              |
 
 A chunk frame's payload is the file's bytes as they stand, never encoded; the chunks after a file's
 item hold its `N` bytes in order, each of any length, so a keep or a restore holds one chunk at a
@@ -818,11 +819,15 @@ that held them.
 Before an emptying of a store this build reads (sync/reset.md, Epoch), the outbox takes, in frames
 written outside any transaction and made durable by one fence, each file stored on the device whose
 upload waits or no call has named yet, with its bytes and which of the two it is, one deleted
-meanwhile not kept, and each pair
-keyed by a device id, read in one walk of the partition's lineage entries. A store this build cannot
+meanwhile not kept, each pair
+keyed by a device id, read in one walk of the partition's lineage entries, and, for each keyring
+root, the calls carrying it that the deployment has not answered and each sender record under it not
+yet filed (sync/keys.yaml, Borne): a root's first `Key`, and the records under it, go as this
+device's own calls after its carrier's push settled, so no queued call keeps them (Seals). A store
+this build cannot
 read (another layout's, or bytes a checksum refuses: storage/end.md, Corrupt) is emptied with no
 keep, its bytes unreadable: of what only it held, the rows and revisions its commits kept survive
-it, and its waiting files and pairs do not. An outbox of another format keeps nothing: it is
+it, and its waiting files, pairs and keyring calls do not. An outbox of another format keeps nothing: it is
 emptied with its kept files and the store, before 1.0 (Frozen). A keep waits while a file of calls is left (Left), and
 first lands any kept index waiting and runs any compaction due, so what it then appends moves nothing; it writes its items at the end of the kept
 file, orders them, then appends the kept index naming them with every run before; a keep that fails

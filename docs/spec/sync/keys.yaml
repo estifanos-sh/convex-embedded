@@ -1310,8 +1310,9 @@ Borne:
     shares the replay's index ranges; a device whose keys are not loaded carries the root's own
     call from the carrier's call (storage/outbox.md, Seals) and sends its trailing calls once they load, the same read of the log
     deciding what it holds. A row sealed under the root's first generation files before that
-    generation's `Key`: where the author's device loses its store between the replay and the
-    `Key`'s landing, that `Key` never lands, and no member opens those values, which stay sealed
+    generation's `Key`: where the author's device loses its store unread (storage/end.md,
+    Corrupt) between the replay and the `Key`'s landing, that `Key` never lands, and no member
+    opens those values, which stay sealed
     to a generation no wrap names. Until that `Key` lands a member reads the root and no
     generation: a read of a field sealed under it waits `Unheld` online and is refused
     `EMBEDDED_UNHELD` offline, as for a `Key` whose recipients or a sender whose record it has not
@@ -1360,7 +1361,9 @@ Borne:
     dropped its root, appending none, and the audience stands refused (Hosted) until the row's
     keyring is found. The root's own call and the entries it signed
     ride the carrier's call in the outbox (storage/outbox.md, Seals);
-    its trailing calls stay in the keyring store as Ordered keeps a root's, and a reopen that finds
+    its trailing calls stay in the keyring store as Ordered keeps a root's, which an emptying keeps
+    with each sender record still unfiled and puts back (storage/outbox.md, Kept), and a reopen
+    that finds
     their carrier still unfiled holds them until the carrier's record lands and the root's first
     `Key` is filed, never riding it. A root a replay puts back into an emptied store
     (storage/outbox.md, Seals) is held until the account's keys open, since its `Key` wraps to the

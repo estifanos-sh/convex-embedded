@@ -155,12 +155,20 @@ pub struct Batch {
     end: bool,
     /// docs/spec/storage/outbox.md, Restored
     untold: Vec<String>,
+    /// docs/spec/sync/keys.yaml, Borne
+    keyed: bool,
 }
 
 impl Batch {
     #[must_use]
     pub const fn written(&self) -> usize {
         self.written
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    #[must_use]
+    pub const fn keyed(&self) -> bool {
+        self.keyed
     }
 }
 
@@ -844,6 +852,8 @@ struct Restore<'a> {
     remote: WriteBatch<'a>,
     /// docs/spec/storage/ids.md, Reset
     pairs: Vec<(String, String, String)>,
+    /// docs/spec/sync/keys.yaml, Borne
+    keyrings: Vec<crate::types::SealEntry>,
     /// docs/spec/mutations/scheduler.yaml, Ended
     jobs: Vec<crate::types::ScheduledJob>,
     /// docs/spec/mutations/revisions.yaml, Refused
@@ -879,8 +889,21 @@ impl Txn<'_> {
             kept += self.keep_pairs(&identity)?;
             kept += self.keep_mapped(&identity)?;
             kept += self.keep_files(&identity)?;
+            kept += self.keep_keyrings(&identity)?;
         }
         Ok(kept)
+    }
+
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/sync/keys.yaml, Borne
+    fn keep_keyrings(&self, identity: &str) -> Result<usize, StorageError> {
+        let roots = self
+            .driver
+            .keys(&mut |keys| keys.keyrings_unlanded(identity))?;
+        if !roots.is_empty() {
+            self.driver
+                .outbox_keep(&mut |outbox| outbox.keep_keyrings(identity, &roots))?;
+        }
+        Ok(roots.len())
     }
 
     /// docs/spec/storage/ids.md, Reset
@@ -991,6 +1014,12 @@ impl Txn<'_> {
                 Keep::Job { id, value } => {
                     written += self.restore_job(&mut rows, items, latest, id, value)?;
                 }
+                // docs/spec/sync/keys.yaml, Borne
+                Keep::Keyring { entries } => {
+                    rows.bytes += entries.iter().map(|entry| entry.bytes.len()).sum::<usize>();
+                    rows.keyrings.extend(entries);
+                    rows.restored.push(items.done()?);
+                }
                 Keep::Pair { table, from, to } => {
                     if self.store().validate_id_mapping_table(&table).is_err() {
                         continue;
@@ -1029,6 +1058,7 @@ impl Txn<'_> {
                                 written: file,
                                 end: false,
                                 untold: std::mem::take(&mut rows.untold),
+                                keyed: false,
                             });
                         }
                         Err(StorageError::Outbox(_)) => items.abandon()?,
@@ -1049,8 +1079,10 @@ impl Txn<'_> {
         (at, damaged): (At, usize),
         (written, end): (usize, bool),
     ) -> Result<Batch, StorageError> {
+        let keyed = !rows.keyrings.is_empty();
         Ok(Batch {
             at,
+            keyed,
             restored: self.restore_flush(rows)?,
             damaged,
             written,
@@ -1338,6 +1370,7 @@ impl Txn<'_> {
         let invalid = std::mem::take(&mut rows.invalid);
         let restored = std::mem::take(&mut rows.restored);
         let pairs = std::mem::take(&mut rows.pairs);
+        let keyrings = std::mem::take(&mut rows.keyrings);
         let jobs = std::mem::take(&mut rows.jobs);
         rows.bytes = 0;
         let now = self.store().clock.lock().reading.now_ms();
@@ -1349,6 +1382,11 @@ impl Txn<'_> {
                 })?;
             }
             self.id_keep(&pairs)?;
+            if !keyrings.is_empty() {
+                let principal = self.identity_key.read();
+                self.driver
+                    .keys(&mut |keys| keys.keyrings_unseal(&principal, &keyrings))?;
+            }
             // docs/spec/mutations/scheduler.yaml, Retention, Ended
             for job in &jobs {
                 if job

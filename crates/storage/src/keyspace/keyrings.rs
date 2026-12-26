@@ -507,15 +507,7 @@ impl Keys<'_> {
                 None,
                 lsm::Order::Asc,
                 usize::MAX,
-                &mut |mut fields, bytes| {
-                    if SenderState::decode(bytes)? == SenderState::Unanswered {
-                        let root = root_of(fields.fixed(32)?)?;
-                        let key =
-                            <[u8; 16]>::try_from(fields.fixed(16)?).map_err(|_| malformed())?;
-                        unsent.push((root, key, fields.text()?));
-                    }
-                    Ok(true)
-                },
+                &mut |fields, bytes| unanswered_into(&mut unsent, fields, bytes).map(|()| true),
             )?;
         }
         let mut entries = Vec::new();
@@ -533,25 +525,59 @@ impl Keys<'_> {
                         .map(|bytes| crate::types::SealEntry { root, bytes }),
                 );
             }
-            let at = self
-                .keyrings(SENDERS, principal)
-                .fixed(&root)
-                .fixed(&key)
-                .text(&sender)
-                .into_bytes();
-            if let Some(bytes) = self.read(at)? {
-                let record = Values::new(&bytes).bytes()?.to_vec();
-                let mut object = value::Object::new();
-                object.insert("key", value::Value::Bytes(key.to_vec()));
-                object.insert("record", value::Value::Bytes(record));
-                object.insert("sender", value::Value::String(sender));
-                entries.push(crate::types::SealEntry {
-                    root,
-                    bytes: value::Value::Object(object).encode(),
-                });
+            if let Some(bytes) = self.keyrings_record(principal, (root, key, sender))? {
+                entries.push(crate::types::SealEntry { root, bytes });
             }
         }
         Ok(entries)
+    }
+
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn keyrings_unlanded(
+        &self,
+        principal: &str,
+    ) -> Result<BTreeMap<[u8; 32], Vec<Vec<u8>>>, StorageError> {
+        let mut held = KeyringsHeld::default();
+        self.keyrings_unanswered(principal, &mut held)?;
+        let mut roots: BTreeMap<[u8; 32], Vec<Vec<u8>>> = held
+            .proposed
+            .into_iter()
+            .map(|(root, kept)| (root, kept.staged.into_iter().chain([kept.append]).collect()))
+            .collect();
+        let mut unsent = Vec::new();
+        self.keyrings_visit(UNSENT, principal, &mut |mut fields, bytes| {
+            fields.fixed(HANDLE_DIGITS)?;
+            unanswered_into(&mut unsent, fields, bytes)
+        })?;
+        for (root, key, sender) in unsent {
+            if let Some(bytes) = self.keyrings_record(principal, (root, key, sender))? {
+                roots.entry(root).or_default().push(bytes);
+            }
+        }
+        Ok(roots)
+    }
+
+    /// docs/spec/storage/outbox.md, Seals
+    fn keyrings_record(
+        &self,
+        principal: &str,
+        (root, key, sender): ([u8; 32], [u8; 16], String),
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let at = self
+            .keyrings(SENDERS, principal)
+            .fixed(&root)
+            .fixed(&key)
+            .text(&sender)
+            .into_bytes();
+        let Some(bytes) = self.read(at)? else {
+            return Ok(None);
+        };
+        let record = Values::new(&bytes).bytes()?.to_vec();
+        let mut object = value::Object::new();
+        object.insert("key", value::Value::Bytes(key.to_vec()));
+        object.insert("record", value::Value::Bytes(record));
+        object.insert("sender", value::Value::String(sender));
+        Ok(Some(value::Value::Object(object).encode()))
     }
 
     /// docs/spec/storage/outbox.md, Seals
@@ -1287,6 +1313,19 @@ fn wrap_of(
         recipient,
         bytes: values.bytes()?.to_vec(),
     })
+}
+
+fn unanswered_into(
+    unsent: &mut Vec<([u8; 32], [u8; 16], String)>,
+    mut fields: Fields<'_>,
+    state: &[u8],
+) -> Result<(), StorageError> {
+    if SenderState::decode(state)? == SenderState::Unanswered {
+        let root = root_of(fields.fixed(32)?)?;
+        let key = <[u8; 16]>::try_from(fields.fixed(16)?).map_err(|_| malformed())?;
+        unsent.push((root, key, fields.text()?));
+    }
+    Ok(())
 }
 
 fn proposed_of(root: [u8; 32], bytes: &[u8]) -> Result<KeyringProposed, StorageError> {

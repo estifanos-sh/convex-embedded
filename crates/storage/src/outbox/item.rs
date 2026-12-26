@@ -21,6 +21,7 @@ const PUSHED: u8 = 7;
 const UNPUSHED: u8 = 8;
 const PAIR: u8 = 9;
 const FILE: u8 = 10;
+const KEYRING: u8 = 11;
 /// docs/spec/storage/outbox.md, Items
 const MINTED: u8 = 0x10;
 /// docs/spec/storage/outbox.md, Items
@@ -138,6 +139,16 @@ impl ItemRecord {
         self.out.str(to);
     }
 
+    pub(super) fn keyring(&mut self, root: &[u8; 32], entries: &[Vec<u8>]) {
+        self.key(KEYRING, "", &value::Hex::encode(root));
+        let mut held = value::Writer::new();
+        held.count(entries.len());
+        for entry in entries {
+            held.bytes(entry);
+        }
+        self.out.bytes(&held.finish());
+    }
+
     pub(super) fn file(&mut self, file: &Filed<'_>) {
         self.key(FILE, "", file.id);
         for text in [file.content_type, file.url] {
@@ -201,6 +212,23 @@ pub(super) fn rebound(
         _ => return Some(payload.to_vec()),
     }
     Some(item.finish())
+}
+
+/// docs/spec/storage/outbox.md, Items
+fn keyring(root: &str, held: &[u8]) -> Result<Vec<crate::types::SealEntry>, StorageError> {
+    let shape = || unreadable("a kept keyring item is not its root and calls");
+    let root = value::Hex::array::<32>(root).ok_or_else(shape)?;
+    if held.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut input = value::Reader::new(held);
+    let count = input.count().map_err(|_| shape())?;
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        let bytes = input.bytes().map_err(|_| shape())?;
+        entries.push(crate::types::SealEntry { root, bytes });
+    }
+    Ok(entries)
 }
 
 /// docs/spec/storage/outbox.md, Items, Restored
@@ -274,7 +302,7 @@ impl<'a> Item<'a> {
             let (created, fields) = match kind {
                 ROW | REJECTED => (input.f64().map_err(shape)?, input.slice().map_err(shape)?),
                 GONE | RETRACTED | UNFRAMED | UNPUSHED => (0.0, &[][..]),
-                JOB | FRAME | PUSHED => (0.0, input.slice().map_err(shape)?),
+                JOB | FRAME | PUSHED | KEYRING => (0.0, input.slice().map_err(shape)?),
                 PAIR => (0.0, input.text().map_err(shape)?.as_bytes()),
                 FILE => {
                     let meta = input.at();
@@ -363,6 +391,10 @@ pub enum Keep {
     },
     /// docs/spec/sync/peers.yaml, Headed
     Pushed { id: String, rooms: Option<Vec<u8>> },
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/sync/keys.yaml, Borne
+    Keyring {
+        entries: Vec<crate::types::SealEntry>,
+    },
 }
 
 impl Keep {
@@ -422,6 +454,9 @@ impl Keep {
                 from: id,
                 to: String::from_utf8_lossy(fields).into_owned(),
             },
+            KEYRING => Self::Keyring {
+                entries: keyring(&id, if whole { fields } else { &[] })?,
+            },
             _ => {
                 let mut input = value::Reader::new(fields);
                 let read = || -> Result<_, value::Refusal> {
@@ -453,7 +488,7 @@ impl Keep {
             Self::Rejected { id, .. } | Self::Retracted { id } => Some(("", id)),
             Self::Job { id, .. } => Some((crate::keyspace::schedules::SCHEDULED_FUNCTIONS, id)),
             Self::Pushed { id, .. } => Some((PUSHES, id)),
-            Self::File { .. } | Self::Pair { .. } => None,
+            Self::File { .. } | Self::Pair { .. } | Self::Keyring { .. } => None,
         }
     }
 }
