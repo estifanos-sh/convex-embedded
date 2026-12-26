@@ -5,12 +5,12 @@ use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Chunks, Content, Edited, Fold, Folded, Split};
 use sequence::chunk::key::{Inc, Tie};
-use sequence::chunk::map::{Map, Maps};
+use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Landed, Op, Row};
 use sequence::chunk::router::Router;
 use value::{Domain, Sip};
 
-use super::{BOUND, Chars, Phase, Version, View};
+use super::{Chars, Phase, Version, View};
 use crate::error::StorageError;
 use crate::fields::followed;
 
@@ -44,26 +44,6 @@ impl Chunks for Headed<'_> {
 }
 
 impl Chars {
-    /// docs/spec/fields/log.yaml, Follow
-    pub fn replay(
-        &mut self,
-        records: &[Landed],
-        (next, version): (&mut Inc, u32),
-    ) -> Result<(Router, Vec<Chunk>, Vec<Map>), StorageError> {
-        let router = self.view.router.clone();
-        let mut reader = Headed {
-            view: &mut self.view,
-            over: FxHashMap::default(),
-            failed: None,
-        };
-        let folded = fold(router, &self.maps, &mut reader, records, (next, version));
-        match (folded, reader.failed) {
-            (_, Some(failed)) => Err(failed),
-            (Err(error), None) => Err(followed(error)),
-            (Ok(folded), None) => Ok((folded.router, folded.chunks, folded.maps)),
-        }
-    }
-
     /// docs/spec/fields/log.yaml, Follow
     pub fn followed(
         &mut self,
@@ -392,23 +372,4 @@ fn issued(
         counter: from.counter + 1,
         nonce: u64::from_be_bytes(linked(key, run, &wrote.finish())),
     }
-}
-
-fn fold(
-    router: Router,
-    maps: &Maps,
-    reader: &mut Headed<'_>,
-    records: &[Landed],
-    (next, version): (&mut Inc, u32),
-) -> Result<Folded, sequence::Error> {
-    let mut fold = Fold::new(Content::Text, router, maps, reader);
-    for record in records {
-        fold.ranked(record.rank);
-        for edited in &record.edits {
-            if let Some(refused) = fold.record(&edited.ops, &[record.index])? {
-                return Err(refused);
-            }
-        }
-    }
-    fold.finish(&BOUND, next, version)
 }

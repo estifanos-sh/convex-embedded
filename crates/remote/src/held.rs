@@ -12,12 +12,12 @@ use sequence::chunk::items::{Ids, Index};
 use sequence::chunk::key::{Inc, Run};
 use sequence::chunk::keyed::{Directory, Slots};
 use sequence::chunk::map::Map;
-use sequence::chunk::op::{Followed, Op};
+use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
 use storage::held::{
-    Answered, Chars, Containers, Dot, Field, Handle, Head, Mutation, Phase, Place, State, Unkeyed,
+    Chars, Containers, Dot, Field, Handle, Head, Mutation, Phase, Place, State, Unkeyed,
 };
 pub use storage::held::{Pair, Version};
 use value::{Hex, Reader, Value};
@@ -80,18 +80,8 @@ pub enum Delivery {
         /// docs/spec/fields/log.yaml, Raw
         raw: Option<Box<Value>>,
     },
-    Folds(Vec<Kept>),
-}
-
-/// docs/spec/sync/link.yaml, Folded
-#[derive(Clone, Debug)]
-pub struct Kept {
-    pub counter: u32,
-    pub nonce: u64,
-    pub next: Inc,
-    pub followed: Followed,
-    /// docs/spec/fields/log.yaml, Follow
-    pub entries: Vec<(Inc, u32)>,
+    /// docs/spec/sync/pages.yaml, Brought
+    Held,
 }
 
 impl Chunks {
@@ -110,7 +100,7 @@ impl Chunks {
         };
         if Some(*control) == at {
             if !matches!(landing, Delivery::Chunks { raw: Some(_), .. }) {
-                *landing = Delivery::Folds(Vec::new());
+                *landing = Delivery::Held;
             }
             return Some(self);
         }
@@ -2923,10 +2913,7 @@ fn land(
                     };
                     None
                 }
-                Delivery::Folds(folds) => {
-                    unkeyed = follow(field, own, &folds, (seed, foreign, seeded))?;
-                    None
-                }
+                Delivery::Held => None,
             };
             if retired {
                 field.whole();
@@ -3169,74 +3156,6 @@ fn bare(
         Field::Kinds(containers) => containers.reborn(&left, (own, bare))?,
     };
     Ok((settled, unkeyed))
-}
-
-/// docs/spec/fields/log.yaml, Follow
-fn follow(
-    field: &mut Field,
-    own: Option<u32>,
-    folds: &[Kept],
-    (seed, foreign, seeded): (u128, bool, Option<Version>),
-) -> Out<Vec<Unkeyed>> {
-    if let Field::Text(chars) = &mut *field
-        && !foreign
-    {
-        let folds: Vec<Answered<'_>> = folds
-            .iter()
-            .map(|kept| Answered {
-                records: &kept.followed.records,
-                entries: &kept.entries,
-                version: kept.counter,
-            })
-            .collect();
-        chars.followed(&folds, own)?;
-        return Ok(Vec::new());
-    }
-    let mut unkeyed = Vec::new();
-    for kept in folds {
-        unkeyed.extend(replayed(field, own, kept, (seed, foreign, seeded))?);
-    }
-    Ok(unkeyed)
-}
-
-/// docs/spec/fields/log.yaml, Follow
-fn replayed(
-    field: &mut Field,
-    own: Option<u32>,
-    kept: &Kept,
-    (seed, foreign, seeded): (u128, bool, Option<Version>),
-) -> Out<Vec<Unkeyed>> {
-    let mut next = kept.next;
-    let records = &kept.followed.records;
-    let unkeyed = match field {
-        Field::Text(chars) => {
-            let (router, chunks, maps) = chars.replay(records, (&mut next, kept.counter))?;
-            if next != kept.next {
-                return Err(broken("a followed fold that numbered a document"));
-            }
-            chars.realign(&router, &chunks, seeded)?;
-            lay_text(chars, own, router, &chunks, maps)?;
-            Vec::new()
-        }
-        Field::Kinds(containers) => {
-            let heads = containers.replay(records, (&mut next, kept.counter))?;
-            if next != kept.next {
-                return Err(broken("a followed fold that numbered a document"));
-            }
-            let carried = containers.carries(records.iter().map(|record| record.writer));
-            if containers.seeded()
-                || containers
-                    .origin
-                    .is_some_and(|origin| origin.digest != seed)
-            {
-                containers.reseed(heads, own, (foreign, seeded, carried))?
-            } else {
-                containers.jump(heads, own, carried)?;
-                Vec::new()
-            }
-        }
-    };
-    Ok(unkeyed)
 }
 
 /// docs/spec/sync/link.yaml, Folded

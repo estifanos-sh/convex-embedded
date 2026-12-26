@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use sequence::Writer;
 use sequence::chunk::key::Inc;
 use sequence::chunk::map::Map;
-use sequence::chunk::op::Followed;
 use sequence::chunk::router::Router;
 use value::{Domain, Hasher, Hex, Reader};
 
@@ -16,8 +15,8 @@ use crate::{
     envelope::PullRequest,
     fields::Spans,
     held::{
-        Admission, Admitted, Chunks, Delivery, Held, Kept, Named, Next, Page, Settled, Shape,
-        Transition, Version, Wants,
+        Admission, Admitted, Chunks, Delivery, Held, Named, Next, Page, Settled, Shape, Transition,
+        Version, Wants,
     },
     pull,
     sync::{FunctionResult, QueryId, SubscriberId, Value},
@@ -1273,7 +1272,6 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
             "own",
             "folded",
             "raw",
-            "folds",
             "value",
             "adopted",
         ],
@@ -1292,7 +1290,6 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
                 value: unstarted(&wire)?,
             });
         }
-        "followed" => Delivery::Folds(folds(&wire)?),
         "started" => {
             let mut docs = Vec::new();
             for chunk in wire.array("chunks")? {
@@ -1317,7 +1314,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
         }
         _ => {
             return Err(RemoteError::protocol(
-                "embedded:pull chunks answered neither unstarted, started nor followed",
+                "embedded:pull chunks answered neither unstarted nor started",
             ));
         }
     };
@@ -1367,40 +1364,6 @@ fn unstarted(wire: &Spans<'_>) -> RemoteResult<Option<std::sync::Arc<Value>>> {
                 .map_err(|_| undecoded("value"))
         })
         .transpose()
-}
-
-/// docs/spec/fields/log.yaml, Follow
-fn folds(wire: &Spans<'_>) -> RemoteResult<Vec<Kept>> {
-    let mut folds: Vec<Kept> = Vec::new();
-    for fold in wire.array("folds")? {
-        let fold = Spans::exact(
-            fold,
-            "fold",
-            &["counter", "nonce", "next", "records", "entries"],
-        )?;
-        let records = fold.bytes("records")?;
-        folds.push(Kept {
-            counter: u32::try_from(fold.count("counter")?).map_err(|_| undecoded("counter"))?,
-            nonce: u64::from_str_radix(&fold.string("nonce")?, 16)
-                .map_err(|_| undecoded("nonce"))?,
-            next: u32::try_from(fold.count("next")?).map_err(|_| undecoded("next"))?,
-            followed: Followed::decode(&records).map_err(|_| undecoded("records"))?,
-            entries: entries(&fold.bytes("entries")?).ok_or_else(|| undecoded("entries"))?,
-        });
-    }
-    Ok(folds)
-}
-
-/// docs/spec/fields/log.yaml, Follow
-fn entries(bytes: &[u8]) -> Option<Vec<(Inc, u32)>> {
-    let mut reader = Reader::new(bytes);
-    let n = reader.count().ok()?;
-    let mut entries = Vec::with_capacity(n.min(bytes.len()));
-    for _ in 0..n {
-        entries.push((reader.u32().ok()?, reader.u32().ok()?));
-    }
-    reader.finish().ok()?;
-    Some(entries)
 }
 
 /// docs/spec/sync/remote.yaml, Transited

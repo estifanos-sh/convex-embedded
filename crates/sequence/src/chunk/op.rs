@@ -409,12 +409,6 @@ impl Addressed {
     }
 }
 
-/// docs/spec/fields/log.yaml, Follow
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Followed {
-    pub records: Vec<Landed>,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Landed {
     pub writer: crate::Writer,
@@ -422,41 +416,6 @@ pub struct Landed {
     pub counter: i64,
     pub edits: Vec<Edited>,
     pub rank: Option<Rank>,
-}
-
-impl Followed {
-    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
-        let mut reader = Reader::new(bytes);
-        let n = reader.count()?;
-        let mut out = Self {
-            records: Vec::with_capacity(n.min(bytes.len())),
-        };
-        for _ in 0..n {
-            let at = reader.at();
-            let writer = <[u8; crate::WRITER]>::try_from(reader.slice()?)
-                .map(crate::Writer)
-                .map_err(|_| reader.refusal_at(at, "a writer"))?;
-            let at = reader.at();
-            let index =
-                u32::try_from(reader.count()?).map_err(|_| reader.refusal_at(at, "an index"))?;
-            let counter = reader.i64()?;
-            let edits = Addressed::decode(reader.slice()?, writer.tie())?.edits;
-            let rank = if reader.bool()? {
-                Some(Rank::read(&mut reader)?)
-            } else {
-                None
-            };
-            out.records.push(Landed {
-                writer,
-                index,
-                counter,
-                edits,
-                rank,
-            });
-        }
-        reader.finish()?;
-        Ok(out)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

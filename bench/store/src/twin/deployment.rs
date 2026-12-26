@@ -29,14 +29,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use std::rc::Rc;
 
-use remote::held::{Chunks, Code, Delivery, Kept, Page, Pair, Shape, Verdict, Version};
+use remote::held::{Chunks, Code, Delivery, Page, Pair, Shape, Verdict, Version};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self as folds, Bound, Content, Edited, Fold, View};
-use sequence::chunk::items::{Ids, ItemId};
+use sequence::chunk::items::Ids;
 use sequence::chunk::key::{Author, El, Inc, Run, Tie, Who};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::map::Map;
-use sequence::chunk::op::{Followed, Landed, Op};
 use sequence::chunk::rank::Rank;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Text};
@@ -46,16 +45,12 @@ use storage::held::{Containers, Docs, Head, Mutation, Written};
 use value::{Value, Writer as Bytes};
 
 use super::Out;
-use super::later::Later;
 
 /// A pushed record: its field, its counter and its ops.
 type Pushed = (String, i64, Vec<Edited>);
 
-/// Each record's ops as its fold applied them, by record and edit.
-type Applied = BTreeMap<(usize, usize), Vec<Op>>;
-
 /// The deployment's bound on a chunk (`chunked/container.ts`, `BOUND`), which a device's held
-/// field folds a followed record under too.
+/// field folds under too.
 const BOUND: Bound = storage::held::BOUND;
 
 /// The dictionary index of the first write from outside the replicated functions: each is its
@@ -80,7 +75,7 @@ pub(super) fn held(error: storage::StorageError) -> String {
 pub(super) type Record = (u32, i64, Vec<Edited>, Option<Rank>);
 
 /// One edit of a fold's record, by its record and edit position, as one container folds it.
-type Edit<'a> = ((usize, usize), u32, i64, &'a Edited, Option<Rank>);
+type Edit<'a> = (u32, i64, &'a Edited, Option<Rank>);
 
 pub(super) struct Deployment {
     kind: Kind,
@@ -138,8 +133,6 @@ pub(super) struct Deployment {
     /// Records answered from a receipt of their seed whose held rows they minted again, each
     /// answered with the receipt's rows (docs/spec/mutations/admission.yaml, Reminted).
     pub reminted: u64,
-    /// docs/spec/fields/log.yaml, Follow: each version's fold as a follower takes it.
-    kept: Vec<(u32, Folded)>,
     /// docs/spec/fields/log.yaml, Reseeded
     seeded: Option<u32>,
 }
@@ -168,15 +161,6 @@ pub(super) enum Judge {
     Runs,
     /// Its handler threw: refused in its push's answer.
     Refused,
-}
-
-/// A version's fold as a follower takes it: kept, or not, for it numbered a document, the version
-/// folded more than once (docs/spec/fields/merge.yaml, Floor) or an op did not take effect whole
-/// (docs/spec/fields/log.yaml, Follow).
-#[derive(Clone)]
-enum Folded {
-    Kept(Kept),
-    Unkept,
 }
 
 /// What a replayed handler leaves: its record's value, another the twin draws over what the
@@ -219,7 +203,6 @@ impl Deployment {
             retracted: 0,
             moved: 0,
             unkeyed: BTreeSet::new(),
-            kept: Vec::new(),
             seeded: None,
         }
     }
@@ -245,7 +228,6 @@ impl Deployment {
             self.born()?;
             self.started = true;
             self.version += 1;
-            self.kept.clear();
             self.value = self.render()?;
             return Ok(());
         }
@@ -291,7 +273,6 @@ impl Deployment {
         );
         self.started = true;
         self.version += 1;
-        self.kept.clear();
         Ok(())
     }
 
@@ -419,16 +400,6 @@ impl Deployment {
                 value: None,
             });
         }
-        if let Some(folds) = self.reached(since)? {
-            super::growth::carry(
-                folds
-                    .iter()
-                    .flat_map(|kept| &kept.followed.records)
-                    .map(|landed| landed.edits.len())
-                    .sum(),
-            );
-            return Ok(self.answer((writer, index), Delivery::Folds(folds)));
-        }
         let mut containers = Vec::with_capacity(self.docs.len());
         let mut encoded = Vec::new();
         for (at, docs) in self.docs.iter().enumerate() {
@@ -531,41 +502,6 @@ impl Deployment {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Follow: the folds that take version `since` to the field's, one
-    /// a version; none where they do not reach it, or where a slot or a character is touched by two
-    /// of them.
-    fn reached(&self, since: Option<u32>) -> Out<Option<Vec<Kept>>> {
-        let Some(folds) = self.chained(since) else {
-            return Ok(None);
-        };
-        let mut later = Later::of(&self.kind);
-        for landed in folds
-            .iter()
-            .rev()
-            .flat_map(|kept| kept.followed.records.iter().rev())
-        {
-            if !later.leaves(landed).map_err(|e| e.to_string())? {
-                return Ok(None);
-            }
-        }
-        Ok(Some(folds))
-    }
-
-    fn chained(&self, since: Option<u32>) -> Option<Vec<Kept>> {
-        let since = since.filter(|since| *since < self.version && self.raw.is_none())?;
-        let from = self.kept.iter().position(|(at, _)| *at > since)?;
-        let mut folds = Vec::new();
-        let mut at = since;
-        for (version, folding) in self.kept.get(from..)? {
-            at += 1;
-            match folding {
-                Folded::Kept(kept) if *version == at => folds.push(kept.clone()),
-                Folded::Kept(_) | Folded::Unkept => return None,
-            }
-        }
-        (at == self.version).then_some(folds)
-    }
-
     /// Every container's documents as one head an empty field jumps to.
     fn full(&self) -> Out<Vec<(Vec<String>, Head)>> {
         let fault = |refusal: value::Refusal| refusal.to_string();
@@ -663,7 +599,6 @@ impl Deployment {
         self.first = Some(storage::held::digest(&value));
         self.raw = None;
         self.maps.clear();
-        self.kept.clear();
         self.value = value;
         if matches!(self.kind, Kind::Text) {
             self.born()?;
@@ -994,18 +929,13 @@ impl Deployment {
     /// (docs/spec/fields/merge.yaml, Floor).
     fn fold(&mut self, records: &[Record], admit: bool) -> Out<()> {
         let version = self.version;
-        let next = self.next;
         self.hold_items(records)?;
-        let mut applied = Applied::new();
-        let mut floored = BTreeSet::new();
-        let mut whole = true;
-        let mut entries = Vec::new();
         for (at, address) in self.addresses.iter().enumerate() {
             let mut ops: Vec<Edit<'_>> = Vec::new();
-            for (r, (writer, counter, edits, rank)) in records.iter().enumerate() {
-                for (e, edited) in edits.iter().enumerate() {
+            for (writer, counter, edits, rank) in records {
+                for edited in edits {
                     if named(*writer, edited)? == *address {
-                        ops.push(((r, e), *writer, *counter, edited, *rank));
+                        ops.push((*writer, *counter, edited, *rank));
                     }
                 }
             }
@@ -1026,8 +956,7 @@ impl Deployment {
                 (*content, kind),
                 (&BOUND, &mut self.next, version),
                 &mut |fold| {
-                    fold.following();
-                    for (at, writer, counter, edited, rank) in &ops {
+                    for (writer, counter, edited, rank) in &ops {
                         if let Err(why) = admitted(
                             fold,
                             writers,
@@ -1036,13 +965,6 @@ impl Deployment {
                         ) {
                             refused = Some(why);
                             return Err(storage::StorageError::Invariant(String::new()));
-                        }
-                        if let Some(followed) = fold.applied() {
-                            applied.insert(*at, followed.ops.clone());
-                            whole &= followed.whole;
-                            if followed.floored {
-                                floored.insert(at.0);
-                            }
                         }
                         *folded += 1;
                     }
@@ -1064,12 +986,6 @@ impl Deployment {
                 self.maps.push(map);
             }
             for chunk in head.chunks {
-                if address.is_empty() && matches!(self.kind, Kind::Text) {
-                    entries.push((
-                        chunk.inc,
-                        u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX),
-                    ));
-                }
                 docs.chunks.insert(chunk.inc, chunk);
             }
             for ids in head.ids {
@@ -1082,115 +998,8 @@ impl Deployment {
             docs.index = head.index;
             docs.directory = head.directory;
         }
-        whole &= self.shown(records)?;
-        self.keeps(records, (applied, &floored, whole), entries, next)?;
         self.value = self.render()?;
         Ok(())
-    }
-
-    /// docs/spec/fields/log.yaml, Follow: the fold at `version` as a follow carries it, each
-    /// record's ops as the fold applied them, `applied` by record and edit, its rank where it
-    /// `floored`, and the router entries it gave a held text's chunks.
-    fn kept_fold(
-        &self,
-        records: &[Record],
-        (mut applied, floored): (Applied, &BTreeSet<usize>),
-        (entries, next, version): (Vec<(Inc, u32)>, Inc, u32),
-    ) -> Out<Kept> {
-        let records = records
-            .iter()
-            .enumerate()
-            .map(|(r, (index, counter, edits, rank))| {
-                Ok(Landed {
-                    writer: *self
-                        .writers
-                        .get(index)
-                        .ok_or_else(|| format!("index {index} names no writer"))?,
-                    index: *index,
-                    counter: *counter,
-                    edits: edits
-                        .iter()
-                        .enumerate()
-                        .map(|(e, edited)| Edited {
-                            address: edited.address.clone(),
-                            ops: applied
-                                .remove(&(r, e))
-                                .unwrap_or_else(|| edited.ops.clone()),
-                        })
-                        .collect(),
-                    rank: rank.filter(|_| floored.contains(&r)),
-                })
-            })
-            .collect::<Out<_>>()?;
-        Ok(Kept {
-            counter: version,
-            nonce: u64::from(version) + 1,
-            next,
-            followed: Followed { records },
-            entries,
-        })
-    }
-
-    /// docs/spec/fields/merge.yaml, Floor: the fold just made at the current version, kept or not.
-    fn keeps(
-        &mut self,
-        records: &[Record],
-        (applied, floored, whole): (Applied, &BTreeSet<usize>, bool),
-        entries: Vec<(Inc, u32)>,
-        next: Inc,
-    ) -> Out<()> {
-        let version = self.version;
-        let numbered = self.next != next;
-        match self.kept.last_mut() {
-            Some((at, folding)) if *at == version => *folding = Folded::Unkept,
-            _ if numbered => {
-                self.kept.clear();
-                self.kept.push((version, Folded::Unkept));
-            }
-            _ if !whole => self.kept.push((version, Folded::Unkept)),
-            _ => {
-                let kept = self.kept_fold(records, (applied, floored), (entries, next, version))?;
-                self.kept.push((version, Folded::Kept(kept)));
-            }
-        }
-        Ok(())
-    }
-
-    fn shown(&self, records: &[Record]) -> Out<bool> {
-        for (writer, _, edits, _) in records {
-            for edited in edits {
-                if !self.housed(&named(*writer, edited)?)? {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    /// docs/spec/fields/log.yaml, Follow: whether the item housing the container at `address`, if
-    /// any, is shown: it stands, with every node above it.
-    fn housed(&self, address: &[String]) -> Out<bool> {
-        let Some(at) = address.iter().position(|key| key.starts_with('$')) else {
-            return Ok(true);
-        };
-        let holder = address.get(..at).unwrap_or_default();
-        let docs = self
-            .addresses
-            .iter()
-            .position(|held| held == holder)
-            .and_then(|at| self.docs.get(at))
-            .ok_or("an item's container under no list or tree")?;
-        let mut id = address
-            .get(at)
-            .and_then(|key| ItemId::decode(key.get(1..)?));
-        while let Some(node) = id {
-            let number = docs.index.find(&node).map_err(|e| e.to_string())?;
-            let Some(placed) = docs.ids.get(&number).and_then(|ids| ids.get(&node)) else {
-                return Ok(false);
-            };
-            id = placed.node.as_ref().and_then(|node| node.parent);
-        }
-        Ok(true)
     }
 
     /// docs/spec/fields/kinds.yaml, Composed: each item's container `records` write that the

@@ -2,17 +2,15 @@
 
 use sequence::Kind;
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{self, Bound, Chunks, Content, Fold, Split};
+use sequence::chunk::fold::{Bound, Chunks, Content, Fold, Split};
 use sequence::chunk::items::Ids;
 use sequence::chunk::key::Inc;
 use sequence::chunk::keyed::Slots;
-use sequence::chunk::op::Landed;
 use sequence::chunk::values::Values;
 
-use super::{Containers, Docs, Head, kind_at, undeclared};
+use super::{Docs, Head};
 use crate::error::StorageError;
-use crate::fields::{engine, followed};
-use crate::held::BOUND;
+use crate::fields::engine;
 
 struct Held<'a>(&'a Docs);
 
@@ -101,70 +99,5 @@ impl Docs {
             },
             dropped: applied.dropped,
         })
-    }
-}
-
-type Writes = Vec<(Vec<String>, Vec<(usize, usize)>)>;
-
-impl Containers {
-    /// docs/spec/fields/log.yaml, Follow; docs/spec/fields/kinds.yaml, Composed
-    pub fn replay(
-        &self,
-        records: &[Landed],
-        (next, version): (&mut Inc, u32),
-    ) -> Result<Vec<(Vec<String>, Head)>, StorageError> {
-        let mut written: Writes = Vec::new();
-        for (at, record) in records.iter().enumerate() {
-            for (edit, edited) in record.edits.iter().enumerate() {
-                let address = fold::named(&edited.address, &[record.index])
-                    .map_err(followed)?
-                    .unwrap_or_else(|| edited.address.clone());
-                match written.iter_mut().find(|(held, _)| *held == address) {
-                    Some((_, edits)) => edits.push((at, edit)),
-                    None => written.push((address, vec![(at, edit)])),
-                }
-            }
-        }
-        let mut heads = Vec::with_capacity(written.len());
-        for (address, edits) in written {
-            let (blank, unheld);
-            let (docs, content, kind) =
-                if let Some(held) = self.slot(&address).and_then(|at| self.containers.get(&at)) {
-                    (&held.head, held.content, &held.kind)
-                } else {
-                    let content = self.content_at(&address).ok_or_else(undeclared)?;
-                    blank = Docs::item(content)?;
-                    unheld = kind_at(&self.kind, &address)?;
-                    (&blank, content, &unheld)
-                };
-            let written = docs.fold(
-                (content, kind),
-                (&BOUND, &mut *next, version),
-                &mut |fold| {
-                    let mut ranked = None;
-                    for &(at, edit) in &edits {
-                        let Some(record) = records.get(at) else {
-                            continue;
-                        };
-                        if ranked != Some(at) {
-                            fold.ranked(record.rank);
-                            ranked = Some(at);
-                        }
-                        let Some(edited) = record.edits.get(edit) else {
-                            continue;
-                        };
-                        if let Some(refused) = fold
-                            .record(&edited.ops, &[record.index])
-                            .map_err(followed)?
-                        {
-                            return Err(followed(refused));
-                        }
-                    }
-                    Ok(())
-                },
-            )?;
-            heads.push((address, written.head));
-        }
-        Ok(heads)
     }
 }

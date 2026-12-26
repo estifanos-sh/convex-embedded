@@ -14,7 +14,6 @@
 mod deployment;
 mod growth;
 mod history;
-mod later;
 mod model;
 mod values;
 mod vectors;
@@ -742,9 +741,6 @@ struct Aligned {
     /// The landings of a started answer that re-keyed nothing, and their allocations, bytes and
     /// answers' bytes: what the same answer costs landed as a clean jump.
     plain: [u64; 4],
-    /// The kept folds answers carried, which the devices folded as the deployment did
-    /// (docs/spec/fields/log.yaml, Follow).
-    followed: u64,
 }
 
 impl Aligned {
@@ -760,7 +756,6 @@ impl Aligned {
         self.blocks += other.blocks;
         self.bytes += other.bytes;
         self.answers += other.answers;
-        self.followed += other.followed;
         for (held, other) in self.plain.iter_mut().zip(other.plain) {
             *held += other;
         }
@@ -799,23 +794,12 @@ impl Aligned {
         self.foreign += u64::from(foreign);
     }
 
-    /// The kept folds `chunks` carries.
-    fn folds(chunks: &Chunks) -> u64 {
-        match chunks {
-            Chunks::Started {
-                landing: Delivery::Folds(folds),
-                ..
-            } => folds.len() as u64,
-            Chunks::Started { .. } | Chunks::Unstarted { .. } => 0,
-        }
-    }
-
     /// The bytes of `chunks`' documents and shelves.
     fn answer(chunks: &Chunks) -> u64 {
         match chunks {
             Chunks::Unstarted { .. }
             | Chunks::Started {
-                landing: Delivery::Folds(_),
+                landing: Delivery::Held,
                 ..
             } => 0,
             Chunks::Started {
@@ -1305,11 +1289,6 @@ impl<'a> System<'a> {
             .iter()
             .map(|(_, chunks)| Aligned::answer(chunks))
             .sum();
-        self.aligned.followed += transition
-            .chunks
-            .iter()
-            .map(|(_, chunks)| Aligned::folds(chunks))
-            .sum::<u64>();
         bench_trace::phases::clear();
         device.held.heard = Some(device.front());
         let probe = growth::Probe::now(device.store.as_ref());
@@ -1684,8 +1663,6 @@ impl<'a> System<'a> {
             .flat_map(|(_, _, edits)| edits)
             .map(|edited| edited.ops.len())
             .sum();
-        // push.ts `log`: the answer lands the folds past the version the device's head stands at,
-        // never the field whole (docs/spec/fields/log.yaml, Follow).
         let since = device
             .held
             .stands(NAME)
@@ -1934,7 +1911,6 @@ impl<'a> System<'a> {
         let foreign = device.foreign(flight.first, landing)?;
         let was = device.rekeyed();
         let answer = Aligned::answer(&flight.chunks);
-        self.aligned.followed += Aligned::folds(&flight.chunks);
         let verdicts = flight.verdicts.clone();
         bench_trace::phases::clear();
         growth::wire(flight.ops as u64, answer);
@@ -3821,7 +3797,7 @@ fn named_each(n: u64) -> Out<u64> {
     Ok(read)
 }
 
-/// A started answer of no folds by another writer naming `members`.
+/// A started answer landing nothing by another writer naming `members`.
 fn started(page: Page, members: Vec<remote::held::Named>) -> Chunks {
     Chunks::Started {
         control: Version {
@@ -3835,7 +3811,7 @@ fn started(page: Page, members: Vec<remote::held::Named>) -> Chunks {
         own: None,
         members,
         folded: None,
-        landing: Delivery::Folds(Vec::new()),
+        landing: Delivery::Held,
     }
 }
 
@@ -3867,7 +3843,7 @@ fn written(writers: impl IntoIterator<Item = (String, u64)>) -> Out<Field> {
     Ok(field)
 }
 
-/// Reads of the retired writers as the driver lands one started answer of no folds on a field `n`
+/// Reads of the retired writers as the driver lands one started answer of nothing on a field `n`
 /// writers retired from, their records gone so none stays queued, naming a
 /// retired member and another, each with its ready status and no index, so no retired writer is
 /// named (docs/spec/sync/link.yaml, Folded;
