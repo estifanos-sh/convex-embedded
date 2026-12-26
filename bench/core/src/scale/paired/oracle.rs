@@ -9474,6 +9474,7 @@ impl Rooms {
                 .collect()
         };
         let celled = std::mem::take(&mut self.celled);
+        let rejected = self.world.socket.rejected()?;
         for block in 0..self.blocks.len() {
             let Some(made) = self.blocks.get(block) else {
                 continue;
@@ -9527,7 +9528,16 @@ impl Rooms {
                     .filter(|(other, at, of, _)| other == edited && at == row && of == column)
                     .count()
                     == 1;
-                if *edited != block || !alone {
+                // A reset mints each row's `_id` again, so an edit queued across it finds no row
+                // and is kept refused (docs/spec/sync/reset.md, Ids).
+                let reminted = self.rotated
+                    && !table.iter().any(|(id, _)| id == row)
+                    && rejected.iter().any(|record| {
+                        record["path"] == "blocks:cell"
+                            && record["args"]["row"] == row.as_str()
+                            && record["args"]["text"] == text.as_str()
+                    });
+                if *edited != block || !alone || reminted {
                     continue;
                 }
                 let cell = table
