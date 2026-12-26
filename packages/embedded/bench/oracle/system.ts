@@ -67,17 +67,18 @@ const PLACE = { table: "notes", rowId: "notes:1", name: "body" };
 const FIELD = Lineage.ref(PLACE.table, PLACE.rowId, PLACE.name);
 const STARTER = `03${"5e".repeat(16)}`;
 const EPOCH = 1_700_000_000_000;
+const NODE: Shape = { kind: "map", fields: [["n", { kind: "count" }]] };
 const SHAPES: Record<Kind, Shape> = {
   text: { kind: "text" },
   list: { kind: "list", item: { kind: "map", fields: [] } },
-  tree: { kind: "tree", item: { kind: "map", fields: [] } },
+  tree: { kind: "tree", item: NODE },
   map: { kind: "map", fields: [] },
   object: {
     kind: "map",
     fields: [
       ["title", { kind: "text" }],
       ["items", { kind: "list", item: { kind: "map", fields: [] } }],
-      ["nodes", { kind: "tree", item: { kind: "map", fields: [] } }],
+      ["nodes", { kind: "tree", item: NODE }],
       ["meta", { kind: "map", fields: [["note", { kind: "text" }]] }],
     ],
   },

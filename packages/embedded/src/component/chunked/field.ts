@@ -1199,7 +1199,9 @@ export class Field {
       const wanted = new Map<Inc, Payload>();
       for (const node of nodes) wanted.set(incOf(node.key.run), "chunk");
       await this.#read(part, wanted);
-      return [{ address, written: subtrees.written, base, takes: [{ kind: "stood", nodes }] }, old];
+      const chunks = [...wanted.keys()].map((inc) => part.draft.chunk(inc));
+      const takes = [{ kind: "stood", nodes, chunks } as const];
+      return [{ address, written: subtrees.written, base, takes }, old];
     }
     const listed = container.content === "list";
     if (equalValues(old, now))

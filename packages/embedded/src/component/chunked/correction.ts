@@ -3,7 +3,7 @@ import type { Value } from "convex/values";
 
 import { Writer as Bytes } from "../../lib/writer";
 import type { Author } from "../../sequence/chunk/author";
-import { writeSpans } from "../../sequence/chunk/codec";
+import { type Chunk, writeSpans } from "../../sequence/chunk/codec";
 import { type Address, type Edited, Fold, type View, type Views } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
 import { indexed } from "../../sequence/chunk/names";
@@ -26,7 +26,11 @@ export type Take =
       readonly written: Value;
       readonly cut?: readonly Window[] | undefined;
     }
-  | { readonly kind: "stood"; readonly nodes: readonly Vertex[] };
+  | {
+      readonly kind: "stood";
+      readonly nodes: readonly Vertex[];
+      readonly chunks: readonly Chunk[];
+    };
 
 export interface Sought {
   readonly address: Address;
@@ -83,6 +87,7 @@ const writeDocuments = (out: Bytes, view: View): void => {
 const writeTake = (out: Bytes, take: Take): void => {
   out.byte(TAGS[take.kind]);
   if (take.kind === "stood") {
+    writeNumbered(out, take.chunks, (chunk) => chunk.inc);
     writeSpans(
       out,
       take.nodes.map((node) => node.key),

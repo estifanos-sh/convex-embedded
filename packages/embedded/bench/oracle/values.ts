@@ -6,7 +6,7 @@
  */
 import type { Value } from "convex/values";
 
-import { type Intent, type Kind, type Observed, PARTS } from "./model";
+import { type Intent, type Kind, type Observed, PARTS, counted } from "./model";
 
 type Item = Record<string, Value>;
 type Flat = Exclude<Kind, "object">;
@@ -108,7 +108,7 @@ export class Tokens {
 
   /** The row's first value: `size` items, a tree's nodes four to a parent by their index;
    * `named`, every item but each fourth naming an `_id` of three writers' indices,
-   * `twin/values.rs` (`Tokens::seed`) the same. */
+   * `twin/values.rs` (`Tokens::seed`) the same but for a tree node's count ({@link counted}). */
   seed(kind: Kind, size: number, named = false): Value {
     const id = (at: number): Item =>
       named && at % 4 !== 3 ? { _id: `d${at % 3}.${size - 1 - at}` } : {};
@@ -128,12 +128,16 @@ export class Tokens {
       case "list":
         return Array.from({ length: size }, (_, at) => ({ ...id(at), k: this.#mint(kind), v: 0 }));
       case "tree":
-        return Array.from({ length: size }, (_, at) => ({
-          ...id(at),
-          k: this.#mint(kind),
-          v: 0,
-          ...(at === 0 ? {} : { parent: Math.floor((at - 1) / 4) }),
-        }));
+        return Array.from({ length: size }, (_, at) => {
+          const k = this.#mint(kind);
+          return {
+            ...id(at),
+            k,
+            v: 0,
+            n: counted(k),
+            ...(at === 0 ? {} : { parent: Math.floor((at - 1) / 4) }),
+          };
+        });
       case "map": {
         const out: Item = {};
         for (let n = 0; n < Math.min(size, this.keys); n += 1) out[this.#key(n)] = this.#mint(kind);
@@ -242,6 +246,7 @@ export class Tokens {
         const node: Item = {
           k: token,
           v: 0,
+          n: counted(token),
           ...(typeof id === "string"
             ? { parent: id }
             : under === undefined
@@ -330,7 +335,11 @@ export class Tokens {
               : held.map((item, i) => (i === at ? { ...item, v: intent.v } : item));
           }
           case "insert": {
-            const nodes = intent.tokens.map((token): Item => ({ k: token, v: intent.v ?? 0 }));
+            const nodes = intent.tokens.map((token): Item => ({
+              k: token,
+              v: intent.v ?? 0,
+              ...(kind === "tree" ? { n: counted(token) } : {}),
+            }));
             if (kind === "tree") {
               const parent = intent.parent ?? null;
               const under = find(parent);
@@ -427,9 +436,11 @@ export class Tokens {
         for (const item of held)
           if (typeof item._id === "string" && typeof item.k === "string") ids.set(item._id, item.k);
         const order = held.map((item) => (typeof item.k === "string" ? item.k : "?"));
+        const counts = new Map<string, number>();
         for (const item of held) {
           if (typeof item.k !== "string") continue;
           if (typeof item.v === "number") v.set(item.k, item.v);
+          if (kind === "tree") counts.set(item.k, Number(item.n));
           if (kind === "tree")
             parent.set(
               item.k,
@@ -440,7 +451,7 @@ export class Tokens {
                   : null,
             );
         }
-        return { order, v, parent, keys };
+        return { order, v, parent, keys, counts };
       }
       case "map":
         if (

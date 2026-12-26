@@ -43,6 +43,9 @@ export const PARTS: readonly (readonly [string, Exclude<Kind, "object">])[] = [
   ["top", "map"],
 ];
 
+/** The count a tree node is born with and no write changes. */
+export const counted = (token: string): number => 1 + (Number(token.slice(1)) % 7);
+
 /** A write as its author meant it, resolved against the view it was written on. */
 export type Intent =
   | {
@@ -65,6 +68,8 @@ export interface Observed {
   readonly v: ReadonlyMap<string, number>;
   readonly parent: ReadonlyMap<string, string | null>;
   readonly keys: ReadonlyMap<string, string>;
+  /** Each tree node's count. */
+  readonly counts?: ReadonlyMap<string, number>;
   /** An object's parts, each as its kind is observed. */
   readonly parts?: ReadonlyMap<string, Observed>;
 }
@@ -405,6 +410,9 @@ export class Model {
         const differs = wrong(token, held);
         if (differs !== undefined) return differs;
       }
+    for (const [token, count] of observed.counts ?? [])
+      if (count !== counted(token))
+        return `${JSON.stringify(token)}.n: ${count} shown, ${counted(token)} written`;
     const keys = [...new Set([...this.#keys.keys(), ...observed.keys.keys()])].sort();
     for (const key of keys)
       if (this.#keys.get(key) !== observed.keys.get(key))

@@ -233,7 +233,13 @@ fn place(reader: &mut Reader<'_>) -> Result<usize, Error> {
     usize::try_from(reader.u32()?).map_err(|_| Error::mismatch("a place past the engine"))
 }
 
+/// docs/spec/fields/kinds.yaml, Values
 fn stood(reader: &mut Reader<'_>) -> Result<Take, Error> {
+    let chunks = numbered(reader, &mut Chunk::decode_list)?;
+    let chunks: Vec<&Chunk> = chunks.iter().collect();
+    let entries: Chosen<ItemId, _> = list::forward(&chunks, 0)
+        .map(|(_, item)| (item.id, &item.keyed))
+        .collect();
     let keys = read_spans(reader, &mut Names::indexed())?;
     let mut nodes = Vec::with_capacity(keys.len());
     for key in keys {
@@ -244,11 +250,14 @@ fn stood(reader: &mut Reader<'_>) -> Result<Take, Error> {
         } else {
             None
         };
-        nodes.push(Node {
-            key,
-            item: Item::new(held, value),
-            parent,
-        });
+        let mut item = Item::new(held, value);
+        item.keyed.clone_from(
+            entries
+                .get(&held)
+                .copied()
+                .ok_or_else(|| Error::mismatch("a standing node its chunks lack"))?,
+        );
+        nodes.push(Node { key, item, parent });
     }
     Ok(Take::Stood(nodes))
 }
