@@ -2,13 +2,24 @@
 
 use std::sync::Arc;
 
-use super::{QueuedPush, ResultEntry, RunChange};
+use value::{DocId, TableId};
+
+use super::{QueuedPush, ResultEntry, RowChangeOp};
 
 /// docs/spec/runtime/kernel.yaml, Recorded
 #[derive(Debug, Clone, Default)]
 pub struct Changed {
-    pub tables: Vec<String>,
+    pub tables: Vec<TableId>,
     pub rows: Vec<RunChange>,
+}
+
+/// docs/spec/runtime/kernel.yaml, Recorded
+#[derive(Debug, Clone)]
+pub struct RunChange {
+    pub op: RowChangeOp,
+    pub doc: DocId,
+    pub row: Option<value::Value>,
+    pub fields: Option<Vec<String>>,
 }
 
 /// docs/spec/sync/push.yaml, Sent

@@ -91,6 +91,7 @@ mod pages;
 mod probe;
 mod stamped;
 mod step;
+mod turn;
 mod watch;
 
 /// docs/spec/runtime/kernel.yaml, Owes, Woken

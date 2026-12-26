@@ -2124,7 +2124,7 @@ impl Handlers {
             }
             _ => bytes,
         };
-        let change = watch_change(finished.changed.rows, finished.changed.tables, systems);
+        let change = watch_change(finished.changes, finished.changed_tables, systems);
         Ran {
             done: Done::Returned(bytes),
             reads: None,
@@ -2179,7 +2179,7 @@ fn system_rows(effects: &RunEffects) -> Vec<WatchedDoc> {
 }
 
 fn watch_change(
-    rows: Vec<storage::RunChange>,
+    rows: Vec<storage::RunEdit>,
     tables: Vec<String>,
     systems: Vec<WatchedDoc>,
 ) -> WatchChange {

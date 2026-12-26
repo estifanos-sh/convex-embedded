@@ -21,7 +21,7 @@ mod sort;
 mod upload;
 
 pub use doc::*;
-pub use landed::{Answer, Changed, Committed, Landed};
+pub use landed::{Answer, Changed, Committed, Landed, RunChange};
 pub use lease::Lease;
 pub use migration::*;
 pub use mutation::*;

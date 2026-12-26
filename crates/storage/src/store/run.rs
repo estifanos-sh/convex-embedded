@@ -21,9 +21,9 @@ use crate::keyspace::documents::Doc;
 use crate::query::FieldPath;
 use crate::types::EMBEDDED;
 use crate::types::{
-    Changed, CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunChange,
-    RunEffects, RunFinish, RunFinished, RunMerged, RunPushed, RunRoom, RunRow, RunStart,
-    RunStarted, RunWrite, RunWritten,
+    CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunEdit, RunEffects,
+    RunFinish, RunFinished, RunMerged, RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite,
+    RunWritten,
 };
 
 /// docs/spec/sync/peers.yaml, Effects
@@ -184,7 +184,7 @@ struct Built {
     batch: WriteBatch<'static>,
     images: Vec<crate::push::Image>,
     inserts: Vec<crate::push::Insert>,
-    changed: Vec<RunChange>,
+    changed: Vec<RunEdit>,
     written: crate::types::Writes,
     pending: bool,
     images_pending: bool,
@@ -1641,10 +1641,8 @@ impl Txn<'_> {
             #[cfg(feature = "counters")]
             commit_seq: commit.commit_seq,
             commit_ts: commit.commit_ts,
-            changed: Changed {
-                tables: changed_tables,
-                rows: changed,
-            },
+            changes: changed,
+            changed_tables,
             maintenance: 0,
         })
     }
@@ -1684,7 +1682,7 @@ impl Txn<'_> {
                         id: row.id.clone(),
                     });
                     if changes {
-                        built.changed.push(RunChange {
+                        built.changed.push(RunEdit {
                             op: RowChangeOp::Delete,
                             table: row.table.clone(),
                             id: row.id.clone(),
@@ -1813,7 +1811,7 @@ impl Txn<'_> {
             };
             after.insert("_id", Value::String(row.id.to_owned()));
             after.insert("_creationTime", Value::Float64(creation_time));
-            built.changed.push(RunChange {
+            built.changed.push(RunEdit {
                 op: RowChangeOp::Write,
                 table: row.table.to_owned(),
                 id: row.id.to_owned(),

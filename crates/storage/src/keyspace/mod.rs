@@ -3,6 +3,7 @@
 pub(crate) mod assets;
 pub(crate) mod book;
 pub(crate) mod bootstrap;
+pub(crate) mod codec;
 pub(crate) mod content;
 pub(crate) mod counts;
 pub(crate) mod documents;

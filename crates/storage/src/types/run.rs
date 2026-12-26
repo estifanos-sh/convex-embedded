@@ -158,7 +158,7 @@ pub enum RunFinish {
 }
 
 #[derive(Debug, Clone)]
-pub struct RunChange {
+pub struct RunEdit {
     pub op: RowChangeOp,
     pub table: String,
     pub id: String,
@@ -171,7 +171,8 @@ pub struct RunFinished {
     #[cfg(feature = "counters")]
     pub commit_seq: i64,
     pub commit_ts: Option<i64>,
-    pub changed: super::Changed,
+    pub changes: Vec<RunEdit>,
+    pub changed_tables: Vec<String>,
     pub maintenance: u64,
 }
 

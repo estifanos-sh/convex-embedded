@@ -12,6 +12,7 @@ mod encoded;
 mod entries;
 mod entropy;
 mod hosted;
+mod ident;
 mod json;
 mod large;
 mod lax;
@@ -29,6 +30,8 @@ mod shared;
 mod shown;
 mod sip;
 mod tag;
+#[cfg(feature = "counters")]
+pub mod tally;
 mod time;
 mod validate;
 mod value;
@@ -47,6 +50,7 @@ pub use encoded::Encoded;
 pub use entries::Entries;
 pub use entropy::Entropy;
 pub use hosted::{Hosted, Undecoded};
+pub use ident::{DocId, MutationId, QueryKey, RowKey, TableId, Version};
 pub use large::Large;
 pub use lax::Lax;
 pub use limits::{Clocks, Limits};
@@ -65,6 +69,18 @@ pub use time::{Mono, Time, Wall};
 pub use validate::{Mismatch, Owned, Validator};
 pub use value::{Names, Path, Value};
 pub use writer::Writer;
+
+/// docs/spec/storage/lsm.yaml, Counted
+#[macro_export]
+macro_rules! count {
+    ($name:ident) => {
+        $crate::count!($name, 1)
+    };
+    ($name:ident, $by:expr) => {{
+        #[cfg(feature = "counters")]
+        $crate::tally::add($crate::tally::Counter::$name, $by as u64);
+    }};
+}
 
 /// docs/spec/runtime/value.yaml, Faults
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

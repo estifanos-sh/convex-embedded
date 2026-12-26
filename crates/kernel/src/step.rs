@@ -18,7 +18,7 @@ use super::{
 };
 
 /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
-pub(super) struct Budgets {
+pub(crate) struct Budgets {
     pub(super) admit: Owed<()>,
     pub(super) keep: Owed<()>,
     pub(super) withheld: Owed<()>,

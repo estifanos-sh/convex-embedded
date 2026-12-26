@@ -279,11 +279,11 @@ pub use types::{
     RemotePageWrite, RemotePageWriteResult, RemotePrint, RemoteRevisionMap, RemoteRowTarget,
     RemoteScheduleMap, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
     ResultEntry, ResultParts, ResultRow, ResultSince, RetainedRevision, RowChangeOp, RowHead,
-    RowKey, RunCall, RunChange, RunEffects, RunFinish, RunFinished, RunMerged, RunPush, RunPushed,
-    RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS,
-    ScheduledFunctionKind, ScheduledJob, ScheduledState, SealedImage, SearchHit, SearchRanked,
-    SearchRow, SearchSpec, ServedFile, SettledRows, StoreContract, StoreSchema, TableDef,
-    TablePlacement, Unreturned, UploadClaim, UploadClaims, UploadLeaseWrite, UploadPlace,
-    UploadReceipt, VectorHit, VectorIndexDef, VectorSpec, Walk, WriteBatch, Writes,
+    RowKey, RunCall, RunChange, RunEdit, RunEffects, RunFinish, RunFinished, RunMerged, RunPush,
+    RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
+    SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob, ScheduledState, SealedImage,
+    SearchHit, SearchRanked, SearchRow, SearchSpec, ServedFile, SettledRows, StoreContract,
+    StoreSchema, TableDef, TablePlacement, Unreturned, UploadClaim, UploadClaims, UploadLeaseWrite,
+    UploadPlace, UploadReceipt, VectorHit, VectorIndexDef, VectorSpec, Walk, WriteBatch, Writes,
 };
 pub use value::Value;
