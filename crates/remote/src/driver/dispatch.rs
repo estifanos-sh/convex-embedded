@@ -2245,6 +2245,10 @@ impl PushLane {
             } => {
                 #[cfg(feature = "counters")]
                 crate::keyless_sent();
+                // docs/spec/sync/driver.yaml, Heard
+                for entry in records.iter().flat_map(|ready| &ready.envelope.held) {
+                    self.watch.keyed(&entry.held);
+                }
                 (asked, records, held)
             }
         };

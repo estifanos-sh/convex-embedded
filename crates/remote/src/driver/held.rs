@@ -452,6 +452,15 @@ impl Watch {
         self.names(row).map(Name::owned).collect()
     }
 
+    /// docs/spec/sync/driver.yaml, Heard
+    pub(crate) fn keyed(&mut self, field: &str) {
+        if let Ok(name) = Name::decode(field)
+            && let Some(row) = self.rows.get(&name)
+        {
+            self.keyless.remove(row);
+        }
+    }
+
     /// docs/spec/sync/remote.yaml, Keyless
     pub(crate) fn unhanded(&mut self, field: &str) -> RemoteResult<Option<(Row, &mut Waits)>> {
         let Some(row) = self.rows.get(&Name::decode(field)?) else {
