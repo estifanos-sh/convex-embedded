@@ -248,6 +248,7 @@ impl Txn<'_> {
             if minted == hosted {
                 continue;
             }
+            let renamed = rows.len();
             self.refs_renamed(
                 named,
                 &|runtime, fields| {
@@ -262,7 +263,8 @@ impl Txn<'_> {
                 &mut rows,
             )?;
             // docs/spec/mutations/revisions.yaml, Refused
-            if (rows.iter()).any(|row| row.table == crate::types::REVISIONS) {
+            // docs/spec/principles.yaml, Cost
+            if (rows.iter().skip(renamed)).any(|row| row.table == crate::types::REVISIONS) {
                 self.refs_carded([hosted, minted], &mut rows)?;
             }
         }
