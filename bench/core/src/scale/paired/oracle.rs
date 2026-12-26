@@ -2423,8 +2423,8 @@ enum Removal {
     /// The device whose call removed it, that call, and what that device met around it, as
     /// `made` records its making.
     Removed(Made),
-    /// A remove its device made went with its app before it settled: durable once it ran, it may
-    /// land or not. The oracle cannot tell whether it ran: no bench host exposes the store's
+    /// A remove its device made went with its app before it settled, or answered indeterminate:
+    /// durable once it ran, it may land or not. The oracle cannot tell whether it ran: no bench host exposes the store's
     /// outbox, and a view may answer with the deployment's copy (Principle 4), so a view that
     /// lists the block shows nothing and one that dropped it still leaves the deployment free to
     /// refuse the remove (docs/spec/storage/outbox.md, Kept). A block whose making went with a
@@ -3668,6 +3668,17 @@ impl Rooms {
             }
         }
         self.heard_ended(at, &then, ended);
+        // docs/spec/errors/codes.yaml, Store: a remove heard indeterminate may have committed.
+        if let Then::Remove { block } = then
+            && !ended
+            && ENDED
+                .iter()
+                .any(|e| matches!(*e, Refused::Code(e) if code == Some(e)))
+            && let Some(made) = self.blocks.get_mut(block)
+            && matches!(made.removed, Removal::Kept)
+        {
+            made.removed = Removal::Went;
+        }
         if let Then::Reacted { comment: ref id } | Then::Visited { page: ref id, .. } = then
             && laid
         {
