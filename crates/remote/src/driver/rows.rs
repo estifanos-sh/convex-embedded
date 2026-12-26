@@ -3608,20 +3608,31 @@ impl RowsLane {
         session.said()?;
         let path = path.into_udf_path();
         let args = SyncClient::serialize(args);
-        let subscriber = if let Then::Open { open, .. } = &then {
-            let journal = session.ops.journal(&open.scope).map(str::to_owned);
-            let subscriber = session.read_args(waiter, path, args, journal)?;
-            self.opened.insert(
-                subscriber.query(),
-                (open.function().to_owned(), open.result_key().to_owned()),
-            );
-            subscriber
-        } else {
-            session.query_args(waiter, path, args)?
+        // docs/spec/queries/pagination.yaml, Journal
+        let subscriber = match &then {
+            Then::Open { open, .. } => {
+                let journal = session.ops.journal(&open.scope).map(str::to_owned);
+                let subscriber = session.read_args(waiter, path, args, journal)?;
+                self.opened.insert(
+                    subscriber.query(),
+                    (open.function().to_owned(), open.result_key().to_owned()),
+                );
+                subscriber
+            }
+            Then::Rerun { page_id } => {
+                let journal = self
+                    .pages
+                    .get(page_id)
+                    .and_then(|page| session.ops.journal(&page.scope))
+                    .map(str::to_owned);
+                let subscriber = match journal {
+                    None => session.query_args(waiter, path, args)?,
+                    journal => session.read_args(waiter, path, args, journal)?,
+                };
+                self.rereads.insert(subscriber.query(), Arc::clone(page_id));
+                subscriber
+            }
         };
-        if let Then::Rerun { page_id } = &then {
-            self.rereads.insert(subscriber.query(), Arc::clone(page_id));
-        }
         let subscriber = Some(subscriber);
         let named = request.named.clone();
         self.slot(
