@@ -128,7 +128,7 @@ Rules:
   `docs/spec/mutations/revisions.yaml`. `store/remote.rs`, `store/result.rs`: `docs/spec/sync/pages.yaml`, `docs/spec/queries/pagination.yaml`, `docs/spec/sync/push.yaml`. `store/dirty.rs`, `store/id.rs`:
   `docs/spec/storage/ids.md`, `docs/spec/fields/lineage.yaml`. `store/file.rs`, `store/upload.rs`, `store/content.rs`,
   `crates/storage/src/arena.rs`, `chunks.rs`: `docs/spec/files/storage.yaml`. `store/records.rs`, `keyspace/`:
-  `docs/spec/storage/layout.md`. `crates/storage/src/outbox.rs`: `docs/spec/storage/outbox.md`. `store/core.rs` (`job`): `docs/spec/storage/end.md` (Panic).
+  `docs/spec/storage/layout.md`. `crates/storage/src/outbox`: `docs/spec/storage/outbox.md`. `store/core.rs` (`job`): `docs/spec/storage/end.md` (Panic).
 - `crates/storage/src/query/`: `docs/engineering/shape.yaml` (Filter), `docs/spec/search/rank.yaml`.
 - `crates/remote/src/driver/dispatch.rs`, `settle.rs`, `backlog.rs` and `crates/remote/src/push.rs`: `docs/spec/sync/push.yaml`,
   `docs/spec/mutations/admission.yaml`, `docs/spec/sync/reclaim.yaml`. `rows.rs`, `scope.rs`, `subscription.rs` and `crates/remote/src/page.rs`:

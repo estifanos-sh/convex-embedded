@@ -124,7 +124,10 @@ ignores:
   - crates/storage/src/keyspace/search.rs # 2 reasons
   - crates/storage/src/keyspace/table.rs # 1 reason
   - crates/storage/src/opfs.rs # 2 reasons
-  - crates/storage/src/outbox.rs # 6 reasons
+  - crates/storage/src/outbox/compact.rs # 1 reason
+  - crates/storage/src/outbox/file.rs # 1 reason
+  - crates/storage/src/outbox/frame.rs # 2 reasons
+  - crates/storage/src/outbox/mod.rs # 4 reasons
   - crates/storage/src/query/expression.rs # 1 reason
   - crates/storage/src/store/documents.rs # 2 reasons
   - crates/storage/src/store/fields.rs # 3 reasons

@@ -93,7 +93,7 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 
 ### The outbox (frozen)
 
-- **Files:** `crates/storage/src/outbox.rs`, `docs/spec/storage/outbox.md`.
+- **Files:** `crates/storage/src/outbox`, `docs/spec/storage/outbox.md`.
 - **For:** unsent writes in a format frozen for good, and the commit's batch frame.
 - **Cost:** one frame per commit.
 - **Never build:** anything new in it. A new fact goes in an Origin record.
