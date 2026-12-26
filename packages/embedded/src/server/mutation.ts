@@ -113,7 +113,11 @@ export class Mutation {
     return result;
   }
 
-  async run(ctx: Ctx, authored: unknown): Promise<{ result: unknown; capture: Recorder }> {
+  async run(
+    ctx: Ctx,
+    authored: unknown,
+    ran?: (capture: Recorder) => Promise<void>,
+  ): Promise<{ result: unknown; capture: Recorder }> {
     const { component } = this.installation;
     const run = new Run(ctx, this.installation, undefined);
     run.capture.place();
@@ -122,6 +126,7 @@ export class Mutation {
       const result = await run.handle(this.handler, authored);
       run.opens.unsealed();
       await run.settle();
+      await ran?.(run.capture);
       const author = new Writes(run.capture, this.installation);
       const writes = await author.entries();
       // docs/spec/fields/log.yaml, Collected; docs/spec/runtime/limits/transactions.yaml, Overhead

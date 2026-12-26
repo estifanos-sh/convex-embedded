@@ -315,8 +315,11 @@ export class Replays {
   }
 
   async #forwarded(ctx: Ctx, authored: unknown, crossed: boolean): Promise<Forwarded> {
-    const { result, capture } = await this.mutation.run(ctx, authored);
-    if (crossed) await this.#crossed(capture, authored);
+    const { result, capture } = await this.mutation.run(
+      ctx,
+      authored,
+      crossed ? async (ran) => await this.#crossed(ran, authored) : undefined,
+    );
     await capture.decides(new Digests(undefined, new Map(), "", new Map()));
     const value = result === undefined ? null : result;
     const refused = this.mutation.refusal(value, capture);
