@@ -87,7 +87,15 @@ Composed:
     it; an object item's declared texts, rich texts, lists and trees are containers of their own,
     addressed by its list's or tree's address, then `$` and the item's `_id` (no declared key
     spells it, for Convex refuses a field name opening `$`), then the item's keys to it, and so on
-    at each level. An item's container is
+    at each level. An item's container is written when first edited: until a record writes it, the
+    control does not list it and its state is its first state, a function of its generation's floor
+    and the value the row holds at its address (fields/merge.yaml, Born; `lean/Embedded/Lazy.lean`,
+    `lazy_is_eager`, `one_name`). The deployment derives it only from the row it reads beside the
+    control, in one snapshot, and an answer carrying the field whole carries it as any other, so no
+    device derives one from a row (`answer_decides`); the push's check, handed no row, takes no
+    edit of it. A record that writes it lists it and every item's container above it, and a record
+    that puts an item lists every container of it, so an `_id` put again is never derived again
+    (`put_back_reuses`); an unwritten container dropped owes no pass. An item's container is
     made by its item's put, one empty chunk numbered from its own first incarnation past its
     generation's floor (fields/log.yaml, Reseeded), so every side that folds the put derives it from
     the address and that floor alone and never from a fold's count; a

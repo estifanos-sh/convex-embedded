@@ -289,7 +289,8 @@ Named:
     Born), so no first fold writes it either, and a reader takes a document its router, index or
     directory names at version 0 that the field does not store as that empty document, never read
     from the store; the row's value is adopted into them by the fold that starts the field, which
-    writes only the documents the adoption changed.
+    writes only the documents the adoption changed, and none of an item's container
+    (fields/kinds.yaml, Composed).
   from: [Parted, fields/merge.Born, principles.Cost, principles.OnePath]
 
 Reseeded:
@@ -305,9 +306,9 @@ Reseeded:
     container takes, the chunk answer carries the floor, and a device keeps it, so while the control
     lasts no incarnation of one generation is another's (`lean/Embedded/Nested.lean`, `floor_apart`);
     collecting a dropped row deletes the control (Collected), so a row put back under its id, as an
-    import does, numbers from the start again. The answer names no item's
-    container that stands empty there, so a device landing it takes each item's container it holds
-    at or below the floor that the answer lacks as the blank at the floor, and keys its unsent
+    import does, numbers from the start again. An answer need not name an
+    item's container that stands empty there, so a device landing it takes each item's container it
+    holds at or below the floor that the answer lacks as the blank at the floor, and keys its unsent
     writes against that.
     The control names that version as `seeded`. The fold writes it in place of the state it
     replaced and folds the rows logged since on it. Its bodies and maps are keyed by that version,

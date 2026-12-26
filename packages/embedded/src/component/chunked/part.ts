@@ -40,6 +40,9 @@ const unread = (): never => {
 
 const sameKey = (a: Span, b: Span): boolean => a.off === b.off && sameRun(a.run, b.run);
 
+/** {@link Composed} */
+export type Status = "unwritten" | "laid" | "stored";
+
 export class Part {
   #draft: Draft;
   readonly #before: Router;
@@ -48,6 +51,7 @@ export class Part {
     readonly address: Address,
     readonly container: Container,
     readonly maps: KeyMaps,
+    public status: Status = "stored",
   ) {
     this.#before = container.router.clone();
     this.#draft = this.#open();

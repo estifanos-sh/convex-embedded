@@ -48,14 +48,14 @@ export class Check {
     if (asked.whole === true) {
       await field.all();
       for (const bytes of asked.ops) {
-        const ops = Addressed.decode(new Uint8Array(bytes), tie);
+        const ops = field.held(Addressed.decode(new Uint8Array(bytes), tie), own);
         if (!(await field.knows(ops, own))) return recorded.snap;
         if ((await field.tied(ops, own, tie)).kind === "unnamed") return recorded.snap;
       }
       return recorded.snap;
     }
     for (const bytes of asked.ops) {
-      const ops = Addressed.decode(new Uint8Array(bytes), tie);
+      const ops = field.held(Addressed.decode(new Uint8Array(bytes), tie), own);
       if (!(await field.knows(ops, own))) return recorded.snap;
       await field.need(ops, own);
       if ((await field.tied(ops, own, tie)).kind === "unnamed") return recorded.snap;

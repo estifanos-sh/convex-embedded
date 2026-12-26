@@ -1,5 +1,7 @@
 //! docs/spec/fields/kinds.yaml, Diff
 
+use std::cell::Cell;
+
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::{Edited, Inner, View, Views, identity, joined, kind_at, ops_of, text_diff};
@@ -213,17 +215,10 @@ fn address(reader: &mut Reader<'_>) -> Result<Vec<String>, Error> {
 }
 
 fn listed(kind: &Kind, address: &[String]) -> Result<bool, Error> {
-    let at = address
-        .iter()
-        .try_fold(kind, |at, key| {
-            if key.starts_with('$') {
-                at.item()
-            } else {
-                at.field(key)
-            }
-        })
-        .ok_or_else(|| Error::mismatch("an address its kind lacks"))?;
-    Ok(matches!(at, Kind::List(_) | Kind::Tree(_)))
+    Ok(matches!(
+        kind_at(kind, address)?,
+        Kind::List(_) | Kind::Tree(_)
+    ))
 }
 
 fn id(text: &str) -> Result<ItemId, Error> {
@@ -427,7 +422,14 @@ impl Part {
         out: &mut Vec<Edited>,
     ) -> Result<(), Error> {
         let inner = kind_at(kind, &self.address)?;
-        let author = (author.0, Hand::Writer(author.1));
+        // docs/spec/fields/merge.yaml, Born
+        let next = Cell::new(0);
+        let hand = if born && self.address.iter().any(|key| key.starts_with('$')) {
+            Hand::Born(&next)
+        } else {
+            Hand::Writer(author.1)
+        };
+        let author = (author.0, hand);
         let mut news = Vec::new();
         let mut ops = Vec::new();
         for (base, take) in self

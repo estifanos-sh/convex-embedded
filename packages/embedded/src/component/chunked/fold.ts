@@ -476,7 +476,7 @@ export class Folder {
           : asked.value;
       const row: Row =
         read === (asked.read ?? asked.value)
-          ? { kind: "value", value: read, digest: asked.digest }
+          ? { kind: "value", value: read, digest: asked.digest, stored: asked.value }
           : { kind: "value", value: read };
       opened = {
         control: stored,
@@ -818,7 +818,7 @@ export class Folder {
     const name = field.field;
     const generation = field.control.seeded?.nonce;
     let wrote = false;
-    for (const { address, folded, container } of written) {
+    for (const { address, folded, container, laid } of written) {
       const item = container.housed;
       for (const chunk of folded.chunks) {
         const headed = address.length === 0 && chunk.inc === head;
@@ -831,6 +831,14 @@ export class Folder {
         bodies.write(slots.number, container.bytes(slots.number), item);
       for (const values of folded.applied.written)
         bodies.write(values.number, container.bytes(values.number), item);
+      // docs/spec/fields/log.yaml, Named
+      if (laid)
+        for (const { number, version } of [
+          ...container.router.entries.map(({ inc, version }) => ({ number: inc, version })),
+          ...container.index.shelves,
+          ...container.valued.shelves,
+        ])
+          if (version > 0) bodies.write(number, container.bytes(number), item);
       for (const number of folded.applied.dropped) bodies.delete(number, item);
       for (const map of folded.maps) {
         const out = new Bytes();

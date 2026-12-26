@@ -29,12 +29,11 @@ const fn seed(tie: Tie) -> u32 {
     (tie >> 32) as u32 ^ tie as u32
 }
 
-/// What a mint's keys name.
+/// docs/spec/fields/merge.yaml, Born
 #[derive(Clone, Copy, Debug)]
 pub enum Hand<'a> {
     Writer(Tie),
-    /// docs/spec/fields/merge.yaml, Born: an item container's first state names no writer, its keys
-    /// the container's incarnation and the offsets from here
+    /// docs/spec/fields/merge.yaml, Born
     Born(&'a Cell<i64>),
 }
 

@@ -40,6 +40,9 @@ import { Meter as Budget } from "../../src/component/meter";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Container } from "../../src/component/chunked/container";
 import { Field } from "../../src/component/chunked/field";
+import { Lineage } from "../../src/component/sequenced/lineage";
+import { Answers } from "../../src/component/chunked/answer";
+import { Snapshot } from "../../src/component/chunked/snapshot";
 import { Capture } from "../../src/server/capture";
 import { Lineages } from "../../src/server/lineage";
 import { Run } from "../../src/server/run";
@@ -1497,6 +1500,79 @@ export class Growth {
     }
   }
 
+  /** docs/spec/fields/log.yaml, Named: an inserted list's first and second one-block edits, at 400
+   * blocks and 4,000, write no document per block; its chunk answer carries every block's text, and
+   * each block no record wrote is byte for byte the first state a device lays of the same row. */
+  static async untouched(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const kind: Shape = {
+      kind: "list",
+      item: { kind: "map", fields: [["content", { kind: "text" }]] },
+    };
+    const counted = async (n: number): Promise<[first: number, later: number, apart: number]> => {
+      const row = new Hosted(kind);
+      row.value = Field.named(
+        kind,
+        Array.from({ length: n }, (_, at) => ({ content: `block ${at}` })),
+      );
+      const spent: number[] = [];
+      const edited = new Set<number>([n / 2, n / 2 + 1]);
+      for (const block of edited) {
+        const next = (Array.isArray(row.value) ? row.value : []).map((each, at) =>
+          at === block ? { ...valueObject(each), content: `block ${at}, edited` } : each,
+        );
+        if (!equalValues((await row.write(next)) ?? next, next))
+          throw new EmbeddedInvariantError("growth: a block's write renders apart from it");
+        spent.push(row.store.spent?.documentsWritten ?? 0);
+      }
+      const answer = await row.store.read(row.store.now, async (ctx) =>
+        new Answers(Reflect.construct(ConvexReads, [ctx])).chunks(
+          Lineage.ref("notes", "notes:1", "body"),
+          kind,
+          row.value,
+          undefined,
+        ),
+      );
+      const laid = Field.seeded(
+        new Snapshot(Snapshot.born("", 0n)),
+        Field.first({ field: "", table: "", rowId: "", name: "" }, kind, row.value),
+        kind,
+        row.value,
+      );
+      await laid.adopted(row.value);
+      await laid.lay();
+      const carried = new Map(
+        (answer.kind === "started" ? answer.nested : []).map((each) => [
+          each.address.join("/"),
+          each.docs ?? [],
+        ]),
+      );
+      let apart = 0;
+      const blocks = Array.isArray(row.value) ? row.value : [];
+      for (const [at, each] of blocks.entries()) {
+        const id = valueField(each, "_id");
+        const address = [`$${typeof id === "string" ? id : ""}`, "content"];
+        const docs = carried.get(address.join("/")) ?? [];
+        const part = laid.parts.find((held) => held.address.join("/") === address.join("/"));
+        const seeded = part?.container.router.entries.map(({ inc }) => part.container.bytes(inc));
+        const same =
+          docs.length > 0 &&
+          (edited.has(at) ||
+            (seeded?.length === docs.length &&
+              docs.every(({ chunk }, i) =>
+                equalValues(Uint8Array.from(chunk).buffer, seeded[i]?.slice().buffer ?? null),
+              )));
+        if (!same) apart += 1;
+      }
+      return [spent[0] ?? 0, spent[1] ?? 0, apart];
+    };
+    const [small, big] = [await counted(400), await counted(4000)];
+    const red = big[0] > 400 || big[1] > 2 * small[1] || small[2] + big[2] > 0;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} one block of an inserted list, documents written, 400 -> 4000 blocks: first edit ${small[0]} -> ${big[0]}, second ${small[1]} -> ${big[1]}; answered containers apart from a device's first state ${small[2]} -> ${big[2]}`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
   /** docs/spec/principles.yaml, Cost: the engine calls of a write emptying a list, each a whole
    * pass over the documents lent to it, at 400 items and 4,000. */
   static async emptied(this: void, print: (line: string) => void): Promise<{ failed: number }> {
@@ -2447,6 +2523,7 @@ export class Growth {
       reds += (await Growth.emptied(print)).failed;
       reds += (await Growth.itemised(print)).failed;
       reds += Growth.inserted(print).failed;
+      reds += (await Growth.untouched(print)).failed;
       reds += (await Growth.several(print)).failed;
       reds += (await Growth.gapped(print)).failed;
       reds += (await Growth.stamping(print)).failed;

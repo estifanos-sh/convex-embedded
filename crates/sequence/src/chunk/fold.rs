@@ -1147,7 +1147,14 @@ pub fn render(kind: &Kind, views: &dyn Views) -> Result<Value, Error> {
 fn kind_at<'a>(kind: &'a Kind, address: &[String]) -> Result<&'a Kind, Error> {
     address
         .iter()
-        .try_fold(kind, |at, key| at.field(key))
+        // docs/spec/fields/kinds.yaml, Composed
+        .try_fold(kind, |at, key| {
+            if key.starts_with('$') {
+                at.item()
+            } else {
+                at.field(key)
+            }
+        })
         .ok_or_else(|| Error::mismatch("an address its kind lacks"))
 }
 

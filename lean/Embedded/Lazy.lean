@@ -13,8 +13,9 @@ root is always written and is not modelled.
 **Which row.** `Field.row` is the row the deployment answered at the same snapshot as the floor and
 the listed containers, and `Field.read` is one function every side shares, so `lazy_is_eager` and
 `answer_decides` say nothing of any other row. A device's stored document may carry pending writes,
-or lag or lead the control: it derives each unlisted container when it lands the answer, from the
-answered row, and keeps it as the document moves.
+or lag or lead the control, so no device derives from it: the deployment derives each unlisted
+container from that row and carries it in a whole answer, which the device keeps as the document
+moves (`answer_decides`).
 
 **Assumed by the pass.** `.free` runs on no item that stands again. The product's `Free.step` tests
 no such thing: it holds because the deployment puts no dropped `_id` again within a generation.

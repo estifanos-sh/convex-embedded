@@ -139,7 +139,12 @@ export interface Body {
 
 /** {@link Named}, {@link Reseeded} */
 export type Row =
-  | { readonly kind: "value"; readonly value: Value; readonly digest?: string }
+  | {
+      readonly kind: "value";
+      readonly value: Value;
+      readonly digest?: string;
+      readonly stored?: Value;
+    }
   | { readonly kind: "digest"; readonly digest: string }
   | { readonly kind: "stored" };
 
@@ -181,6 +186,8 @@ export interface Written {
   readonly address: Address;
   readonly folded: Folded;
   readonly container: Container;
+  /** {@link Named} */
+  readonly laid: boolean;
 }
 
 export class Field {
@@ -193,6 +200,12 @@ export class Field {
   readonly #fallen = new Set<string>();
   /** {@link Composed} */
   #gone: Part[] = [];
+  /** {@link Born} */
+  #row: Value | undefined;
+  #assigned: { readonly value: Value } | undefined;
+  readonly #items = new Map<readonly Value[], ReadonlyMap<Value | undefined, Value>>();
+  /** {@link Composed} */
+  readonly #puts = new Map<string, Address>();
   readonly #root: Part;
   #adopted = false;
   readonly #ties = new Map<number, Tie | undefined>();
@@ -277,9 +290,102 @@ export class Field {
       item,
       Container.item(declared(this.kind, item), this.field, this.store, item, this.control.floor),
       new KeyMaps(),
+      "unwritten",
     );
     this.#parts.set(named(item), made);
+    if (this.#first === undefined) this.#born(made);
     return made;
+  }
+
+  /** {@link Born} {@link Composed} */
+  #born(part: Part): void {
+    if (this.#row === undefined) throw Container.UNNAMED();
+    const value = this.#standing(part.address);
+    if (value === undefined) return;
+    const { container, draft } = part;
+    const kind = container.kind;
+    const index = Math.max(this.control.adopted ?? 0, new Fold(kind).reserve(value));
+    const sought: Sought = {
+      address: part.address,
+      written: value,
+      base: Fold.empty(kind, this.control.floor),
+      takes: [{ kind: "whole", view: Fold.empty(kind, this.control.floor) }],
+    };
+    const edits = new Correction(
+      this.kind,
+      Author.device(index),
+      writerTie(Writer.deployment().hex),
+      true,
+      this.control.floor,
+    ).edits([sought], [], { next: 0 }, false);
+    const ops = edits.flatMap((edited) => edited.ops);
+    if (ops.length === 0) return;
+    const version = this.control.version.counter + 1;
+    const outcome = Draft.write({
+      parts: [{ draft, own: container.last }],
+      writes: [
+        {
+          own: index,
+          rank: undefined,
+          judge: "none",
+          limit: undefined,
+          changes: [{ draft, holders: [], ops }],
+        },
+      ],
+      bytes: 0,
+      text: false,
+      finish: { bound: BOUND, version, next: container.last },
+    });
+    part.stand(outcome.moved.get(draft) ?? [], outcome.same);
+    part.finish();
+  }
+
+  #standing(address: Address): Value | undefined {
+    this.#assigned ??= {
+      value: new Asks(Field.#naming(this.kind, this.#row as Value, this.control.adopted)).held(),
+    };
+    let at: Value | undefined = this.#assigned.value;
+    for (const key of address) {
+      if (!key.startsWith("$")) {
+        at = valueField(at, key);
+        continue;
+      }
+      at = Array.isArray(at) ? this.#identified(at).get(key.slice(1)) : undefined;
+      if (at === undefined) return undefined;
+    }
+    return at ?? emptyValue(declared(this.kind, address)) ?? null;
+  }
+
+  #identified(items: readonly Value[]): ReadonlyMap<Value | undefined, Value> {
+    let held = this.#items.get(items);
+    if (held === undefined) {
+      held = new Map(items.map((each) => [valueField(each, "_id"), each]));
+      this.#items.set(items, held);
+    }
+    return held;
+  }
+
+  /** {@link Born} */
+  born(): void {
+    if (this.#first !== undefined || this.#row === undefined) return;
+    for (const address of new Fold(this.kind).addresses) this.#nested(address);
+  }
+
+  #nested(address: Address): void {
+    const kind = declared(this.kind, address);
+    if (kind.kind !== "list" && kind.kind !== "tree") return;
+    const contained = new Fold(kind.item).contained;
+    const items = contained.length === 0 ? undefined : this.#standing(address);
+    if (!Array.isArray(items)) return;
+    for (const each of items) {
+      const id = valueField(each, "_id");
+      if (typeof id !== "string") continue;
+      for (const path of contained) {
+        const inner = [...address, `$${id}`, ...path];
+        this.#part(inner);
+        this.#nested(inner);
+      }
+    }
   }
 
   /** {@link Composed} */
@@ -322,7 +428,7 @@ export class Field {
     const first = container.router.first;
     const head =
       first === undefined || !container.holds(first, "chunk") ? undefined : container.bytes(first);
-    const shelved = nested.map((part) => {
+    const shelved = this.#listed(nested).map((part) => {
       const shelves = part.container.shelves;
       return {
         address: [...part.address],
@@ -333,6 +439,18 @@ export class Field {
     const state = new State(container.routed(), container.shelves, head, shelved);
     if (head === undefined || state.encode().length <= LIMITS.documentBytes / 2) return state;
     return new State(state.router, state.directory, undefined, shelved);
+  }
+
+  /** {@link Named} */
+  #listed(parts: readonly Part[]): Part[] {
+    return parts.filter((part) => part.status !== "unwritten");
+  }
+
+  /** {@link Composed} */
+  answered(whole: boolean): Part[] {
+    if (!whole) return this.#listed(this.parts);
+    this.born();
+    return this.parts;
   }
 
   get text(): boolean {
@@ -369,7 +487,10 @@ export class Field {
       throw new EmbeddedInvariantError("chunked: a control's state parts unstored");
     const state = State.decode(Parts.decode([{ chunk: control.state }, ...rest]));
     const opened = new Field(control, state, kind, store);
-    if (row.kind === "value") opened.digest(row.value, row.digest);
+    if (row.kind === "value") {
+      opened.#row = row.stored ?? row.value;
+      opened.digest(row.value, row.digest);
+    }
     return opened;
   }
 
@@ -685,6 +806,14 @@ export class Field {
           yield* this.#mapping(part, incOf(entry.run));
   }
 
+  /** {@link Composed} */
+  held(edits: readonly Edited[], own: number): Edited[] {
+    return edits.filter((edited) => {
+      const address = Fold.named(edited.address, [own]) ?? edited.address;
+      return housed(address) === undefined || this.#parts.get(named(address))?.status === "stored";
+    });
+  }
+
   async knows(edits: readonly Edited[], own: number): Promise<boolean> {
     for (const edited of edits) {
       const address = Fold.named(edited.address, [own]) ?? edited.address;
@@ -709,7 +838,7 @@ export class Field {
   *#ahead(wanted?: ReadonlySet<string>): Asked<void> {
     if (this.#first !== undefined) return;
     const items = [...this.#parts]
-      .filter(([, part]) => part.container.housed !== undefined)
+      .filter(([, part]) => part.container.housed !== undefined && part.status === "stored")
       .sort(([a], [b]) => compare(a, b));
     const runs: Address[][] = [];
     let open: Address[] | undefined;
@@ -737,11 +866,7 @@ export class Field {
   /** {@link Composed} */
   get #views(): Views {
     return {
-      view: (address) =>
-        this.#parts.get(named(address))?.view ??
-        (housed(address) === undefined
-          ? this.#part(address).view
-          : Fold.empty(declared(this.kind, address), this.control.floor)),
+      view: (address) => this.#part(address).view,
     };
   }
 
@@ -893,7 +1018,9 @@ export class Field {
   *#keeping(adoption: Adoption): Asked<void> {
     this.#ties.set(adoption.index, adoption.writer.tie);
     const submitted = [{ edits: adoption.edits, own: adoption.index, judge: "none" as const }];
-    yield* this.#loading(() => this.#write(submitted));
+    // docs/spec/fields/merge.yaml, Born
+    const born = this.#first !== undefined && this.#chain.length === 0;
+    yield* this.#loading(() => this.#write(submitted, undefined, born));
     this.#chain.push(adoption);
   }
 
@@ -1060,8 +1187,19 @@ export class Field {
     return await this.#loaded(() => this.#write(submitted, version));
   }
 
+  /** {@link Composed} */
+  #put(part: Part, ids: readonly ItemId[]): void {
+    const kind = part.container.kind;
+    if (kind.kind !== "list" && kind.kind !== "tree") return;
+    for (const path of new Fold(kind.item).contained)
+      for (const id of ids) {
+        const address = [...part.address, Fold.segment(id), ...path];
+        this.#puts.set(named(address), address);
+      }
+  }
+
   /** {@link Paged} */
-  #write(submitted: readonly Submitted[], version?: number): Recorded[] {
+  #write(submitted: readonly Submitted[], version?: number, born = false): Recorded[] {
     if (this.#pending !== undefined)
       throw new EmbeddedInvariantError("chunked: a record past a finish not yet written");
     const reached = new Set<Part>();
@@ -1081,7 +1219,21 @@ export class Field {
           );
           const holders = this.#within(part);
           if (ops.length > 0) reached.add(part);
+          if (ops.length > 0 && !born) {
+            if (part.status === "unwritten") part.status = "laid";
+            this.#put(
+              part,
+              ops.flatMap((each) => {
+                const op = each.kind === "ahead" ? each.op : each;
+                return op.kind === "put" || op.kind === "nest"
+                  ? op.items.map((item) => item.id.resolved([own]))
+                  : [];
+              }),
+            );
+          }
           for (const holder of holders) {
+            if (ops.length > 0 && !born && holder.part.status === "unwritten")
+              holder.part.status = "laid";
             reached.add(holder.part);
             if (holder.part.container.housed !== undefined)
               this.#named.add(named(holder.part.address));
@@ -1160,9 +1312,20 @@ export class Field {
     if (pending?.version !== version)
       throw new EmbeddedInvariantError("chunked: a finish computed at another version");
     this.#pending = undefined;
-    const written: Written[] = [];
+    for (const address of this.#puts.values()) {
+      const part = this.#part(address);
+      if (part.status === "unwritten") part.status = "laid";
+    }
+    this.#puts.clear();
+    const written: (Written & { readonly part: Part })[] = [];
     for (const part of this.#parts.values())
-      written.push({ address: part.address, folded: part.finish(), container: part.container });
+      written.push({
+        part,
+        address: part.address,
+        folded: part.finish(),
+        container: part.container,
+        laid: part.status === "laid",
+      });
     // docs/spec/fields/log.yaml, Reseeded
     this.next = written.reduce(
       (top, { container }) =>
@@ -1170,9 +1333,11 @@ export class Field {
       pending.next,
     );
     yield* this.#loading(() => this.#dropped());
-    return written.filter(
-      (each) => this.#parts.get(named(each.address))?.container === each.container,
+    const stood = written.filter(
+      ({ part }) => this.#parts.get(named(part.address)) === part && part.status !== "unwritten",
     );
+    for (const { part } of stood) part.status = "stored";
+    return stood.map(({ part: _, ...each }) => each);
   }
 
   /** {@link Composed} */
@@ -1197,7 +1362,7 @@ export class Field {
     });
     for (const [name, part] of gone) {
       this.#parts.delete(name);
-      this.#gone.push(part);
+      if (part.status === "stored") this.#gone.push(part);
     }
     this.#named.clear();
     this.#fallen.clear();

@@ -160,7 +160,8 @@ export class Answers {
     const nested: Nested[] = [];
     const shipped = !raw && !sameVersion(version, control.version);
     const mapped = !shipped || first !== undefined ? [] : await this.reads.maps(field, since);
-    const [root, ...parts] = held.parts.map((part) => part.container);
+    const carried = held.answered(shipped && since === -1);
+    const [root, ...parts] = carried.map((part) => part.container);
     if (root === undefined) throw new EmbeddedInvariantError("chunked: a field with no root");
     for (const [at, container] of [root, ...parts].entries()) {
       const item = container.housed !== undefined;
@@ -168,7 +169,7 @@ export class Answers {
       if (at > 0) {
         const shelves = container.shelves;
         nested.push({
-          address: held.parts[at]?.address ?? [],
+          address: carried[at]?.address ?? [],
           router: container.routed(),
           ...(shelves === undefined ? {} : { directory: shelves }),
           ...(item
