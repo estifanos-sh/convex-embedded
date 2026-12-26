@@ -33,6 +33,8 @@ import type { Kind } from "./model";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import { type Metered, System } from "./system";
 import { Versions } from "./store";
+import { Deployment } from "./deployment";
+import { Lineage } from "../../src/component/sequenced/lineage";
 import { Meter as Budget } from "../../src/component/meter";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Capture } from "../../src/server/capture";
@@ -1336,6 +1338,47 @@ export class Growth {
     return { failed: failed.length + (red ? 1 : 0) };
   }
 
+  /** docs/spec/fields/kinds.yaml, Diff */
+  static async covered(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const [table, name, rowId] = ["notes", "body", "notes:1"];
+    const kind = { kind: "text" } as const;
+    const store = new Versions();
+    const deployment = new Deployment(store, table, [name], kind);
+    const base = ["a", "b", "c", "d"].map((each) => each.repeat(2500)).join("");
+    const emptied = base.slice(0, 2500) + base.slice(5000);
+    const edited = `${emptied.slice(0, 2498)}A${emptied.slice(2499, 2501)}B${emptied.slice(5101)}`;
+    let value: Value = "";
+    let entry: unknown;
+    let red = false;
+    for (const written of [base, emptied, edited]) {
+      const out: unknown = await store.write(
+        async (ctx) =>
+          await deployment.hosted(ctx, store.now, {
+            field: Lineage.ref(table, rowId, name),
+            table,
+            rowId,
+            name,
+            kind,
+            value,
+            rest: 0,
+            ...(entry === undefined ? {} : { entry }),
+            written,
+            framed: { row: { table, id: rowId }, base: 0, versions: 0, stored: 0 },
+          }),
+      );
+      const folded: unknown = Reflect.get(Object(out), "folded");
+      const shown: unknown = Reflect.get(Object(folded), "value");
+      red ||= shown !== undefined && shown !== written;
+      value = written;
+      if (Reflect.get(Object(folded), "entered") === true)
+        entry = Reflect.get(Object(folded), "version");
+    }
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a write on both sides of an emptied chunk renders what it wrote`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
   /** docs/spec/sync/push.yaml, Batch: {@link Replay.several}. */
   static async several(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const failed = await new Replay(SEED).several();
@@ -2252,6 +2295,7 @@ export class Growth {
       const stamped = await Growth.stamped(print);
       reds += stamped.failed;
       reds += (await Growth.marked(print)).failed;
+      reds += (await Growth.covered(print)).failed;
       reds += (await Growth.several(print)).failed;
       reds += (await Growth.gapped(print)).failed;
       reds += (await Growth.stamping(print)).failed;

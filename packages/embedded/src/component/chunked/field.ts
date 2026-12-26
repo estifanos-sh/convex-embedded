@@ -1201,7 +1201,9 @@ export class Field {
         windows[windows.length - 1] = {
           entries: [
             ...last.entries,
-            ...covering.entries.filter((entry) => entry.at > (last.entries.at(-1)?.at ?? -1)),
+            ...covering.entries.filter(
+              (entry) => !last.entries.some((held) => held.inc === entry.inc),
+            ),
           ],
           past: covering.past,
           hunks: [...last.hunks, hunk],
