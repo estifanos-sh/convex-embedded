@@ -5,7 +5,6 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { stateRefused } from "../contract/wire";
 import { Contract } from "./contract";
-import { Secret } from "./sequenced/secret";
 import { Reserved } from "./reserved";
 import { query, type QueryCtx } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
@@ -21,7 +20,7 @@ import { Meter } from "./meter";
 import { memberValidator, nextValidator, statusAnswerValidator } from "./status";
 import type { Indexed, Moved, Status } from "../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Abreast, Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Abreast } from "../../../../docs/spec/sync/pages.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -85,7 +84,7 @@ type Abreasted = Infer<ReturnType<typeof abreastValidator>>;
 /** {@link Abreast} */
 const RETURNED = LIMITS.functionResultBytes - LIMITS.documentBytes;
 
-/** {@link Abreast}, {@link Sealed} */
+/** {@link Abreast} */
 export const abreast = query({
   get args() {
     return {
@@ -106,7 +105,7 @@ export const abreast = query({
     };
   },
   get returns() {
-    return v.object({ mac: v.bytes(), texts: v.array(abreastValidator()) });
+    return v.array(abreastValidator());
   },
   handler: async (ctx, { writer, members, texts }) => {
     const contract = await Contract.open(ctx.db);
@@ -160,7 +159,7 @@ export const abreast = query({
       out.push(answer ?? { kind: "left", room: brought ? "passed" : "limit" });
       brought ||= answer?.kind === "started";
     }
-    return { ...Secret.keys(contract.row), texts: out };
+    return out;
   },
 });
 

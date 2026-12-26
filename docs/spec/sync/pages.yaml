@@ -50,8 +50,7 @@ Watch:
     not touch. A page's one query is its open, and each of its runs is
     the page's query's own run, whole, in the read's
     transaction, in addition to the one crossing a read makes where its answer needs the component
-    (Sealed). That crossing is the price of the secret staying in the component, paid once a call
-    that uses it. So a page's watch is its open (its query's read, kind `open`, Transport), whose
+    (Sealed). So a page's watch is its open (its query's read, kind `open`, Transport), whose
     arguments are its query's own and name nothing of the device: no answer changes them, so a
     device subscribes a page once, with its open, and Convex runs it again only when a document or
     range its run read changes, never adding or removing a subscription for a change or an answer
@@ -114,7 +113,7 @@ Caller:
     answer and a nested throw each say whether they observed it: a watch of a page that observes
     none is one run for every caller watching its span, and any other is one
     run a caller. A plain call of a replicated query (a Convex client's, or any function's
-    `runQuery`) answers its handler's value alone, reading no secret.
+    `runQuery`) answers its handler's value alone.
   from: [principles.Cost, principles.Authorization]
   source:
     - name: Convex query cache
@@ -136,10 +135,7 @@ Sealed:
     calls the component for itself at most once, past its run, and only where its answer brings a held field's chunks (Abreast) or holds a stored file's URL, what its run returned deciding and never an option or a
     size of its own. Any other page is plain: it reads the application's rows and the pairs of ids their
     lineages name, none of which a reset clears (sync/reset.md, Kept), so it answers whatever the
-    stamp says, as plain Convex does (`lean/Embedded/Plain.lean`, `whole`, `through`). So a
-    deployment holding no secret
-    refuses a read that needs it itself, never a page of it, and its identity read answers `reset`,
-    whose `reset` makes the secret. A device-only query's cursors are the device's: they
+    stamp says, as plain Convex does (`lean/Embedded/Plain.lean`, `whole`, `through`). A device-only query's cursors are the device's: they
     never leave the device and name only rows it holds, and Convex's cursor is opaque to the
     application by its format, which the device's keeps (queries/pagination.yaml, Cursors).
   from: [Stateless, Caller, principles.Authorization, principles.Convex]

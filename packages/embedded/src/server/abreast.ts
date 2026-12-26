@@ -1,4 +1,9 @@
-import type { FunctionArgs, FunctionReturnType } from "convex/server";
+import type {
+  FunctionArgs,
+  FunctionReturnType,
+  GenericDataModel,
+  GenericQueryCtx,
+} from "convex/server";
 
 import { digest as digested, sameVersion, type Version } from "../component/chunked/version";
 import { LIMITS } from "../lib/limits";
@@ -10,7 +15,6 @@ import { fieldValue } from "../schema/field";
 import { emptyValue } from "../sequence/schema";
 import type { namedValidator } from "../lib/read";
 import { Veiled } from "./veiled";
-import type { Bounds } from "./bounds";
 import type { EmbeddedComponent } from "./define";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
@@ -20,7 +24,7 @@ import type { Abreast as Rule } from "../../../../docs/spec/sync/pages.yaml";
 type Texts = EmbeddedComponent["chunks"]["abreast"];
 type Asked = FunctionArgs<Texts>["texts"][number];
 
-type Read = FunctionReturnType<Texts>["texts"][number];
+type Read = FunctionReturnType<Texts>[number];
 type Unstarted = Extract<Read, { kind: "unstarted" }>;
 
 type Named = Infer<ReturnType<typeof namedValidator>>;
@@ -42,7 +46,7 @@ const ARGUED = LIMITS.functionArgumentBytes - LIMITS.documentBytes;
 export class Abreast {
   constructor(
     private readonly installation: Installation,
-    private readonly bounds: Bounds,
+    private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
   ) {}
 
   /** {@link Rule} */
@@ -112,7 +116,7 @@ export class Abreast {
         sent.push({ ...text, row });
       }
     }
-    const answers = await this.bounds.abreast(this.installation.component.chunks.abreast, {
+    const answers = await this.ctx.runQuery(this.installation.component.chunks.abreast, {
       ...writers,
       texts: sent,
     });

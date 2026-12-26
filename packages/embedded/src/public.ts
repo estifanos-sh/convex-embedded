@@ -7,15 +7,9 @@ export type {
   EmbeddedSpan,
   EmbeddedSpanAttributes,
   EmbeddedSpanEvent,
-  EmbeddedSpanFailure,
   Watch,
 } from "./client/client";
-export type {
-  EmbeddedCallRevision,
-  EmbeddedNotice,
-  EmbeddedRevision,
-  EmbeddedRowRevision,
-} from "./contract/revision";
+export type { EmbeddedNotice, EmbeddedRevision, EmbeddedRowRevision } from "./contract/revision";
 export type {
   EmbeddedConnectionError,
   PausedState,

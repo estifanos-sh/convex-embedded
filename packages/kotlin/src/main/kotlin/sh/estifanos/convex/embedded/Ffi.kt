@@ -83,14 +83,14 @@ internal interface TypedSubscriber {
 }
 
 /// docs/spec/runtime/kotlin.yaml, Shape
-object NoPointer
+internal object NoPointer
 
 interface SubscriptionHandleInterface {
     fun cancel()
 }
 
 /// docs/spec/runtime/kotlin.yaml, Shape, Subscribed
-open class SubscriptionHandle(@Suppress("UNUSED_PARAMETER") noPointer: NoPointer) :
+open class SubscriptionHandle internal constructor(@Suppress("UNUSED_PARAMETER") noPointer: NoPointer) :
     SubscriptionHandleInterface {
     override fun cancel() {}
 }

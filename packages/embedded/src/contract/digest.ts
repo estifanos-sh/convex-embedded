@@ -237,12 +237,6 @@ export const DIGEST_DECLARATION = {
     link: true,
     about: "The prefix a writer mints its row ids under.",
   },
-  mac: {
-    path: "identity/mac",
-    hash: "hmac",
-    link: false,
-    about: "The key a read's chunks are sealed under.",
-  },
   directory: {
     path: "sync/directory",
     hash: "sha256",

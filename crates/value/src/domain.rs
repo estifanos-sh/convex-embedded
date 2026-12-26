@@ -182,8 +182,6 @@ impl Keyed {
     pub const DEVICE_ENTROPY: Self = Self::new(b"convex-embedded/device/entropy\0");
     /// The sealed base a replay's prepare hands its commit (protocol 4.2).
     pub const BASE_TOKEN: Self = Self::new(b"convex-embedded/ledger/base-token\0");
-    /// The key a read's chunks are sealed under.
-    pub const MAC: Self = Self::new(b"convex-embedded/identity/mac\0");
     /// A draw of the sealing stream.
     pub const SEAL_DRAW: Self = Self::new(b"convex-embedded/seal/draw\0");
     /// The sealing stream's next secret, which replaces the one it is keyed by.
@@ -194,7 +192,6 @@ impl Keyed {
     pub const ALL: &[(&str, Self)] = &[
         ("DEVICE_ENTROPY", Self::DEVICE_ENTROPY),
         ("BASE_TOKEN", Self::BASE_TOKEN),
-        ("MAC", Self::MAC),
         ("SEAL_DRAW", Self::SEAL_DRAW),
         ("SEAL_RATCHET", Self::SEAL_RATCHET),
     ];

@@ -104,7 +104,6 @@ import type * as sequenced_mentions from "../sequenced/mentions.js";
 import type * as sequenced_receipts from "../sequenced/receipts.js";
 import type * as sequenced_replicas from "../sequenced/replicas.js";
 import type * as sequenced_resumed from "../sequenced/resumed.js";
-import type * as sequenced_secret from "../sequenced/secret.js";
 import type * as sequenced_skips from "../sequenced/skips.js";
 import type * as sequenced_taken from "../sequenced/taken.js";
 import type * as server from "../server.js";
@@ -227,7 +226,6 @@ const fullApi: ApiFromModules<{
   "sequenced/receipts": typeof sequenced_receipts;
   "sequenced/replicas": typeof sequenced_replicas;
   "sequenced/resumed": typeof sequenced_resumed;
-  "sequenced/secret": typeof sequenced_secret;
   "sequenced/skips": typeof sequenced_skips;
   "sequenced/taken": typeof sequenced_taken;
   server: typeof server;

@@ -385,7 +385,6 @@ const samples = (): Record<string, "whole" | readonly Sample[]> => {
     "receipts.entries.held.corrections.correction": [Chunks.correction()],
     "receipts.entries.held.keyed.row": [Chunks.records()],
     "receipts.entries.keyed.row": [Chunks.records()],
-    "contracts.secret": "whole",
     "revisions.value": [Revisions.encoded(VALUE)],
     "chunkHeads.state": [Chunks.state()],
     "chunkHeads.folds": [Chunks.folds()],

@@ -14,7 +14,6 @@ export class Forwards {
     { epoch, ...forwarded }: ForwardAsk,
   ): Promise<Kept | null> {
     const answered = await ctx.runMutation(this.component.writes.cross, {
-      by: "forward",
       audiences: [],
       held: [],
       forwarded: { ...forwarded, ...(typeof epoch === "string" ? { epoch } : {}) },

@@ -60,11 +60,6 @@ const surface = (surface: Json): boolean => {
   if (Object.entries(ENDPOINTS).some(([name, value]) => surface.endpoints[name] !== value)) {
     return false;
   }
-  for (const variant of Object.values(surface.push) as Json[]) {
-    const fields: unknown[] = variant.fields;
-    if (!fields.every((field) => typeof field === "string")) return false;
-    if (new Set(fields).size !== fields.length) return false;
-  }
   if (surface.errors.length === 0) return false;
   if (!/^[a-z-]+:$/.test(String(surface.recordTag))) return false;
   return Object.keys(surface.endpoints).every((name) =>

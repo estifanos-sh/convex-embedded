@@ -89,13 +89,8 @@ Diverged:
 Rotated:
   rule: >-
     `contracts:rotate`, an internal component mutation an operator runs with
-    `npx convex run --component embedded contracts:rotate`, begins a new epoch and draws a fresh
-    secret, clearing nothing: every device meets another epoch at its next identity read (sync/reset.md,
-    Epoch), and a deployment cloned by import runs it to stop sharing the original's epoch and
-    secret, so no MAC or handle one minted is the other's. The secret is the stamp's, held
-    on the `contracts` row beside its epoch and read with it. An operator's `convex import
-    --replace` of `contracts` with a row
-    holding no secret leaves the stamp without one, the next stamp draws another, rotating it as
-    `contracts:rotate` does; a row holding a secret, a complete export's, keeps it, so a clone
-    imported whole runs `contracts:rotate` after its import.
+    `npx convex run --component embedded contracts:rotate`, begins a new epoch, clearing
+    nothing: every device meets another epoch at its next identity read (sync/reset.md,
+    Epoch), and a deployment cloned by import runs it to stop sharing the
+    original's epoch.
   from: [Diverged, principles.Authorization]

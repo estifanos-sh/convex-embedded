@@ -46,9 +46,11 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
                         double size, double op, double chunk);
   jsi::Value exportBlob(jsi::Runtime &rt, double handle, std::string key, double op, double size);
   jsi::Value close(jsi::Runtime &rt, double handle);
+#ifdef CONVEX_EMBEDDED_DIAGNOSTICS
   jsi::Object memory(jsi::Runtime &rt);
   void hold(jsi::Runtime &rt);
   void resume(jsi::Runtime &rt);
+#endif
 
  private:
   std::string named(const std::string &resolved);

@@ -85,6 +85,9 @@ const method = (path: string): string => path.split(".").at(-1) ?? path;
 const quote = (text: string): string => JSON.stringify(text).replaceAll("$", "\\$");
 const identifier = (name: string): string => (KEYWORDS.has(name) ? `\`${name}\`` : name);
 
+/** The wire types the Android library's own API answers, which it and what they hold stay public. */
+const PUBLIC = ["Paused", "KeysReport", "CallKind"];
+
 export class Kotlin {
   readonly binding: Exchange;
   readonly header: string;
@@ -124,10 +127,28 @@ export class Kotlin {
       .join(", ");
   }
 
-  declare(shape: Shape): string {
+  /** The names of {@link PUBLIC} and of every type one of them holds. */
+  private reached(): Set<string> {
+    const shapes = new Map(this.binding.shapes.map((shape) => [shape.name, shape]));
+    const found = new Set(PUBLIC);
+    const reach = (expression: Expression): void => {
+      if (expression.kind === "named") found.add(expression.name);
+      else if (expression.kind !== "scalar") reach(expression.wrapped);
+    };
+    for (const name of found) {
+      const shape = shapes.get(name);
+      if (shape?.kind === "struct") for (const [, held] of shape.fields) reach(held);
+      if (shape?.kind === "union")
+        for (const [, fields] of shape.variants) for (const [, held] of fields) reach(held);
+    }
+    return found;
+  }
+
+  declare(shape: Shape, open: boolean): string {
+    const access = open ? "" : "internal ";
     switch (shape.kind) {
       case "struct":
-        return `data class ${shape.name}(${this.parameters(shape.fields)})\n\n`;
+        return `${access}data class ${shape.name}(${this.parameters(shape.fields)})\n\n`;
       case "union": {
         const variants = shape.variants
           .map(([name, fields]) =>
@@ -136,14 +157,14 @@ export class Kotlin {
               : `  data class ${pascal(name)}(${this.parameters(fields)}) : ${shape.name}`,
           )
           .join("\n");
-        return `sealed interface ${shape.name} {\n${variants}\n}\n\n`;
+        return `${access}sealed interface ${shape.name} {\n${variants}\n}\n\n`;
       }
       default: {
         const entries = shape.values
           .map((value) => `  ${pascal(value)}(${quote(value)})`)
           .join(",\n");
         return (
-          `enum class ${shape.name}(val text: String) {\n${entries};\n\n` +
+          `${access}enum class ${shape.name}(val text: String) {\n${entries};\n\n` +
           `  companion object {\n    fun decode(text: String): ${shape.name}? = entries.firstOrNull { it.text == text }\n  }\n}\n\n`
         );
       }
@@ -319,7 +340,7 @@ export class Kotlin {
 
   receiver(receiver: string, operations: Operation[]): string {
     const bodies = operations.map((op) => this.implementation(op)).join("\n");
-    return `class ${pascal(receiver)}Calls internal constructor(private val transport: Transport) {\n${bodies}}\n\n`;
+    return `internal class ${pascal(receiver)}Calls internal constructor(private val transport: Transport) {\n${bodies}}\n\n`;
   }
 
   table(): string {
@@ -332,17 +353,18 @@ export class Kotlin {
     return (
       [...receivers].map(([name, ops]) => this.receiver(name, ops)).join("") +
       "/** The receiver table over any transport: each call encoded, sent, answered. */\n" +
-      `class Calls(private val transport: Transport) {\n${members}\n${bodies}}\n`
+      `internal class Calls(private val transport: Transport) {\n${members}\n${bodies}}\n`
     );
   }
 
   source(): string {
     const { shapes } = this.binding;
+    const open = this.reached();
     return indented(
       this.header +
         '@file:Suppress("ArrayInDataClass", "unused", "RedundantVisibilityModifier")\n\n' +
         "package sh.estifanos.convex.embedded.wire\n\n" +
-        shapes.map((shape) => this.declare(shape)).join("") +
+        shapes.map((shape) => this.declare(shape, open.has(shape.name))).join("") +
         shapes.map((shape) => this.codec(shape, true, true)).join("") +
         this.core() +
         this.requests() +

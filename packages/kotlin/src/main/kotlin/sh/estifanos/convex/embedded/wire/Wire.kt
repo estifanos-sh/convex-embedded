@@ -3,7 +3,7 @@
 
 package sh.estifanos.convex.embedded.wire
 
-sealed interface Scalar {
+internal sealed interface Scalar {
   data object Null : Scalar
   data object Undefined : Scalar
   data class Text(val value: String) : Scalar
@@ -14,12 +14,12 @@ sealed interface Scalar {
   data class Compound(val value: sh.estifanos.convex.embedded.wire.Value) : Scalar
 }
 
-sealed interface Bound {
+internal sealed interface Bound {
   data class Eq(val value: sh.estifanos.convex.embedded.wire.Scalar) : Bound
   data class Range(val lower: sh.estifanos.convex.embedded.wire.Scalar? = null, val lowerInclusive: Boolean = false, val upper: sh.estifanos.convex.embedded.wire.Scalar? = null, val upperInclusive: Boolean = false) : Bound
 }
 
-enum class Order(val text: String) {
+internal enum class Order(val text: String) {
   Asc("asc"),
   Desc("desc");
 
@@ -28,9 +28,9 @@ enum class Order(val text: String) {
   }
 }
 
-data class ReadSpec(val table: String, val order: sh.estifanos.convex.embedded.wire.Order, val index: String? = null, val bounds: List<sh.estifanos.convex.embedded.wire.Bound>? = null, val pageSize: Long? = null, val resumeAfterKey: List<sh.estifanos.convex.embedded.wire.Scalar>? = null)
+internal data class ReadSpec(val table: String, val order: sh.estifanos.convex.embedded.wire.Order, val index: String? = null, val bounds: List<sh.estifanos.convex.embedded.wire.Bound>? = null, val pageSize: Long? = null, val resumeAfterKey: List<sh.estifanos.convex.embedded.wire.Scalar>? = null)
 
-enum class IdState(val text: String) {
+internal enum class IdState(val text: String) {
   Local("local"),
   Mapped("mapped"),
   Deleted("deleted");
@@ -40,9 +40,9 @@ enum class IdState(val text: String) {
   }
 }
 
-data class IdMap(val table: String, val localId: String, val state: sh.estifanos.convex.embedded.wire.IdState, val createdTime: Long, val updatedTime: Long, val convexId: String? = null)
+internal data class IdMap(val table: String, val localId: String, val state: sh.estifanos.convex.embedded.wire.IdState, val createdTime: Long, val updatedTime: Long, val convexId: String? = null)
 
-enum class FunctionKind(val text: String) {
+internal enum class FunctionKind(val text: String) {
   Mutation("mutation"),
   Action("action");
 
@@ -51,7 +51,7 @@ enum class FunctionKind(val text: String) {
   }
 }
 
-enum class ScheduledState(val text: String) {
+internal enum class ScheduledState(val text: String) {
   Pending("pending"),
   InProgress("inProgress"),
   Complete("complete"),
@@ -63,11 +63,11 @@ enum class ScheduledState(val text: String) {
   }
 }
 
-data class ScheduledJob(val jobId: String, val kind: sh.estifanos.convex.embedded.wire.FunctionKind, val name: String, val args: sh.estifanos.convex.embedded.wire.Value, val dueTime: Long, val state: sh.estifanos.convex.embedded.wire.ScheduledState, val createdTime: Long, val updatedTime: Long, val error: String? = null)
+internal data class ScheduledJob(val jobId: String, val kind: sh.estifanos.convex.embedded.wire.FunctionKind, val name: String, val args: sh.estifanos.convex.embedded.wire.Value, val dueTime: Long, val state: sh.estifanos.convex.embedded.wire.ScheduledState, val createdTime: Long, val updatedTime: Long, val error: String? = null)
 
-data class Walk(val created: Boolean, val order: sh.estifanos.convex.embedded.wire.Order, val limit: Long, val time: Long? = null, val id: String? = null)
+internal data class Walk(val created: Boolean, val order: sh.estifanos.convex.embedded.wire.Order, val limit: Long, val time: Long? = null, val id: String? = null)
 
-sealed interface Read {
+internal sealed interface Read {
   data class Page(val spec: sh.estifanos.convex.embedded.wire.ReadSpec) : Read
   data class File(val storageId: String) : Read
   data class Uploads(val limit: Long, val after: String? = null) : Read
@@ -77,9 +77,9 @@ sealed interface Read {
   data object Functions : Read
 }
 
-data class ReadCounts(val reads: Long, val pages: Long, val decoded: Long, val operations: Long, val steps: Long, val hits: Long, val misses: Long, val rereads: Long)
+internal data class ReadCounts(val reads: Long, val pages: Long, val decoded: Long, val operations: Long, val steps: Long, val hits: Long, val misses: Long, val rereads: Long)
 
-sealed interface ReadAnswer {
+internal sealed interface ReadAnswer {
   data class Page(val docs: sh.estifanos.convex.embedded.wire.Value, val next: List<sh.estifanos.convex.embedded.wire.Scalar>? = null) : ReadAnswer
   data class Value(val value: sh.estifanos.convex.embedded.wire.Value? = null) : ReadAnswer
   data class Flag(val flag: Boolean) : ReadAnswer
@@ -91,11 +91,11 @@ sealed interface ReadAnswer {
   data class Failed(val failure: sh.estifanos.convex.embedded.wire.Failure) : ReadAnswer
 }
 
-data class IndexDef(val name: String, val fields: List<String>)
+internal data class IndexDef(val name: String, val fields: List<String>)
 
-data class VectorIndexDef(val name: String, val field: String, val dimensions: Long, val filters: List<String>, val staged: Boolean = false)
+internal data class VectorIndexDef(val name: String, val field: String, val dimensions: Long, val filters: List<String>, val staged: Boolean = false)
 
-enum class Placement(val text: String) {
+internal enum class Placement(val text: String) {
   Replicated("replicated"),
   Device("device");
 
@@ -104,7 +104,7 @@ enum class Placement(val text: String) {
   }
 }
 
-sealed interface MergeFieldDef {
+internal sealed interface MergeFieldDef {
   data class Text(val field: String, val optional: Boolean = false) : MergeFieldDef
   data class Rich(val field: String, val optional: Boolean = false) : MergeFieldDef
   data class Count(val field: String, val optional: Boolean = false) : MergeFieldDef
@@ -114,27 +114,27 @@ sealed interface MergeFieldDef {
   data class Set(val field: String, val member: sh.estifanos.convex.embedded.wire.Value, val optional: Boolean = false) : MergeFieldDef
 }
 
-data class SealedFieldDef(val field: String, val audience: String, val table: String, val validator: String)
+internal data class SealedFieldDef(val field: String, val audience: String, val table: String, val validator: String)
 
-data class ReadersDef(val field: String, val audience: String, val table: String, val verified: Boolean = false, val sealer: Boolean = false)
+internal data class ReadersDef(val field: String, val audience: String, val table: String, val verified: Boolean = false, val sealer: Boolean = false)
 
-data class AudienceDef(val field: String, val table: String)
+internal data class AudienceDef(val field: String, val table: String)
 
-data class KeyedDef(val field: String, val keyed: sh.estifanos.convex.embedded.wire.Value)
+internal data class KeyedDef(val field: String, val keyed: sh.estifanos.convex.embedded.wire.Value)
 
-data class TableDef(val name: String, val placement: sh.estifanos.convex.embedded.wire.Placement, val indexes: List<sh.estifanos.convex.embedded.wire.IndexDef>, val mergeFields: List<sh.estifanos.convex.embedded.wire.MergeFieldDef>? = null, val sealedFields: List<sh.estifanos.convex.embedded.wire.SealedFieldDef>? = null, val readers: sh.estifanos.convex.embedded.wire.ReadersDef? = null, val keyed: sh.estifanos.convex.embedded.wire.KeyedDef? = null, val audience: sh.estifanos.convex.embedded.wire.AudienceDef? = null, val scope: String? = null, val document: String? = null, val searchIndexes: List<String>? = null, val vectorIndexes: List<sh.estifanos.convex.embedded.wire.VectorIndexDef>? = null)
+internal data class TableDef(val name: String, val placement: sh.estifanos.convex.embedded.wire.Placement, val indexes: List<sh.estifanos.convex.embedded.wire.IndexDef>, val mergeFields: List<sh.estifanos.convex.embedded.wire.MergeFieldDef>? = null, val sealedFields: List<sh.estifanos.convex.embedded.wire.SealedFieldDef>? = null, val readers: sh.estifanos.convex.embedded.wire.ReadersDef? = null, val keyed: sh.estifanos.convex.embedded.wire.KeyedDef? = null, val audience: sh.estifanos.convex.embedded.wire.AudienceDef? = null, val scope: String? = null, val document: String? = null, val searchIndexes: List<String>? = null, val vectorIndexes: List<sh.estifanos.convex.embedded.wire.VectorIndexDef>? = null)
 
-data class Schema(val hash: String, val tables: List<sh.estifanos.convex.embedded.wire.TableDef>)
+internal data class Schema(val hash: String, val tables: List<sh.estifanos.convex.embedded.wire.TableDef>)
 
-data class IdentityState(val identityKey: String, val identity: sh.estifanos.convex.embedded.wire.Value? = null)
+internal data class IdentityState(val identityKey: String, val identity: sh.estifanos.convex.embedded.wire.Value? = null)
 
-data class FileMetadata(val storageId: String, val sha256: String, val size: Long, val updatedTime: Long, val contentType: String? = null, val createdTime: Long? = null)
+internal data class FileMetadata(val storageId: String, val sha256: String, val size: Long, val updatedTime: Long, val contentType: String? = null, val createdTime: Long? = null)
 
-data class FileStoreInput(val storageId: String, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val sha256: String? = null)
+internal data class FileStoreInput(val storageId: String, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val sha256: String? = null)
 
-data class Transfer(val op: Long, val size: Long, val chunk: Long, val contentType: String? = null)
+internal data class Transfer(val op: Long, val size: Long, val chunk: Long, val contentType: String? = null)
 
-enum class UploadState(val text: String) {
+internal enum class UploadState(val text: String) {
   Unclaimed("unclaimed"),
   Claimed("claimed");
 
@@ -143,26 +143,26 @@ enum class UploadState(val text: String) {
   }
 }
 
-data class PendingUpload(val localStorageId: String, val sha256: String, val size: Long, val state: sh.estifanos.convex.embedded.wire.UploadState, val createdTime: Long, val updatedTime: Long, val contentType: String? = null)
+internal data class PendingUpload(val localStorageId: String, val sha256: String, val size: Long, val state: sh.estifanos.convex.embedded.wire.UploadState, val createdTime: Long, val updatedTime: Long, val contentType: String? = null)
 
-data class RemoteOptions(val url: String, val schemaHash: String, val moduleGraphHash: String, val contractId: String, val label: String, val convexClientHeader: String? = null, val authRefreshTokenLeewaySeconds: Double? = null)
+internal data class RemoteOptions(val url: String, val schemaHash: String, val moduleGraphHash: String, val contractId: String, val label: String, val convexClientHeader: String? = null, val authRefreshTokenLeewaySeconds: Double? = null)
 
-data class Reroot(val table: String, val id: String, val revId: String)
+internal data class Reroot(val table: String, val id: String, val revId: String)
 
-data class WatchedDoc(val table: String, val id: String, val doc: sh.estifanos.convex.embedded.wire.Value? = null, val fields: List<String>? = null)
+internal data class WatchedDoc(val table: String, val id: String, val doc: sh.estifanos.convex.embedded.wire.Value? = null, val fields: List<String>? = null)
 
-data class WatchChange(val tables: List<String>, val rows: List<sh.estifanos.convex.embedded.wire.WatchedDoc>)
+internal data class WatchChange(val tables: List<String>, val rows: List<sh.estifanos.convex.embedded.wire.WatchedDoc>)
 
-sealed interface WatchEdit {
+internal sealed interface WatchEdit {
   data class Set(val path: List<String>) : WatchEdit
   data class Remove(val path: List<String>) : WatchEdit
   data class Splice(val path: List<String>, val at: Long, val cut: Long, val put: Long) : WatchEdit
   data class Text(val path: List<String>, val at: Long, val cut: Long, val put: String) : WatchEdit
 }
 
-data class Failure(val message: String, val code: String? = null, val refusal: String? = null, val name: String? = null, val data: sh.estifanos.convex.embedded.wire.Value? = null, val path: String? = null)
+internal data class Failure(val message: String, val code: String? = null, val refusal: String? = null, val name: String? = null, val data: sh.estifanos.convex.embedded.wire.Value? = null, val path: String? = null)
 
-enum class HostFailureKind(val text: String) {
+internal enum class HostFailureKind(val text: String) {
   Network("network"),
   Refused("refused"),
   Cancelled("cancelled"),
@@ -173,21 +173,21 @@ enum class HostFailureKind(val text: String) {
   }
 }
 
-data class HostFailure(val kind: sh.estifanos.convex.embedded.wire.HostFailureKind, val message: String)
+internal data class HostFailure(val kind: sh.estifanos.convex.embedded.wire.HostFailureKind, val message: String)
 
-data class PackFile(val file: String, val url: String)
+internal data class PackFile(val file: String, val url: String)
 
-data class QueryRefusal(val resultCacheKey: String, val message: String? = null, val code: String? = null, val refusal: String? = null, val data: sh.estifanos.convex.embedded.wire.Value? = null)
+internal data class QueryRefusal(val resultCacheKey: String, val message: String? = null, val code: String? = null, val refusal: String? = null, val data: sh.estifanos.convex.embedded.wire.Value? = null)
 
-sealed interface Stand {
+internal sealed interface Stand {
   data object Any : Stand
   data class Provider(val provider: Long) : Stand
   data class Partition(val key: String) : Stand
 }
 
-data class Cause(val message: String, val code: String? = null)
+internal data class Cause(val message: String, val code: String? = null)
 
-enum class Outcome(val text: String) {
+internal enum class Outcome(val text: String) {
   Applied("applied"),
   Rejected("rejected");
 
@@ -196,9 +196,9 @@ enum class Outcome(val text: String) {
   }
 }
 
-data class Settlement(val mutationId: String, val functionName: String, val outcome: sh.estifanos.convex.embedded.wire.Outcome, val retainedRevisions: List<sh.estifanos.convex.embedded.wire.Reroot>, val hostedMs: Double, val rows: Long, val code: String? = null, val refusal: String? = null, val cause: sh.estifanos.convex.embedded.wire.Cause? = null)
+internal data class Settlement(val mutationId: String, val functionName: String, val outcome: sh.estifanos.convex.embedded.wire.Outcome, val retainedRevisions: List<sh.estifanos.convex.embedded.wire.Reroot>, val hostedMs: Double, val rows: Long, val code: String? = null, val refusal: String? = null, val cause: sh.estifanos.convex.embedded.wire.Cause? = null)
 
-data class Backlog(val inflight: Long, val mutations: Long, val refused: Long, val scope: Long, val settlements: Long, val uploads: Long, val paused: sh.estifanos.convex.embedded.wire.Paused? = null)
+internal data class Backlog(val inflight: Long, val mutations: Long, val refused: Long, val scope: Long, val settlements: Long, val uploads: Long, val paused: sh.estifanos.convex.embedded.wire.Paused? = null)
 
 enum class Paused(val text: String) {
   Token("token"),
@@ -209,7 +209,7 @@ enum class Paused(val text: String) {
   }
 }
 
-enum class LogFunction(val text: String) {
+internal enum class LogFunction(val text: String) {
   Query("query"),
   Mutation("mutation"),
   Action("action");
@@ -219,9 +219,9 @@ enum class LogFunction(val text: String) {
   }
 }
 
-data class Logged(val function: sh.estifanos.convex.embedded.wire.LogFunction, val path: String, val lines: List<String>)
+internal data class Logged(val function: sh.estifanos.convex.embedded.wire.LogFunction, val path: String, val lines: List<String>)
 
-sealed interface TickEvent {
+internal sealed interface TickEvent {
   data class Result(val key: String) : TickEvent
   data class Refusal(val refusal: sh.estifanos.convex.embedded.wire.QueryRefusal) : TickEvent
   data class Revision(val reroot: sh.estifanos.convex.embedded.wire.Reroot, val cause: String) : TickEvent
@@ -230,29 +230,29 @@ sealed interface TickEvent {
   data class PushError(val cause: String) : TickEvent
 }
 
-data class PeersLink(val link: Long, val key: ByteArray, val dialed: Boolean, val state: String)
+internal data class PeersLink(val link: Long, val key: ByteArray, val dialed: Boolean, val state: String)
 
-data class PeersMember(val key: ByteArray, val v4: Long, val v6: Long, val relay: String? = null, val link: sh.estifanos.convex.embedded.wire.PeersLink? = null)
+internal data class PeersMember(val key: ByteArray, val v4: Long, val v6: Long, val relay: String? = null, val link: sh.estifanos.convex.embedded.wire.PeersLink? = null)
 
-data class PeersPlace(val account: Long, val device: Long)
+internal data class PeersPlace(val account: Long, val device: Long)
 
-data class PeersRoute(val held: Long, val heard: Long, val room: String, val member: sh.estifanos.convex.embedded.wire.PeersPlace, val link: Long? = null)
+internal data class PeersRoute(val held: Long, val heard: Long, val room: String, val member: sh.estifanos.convex.embedded.wire.PeersPlace, val link: Long? = null)
 
-data class PeersRemoval(val table: String, val row: String, val account: Long, val holders: Long)
+internal data class PeersRemoval(val table: String, val row: String, val account: Long, val holders: Long)
 
-data class PeersUser(val user: String, val held: Long, val heard: Long, val via: String? = null)
+internal data class PeersUser(val user: String, val held: Long, val heard: Long, val via: String? = null)
 
-data class PeersDevice(val user: String, val device: String)
+internal data class PeersDevice(val user: String, val device: String)
 
-data class PeersRoom(val audience: String, val members: List<sh.estifanos.convex.embedded.wire.PeersUser>, val convicted: List<sh.estifanos.convex.embedded.wire.PeersDevice>, val deepest: sh.estifanos.convex.embedded.wire.PeersDevice? = null)
+internal data class PeersRoom(val audience: String, val members: List<sh.estifanos.convex.embedded.wire.PeersUser>, val convicted: List<sh.estifanos.convex.embedded.wire.PeersDevice>, val deepest: sh.estifanos.convex.embedded.wire.PeersDevice? = null)
 
-data class PeersHead(val endpoint: Boolean, val relayed: Boolean, val links: Long, val members: List<sh.estifanos.convex.embedded.wire.PeersMember>, val strangers: List<sh.estifanos.convex.embedded.wire.PeersLink>, val key: ByteArray? = null, val relay: String? = null, val down: String? = null, val refused: String? = null)
+internal data class PeersHead(val endpoint: Boolean, val relayed: Boolean, val links: Long, val members: List<sh.estifanos.convex.embedded.wire.PeersMember>, val strangers: List<sh.estifanos.convex.embedded.wire.PeersLink>, val key: ByteArray? = null, val relay: String? = null, val down: String? = null, val refused: String? = null)
 
-data class PeersScope(val row: String, val table: String? = null)
+internal data class PeersScope(val row: String, val table: String? = null)
 
-data class PeersPart(val scope: sh.estifanos.convex.embedded.wire.PeersScope, val routes: List<sh.estifanos.convex.embedded.wire.PeersRoute>, val removals: List<sh.estifanos.convex.embedded.wire.PeersRemoval>, val room: sh.estifanos.convex.embedded.wire.PeersRoom? = null)
+internal data class PeersPart(val scope: sh.estifanos.convex.embedded.wire.PeersScope, val routes: List<sh.estifanos.convex.embedded.wire.PeersRoute>, val removals: List<sh.estifanos.convex.embedded.wire.PeersRemoval>, val room: sh.estifanos.convex.embedded.wire.PeersRoom? = null)
 
-sealed interface PeersReport {
+internal sealed interface PeersReport {
   data class Whole(val head: sh.estifanos.convex.embedded.wire.PeersHead, val parts: List<sh.estifanos.convex.embedded.wire.PeersPart>) : PeersReport
   data class Moved(val parts: List<sh.estifanos.convex.embedded.wire.PeersPart>, val left: List<sh.estifanos.convex.embedded.wire.PeersScope>, val head: sh.estifanos.convex.embedded.wire.PeersHead? = null) : PeersReport
 }
@@ -272,28 +272,28 @@ data class KeysRing(val principal: String, val length: Long, val generations: Lo
 
 data class KeysReport(val state: sh.estifanos.convex.embedded.wire.KeysState, val devices: List<sh.estifanos.convex.embedded.wire.KeysDevice>, val keyrings: List<sh.estifanos.convex.embedded.wire.KeysRing>, val waiting: Long, val withheld: Long, val forged: Long, val shape: Long, val unopened: Long)
 
-sealed interface SpanValue {
+internal sealed interface SpanValue {
   data class Text(val value: String) : SpanValue
   data class Number(val value: Double) : SpanValue
   data class Flag(val value: Boolean) : SpanValue
   data class Texts(val value: List<String>) : SpanValue
 }
 
-data class SpanAttribute(val key: String, val value: sh.estifanos.convex.embedded.wire.SpanValue)
+internal data class SpanAttribute(val key: String, val value: sh.estifanos.convex.embedded.wire.SpanValue)
 
-data class SpanEvent(val name: String, val at: Double, val attributes: List<sh.estifanos.convex.embedded.wire.SpanAttribute>)
+internal data class SpanEvent(val name: String, val at: Double, val attributes: List<sh.estifanos.convex.embedded.wire.SpanAttribute>)
 
-sealed interface SpanPhase {
+internal sealed interface SpanPhase {
   data object Open : SpanPhase
   data class Closed(val end: Double, val events: List<sh.estifanos.convex.embedded.wire.SpanEvent>) : SpanPhase
   data class Failed(val end: Double, val events: List<sh.estifanos.convex.embedded.wire.SpanEvent>, val failure: sh.estifanos.convex.embedded.wire.Failure) : SpanPhase
 }
 
-data class Span(val id: Long, val name: String, val start: Double, val attributes: List<sh.estifanos.convex.embedded.wire.SpanAttribute>, val phase: sh.estifanos.convex.embedded.wire.SpanPhase, val parent: Long? = null)
+internal data class Span(val id: Long, val name: String, val start: Double, val attributes: List<sh.estifanos.convex.embedded.wire.SpanAttribute>, val phase: sh.estifanos.convex.embedded.wire.SpanPhase, val parent: Long? = null)
 
-data class Tick(val tables: List<String>, val rowsChanged: Long, val events: List<sh.estifanos.convex.embedded.wire.TickEvent>, val rowsApplied: Long, val pullAttempted: Long, val pullChangesApplied: Long, val pullSnapshots: Long, val pullDiagnostics: Long, val pushAccepted: Long, val pushAttempted: Long, val pushRebases: Long, val pushFailed: Long, val pushed: Long, val received: Long, val sent: Long, val storeJobs: Long, val pushHostedMsMax: Double, val stale: Long, val pending: sh.estifanos.convex.embedded.wire.Backlog? = null)
+internal data class Tick(val tables: List<String>, val rowsChanged: Long, val events: List<sh.estifanos.convex.embedded.wire.TickEvent>, val rowsApplied: Long, val pullAttempted: Long, val pullChangesApplied: Long, val pullSnapshots: Long, val pullDiagnostics: Long, val pushAccepted: Long, val pushAttempted: Long, val pushRebases: Long, val pushFailed: Long, val pushed: Long, val received: Long, val sent: Long, val storeJobs: Long, val pushHostedMsMax: Double, val stale: Long, val pending: sh.estifanos.convex.embedded.wire.Backlog? = null)
 
-enum class ReplicationPhase(val text: String) {
+internal enum class ReplicationPhase(val text: String) {
   Unopened("unopened"),
   Online("online"),
   Offline("offline"),
@@ -305,7 +305,7 @@ enum class ReplicationPhase(val text: String) {
   }
 }
 
-enum class Upgrade(val text: String) {
+internal enum class Upgrade(val text: String) {
   Current("current"),
   Update("update"),
   Deploy("deploy"),
@@ -316,11 +316,11 @@ enum class Upgrade(val text: String) {
   }
 }
 
-data class Status(val phase: sh.estifanos.convex.embedded.wire.ReplicationPhase, val queued: Boolean, val isWebSocketConnected: Boolean, val hasInflightRequests: Boolean, val hasEverConnected: Boolean, val connectionCount: Long, val connectionRetries: Long, val inflightMutations: Long, val inflightActions: Long, val upgrade: sh.estifanos.convex.embedded.wire.Upgrade, val failure: sh.estifanos.convex.embedded.wire.Failure? = null, val timeOfOldestInflightRequest: Double? = null, val ended: sh.estifanos.convex.embedded.wire.Failure? = null, val paused: sh.estifanos.convex.embedded.wire.Paused? = null)
+internal data class Status(val phase: sh.estifanos.convex.embedded.wire.ReplicationPhase, val queued: Boolean, val isWebSocketConnected: Boolean, val hasInflightRequests: Boolean, val hasEverConnected: Boolean, val connectionCount: Long, val connectionRetries: Long, val inflightMutations: Long, val inflightActions: Long, val upgrade: sh.estifanos.convex.embedded.wire.Upgrade, val failure: sh.estifanos.convex.embedded.wire.Failure? = null, val timeOfOldestInflightRequest: Double? = null, val ended: sh.estifanos.convex.embedded.wire.Failure? = null, val paused: sh.estifanos.convex.embedded.wire.Paused? = null)
 
-data class Upload(val size: Long, val uploadUrl: String, val contentType: String? = null)
+internal data class Upload(val size: Long, val uploadUrl: String, val contentType: String? = null)
 
-data class UploadReply(val status: Long, val body: String)
+internal data class UploadReply(val status: Long, val body: String)
 
 enum class CallKind(val text: String) {
   Query("query"),
@@ -332,9 +332,9 @@ enum class CallKind(val text: String) {
   }
 }
 
-data class Replay(val mutationId: String, val owner: String, val carried: Boolean = false)
+internal data class Replay(val mutationId: String, val owner: String, val carried: Boolean = false)
 
-enum class Replays(val text: String) {
+internal enum class Replays(val text: String) {
   Safe("safe"),
   Mutation("mutation"),
   Unsafe("unsafe"),
@@ -347,9 +347,9 @@ enum class Replays(val text: String) {
   }
 }
 
-data class Carried(val kind: sh.estifanos.convex.embedded.wire.Replays, val sent: Boolean, val owner: String, val mutationId: String? = null, val fresh: Boolean = false)
+internal data class Carried(val kind: sh.estifanos.convex.embedded.wire.Replays, val sent: Boolean, val owner: String, val mutationId: String? = null, val fresh: Boolean = false)
 
-enum class Fate(val text: String) {
+internal enum class Fate(val text: String) {
   Run("run"),
   Receipt("receipt"),
   Done("done"),
@@ -362,7 +362,7 @@ enum class Fate(val text: String) {
   }
 }
 
-enum class Sourced(val text: String) {
+internal enum class Sourced(val text: String) {
   None("none"),
   Opening("opening"),
   Again("again");
@@ -372,20 +372,20 @@ enum class Sourced(val text: String) {
   }
 }
 
-sealed interface Reported {
+internal sealed interface Reported {
   data class Signed(val authenticated: Boolean) : Reported
   data class Account(val waits: Boolean) : Reported
 }
 
-data class CallRequest(val kind: sh.estifanos.convex.embedded.wire.CallKind, val name: String, val args: ByteArray, val stand: sh.estifanos.convex.embedded.wire.Stand, val internal: Boolean = false, val replay: sh.estifanos.convex.embedded.wire.Replay? = null, val job: String? = null, val landed: Long? = null)
+internal data class CallRequest(val kind: sh.estifanos.convex.embedded.wire.CallKind, val name: String, val args: ByteArray, val stand: sh.estifanos.convex.embedded.wire.Stand, val internal: Boolean = false, val replay: sh.estifanos.convex.embedded.wire.Replay? = null, val job: String? = null, val landed: Long? = null)
 
-data class Header(val name: String, val value: String)
+internal data class Header(val name: String, val value: String)
 
-data class FetchRequest(val url: String, val method: String, val headers: List<sh.estifanos.convex.embedded.wire.Header>, val body: ByteArray? = null)
+internal data class FetchRequest(val url: String, val method: String, val headers: List<sh.estifanos.convex.embedded.wire.Header>, val body: ByteArray? = null)
 
-data class FetchReply(val status: Long, val statusText: String, val headers: List<sh.estifanos.convex.embedded.wire.Header>, val body: ByteArray, val url: String)
+internal data class FetchReply(val status: Long, val statusText: String, val headers: List<sh.estifanos.convex.embedded.wire.Header>, val body: ByteArray, val url: String)
 
-sealed interface CoreInput {
+internal sealed interface CoreInput {
   data class Start(val call: Long, val options: sh.estifanos.convex.embedded.wire.RemoteOptions) : CoreInput
   data class Stop(val call: Long) : CoreInput
   data class Flush(val call: Long) : CoreInput
@@ -442,7 +442,7 @@ sealed interface CoreInput {
   data object Pressed : CoreInput
 }
 
-sealed interface CoreAnswer {
+internal sealed interface CoreAnswer {
   data object Done : CoreAnswer
   data class Fenced(val fence: String) : CoreAnswer
   data class Canceled(val canceled: Boolean) : CoreAnswer
@@ -457,7 +457,7 @@ sealed interface CoreAnswer {
   data class Failed(val failure: sh.estifanos.convex.embedded.wire.Failure) : CoreAnswer
 }
 
-sealed interface CoreEffect {
+internal sealed interface CoreEffect {
   data class Settle(val call: Long, val answer: sh.estifanos.convex.embedded.wire.CoreAnswer) : CoreEffect
   data class Connect(val socket: Long, val url: String, val convexClientHeader: String) : CoreEffect
   data class Send(val socket: Long, val message: String) : CoreEffect
@@ -3521,7 +3521,7 @@ internal fun requestTransferAppend(out: Writer, op: Long, piece: ByteArray) {
   out.bytes(piece)
 }
 
-class IdentityCalls internal constructor(private val transport: Transport) {
+internal class IdentityCalls internal constructor(private val transport: Transport) {
   suspend fun read(): sh.estifanos.convex.embedded.wire.IdentityState {
     val out = Writer()
     requestIdentityRead(out)
@@ -3529,7 +3529,7 @@ class IdentityCalls internal constructor(private val transport: Transport) {
   }
 }
 
-class IdCalls internal constructor(private val transport: Transport) {
+internal class IdCalls internal constructor(private val transport: Transport) {
   suspend fun read(table: String, localId: String): sh.estifanos.convex.embedded.wire.IdMap? {
     val out = Writer()
     requestIdRead(out, table, localId)
@@ -3549,7 +3549,7 @@ class IdCalls internal constructor(private val transport: Transport) {
   }
 }
 
-class BookCalls internal constructor(private val transport: Transport) {
+internal class BookCalls internal constructor(private val transport: Transport) {
   suspend fun read(key: ByteArray): ByteArray {
     val out = Writer()
     requestBookRead(out, key)
@@ -3557,7 +3557,7 @@ class BookCalls internal constructor(private val transport: Transport) {
   }
 }
 
-class TransferCalls internal constructor(private val transport: Transport) {
+internal class TransferCalls internal constructor(private val transport: Transport) {
   suspend fun chunk(op: Long, index: Long): ByteArray? {
     val out = Writer()
     requestTransferChunk(out, op, index)
@@ -3572,7 +3572,7 @@ class TransferCalls internal constructor(private val transport: Transport) {
 }
 
 /** The receiver table over any transport: each call encoded, sent, answered. */
-class Calls(private val transport: Transport) {
+internal class Calls(private val transport: Transport) {
   val identity = IdentityCalls(transport)
   val id = IdCalls(transport)
   val book = BookCalls(transport)

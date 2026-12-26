@@ -15,18 +15,10 @@ const { version } = JSON.parse(
 
 const component = new URL("./src/component/", import.meta.url);
 
-/** The builders `src/component/server.ts` exports, each registering a function. */
-const builders = [
-  ...readFileSync(new URL("server.ts", component), "utf8").matchAll(
-    /^export const (\w+): \w+Builder\b/gm,
-  ),
-].map(([, name]) => name);
-
-const registers = new RegExp(`^export const \\w+ = (?:${builders.join("|")})\\(`, "m");
-
 /**
  * The component's modules, each shipped as `.js`, the names Convex deploys its functions from: its
- * definition, its schema, and every module exporting a function a builder registers.
+ * definition, its schema, and every module registering a function. `server.ts` exports its builders
+ * as its only values, so a module importing a value from it registers one.
  */
 const COMPONENT = new Set([
   "component/convex.config",
@@ -36,31 +28,16 @@ const COMPONENT = new Set([
       (file) =>
         file.endsWith(".ts") &&
         !file.split(sep).includes("_generated") &&
-        registers.test(readFileSync(new URL(file, component), "utf8")),
+        [
+          ...readFileSync(new URL(file, component), "utf8").matchAll(
+            /^import \{([^}]*)\} from "(?:\.\.?\/)+server";/gm,
+          ),
+        ].some(([, names = ""]) =>
+          names.split(",").some((name) => name.trim() !== "" && !name.trim().startsWith("type ")),
+        ),
     )
     .map((file) => `component/${file.slice(0, -".ts".length).split(sep).join("/")}`),
 ]);
-
-/**
- * The component's modules a builder registers a function in that `COMPONENT` misses: `server.ts`
- * exports its builders as its only values, so a module importing a value from it registers one.
- */
-const unshipped = readdirSync(component, { recursive: true, encoding: "utf8" }).filter(
-  (file) =>
-    file.endsWith(".ts") &&
-    !COMPONENT.has(`component/${file.slice(0, -".ts".length).split(sep).join("/")}`) &&
-    [
-      ...readFileSync(new URL(file, component), "utf8").matchAll(
-        /^import \{([^}]*)\} from "(?:\.\.?\/)+server";/gm,
-      ),
-    ].some(([, names = ""]) =>
-      names.split(",").some((name) => name.trim() !== "" && !name.trim().startsWith("type ")),
-    ),
-);
-if (unshipped.length > 0)
-  throw new TypeError(
-    `component modules a builder registers functions in are not shipped: ${unshipped.join(", ")}`,
-  );
 
 const entry = {
   bundler: "src/bundler.ts",

@@ -1,34 +1,13 @@
 import { type GenericValidator, type Infer, v } from "convex/values";
 
-import { stateRefused } from "../contract/wire";
-import { Secret } from "./sequenced/secret";
-import { Contract } from "./contract";
 import { Roots, rootedValidator } from "./roots";
 import { Lineage, lineagedValidator } from "./sequenced/lineage";
 import { query, type QueryCtx } from "./server";
-import type { Priced, Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Priced } from "../../../../docs/spec/sync/pages.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Refused } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
-
-const keysValidator = () => v.object({ mac: v.bytes() });
-
-/** {@link Sealed}, {@link Refused}, {@link Priced} */
-export const page = query({
-  get args() {
-    return {};
-  },
-  get returns() {
-    return keysValidator();
-  },
-  handler: async (ctx) => {
-    const contract = await Contract.open(ctx.db);
-    if ((await contract.stance()) !== "current") throw stateRefused();
-    return Secret.keys(contract.row);
-  },
-});
 
 /** {@link Priced} */
 const listed = <Row extends GenericValidator, Answer extends GenericValidator>(

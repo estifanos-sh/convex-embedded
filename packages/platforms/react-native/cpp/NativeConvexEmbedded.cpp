@@ -509,7 +509,25 @@ NativeConvexEmbedded::NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoke
       platform_(std::move(platform)),
       pending_(std::make_shared<Unsettled>()),
       stores_(std::make_shared<Stores>()),
-      listeners_(std::make_shared<Listeners>()) {}
+      listeners_(std::make_shared<Listeners>()) {
+#ifdef CONVEX_EMBEDDED_DIAGNOSTICS
+  // docs/spec/runtime/native.yaml, Memory
+  methodMap_["memory"] = MethodMetadata{
+      0, [](jsi::Runtime &rt, TurboModule &self, const jsi::Value *, size_t) -> jsi::Value {
+        return static_cast<NativeConvexEmbedded &>(self).memory(rt);
+      }};
+  methodMap_["hold"] = MethodMetadata{
+      0, [](jsi::Runtime &rt, TurboModule &self, const jsi::Value *, size_t) -> jsi::Value {
+        static_cast<NativeConvexEmbedded &>(self).hold(rt);
+        return jsi::Value::undefined();
+      }};
+  methodMap_["resume"] = MethodMetadata{
+      0, [](jsi::Runtime &rt, TurboModule &self, const jsi::Value *, size_t) -> jsi::Value {
+        static_cast<NativeConvexEmbedded &>(self).resume(rt);
+        return jsi::Value::undefined();
+      }};
+#endif
+}
 
 // docs/spec/runtime/native.yaml, Leaked
 NativeConvexEmbedded::~NativeConvexEmbedded() {
@@ -779,19 +797,6 @@ jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {
 void NativeConvexEmbedded::hold(jsi::Runtime &) { cem_gate(true); }
 
 void NativeConvexEmbedded::resume(jsi::Runtime &) { cem_gate(false); }
-#else
-// docs/spec/runtime/native.yaml, Memory
-jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {
-  throw jsi::JSError(rt, "The diagnostics are not compiled into this build.");
-}
-
-void NativeConvexEmbedded::hold(jsi::Runtime &rt) {
-  throw jsi::JSError(rt, "The diagnostics are not compiled into this build.");
-}
-
-void NativeConvexEmbedded::resume(jsi::Runtime &rt) {
-  throw jsi::JSError(rt, "The diagnostics are not compiled into this build.");
-}
 #endif
 
 }  // namespace facebook::react

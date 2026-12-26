@@ -70,7 +70,7 @@ export class Read {
       const { message, ...typed } = missing;
       return { kind: "refused", refused: message, ...typed };
     }
-    const bounds = new Bounds(this.ctx, this.query.installation.component.rows.page);
+    const bounds = new Bounds();
     const syscalls = new Syscalls();
     syscalls.open();
     try {
@@ -82,7 +82,7 @@ export class Read {
         /** {@link Replaced} */
         return this.#refused((await new Meter(this.ctx).refuse(error)) ?? error);
       }
-      return await this.#answered(bounds, ran);
+      return await this.#answered(ran);
     } finally {
       syscalls.close();
     }
@@ -167,14 +167,14 @@ export class Read {
   }
 
   /** {@link Transport}, {@link Results} */
-  async #answered(bounds: Bounds, { text, withheld, beside, held }: Ran): Promise<ReadAnswer> {
+  async #answered({ text, withheld, beside, held }: Ran): Promise<ReadAnswer> {
     const { named } = this.request;
     let brought: Text[];
     try {
       brought =
         named === undefined
           ? []
-          : await new Abreast(this.query.installation, bounds).read(held, named);
+          : await new Abreast(this.query.installation, this.ctx).read(held, named);
     } catch (thrown) {
       const error = (await new Meter(this.ctx).refuse(thrown)) ?? thrown;
       const answer = Read.#withheld(error);

@@ -1,7 +1,6 @@
 import type {
   AdvancedRunQueryOptions,
   ArgsAndOptions,
-  FunctionArgs,
   FunctionReference,
   FunctionReference_future,
   FunctionReturnType,
@@ -9,26 +8,16 @@ import type {
   GenericQueryCtx,
 } from "convex/server";
 
-import type { EmbeddedComponent } from "./define";
 import { referencePath } from "./hosted";
 import { Principal } from "./principal";
 import { GET_SESSION, Session } from "./session";
-import type { Abreast, Caller, Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Caller } from "../../../../docs/spec/sync/pages.yaml";
 
-type Keys = EmbeddedComponent["rows"]["page"];
-type Texts = EmbeddedComponent["chunks"]["abreast"];
-
-/** {@link Sealed} */
+/** {@link Caller} */
 export class Bounds {
   readonly #users = new Map<string, string | undefined>();
   #sessioned = false;
-  #ring: Promise<FunctionReturnType<Keys>> | undefined;
   #observed = false;
-
-  constructor(
-    private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
-    private readonly keys: Keys,
-  ) {}
 
   /** {@link Caller} */
   observe<Ctx extends Pick<GenericQueryCtx<GenericDataModel>, "runQuery">>(ctx: Ctx): Ctx {
@@ -82,21 +71,5 @@ export class Bounds {
   ): Promise<Principal | undefined> {
     this.#observed = true;
     return await Principal.open(ctx, this.#users);
-  }
-
-  /** {@link Sealed} */
-  ring(): Promise<FunctionReturnType<Keys>> {
-    this.#ring ??= this.ctx.runQuery(this.keys, {});
-    return this.#ring;
-  }
-
-  /** {@link Abreast} */
-  async abreast(
-    texts: Texts,
-    asked: FunctionArgs<Texts>,
-  ): Promise<FunctionReturnType<Texts>["texts"]> {
-    const crossed = this.ctx.runQuery(texts, asked);
-    this.#ring ??= crossed;
-    return (await crossed).texts;
   }
 }

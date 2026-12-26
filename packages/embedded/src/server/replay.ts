@@ -58,7 +58,6 @@ type Matches = Matched["taken"];
 
 /** {@link Hold} */
 interface Crossed {
-  readonly by: "push";
   readonly push: PushedRecord;
   readonly audiences: Ran["audiences"];
   readonly held: HeldWrite[][];
@@ -241,7 +240,6 @@ export class Replay {
       fields: Paged.encode(fields),
     };
     const answered = await this.#cross(record, unbound, {
-      by: "push",
       push: crossed,
       audiences: ran.audiences,
       held: Paged.encode(hosted),

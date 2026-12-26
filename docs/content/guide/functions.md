@@ -59,7 +59,7 @@ Each module imports `replicated` and `revisions` from its generated builders,
 (`api.notes.list`, `internal.notes.archive`, `makeFunctionReference("notes:list")`; a computed
 reference such as `api.notes[name]` names every function of `notes`). A module that imports
 `convex/embedded.ts` or another module's generated builders fails the build. `convex/embedded.ts`
-exports the `push` and `pull` endpoints, over the whole manifest. The generated
+exports the `push` endpoint, over the whole manifest. The generated
 `convex/_embedded/local.ts` exports `local`, and an application with a
 [sealed field](../features/sealed-fields.md) also gets `convex/_embedded/keys.ts`, the device's own
 keys.

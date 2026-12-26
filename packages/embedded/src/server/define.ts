@@ -4,12 +4,10 @@ import { encodeAnalysis } from "../schema/analysis";
 import type { EmbeddedSchema, MergeField } from "../schema/define";
 import { decodeContexts, decodeStamp } from "../schema/stamp";
 import { Computed } from "./computed";
-import { Deployment } from "./deployment";
 import { Installation } from "./installation";
 import { Admit } from "./admit";
 import { Push } from "./push";
 import type { FunctionManifest } from "./query";
-import { Surface } from "./surface";
 import type { Drift } from "../../../../docs/engineering/size.yaml";
 
 export type EmbeddedComponent = ComponentApi<string | undefined>;
@@ -21,7 +19,7 @@ export type DefineEmbeddedOptions<Schema extends EmbeddedSchema> = {
   schema: Schema;
 };
 
-export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Surface<Schema> {
+export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   readonly push: Push["mutation"];
   readonly admit: Admit["query"];
   // docs/engineering/size.yaml, Drift
@@ -40,7 +38,6 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
       schema: new Computed(options.schema),
       contexts: decodeContexts(options.manifest),
     });
-    super(installation, new Deployment());
     this.push = new Push(installation).mutation;
     this.admit = new Admit(installation).query;
     for (const endpoint of [this.push, this.admit])

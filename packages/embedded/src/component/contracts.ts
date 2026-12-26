@@ -3,13 +3,11 @@ import { type Infer, v } from "convex/values";
 import { handlesValidator } from "./handles";
 import { Ancestry } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
-import { Secret } from "./sequenced/secret";
 import { Stamp } from "./stamp";
 import { Contract } from "./contract";
 import { Writer } from "../sequence/writer";
 import { mutation, query, type QueryCtx, step } from "./server";
 import type { Diverged, Rotated } from "../../../../docs/spec/sync/drift.yaml";
-import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Ended, Epoch, Folded, Ids, Minted } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
@@ -19,17 +17,15 @@ const standingValidator = v.union(
   v.literal("reset"),
   v.literal("stalled"),
   v.literal("stale"),
-  v.literal("unsealed"),
 );
 
-/** docs/spec/sync/reset.md, Stamp; {@link Sealed} */
+/** docs/spec/sync/reset.md, Stamp */
 async function standing(db: QueryCtx["db"]): Promise<Infer<typeof standingValidator>> {
   const stamped = await new Stamp(db).read();
-  if (stamped === "current") return (await Secret.find(db)) === undefined ? "unsealed" : stamped;
   return stamped === "reset" && (await Stamp.stalled(db)) ? "stalled" : stamped;
 }
 
-/** {@link Sealed} {@link Epoch} {@link Diverged} */
+/** {@link Epoch} {@link Diverged} */
 export const identity = query({
   get args() {
     return {
@@ -137,6 +133,5 @@ export const rotate = step({
   },
   handler: async (ctx) => {
     await Stamp.next(ctx);
-    await Secret.rotate(ctx.db);
   },
 });

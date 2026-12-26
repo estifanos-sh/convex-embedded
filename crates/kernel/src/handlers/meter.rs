@@ -115,8 +115,6 @@ const SCHEDULED: &str = "_modules/scheduled";
 const LINEAGES: &str = "_component/embedded/fields:lineages";
 /// docs/spec/runtime/dispatch.yaml, Foreseen
 const NAMED: &str = "_component/embedded/fields:named";
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-const COLLECT: &str = "_component/embedded/fields:collect";
 
 const OVER_LIMIT_HELP: &str = "Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.";
 
@@ -1386,10 +1384,8 @@ impl Meter {
         }
         frame.pass_rows += 1;
         frame.pass_bytes += entry;
-        let load = self.lookup(COLLECT);
         self.guarded(self.fields)?;
         self.predict(&[
-            (Metric::DatabaseQueries, load),
             (Metric::DocumentsWritten, first),
             (
                 Metric::BytesWritten,

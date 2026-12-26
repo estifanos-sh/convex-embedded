@@ -120,15 +120,14 @@ fields; the component runs its field log as WebAssembly and still ports the chun
 `packages/embedded/src/sequence`
 ([sequence](./crates/sequence.md)).
 
-**The deployment.** The application exports `push` and `pull` from `defineEmbedded`
+**The deployment.** The application exports `push` from `defineEmbedded`
 (`packages/embedded/src/server`) in `convex/embedded.ts`. `push` replays a device's mutations,
 each through its generated transport in a nested `ctx.runMutation`, the application's own handler
-under its own name; `pull` answers the device's reads, each page of a query run through the same
-transport. A page holds no state on the deployment: its watch is one standing Convex query of its
+under its own name; each page of a query is read through the query's generated read. A page holds no state on the deployment: its watch is one standing Convex query of its
 span that names no device, so every device holding the same rows of a span shares one subscription
 (`docs/spec/sync/pages.yaml`, Watch, Stateless). The Convex component in
 `packages/embedded/src/component` holds the protocol's state: each collaborative field's log or
-chunks, the replicas' admissions and receipts, revisions, uploads, the deployment's secret and
+chunks, the replicas' admissions and receipts, revisions, uploads, the deployment's
 contract, the keyrings of sealed fields, and the directory of devices that share a session
 ([the TypeScript package](./packages.md)).
 

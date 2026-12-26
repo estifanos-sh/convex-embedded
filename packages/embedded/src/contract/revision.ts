@@ -100,6 +100,3 @@ export type EmbeddedRowRevision = Infer<typeof revisionRowValidator>;
 
 /** {@link Validators} */
 export type EmbeddedNotice = Infer<typeof revisionNoticeValidator>;
-
-/** {@link Validators} */
-export type EmbeddedCallRevision = Infer<typeof revisionCallValidator>;

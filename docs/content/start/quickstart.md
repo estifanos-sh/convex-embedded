@@ -142,8 +142,8 @@ const embedded = defineEmbedded({
 export const { push, admit } = embedded;
 ```
 
-Devices replicate through `embedded:push` and `embedded:pull`, so the module is
-`convex/embedded.ts` and exports `push` and `pull` under these names; a relay you run admits
+Devices replicate through `embedded:push`, so the module is
+`convex/embedded.ts` and exports `push` under this name; a relay you run admits
 devices through `embedded:admit` ([Running a relay](../features/peers.md#running-a-relay)). Its manifest
 names every function a device may run, which a device's write or page names; a page reads its
 query through the query's own generated read, `convex/_embedded/read/<module>.ts`.

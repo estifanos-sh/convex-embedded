@@ -20,16 +20,15 @@ clears.
 
 A component holding none of that state is current under any stamp, unless a stamp stands and it
 holds a keyring, which another contract filed until a reset files it again (Kept); its first
-mutation stamps it, and a stamp makes the deployment's secret, on its `contracts` row, where that
-row holds none (sync/pages.yaml, Sealed; sync/drift.yaml, Rotated). No keyring call is answered while the component is not current.
+mutation stamps it. No keyring call is answered while the component is not current.
 A page read before then finds it current by reading that it holds none, one read a cleared table,
 which no read but a write ends.
 
 ## Identity
 
 A refused call rolls back and so begins nothing: the identity read (`embedded:pull` `identity`)
-answers `reset` while the state is not current or the deployment holds no secret, whose `reset`
-stamps it (sync/pages.yaml, Sealed), and `stalled` once the job named beside the stamp (Job), a
+answers `reset` while the state is not current, whose `reset`
+stamps it, and `stalled` once the job named beside the stamp (Job), a
 slice or a step, has failed, been canceled, ended
 or gone, rerunning as that job's state moves. A device keeps the read
 subscribed whatever it answers, so each reset's begin and end reach it as the read's next answers,
@@ -106,7 +105,7 @@ rendered in them (fields/log.yaml, Rendered).
 It keeps each row's lineage, every keyring's log, which it files again (a row's keyring under its
 root's lineage, sync/keys.yaml, Hosted; a reaped head, whose
 log the reaper took, as it stands) before the next contract reads it, the revisions, the `contracts` row, whose epoch
-its end moves (Epoch) and which keeps the deployment's secret and the application's step (Minted), the index the latest reset
+its end moves (Epoch) and which keeps the application's step (Minted), the index the latest reset
 minted under (Ids), each field's kept clock (Ids) and the driver's row. It keeps what the deployment ran: each
 writer's admission, its counters, clock, identity and root, and its ancestry (mutations/admission.yaml,
 Counter, Bound), and each receipt's answers (mutations/admission.yaml, Resend), taking from them only
@@ -232,8 +231,8 @@ Until the reset ends, every device's call on that state (a page read that calls 
 push, a feed or snapshot, an upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this
 contract, writing nothing; a refused query reads the stamp, so its next run is the reset's end. A
 pull reads the stamp (its contract is the connection's, sync/contracts.yaml, Said): an open or its
-re-run reads it in the call that reads the keys its answer is sealed under, past its run, where its
-answer needs them (sync/pages.yaml, Sealed); a feed or a tail reads it in its own call. A device
+re-run reads it in the call that reads the component, past its run, where its
+answer needs it (sync/pages.yaml, Sealed); a feed or a tail reads it in its own call. A device
 needs the reset done: what it holds names state the reset clears. A plain page (sync/pages.yaml,
 Sealed) is no call on that state and answers through a reset: a reset writes the application's rows
 only where it mints a collaborative field's items (Minted), that field alone, with the version and

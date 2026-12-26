@@ -1,6 +1,4 @@
-import { ConvexError } from "convex/values";
-
-import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contract/wire";
+import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { first } from "./first";
 import type { Doc, QueryCtx } from "./server";
 import type { Stood } from "./stamp";
@@ -12,7 +10,7 @@ import type {
   Pushed,
   Stamp as StampLaw,
 } from "../../../../docs/spec/sync/reset.md";
-import type { Priced, Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Priced } from "../../../../docs/spec/sync/pages.yaml";
 
 export const CLEARED = [
   "chunkHeads",
@@ -57,15 +55,5 @@ export class Contract {
   ): Promise<boolean> {
     for (const table of CLEARED) if ((await db.query(table).first()) !== null) return false;
     return row === null || (await db.query("keyrings").first()) === null;
-  }
-
-  /** {@link Sealed} */
-  static unsealed(this: void): ConvexError<{ code: string; expected: string[]; message: string }> {
-    return new ConvexError({
-      code: EMBEDDED_PROTOCOL_MISMATCH,
-      expected: [CURRENT_WIRE_CONTRACT_ID],
-      message:
-        "The deployment holds no secret to seal a page's span under until a device's reset makes it.",
-    });
   }
 }

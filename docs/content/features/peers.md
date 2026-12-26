@@ -133,7 +133,7 @@ it lets a device connect only while your deployment's directory lists that devic
 drops the connection as soon as the directory stops listing it. Devices hold no relay token, and
 browsers need none either.
 
-1. Export `admit` beside `push` and `pull` in `convex/embedded.ts`:
+1. Export `admit` beside `push` in `convex/embedded.ts`:
 
    ```ts
    export const { push, admit } = embedded;

@@ -138,8 +138,8 @@ Origin:
 
 Memory:
   rule: >-
-    The module declares the diagnostics' three calls, which codegen binds in every build; on iOS
-    the memory they read is `task_info(TASK_VM_INFO)`'s `phys_footprint` and
+    A diagnostics build's module answers three calls more, `memory`, `hold` and `resume`, which the
+    spec codegen reads does not declare; on iOS the memory `memory` reads is `task_info(TASK_VM_INFO)`'s `phys_footprint` and
     `ledger_phys_footprint_peak`, what the system's memory limit acts on, or nothing when that call
     fails.
   from: [Module]

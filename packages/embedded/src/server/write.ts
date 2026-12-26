@@ -388,7 +388,6 @@ export class Write {
     const audiences = writer.cross();
     if (audiences.length === 0) return;
     const answered = await ctx.runMutation(this.installation.component.writes.cross, {
-      by: "hosted",
       audiences,
       held: [],
     });
@@ -402,9 +401,7 @@ export class Write {
       audiences.length + held.length + dropped.length + senders.length + attached.length;
     if (forwarded === undefined && written === 0) return;
     const crossing = {
-      ...(forwarded === undefined
-        ? { by: "hosted" as const }
-        : { by: "forward" as const, forwarded }),
+      ...(forwarded === undefined ? {} : { forwarded }),
       audiences,
       held: Paged.encode(held),
       ...(dropped.length === 0 ? {} : { dropped: Dropped.encode(dropped) }),

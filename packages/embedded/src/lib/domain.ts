@@ -202,8 +202,6 @@ export class Keyed {
   static readonly DEVICE_ENTROPY = new Keyed("convex-embedded/device/entropy");
   /** The sealed base a replay's prepare hands its commit (protocol 4.2). */
   static readonly BASE_TOKEN = new Keyed("convex-embedded/ledger/base-token");
-  /** The key a read's chunks are sealed under. */
-  static readonly MAC = new Keyed("convex-embedded/identity/mac");
   /** A draw of the sealing stream. */
   static readonly SEAL_DRAW = new Keyed("convex-embedded/seal/draw");
   /** The sealing stream's next secret, which replaces the one it is keyed by. */
@@ -214,7 +212,6 @@ export class Keyed {
   static readonly ALL: readonly (readonly [string, Keyed])[] = [
     ["DEVICE_ENTROPY", Keyed.DEVICE_ENTROPY],
     ["BASE_TOKEN", Keyed.BASE_TOKEN],
-    ["MAC", Keyed.MAC],
     ["SEAL_DRAW", Keyed.SEAL_DRAW],
     ["SEAL_RATCHET", Keyed.SEAL_RATCHET],
   ];

@@ -111,10 +111,10 @@ order of Convex's own runtime. The bundler compiles it into the pack's `shim` se
 
 ## The deployment side
 
-**`server/`.** `defineEmbedded` returns the builders (`replicated.query`,
-`replicated.internalQuery`, `replicated.mutation`, `replicated.internalMutation`), the revision
-helpers, and what the application exports from `convex/embedded.ts`: the two endpoints, `pull` (a
-query) and `push` (a mutation). A replicated function registers twice: as a plain Convex function,
+**`server/`.** `Module` holds a module's builders (`replicated.query`, `replicated.internalQuery`,
+`replicated.mutation`, `replicated.internalMutation`) and revision helpers, and `defineEmbedded`
+returns what the application exports from `convex/embedded.ts`: `push` (a mutation) and `admit` (a
+query). A replicated function registers twice: as a plain Convex function,
 whose `ctx.db` captures reads and renders collaborative fields, and as an internal transport that a
 device's records replay through and a page's reads run through. The generated
 `_embedded/transport/<module>.ts` in the application exports each transport (`Transports`, from
@@ -127,8 +127,7 @@ never loads the deployment's run of a batch.
 collaborative field's log: its records, merge and Head, placement and collection; `chunks.ts` and
 `chunked/` keep a held field as chunks. Beside them: admissions and receipts (`receipts.ts`,
 `replicas.ts`, `steps.ts`), uploads (`protocol.ts`), revisions (`rev.ts`), the deployment's
-secret, contract and resets (`contracts.ts`), the cursor-sealing keys a page's run reads
-(`rows.ts`), the peer directory (`directory.ts`), and the keyrings of sealed fields
+contract and resets (`contracts.ts`), the lineage and root reads a page's run makes (`rows.ts`), the peer directory (`directory.ts`), and the keyrings of sealed fields
 (`keyrings.ts`), which it stores and orders without reading. `component/local.ts` (the revision
 helpers' device side) and `server/device/` are the parts a device bundles.
 

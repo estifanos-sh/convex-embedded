@@ -55,7 +55,6 @@ export const cross = mutation({
   get args() {
     const ran = ranValidator().fields;
     return {
-      by: v.union(v.literal("hosted"), v.literal("forward"), v.literal("push")),
       /** {@link Hold} */
       push: v.optional(pushedValidator()),
       /** docs/spec/storage/outbox.md, Twice */
@@ -88,7 +87,7 @@ export const cross = mutation({
   },
   handler: async (
     ctx,
-    { by: _by, forwarded, push, ...written },
+    { forwarded, push, ...written },
   ): Promise<Infer<ReturnType<typeof crossedValidator>>> => {
     if (push !== undefined) return await new Push(ctx, push).run(written);
     if (forwarded === undefined) return await judged(ctx, written);

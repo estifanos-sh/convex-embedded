@@ -70,11 +70,6 @@ export interface Spec extends TurboModule {
   ): Promise<void>;
   exportBlob(handle: number, key: string, op: number, size: number): Promise<UnsafeObject | null>;
   close(handle: number): Promise<void>;
-  /** The process's memory now and at its peak, for the diagnostics' reports. */
-  memory(): UnsafeObject;
-  /** Diagnostics build: stops every socket handing the core a frame until `resume`. */
-  hold(): void;
-  resume(): void;
 }
 
 export default TurboModuleRegistry.get<Spec>("NativeConvexEmbedded");

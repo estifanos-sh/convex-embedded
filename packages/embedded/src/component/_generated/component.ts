@@ -42,53 +42,50 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           writer?: string;
         },
-        {
-          mac: ArrayBuffer;
-          texts: Array<
-            | { kind: "unstarted" }
-            | {
-                adopted: boolean;
-                chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
-                control: { counter: number; nonce: string };
-                directory?: ArrayBuffer;
-                floor?: number;
+        Array<
+          | { kind: "unstarted" }
+          | {
+              adopted: boolean;
+              chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
+              control: { counter: number; nonce: string };
+              directory?: ArrayBuffer;
+              floor?: number;
+              folded?: number;
+              kind: "started";
+              maps: Array<ArrayBuffer>;
+              members?: Array<{
                 folded?: number;
-                kind: "started";
-                maps: Array<ArrayBuffer>;
-                members?: Array<{
-                  folded?: number;
+                index?: number;
+                next?: {
+                  from: number;
                   index?: number;
-                  next?: {
-                    from: number;
-                    index?: number;
-                    ready?: number;
-                    writer: string;
-                  };
                   ready?: number;
-                  sealed?: true;
                   writer: string;
-                }>;
-                nested: Array<{
-                  address: Array<string>;
-                  directory?: ArrayBuffer;
-                  docs?: Array<{ chunk: ArrayBuffer; inc: number }>;
-                  maps?: Array<ArrayBuffer>;
-                  router: ArrayBuffer;
-                }>;
-                own?: number;
-                raw?: any;
-                retired?: number;
-                router: ArrayBuffer;
-                row: {
-                  digest: string;
-                  version?: { counter: number; nonce: string };
                 };
-                seed: string;
-                seeded?: { counter: number; nonce: string };
-              }
-            | { kind: "left"; room: "limit" | "passed" }
-          >;
-        },
+                ready?: number;
+                sealed?: true;
+                writer: string;
+              }>;
+              nested: Array<{
+                address: Array<string>;
+                directory?: ArrayBuffer;
+                docs?: Array<{ chunk: ArrayBuffer; inc: number }>;
+                maps?: Array<ArrayBuffer>;
+                router: ArrayBuffer;
+              }>;
+              own?: number;
+              raw?: any;
+              retired?: number;
+              router: ArrayBuffer;
+              row: {
+                digest: string;
+                version?: { counter: number; nonce: string };
+              };
+              seed: string;
+              seeded?: { counter: number; nonce: string };
+            }
+          | { kind: "left"; room: "limit" | "passed" }
+        >,
         Name
       >;
       member: FunctionReference<
@@ -122,7 +119,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           diverged: boolean;
           epoch: { first: boolean; id: string } | null;
-          standing: "current" | "reset" | "stalled" | "stale" | "unsealed";
+          standing: "current" | "reset" | "stalled" | "stale";
         },
         Name
       >;
@@ -186,15 +183,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           replica: string;
           user: string;
         },
-        null,
-        Name
-      >;
-    };
-    fields: {
-      collect: FunctionReference<
-        "mutation",
-        "internal",
-        { rows: ArrayBuffer },
         null,
         Name
       >;
@@ -1082,13 +1070,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<string | null>,
         Name
       >;
-      page: FunctionReference<
-        "query",
-        "internal",
-        {},
-        { mac: ArrayBuffer },
-        Name
-      >;
       rooted: FunctionReference<
         "query",
         "internal",
@@ -1309,7 +1290,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             row: string;
             table: string;
           }>;
-          by: "hosted" | "forward" | "push";
           dropped?: ArrayBuffer;
           forwarded?: {
             epoch?: string;

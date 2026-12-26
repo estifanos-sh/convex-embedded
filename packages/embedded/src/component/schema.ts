@@ -181,8 +181,6 @@ export default defineSchema({
     status: contractStatusValidator(),
     /** docs/spec/sync/reset.md, Minted, Folded */
     handles: v.optional(handlesValidator()),
-    /** docs/spec/sync/pages.yaml, Sealed; docs/spec/sync/drift.yaml, Rotated */
-    secret: v.optional(v.bytes()),
   }),
 
   /** docs/spec/sync/reset.md, Ids */

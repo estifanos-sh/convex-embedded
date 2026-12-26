@@ -3,29 +3,29 @@ package sh.estifanos.convex.embedded.host
 import java.nio.ByteBuffer
 
 /// docs/spec/runtime/kotlin.yaml, Jni
-fun interface Settle {
+internal fun interface Settle {
   fun settle(reply: ByteBuffer)
 }
 
 /// docs/spec/runtime/kotlin.yaml, Jni
-fun interface Performer {
+internal fun interface Performer {
   fun perform(turn: ByteBuffer)
 }
 
 /** docs/spec/queries/watches.yaml, Taken */
-interface Released {
+internal interface Released {
   fun hand()
 
   fun shown()
 }
 
 /// docs/spec/runtime/kotlin.yaml, Jni
-fun interface Settled {
+internal fun interface Settled {
   fun settled(handle: Long, error: String?)
 }
 
 /// docs/spec/runtime/kotlin.yaml, Jni
-fun interface Placed {
+internal fun interface Placed {
   fun placed(graph: String?, schema: String?, store: ByteArray?, error: String?)
 }
 

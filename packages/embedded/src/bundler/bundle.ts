@@ -35,11 +35,6 @@ import { Resolver } from "./resolver";
 import { Virtual } from "./virtual";
 
 /** {@link Evaluated} */
-export type EmbeddedFunctionKind = "query" | "mutation" | "action";
-/** {@link Evaluated} */
-export type EmbeddedFunctionVisibility = "public" | "internal";
-
-/** {@link Evaluated} */
 export type EmbeddedFunctionManifestEntry = Registration;
 
 /** {@link Evaluated} */
@@ -146,7 +141,7 @@ export class Bundle {
     await exists(project.schemaPath, `Could not find Convex schema at ${project.schemaPath}`);
     await exists(
       project.embeddedPath,
-      `Could not find Convex embedded entrypoint at ${project.embeddedPath}. Create convex/embedded.ts and export pull and push.`,
+      `Could not find Convex embedded entrypoint at ${project.embeddedPath}. Create convex/embedded.ts and export push.`,
     );
     const resolver = new Resolver();
     await new Installed(resolver).refuse(path.join(project.convexDir, "convex.config.ts"));

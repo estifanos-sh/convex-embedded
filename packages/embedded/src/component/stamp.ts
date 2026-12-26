@@ -10,7 +10,6 @@ import { Hex } from "../lib/digest";
 import { internal } from "./_generated/api";
 import type { Handles } from "./handles";
 import { type ContractStatus, type Resume, type SliceStatus } from "./stamped";
-import { Secret } from "./sequenced/secret";
 import { Contract, type Stance } from "./contract";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
@@ -28,7 +27,6 @@ import type {
   Refused,
   Stamp as StampLaw,
 } from "../../../../docs/spec/sync/reset.md";
-import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
 const HANDLE = "function://";
 
@@ -36,7 +34,7 @@ const HANDLE = "function://";
 export const SCRUBBED = ["admissions", "receipts"] as const;
 
 /** {@link Pushed} */
-export type Stood = Pick<Doc<"contracts">, "wire" | "status" | "secret"> | null;
+export type Stood = Pick<Doc<"contracts">, "wire" | "status"> | null;
 
 /** {@link StampLaw} */
 export class Stamp {
@@ -232,14 +230,12 @@ export class Stamp {
     return handle.startsWith(HANDLE) && handle.length > HANDLE.length;
   }
 
-  /** {@link Sealed} */
   static async #stamp(this: void, ctx: MutationCtx, resetting: boolean): Promise<void> {
     const { row } = await Contract.open(ctx.db);
     const epoch = Stamp.#epoch(row);
     const begins = !resetting && epoch === undefined;
     if (
       row?.wire === CURRENT_WIRE_CONTRACT_ID &&
-      row.secret !== undefined &&
       (row.status.kind === "reset") === resetting &&
       !begins
     )
@@ -249,11 +245,7 @@ export class Stamp {
       : epoch === undefined
         ? Stamp.#begun(true)
         : { kind: "begun", epoch, first: Stamp.#first(row) };
-    const stamp = {
-      wire: CURRENT_WIRE_CONTRACT_ID,
-      status,
-      secret: row?.secret ?? Secret.mint().buffer,
-    };
+    const stamp = { wire: CURRENT_WIRE_CONTRACT_ID, status };
     if (row === null) await ctx.db.insert("contracts", stamp);
     else await ctx.db.patch("contracts", row._id, stamp);
   }

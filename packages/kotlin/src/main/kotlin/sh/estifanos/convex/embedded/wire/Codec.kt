@@ -7,7 +7,7 @@ import java.nio.ByteOrder
 class WireException(message: String) : Exception(message)
 
 /// docs/spec/runtime/kotlin.yaml, Tree
-class WireFailure(val failure: Failure) : Exception(failure.message)
+internal class WireFailure(val failure: Failure) : Exception(failure.message)
 
 /// docs/spec/runtime/kotlin.yaml, Tree
 interface Transport {

@@ -451,7 +451,7 @@ Settle:
 Page:
   rule: >-
     What the deployment's run of a page's query spends past its handler's reads: the run's load,
-    which reads no secret, for the page hands its run the keys, and the page call's own reads
+    and the page call's own reads
     before its first run. A replicated query's reads outside its paginated read are held to
     Convex's limits less it (Query), on the device and on the deployment alike, so a query the
     deployment refuses `limitExceeded` is refused on the device too. A nested call the handler

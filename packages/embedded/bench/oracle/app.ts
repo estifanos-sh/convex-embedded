@@ -92,6 +92,7 @@ import { Loads } from "../../src/component/loads";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/values";
 import { type EmbeddedComponent, defineEmbedded } from "../../src/server/define";
+import { Module } from "../../src/server/module";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Keyrings } from "../../src/keyrings/keyrings";
@@ -1257,7 +1258,15 @@ const embedded = defineEmbedded({
   ),
   schema,
 });
-const { replicated, revisions } = embedded;
+const { replicated, revisions } = new Module<typeof schema>({
+  component,
+  analysis: encodeAnalysis(schema.analysis),
+  manifest: {
+    notes: Object.fromEntries(NAMES.map((name) => [name, manifest.notes[name].kind])),
+    other: { touch: "mutation", peek: "query" },
+  },
+  contexts: CONTEXTS,
+});
 const history = revisions("notes");
 
 const FIRST = {
@@ -4547,7 +4556,10 @@ export class Sheet {
     const schema = defineEmbeddedSchema({ notes: replicatedTable(fields) });
     this.#analysis = encodeAnalysis(schema.analysis);
     this.#installation = new Installation({ component, schema: new Computed(schema) });
-    const { mutation } = defineEmbedded({ component, schema }).replicated;
+    const { mutation } = new Module<typeof schema>({
+      component,
+      analysis: this.#analysis,
+    }).replicated;
     this.#mutations = {
       write: mutation({
         args: {
