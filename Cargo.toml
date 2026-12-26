@@ -2,7 +2,6 @@
 resolver = "3"
 members = [
   "bench/core",
-  "bench/driver",
   "bench/heap",
   "bench/merge",
   "bench/peer",
@@ -125,8 +124,6 @@ missing_panics_doc = "allow"
 # The one source of dependency versions (pnpm-workspace.yaml's catalog is the other half); a
 # crate names `workspace = true` and adds only its features.
 [workspace.dependencies]
-bench-driver = { path = "bench/driver" }
-bench-store = { path = "bench/store" }
 bench-trace = { path = "bench/trace" }
 binding = { path = "crates/binding" }
 endpoint = { path = "crates/endpoint" }

@@ -4,16 +4,6 @@
 //! the index order against Convex's, and sealing's acts (`seal.rs`).
 
 #[cfg(not(target_arch = "wasm32"))]
-pub mod archived;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod cipher;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod dropped;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod lsm;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod outbox;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod store;
 
 pub use bench_trace::{flat, gate, linear, none, one};

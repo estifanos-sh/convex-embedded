@@ -469,7 +469,7 @@ def pageDocs (f : Fetch) (spaces : List Space) : Nat := pageOnce + pageCost (doc
 
 def pageSize : Nat := 64
 
-/-- The gate's audience (`bench/core/src/scale/sealer/opened.rs`): an owner, account 1, and its
+/-- An audience: an owner, account 1, and its
 `m - 1` other members, the reader among them, every member a sender. -/
 def gated (m : Nat) : Space :=
   { members := m, keys := 1, removals := 0, senders := m, owner := 1,

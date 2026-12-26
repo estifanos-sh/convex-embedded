@@ -10,8 +10,6 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-bench-driver = { workspace = true, features = ["device"] }
-bench-store = { workspace = true, features = ["device"] }
 bench-trace = { workspace = true }
 binding = { workspace = true }
 host = { workspace = true, features = ["abi-c"] }

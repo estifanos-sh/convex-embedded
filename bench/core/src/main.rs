@@ -14,7 +14,7 @@ mod scale;
 
 use std::process::ExitCode;
 
-use bench_trace::{HEAP, KEY, fixture};
+use bench_trace::KEY;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -4,7 +4,7 @@
     not(feature = "counters"),
     expect(
         unreachable_pub,
-        reason = "the bench's probes reach these through `counters` (bench/store/src/probe.rs)"
+        reason = "the bench's probes reach these through `counters`"
     )
 )]
 #![cfg_attr(

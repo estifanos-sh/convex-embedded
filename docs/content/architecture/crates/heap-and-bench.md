@@ -32,18 +32,16 @@ The bench is split by domain, so a change builds only the binary its change touc
 is `bench-<domain> <measure>`, built with `--profile trace` (release, sixteen codegen units,
 incremental: counted rows do not depend on codegen units) by `packages/embedded/bench/run.ts`:
 
-| Crate          | What it holds                                                                                                                                        | Driven by                                                           |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `bench/trace`  | the library every binary shares: the gate lines, the counting allocator, the store key, the fixtures                                                 |                                                                     |
-| `bench/store`  | `scale`: the device store, its cipher, outbox, `lsm`, index order, sealing's acts; `twin`: the growth sweep and tail gate on the device's held state | `node packages/embedded/bench/run.ts --race gates`, `--race oracle` |
-| `bench/driver` | `scale`: the replication driver, its pages, pushes and held fields, over the deployment stand-in                                                     | `node packages/embedded/bench/run.ts --race gates`                  |
-| `bench/core`   | `scale`: the core over an application's pack, and the native host loop; `scale oracle`: the notes demo's room world on two members' cores            | `node packages/embedded/bench/run.ts --race gates`, `--race oracle` |
-| `bench/merge`  | `merge`: the chunk core's and the fold's laws, the chunk core's TypeScript parity                                                                    | `node packages/embedded/bench/run.ts --race gates`                  |
-| `bench/peer`   | `endpoint gate` and `probe`: the native loop's endpoint against stock iroh peers and `iroh-relay`, and against a relay by URL                        | `bench-peer endpoint gate`                                          |
-| `tools/derive` | frame bytes, `records.txt` samples, digest fixtures and bytecode for the contract derivations                                                        | `tools/contract/contract.ts`                                        |
+| Crate          | What it holds                                                                                                                 | Driven by                                           |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `bench/trace`  | the library every binary shares: the gate lines, the counting allocator, the store key, the fixtures                          |                                                     |
+| `bench/store`  | `twin`: the growth sweep and tail gate on the device's held state                                                             | `node packages/embedded/bench/run.ts --race oracle` |
+| `bench/core`   | `scale oracle`: the notes demo's room world on two members' cores                                                             | `node packages/embedded/bench/run.ts --race oracle` |
+| `bench/merge`  | `merge`: the chunk core's and the fold's laws, the chunk core's TypeScript parity                                             | `node packages/embedded/bench/run.ts --race gates`  |
+| `bench/peer`   | `endpoint gate` and `probe`: the native loop's endpoint against stock iroh peers and `iroh-relay`, and against a relay by URL | `bench-peer endpoint gate`                          |
+| `tools/derive` | frame bytes, `records.txt` samples, digest fixtures and bytecode for the contract derivations                                 | `tools/contract/contract.ts`                        |
 
-`bench/store` and `bench/driver` are also libraries: the driver's gates stand on the
-store's harness, and the core's on both. Stock iroh, `iroh-relay` and tokio appear only in
+`bench/store` is also a library: the core's harness stands on it. Stock iroh, `iroh-relay` and tokio appear only in
 `bench/peer` and never reach shipped code, or any other bench crate: the `engines` check (a
 `cargo tree` of the workspace without `bench-peer`) keeps it that way.
 The bench's own specification is `packages/embedded/bench/SPEC.md`.

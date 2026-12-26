@@ -254,8 +254,6 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 name = "bench-core"
 version = "0.0.0"
 dependencies = [
- "bench-driver",
- "bench-store",
  "bench-trace",
  "binding",
  "host",
@@ -268,19 +266,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "storage",
- "value",
-]
-
-[[package]]
-name = "bench-driver"
-version = "0.0.0"
-dependencies = [
- "bench-store",
- "bench-trace",
- "remote",
- "sequence",
- "serde_json",
  "storage",
  "value",
 ]
@@ -317,7 +302,6 @@ dependencies = [
  "heap",
  "lsm",
  "remote",
- "rustc-hash",
  "sequence",
  "storage",
  "value",

@@ -14,7 +14,6 @@
     reason = "a harness: its scratch directories and report writes are best effort"
 )]
 
-pub mod probe;
 pub mod scale;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod twin;

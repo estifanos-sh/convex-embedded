@@ -20,10 +20,6 @@ const ICU: &str = concat!(
     "/../../packages/embedded/dist/icu/icu.dat"
 );
 
-pub(crate) fn place(pack: &str, to: &Path) -> Result<kernel::Placed, String> {
-    placing(pack, None, to)
-}
-
 /// Places `pack` as `place` does, its manifest read from the file `manifest` when one is named.
 pub(super) fn placing(
     pack: &str,
@@ -205,7 +201,6 @@ pub(super) struct Settlement {
     pub(super) call: u32,
     /// The harness's turn that carried the settle, and the sync-thread fences taken before it
     /// (docs/spec/runtime/host.yaml, Synced).
-    pub(super) step: u32,
     /// How many publications the core had made before it (docs/spec/queries/watches.yaml, Landed).
     pub(super) published: usize,
 }
@@ -250,30 +245,6 @@ pub(super) enum Cleared {
 }
 
 impl Driven {
-    /// A core over `pack` at `path`, keeping its sockets and frames when it `plays` the deployment,
-    /// its store first handed to `prepare`.
-    pub(super) fn opened(
-        pack: &str,
-        path: &Path,
-        plays: bool,
-        prepare: &dyn Fn(&storage::EmbeddedStore) -> Result<(), storage::StorageError>,
-    ) -> Result<Self, String> {
-        Self::installing(pack, path, plays, prepare, Vec::new())
-    }
-
-    /// A core opened as `opened` opens it, handed `with` in the exchange that installs its
-    /// functions, while the install is underway.
-    fn installing(
-        pack: &str,
-        path: &Path,
-        plays: bool,
-        prepare: &dyn Fn(&storage::EmbeddedStore) -> Result<(), storage::StorageError>,
-        with: Vec<CoreInput<'static>>,
-    ) -> Result<Self, String> {
-        let (driven, root) = Self::prepared(pack, None, path, plays, prepare)?;
-        driven.started(root, with)
-    }
-
     /// The core installs `root`, handed `with` in the same exchange, and starts.
     fn started(self, root: String, with: Vec<CoreInput<'static>>) -> Result<Self, String> {
         self.begun(root, with, true)
@@ -444,51 +415,6 @@ impl Driven {
         let mut drawn = Self::drawing(Host::default(), &db, true, entropy(), 1)?;
         drawn.others = Some(Vec::new());
         drawn.started(placed.root, Vec::new())
-    }
-
-    /// A core over `pack` placed at `path`, its manifest read from `manifest` when one is named,
-    /// its store laid out for the pack's schema and handed to `prepare`, and the root it installs,
-    /// not yet asked.
-    pub(super) fn prepared(
-        pack: &str,
-        manifest: Option<&Path>,
-        path: &Path,
-        plays: bool,
-        prepare: &dyn Fn(&storage::EmbeddedStore) -> Result<(), storage::StorageError>,
-    ) -> Result<(Self, String), String> {
-        std::fs::remove_dir_all(path).ok();
-        std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
-        let placed = placing(pack, manifest, &path.join("pack"))?;
-        let db = path.join("device.db").to_string_lossy().into_owned();
-        // The store laid out for the pack's schema before the core opens it, as a host does.
-        {
-            let schema = schema(&placed)?;
-            let store =
-                storage::EmbeddedStore::open(&db, "", SIGNED_OUT, [9; 32], crate::KEY, now(1))
-                    .map_err(|error| error.to_string())?;
-            store
-                .migration()
-                .prepare(&schema)
-                .map_err(|error| error.to_string())?;
-            prepare(&store).map_err(|error| error.to_string())?;
-        }
-        Ok((Self::core(&db, plays)?, placed.root))
-    }
-
-    fn core(db: &str, plays: bool) -> Result<Self, String> {
-        Self::after(Host::default(), db, plays, 7, 1)
-    }
-
-    /// A core `host` opens over the store at `db` at `step`, drawing on `seed`: a fresh host's
-    /// first, or one relaunched on the host an [`Self::ended`] core left.
-    pub(super) fn after(
-        host: Host,
-        db: &str,
-        plays: bool,
-        seed: u8,
-        step: u32,
-    ) -> Result<Self, String> {
-        Self::drawing(host, db, plays, [seed; 32], step)
     }
 
     /// The host this core ran on, the core dropped as a host's process ends.
@@ -791,7 +717,6 @@ impl Driven {
         let slots = &mut self.host.slots;
         let owed = &mut self.owed;
         let plays = self.plays;
-        let step = self.step;
         Reply::decode(reply, &mut |input| {
             let busy = input.bool()?;
             *wake = if input.bool()? {
@@ -810,7 +735,6 @@ impl Driven {
                         if let Some(settles) = settles.as_mut() {
                             settles.push(Settlement {
                                 call,
-                                step,
                                 published: published.as_ref().map_or(0, Vec::len),
                             });
                         }
@@ -1079,37 +1003,6 @@ impl Driven {
             .iter()
             .position(|(settled, _)| *settled == call)?;
         Some(self.answers.swap_remove(at).1)
-    }
-
-    /// Calls `name` with `args` as a `kind`, and answers what it returned, once it settled.
-    pub(super) fn call(
-        &mut self,
-        kind: CallKind,
-        name: &str,
-        args: &Value,
-    ) -> Result<Option<Value>, String> {
-        let call = self.next_call();
-        self.drive(vec![CoreInput::Call {
-            call,
-            request: request(kind, name, args),
-        }])?;
-        let Some(answer) = self.settled(call) else {
-            return Ok(None);
-        };
-        match answer {
-            CoreAnswer::Returned { value } => {
-                bench_trace::phases::enter("harness decode");
-                let decoded = Value::decode(&value);
-                bench_trace::phases::leave();
-                decoded
-                    .map(Some)
-                    .map_err(|_| format!("{name} returned bytes that are not a value"))
-            }
-            CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => {
-                Err(format!("{name} failed: {}", failure.message))
-            }
-            _ => Err(format!("{name} did not return")),
-        }
     }
 }
 

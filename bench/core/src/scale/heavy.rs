@@ -21,7 +21,7 @@ const READER: u32 = u32::MAX;
 
 /// The deployment's socket: the process running it, and the frames the core sent it by type.
 pub(super) struct Socket {
-    child: Child,
+    _child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     current: u32,
@@ -73,10 +73,6 @@ pub(super) struct Socket {
 }
 
 impl Socket {
-    pub(super) fn open(program: &str) -> Result<Self, String> {
-        Self::serving(program, "bench", 0)
-    }
-
     /// The socket over `application`'s deployment (`socket.ts`, `APPLICATIONS`): `bench`, or the
     /// notes demo's own functions, `notes`, drawing every random value from `entropy`.
     pub(super) fn serving(program: &str, application: &str, entropy: u64) -> Result<Self, String> {
@@ -91,7 +87,7 @@ impl Socket {
         let input = child.stdin.take().ok_or("the socket has no stdin")?;
         let output = BufReader::new(child.stdout.take().ok_or("the socket has no stdout")?);
         Ok(Self {
-            child,
+            _child: child,
             input,
             output,
             current: 0,
@@ -141,12 +137,6 @@ impl Socket {
     pub(super) fn pulls(&mut self, kind: &str) -> Result<serde_json::Value, String> {
         let answer = self.line(r#"{"pulls":true}"#)?;
         Ok(answer["pulls"][kind].clone())
-    }
-
-    /// Each `embedded:push` a device core ran so far, in commit order, as the socket counted it.
-    pub(super) fn pushes(&mut self) -> Result<Vec<serde_json::Value>, String> {
-        let answer = self.line(r#"{"pushes":true}"#)?;
-        Ok(answer["pushes"].as_array().cloned().unwrap_or_default())
     }
 
     /// Each writer a retire step ran for while another of its writer waited, so far.
@@ -632,11 +622,6 @@ impl Socket {
             _ => {}
         }
         Ok(())
-    }
-
-    pub(super) fn close(mut self) {
-        drop(self.input);
-        self.child.wait().ok();
     }
 }
 

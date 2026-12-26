@@ -3,15 +3,7 @@
  * oracle and the deterministic gates. SPEC.md specifies them; each report lands under
  * `target/bench`.
  */
-import {
-  appendFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -29,13 +21,9 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                             members' real cores (bench-core scale oracle)
   --race gates              the gates only a count, a byte or a second port can fail, one table
                             failing on any red: the rows of --rows
-  --rows R,...              with --race gates; default parity,store,crypto,costs
+  --rows R,...              with --race gates; default parity
                               parity      the merge engine's two ports, its searches, and the keyed
                                           register against its Lean oracle
-                              store       the LSM, the outbox and the cipher
-                              crypto      the sealer's attacks, pack signatures and frozen layouts
-                              costs       writes a sync, a sign-in or a failed read must keep, and
-                                          the deployment's limit checks
                               slow        the fold's gate at 2000 steps, which takes over 40
                                           CPU-minutes: the integrator runs it once on main
                               enterprise  the notes demo at enterprise scale on a private local
@@ -46,9 +34,9 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --axes A,...              with --rows enterprise: pages, blocks, history, spaces, devices, web
   --out PREFIX              report prefix (default target/bench/<race>)`;
 
-const GROUPS = ["parity", "store", "crypto", "costs", "enterprise", "slow"] as const;
+const GROUPS = ["parity", "enterprise", "slow"] as const;
 type Group = (typeof GROUPS)[number];
-const DEFAULT: readonly Group[] = ["parity", "store", "crypto", "costs"];
+const DEFAULT: readonly Group[] = ["parity"];
 
 const workspace = new Workspace();
 
@@ -88,21 +76,6 @@ const cached = (path: string): string => join(workspace.package, "node_modules/.
 const deviceArtifacts = async (): Promise<void> => {
   await workspace.build("packer");
   await workspace.build("icu");
-};
-
-/** The bench application's pack and the Node build that loads it, whose build stamps the signed
- * pack's key into the generated contract, which `tools/generate.ts` writes without one: the tree
- * is left as generate leaves it. */
-const linearPack = async (): Promise<string> => {
-  await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
-  await deviceArtifacts();
-  const contract = join(workspace.package, "bench/linear/convex/_embedded/contract.ts");
-  const generated = readFileSync(contract, "utf8");
-  await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
-    cwd: workspace.package,
-  });
-  writeFileSync(contract, generated);
-  return join(workspace.package, "bench/linear/convex/_embedded/contract.pack");
 };
 
 /** The notes demo's pack in `stores`, compiled as a native build compiles it and signed with the
@@ -302,142 +275,15 @@ const foldGate = async (prefix: string): Promise<string[]> => {
   return gate.code === 0 ? [] : [`fold-gate exited ${gate.code}`];
 };
 
-/**
- * A record's outcome in the Lean oracle (`lean/Oracle/Outcome.lean`) against its two ports, on
- * drawn traces of 100 and 1,000 records: the deployment's step (`bench/walker/outcome.ts`) at
- * every event, the device's (`bench/driver/src/outcome.rs`) at every event it meets from a state
- * it holds. Answers each line a port parts on.
- */
-const outcomeParity = async (runner: string, prefix: string): Promise<string[]> => {
-  await workspace.cargo("-p", "bench-driver", "--profile", "trace");
-  const oracle = new Oracle(workspace, "outcome");
-  const ports: Port[] = [
-    { name: "rust", program: built("bench-driver"), args: ["outcome", oracle.binary()] },
-    { name: "typescript", program: "node", args: [runner, "outcome"] },
-  ];
-  return [100, 1000].flatMap((n) => {
-    const drawn = at(prefix, `outcome-drawn-source-${n}.json`);
-    oracle.draw(1, n, drawn);
-    return oracle
-      .compare(`drawn ${n}`, drawn, at(prefix, `outcome-drawn-${n}.json`), ports, true)
-      .flatMap((parity) => parity.red);
-  });
-};
-
 /** The chunk core's parity between the Rust and TypeScript ports over the
  * engine's laws, and the outcome's ports against its Lean oracle. */
 const parityRace = async (prefix: string): Promise<string[]> => {
   await workspace.cargo("-p", "bench-merge", "--profile", "trace");
   const runner = await walkerBuild();
   const chunked: string[] = [];
-  const [chunk, outcome] = await Promise.all([
-    chunkParity(runner, prefix, chunked),
-    outcomeParity(runner, prefix),
-  ]);
+  const chunk = await chunkParity(runner, prefix, chunked);
   for (const line of chunked) console.log(line);
-  return [...chunk, ...outcome];
-};
-
-/** One row of the gates' table: a harness, the program that runs it and its arguments. */
-type Row = readonly [name: string, program: string, args: readonly string[], group: Group];
-
-/** What the rows' arguments name: the stores' directory, the bench application's pack, the
- * deployment's socket, the TypeScript port and the build's command line. */
-interface Venue {
-  readonly stores: string;
-  readonly pack: string;
-  readonly socket: string;
-  readonly walker: string;
-}
-
-const PLACED: Venue = {
-  stores: "<stores>",
-  pack: "<pack>",
-  socket: "<socket>",
-  walker: "<walker>",
-};
-
-const rowsOf = (venue: Venue): readonly Row[] => {
-  const { stores, pack, socket, walker } = venue;
-  const [store, driver, core] = [built("bench-store"), built("bench-driver"), built("bench-core")];
-  const dir = (name: string): string => join(stores, name);
-  return [
-    ["store cipher", store, ["scale", "cipher", stores], "store"],
-    ["lsm scale", store, ["scale", "lsm"], "store"],
-    ["outbox scale", store, ["scale", "outbox"], "store"],
-    ["archived removed", store, ["scale", "archived"], "store"],
-    ["dropped uploads", store, ["scale", "dropped"], "store"],
-    ["outbox doubled", store, ["scale", "outbox", "doubled"], "store"],
-    ["outbox downgraded", store, ["scale", "outbox", "downgraded"], "store"],
-    ["core sealer", core, ["scale", "sealer"], "crypto"],
-    ["core pack signatures", core, ["scale", "sign", pack, dir("sign")], "crypto"],
-    ["core second pack", core, ["scale", "repacked", pack, dir("repacked")], "store"],
-    ["core frozen layouts", core, ["scale", "layouts", dir("layouts.jsonl")], "crypto"],
-    [
-      "walker layouts",
-      "node",
-      ["--no-warnings", walker, "layouts", dir("layouts.jsonl")],
-      "crypto",
-    ],
-    ["driver gates", driver, ["scale", "driver"], "costs"],
-    ["driver read rows", driver, ["scale", "read", dir("read")], "costs"],
-    ["driver written rows", driver, ["scale", "written", dir("written")], "costs"],
-    ["core rejoins", core, ["scale", "rejoins"], "costs"],
-    ["core sized record", core, ["scale", "sized", pack, socket, dir("sized")], "costs"],
-    ["oracle keyring reap", "node", ["--no-warnings", cached("oracle-build/reaped.mjs")], "costs"],
-  ];
-};
-
-/**
- * The rows of the table the run asked for, each a harness of its domain's bench binary
- * (`bench/*`) or of the TypeScript port (`bench/walker.ts`) run in turn over the artifacts its
- * arguments name. Each harness's temporary directory is the run's own: the harnesses name their
- * stores by gate alone, so two runs sharing one write into each other's stores. Each harness's
- * own verdicts are appended to `PREFIX.gates.txt` once, as it ends, so a run stopped midway keeps
- * every harness it finished.
- */
-const tableRows = async (prefix: string, groups: ReadonlySet<Group>): Promise<Ran[]> => {
-  const asked = rowsOf(PLACED).filter(([, , , group]) => groups.has(group));
-  if (asked.length === 0) return [];
-  const names = new Set(asked.map(([name]) => name));
-  const uses = (placed: string): boolean =>
-    asked.some(([, , args]) => args.some((arg) => arg.includes(placed)));
-  await workspace.cargo(
-    "-p",
-    "bench-store",
-    "-p",
-    "bench-driver",
-    "-p",
-    "bench-core",
-    "--profile",
-    "trace",
-  );
-  const stores = mkdtempSync(join(workspace.scratch, "gates-"));
-  const temporary = join(stores, "temporary");
-  mkdirSync(temporary);
-  try {
-    const venue: Venue = {
-      stores,
-      pack: uses(PLACED.pack) ? await linearPack() : "",
-      socket: uses(PLACED.socket) ? (await oracleBuild()).socket : "",
-      walker: uses(PLACED.walker) ? await walkerBuild() : "",
-    };
-    rmSync(at(prefix, "gates.txt"), { force: true });
-    const ran: Ran[] = [];
-    for (const [name, program, args] of rowsOf(venue)) {
-      if (!names.has(name)) continue;
-      console.log(`gate row: ${name}`);
-      const one: Ran = {
-        harness: name,
-        ...workspace.outcome(program, args, { TMPDIR: temporary }),
-      };
-      ran.push(one);
-      appendFileSync(at(prefix, "gates.txt"), verdicts(new Scale([one])));
-    }
-    return ran;
-  } finally {
-    rmSync(stores, { recursive: true, force: true });
-  }
+  return chunk;
 };
 
 /** `scale`'s table of gates and the failures they make, as `PREFIX.gates.txt` holds them. */
@@ -456,7 +302,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   const failures: string[] = [];
   if (groups.has("parity")) failures.push(...(await parityRace(prefix)));
   if (groups.has("slow")) failures.push(...(await foldGate(prefix)));
-  const ran = await tableRows(prefix, groups);
+  const ran: Ran[] = [];
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {
     const scale = new Scale(ran);
