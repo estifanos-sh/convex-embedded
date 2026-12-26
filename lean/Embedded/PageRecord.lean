@@ -11,7 +11,8 @@ An event a state does not take changes nothing.
 
 Proved: a page that is awake or lingering is never stranded, it has a live watch or a re-run
 (`step_sound`); a subscription is closed only by the driver's turn or a lost connection
-(`only_turn_closes`); a lingering page goes dormant only once no write of its own is pending
+(`only_turn_closes`); a watch reads as taken only once its answer was looked at (`taken_by_look`);
+a lingering page goes dormant only once no write of its own is pending
 (`lingering_kept`). The end of the file holds the two traces the sets allow and the record does
 not (`Sets`, `Mark`).
 -/
@@ -106,6 +107,8 @@ inductive Event where
   | reach
   /-- What the watch must be asked changed: a name, a row to send again, a span. -/
   | replace
+  /-- A re-run is owed with no new hold: a reconnect's refused and rekeyed pages, a rekeyed scope. -/
+  | requeue
   | ask
   /-- The re-run answered; `reached` when the session's results are past the push fence. -/
   | ran (reached answered moved : Bool)
@@ -163,7 +166,7 @@ def hold (p : Page) (answered writing moved : Bool) : Page :=
           | .none | .owed => .owed
           | .open l => if moved then .renew else .open l
           | .renew => .renew
-          | .close => if moved then .renew else .open .taken }
+          | .close => if moved then .renew else .open .unseen }
     else
       { p with
         watch :=
@@ -218,6 +221,7 @@ def step (p : Page) : Event → Page
   | .look s => if p.watch = .open .unseen then look p s else p
   | .reach => if p.watch = .open .fenced then { p with watch := .open .unseen } else p
   | .replace => if p.home.up then { p with watch := p.watch.renewed } else p
+  | .requeue => if p.home.up then { p with run := { p.run with queued := true } } else p
   | .ask => if p.run.queued && !p.run.asked then { p with run := ⟨false, true⟩ } else p
   | .ran reached a m =>
     if p.run.asked then
@@ -397,6 +401,34 @@ theorem only_turn_closes (p : Page) (e : Event) (h : p.watch.sub = true)
           | exact renewed_keeps _ h
   rw [keeps] at h'
   exact Bool.noConfusion h'
+
+/-- A watch reads as taken only after its answer was looked at, or shared as the open's own. -/
+theorem taken_by_look (p : Page) (e : Event) (h : p.watch ≠ .open .taken)
+    (h' : (step p e).watch = .open .taken) : e = .shared ∨ ∃ s, e = .look s := by
+  obtain ⟨home, watch, ⟨answered, writing⟩, ⟨queued, asked⟩, confirm⟩ := p
+  cases e with
+  | shared => exact Or.inl rfl
+  | look s => exact Or.inr ⟨s, rfl⟩
+  | admit lingers a =>
+    cases home <;> cases lingers <;> cases a <;> cases watch <;>
+      simp_all [step, hold]
+  | held a w m =>
+    cases home <;> cases watch <;> cases a <;> cases m <;>
+      simp_all [step, hold, Watch.closed, Watch.sub]
+  | ran reached a m =>
+    cases asked <;> cases reached <;> cases home <;> cases watch <;> cases a <;> cases m <;>
+      simp_all [step, hold, Home.up, Watch.closed, Watch.sub]
+  | untaken a m =>
+    cases writing <;> cases home <;> cases watch <;> cases a <;> cases m <;>
+      simp_all [step, hold, Home.up, Watch.closed, Watch.sub]
+  | rouse =>
+    cases home <;> cases watch <;> cases answered <;>
+      simp_all [step, hold]
+  | _ =>
+    cases home <;> cases watch <;>
+      simp [step, sleep, forgotten, Home.up, Watch.closed, Watch.renewed, Watch.sub]
+        at h h' <;>
+      (repeat' split at h') <;> simp_all
 
 /-- A lingering page goes dormant only once its pending writes are read and there are none. -/
 theorem lingering_kept (p : Page) (e : Event) (w : Bool) (h : p.home = .lingers w)
