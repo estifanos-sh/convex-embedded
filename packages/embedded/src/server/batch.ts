@@ -483,6 +483,8 @@ export const startedValidator = () =>
     control: versionValidator(),
     seed: v.string(),
     seeded: v.optional(versionValidator()),
+    /** docs/spec/fields/log.yaml, Reseeded */
+    floor: v.optional(v.number()),
     row: v.object({ version: v.optional(versionValidator()), digest: v.string() }),
     router: v.bytes(),
     directory: v.optional(v.bytes()),

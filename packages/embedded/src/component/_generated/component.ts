@@ -51,6 +51,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
                 control: { counter: number; nonce: string };
                 directory?: ArrayBuffer;
+                floor?: number;
                 folded?: number;
                 kind: "started";
                 maps: Array<ArrayBuffer>;
