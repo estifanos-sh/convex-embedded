@@ -650,7 +650,13 @@ export class Folder {
       mapped,
       patch: { ...patch, folds },
     };
-    if (mapped === undefined || mapped.weight <= weight || field.kind.kind !== "text")
+    // docs/spec/fields/log.yaml, Reseeded
+    if (
+      first !== undefined ||
+      mapped === undefined ||
+      mapped.weight <= weight ||
+      field.kind.kind !== "text"
+    )
       await this.#close(unclosed, mapped, false);
     else this.#unclosed = unclosed;
     this.#wrote = { digest, handed };
