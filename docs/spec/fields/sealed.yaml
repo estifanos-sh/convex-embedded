@@ -515,7 +515,8 @@ Looked:
     files as the row's mapping before it runs the call again; `null` for every other row, one
     that does not exist, one whose keyring does not seat the caller and one whose keyring read
     failed alike, so no caller learns whether a row it may not read exists; or a refusal of that
-    row alone where its point read failed. A `null`, a refusal, or a lineage whose mapping still
+    row alone where its point read failed. A state refused (sync/reset.md, Refused) is no row's
+    answer: it refuses the lookup whole. A `null`, a refusal, or a lineage whose mapping still
     leaves an id the call names unmapped, refuses the call `EMBEDDED_UNHELD`, committing
     nothing, a run's call then decided as any run that refusal ends (mutations/online.yaml,
     Unheld), and the calls behind it run on; one row's answer refuses only the calls naming it.

@@ -669,7 +669,8 @@ class Socket {
       return { type: "QueryUpdated", value, logLines: [], journal: this.#sealed(query.journal) };
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
-      failed = true;
+      // A state refused is the deployment's, not one row's (docs/spec/fields/sealed.yaml, Looked).
+      failed = Reflect.get(Object(data), "code") !== "EMBEDDED_PROTOCOL_MISMATCH";
       query.value = `error:${String(error)}`;
       query.read = { reads: this.#store.queried, at };
       return {

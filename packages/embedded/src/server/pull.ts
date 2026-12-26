@@ -30,6 +30,7 @@ import { Roots } from "./roots";
 import type { Installation } from "./installation";
 import { Principal } from "./principal";
 import { Relays } from "./relays";
+import { record } from "../lib/record";
 import type { Said, Wire } from "../../../../docs/spec/sync/contracts.yaml";
 import type { Envelope, Serves } from "../../../../docs/spec/sync/upgrade.yaml";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
@@ -128,6 +129,14 @@ export class Pull {
   }
 
   /** {@link Looked} */
+  static #whole(this: void, error: unknown): boolean {
+    return (
+      Limit.named(errorMessage(error)) !== undefined ||
+      (error instanceof ConvexError && record(error.data)?.code === EMBEDDED_PROTOCOL_MISMATCH)
+    );
+  }
+
+  /** {@link Looked} */
   private async lookup(
     ctx: GenericQueryCtx<GenericDataModel>,
     rows: readonly { table: string; rowId: string }[],
@@ -138,15 +147,14 @@ export class Pull {
     const roots = new Roots(ctx.db);
     const looked = async (table: string, rowId: string): Promise<string | null> => {
       const lineage = await roots.lineage(table, rowId);
-      if (lineage === undefined) return null;
       try {
         const seated = await ctx.runQuery(component.keyrings.find, {
           principal: principal.name,
-          name: { table, row: lineage },
+          name: { table, row: lineage ?? rowId },
         });
-        return seated.length === 0 ? null : lineage;
+        return lineage === undefined || seated.length === 0 ? null : lineage;
       } catch (error) {
-        if (Limit.named(errorMessage(error)) !== undefined) throw error;
+        if (Pull.#whole(error)) throw error;
         return null;
       }
     };
@@ -156,9 +164,8 @@ export class Pull {
           try {
             return await looked(table, rowId);
           } catch (error) {
-            const words = errorMessage(error);
-            if (Limit.named(words) !== undefined) throw error;
-            return { refused: words };
+            if (Pull.#whole(error)) throw error;
+            return { refused: errorMessage(error) };
           }
         }),
       ),
