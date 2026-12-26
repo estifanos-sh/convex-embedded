@@ -439,6 +439,9 @@ class Socket {
     seat: number;
     mutation: string;
     path: string;
+    args: unknown;
+    /** Whether {@link Socket.fail} failed it. */
+    planted: boolean;
     inserts: string[];
     code: JSONValue;
     answered: string | null;
@@ -450,6 +453,8 @@ class Socket {
   /** Each record a device core's session pushed, by its writer and counter: its mutation id (the
    * seed its device laid it under), function, the ids it minted for the rows it inserted, and the
    * application's calls of the component in the pushes that carried it so far, by name. */
+  /** The mutation id of each record a push carried that {@link Socket.fail} failed. */
+  readonly #planted = new Set<string>();
   readonly #records = new Map<
     string,
     {
@@ -853,6 +858,11 @@ class Socket {
     let response: Record<string, JSONValue>;
     const crossing = new Map(this.#registry.entered);
     const planted = name === this.#failing || Socket.#failed(args, this.#failing);
+    if (planted)
+      for (const record of Socket.#carried(
+        Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request"),
+      ))
+        this.#planted.add(String(Reflect.get(Object(record), "s")));
     try {
       if (planted) throw new Error(Socket.#limit);
       const calls = this.#registry.calls;
@@ -1306,11 +1316,13 @@ class Socket {
       const reason: unknown =
         Reflect.get(Object(data), "reason") ?? Reflect.get(Object(error), "reason");
       const message: unknown = Reflect.get(Object(data), "message");
-      const { mutation, path, inserts, crossed } = pushed;
+      const { mutation, path, args, inserts, crossed } = pushed;
       this.rejected.push({
         seat: this.#seat,
         mutation,
         path,
+        args,
+        planted: this.#planted.has(mutation),
         inserts,
         code: typeof code === "string" ? code : null,
         answered: typeof answered === "string" ? answered : null,

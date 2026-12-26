@@ -2686,6 +2686,8 @@ pub(super) struct Rooms {
     formatted: BTreeMap<usize, Formatted>,
     /// How many of the deployment's refused records an earlier quiet judged (**marked**).
     judged: usize,
+    /// The refused records [`Self::caused`] has judged.
+    caused: usize,
     /// Whether the deployment has reset its state.
     rotated: bool,
     /// Each refusal a device removed, by its device and what it names (**called**).
@@ -2864,6 +2866,7 @@ impl Rooms {
             trashes: Default::default(),
             formatted: BTreeMap::new(),
             judged: 0,
+            caused: 0,
             rotated: false,
             withdrawn: BTreeSet::new(),
             cleared: BTreeMap::new(),
@@ -9390,6 +9393,34 @@ impl Rooms {
         .collect()
     }
 
+    /// Embedded refuses a record its device applied only where this history made the cause, a
+    /// handler it failed or an argument row it forged; a refusal under the application's own code
+    /// is its handler's (**caused**; `docs/spec/principles.yaml`, `NoLoss`, `Typed`).
+    fn caused(&mut self) -> Result<(), String> {
+        let rejected = self.world.socket.rejected()?;
+        for record in rejected
+            .iter()
+            .skip(std::mem::replace(&mut self.caused, rejected.len()))
+        {
+            let own = record["code"]
+                .as_str()
+                .is_some_and(|code| !code.starts_with("EMBEDDED_"));
+            let forged = record["args"]["key"]
+                .as_str()
+                .is_some_and(|key| self.pried.iter().any(|(pried, ..)| pried == key));
+            if !own && !forged && record["planted"] != true {
+                self.failed.push((
+                    "caused",
+                    format!(
+                        "the deployment refused {} {} its device applied, with no cause: {} {}",
+                        record["path"], record["mutation"], record["code"], record["message"]
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether no block a forged argument row's call inserted holds the text of the block the
     /// row named, as the deployment held it at the call or holds it now, each the deployment
     /// refused while that block holds some text was refused as naming an argument its caller was
@@ -10295,6 +10326,7 @@ impl Rooms {
             }
         }
         self.tabled()?;
+        self.caused()?;
         self.entrusted()?;
         self.born()?;
         // docs/spec/storage/outbox.md, Recovery; Principle 5
