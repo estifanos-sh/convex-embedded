@@ -7526,10 +7526,13 @@ impl Rooms {
                 else {
                     return Ok(());
                 };
+                // The top level alone, whose blocks `parent: null` may follow.
                 let listed: Vec<String> = self
-                    .paged(at, page, usize::MAX)
+                    .levels(at, page, usize::MAX)
                     .unwrap_or_default()
                     .iter()
+                    .filter(|level| level.parent == Value::Null)
+                    .flat_map(|level| &level.rows)
                     .filter_map(|row| Some(row.get("key")?.as_str()?.to_owned()))
                     .collect();
                 let after = match listed.split_first() {
