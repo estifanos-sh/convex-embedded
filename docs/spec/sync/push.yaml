@@ -154,7 +154,7 @@ Refused:
     filed counter whose run reaches its crossing is answered `filed`, its receipt asked for in a
     call that runs no handler (mutations/admission.yaml, Asked), a carried one its receipt's
     outcome at once, for its carrier reads nothing else (sync/peers.yaml, Carried); one whose run refuses before its
-    crossing fails with that refusal, its counter unread, and its stub meets the receipt. A carried record's failed call holds its outcome
+    crossing fails with that refusal, its counter unread, and its filing meets the receipt. A carried record's failed call holds its outcome
     or its code alone. An error Embedded did not make is logged and replaced before a push's call
     fails with it, so only Embedded writes the keys the device reads. The device files the
     refusal (Resent) by a call that runs no handler, which spends the counter and records it refused,
