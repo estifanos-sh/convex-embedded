@@ -9540,7 +9540,7 @@ impl Rooms {
                     .iter()
                     .map(|(_, cells)| cells.iter().collect())
                     .collect();
-                if listed != shown {
+                if listed != shown && !self.cell_held(at, ("block", &key))? {
                     self.failed.push((
                         "tabled",
                         format!(
@@ -9549,39 +9549,59 @@ impl Rooms {
                     ));
                 }
             }
-            for (edited, (place, row), column, text) in &celled {
-                let alone = celled
-                    .iter()
-                    .filter(|(other, (at, _), of, _)| {
-                        other == edited && at == place && of == column
-                    })
-                    .count()
-                    == 1;
-                // A reset mints each row's `_id` again, in the rows' order: an edit that ran
-                // before it stands at its row's place, and one queued across it finds no row and
-                // is kept refused (docs/spec/sync/reset.md, Ids).
-                let named = table.iter().find(|(id, _)| id == row);
-                let reminted = self.rotated
-                    && named.is_none()
-                    && rejected.iter().any(|record| {
-                        record["path"] == "blocks:cell"
-                            && record["args"]["row"] == row.as_str()
-                            && record["args"]["text"] == text.as_str()
-                    });
-                if *edited != block || !alone || reminted {
+            self.cells_landed((block, &key, &table), &celled, &rejected)?;
+        }
+        Ok(())
+    }
+
+    /// Each of the `celled` edits to `block`, the only one of its cell, stands in the
+    /// deployment's `table`.
+    fn cells_landed(
+        &mut self,
+        (block, key, table): (usize, &str, &TableRows),
+        celled: &[(usize, (usize, String), usize, String)],
+        rejected: &[serde_json::Value],
+    ) -> Result<(), String> {
+        for (edited, (place, row), column, text) in celled {
+            let alone = celled
+                .iter()
+                .filter(|(other, (at, _), of, _)| other == edited && at == place && of == column)
+                .count()
+                == 1;
+            // A reset mints each row's `_id` again, in the rows' order: an edit that ran
+            // before it stands at its row's place, and one queued across it finds no row and
+            // is kept refused (docs/spec/sync/reset.md, Ids).
+            let named = table.iter().find(|(id, _)| id == row);
+            let reminted = self.rotated
+                && named.is_none()
+                && rejected.iter().any(|record| {
+                    record["path"] == "blocks:cell"
+                        && record["args"]["row"] == row.as_str()
+                        && record["args"]["text"] == text.as_str()
+                });
+            if *edited != block || !alone || reminted {
+                continue;
+            }
+            let cell = named
+                .or_else(|| table.get(*place).filter(|_| self.rotated))
+                .and_then(|(_, cells)| cells.get(*column));
+            if cell != Some(text) {
+                // One still held is judged at a later quiet.
+                let mut held = false;
+                for at in 0..DEVICES {
+                    held |= self.cell_held(at, ("text", text))?;
+                }
+                if held {
+                    let kept = (*edited, (*place, row.clone()), *column, text.clone());
+                    self.celled.push(kept);
                     continue;
                 }
-                let cell = named
-                    .or_else(|| table.get(*place).filter(|_| self.rotated))
-                    .and_then(|(_, cells)| cells.get(*column));
-                if cell != Some(text) {
-                    self.failed.push((
-                        "tabled",
-                        format!(
-                            "block {key}'s cell {column} of row {row} holds {cell:?}, not the {text:?} its edit returned"
-                        ),
-                    ));
-                }
+                self.failed.push((
+                    "tabled",
+                    format!(
+                        "block {key}'s cell {column} of row {row} holds {cell:?}, not the {text:?} its edit returned"
+                    ),
+                ));
             }
         }
         Ok(())
@@ -12634,6 +12654,17 @@ impl Rooms {
                         && ids.contains(&ring["row"].as_str())
                 })
         }))
+    }
+
+    /// Whether device `at`'s outbox holds a cell edit whose `field` is `value` behind a root
+    /// whose `Key` trails ([`Self::trailing`]): its own view shows it, the deployment not yet.
+    fn cell_held(&mut self, at: usize, (field, value): (&str, &str)) -> Result<bool, String> {
+        Ok(self.trailing(at)?
+            && self.queued(at, &|path, args| {
+                path == "blocks:cell"
+                    && matches!(args, Value::Object(args)
+                        if matches!(args.get(field), Some(Value::String(held)) if held == value))
+            }))
     }
 
     /// Whether device `at`'s outbox holds a call `matching`.
