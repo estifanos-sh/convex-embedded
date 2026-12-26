@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const SEALED: &str = "application/octet-stream";
 /// docs/spec/storage/outbox.md, Items; docs/spec/fields/sealed.yaml, Stated
 pub(crate) const SEALED_URL: &str = "sealed";
+/// docs/spec/storage/outbox.md, Items; docs/spec/fields/sealed.yaml, Attached
+pub(crate) const UNNAMED_URL: &str = "unnamed";
 
 /// docs/spec/storage/outbox.md, Items
 pub(crate) fn restored(url: Option<&str>) -> FileState {

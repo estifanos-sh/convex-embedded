@@ -753,7 +753,7 @@ emptying loses none of it, whatever empties the store but a format change before
 empties the outbox too (Frozen): each row of a local table and each `rejected`
 revision (mutations/revisions.yaml, Kept) from the commit that writes it, each job its device ended
 while its scheduling call waits (mutations/scheduler.yaml, Ended) from the commit that ends it, and each file stored on
-the device whose upload waits and each pair keyed by a device id (storage/ids.md, Reset)
+the device whose upload waits or no call has named yet (fields/sealed.yaml, Attached), and each pair keyed by a device id (storage/ids.md, Reset)
 from a keep before an emptying of a store this build reads.
 
 A commit that writes a local table's row carries the row's item, its values as the commit left
@@ -817,7 +817,8 @@ that held them.
 
 Before an emptying of a store this build reads (sync/reset.md, Epoch), the outbox takes, in frames
 written outside any transaction and made durable by one fence, each file stored on the device whose
-upload waits, with its bytes, one deleted while its upload waits not kept, and each pair
+upload waits or no call has named yet, with its bytes and which of the two it is, one deleted
+meanwhile not kept, and each pair
 keyed by a device id, read in one walk of the partition's lineage entries. A store this build cannot
 read (another layout's, or bytes a checksum refuses: storage/end.md, Corrupt) is emptied with no
 keep, its bytes unreadable: of what only it held, the rows and revisions its commits kept survive

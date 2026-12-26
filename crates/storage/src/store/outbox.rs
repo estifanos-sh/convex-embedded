@@ -1019,7 +1019,8 @@ impl Txn<'_> {
                         updated_time: created,
                         state: crate::store::file::restored(url.as_deref()),
                     };
-                    match self.restore_file(items, metadata, size) {
+                    let named = url.as_deref() != Some(crate::store::file::UNNAMED_URL);
+                    match self.restore_file(items, (metadata, named), size) {
                         Ok((file, extent)) => {
                             return Ok(Batch {
                                 at: items.after(),
@@ -1062,21 +1063,28 @@ impl Txn<'_> {
         let mut after: Option<String> = None;
         let mut kept = 0;
         loop {
-            let uploads = self
-                .driver
-                .keys(&mut |keys| keys.upload_page(identity, after.as_deref(), 64))?;
-            let Some(last) = uploads.last() else {
+            let page = self.driver.keys(&mut |keys| {
+                keys.id_mappings_page(identity, "_storage", after.as_deref(), 64)
+            })?;
+            let Some(last) = page.last() else {
                 return Ok(kept);
             };
-            after = Some(last.local_storage_id.clone());
-            for upload in uploads {
-                let id = upload.local_storage_id;
+            after = Some(last.local_id.clone());
+            for mapping in page {
+                if mapping.mapping != crate::types::IdMappingContent::Local {
+                    continue;
+                }
+                let id = mapping.local_id;
                 let Some(metadata) = self
                     .driver
                     .keys(&mut |keys| keys.file_read(identity, &id))?
                 else {
                     continue;
                 };
+                let named = self
+                    .driver
+                    .keys(&mut |keys| keys.upload_read(identity, &id))?
+                    .is_some();
                 let Some(digest) = value::Hex::array::<32>(&metadata.sha256) else {
                     continue;
                 };
@@ -1093,7 +1101,11 @@ impl Txn<'_> {
                 let filed = Filed {
                     id: &id,
                     content_type: metadata.content_type.as_deref(),
-                    url: metadata.sealed().then_some(crate::store::file::SEALED_URL),
+                    url: if metadata.sealed() {
+                        Some(crate::store::file::SEALED_URL)
+                    } else {
+                        (!named).then_some(crate::store::file::UNNAMED_URL)
+                    },
                     created,
                     size: body.size,
                 };
@@ -1376,7 +1388,7 @@ impl Txn<'_> {
     fn restore_file(
         &self,
         items: &mut Items,
-        mut metadata: FileMetadata,
+        (mut metadata, named): (FileMetadata, bool),
         size: u64,
     ) -> Result<(usize, (u64, u64)), StorageError> {
         if self.id_read("_storage", &metadata.storage_id)?.is_some() {
@@ -1391,7 +1403,14 @@ impl Txn<'_> {
                     StorageError::InvalidArgument("the file is too large to size".to_owned())
                 })?;
                 let extent = items.done()?;
-                self.atomic(|| self.file_store(stage, &metadata))?;
+                // docs/spec/fields/sealed.yaml, Attached
+                self.atomic(|| {
+                    if named {
+                        self.file_store(stage, &metadata)
+                    } else {
+                        self.file_keep(stage, &metadata)
+                    }
+                })?;
                 Ok(extent)
             });
         match staged {
