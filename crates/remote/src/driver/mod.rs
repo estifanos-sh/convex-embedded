@@ -41,6 +41,7 @@ mod settle;
 mod subscription;
 mod tails;
 pub(crate) mod uploads;
+mod waits;
 mod woken;
 
 use crate::sync::{Asked, Timestamp};

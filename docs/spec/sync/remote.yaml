@@ -376,6 +376,8 @@ Stepped:
     state (sync/push.Resent, sync/push.Lost), so neither moves the device's record. A caller
     performs the effects a step returns, a fixed-length array checked as it compiles so none is
     dropped, and decides nothing the step decided; an event a state does not take changes nothing.
+    A held page's waits are one record the device alone keeps, each field one sum type
+    (`lean/Embedded/PageRecord.lean`), and the order its work is taken in is filed from the record.
   from:
     [
       principles.Explicit,
