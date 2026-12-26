@@ -16,10 +16,10 @@ use super::bits::Bits;
 use super::codec::Chunk;
 use super::fold::View;
 use super::items::{Ids, Item, ItemId, Placed};
-use super::key::{Author, El, Key, Run, Tie};
+use super::key::{Author, El, Key, Run};
 use super::list::{Identity, Lis, assigned, keeps, keyed, nested, unheld};
 use super::map::Maps;
-use super::mint::mint;
+use super::mint::Hand;
 use super::op::Op;
 use super::router::Router;
 use super::text::{Seg, Span, count};
@@ -124,7 +124,7 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Vertex<'a>>,
 pub fn diff<'w>(
     view: &View<'_>,
     (written, declared): (&'w [Value], &Kind),
-    (author, tie): (Author, Tie),
+    (author, hand): (Author, Hand<'_>),
     counter: &mut i64,
     born: bool,
     news: &mut Vec<(ItemId, &'w Value)>,
@@ -133,7 +133,7 @@ pub fn diff<'w>(
         Viewed::new(view)?,
         view.router,
         (written, declared),
-        ((author, tie), born),
+        ((author, hand), born),
         (counter, news),
     )
 }
@@ -155,7 +155,7 @@ pub(super) fn diff_over<'a, 'w, S: Standings<'a>>(
     mut view: S,
     router: &Router,
     (written, declared): (&'w [Value], &Kind),
-    ((author, tie), born): ((Author, Tie), bool),
+    ((author, hand), born): ((Author, Hand<'_>), bool),
     (counter, news): (&mut i64, &mut Vec<(ItemId, &'w Value)>),
 ) -> Result<Vec<Op>, Error> {
     let order = match Order::checked(written) {
@@ -176,7 +176,7 @@ pub(super) fn diff_over<'a, 'w, S: Standings<'a>>(
         view: &view,
         order: &order,
         author,
-        tie,
+        hand,
         counter,
         router,
         declared,
@@ -844,7 +844,7 @@ struct Placer<'v, 'o, 'w, S> {
     view: &'v S,
     order: &'o Order<'w>,
     author: Author,
-    tie: Tie,
+    hand: Hand<'v>,
     counter: &'v mut i64,
     router: &'v Router,
     declared: &'v Kind,
@@ -975,11 +975,11 @@ impl<'a, S: Standings<'a>> Placer<'_, '_, '_, S> {
         if stretch.is_empty() {
             return Ok(());
         }
-        let made = mint(
+        let made = self.hand.mint(
             left.map(|key| Key::char(&key.run, key.off)).as_ref(),
             right.map(|key| Key::char(&key.run, key.off)).as_ref(),
             stretch.len(),
-            (self.author, self.tie),
+            self.author,
             self.counter,
             self.router,
         )?;

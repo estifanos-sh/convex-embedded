@@ -557,12 +557,16 @@ Born:
     twice is refused as the value's form, and the field is held Raw
     (fields/log.yaml, Raw). A field born in a call starts so at its first later write, from the
     row its records left (fields/log.yaml, Born).
+    An item's container (fields/kinds.yaml, Composed) is born naming no writer: its keys are its
+    incarnation and the offsets from 0 in the order adopted, and a plain list's item ids are its
+    items' places under the adoption's index, so what another container minted is no part of its
+    first state (`lean/Embedded/Lazy.lean`, `born`, `shared_counter_differs`).
     A seed of a row an insert named digests that row, its items' `_id`s with it, not the value
     inserted, so only the log names the tie of the writer at the dictionary's
     index 0 that the first state adopts the row under. A first state is a pure function of its value
-    and that tie, which only the place its adoption mints reads, so the same value born under the
-    other tie cuts its chunks alike and keys each char as the seed does under that place minted
-    again.
+    and that tie, which only the places its adoption mints outside an item's containers read, so
+    the same value born under the other tie cuts its chunks alike and keys each char as the seed
+    does under those places minted again.
   from:
     [Holds, Unlogged, fields/log.Paged, fields/ids.Expected, principles.OnePath, principles.Cost]
 

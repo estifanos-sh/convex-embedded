@@ -20,6 +20,7 @@ use sequence::chunk::items::{Ids, Index, Item, ItemId, Items};
 use sequence::chunk::key::{Author, El, Inc, Run, Tie, Who, resolve};
 use sequence::chunk::list::{self, Identity};
 use sequence::chunk::map::Maps;
+use sequence::chunk::mint::Hand;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Chars, Seg, Span, Text};
@@ -61,7 +62,7 @@ fn diffed(
         chunks,
         &lent,
         (identity, &Kind::Map(Vec::new())),
-        author,
+        (author.0, Hand::Writer(author.1)),
         counter,
         router,
         (false, &mut Vec::new()),

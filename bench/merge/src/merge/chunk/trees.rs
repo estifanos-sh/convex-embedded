@@ -18,6 +18,7 @@ use sequence::chunk::items::{Ids, Index, Item, ItemId, Items, Node, Placed};
 use sequence::chunk::key::{Author, El, Inc, Run, Who, resolve};
 use sequence::chunk::list;
 use sequence::chunk::map::Maps;
+use sequence::chunk::mint::Hand;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Chars, Seg, Span, Text};
@@ -281,7 +282,7 @@ impl Tree {
         tree::diff(
             &view,
             (written, &Kind::Map(Vec::new())),
-            author,
+            (author.0, Hand::Writer(author.1)),
             counter,
             false,
             &mut Vec::new(),

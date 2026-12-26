@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -26,6 +27,47 @@ const fn max(level: usize) -> i64 {
 )]
 const fn seed(tie: Tie) -> u32 {
     (tie >> 32) as u32 ^ tie as u32
+}
+
+/// What a mint's keys name.
+#[derive(Clone, Copy, Debug)]
+pub enum Hand<'a> {
+    Writer(Tie),
+    /// docs/spec/fields/merge.yaml, Born: an item container's first state names no writer, its keys
+    /// the container's incarnation and the offsets from here
+    Born(&'a Cell<i64>),
+}
+
+impl Hand<'_> {
+    pub(super) fn mint(
+        self,
+        left: Option<&Key<'_>>,
+        right: Option<&Key<'_>>,
+        len: usize,
+        author: Author,
+        counter: &mut i64,
+        router: &Router,
+    ) -> Result<Minted, Error> {
+        match self {
+            Self::Writer(tie) => mint(left, right, len, (author, tie), counter, router),
+            Self::Born(next) => {
+                let off = next.get();
+                next.set(off + i64::try_from(len).unwrap_or(i64::MAX));
+                let inc = router.first().ok_or_else(unrouted)?;
+                Ok(Minted {
+                    run: Run::from([El::inc(inc)]),
+                    off,
+                })
+            }
+        }
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unrouted() -> Error {
+    Error::mismatch("a mint into a router with no incarnation")
 }
 
 fn dense(lo: i64, hi: i64, level: usize, tie: Tie) -> i64 {
@@ -144,7 +186,7 @@ pub fn mint(
         let inc = right
             .and_then(Key::inc)
             .or_else(|| router.first())
-            .ok_or_else(|| Error::mismatch("a mint into a router with no incarnation"))?;
+            .ok_or_else(unrouted)?;
         start = [El::inc(inc)];
         Key::char(&start, MIN)
     };

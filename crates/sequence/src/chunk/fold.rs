@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use super::{Chosen, ChosenSet};
@@ -14,7 +14,7 @@ use super::keyed::{Directory, Slots};
 use super::list::{self, Identity};
 use super::map::{Map, Maps, Moved};
 use super::marks::{self, Frame, Marks, Shown, Stretch};
-use super::mint::{Minted, mint};
+use super::mint::{Hand, Minted};
 use super::op::Op;
 use super::pages::Pages;
 use super::rank::Rank;
@@ -1355,15 +1355,18 @@ impl<'a> Inner<'a> {
                 } else {
                     views.view(&address)?
                 };
-                edited(
-                    inner,
-                    &address,
-                    &view,
-                    now,
-                    views,
-                    (author, &mut *counter, born),
-                    out,
-                )?;
+                // docs/spec/fields/merge.yaml, Born
+                let (next, mut place) = (Cell::new(0), 0);
+                let by = if born && fresh.is_some() {
+                    let ids = match inner {
+                        Kind::List(item) if identity(item)? == Identity::Value => &mut place,
+                        _ => &mut *counter,
+                    };
+                    ((author.0, Hand::Born(&next)), ids, born)
+                } else {
+                    (author, &mut *counter, born)
+                };
+                edited(inner, &address, &view, now, views, by, out)?;
             }
         }
         Ok(())
@@ -1398,7 +1401,7 @@ fn edited(
 }
 
 /// docs/spec/fields/merge.yaml, Born
-type By<'a> = ((super::key::Author, super::key::Tie), &'a mut i64, bool);
+type By<'a> = ((super::key::Author, Hand<'a>), &'a mut i64, bool);
 
 /// docs/spec/fields/merge.yaml, Born
 pub const DICTIONARY: u32 = 1 << 31;
@@ -1461,7 +1464,7 @@ pub fn diff(
             &view,
             now,
             views,
-            (author, counter, born),
+            ((author.0, Hand::Writer(author.1)), counter, born),
             &mut out,
         )?;
     }
@@ -1631,7 +1634,7 @@ pub(super) fn listed(
 fn text_diff(
     view: &Text,
     (written, cut): (&str, Option<Vec<Window>>),
-    author: (super::key::Author, super::key::Tie),
+    (author, hand): (super::key::Author, Hand<'_>),
     counter: &mut i64,
     router: &Router,
 ) -> Result<(Vec<Op>, Frame), Error> {
@@ -1652,7 +1655,7 @@ fn text_diff(
             let right = view.at(window.to);
             let left_key = left.as_ref().map(|span| Key::char(&span.run, span.off));
             let right_key = right.as_ref().map(|span| Key::char(&span.run, span.off));
-            let Minted { run, off } = mint(
+            let Minted { run, off } = hand.mint(
                 left_key.as_ref(),
                 right_key.as_ref(),
                 window.len,

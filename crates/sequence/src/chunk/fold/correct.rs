@@ -11,6 +11,7 @@ use crate::chunk::key::{Author, Inc, Minter, Tie, Who};
 use crate::chunk::keyed::Slots;
 use crate::chunk::list;
 use crate::chunk::map::Maps;
+use crate::chunk::mint::Hand;
 use crate::chunk::op::{Op, Row};
 use crate::chunk::router::Router;
 use crate::chunk::text::Span;
@@ -426,6 +427,7 @@ impl Part {
         out: &mut Vec<Edited>,
     ) -> Result<(), Error> {
         let inner = kind_at(kind, &self.address)?;
+        let author = (author.0, Hand::Writer(author.1));
         let mut news = Vec::new();
         let mut ops = Vec::new();
         for (base, take) in self

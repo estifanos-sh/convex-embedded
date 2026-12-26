@@ -9,9 +9,9 @@ use crate::schema::Kind;
 use super::codec::Chunk;
 use super::fold::Bound;
 use super::items::{Ids, Index, Item, ItemId, Placed, Shelf};
-use super::key::{Author, Inc, Key, Run, Tie, Who};
+use super::key::{Author, Inc, Key, Run, Who};
 use super::keyed::Slots;
-use super::mint::mint;
+use super::mint::Hand;
 use super::op::Op;
 use super::router::Router;
 use super::text::{Span, count};
@@ -385,7 +385,7 @@ pub fn diff<'w>(
     chunks: &[&Chunk],
     written: &'w [Value],
     (identity, declared): (Identity, &Kind),
-    (author, tie): (Author, Tie),
+    (author, hand): (Author, Hand<'_>),
     counter: &mut i64,
     router: &Router,
     (born, news): (bool, &mut Vec<(ItemId, &'w Value)>),
@@ -401,7 +401,7 @@ pub fn diff<'w>(
             written,
             (turn, declared),
             ends,
-            (author, tie),
+            (author, hand),
             counter,
             router,
         );
@@ -440,11 +440,11 @@ pub fn diff<'w>(
             .find(|&index| is_kept(index))
             .unwrap_or(middle.len());
         let right = item_at(end).map(|(key, _)| key).or(right.as_ref());
-        let made = mint(
+        let made = hand.mint(
             left.map(|key| Key::char(&key.run, key.off)).as_ref(),
             right.map(|key| Key::char(&key.run, key.off)).as_ref(),
             end - at,
-            (author, tie),
+            author,
             counter,
             router,
         )?;
@@ -578,7 +578,7 @@ fn turned(
     written: &[Value],
     (turn, declared): (Rotation, &Kind),
     ends: Ends,
-    (author, tie): (Author, Tie),
+    (author, hand): (Author, Hand<'_>),
     counter: &mut i64,
     router: &Router,
 ) -> Result<Vec<Op>, Error> {
@@ -598,11 +598,11 @@ fn turned(
         Rotation::Front => (last.1, left.as_ref(), Some(&first.0)),
         Rotation::Back => (first.1, Some(&last.0), right.as_ref()),
     };
-    let made = mint(
+    let made = hand.mint(
         low.map(|key| Key::char(&key.run, key.off)).as_ref(),
         high.map(|key| Key::char(&key.run, key.off)).as_ref(),
         1,
-        (author, tie),
+        author,
         counter,
         router,
     )?;
