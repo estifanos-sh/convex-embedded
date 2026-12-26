@@ -1096,13 +1096,17 @@ fn released(dir: &Path, unread: Unread) -> Result<Told, String> {
         .first()
         .cloned()
         .ok_or("no page is watched")?;
+    let mut router = value::Writer::default();
+    sequence::chunk::router::Router::default().write(&mut router);
     let fold = serde_json::json!({
-        "kind": "followed",
+        "kind": "started",
         "control": { "counter": 1, "nonce": "1" },
         "seed": format!("{digest:x}"),
         "row": { "digest": format!("{digest:x}") },
+        "router": { "$bytes": super::driver::base64(&router.finish()) },
+        "chunks": [],
+        "raw": 42,
         "folded": folded,
-        "folds": [],
     });
     let mut answer = deployment.answers(&id).ok_or("the page holds no answer")?;
     answer["changes"][0][0]["texts"] = serde_json::json!([{ "name": "tags", "read": fold }]);
