@@ -10334,7 +10334,7 @@ impl Rooms {
                 choices.extend([false, true].map(|late| (Act::Rewind { at, late }, 1)));
             }
             if at == 0 && !self.samples.is_empty() && self.pages.len() < PAGES {
-                choices.push((Act::Sample { at }, 1));
+                choices.push((Act::Sample { at }, 6));
                 if self.comments[0].is_some() {
                     choices.push((Act::React { at, room: false }, 1));
                 }
@@ -10406,7 +10406,7 @@ impl Rooms {
                 .table(at, block)
                 .is_some_and(|(_, rows)| !rows.is_empty())
             {
-                offered.push((Act::Cell { at, block }, 2));
+                offered.push((Act::Cell { at, block }, 8));
             }
             offered.push((Act::Retype { at, block }, 1));
             offered.push((Act::Clear { at, block }, 1));
@@ -13466,12 +13466,13 @@ fn rows(table: &Value) -> TableRows {
         .collect()
 }
 
-/// Alice's sample pages the world opens, in the order it opens them: the first [`SAMPLES`], then
-/// the first holding a table where neither of those does, so [`Act::Cell`] has a table to edit.
+/// Alice's sample pages the world opens, the next to open last: the first [`SAMPLES`] and the
+/// first holding a table where neither of those does. That one opens first, so [`Act::Cell`], the
+/// one write of a nested field, has a table in every history that opens a sample.
 fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
     let rows = socket.rows("blocks")?;
     let mut samples = Vec::new();
-    let mut tabled = false;
+    let mut tabled = None;
     for row in socket.rows("pages")? {
         if super::json(space) == Some(row["space"].clone())
             || row.get("trashedAt").is_some_and(|at| !at.is_null())
@@ -13481,10 +13482,9 @@ fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
         let table = rows.iter().any(|block| {
             block["page"] == row["_id"] && block["table"].as_array().is_some_and(|t| !t.is_empty())
         });
-        if samples.len() >= SAMPLES && (tabled || !table) {
+        if samples.len() >= SAMPLES && (tabled.is_some() || !table) {
             continue;
         }
-        tabled |= table;
         let (Some(id), Some(at), Some(title)) = (
             row["_id"].as_str(),
             row["space"].as_str(),
@@ -13503,6 +13503,9 @@ fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
                 ))
             })
             .collect();
+        if table {
+            tabled.get_or_insert(samples.len());
+        }
         samples.push((
             Page {
                 id: Value::String(id.to_owned()),
@@ -13525,6 +13528,10 @@ fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
             },
             blocks,
         ));
+    }
+    if let Some(at) = tabled {
+        let first = samples.remove(at);
+        samples.insert(0, first);
     }
     samples.reverse();
     Ok(samples)
