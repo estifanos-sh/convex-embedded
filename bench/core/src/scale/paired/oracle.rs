@@ -2226,8 +2226,12 @@ const UNHELD: &[Refused] = &[Refused::Code("EMBEDDED_UNHELD")];
 const THROWN: &[Refused] = &[Refused::Thrown];
 /// The app's refusal of a role below the one a write needs (`lib/access.ts`, `member`).
 const FORBIDDEN: &[Refused] = &[Refused::Data("FORBIDDEN")];
-/// A call naming a row whose own insert was refused, which no write will map.
-const UNMAPPED: &[Refused] = &[Refused::Code("EMBEDDED_DEPENDENCY_FAILED")];
+/// A call naming a row whose own insert was refused, which no write will map: refused on the
+/// device, or by the app's own read where the deployment runs it.
+const UNMAPPED: &[Refused] = &[
+    Refused::Code("EMBEDDED_DEPENDENCY_FAILED"),
+    Refused::Data("NOT_FOUND"),
+];
 /// The mutation [`Act::Fail`] fails.
 const TYPED: &str = "blocks:type";
 
@@ -3642,21 +3646,24 @@ impl Rooms {
         {
             expect = expect.forbidden();
         }
-        // A refused insert maps no id, so a call naming the page it would have made fails
+        // A refused insert maps no id, so a call naming the page or block it would have made fails
         // (docs/spec/runtime/kernel.yaml, Mapped).
         let named = match &then {
             Then::Title { page, .. } | Then::Trash { page } => {
                 self.pages.get(*page).and_then(|made| made.id.as_str())
             }
             Then::Visited { page, .. } => Some(page.as_str()),
+            Then::Edited { block, .. } => self
+                .blocks
+                .get(*block)
+                .and_then(|made| made.row.as_ref()?.as_str()),
             _ => None,
         };
         if let Some(made) = named
             && self.world.socket.rejected()?.iter().any(|record| {
-                record["path"] == "pages:create"
-                    && record["inserts"]
-                        .as_array()
-                        .is_some_and(|rows| rows.iter().any(|row| row.as_str() == Some(made)))
+                record["inserts"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row.as_str() == Some(made)))
             })
         {
             expect = expect.unmapped();
@@ -9521,6 +9528,16 @@ impl Rooms {
         }
     }
 
+    /// Block `block`'s content text as device `at`'s view opens it, where its page's space is
+    /// private: the deployment holds it sealed and `text` empty (the demo's schema).
+    fn opened_sealed(&self, at: usize, block: usize) -> Option<String> {
+        if !self.sealing(self.blocks.get(block)?.page) {
+            return None;
+        }
+        let row = self.listed(at, block)?;
+        Some(row.get("content")?.get("text")?.as_str()?.to_owned())
+    }
+
     /// Whether each table a device's view lists holds the deployment's cells, and each cell edit
     /// that returned since the last quiet, no other edit of that cell beside it, holds its text
     /// (**tabled**; docs/spec/fields/kinds.yaml, Composed; Principle 5).
@@ -9934,7 +9951,8 @@ impl Rooms {
                 .filter(|row| keys.iter().any(|key| row["key"].as_str() == Some(key)))
                 .filter_map(|row| row["text"].as_str().map(str::to_owned))
                 .collect();
-            if texts.iter().any(|text| text.contains(letter)) {
+            let opened = self.opened_sealed(at, block);
+            if (texts.iter().chain(&opened)).any(|text| text.contains(letter)) {
                 continue;
             }
             let (page, row, key) = (made.page, made.row.clone(), made.key.clone());
