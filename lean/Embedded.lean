@@ -15,7 +15,6 @@ import Embedded.Outcome
 import Embedded.Pages
 import Embedded.PageRecord
 import Embedded.CallRecord
-import Embedded.SendRecord
 import Embedded.Peer
 import Embedded.Acked
 import Embedded.Admit
