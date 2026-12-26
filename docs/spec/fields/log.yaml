@@ -175,8 +175,7 @@ Render:
     A render near Convex's document bound goes as parts (Parted), and it leaves with its row
     (Collected) or its writer once sealed (sync/reclaim.yaml, Sealed). The writer's rows stay the log the
     settle consumes, and the render is what they fold to over one state, never a copy beside them:
-    `over k x` at the row's state is exactly the writer's unfolded rows over the row
-    (`lean/Embedded/Appended.lean`, `render_exact`). A settle commits any prefix of the log, however
+    `over k x` at the row's state is exactly the writer's unfolded rows over the row. A settle commits any prefix of the log, however
     its slice was narrowed, so a row is folded once by its own push and at most once more for each move of the row, or blind write of its writer, it waits through unfolded (`folded_moves`): a burst of `k` pushes costs `k`
     folds of its own records and, at each move of the row during it, one fold of the writer's rows
     still unfolded.
@@ -566,8 +565,7 @@ Hold:
     the inline settle roll back together, and the record is refused (sync/push.yaml, Refused). No record waits for the row's settle: its push files it,
     applied or refused, whatever the row's log holds. So no settle meets a mixed record, none of its
     writes stands without the rest, and a concurrent plain write or a second mixed record meets the
-    row already holding it: the live row never passes Convex's bound (`lean/Embedded/Appended.lean`,
-    `half_none`, `row_bound`). It reads and writes the row's control as a settle does, so it
+    row already holding it: the live row never passes Convex's bound. It reads and writes the row's control as a settle does, so it
     conflicts with a settle or another mixed push of the row as two plain writes of the row
     conflict. It reads the row as it stood before the handler from the push's snapshot (Snapshot),
     with the handler's writes, and writes it once after the handler: the run's write of its plain
@@ -662,7 +660,7 @@ Adopted:
     with the paths its validator types `v.id` (fields/lineage.yaml, Unhosted), and names, adopts and
     folds in its one component call, answering the pairs of the minted ids its cuts place, so the
     settle renders and adopts with no call more; it reads the row in its transaction once its fold
-    adopted. The adoption stands where the settle finds the row moved, before every unfolded row, which it cannot tell from rows logged after the write: a mixed record settled every row before it at its push, so the rows left are pure (`lean/Embedded/Appended.lean`, `field_writers`).
+    adopted. The adoption stands where the settle finds the row moved, before every unfolded row, which it cannot tell from rows logged after the write: a mixed record settled every row before it at its push, so the rows left are pure.
     A held field (fields/merge.yaml, Holds) adopts nothing: its state is laid again from the row
     (Reseeded). A bare field (Born) holds no control, digest or adoption log, so nothing adopts its
     row: whatever wrote it last, its first later write starts it from the row's value (Started).
@@ -914,8 +912,7 @@ Feed:
     caller would cost. The tail answers the field's seed first (Started), then, in log order past
     the cursor, every row the field shows (Shown) and every refusal the settle inserted (Flipped),
     the device's own among them, stopping before the first row it does not show, so no device
-    holds as settled a row that is not, and what is folded only grows (`lean/Embedded/Appended.lean`,
-    `folded_grows`). It is bound to its run's snapshot, `upTo`, and read only for a row that run
+    holds as settled a row that is not, and what is folded only grows. It is bound to its run's snapshot, `upTo`, and read only for a row that run
     returned, so a device that loses access reads no row past the last page it was given
     (fields/disclosure.yaml, Capability); a later bound comes from the rerun a row's settle
     causes, from a page read again for it (Reread), or from Seeded. The device moves its cursor in the transition that lands the rows. A page of a
@@ -1107,8 +1104,7 @@ Settled:
     beside what committed before it (another field's rows, a plain write, an outside write, a mixed
     record) or its fold reads past what one transaction may. Its ops fold to nothing and its device
     keeps the write as a `rejected` revision (Flipped). So a settle folds or refuses its next row,
-    refuses only a pure one, and no record wedges a row (`lean/Embedded/Appended.lean`,
-    `refused_pure`, `no_lost`); anything else a fold cannot apply is a bug (Wedged). A slice past
+    refuses only a pure one, and no record wedges a row; anything else a fold cannot apply is a bug (Wedged). A slice past
     one transaction's limits folds a narrower slice, each a link of its own (Control), so a backlog
     folds in transactions within the limits and each row once; a slice of one row past them refuses
     that row, which only a pure record can be. A row deleted since is Collected. A row's room units,

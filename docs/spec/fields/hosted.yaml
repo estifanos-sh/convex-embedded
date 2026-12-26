@@ -12,8 +12,7 @@ Write:
     whole value it wrote, and renders the row, with the settle's own fold and render. A write that
     does not fit the row throws in the run, rolling back its writes and the inline settle together,
     as plain Convex's write of the row throws, so later mutations and queries read the write once
-    it commits, as Convex's read a committed mutation's, and no settle meets a hosted row
-    (`lean/Embedded/Appended.lean`, `field_writers`).
+    it commits, as Convex's read a committed mutation's, and no settle meets a hosted row.
   from:
     [principles.Convex, fields/log.Hosted, fields/log.Hold, fields/log.Settled, fields/log.Adopted]
 

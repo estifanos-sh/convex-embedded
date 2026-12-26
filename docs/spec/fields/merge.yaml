@@ -318,8 +318,7 @@ Purged:
     rows its unpurged twin does. A tree's covered moves leave its log of moves and its places stand
     as they folded: a covered move a later one of its node supersedes is not dropped alone, for a
     move that closes a cycle is decided from where the other nodes stood, and the move may be what
-    made another no work (`lean/Embedded/Covered.lean`, `superseded_move_decides`,
-    `superseded_by_drop_decides`), so the prefix is replaced by the index it left (`tfold_append`,
+    made another no work, so the prefix is replaced by the index it left (`tfold_append`,
     `tfold_nodup`), which a later move's decision reads alone. The positions a covered move left
     hidden are tombstones and stay. A pending row is settled by nothing a floor says, and a purge
     drops the fold's lenses.

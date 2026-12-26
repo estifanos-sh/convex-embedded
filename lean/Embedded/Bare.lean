@@ -1,4 +1,3 @@
-import Embedded.Reads
 
 /-!
 # A field born in a record that keeps no document of its own
@@ -39,11 +38,6 @@ Expected`): one naming an id the state lacks is refused (`EMBEDDED_INVARIANT`,
 - The device re-keys an unsent write of a seed onto the started field by item id
   (`docs/spec/fields/log.yaml, Rekeyed`): under the design the started field's ids are the
   seed's, so each pairs with itself (`rekey_self`).
-- `Embedded/Reads.lean` holds with bare fields: the head a later call builds for a bare field is
-  its row (`later_head`), the head the field's documents would hold (`bare_after`), so a record
-  reads as the rule says (`bare_served`), across rows (`bare_cross`), however the call splits
-  (`bare_split`), through the check's `S` (`bare_checked`), and a run hands no entry of a bare field
-  a record has not moved (`bare_unhanded`).
 -/
 
 namespace Embedded.Bare
@@ -637,81 +631,5 @@ theorem swap_inj (o b : Nat) : Inj (swap o b) := by
       simp only [swap] at h
       split at h <;> split at h <;> (try split at h) <;> (try split at h) <;>
         simp only [Id.mk.injEq] at h <;> simp only [Id.mk.injEq] <;> omega
-
-/-! ## The reads of a later call (`Embedded/Reads.lean`)
-
-The born call's hold folds a born field's records over the head it builds (`Reads.born_head`) and
-writes the render into the row; under the design it writes no document beside it. A later call's
-check builds a bare field's head from the row: the start renders it unchanged
-(`start_renders`). -/
-
-open Embedded.Reads
-
-variable {σ : Type} [DecidableEq σ] (rowOf : Nat → Nat)
-
-/-- The head a later call's check builds: a bare field's is its row's value; any other field's is
-read on the snapshot. -/
-def laterHead (bare : Nat → Bool) (row s0 : Nat → σ) : Nat → σ :=
-  fun f => if bare f then row f else s0 f
-
-omit [DecidableEq σ] in
-/-- Where a bare field's row holds what its documents would hold, the head a later call builds is
-the snapshot's. -/
-theorem later_head (bare : Nat → Bool) (row s0 : Nat → σ)
-    (held : ∀ f, bare f = true → s0 f = row f) : laterHead bare row s0 = s0 := by
-  funext f
-  unfold laterHead
-  split
-  · next h => exact (held f h).symm
-  · rfl
-
-omit [DecidableEq σ] in
-/-- The born call's hold writes into a born field's row the head its records reach, so a later
-call reads of the bare field what the field's documents would hold. -/
-theorem bare_after (born : Nat → Bool) (e s0 : Nat → σ)
-    (unwritten : ∀ f, born (rowOf f) = true → s0 f = e f) (rs : List (Reads.Rec σ)) (f : Nat) :
-    laterHead (fun g => born (rowOf g)) (heads (bornHead rowOf born e s0) rs) (heads s0 rs) f =
-      heads s0 rs f := by
-  rw [born_head rowOf born e s0 unwritten]
-  unfold laterHead
-  split <;> rfl
-
-theorem bare_served (bare : Nat → Bool) (row s0 : Nat → σ)
-    (held : ∀ f, bare f = true → s0 f = row f) (before : List (Reads.Rec σ)) (w : Wrote σ)
-    (f : Nat) :
-    served rowOf row (laterHead bare row s0) before before w f = ruled rowOf row s0 before w f := by
-  rw [later_head bare row s0 held]
-  exact served_ruled rowOf row s0 before w f
-
-omit [DecidableEq σ] in
-theorem bare_cross (bare : Nat → Bool) (row s0 : Nat → σ)
-    (held : ∀ f, bare f = true → s0 f = row f) (before : List (Reads.Rec σ)) (r : Reads.Rec σ)
-    (hr : r ∈ before) (w : Wrote σ) (f : Nat) (hf : f ∈ r.names) :
-    ruled rowOf row (laterHead bare row s0) before w f = heads s0 before f := by
-  rw [later_head bare row s0 held]
-  exact cross_row rowOf row s0 before r hr w f hf
-
-theorem bare_split (bare : Nat → Bool) (row s0 : Nat → σ)
-    (held : ∀ f, bare f = true → s0 f = row f) (as bs : List (Reads.Rec σ)) (w : Wrote σ)
-    (f : Nat) :
-    served rowOf row (heads (laterHead bare row s0) as) bs (as ++ bs) w f =
-      served rowOf row s0 (as ++ bs) (as ++ bs) w f := by
-  rw [later_head bare row s0 held]
-  exact served_split rowOf row s0 as bs w f
-
-omit [DecidableEq σ] in
-theorem bare_checked (bare : Nat → Bool) (row s0 : Nat → σ)
-    (held : ∀ f, bare f = true → s0 f = row f) (ws : List (Wrote σ))
-    (before : List (Reads.Rec σ)) (hb : ∀ r ∈ before, ∃ v ∈ ws, v.record = r) (w : Wrote σ)
-    (hw : w ∈ ws) (f : Nat) :
-    ruled rowOf row (checked rowOf row (laterHead bare row s0) ws) before w f =
-      ruled rowOf row s0 before w f := by
-  rw [later_head bare row s0 held]
-  exact checked_ruled rowOf row s0 ws before hb w hw f
-
-/-- A run begins handing no entry of a bare field: it reads as its row until a record moves it. -/
-theorem bare_unhanded (bare : Nat → Bool) (row s0 : Nat → σ) (f : Nat) (h : bare f = true) :
-    whole row (laterHead bare row s0) f = none := by
-  simp [whole, entry, laterHead, h]
 
 end Embedded.Bare

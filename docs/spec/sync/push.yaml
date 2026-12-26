@@ -29,7 +29,7 @@ Batch:
     plain Convex client's call carries one mutation, and a call of more is refused
     `EMBEDDED_INVALID_ARGUMENT` with none of them filed. The deployment runs the record's handler
     once, in a nested call of the module it names, then crosses into the component once, which
-    judges and folds it (fields/log.yaml, Hold; `lean/Embedded/Passes.lean`, `lone_once`). A handler
+    judges and folds it (fields/log.yaml, Hold). A handler
     that calls a mutation (`ctx.runMutation`) may reach a component and retire its own device: the
     crossing reads the writer's row once, as the run left it, admits its record on that row as it
     first read it, and where its own transaction retired it closes it once, after the record, in
@@ -183,8 +183,7 @@ Resent:
     record (sync/keys.yaml, Borne), for only a read ends that hold, and the record goes alone once
     it may. An answer a
     socket took with it, a commit's among them, is answered again from the receipt, and what the
-    device learns of a counter is its receipt (`lean/Embedded/Appended.lean`, `mode_resent`,
-    `stub_isolated`, `stub_head`, `committed_never_stubbed`, `answers_true`, `known_true`).
+    device learns of a counter is its receipt.
   from: [Batch, Behind, principles.NoLoss, principles.Typed]
   machine:
     states:
@@ -277,8 +276,7 @@ Behind:
     nothing, for an earlier record of its writer has not been filed: a resend may arrive beside a call
     still running. The device sends an `out-of-order` record again once the records before it are answered, so a record is never
     filed out of order and none is filed twice: each counter filed as committed has its one row in
-    its fields' logs, folded or not, and one filed refused has none (`lean/Embedded/Appended.lean`,
-    `receipts_next`, `no_lost`).
+    its fields' logs, folded or not, and one filed refused has none.
   from: [Batch, mutations/admission.Counter, principles.NoLoss]
 
 Settles:
