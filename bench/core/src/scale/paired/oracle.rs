@@ -6454,7 +6454,8 @@ impl Rooms {
                 self.strand(at)?;
             }
             self.met(at, event);
-            if event != "withheld"
+            // A sign-in moves the token on the open socket, which loses no answer.
+            if !matches!(event, "withheld" | "reauth" | "expired")
                 && let Some(peer) = self.world.peers.get_mut(at)
             {
                 peer.withheld.clear();
