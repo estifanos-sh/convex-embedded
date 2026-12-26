@@ -839,6 +839,16 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/fields/base.yaml, Restart
+    fn held_stands(
+        &self,
+        (table, row, field): (&str, &str, &str),
+        value: &Value,
+    ) -> Result<bool, StorageError> {
+        let held = self.doc_before(table, row)?;
+        Ok(held.and_then(|mut doc| doc.remove(field)).as_ref() == Some(value))
+    }
+
     /// docs/spec/mutations/scheduler.yaml, Unreplicated; docs/spec/fields/merge.yaml, Assigned
     pub(super) fn held_commit(
         &self,
@@ -867,13 +877,13 @@ impl Txn<'_> {
             self.held_open(&mut holds, [&name])?;
             let argument = argument(args, declared, &value);
             // docs/spec/fields/base.yaml, Restart, Unwritten
-            if argument.is_some()
-                && (handed == crate::Handed::Lost || holds.rewound(&name, handed.at()))
-            {
+            let stale = argument.is_some()
+                && (handed == crate::Handed::Lost || holds.rewound(&name, handed.at()));
+            if stale && !self.held_stands((&table, &document_id, &field), &value)? {
                 holds.unwrite(&written)?;
                 return Err(rewound(&table, &document_id, &field));
             }
-            let handed = handed.at().filter(|_| argument.is_some());
+            let handed = handed.at().filter(|_| argument.is_some() && !stale);
             if !holds.fields.contains_key(&name) {
                 self.held_seeded(&mut holds, &name, (&table, &document_id, &field), handed)?;
             }
