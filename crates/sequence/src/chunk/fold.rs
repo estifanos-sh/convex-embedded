@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use super::{Chosen, ChosenSet};
@@ -233,6 +234,9 @@ pub trait Views {
     fn unmoved(&self, _: &[String]) -> bool {
         false
     }
+
+    /// docs/spec/fields/merge.yaml, Assigned
+    fn named(&self, _: &[(ItemId, &Value)]) {}
 }
 
 impl Views for View<'_> {
@@ -1378,6 +1382,7 @@ fn edited(
 ) -> Result<(), Error> {
     let mut news = Vec::new();
     let ops = ops_of(kind, view, now, (author, counter, born), &mut news)?;
+    views.named(&news);
     if !ops.is_empty() {
         out.push(Edited {
             address: address.to_vec(),
@@ -1461,6 +1466,88 @@ pub fn diff(
         )?;
     }
     Ok(out)
+}
+
+/// docs/spec/fields/merge.yaml, Assigned
+struct Blank<'a> {
+    view: View<'a>,
+    ids: RefCell<Chosen<*const Value, ItemId>>,
+}
+
+impl Views for Blank<'_> {
+    fn view(&self, _: &[String]) -> Result<View<'_>, Error> {
+        Ok(self.view)
+    }
+
+    fn named(&self, news: &[(ItemId, &Value)]) {
+        let mut ids = self.ids.borrow_mut();
+        for (id, value) in news {
+            ids.insert(std::ptr::from_ref(*value), *id);
+        }
+    }
+}
+
+/// docs/spec/fields/merge.yaml, Assigned
+pub fn assign(kind: &Kind, value: &Value) -> Result<Value, Error> {
+    let empty = Empty::new(0);
+    let maps = Maps::default();
+    let chunks = [&empty.chunk];
+    let blank = Blank {
+        view: View {
+            router: &empty.router,
+            maps: &maps,
+            chunks: &chunks,
+            ids: &[],
+            slots: &[],
+            values: &[],
+        },
+        ids: RefCell::default(),
+    };
+    let author = super::key::Author::device(super::key::Who::Index(reserve(kind, value)));
+    diff(kind, &blank, value, (author, 0), &mut 0, true)?;
+    Ok(stamped(kind, value, &blank.ids.borrow()))
+}
+
+fn stamped(kind: &Kind, value: &Value, ids: &Chosen<*const Value, ItemId>) -> Value {
+    match (kind, value) {
+        (Kind::Map(fields), Value::Object(object)) => {
+            let mut out = object.clone();
+            for (key, inner) in fields {
+                if let Some(held) = object.get(key) {
+                    out.insert(key.as_str(), stamped(inner, held, ids));
+                }
+            }
+            Value::Object(out)
+        }
+        (Kind::List(item) | Kind::Tree(item), Value::Array(items))
+            if matches!(**item, Kind::Map(_)) =>
+        {
+            let id = |node: &Value| match node.get("_id") {
+                Some(id) => Some(id.clone()),
+                None => ids
+                    .get(&std::ptr::from_ref(node))
+                    .map(|id| Value::String(id.text())),
+            };
+            let placed = items.iter().map(|each| {
+                let mut out = stamped(item, each, ids);
+                if let Value::Object(fields) = &mut out {
+                    if let Some(id) = id(each) {
+                        fields.insert("_id", id);
+                    }
+                    if matches!(kind, Kind::Tree(_))
+                        && let Some(Value::Float64(index)) = each.get("parent")
+                        && let Ok(at) = crate::flat::indexed(*index, items.len())
+                        && let Some(parent) = items.get(at).and_then(id)
+                    {
+                        fields.insert("parent", parent);
+                    }
+                }
+                out
+            });
+            Value::Array(placed.collect())
+        }
+        _ => value.clone(),
+    }
 }
 
 /// docs/spec/fields/kinds.yaml, Diff

@@ -484,9 +484,16 @@ export class Field {
     };
   }
 
-  /** {@link Assigned} {@link Born} */
-  static async named(this: void, kind: Kind, value: Value, adopted?: number): Promise<Value> {
-    return await new Asks(Field.#naming(kind, value, adopted)).answered();
+  /** {@link Assigned} */
+  static named(this: void, kind: Kind, value: Value): Value {
+    if (!unnamedValue(kind, value)) return value;
+    try {
+      return Engine.assigned(kind, value);
+    } catch (error) {
+      // {@link Raw}
+      if (error instanceof EmbeddedInvalidArgumentError) return value;
+      throw error;
+    }
   }
 
   /** {@link Hosted} {@link Reseeded} */
@@ -498,6 +505,7 @@ export class Field {
     return new Asks(opened.#splicing(value)).held();
   }
 
+  /** {@link Assigned} */
   static *#naming(this: void, kind: Kind, value: Value, adopted?: number): Asked<Value> {
     if (!unnamedValue(kind, value)) return value;
     const place = { field: "", table: "", rowId: "", name: "" };
@@ -1216,7 +1224,7 @@ export class Field {
     tie: Tie,
     counter: { next: number },
   ): Promise<Edited[]> {
-    const value = await Field.named(this.kind, opened, this.control.adopted);
+    const value = await new Asks(Field.#naming(this.kind, opened, this.control.adopted)).answered();
     const composed = this.#composed;
     const stale = composed && (this.#adopted || this.#raw);
     if (stale) await this.all();

@@ -38,6 +38,8 @@ import { Hosted } from "./hosted";
 import { Engine } from "../../src/component/engine";
 import { Meter as Budget } from "../../src/component/meter";
 import { ConvexReads } from "../../src/component/chunked/reads";
+import { Container } from "../../src/component/chunked/container";
+import { Field } from "../../src/component/chunked/field";
 import { Capture } from "../../src/server/capture";
 import { Lineages } from "../../src/server/lineage";
 import { Run } from "../../src/server/run";
@@ -1458,6 +1460,43 @@ export class Growth {
     return { failed };
   }
 
+  /** docs/spec/fields/merge.yaml, Assigned: the containers built naming the items an insert of 400
+   * blocks holds, and of 4,000. */
+  static inserted(this: void, print: (line: string) => void): { failed: number } {
+    const { item, read } = Container;
+    let built = 0;
+    Container.item = (...args) => {
+      built += 1;
+      return item(...args);
+    };
+    Container.read = (...args) => {
+      built += 1;
+      return read(...args);
+    };
+    const counted = (n: number): number => {
+      built = 0;
+      const blocks = Array.from({ length: n }, () => ({ content: { marks: [], text: "x" } }));
+      const named = Field.named(
+        { kind: "tree", item: { kind: "map", fields: [["content", { kind: "rich" }]] } },
+        blocks,
+      );
+      if (!Array.isArray(named) || named.some((each) => valueField(each, "_id") === undefined))
+        throw new EmbeddedInvariantError("growth: an inserted block without its _id");
+      return built;
+    };
+    try {
+      const [small, big] = [counted(400), counted(4000)];
+      const red = big > 0;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} an insert of blocks, containers built, 400 -> 4000 blocks: ${small} -> ${big}`,
+      );
+      return { failed: red ? 1 : 0 };
+    } finally {
+      Container.item = item;
+      Container.read = read;
+    }
+  }
+
   /** docs/spec/principles.yaml, Cost: the engine calls of a write emptying a list, each a whole
    * pass over the documents lent to it, at 400 items and 4,000. */
   static async emptied(this: void, print: (line: string) => void): Promise<{ failed: number }> {
@@ -2407,6 +2446,7 @@ export class Growth {
       reds += (await Growth.maximal(print)).failed;
       reds += (await Growth.emptied(print)).failed;
       reds += (await Growth.itemised(print)).failed;
+      reds += Growth.inserted(print).failed;
       reds += (await Growth.several(print)).failed;
       reds += (await Growth.gapped(print)).failed;
       reds += (await Growth.stamping(print)).failed;

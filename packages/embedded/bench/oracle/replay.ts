@@ -2565,7 +2565,7 @@ export class Replay {
     // merge.yaml, Assigned), which its records key on.
     const seed: Value =
       local !== undefined
-        ? await Field.named(kind, born.get(key)?.values[field] ?? blank(field))
+        ? Field.named(kind, born.get(key)?.values[field] ?? blank(field))
         : this.#rowValue(key, field);
     const viewed = await this.#store.read(this.#store.now, async (ctx) => {
       const reads = queried(ctx);

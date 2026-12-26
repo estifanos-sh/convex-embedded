@@ -557,8 +557,8 @@ Born:
     twice is refused as the value's form, and the field is held Raw
     (fields/log.yaml, Raw). A field born in a call starts so at its first later write, from the
     row its records left (fields/log.yaml, Born).
-    A seed of a row the first state rendered digests that row, its items' `_id`s with it, not the
-    value the deployment adopted, so only the log names the tie of the writer at the dictionary's
+    A seed of a row an insert named digests that row, its items' `_id`s with it, not the value
+    inserted, so only the log names the tie of the writer at the dictionary's
     index 0 that the first state adopts the row under. A first state is a pure function of its value
     and that tie, which only the place its adoption mints reads, so the same value born under the
     other tie cuts its chunks alike and keys each char as the seed does under that place minted
@@ -569,16 +569,19 @@ Born:
 Assigned:
   rule: >-
     A row inserted holding a field whose value holds a list item or tree node without an `_id`, a
-    node naming its parent by its index in the write among them, holds that field as its first
-    state renders it: each such item under the `_id` that state gives it, each parent named by it,
-    so every new `_id` is assigned at the insert's commit and carried by the next read
-    (fields/kinds.yaml, Opaque). A held field's first state is a pure function of the value (Born),
-    so the deployment's run of the insert, a device's own or the deployment's, and a device
-    committing it name the same `_id`s with no document of the field and no answer between them:
-    the field stays bare (fields/log.yaml, Born, Hosted), the row's one write holding them, and
-    every later start, on either side, starts from that named value, keeping each `_id` it names
-    (Born), so no record keyed on it meets another state (`lean/Embedded/RichBorn.lean`,
-    `named_reads`, `named_lands`). A value naming a row its own push inserts names it by the id
+    node naming its parent by its index in the write among them, holds that field as written, each
+    such item under the `_id` its first state gives it and each such parent named by it, so every
+    new `_id` is assigned at the insert's commit and carried by the next read (fields/kinds.yaml,
+    Opaque). Those `_id`s are a pure function of the value (Born), so the deployment's run of the
+    insert, a device's own or the deployment's, and a device committing it write one row with no
+    document of the field and no answer between them: the field stays bare (fields/log.yaml, Born,
+    Hosted), and every later start, on either side, starts from that row, keeping each `_id` it
+    names (Born), so no record keyed on it meets another state (`lean/Embedded/Bare.lean`,
+    `start_ids`). The row need not be its first state's render: a start of the row and of that
+    render hold one state (`lean/Embedded/RichBorn.lean`, `set_alike`, `marks_alike`,
+    `absent_alike`, `tree_alike`, `written_not_rendered`), and the first write of the field writes
+    the render over the row. A value naming every item is stored as written, and its field stays
+    bare. A value naming a row its own push inserts names it by the id
     the device minted there and by the hosted id on the deployment (fields/lineage.yaml, Row): as
     that push settles, a held field but a text, still the device's own seed, is seeded again from
     its value spelled as the deployment's row holds it, each minted id of those rows at any
@@ -589,14 +592,8 @@ Assigned:
     seeded again, for it holds no item to key a record by: a record keyed on it runs at head
     (fields/log.yaml, Outrun). None of them was sent: a push stops before a record
     of a field whose seed names a row that push inserts (sync/push.yaml, Batch), and the next goes
-    once this one settles (sync/push.yaml, Serial). A log-kind field's ids
-    are its rows' dots, so its seed is the deployment's row at counter 1 from the empty value, a
-    pure function of the value, which a device's insert lays and the settle that starts the field
-    logs (fields/log.yaml, Born, Started), so the row holds what that seed renders and a device
-    laying it renders the same `_id`s, its seed digest that render's, which the deployment's first
-    row names (`started_reads`, `started_lands`). A value naming every item is stored as written,
-    and its field stays bare. A start of a field whose row a plain write left holding an item
-    without an `_id`, the first or one past a re-seed (fields/log.yaml, Reseeded), writes nothing
+    once this one settles (sync/push.yaml, Serial). A start of a field whose row a plain write left
+    holding an item without an `_id`, the first or one past a re-seed (fields/log.yaml, Reseeded), writes nothing
     to the row: the row stays as the application wrote it until a write changes it, as plain
     Convex leaves a row (principles.Convex), and each such item's `_id` is the one the first state
     gives it by its place in the row (Born), derived by every reader, never stored. The control

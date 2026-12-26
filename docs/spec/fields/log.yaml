@@ -494,8 +494,7 @@ Born:
   rule: >-
     A collaborative field of a row a record inserts is bare: the insert writes the handler's value
     into the row, as plain Convex's insert does, and starts and wakes nothing, so the insert costs
-    what plain Convex's does; a logged list or tree whose value holds an item without an `_id` is
-    the one it starts, in its own transaction, the row holding the ids that start gives
+    what plain Convex's does; an item without an `_id` takes one in that write
     (fields/merge.yaml, Assigned). The settle or inline settle that folds its first later row (a pure
     push's at its settle, a mixed push's or a hosted run's inline, Hold, Hosted, or an open's,
     Seeded) starts it from the row's value as that settle reads it, an inline settle as the row

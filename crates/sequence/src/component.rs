@@ -2,8 +2,9 @@
 
 use std::cell::RefCell;
 
-use value::{Reader, Writer as Bytes};
+use value::{Reader, Value, Writer as Bytes};
 
+use crate::chunk::fold::assign;
 use crate::chunk::fold::correct::correct;
 use crate::chunk::fold::stored;
 use crate::windows::streamed;
@@ -12,6 +13,7 @@ use crate::{Error, Kind};
 const CORRECT: u8 = 8;
 const CHUNKS: u8 = 9;
 const WINDOWS: u8 = 11;
+const ASSIGN: u8 = 13;
 
 const ANSWERED: u8 = 0;
 const INVARIANT: u8 = 1;
@@ -91,7 +93,7 @@ pub extern "C" fn call() -> *const u8 {
         let input = std::mem::take(&mut instance.buffer);
         let mut answer = match answered(&input) {
             Ok(answer) => answer,
-            Err(error) => failed(&error, matches!(input.first(), Some(&CORRECT))),
+            Err(error) => failed(&error, matches!(input.first(), Some(&(CORRECT | ASSIGN)))),
         };
         let length = u32::try_from(answer.len()).unwrap_or(u32::MAX);
         answer.splice(0..0, length.to_le_bytes());
@@ -130,6 +132,10 @@ fn answered(input: &[u8]) -> Result<Vec<u8>, Error> {
         CORRECT => correct(&kind(&mut reader)?, &mut reader, &mut out)?,
         CHUNKS => stored::write(kind, &mut reader, &mut out)?,
         WINDOWS => windows(&mut reader, &mut out)?,
+        ASSIGN => {
+            let kind = kind(&mut reader)?;
+            assign(&kind, &Value::read(&mut reader)?)?.write(&mut out);
+        }
         _ => return Err(unknown()),
     }
     Ok(out.finish())

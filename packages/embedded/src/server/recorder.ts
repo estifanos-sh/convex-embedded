@@ -214,7 +214,7 @@ export class Recorder extends Capture implements HostedWriter {
         const held = fieldValue(value, field);
         Recorder.present(table, field, held, optional === true);
         if (held !== undefined && Veiled.decode(held) === undefined) {
-          const named = await this.#named(table, field, held);
+          const named = this.#named(table, field, held);
           // docs/spec/principles.yaml, Convex
           new Writes(this, this.installation).fits(table, field, named);
           assignField(value, field, named);
@@ -401,9 +401,9 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   /** {@link Assigned} */
-  async #named(table: string, field: string, value: ConvexValue): Promise<ConvexValue> {
+  #named(table: string, field: string, value: ConvexValue): ConvexValue {
     const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(field));
-    return kind === undefined ? value : await Field.named(kind, value);
+    return kind === undefined ? value : Field.named(kind, value);
   }
 
   async patch(...address: Address<PatchValue<GenericDocument>>): Promise<void> {
@@ -785,7 +785,7 @@ export class Recorder extends Capture implements HostedWriter {
           continue;
         }
         // {@link Born}
-        const named = await this.#named(table, field, value);
+        const named = this.#named(table, field, value);
         this.ledger.seed(table, id, field, named);
         fieldsOf(rows, table, id).set(field, named);
       }

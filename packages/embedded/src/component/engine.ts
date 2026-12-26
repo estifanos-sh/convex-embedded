@@ -1,3 +1,4 @@
+import type { Value } from "convex/values";
 /** {@link Listed} */
 import encoded from "../../dist/wasm/sequence.js";
 
@@ -12,6 +13,7 @@ import { Writer as Bytes } from "../lib/writer";
 import { refuse } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
 import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Listed } from "../../../../docs/spec/fields/log.yaml";
 import type { Typed } from "../../../../docs/spec/principles.yaml";
 
@@ -19,6 +21,7 @@ const VERB = {
   correct: 8,
   chunks: 9,
   windows: 11,
+  assign: 13,
 } as const;
 
 const STATUS = { answered: 0, invariant: 1, limited: 2, invalid: 3 } as const;
@@ -106,7 +109,18 @@ export class Engine {
     }));
   }
 
-  static #stateless(verb: "correct" | "chunks" | "windows", write: (out: Bytes) => void): Reader {
+  /** {@link Assigned} */
+  static assigned(this: void, kind: Kind, value: Value): Value {
+    return Engine.#stateless("assign", (out) => {
+      writeKind(out, kind);
+      out.value(value);
+    }).value();
+  }
+
+  static #stateless(
+    verb: "correct" | "chunks" | "windows" | "assign",
+    write: (out: Bytes) => void,
+  ): Reader {
     const engine = Engine.#kept ?? new Engine();
     Engine.#kept = undefined;
     const answered = engine.call(verb, write);

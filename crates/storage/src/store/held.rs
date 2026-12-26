@@ -713,10 +713,13 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let kind = self.fields_kind(table, field)?;
         if Kinds::unnamed(&kind, value) {
-            let shown = Field::seed(&kind, Some(value))?.read()?;
-            if shown != *value {
-                let place = (table.to_owned(), document_id.to_owned(), field.to_owned());
-                rendered.push((place, shown));
+            match sequence::chunk::fold::assign(&kind, value).map_err(crate::fields::engine) {
+                Ok(named) => {
+                    let place = (table.to_owned(), document_id.to_owned(), field.to_owned());
+                    rendered.push((place, named));
+                }
+                Err(StorageError::InvalidArgument(_)) => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(())
