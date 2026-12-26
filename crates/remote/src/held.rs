@@ -749,14 +749,6 @@ fn field<'f>(fields: &'f mut Fields, name: &str) -> Out<&'f mut Field> {
     fields.get_mut(name).ok_or_else(|| broken("a held field"))
 }
 
-fn refused(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Option<Settled>> {
-    let settled = refusal(fields, name, counter, code)?;
-    if settled.is_some() {
-        field(fields, name)?.refuse(&[counter])?;
-    }
-    Ok(settled)
-}
-
 /// docs/spec/fields/log.yaml, Settled
 fn refusal(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Option<Settled>> {
     let held = field(fields, name)?;
@@ -1402,29 +1394,6 @@ impl Held {
                 }
             }
             field(fields, name)?.refuse(&counters)?;
-        }
-        Ok(settled)
-    }
-
-    /// docs/spec/sync/reset.md, Denied
-    pub fn denied(
-        &mut self,
-        fields: &mut Fields,
-        denied: &[(String, i64, Code, Writer)],
-    ) -> Out<Vec<Settled>> {
-        let mut settled = Vec::new();
-        for (name, counter, code, writer) in denied {
-            let Some(record) = fields.get(name).and_then(|held| held.record(*counter)) else {
-                continue;
-            };
-            if record.writer.is_some_and(|pushed| pushed != *writer) {
-                continue;
-            }
-            mark(&mut self.dirty, name);
-            if let Some(holding) = self.fields.get_mut(name) {
-                holding.pending.remove(&Dot::own(*counter));
-            }
-            settled.extend(refused(fields, name, *counter, *code)?);
         }
         Ok(settled)
     }

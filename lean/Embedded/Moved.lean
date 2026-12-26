@@ -10,20 +10,18 @@ item a new `_id`, so a call that spells one read before it must never run after 
   epoch and the first stamp's are one (`era`), as Adopted has it.
 - `moved` empties nothing. The call is held until an identity answer says no reset runs, or goes
   again at once where its store already left the epoch that send named.
-- An identity answer alone empties a store, its denials filed first, and an emptying alone crosses
-  a call. A crossed call that spells an item is refused.
+- An identity answer alone empties a store, and an emptying alone crosses a call. A crossed call
+  that spells an item is refused.
 
 So in every state devices, resets and lost connections reach: no call takes an `_id` a reset
-replaced (`took_current`); each is decided once (`decided_once`); a crossed call was made in an
-epoch its store left, so none made in the present one is refused as crossed (`crossed_left`); and
-a write told applied that a reset denied is held still or kept `rejected` (`denied_kept`). An
+replaced (`took_current`); each is decided once (`decided_once`); and a crossed call was made in an
+epoch its store left, so none made in the present one is refused as crossed (`crossed_left`). An
 identity answer read while no reset runs leaves no call held and its store in the deployment's
 epoch (`heard_frees`, `heard_taken`), so only another reset holds one again.
 
-Two other rules fail. One that empties on `moved` loses a denied write (`vanishes`), refuses a
-current call (`late_moved`) and empties a fresh deployment's device (`fresh`). One whose forward
-names no epoch takes a call made before a reset and sent after it (`unnamed_wipes`) or during it
-(`amid_wipes`).
+Two other rules fail. One that empties on `moved` refuses a current call (`late_moved`) and empties
+a fresh deployment's device (`fresh`). One whose forward names no epoch takes a call made before a
+reset and sent after it (`unnamed_wipes`) or during it (`amid_wipes`).
 
 It leaves out a call that spells no item, a store opened on another deployment, a restored state,
 whose epoch may be an earlier one, and when the device asks for its identity again, which is
@@ -42,12 +40,6 @@ deriving DecidableEq, Repr
 /-- An epoch: 0 before the first stamp, 1 the first stamp's, each later one begun by a reset's end.
 The first two are one state. -/
 def era (epoch : Nat) : Nat := max epoch 1
-
-/-- A record the device was told applied, and the era it applied in. -/
-structure Rec where
-  id : Nat
-  era : Nat
-deriving DecidableEq, Repr
 
 inductive Answer where
   | moved (named : Nat)
@@ -86,7 +78,6 @@ structure Seen where
   epoch : Nat
   running : Bool
   names : Nat
-  denied : List Rec
 deriving DecidableEq, Repr
 
 /-- The deployment, then the device. `names` counts the items' namings. `store` is the epoch the
@@ -95,13 +86,9 @@ structure World where
   epoch : Nat := 0
   running : Bool := false
   names : Nat := 0
-  denied : List Rec := []
   store : Nat := 0
   read : Bool := true
   page : Nat := 0
-  told : List Rec := []
-  holds : List Rec := []
-  rejected : List Rec := []
   seen : Option Seen := none
   calls : List Call := []
 deriving DecidableEq, Repr
@@ -110,9 +97,7 @@ inductive Event where
   | stamp
   | begin
   | rename
-  | deny (r : Rec)
   | finish
-  | push (id : Nat)
   | pull
   | ask
   | hear
@@ -123,10 +108,10 @@ inductive Event where
   | lost (id : Nat)
 deriving DecidableEq, Repr
 
-/-- The store emptied: every call is crossed, and what it held of its records gone. -/
+/-- The store emptied: every call is crossed. -/
 def World.emptied (w : World) : World :=
   { w with
-    read := false, holds := [], seen := none,
+    read := false, seen := none,
     calls := w.calls.map fun c => { c with crossed := true } }
 
 def Call.freed (c : Call) : Call :=
@@ -138,9 +123,7 @@ def Call.freed (c : Call) : Call :=
 def World.hear (w : World) (s : Seen) : World :=
   if s.running then { w with seen := none }
   else
-    let w := { w with
-      seen := none, calls := w.calls.map Call.freed,
-      rejected := w.rejected ++ w.holds.filter (· ∈ s.denied) }
+    let w := { w with seen := none, calls := w.calls.map Call.freed }
     if !w.read then { w with store := s.epoch, read := true, page := s.names }
     else if era w.store = era s.epoch then { w with store := s.epoch }
     else { w.emptied with store := s.epoch }
@@ -182,16 +165,9 @@ def step (rule : Rule) (w : World) : Event → World
   | .stamp => if w.running then w else { w with epoch := era w.epoch }
   | .begin => { w with running := true }
   | .rename => if w.running then { w with names := w.names + 1 } else w
-  | .deny r => if w.running ∧ r.era = era w.epoch then { w with denied := r :: w.denied } else w
   | .finish => if w.running then { w with running := false, epoch := era w.epoch + 1 } else w
-  | .push id =>
-    if w.read ∧ !w.running ∧ era w.store = era w.epoch then
-      { w with
-        epoch := era w.epoch,
-        told := ⟨id, era w.epoch⟩ :: w.told, holds := ⟨id, era w.epoch⟩ :: w.holds }
-    else w
   | .pull => if w.read ∧ era w.store = era w.epoch then { w with page := w.names } else w
-  | .ask => { w with seen := some ⟨w.epoch, w.running, w.names, w.denied⟩ }
+  | .ask => { w with seen := some ⟨w.epoch, w.running, w.names⟩ }
   | .hear => match w.seen with
     | some s => w.hear s
     | none => w
@@ -240,13 +216,10 @@ structure Read (w : World) (s : Seen) : Prop where
   after : w.store ≤ s.epoch
   before : s.epoch ≤ w.epoch
   names : era s.epoch = era w.epoch → s.running = false → w.running = false → s.names = w.names
-  denied : ∀ r ∈ w.denied, r.era < era s.epoch → r ∈ s.denied
 
 structure Fit (w : World) : Prop where
   store : w.store ≤ w.epoch
   page : w.read = true → era w.store = era w.epoch → w.running = false → w.page = w.names
-  holds : ∀ r ∈ w.holds, w.read = true ∧ r.era = era w.store
-  told : ∀ r ∈ w.told, r ∈ w.holds ∨ r ∈ w.rejected ∨ (r ∉ w.denied ∧ r.era < era w.epoch)
   seen : ∀ s, w.seen = some s → Read w s
   calls : ∀ c ∈ w.calls, Fits w c
 
@@ -265,12 +238,12 @@ theorem Fits.stays {w next : World} {c : Call} (fits : Fits w c)
 /-- One call changed, and nothing else. -/
 theorem Fit.at {w : World} (fit : Fit w) (id : Nat) (f : Call → Call)
     (keeps : ∀ c, Fits w c → Fits w (f c)) : Fit (w.at id f) := by
-  obtain ⟨store, page, holds, told, seen, calls⟩ := fit
+  obtain ⟨store, page, seen, calls⟩ := fit
   have stays {c : Call} (fits : Fits w c) : Fits (w.at id f) c :=
     fits.stays rfl rfl fun e r => ⟨e, r, rfl⟩
-  refine ⟨store, page, holds, told, fun s h => ?_, ?_⟩
-  · obtain ⟨a, b, n, d⟩ := seen s h
-    exact ⟨a, b, n, d⟩
+  refine ⟨store, page, fun s h => ?_, ?_⟩
+  · obtain ⟨a, b, n⟩ := seen s h
+    exact ⟨a, b, n⟩
   · intro c member
     simp only [World.at, List.mem_map] at member
     obtain ⟨old, there, rfl⟩ := member
@@ -314,29 +287,19 @@ theorem Fits.heard {w : World} {c : Call} (fits : Fits w c) (store : Nat) (a : A
 
 theorem Fit.hear {w : World} (fit : Fit w) {s : Seen} (saw : w.seen = some s) :
     Fit (w.hear s) := by
-  obtain ⟨store, page, holds, told, seen, calls⟩ := fit
-  obtain ⟨after, before, names, denied⟩ := seen s saw
+  obtain ⟨store, page, seen, calls⟩ := fit
+  obtain ⟨after, before, names⟩ := seen s saw
   unfold World.hear
   split
-  · exact ⟨store, page, holds, told, by simp, fun c member =>
+  · exact ⟨store, page, by simp, fun c member =>
       (calls c member).stays rfl rfl fun e r => ⟨e, r, rfl⟩⟩
   rename_i still
   have still : s.running = false := by simpa using still
-  have kept (r : Rec) (member : r ∈ w.told) :
-      r ∈ w.holds ∨ r ∈ w.rejected ++ w.holds.filter (· ∈ s.denied) ∨
-        (r ∉ w.denied ∧ r.era < era w.epoch) := by
-    rcases told r member with h | h | h
-    · exact .inl h
-    · exact .inr (.inl (by simp [h]))
-    · exact .inr (.inr h)
   dsimp only
   split
   · rename_i unread
     have unread : w.read = false := by simpa using unread
-    refine ⟨before, fun _ e r => names e still r, ?_, kept, by simp, ?_⟩
-    · intro r member
-      have := (holds r member).1
-      simp [unread] at this
+    refine ⟨before, fun _ e r => names e still r, by simp, ?_⟩
     · intro c member
       simp only [List.mem_map] at member
       obtain ⟨old, there, rfl⟩ := member
@@ -355,9 +318,7 @@ theorem Fit.hear {w : World} (fit : Fit w) {s : Seen} (saw : w.seen = some s) :
   · split
     · rename_i read same
       have read : w.read = true := by simpa using read
-      refine ⟨before, fun a e r => page a (by dsimp only at e; omega) r, ?_, kept, by simp, ?_⟩
-      · intro r member
-        exact ⟨(holds r member).1, (holds r member).2.trans same⟩
+      refine ⟨before, fun a e r => page a (by dsimp only at e; omega) r, by simp, ?_⟩
       · intro c member
         simp only [List.mem_map] at member
         obtain ⟨old, there, rfl⟩ := member
@@ -367,18 +328,7 @@ theorem Fit.hear {w : World} (fit : Fit w) {s : Seen} (saw : w.seen = some s) :
           fun h => same ▸ fits.left h, fits.current, fits.sends, fits.once, fits.took⟩
     · rename_i read other
       have moved : era w.store < era s.epoch := by unfold era at *; omega
-      refine ⟨before, by simp [World.emptied], by simp [World.emptied], ?_,
-        by simp [World.emptied], ?_⟩
-      · intro r member
-        simp only [World.emptied, List.not_mem_nil, false_or]
-        rcases kept r member with h | h | h
-        · by_cases named : r ∈ s.denied
-          · exact .inl (by simp [h, named])
-          · have age := (holds r h).2
-            refine .inr ⟨fun d => named (denied r d (age ▸ moved)), ?_⟩
-            rw [age]; unfold era at *; omega
-        · exact .inl h
-        · exact .inr h
+      refine ⟨before, by simp [World.emptied], by simp [World.emptied], ?_⟩
       · intro c member
         simp only [World.emptied, List.map_map, List.mem_map, Function.comp] at member
         obtain ⟨old, there, rfl⟩ := member
@@ -392,7 +342,7 @@ theorem Fit.hear {w : World} (fit : Fit w) {s : Seen} (saw : w.seen = some s) :
 
 theorem Fit.step {w : World} (fit : Fit w) (event : Event) : Fit (step .held w event) := by
   have whole := fit
-  obtain ⟨store, page, holds, told, seen, calls⟩ := fit
+  obtain ⟨store, page, seen, calls⟩ := fit
   have twice (n : Nat) : era (era n) = era n := by unfold era; omega
   have least : w.epoch ≤ era w.epoch := by unfold era; omega
   cases event with
@@ -401,101 +351,50 @@ theorem Fit.step {w : World} (fit : Fit w) (event : Event) : Fit (step .held w e
     split
     · exact whole
     · rename_i still
-      refine ⟨by dsimp only; omega, by simpa only [twice] using page, holds,
-        by simpa only [twice] using told, fun s h => ?_, fun c member =>
-          (calls c member).stays rfl rfl (by simp only [twice]; exact fun e r => ⟨e, r, trivial⟩)⟩
-      obtain ⟨a, b, n, d⟩ := seen s h
-      exact ⟨a, by dsimp only; omega, by simpa only [twice] using n, d⟩
+      refine ⟨by dsimp only; omega, by simpa only [twice] using page, fun s h => ?_, fun c member =>
+        (calls c member).stays rfl rfl (by simp only [twice]; exact fun e r => ⟨e, r, trivial⟩)⟩
+      obtain ⟨a, b, n⟩ := seen s h
+      exact ⟨a, by dsimp only; omega, by simpa only [twice] using n⟩
   | begin =>
-    refine ⟨store, by simp [Moved.step], holds, told, fun s h => ?_, fun c member =>
+    refine ⟨store, by simp [Moved.step], fun s h => ?_, fun c member =>
       (calls c member).stays rfl rfl (by simp [Moved.step])⟩
-    obtain ⟨a, b, n, d⟩ := seen s h
-    exact ⟨a, b, by simp [Moved.step], d⟩
+    obtain ⟨a, b, n⟩ := seen s h
+    exact ⟨a, b, by simp [Moved.step]⟩
   | rename =>
     dsimp only [Moved.step]
     split
     · rename_i on
-      refine ⟨store, by simp [on], holds, told, fun s h => ?_, fun c member =>
+      refine ⟨store, by simp [on], fun s h => ?_, fun c member =>
         (calls c member).stays rfl rfl (by simp [on])⟩
-      obtain ⟨a, b, n, d⟩ := seen s h
-      exact ⟨a, b, by simp [on], d⟩
-    · exact whole
-  | deny r =>
-    dsimp only [Moved.step]
-    split
-    · rename_i on
-      refine ⟨store, page, holds, fun t member => ?_, fun s h => ?_, fun c member =>
-        (calls c member).stays rfl rfl fun e r => ⟨e, r, rfl⟩⟩
-      · rcases told t member with h | h | ⟨h, old⟩
-        · exact .inl h
-        · exact .inr (.inl h)
-        · refine .inr (.inr ⟨?_, old⟩)
-          simp only [List.mem_cons, not_or]
-          refine ⟨?_, h⟩
-          rintro rfl
-          omega
-      · obtain ⟨a, b, n, d⟩ := seen s h
-        refine ⟨a, b, n, fun t member young => ?_⟩
-        simp only [List.mem_cons] at member
-        rcases member with rfl | member
-        · have := on.2
-          unfold era at *
-          omega
-        · exact d t member young
+      obtain ⟨a, b, n⟩ := seen s h
+      exact ⟨a, b, by simp [on]⟩
     · exact whole
   | finish =>
     dsimp only [Moved.step]
     split
     · have next : era (era w.epoch + 1) = era w.epoch + 1 := by unfold era; omega
-      refine ⟨by dsimp only; omega, fun _ e => ?_, holds, fun t member => ?_, fun s h => ?_,
+      refine ⟨by dsimp only; omega, fun _ e => ?_, fun s h => ?_,
         fun c member => (calls c member).stays rfl rfl fun e => ?_⟩
       · dsimp only at e; unfold era at *; omega
-      · rcases told t member with h | h | ⟨h, old⟩
-        · exact .inl h
-        · exact .inr (.inl h)
-        · exact .inr (.inr ⟨h, by dsimp only; omega⟩)
-      · obtain ⟨a, b, n, d⟩ := seen s h
-        exact ⟨a, by dsimp only; omega, fun e => by dsimp only at e; unfold era at *; omega, d⟩
+      · obtain ⟨a, b, n⟩ := seen s h
+        exact ⟨a, by dsimp only; omega, fun e => by dsimp only at e; unfold era at *; omega⟩
       · have := (calls c member).before
         dsimp only at e; unfold era at *; omega
-    · exact whole
-  | push id =>
-    dsimp only [Moved.step]
-    split
-    · rename_i on
-      refine ⟨by dsimp only; omega, by simpa only [twice] using page, ?_, ?_, fun s h => ?_,
-        fun c member => (calls c member).stays rfl rfl
-          (by simp only [twice]; exact fun e r => ⟨e, r, trivial⟩)⟩
-      · intro r member
-        simp only [List.mem_cons] at member
-        rcases member with rfl | member
-        · exact ⟨on.1, on.2.2.symm⟩
-        · exact holds r member
-      · intro r member
-        simp only [List.mem_cons, twice] at member ⊢
-        rcases member with rfl | member
-        · exact .inl (.inl rfl)
-        · rcases told r member with h | h | h
-          · exact .inl (.inr h)
-          · exact .inr (.inl h)
-          · exact .inr (.inr h)
-      · obtain ⟨a, b, n, d⟩ := seen s h
-        exact ⟨a, by dsimp only; omega, by simpa only [twice] using n, d⟩
     · exact whole
   | pull =>
     dsimp only [Moved.step]
     split
-    · refine ⟨store, fun _ _ _ => rfl, holds, told, fun s h => ?_, fun c member =>
+    · refine ⟨store, fun _ _ _ => rfl, fun s h => ?_, fun c member =>
         (calls c member).stays rfl rfl fun e r => ⟨e, r, rfl⟩⟩
-      obtain ⟨a, b, n, d⟩ := seen s h
-      exact ⟨a, b, n, d⟩
+      obtain ⟨a, b, n⟩ := seen s h
+      exact ⟨a, b, n⟩
     · exact whole
   | ask =>
-    refine ⟨store, page, holds, told, fun s h => ?_, fun c member =>
+    refine ⟨store, page, fun s h => ?_, fun c member =>
       (calls c member).stays rfl rfl fun e r => ⟨e, r, rfl⟩⟩
     simp only [Moved.step, Option.some.injEq] at h
     subst h
-    exact ⟨store, Nat.le_refl _, fun _ _ _ => rfl, fun _ member _ => member⟩
+    exact ⟨store, Nat.le_refl _, fun _ _ _ => rfl⟩
   | hear =>
     dsimp only [Moved.step]
     split
@@ -506,9 +405,9 @@ theorem Fit.step {w : World} (fit : Fit w) (event : Event) : Fit (step .held w e
     dsimp only [Moved.step]
     split
     · rename_i read
-      refine ⟨store, page, holds, told, fun s h => ?_, fun c member => ?_⟩
-      · obtain ⟨a, b, n, d⟩ := seen s h
-        exact ⟨a, b, n, d⟩
+      refine ⟨store, page, fun s h => ?_, fun c member => ?_⟩
+      · obtain ⟨a, b, n⟩ := seen s h
+        exact ⟨a, b, n⟩
       · simp only [List.mem_cons] at member
         rcases member with rfl | member
         · exact ⟨Nat.le_refl _, fun _ => ⟨read, rfl⟩, by simp, page read, by simp, by simp,
@@ -539,7 +438,7 @@ theorem Fit.step {w : World} (fit : Fit w) (event : Event) : Fit (step .held w e
 theorem Reached.fit {w : World} (reached : Reached w) : Fit w := by
   obtain ⟨events, rfl⟩ := reached
   have start : Fit {} := by
-    refine ⟨by simp, by simp, by simp, by simp, by simp, by simp⟩
+    refine ⟨by simp, by simp, by simp, by simp⟩
   suffices ∀ (events : List Event) (w : World), Fit w → Fit (runs .held w events) from
     this events _ start
   intro events
@@ -564,16 +463,6 @@ refused as crossed. -/
 theorem crossed_left {w : World} (reached : Reached w) :
     ∀ c ∈ w.calls, c.crossed = true → era c.made < era w.store :=
   fun c member => (reached.fit.calls c member).left
-
-/-- A record told applied that a reset denied is held still, for the identity answer to refuse, or
-kept `rejected`. -/
-theorem denied_kept {w : World} (reached : Reached w) :
-    ∀ r ∈ w.told, r ∈ w.denied → r ∈ w.holds ∨ r ∈ w.rejected := by
-  intro r told denied
-  rcases reached.fit.told r told with h | h | h
-  · exact .inl h
-  · exact .inr h
-  · exact absurd denied h.1
 
 /-- An identity answer read while no reset runs leaves no call held. -/
 theorem heard_frees (w : World) (still : w.running = false) :
@@ -641,18 +530,6 @@ def amid : List Event := [.stamp, .ask, .hear, .make 0, .begin, .rename, .send 0
 theorem amid_wipes :
     ends .unnamed amid 0 = some (false, .out 1, [.took false]) ∧
       ends .held (amid ++ [.answer 0 (.moved 1)]) 0 = some (false, .held 1, []) := by
-  decide
-
-/-- Record 7 is told applied, the reset denies it, and the call's `moved` is heard before the
-identity answer. -/
-def denies : List Event :=
-  [.stamp, .ask, .hear, .push 7, .make 0, .begin, .deny ⟨7, 1⟩, .send 0, .judge 0 1 false,
-    .answer 0 (.moved 1), .finish, .ask, .hear]
-
-/-- Emptied by `moved`, the store holds nothing to refuse the record by, and it is gone. -/
-theorem vanishes :
-    (runs .held {} denies).rejected = [⟨7, 1⟩] ∧
-      (runs .empties {} denies).rejected = [] ∧ (runs .empties {} denies).holds = [] := by
   decide
 
 /-- Call 0 is in flight across the reset. The identity answer empties the store, which reads the new

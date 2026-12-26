@@ -27,11 +27,6 @@ export const releaseValidator = v.union(
       }),
     ),
   }),
-  v.object({
-    kind: v.literal("amends"),
-    past: v.optional(v.object({ counter: v.number(), created: v.number() })),
-  }),
-  v.object({ kind: v.literal("denials"), past: v.optional(v.number()) }),
   v.object({ kind: v.literal("uploads"), past: v.optional(v.number()) }),
 );
 export type Release = Infer<typeof releaseValidator>;
@@ -126,40 +121,6 @@ export class Retirement {
                 },
               };
             },
-          );
-        },
-      ],
-      [
-        "amends",
-        async () => {
-          const past = at.kind === "amends" ? at.past : undefined;
-          return await walk.delete(
-            "amends",
-            walk.ranges(
-              "amends",
-              "by_writer_and_counter",
-              Walk.past(["writer", writer], "counter", past && [past.counter, past.created]),
-            ),
-            (doc) => ({
-              kind: "amends",
-              past: { counter: doc.counter, created: doc._creationTime },
-            }),
-          );
-        },
-      ],
-      [
-        "denials",
-        async () => {
-          const past = at.kind === "denials" ? at.past : undefined;
-          return await walk.delete(
-            "denials",
-            walk.ranges("denials", "by_writer", [
-              (q) =>
-                past === undefined
-                  ? q.eq("writer", writer)
-                  : q.eq("writer", writer).gt("_creationTime", past),
-            ]),
-            (doc) => ({ kind: "denials", past: doc._creationTime }),
           );
         },
       ],

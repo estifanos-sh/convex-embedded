@@ -2043,20 +2043,6 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// docs/spec/sync/reset.md, Epoch, Denied
-    fn moved(
-        session: &Session,
-        pushes: &mut PushLane,
-        result: Option<&FunctionResult>,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<Stands> {
-        let stands = session.epoch_stands(result)?;
-        if !matches!(stands, Stands::Held) {
-            pushes.denied(session, result, tick)?;
-        }
-        Ok(stands)
-    }
-
     /// docs/spec/sync/remote.yaml, Tabled
     fn transition(&mut self) -> Next {
         let pages = !self.authenticating() && self.rows.reaches(&self.session);
@@ -2126,7 +2112,7 @@ impl RemoteDriver {
         }
         if identity {
             let result = results.get(&subscriber);
-            match Self::moved(&self.session, &mut self.pushes, result, tick)? {
+            match self.session.epoch_stands(result)? {
                 Stands::Held => {}
                 Stands::Moved => return Err(RemoteError::Epoch),
                 Stands::Foreign => {

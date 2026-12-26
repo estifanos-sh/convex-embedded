@@ -232,20 +232,6 @@ export async function logFlagged(
   return last?.counter ?? 0;
 }
 
-/** {@link Feed} */
-export async function logAbove(
-  db: QueryCtx["db"],
-  field: string,
-  writer: string,
-  counter: number,
-): Promise<void> {
-  await db
-    .query("fieldLog")
-    .withIndex("by_dot", (q) => q.eq("field", field).eq("writer", writer).gt("counter", counter))
-    .order("desc")
-    .first();
-}
-
 /** {@link Slice} */
 async function cutDocs(
   docs: AsyncIterable<Doc<"fieldLog">> | Iterable<Doc<"fieldLog">>,
@@ -317,32 +303,6 @@ export async function logAfter(
       .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId).gt("ts", past.ts))
       .first())
   );
-}
-
-/** {@link Slice} */
-export async function* rowLog(
-  db: QueryCtx["db"],
-  table: string,
-  rowId: string,
-  past: Past,
-  snapshot: bigint,
-): AsyncGenerator<Doc<"fieldLog">> {
-  if (past.seq !== CLOSED)
-    yield* db
-      .query("fieldLog")
-      .withIndex("by_row", (q) =>
-        q.eq("table", table).eq("rowId", rowId).eq("ts", past.ts).gt("seq", past.seq),
-      );
-  yield* db
-    .query("fieldLog")
-    .withIndex("by_row", (q) =>
-      q.eq("table", table).eq("rowId", rowId).gt("ts", past.ts).lte("ts", snapshot),
-    );
-}
-
-/** {@link Slice} */
-export function logFull(taken: number, bytes: number, ops: number, limit: number): boolean {
-  return taken > 0 && (bytes > SLICE_BYTES || ops > SLICE_OPS || taken >= limit);
 }
 
 /** {@link Feed}, {@link Diverged} */

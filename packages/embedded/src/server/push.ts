@@ -121,7 +121,7 @@ export class Push {
           case "reset":
             wireContractId(request.contract);
             await ctx.runMutation(this.installation.component.contracts.reset, {
-              handles: await Settles.handles(),
+              handles: await new Settles(ctx).handles(),
             });
             return null;
         }

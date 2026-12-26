@@ -89,15 +89,6 @@ impl Replicas<'_> {
         self.store.read(|txn| txn.driver.wal_fence_write())
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh, Sealed, Owners
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's receiver lifetimes are not general enough for a path"
-    )]
-    pub fn writers(&self) -> Result<Vec<sequence::Writer>, StorageError> {
-        self.store.read(|txn| txn.replica_writers())
-    }
-
     /// docs/spec/sync/reclaim.yaml, Fresh, Sealed
     pub fn retired(&self) -> Result<Vec<(Replica, i64)>, StorageError> {
         self.store.read(|txn| {

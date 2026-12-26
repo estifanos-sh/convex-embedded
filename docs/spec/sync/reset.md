@@ -1,8 +1,7 @@
 # Reset
 
 A `wire` rotation resets the deployment's state: nothing a component holds is read across contracts
-but each collaborative field's value, which is the application's data and no write loses, and the
-writes answered into it its settle has not yet rendered (Folded).
+but each collaborative field's value, which is the application's data and no write loses (Folded).
 
 ## Stamp
 
@@ -31,13 +30,21 @@ which no read but a write ends.
 A refused call rolls back and so begins nothing: the identity read (`embedded:pull` `identity`)
 answers `reset` while the state is not current or the deployment holds no secret, whose `reset`
 stamps it (sync/pages.yaml, Sealed), and `stalled` once the job named beside the stamp (Job), a
-slice, a step, or the settle a waiting slice scheduled (Folded), has failed, been canceled, ended
+slice or a step, has failed, been canceled, ended
 or gone, rerunning as that job's state moves. A device keeps the read
 subscribed whatever it answers, so each reset's begin and end reach it as the read's next answers,
-idle or reconnecting, never by a write of its own: the read reads the stamp, the epoch and the
-writers' denials (Denied), the asking writer's admission only below the counter it names and
+idle or reconnecting, never by a write of its own: the read reads the stamp, the epoch, the asking
+writer's admission only below the counter it names and
 its ancestry row, which no push changes (sync/drift.yaml, Diverged), so no push it admits runs it
 again and an idle device learns a restore that moved its admission back or took it.
+
+A device names its writer in every identity read, its replica's before it authored any, for the
+deployment answers that subscription again across a reset without its arguments moving, beside the
+newest counter it holds an answer of, `0` for none, the counter the deployment reads for a writer
+it holds no row of, so naming none never reads as diverged (sync/drift.yaml, Diverged). The standing
+read is subscribed again as these move: at once when the writer rotates (sync/reclaim.yaml, Taken),
+or a read outstanding then once it stands, and the counter at each connect, whose query set goes
+whole.
 
 ## Begin
 
@@ -68,7 +75,7 @@ that runs until the reset's clearing begins and that the reset clears with the r
 reaches that state through the stamp alone. Finding the state of another contract it begins the
 reset in its own transaction, as a device's `reset` does, for a mutation may write; finding it empty
 it stamps it (Current). While a reset runs, its own or another's, it writes its rows and no state of
-the component: no log row, and no settle is woken. A field holds nothing once
+the component. A field holds nothing once
 the reset ends and reads the value in its row (Kept), so that value is what the field starts from, as
 for a field no write started (fields/log.yaml, Hosted), and no push stands across the reset (Pushed). It reads the slice and its job (Job) and revives a stalled one, as a
 device's `reset` does (Minted), so a reset no device reaches still ends: it conflicts with a slice
@@ -76,7 +83,7 @@ that ends meanwhile and with the reset's end, where Convex runs it again on the 
 
 ## Slices
 
-The reset is metered mutations, each reading the log (Folded) or deleting what its meter allows and
+The reset is metered mutations, each deleting what its meter allows and
 scheduling the next until no cleared table holds a row. Each slice resumes where the one before it
 stopped: the slice's row names the cleared table it was deleting and the creation time of the last
 row it deleted there, and
@@ -89,64 +96,8 @@ so no two slices run together and none waits on another's conflict.
 
 ## Folded
 
-A write a push answered applied stands in its field's log until a settle folds it into its row
-(fields/log.yaml, Settled, Hold), and the log is state the reset clears, so the reset clears
-nothing while a row of a field's sequenced log lies past its field's
-cursor: its first slices read the sequenced log by
-creation time from where the one before stopped (Slices), and a slice meeting such a row ends naming that row and its field
-and schedules that field's settle itself, through the application's handle (Minted), named beside
-the stamp as the job the reset runs next (Job), never trusting that a settle scheduled before it
-still runs: one may have failed, been canceled, or ended before the slice read the row. The
-settle's fold of that field, its narrowing or its wedge, or a step of the pass collecting the
-field's row, schedules the next slice, which reads that row again, so the wait ends on that commit,
-never on elapsed time, and the reset reads each row once and once more a wake. A settle so
-scheduled that ends with no such commit, because a live job of the field's will fold the row, or a
-slice that met such a row with no handle held, leaves the reset stalled (Identity) until that job's
-commit wakes it or a call handing the handles revives the slice, which reads the row again.
-Only rows logged before the reset began are waited on, since no push logs one while it runs
-(Refused) and no hosted write does (Hosted), and each has a settle that ends in a fold, a wedge or
-a collection (fields/log.yaml, Settled, Wedged, Collected): so a settle, and a pass collecting a
-deleted row's fields, runs under any stamp until the reset's clearing begins, and does nothing
-after. A row of a field no control holds is not waited on: nothing folds it, and a collection
-deletes the control after the field's log, its write going with the row (fields/log.yaml,
-Collected). A field held as chunks logs no row, so nothing of one is waited on. A wedged field's rows are not waited on: its fold met a failure no record ends, a bug
-reported on its control (fields/log.yaml, Wedged), and only a write, which the reset refuses, wakes
-its settle; so the reset clears them unfolded, each answered record in them denied first (Denied).
-Every settle ends in one of those commits: a throw in a settle's folds or in its one write of the
-row (the application's validator refusing the folded value) rolls back that call alone, and the
-settle narrows each field it folded in its own transaction, keeping its next link, so the field
-folds a narrower slice, flips the record no slice passes, or wedges (fields/log.yaml, Settled,
-Wedged), and a settle exits only where a live job of the field's will fold what it would. A reset
-waiting on the settle it scheduled is not stalled while that settle's job is live (Identity).
-
-## Denied
-
-Before it clears the logs, the reset records each answered record whose outcome no device was told
-and the clearing would end: one of a wedged field past its cursor, with the wedge's code
-(`EMBEDDED_INVARIANT`), and a refused row, one a fold flipped before the reset or while it waited
-among them, which its device reads only from that log, with `EMBEDDED_REJECTED` (fields/log.yaml,
-Flipped). Each is recorded by writer, field and
-counter, with its code, no content (mutations/revisions.yaml, Denial), beside the epoch, where no
-reset clears it, once however often a slice reads its row again. An identity read naming the epoch
-answers the asking writers' records (`denied`), each with its writer. A device names its writer in
-every identity read, its replica's before it authored any, for the deployment answers that
-subscription again across a reset without its arguments moving, beside the newest counter it holds
-an answer of, `0` for none, the counter the deployment reads for a writer it holds no row of, so
-naming none never reads as diverged (sync/drift.yaml, Diverged), and each writer a rotation or a
-fresh writer at an open retired while a field holds a record of it (`retired`, sync/reclaim.yaml,
-Rotate, Fresh, Owners): a `taken` answer, or a crash, after the push that answered a record
-rotates the writer, and the record stands under the retired one. The standing read is subscribed
-again as these move: at once when the writer rotates (sync/reclaim.yaml, Taken), or a read
-outstanding then once it stands, so the records answered under the fresh writer are the ones its
-denials name, and the counter at each connect, whose query set goes whole. Its device, meeting
-another epoch, refuses each
-it still holds unsettled with that code, a held field's record as its held state holds it and a
-sequenced log's as its deferred row, each found by the field's reference over the rows the store
-holds, never by a read the driver holds open, so a store reopened before the answer refuses them
-alike, each under the writer it was pushed under; each is kept as a `rejected` revision before its
-store empties, so the keep carries it
-(storage/outbox.md, Kept): an answered write the reset cleared untold is refused, typed, on its
-device, never vanished (principles.NoLoss).
+A write a push answered applied is in its field's state and in its row's value when its call
+commits, so a reset waits on no other call before it clears (principles.NoLoss).
 
 ## Cleared
 
@@ -162,7 +113,7 @@ It keeps each row's lineage, every keyring's log, which it files again (a row's 
 root's lineage and its one `Named` noted on its head, sync/keys.yaml, Hosted; a reaped head, whose
 log the reaper took, as it stands) before the next contract reads it, the revisions, the `contracts` row, whose epoch
 its end moves (Epoch) and which keeps the deployment's secret and the application's step (Minted), the index the latest reset
-minted under (Ids), each field's kept clock (Ids), the writes it denied (Denied) and the driver's row. It keeps what the deployment ran: each
+minted under (Ids), each field's kept clock (Ids) and the driver's row. It keeps what the deployment ran: each
 writer's admission, its counters, clock, identity and root, and its ancestry (mutations/admission.yaml,
 Counter, Bound), and each receipt's answers (mutations/admission.yaml, Resend), taking from them only
 what names state it clears, an admission's log and deployed positions and a receipt entry's field
@@ -233,8 +184,7 @@ and never placed on another item (`stale_refused`).
 
 The component holds no row of the application and calls none of its functions, so it is handed one:
 each call that may begin a reset, a device's `reset` (Begin) and a hosted write (Hosted), hands the
-application's step that mints its rows, and its settles of a field the sequenced log holds and of a
-row's fields held as chunks (Folded), as function handles (`createFunctionHandle`), kept on the
+application's step that mints its rows, as a function handle (`createFunctionHandle`), kept on the
 `contracts` row. The slice that leaves the state cleared schedules that step itself, as it schedules
 its next slice (Job), so a reset ends with no device connected. A step mints a meter's worth of
 rows, by table and creation time, the line Cost holds, and where the meter runs short tells the
@@ -264,7 +214,7 @@ reset's row and the slice's (Job) it reads to end the slice, under the line at w
 transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each), each row a delete
 takes read again as Convex reads it (convex-backend `Transaction::delete_inner` reads the document
 whole). So a slice's cost is what it reads and deletes, and a reset's is the state it clears, its
-log read once more beside each field's control (Folded) and one settle scheduled at each row it waits on, and the rows of each table holding a list
+and the rows of each table holding a list
 or tree whose items name `_id`s, each read once and written where it names one (Minted), the rows
 of a creation time a step stopped in read once more by the next, and one write of a field's kept
 clock (Ids) beside the root it deletes, and each admission and receipt read once and written where
@@ -273,8 +223,7 @@ besides, and a dictionary giving a writer its index reads the `minted` row once 
 
 ## Job
 
-A row beside the stamp names the scheduled slice (`job`) and its count, the field whose settle
-the last slice waits on and the job then the settle it scheduled (Folded), and once the state is
+A row beside the stamp names the scheduled slice (`job`) and its count, and once the state is
 cleared where the rows are minted from, the job then the application's step it scheduled (Minted),
 telling a stalled reset apart, so the stamp changes
 only as the reset begins, starts restoring and ends: a call reading only the stamp (Refused, Hosted) runs again
@@ -293,8 +242,8 @@ re-run reads it in the call that reads the keys its answer is sealed under, past
 answer needs them (sync/pages.yaml, Sealed); a feed or a tail reads it in its own call. A device
 needs the reset done: what it holds names state the reset clears. A plain page (sync/pages.yaml,
 Sealed) is no call on that state and answers through a reset: a reset writes the application's rows
-only where it mints a collaborative field's items (Minted), that field alone, and where it settles
-one (Folded), with the version and room units a settle always writes beside it, never a row's
+only where it mints a collaborative field's items (Minted), that field alone, with the version and
+room units such a write always writes beside it, never a row's
 lineage or its pairs, each row in one write. So a row a plain page returns is whole as it stood on
 one side of that write. No answer names an epoch: the standing identity read alone does, in the
 transition that answers the pages (Identity), and a store it finds of another epoch empties with
@@ -459,14 +408,14 @@ beside `unbound` and `reclaimed`, never an error, since a handler may throw an e
 call and is answered the limit, whatever its epoch (sync/push.yaml, Forward).
 
 `moved` is no answer of the call and empties nothing: an identity answer alone empties a store
-(Epoch), having named the denials to file first (Denied). The device holds the forward, as it holds
+(Epoch). The device holds the forward, as it holds
 a refused round trip (Held, Restamped), and sends it again under its mutation id, naming the epoch
 its store then holds. Where the store already left the epoch that send named, no event is awaited
 and it goes again at once. An emptying crossed the call meanwhile (storage/outbox.md, Crossed), so
 none made before a reset is taken after it as though its `_id`s were current (`took_current`), none
 made in the epoch its store holds is refused as crossed (`crossed_left`), and none is decided twice
-(`decided_once`), all proved of `lean/Embedded/Moved.lean`. Emptying on `moved` instead would lose a
-write the reset denied (`vanishes`), cross a current call (`late_moved`) and empty a fresh
+(`decided_once`), all proved of `lean/Embedded/Moved.lean`. Emptying on `moved` instead would cross a
+current call (`late_moved`) and empty a fresh
 deployment's device (`fresh`).
 
 ## Late
@@ -477,8 +426,7 @@ end, since Convex sends a failed mutation's answer, untimestamped, apart from th
 ## Passes
 
 The background passes (batches, floors, sweeps, detached and page passes) wait for the reset's end,
-save the pass collecting a deleted row's fields, which runs until the clearing begins, as a settle
-does, the reset waiting for it (Folded).
+save the pass collecting a deleted row's fields, which runs until the clearing begins.
 
 ## Ended
 

@@ -1,6 +1,6 @@
 import { Rows as Keyed } from "../lib/rows";
 import type { RegisteredMutation } from "convex/server";
-import { ConvexError, type Infer, type ObjectType, v, type Value } from "convex/values";
+import { ConvexError, type Infer, v, type Value } from "convex/values";
 import { rootedValidator } from "./roots";
 
 import { Domain } from "../lib/domain";
@@ -10,21 +10,12 @@ import { Row } from "../sequence/fold/row";
 import { Writer } from "../sequence/writer";
 import { ReplicaName } from "./replicaname";
 import type { Kind } from "../sequence/schema";
-import {
-  type Doc,
-  internalQuery,
-  mutation,
-  type MutationCtx,
-  query,
-  type QueryCtx,
-} from "./server";
+import { internalQuery, mutation, type MutationCtx, query, type QueryCtx } from "./server";
 import { Pass } from "./pass";
 import { Cross } from "./crossing";
 import { handlesValidator } from "./handles";
-import { Reset } from "./reset";
-import { narrowedValidator } from "./status";
 import type { CrossAsk, CrossReply } from "../server/batch";
-import { heldFields, rowValidator, writtenValidator } from "../schema/embedded";
+import { rowValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { Keyrings } from "./keyring";
 import { Signers } from "./signers";
@@ -34,7 +25,7 @@ import { hostedFields, hostedFieldValidator, hostingFieldValidator, owedValidato
 import { followFields, tailsValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
 import { Collect } from "./sequenced/collect";
-import { type Begun, Controls, type Key } from "./sequenced/controls";
+import { type Begun, Controls } from "./sequenced/controls";
 import { Rows } from "./sequenced/dropped";
 import { type Cut, cutValidator } from "./sequenced/cut";
 import { Field, STATE_SCALARS } from "./sequenced/field";
@@ -48,33 +39,20 @@ import {
 } from "./sequenced/lineage";
 import { Meter, readValidator } from "./meter";
 import {
-  type Logged,
-  ORIGIN,
-  CLOSED,
   closedRow,
-  decodeLogged,
-  logAbove,
-  logAfter,
   logAffords,
   logFeed,
   logFirst,
   stamp,
-  logFull,
-  logPast,
   logDot,
   logPrior,
   logRanged,
   logSeed,
   logWithin,
-  pastOrder,
-  rowLog,
-  spelledRow,
 } from "./sequenced/log";
 import { Render } from "./sequenced/render";
-import { Amends } from "./sequenced/amends";
 import { Receipts } from "./sequenced/receipts";
 import { Replicas } from "./sequenced/replicas";
-import { type Rendered, Room as Rooms } from "./room";
 import { Senders, sendersValidator } from "./senders";
 import { Secret } from "./sequenced/secret";
 import { Display } from "./sequenced/display";
@@ -85,21 +63,14 @@ import { Author } from "./sequenced/author";
 import type {
   Adopted,
   Collected,
-  Control,
-  Cursor,
   Dead,
   Faithful,
-  Feed,
   Hold,
   Hosted,
   Owed,
-  Prepared,
   Seeded,
   Settled,
-  Shown,
-  Slice,
   Snapshot,
-  Split,
   Stated,
   Wedged,
   Outrun,
@@ -111,7 +82,6 @@ import type { CapabilityRefused, Tail as TailLaw } from "../../../../docs/spec/f
 import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Calls, Runs, Transport } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
-import type { Folded } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
 
@@ -618,514 +588,6 @@ export const push: RegisteredMutation<"public", CrossAsk, Promise<CrossReply>> =
   },
 });
 
-/** {@link Control}: the row's control and its oldest line past the control's cut, one seek of the
- * log whatever the row's fields. */
-export const driving = query({
-  get args() {
-    return { table: v.string(), rowId: v.string() };
-  },
-  get returns() {
-    return v.union(
-      v.null(),
-      v.object({
-        control: v.optional(v.id("rowControls")),
-        term: v.number(),
-        job: v.optional(v.string()),
-        bound: v.optional(v.int64()),
-        failure: v.optional(v.string()),
-        wedge: v.optional(v.string()),
-        stepping: v.boolean(),
-        next: v.optional(
-          v.object({
-            ts: v.int64(),
-            wake: v.optional(v.string()),
-          }),
-        ),
-      }),
-    );
-  },
-  handler: async (ctx, { table, rowId }) => {
-    const held = await new Controls(ctx.db).row(table, rowId);
-    const first = await logAfter(
-      ctx.db,
-      table,
-      rowId,
-      held === null ? ORIGIN : Controls.through(held),
-    );
-    const next =
-      first === null
-        ? undefined
-        : {
-            ts: logPast(first).ts,
-            ...(first.wake === undefined ? {} : { wake: first.wake }),
-          };
-    if (held === null) return next === undefined ? null : { term: 0, stepping: false, next };
-    return {
-      control: held._id,
-      term: held.term,
-      ...(held.link.kind === "linked" ? { job: held.link.job } : {}),
-      ...(held.link.kind === "linked" && typeof held.link.bound === "bigint"
-        ? { bound: held.link.bound }
-        : {}),
-      ...(held.link.kind === "wedged"
-        ? { failure: held.link.message, wedge: held.link.digest }
-        : {}),
-      stepping:
-        (held.moved?.length ?? 0) > 0 ||
-        (held.link.kind === "linked" && held.link.narrowed !== undefined),
-      ...(next === undefined ? {} : { next }),
-    };
-  },
-});
-
-const cleared = (
-  { table, rowId }: Doc<"rowControls">,
-  term: number,
-  through: Key | undefined,
-  moved: readonly { field: string; name: string }[],
-) => ({
-  table,
-  rowId,
-  term,
-  link: { kind: "idle" as const },
-  ...(through === undefined ? {} : { through }),
-  ...(moved.length === 0 ? {} : { moved: [...moved] }),
-});
-
-const foldedValidator = () =>
-  v.object({
-    fields: v.array(
-      v.object({
-        field: v.string(),
-        name: v.string(),
-        cuts: v.array(cutValidator()),
-        named: v.array(namedValidator()),
-        adopted: v.optional(v.literal(true)),
-        shows: v.optional(v.literal(true)),
-      }),
-    ),
-    rows: v.number(),
-    more: v.boolean(),
-    term: v.number(),
-    control: v.optional(v.id("rowControls")),
-    /** {@link Ranked} */
-    units: v.array(writtenValidator()),
-  });
-type Folded = Infer<ReturnType<typeof foldedValidator>>;
-
-const declaredValidator = () =>
-  v.object({
-    name: v.string(),
-    kind: v.any(),
-    seen: v.string(),
-    held: v.object({ value: v.optional(v.any()), heads: v.array(positionsValidator()) }),
-  });
-type Declared = Infer<ReturnType<typeof declaredValidator>>;
-
-const foldArgs = () => ({
-  table: v.string(),
-  rowId: v.string(),
-  /** The room the row is in, by its audience row's id ({@link Ranked}): each unit its fold renders
-   * takes its marks and its cells' sources, a synthesized one for a record no frame of it made. */
-  room: v.optional(v.string()),
-  ...heldFields(),
-  fields: v.array(declaredValidator()),
-  job: v.optional(v.string()),
-  limit: v.optional(v.number()),
-});
-
-/** {@link Slice}, {@link Split}, {@link Control}, {@link Adopted}, {@link Rendered},
- * {@link Folded}: one fold of a row's moved fields through one cut, none once a reset's clearing
- * began. */
-export const fold = mutation({
-  get args() {
-    return foldArgs();
-  },
-  get returns() {
-    return foldedValidator();
-  },
-  handler: async (ctx, args): Promise<Folded> => {
-    const controls = new Controls(ctx.db);
-    const [reset, control] = await Promise.all([
-      Reset.waiting(ctx.db),
-      controls.row(args.table, args.rowId),
-    ]);
-    if (!reset.folds || control === null)
-      return {
-        fields: [],
-        rows: 0,
-        more: false,
-        term: 0,
-        ...(control === null ? {} : { control: control._id }),
-        units: [],
-      };
-    const rooms = new Rooms(ctx);
-    rooms.holds(args.table, args.rowId, args.units ?? [], args.placed);
-    const answer = { ...(await settled(ctx, args, control, rooms)), units: rooms.written };
-    const waits = reset.waits?.field;
-    const waiting = waits === undefined ? null : await controls.field(waits);
-    if (waiting?.table === args.table && waiting.rowId === args.rowId)
-      await Reset.wake(ctx, reset.waits);
-    return answer;
-  },
-});
-
-interface Opened {
-  readonly ref: string;
-  readonly name: string;
-  readonly field: Field;
-  readonly adopted: boolean;
-  readonly strays: readonly Cut[];
-}
-
-/** {@link Adopted}: a field of the row opened at `snapshot`, a plain write the rendered value does
- * not name adopted first; none where the field holds no rendered value. */
-const opening = async (
-  ctx: MutationCtx,
-  { table, rowId }: { table: string; rowId: string },
-  ref: string,
-  { name, kind, seen, held }: Declared,
-  snapshot: bigint,
-): Promise<Opened | undefined> => {
-  const opened = await Field.settle(ctx.db, ref, kind, snapshot);
-  if (opened.rendered === null) return undefined;
-  if ((opened.digest ?? NOTHING) === seen)
-    return { ref, name, field: opened, adopted: false, strays: [] };
-  await Secret.open(ctx.db);
-  const tail = new Tail();
-  const strays = await new Author(ctx.db, snapshot).adopt(
-    { field: ref, owner: { table, rowId, name }, kind, started: false },
-    await lineaged(ctx.db, opened, held.value, Lineage.placed(held.value, held.heads), seen),
-    seen,
-    tail,
-  );
-  const adopted = await Field.open(ctx.db, ref, kind, snapshot, Tail.decode(tail.delta));
-  return adopted.rendered === null
-    ? undefined
-    : { ref, name, field: adopted, adopted: true, strays };
-};
-
-/** {@link Slice}: the fields of one row a fold opens, each once, by the name its control gives. */
-class Opener {
-  readonly #opened = new Map<string, Opened | undefined>();
-  readonly #declared: ReadonlyMap<string, Declared>;
-
-  constructor(
-    private readonly ctx: MutationCtx,
-    private readonly controls: Controls,
-    private readonly args: ObjectType<ReturnType<typeof foldArgs>>,
-    private readonly snapshot: bigint,
-  ) {
-    this.#declared = new Map(args.fields.map((each) => [each.name, each]));
-  }
-
-  get opened(): Opened[] {
-    return [...this.#opened.values()].flatMap((each) => (each === undefined ? [] : [each]));
-  }
-
-  async open(ref: string, named?: string): Promise<Opened | undefined> {
-    if (this.#opened.has(ref)) return this.#opened.get(ref);
-    const name = named ?? (await this.controls.field(ref))?.name;
-    const declared = name === undefined ? undefined : this.#declared.get(name);
-    if (declared === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", `a log row of ${this.args.table} names no field`);
-    const opened = await opening(this.ctx, this.args, ref, declared, this.snapshot);
-    this.#opened.set(ref, opened);
-    return opened;
-  }
-}
-
-/** {@link Slice}: a fold's cut, a key of the row's log in one transaction: every hosted row of a
- * transaction stands at one place, below its records, and a record's rows at its own. */
-const same = (a: Key, b: Key): boolean =>
-  a.ts === b.ts && (a.seq === b.seq || (a.seq < 0 && b.seq < 0));
-
-/** {@link Control}, {@link Slice}, {@link Cursor}: the fold of every moved field of the row through
- * one cut, read in one walk of the row's log past the last, so a record is folded in every field it
- * wrote or in none, and a field no row or step moved is never read; the cut closes where the walk read every
- * line of its transaction. */
-const settled = async (
-  ctx: MutationCtx,
-  args: ObjectType<ReturnType<typeof foldArgs>>,
-  control: Doc<"rowControls">,
-  rooms: Rooms,
-): Promise<Omit<Folded, "units">> => {
-  const { table, rowId, job } = args;
-  const limit = args.limit ?? Number.POSITIVE_INFINITY;
-  const snapshot = ctx.meta.getSnapshotTs();
-  const upTo =
-    job !== undefined &&
-    control.link.kind === "linked" &&
-    control.link.job === job &&
-    typeof control.link.bound === "bigint"
-      ? control.link.bound
-      : snapshot;
-  const fields = new Opener(ctx, new Controls(ctx.db), args, snapshot);
-  for (const { field, name } of control.moved ?? []) await fields.open(field, name);
-  const lineage = new Lineage(ctx.db);
-  let through: Key | undefined;
-  let rows = 0;
-  const answer = async (
-    folds: readonly { ref: string; cuts: Cut[]; shows?: boolean }[],
-    more: boolean,
-    term: number,
-  ): Promise<Omit<Folded, "units">> => {
-    const opened = fields.opened;
-    return {
-      rows,
-      fields: await Promise.all(
-        opened.map(async ({ ref, name, adopted: took, strays }) => {
-          const folded = folds.find((each) => each.ref === ref);
-          const cuts = [...strays, ...(folded?.cuts ?? [])];
-          return {
-            field: ref,
-            name,
-            cuts,
-            named: await lineage.pairs(Lineage.values(cuts)),
-            ...(took ? { adopted: true as const } : {}),
-            ...(folded?.shows === true ? { shows: true as const } : {}),
-          };
-        }),
-      ),
-      more: more || opened.some((each) => each.adopted),
-      term,
-      control: control._id,
-    };
-  };
-  const stepping = async (): Promise<{ field: string; name: string }[]> => {
-    const out = [];
-    for (const { ref, name } of fields.opened) {
-      const root = await ctx.db
-        .query("fieldRoots")
-        .withIndex("by_field", (q) => q.eq("field", ref))
-        .unique();
-      if (root !== null && Field.stepping(root)) out.push({ field: ref, name });
-    }
-    return out;
-  };
-  const hand = async (through: Key | undefined): Promise<number> => {
-    const term = control.term + 1;
-    await ctx.db.replace(
-      "rowControls",
-      control._id,
-      cleared(control, term, through, await stepping()),
-    );
-    return term;
-  };
-  const past = Controls.through(control);
-  const moving = fields.opened.filter(({ field }) => field.moving);
-  if (moving.length > 0) {
-    for (const { field } of moving) await field.file(ctx.db);
-    return await answer([], true, await hand(control.through === undefined ? undefined : past));
-  }
-  const taken = new Map<string, Logged[]>();
-  const references = new Map<string, Rendered[]>();
-  let group: {
-    key: Key;
-    ref: string;
-    logged?: Logged;
-    rendered?: Rendered;
-  }[] = [];
-  const counts = new Map<string, { rows: number; moves: boolean }>();
-  let bytes = 0;
-  let ops = 0;
-  const walk: { end: { kind: "drained" } | { kind: "stopped"; next: Key } } = {
-    end: { kind: "drained" },
-  };
-  const commit = (): void => {
-    for (const { key, ref, logged, rendered } of group) {
-      through = key;
-      if (logged === undefined) continue;
-      taken.set(ref, [...(taken.get(ref) ?? []), logged]);
-      if (rendered !== undefined) references.set(ref, [...(references.get(ref) ?? []), rendered]);
-      rows += 1;
-      ops += logged.row.ops.length;
-    }
-    group = [];
-  };
-  const stop = (key: Key): void => {
-    walk.end = { kind: "stopped", next: group[0]?.key ?? key };
-    group = [];
-  };
-  for await (const doc of rowLog(ctx.db, table, rowId, past, upTo)) {
-    const key = logPast(doc);
-    const first = group[0];
-    if (first !== undefined && !same(first.key, key)) {
-      commit();
-      if (logFull(rows, bytes, ops, limit)) {
-        stop(key);
-        break;
-      }
-    }
-    const opened = await fields.open(doc.field);
-    if (opened === undefined || pastOrder(key, opened.field.past) <= 0) {
-      group.push({ key, ref: doc.field });
-      continue;
-    }
-    if (opened.field.moving) {
-      stop(key);
-      break;
-    }
-    const logged = decodeLogged(doc);
-    const unshown = !(await opened.field.knows(logged));
-    const count = counts.get(doc.field) ?? { rows: 0, moves: false };
-    if (count.rows > 0 && unshown && !count.moves) {
-      stop(key);
-      break;
-    }
-    counts.set(doc.field, { rows: count.rows + 1, moves: count.moves || unshown });
-    bytes += doc.row.byteLength;
-    group.push({
-      key,
-      ref: doc.field,
-      logged,
-      ...(doc.room === undefined && args.room === undefined
-        ? {}
-        : {
-            rendered: {
-              writer: doc.writer,
-              counter: doc.counter - 1,
-              ...(doc.room === undefined ? {} : { frame: Rooms.frame(doc.room) }),
-            },
-          }),
-    });
-  }
-  const { end } = walk;
-  if (end.kind === "drained") commit();
-  const cut = through;
-  if (cut === undefined) {
-    const steps = fields.opened.filter(({ field }) => field.moving || field.burying);
-    if (steps.length === 0) {
-      const { link } = control;
-      if (
-        (control.moved?.length ?? 0) > 0 ||
-        (link.kind === "linked" && link.narrowed !== undefined)
-      )
-        await ctx.db.patch("rowControls", control._id, {
-          moved: undefined,
-          ...(link.kind === "linked"
-            ? { link: { kind: "linked", job: link.job, bound: link.bound } }
-            : {}),
-        });
-      return await answer([], false, control.term);
-    }
-    for (const { field } of steps)
-      if (field.moving) await field.file(ctx.db);
-      else await field.bury(ctx.db);
-    return await answer([], true, await hand(control.through === undefined ? undefined : past));
-  }
-  const folds = [];
-  for (const { ref, field } of fields.opened) {
-    const slice = taken.get(ref) ?? [];
-    if (slice.length === 0) continue;
-    const { cuts, shows } = await field.fold(ctx.db, slice, true);
-    folds.push({ ref, cuts, shows });
-  }
-  for (const { ref, name } of fields.opened)
-    await rooms.render({ table, rowId, unit: name }, references.get(ref) ?? [], [name]);
-  const closed = end.kind === "drained" || end.next.ts !== cut.ts;
-  const term = await hand(closed ? { ts: cut.ts, seq: CLOSED } : cut);
-  return await answer(folds, true, term);
-};
-
-/** {@link Control}, {@link Shown}, {@link Hold}: the link a fold handed, the slice it narrows to
- * where it narrows a failed fold, and each field's shown digest; the row's control by the id the
- * fold or the settle's read of it answered, read by its row only where none did. */
-export const hand = mutation({
-  get args() {
-    return {
-      table: v.string(),
-      rowId: v.string(),
-      term: v.number(),
-      job: v.string(),
-      digests: v.array(v.object({ field: v.string(), digest: v.string() })),
-      narrowed: v.optional(narrowedValidator()),
-      control: v.optional(v.id("rowControls")),
-    };
-  },
-  get returns() {
-    return v.null();
-  },
-  handler: async (ctx, { table, rowId, term, job, digests, narrowed, control }) => {
-    const held =
-      control === undefined
-        ? await new Controls(ctx.db).row(table, rowId)
-        : await ctx.db.get("rowControls", control);
-    const link = {
-      term,
-      link: {
-        kind: "linked" as const,
-        job,
-        bound: ctx.db.vars.commitTs,
-        ...(narrowed === undefined ? {} : { narrowed }),
-      },
-    };
-    if (held !== null) await ctx.db.patch("rowControls", held._id, link);
-    else if (narrowed !== undefined) await ctx.db.insert("rowControls", { table, rowId, ...link });
-    const writing = new Author(ctx.db, ctx.meta.getSnapshotTs());
-    for (const { field, digest } of digests) await writing.shown(field, digest);
-    return null;
-  },
-});
-
-/** {@link Feed}, {@link Prepared}, {@link Split}: the row's oldest unfolded record flipped in
- * every logged field it wrote: whether one was. */
-export const flip = mutation({
-  get args() {
-    return {
-      table: v.string(),
-      rowId: v.string(),
-      fields: v.array(v.object({ name: v.string(), kind: v.any() })),
-      term: v.number(),
-    };
-  },
-  get returns() {
-    return v.boolean();
-  },
-  handler: async (ctx, { table, rowId, fields, term }) => {
-    if (!(await Reset.waiting(ctx.db)).folds) return false;
-    const controls = new Controls(ctx.db);
-    const control = await controls.row(table, rowId);
-    if (control?.term !== term) return false;
-    const kinds = new Map(fields.map(({ name, kind }) => [name, kind]));
-    const snapshot = ctx.meta.getSnapshotTs();
-    const next = [];
-    let oldest: Key | undefined;
-    for await (const doc of rowLog(ctx.db, table, rowId, Controls.through(control), snapshot)) {
-      const key = logPast(doc);
-      if (oldest !== undefined && !same(oldest, key)) break;
-      const name = (await controls.field(doc.field))?.name;
-      const kind = name === undefined ? undefined : kinds.get(name);
-      if (kind === undefined)
-        throw hostedError("EMBEDDED_INVARIANT", `a log row of ${table} names no field`);
-      const opened = await Field.open(ctx.db, doc.field, kind, snapshot);
-      if (opened.moving) return false;
-      if (pastOrder(key, opened.past) <= 0) continue;
-      oldest ??= key;
-      next.push({ field: doc.field, opened, doc });
-    }
-    let flipped = false;
-    const amends = new Amends(ctx.db);
-    for (const { field, opened, doc } of next) {
-      if (doc.verdict === "refused" || opened.shown.knows(doc.writer, doc.counter)) continue;
-      await logAbove(ctx.db, field, doc.writer, doc.counter);
-      const { writer, counter, stamp, frontier } = Row.decode(new Uint8Array(doc.row));
-      await ctx.db.patch("fieldLog", doc._id, {
-        ...(await spelledRow(ctx.db, field, new Row(writer, counter, stamp, frontier, []))),
-        verdict: "refused",
-      });
-      await amends.file({
-        writer: writer.hex,
-        counter: counter - 1,
-        kind: "refused",
-        field,
-      });
-      flipped = true;
-    }
-    return flipped;
-  },
-});
-
 /** {@link Collected} */
 export const collect = mutation({
   get args() {
@@ -1149,39 +611,6 @@ async function collected(ctx: MutationCtx, rows: ArrayBuffer): Promise<void> {
     throw hostedError("EMBEDDED_INVALID_ARGUMENT", "collect: rows are not a list of rows");
   await new Collect(ctx).start(new Pass(ctx), dropped);
 }
-
-/** {@link Wedged}: the row's; {@link Folded}: none once a reset's clearing began, the slice
- * waiting on a field of the row woken to pass its rows. */
-export const wedge = mutation({
-  get args() {
-    return { table: v.string(), rowId: v.string(), message: v.string(), digest: v.string() };
-  },
-  get returns() {
-    return v.null();
-  },
-  handler: async (ctx, { table, rowId, message, digest }) => {
-    const reset = await Reset.waiting(ctx.db);
-    if (!reset.folds) return null;
-    const controls = new Controls(ctx.db);
-    const held = await controls.row(table, rowId);
-    const link = { kind: "wedged" as const, code: "EMBEDDED_INVARIANT", message, digest };
-    if (held === null) await ctx.db.insert("rowControls", { table, rowId, term: 0, link });
-    else
-      await ctx.db.replace("rowControls", held._id, {
-        ...cleared(
-          held,
-          held.term,
-          held.through === undefined ? undefined : Controls.through(held),
-          held.moved ?? [],
-        ),
-        link,
-      });
-    const waits = reset.waits?.field;
-    const waiting = waits === undefined ? null : await controls.field(waits);
-    if (waiting?.table === table && waiting.rowId === rowId) await Reset.wake(ctx, reset.waits);
-    return null;
-  },
-});
 
 /** {@link TailLaw}, {@link CapabilityRefused} */
 export const tails = query({

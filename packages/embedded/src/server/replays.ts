@@ -67,7 +67,7 @@ import { Snapped } from "./snapped";
 import { Swaps } from "./swaps";
 import type { Mutation } from "./mutation";
 import { Paged } from "./paged";
-import { Settles, disclosedOf } from "./settles";
+import { disclosedOf } from "./settles";
 import { Transport } from "./transport";
 import { record as recordOf } from "../lib/record";
 import { Runs } from "./runs";
@@ -785,18 +785,6 @@ export class Replays {
           : "none";
     const merged = new Map<string, Merged>();
     const viewed = await this.#viewed(rendering, verdicts, run);
-    const fresh = new Map<string, string>();
-    const rows = new Rows<string>();
-    const wake = async (table: string, rowId: string): Promise<string> => {
-      const job = rows.get(table, rowId) ?? (await new Settles(ctx.scheduler).logged(table, rowId));
-      rows.set(table, rowId, job);
-      return job;
-    };
-    for (const { table, rowId, ref } of [...verdicts, ...(run.source?.adopted ?? [])]) {
-      if (fresh.has(ref)) continue;
-      fresh.set(ref, await wake(table, rowId));
-    }
-    const woken = (ref: string): string | undefined => fresh.get(ref);
     const args: LogEntry = {
       writer,
       root: step.replicaRoot,
@@ -844,7 +832,6 @@ export class Replays {
             verdict.verdict === "head" ? await author.hosting(verdict) : undefined,
             cuts,
             rendering ? await this.#held(capture, run.source, verdict, cuts, merged) : undefined,
-            woken(verdict.ref),
             filed.some((field) => "second" in field && field.second),
           );
         }),
@@ -1252,7 +1239,6 @@ export class Replays {
     hosting: Hosted | undefined,
     rendered: Cut[] | undefined,
     held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
-    wake: string | undefined,
     second: boolean,
   ) {
     const { ref, kind, table, rowId, field } = verdict;
@@ -1261,7 +1247,6 @@ export class Replays {
       owner: { table, rowId, name: field },
       kind,
       started,
-      ...(wake === undefined ? {} : { wake }),
       ...(held === undefined ? {} : { held }),
       ...(verdict.cap === undefined ? {} : { cap: verdict.cap }),
       ...(verdict.upTo === undefined ? {} : { upTo: verdict.upTo }),

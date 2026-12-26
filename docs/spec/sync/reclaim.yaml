@@ -272,8 +272,7 @@ Sealed:
     lands, unless it is answered `unbound`, which seals nothing and leaves it named (mutations/admission.yaml, Partitioned), names it no more, and names it again after a cut that took that answer back, which
     changes nothing (`lean/Embedded/Cut.lean`, `sealed_final`); it keeps a sealed writer, its rows
     the store's own (Owners), while any field holds a row or record of it, a log's row owed,
-    unlanded or deferred or a held field's pending record, answered or not, for an identity read
-    names the writer by it (sync/reset.md, Denied), and drops it at the answer that sealed it or
+    unlanded or deferred or a held field's pending record, answered or not, and drops it at the answer that sealed it or
     at an open, once none does, one walk each of the rows no log has answered and of the held
     fields' pending records, none while no writer is sealed. A writer a rotation retires (Rotate)
     is sealed as it retires, in the rotation's transaction, and kept so: no call names it, for

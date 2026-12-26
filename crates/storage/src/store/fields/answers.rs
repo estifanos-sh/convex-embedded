@@ -145,65 +145,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/reset.md, Denied
-    pub(crate) fn fields_denied(
-        &self,
-        denied: &[(Writer, String, u64, crate::types::Rejection)],
-        flipped: &mut Vec<RetainedRevision>,
-    ) -> Result<Vec<CommitResult>, StorageError> {
-        let own = self.fields_replica()?.writer;
-        let identity = self.fields_identity();
-        let places = self
-            .driver
-            .keys(&mut |keys| keys.field_deferred_places(&identity))?;
-        let mut named = FxHashMap::default();
-        for place in places {
-            let hosted = self.fields_hosted(&place.0, &place.1)?;
-            named.insert(crate::store::reference(&place.0, &hosted, &place.2), place);
-        }
-        let mut committed = Vec::new();
-        for (writer, field, counter, rejection) in denied {
-            let Some(place) = named.get(field) else {
-                continue;
-            };
-            let at = at_place(&identity, place);
-            let (ordinal, deferred) = self.driver.keys(&mut |keys| {
-                Ok((
-                    keys.field_own_read(at, writer, *counter)?,
-                    keys.field_deferred_read(at, writer, *counter)?,
-                ))
-            })?;
-            let (Some(ordinal), Some(deferred)) = (ordinal, deferred) else {
-                continue;
-            };
-            let Some(Logged::Held(mine, _)) = self
-                .driver
-                .keys(&mut |keys| keys.field_row_read(at, ordinal))?
-            else {
-                continue;
-            };
-            let Some(mut meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? else {
-                continue;
-            };
-            let kind = self.fields_kind(&place.0, &place.2)?;
-            let (listed, kept) = self.fields_answered(
-                place,
-                &kind,
-                ordinal,
-                (mine, Frontier::default()),
-                Some(*rejection),
-                Some(&deferred),
-            )?;
-            self.fields_unstood(at, &mut meta, (writer, *counter))?;
-            self.fields_unretire(at, own, &mut meta)?;
-            self.driver
-                .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-            committed.extend(listed);
-            flipped.extend(kept);
-        }
-        Ok(committed)
-    }
-
     /// docs/spec/fields/merge.yaml, Unsettled; docs/spec/fields/log.yaml, Flipped
     pub(super) fn fields_answered(
         &self,

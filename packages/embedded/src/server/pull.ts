@@ -41,7 +41,6 @@ import type { Looked } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Owed, Spent, Wedged } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
-  Denied,
   Epoch,
   Refused,
   Identity as ResetIdentity,
@@ -52,7 +51,7 @@ import type {
  * {@link Looked}, {@link Tail}, {@link Ahead}, {@link Members}, {@link Homes}, {@link Said},
  * {@link Envelope}
  */
-/** {@link ResetIdentity}, {@link Epoch}, {@link Denied}, {@link PrincipalRule}, {@link Wire} */
+/** {@link ResetIdentity}, {@link Epoch}, {@link PrincipalRule}, {@link Wire} */
 export const pullReturnsValidator = () =>
   v.union(
     v.object({
@@ -64,17 +63,6 @@ export const pullReturnsValidator = () =>
       reset: v.optional(v.union(v.literal(true), v.literal("stalled"))),
       /** {@link Epoch} */
       epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
-      /** {@link Denied} */
-      denied: v.optional(
-        v.array(
-          v.object({
-            writer: v.string(),
-            field: v.string(),
-            counter: v.number(),
-            code: v.string(),
-          }),
-        ),
-      ),
       diverged: v.optional(v.literal(true)),
       deployment: v.object({
         name: v.string(),
@@ -192,13 +180,13 @@ export class Pull {
       const { name, region, class: deploymentClass } = await ctx.meta.getDeploymentMetadata();
       const { answered } = args;
       /** {@link Epoch} */
-      const { standing, epoch, denied, diverged } = await ctx.runQuery(
+      const { standing, epoch, diverged } = await ctx.runQuery(
         component.contracts.identity,
         answered === undefined
           ? {}
           : {
               answered: {
-                writers: [answered.writer, ...(answered.retired ?? [])],
+                writer: answered.writer,
                 ...(answered.through === undefined ? {} : { through: answered.through }),
               },
             },
@@ -210,7 +198,6 @@ export class Pull {
         contractId,
         ...(standing === "current" ? {} : { reset: standing === "stalled" ? "stalled" : true }),
         epoch,
-        ...(denied.length === 0 ? {} : { denied }),
         ...(diverged ? { diverged } : {}),
         deployment: { name, region, class: deploymentClass },
       };

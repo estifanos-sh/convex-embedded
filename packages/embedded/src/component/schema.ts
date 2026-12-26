@@ -276,8 +276,6 @@ export default defineSchema({
       claimed: skipValidator(),
       /** docs/spec/mutations/admission.yaml, Marked */
       minted: skipValidator(),
-      /** docs/spec/mutations/admission.yaml, Marked */
-      amendable: skipValidator(),
       /** docs/spec/fields/ids.yaml, Deployed */
       deployed: v.optional(v.number()),
       /** docs/spec/mutations/admission.yaml, Slot */
@@ -299,10 +297,6 @@ export default defineSchema({
     .index("by_writer", ["writer"])
     /** docs/spec/sync/drift.yaml, Diverged */
     .index("by_writer_and_ready", ["writer", "readyThrough"])
-    /** docs/spec/mutations/admission.yaml, Amended */
-    .index("by_ended_and_writer", ["ended", "writer"])
-    /** docs/spec/mutations/admission.yaml, Amended */
-    .index("by_writer_and_amended", ["writer", "retiredAmends.counter"])
     /** docs/spec/fields/ids.yaml, Prefix */
     .index("by_prefix_and_root", ["prefix", "root"]),
   /** {@link Resend}, docs/spec/mutations/admission.yaml, Retired */
@@ -336,23 +330,6 @@ export default defineSchema({
     .index("by_writer_and_through_and_from", ["writer", "through", "from"])
     .index("by_writer_and_ready", ["writer", "ready"])
     .index("by_writer_and_forwarded_and_part", ["writer", "forwarded", "part"]),
-  /** docs/spec/mutations/admission.yaml, Amended */
-  amends: defineTable(
-    v.union(
-      v.object({
-        writer: v.string(),
-        counter: v.number(),
-        kind: v.literal("flipped"),
-        code: v.string(),
-      }),
-      v.object({
-        writer: v.string(),
-        counter: v.number(),
-        kind: v.literal("refused"),
-        field: v.string(),
-      }),
-    ),
-  ).index("by_writer_and_counter", ["writer", "counter"]),
   /** docs/spec/sync/reset.md, Stamp, Epoch */
   contracts: defineTable({
     wire: v.string(),
@@ -365,17 +342,6 @@ export default defineSchema({
 
   /** docs/spec/sync/reset.md, Ids */
   minted: defineTable({ index: v.number() }),
-
-  /** docs/spec/sync/reset.md, Denied */
-  denials: defineTable({
-    row: v.string(),
-    writer: v.string(),
-    field: v.string(),
-    counters: v.array(v.number()),
-    code: v.string(),
-  })
-    .index("by_row", ["row"])
-    .index("by_writer", ["writer"]),
 
   /** docs/spec/sync/reset.md, Folded, Slices, Job */
   slices: defineTable({

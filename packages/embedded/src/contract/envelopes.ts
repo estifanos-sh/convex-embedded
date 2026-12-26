@@ -13,7 +13,7 @@ export const ENVELOPE_DECLARATION = {
   types: {
     Row: { fields: { table: "str", rowId: "str" } },
     // docs/spec/sync/drift.yaml, Diverged
-    Answered: { fields: { writer: "bytes", through: "u64?", retired: "bytes[]?" } },
+    Answered: { fields: { writer: "bytes", through: "u64?" } },
     Unshown: { fields: { field: "str", replica: "str", counter: "u64" } },
     Cursor: { fields: { ts: "i64", seq: "f64" } },
     TailFollow: {

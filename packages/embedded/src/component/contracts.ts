@@ -1,7 +1,6 @@
 import { type Infer, v } from "convex/values";
 
 import { handlesValidator } from "./handles";
-import { Reset } from "./reset";
 import { Ancestry } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
@@ -11,14 +10,7 @@ import { Writer } from "../sequence/writer";
 import { mutation, query, type QueryCtx, step } from "./server";
 import type { Diverged, Rotated } from "../../../../docs/spec/sync/drift.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
-import type {
-  Denied,
-  Ended,
-  Epoch,
-  Folded,
-  Ids,
-  Minted,
-} from "../../../../docs/spec/sync/reset.md";
+import type { Ended, Epoch, Folded, Ids, Minted } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
 
@@ -37,41 +29,32 @@ async function standing(db: QueryCtx["db"]): Promise<Infer<typeof standingValida
   return stamped === "reset" && (await Stamp.stalled(db)) ? "stalled" : stamped;
 }
 
-/** {@link Sealed} {@link Epoch} {@link Denied} {@link Diverged} */
+/** {@link Sealed} {@link Epoch} {@link Diverged} */
 export const identity = query({
   get args() {
     return {
-      answered: v.optional(
-        v.object({ writers: v.array(v.bytes()), through: v.optional(v.number()) }),
-      ),
+      answered: v.optional(v.object({ writer: v.bytes(), through: v.optional(v.number()) })),
     };
   },
   get returns() {
     return v.object({
       standing: standingValidator,
       epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
-      denied: v.array(
-        v.object({ writer: v.string(), field: v.string(), counter: v.number(), code: v.string() }),
-      ),
       diverged: v.boolean(),
     });
   },
   handler: async (ctx, { answered }) => {
     const stood = await standing(ctx.db);
     const epoch = stood === "current" ? await new Stamp(ctx.db).epoch() : null;
-    const hexes = (answered?.writers ?? []).map((writer) => new Writer(new Uint8Array(writer)).hex);
-    const denied = [];
-    if (epoch !== null)
-      for (const writer of new Set(hexes))
-        for (const denial of await Reset.denied(ctx.db, writer)) denied.push({ writer, ...denial });
-    const [newest] = hexes;
+    const newest =
+      answered === undefined ? undefined : new Writer(new Uint8Array(answered.writer)).hex;
     const through = answered?.through;
     const diverged =
       stood === "current" &&
       newest !== undefined &&
       through !== undefined &&
       (!(await Ancestry.filed(ctx.db, newest)) || (await Replicas.below(ctx.db, newest, through)));
-    return { standing: stood, epoch, denied, diverged };
+    return { standing: stood, epoch, diverged };
   },
 });
 

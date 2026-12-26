@@ -537,52 +537,6 @@ fn joined(dir: &Path, unread: Unread) -> Result<Told, String> {
     })
 }
 
-/// An identity read naming another epoch and a held record of this device it denies: the
-/// revisions kept of it (docs/spec/sync/reset.md, Denied).
-fn denied(dir: &Path, unread: Unread) -> Result<Told, String> {
-    let (store, pages, row) = tagged(dir, "denied")?;
-    tails::patched(&store, &row, &relist("m")).map_err(|error| error.to_string())?;
-    let mut deployment = carrying(
-        Arc::clone(&store),
-        value::Entropy::new([5; 32]),
-        1,
-        Operations::default(),
-    )?
-    .holding(pages);
-    deployment.drain()?;
-    if deployment.pushes.is_empty() {
-        return Err("the driver sent no push".to_owned());
-    }
-    let identity = deployment.identity.ok_or("the session read no identity")?;
-    let writer = value::Hex::encode(
-        &store
-            .replica()
-            .own()
-            .map_err(|error| error.to_string())?
-            .writer()
-            .0,
-    );
-    let field = storage::reference("notes", &super::store::convex_id(1), "tags");
-    let answer = serde_json::json!({
-        "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
-        "identityKey": "",
-        "identity": null,
-        "epoch": { "id": "e2", "first": false },
-        "deployment": { "name": "d", "region": null, "class": "s" },
-        "denied": [{ "field": field, "counter": 1, "code": "EMBEDDED_REJECTED", "writer": writer }],
-    })
-    .to_string();
-    let set = deployment.version.0;
-    let ran = unread.over(&mut deployment, &|| (), |deployment| {
-        deployment.transition(set, &[(identity, answer)]);
-    });
-    Ok(Told {
-        heard: revisions(&events(&mut deployment)),
-        kept: refusals(&store)?,
-        ran,
-    })
-}
-
 /// A watched page answered with a lone member under another row's id: the page read again
 /// (docs/spec/sync/pages.yaml, Known).
 fn rerun(dir: &Path, unread: Unread) -> Result<Told, String> {
@@ -927,7 +881,7 @@ type Case = (
     fn(&Path, Unread) -> Result<Told, String>,
 );
 
-const CASES: [Case; 22] = [
+const CASES: [Case; 21] = [
     (
         "a brought text waiting on a record, a push before the record's answered",
         (3, "answers waiting and records then let go"),
@@ -1029,7 +983,6 @@ const CASES: [Case; 22] = [
         &[1, 2],
         joined,
     ),
-    ("a record a reset denied", (1, "refusals"), &[1, 2], denied),
 ];
 
 /// Every store read of each case's turn failed: the runs, the one with no failed read among them,

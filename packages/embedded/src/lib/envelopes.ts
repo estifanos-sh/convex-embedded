@@ -7,7 +7,6 @@ export const answeredValidator = () =>
   v.object({
     writer: v.bytes(),
     through: v.optional(v.number()),
-    retired: v.optional(v.array(v.bytes())),
   });
 
 export const unshownValidator = () =>

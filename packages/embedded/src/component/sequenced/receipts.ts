@@ -1,6 +1,6 @@
 import { ConvexError, convexToJson, jsonToConvex, type Infer, type Value, v } from "convex/values";
 
-import { type Skip, Skips } from "./skips";
+import { Skips } from "./skips";
 import { hostedError, inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { record } from "../../lib/record";
@@ -16,12 +16,10 @@ import {
   type HeldVerdicts,
   type Receipt,
   type RetireAt,
-  type RetiredAmends,
   type RetiredForwards,
 } from "./answers";
 import { Paged } from "../../server/paged";
 import type {
-  Amended,
   Gap,
   Reminted,
   Resend,
@@ -31,7 +29,6 @@ import type {
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Twice } from "../../../../../docs/spec/storage/outbox.md";
 import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Flipped } from "../../../../../docs/spec/fields/log.yaml";
 
 const FIELDS_BYTES = "fields".length + 1 + 2;
 const BARE_BYTES = "bare".length + 1 + 2 + 2;
@@ -59,7 +56,6 @@ type Batched = Extract<Doc<"receipts">, { entries: unknown }>;
 const WIDEST: RetireBounds & typeof Skips.WIDEST = {
   ...Skips.WIDEST,
   retireAt: { kind: "at", counter: Number.MAX_SAFE_INTEGER },
-  retiredAmends: { kind: "past", counter: Number.MAX_SAFE_INTEGER, at: Number.MAX_SAFE_INTEGER },
   retiredForwards: {
     kind: "past",
     past: { ready: Number.MAX_SAFE_INTEGER, at: Number.MAX_SAFE_INTEGER },
@@ -67,10 +63,7 @@ const WIDEST: RetireBounds & typeof Skips.WIDEST = {
 };
 
 /** {@link Retired} */
-export type RetireBounds = Pick<
-  Fields<"admissions">,
-  "retiredForwards" | "retiredAmends" | "retireAt"
->;
+export type RetireBounds = Pick<Fields<"admissions">, "retiredForwards" | "retireAt">;
 
 /** {@link Retired} */
 const covered = v.object({ ready: v.number(), counter: v.number() });
@@ -80,13 +73,6 @@ export const collectionValidator = v.union(
     after: v.number(),
     above: v.optional(covered),
     past: v.optional(retiredForwardValidator()),
-  }),
-  v.object({
-    kind: v.literal("amends"),
-    after: v.number(),
-    covered: v.number(),
-    above: v.optional(v.number()),
-    past: v.optional(v.object({ counter: v.number(), at: v.number() })),
   }),
   v.object({
     kind: v.literal("receipts"),
@@ -175,34 +161,7 @@ export class Receipts {
     const filed = await this.#holding(counter);
     const receipt = filed === null ? undefined : filed.entries[Receipts.#at(filed, counter)];
     if (receipt === undefined) return null;
-    const refused: { field: string }[] = [];
-    let flipped: string | undefined;
-    for (const amend of await this.db
-      .query("amends")
-      .withIndex("by_writer_and_counter", (q) => q.eq("writer", this.writer).eq("counter", counter))
-      .collect()) {
-      if (amend.kind === "refused") refused.push({ field: amend.field });
-      else flipped = amend.code;
-    }
-    const fielded =
-      refused.length === 0
-        ? receipt
-        : { ...receipt, fields: [...(receipt.fields ?? []), ...refused] };
-    return flipped === undefined ? fielded : Receipts.#flipped(fielded, flipped);
-  }
-
-  /** {@link Amended}, {@link Flipped} */
-  static #flipped(this: void, receipt: Receipt, code: string): Receipt {
-    const limit = code === "EMBEDDED_INADMISSIBLE";
-    const { effects: _, held, ...rest } = receipt;
-    return {
-      ...rest,
-      outcome: limit ? "limitExceeded" : "rejected",
-      error: limit
-        ? { code, refusal: "limitExceeded", reason: "its fold refused it" }
-        : { code: "EMBEDDED_REJECTED", reason: `its fold refused it ${code}` },
-      held: { each: "x".repeat(held?.each.length ?? 0), code },
-    };
+    return receipt;
   }
 
   /** {@link Gap} */
@@ -715,26 +674,10 @@ export class Receipts {
     retired: number,
     acked: number,
     row: RetireBounds,
-    amendable: Skip,
   ): Promise<{ through: number; owed: boolean; bounds: RetireBounds }> {
-    // {@link Amended}, {@link Marked}
-    const [amend, amended] = Receipts.#amendless(row.retiredAmends, amendable)
-      ? []
-      : await Walk.take(
-          this.db,
-          "amends",
-          "by_writer_and_counter",
-          Receipts.#amends(this.writer, row.retiredAmends, acked),
-          2,
-        );
-    if (amend !== undefined) await this.db.delete("amends", amend._id);
-    const retiredAmends: RetiredAmends =
-      amend === undefined || amended === undefined
-        ? { kind: "above", counter: acked }
-        : { kind: "past", counter: amend.counter, at: amend._creationTime };
     const at = row.retireAt;
     if (at !== undefined && (at.kind === "none" || at.counter > acked))
-      return { through: retired, owed: amended !== undefined, bounds: { retiredAmends } };
+      return { through: retired, owed: false, bounds: {} };
     // {@link Twice}
     const [head, after] = await Walk.take(
       this.db,
@@ -761,71 +704,12 @@ export class Receipts {
     const lowest = ready === undefined ? page : page === undefined ? ready : Math.min(ready, page);
     return {
       through: first !== null && parted ? first.through : retired,
-      owed: owed || amended !== undefined,
+      owed,
       bounds: {
-        retiredAmends,
         retiredForwards,
         retireAt: lowest === undefined ? { kind: "none" } : { kind: "at", counter: lowest },
       },
     };
-  }
-
-  /** {@link Marked} */
-  static #amendless(this: void, retired: RetiredAmends | undefined, amendable: Skip): boolean {
-    return (
-      amendable.kind === "none" ||
-      (retired?.kind === "above" && retired.counter >= amendable.counter)
-    );
-  }
-
-  /** {@link Amended} */
-  static #amends(
-    this: void,
-    writer: string,
-    from: RetiredAmends | undefined,
-    acked: number,
-  ): Bound<"amends", "by_writer_and_counter">[] {
-    const rest: Bound<"amends", "by_writer_and_counter"> = (q) =>
-      (from === undefined
-        ? q.eq("writer", writer)
-        : q.eq("writer", writer).gt("counter", from.counter)
-      ).lte("counter", acked);
-    if (from?.kind === "above" && from.counter >= acked) return [];
-    if (from?.kind !== "past") return [rest];
-    return [
-      (q) => q.eq("writer", writer).eq("counter", from.counter).gt("_creationTime", from.at),
-      rest,
-    ];
-  }
-
-  /** {@link Amended} */
-  static #later(
-    this: void,
-    a: RetiredAmends | undefined,
-    b: RetiredAmends | undefined,
-  ): RetiredAmends | undefined {
-    if (a === undefined || b === undefined) return a ?? b;
-    if (a.counter !== b.counter) return a.counter > b.counter ? a : b;
-    if (a.kind === "above") return a;
-    if (b.kind === "above") return b;
-    return a.at >= b.at ? a : b;
-  }
-
-  /** {@link Amended} */
-  static amended(
-    this: void,
-    at: Collection,
-    next: Collection | undefined,
-    row: { readonly acked?: number; readonly retiredAmends?: RetiredAmends },
-  ): RetiredAmends | undefined {
-    if (at.kind === "receipts" || (next?.kind === "forwards" && next.past !== undefined))
-      return undefined;
-    const reached: RetiredAmends =
-      next?.kind === "amends" && next.past !== undefined
-        ? { kind: "past", counter: next.past.counter, at: next.past.at }
-        : { kind: "above", counter: row.acked ?? -1 };
-    const bound = row.retiredAmends;
-    return Receipts.#later(bound, reached) === bound ? undefined : reached;
   }
 
   /** {@link Twice} */
@@ -950,13 +834,11 @@ export class Receipts {
     at: Collection,
     acked: number,
     bound: RetiredForwards | undefined,
-    below: RetiredAmends | undefined,
     retired = -1,
   ): Promise<Collection | undefined> {
     const walk = new Walk(ctx);
     const { after } = at;
-    const ready =
-      at.kind === "forwards" ? acked : at.kind === "amends" ? at.covered : at.covered.ready;
+    const ready = at.kind === "forwards" ? acked : at.covered.ready;
     const counter = at.kind === "receipts" ? at.covered.counter : acked;
     // {@link Twice}
     if (at.kind === "forwards") {
@@ -980,30 +862,6 @@ export class Receipts {
           after,
           ...(above === undefined ? {} : { above }),
           past: Receipts.#retired(doc),
-        }),
-      );
-      if (stopped !== undefined) return stopped;
-    }
-    // {@link Amended}
-    if (at.kind !== "receipts") {
-      const above = at.kind === "forwards" ? at.above?.counter : at.above;
-      const past = at.kind === "amends" ? at.past : undefined;
-      const from = Receipts.#later(
-        Receipts.#later(
-          past === undefined ? undefined : { kind: "past", ...past },
-          above === undefined ? undefined : { kind: "above", counter: above },
-        ),
-        below,
-      );
-      const stopped = await walk.delete(
-        "amends",
-        walk.ranges("amends", "by_writer_and_counter", Receipts.#amends(writer, from, acked)),
-        (doc): Collection => ({
-          kind: "amends",
-          after,
-          covered: ready,
-          ...(above === undefined ? {} : { above }),
-          past: { counter: doc.counter, at: doc._creationTime },
         }),
       );
       if (stopped !== undefined) return stopped;

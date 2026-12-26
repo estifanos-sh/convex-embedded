@@ -114,7 +114,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             value: any;
             written: any;
           }>;
-          handles?: { remint: string; run: string };
+          handles?: { remint: string };
         },
         | "reset"
         | { reminting: number }
@@ -163,14 +163,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       identity: FunctionReference<
         "query",
         "internal",
-        { answered?: { through?: number; writers: Array<ArrayBuffer> } },
+        { answered?: { through?: number; writer: ArrayBuffer } },
         {
-          denied: Array<{
-            code: string;
-            counter: number;
-            field: string;
-            writer: string;
-          }>;
           diverged: boolean;
           epoch: { first: boolean; id: string } | null;
           standing: "current" | "reset" | "stalled" | "stale" | "unsealed";
@@ -194,7 +188,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       reset: FunctionReference<
         "mutation",
         "internal",
-        { handles?: { remint: string; run: string } },
+        { handles?: { remint: string } },
         null,
         Name
       >;
@@ -249,150 +243,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
-      driving: FunctionReference<
-        "query",
-        "internal",
-        { rowId: string; table: string },
-        null | {
-          bound?: bigint;
-          control?: string;
-          failure?: string;
-          job?: string;
-          next?: { ts: bigint; wake?: string };
-          stepping: boolean;
-          term: number;
-          wedge?: string;
-        },
-        Name
-      >;
-      flip: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          fields: Array<{ kind: any; name: string }>;
-          rowId: string;
-          table: string;
-          term: number;
-        },
-        boolean,
-        Name
-      >;
-      fold: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          fields: Array<{
-            held: {
-              heads: Array<{
-                count?: number;
-                from?: number;
-                path: string;
-                table: string;
-              }>;
-              value?: any;
-            };
-            kind: any;
-            name: string;
-            seen: string;
-          }>;
-          job?: string;
-          limit?: number;
-          placed?: ArrayBuffer;
-          room?: string;
-          rowId: string;
-          table: string;
-          units?: Array<{
-            cells: Array<{ cell: string; source: number }>;
-            marks: ArrayBuffer;
-            sources: ArrayBuffer;
-            unit: string;
-          }>;
-        },
-        {
-          control?: string;
-          fields: Array<{
-            adopted?: true;
-            cuts: Array<
-              | {
-                  after: string;
-                  before: string;
-                  kind: "text";
-                  marks?: Array<{
-                    from: number;
-                    key: string;
-                    to: number;
-                    value: any;
-                  }>;
-                  offset: number;
-                  path: Array<string | number>;
-                  removed: number;
-                  rich: boolean;
-                  unit: number;
-                }
-              | {
-                  key: string;
-                  kind: "key";
-                  path: Array<string | number>;
-                  value?: any;
-                }
-              | {
-                  kind: "member";
-                  member: any;
-                  path: Array<string | number>;
-                  present: boolean;
-                }
-              | { kind: "value"; path: Array<string | number>; value?: any }
-              | {
-                  at: number;
-                  kind: "splice";
-                  path: Array<string | number>;
-                  placed: Array<any>;
-                  removed: number;
-                }
-              | {
-                  field: any;
-                  kind: "presence";
-                  path: Array<string | number>;
-                  present: boolean;
-                }
-            >;
-            field: string;
-            name: string;
-            named: Array<{ id: string; lineage: string; table: string }>;
-            shows?: true;
-          }>;
-          more: boolean;
-          rows: number;
-          term: number;
-          units: Array<{
-            room?: ArrayBuffer;
-            rowId: string;
-            table: string;
-            unit: {
-              cells: Array<{ cell: string; source: number }>;
-              marks: ArrayBuffer;
-              sources: ArrayBuffer;
-              unit: string;
-            };
-          }>;
-        },
-        Name
-      >;
-      hand: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          control?: string;
-          digests: Array<{ digest: string; field: string }>;
-          job: string;
-          narrowed?: { kind: "rows"; limit: number } | { kind: "flip" };
-          rowId: string;
-          table: string;
-          term: number;
-        },
-        null,
-        Name
-      >;
       hosted: FunctionReference<
         "mutation",
         "internal",
@@ -403,7 +253,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           dropped?: ArrayBuffer;
-          handles?: { remint: string; run: string };
+          handles?: { remint: string };
           held: Array<{
             entry?: { counter: number; nonce: string };
             field: string;
@@ -845,13 +695,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             unstated: boolean;
           }>;
         },
-        Name
-      >;
-      wedge: FunctionReference<
-        "mutation",
-        "internal",
-        { digest: string; message: string; rowId: string; table: string },
-        null,
         Name
       >;
     };

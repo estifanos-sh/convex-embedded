@@ -1,4 +1,4 @@
-import { ConvexError, type GenericId } from "convex/values";
+import { ConvexError } from "convex/values";
 import type { DefaultFunctionArgs, FunctionHandle } from "convex/server";
 
 import {
@@ -29,12 +29,6 @@ import type {
   Stamp as StampLaw,
 } from "../../../../docs/spec/sync/reset.md";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
-
-/** {@link Folded} */
-export interface Waited {
-  readonly table: string;
-  readonly rowId: string;
-}
 
 const HANDLE = "function://";
 
@@ -142,11 +136,7 @@ export class Stamp {
   static async #hand(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
     const { row } = await Contract.open(ctx.db);
     const kept = row?.handles;
-    if (
-      handles !== undefined &&
-      row !== null &&
-      (kept?.remint !== handles.remint || kept.run !== handles.run)
-    )
+    if (handles !== undefined && row !== null && kept?.remint !== handles.remint)
       await ctx.db.patch("contracts", row._id, { handles });
     await Stamp.revive(ctx);
   }
@@ -186,49 +176,14 @@ export class Stamp {
     return progress?.stamp === stamp ? progress : null;
   }
 
-  /** {@link Folded}, {@link Job} */
-  static async park(
-    this: void,
-    ctx: MutationCtx,
-    resume: Extract<Resume, { kind: "read" }>,
-    field: string,
-    waited: Waited,
-  ): Promise<void> {
-    const { row } = await Contract.open(ctx.db);
-    const held = await ctx.db.query("slices").first();
-    if (row === null || held === null) return;
-    const job = await Stamp.#settle(ctx, row.handles, waited);
-    const status = { ...resume, kind: "parked" as const, field };
-    await ctx.db.patch("slices", held._id, { status, job: job ?? held.job });
-  }
-
   /** {@link Folded} */
   static resume(this: void, status: SliceStatus): Resume | undefined {
     switch (status.kind) {
       case "begun":
         return undefined;
-      case "parked":
-        return {
-          kind: "read",
-          table: status.table,
-          after: status.after,
-          ...(status.index === undefined ? {} : { index: status.index }),
-        };
       default:
         return status;
     }
-  }
-
-  /** {@link Folded} */
-  static async #settle(
-    this: void,
-    ctx: MutationCtx,
-    handles: Handles | undefined,
-    waited: Waited,
-  ): Promise<GenericId<"_scheduled_functions"> | undefined> {
-    const run = Stamp.#handle<{ table: string; rowId: string }>(handles?.run);
-    const { table, rowId } = waited;
-    return run === undefined ? undefined : await ctx.scheduler.runAfter(0, run, { table, rowId });
   }
 
   /** {@link Namespaced}, {@link Job} */

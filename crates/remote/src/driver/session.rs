@@ -20,7 +20,6 @@ use crate::{
     chunk::TransitionChunkDecoder,
     config::{EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, RemoteConfig, RemoteFunction},
     envelope::PushRequest,
-    held::Code,
     protocol,
     push::{CAPABILITY_REFUSALS, ReplicaId},
     store::Store,
@@ -43,8 +42,8 @@ pub struct AcceptedIdentity {
     pub contract_id: String,
 }
 
-/// docs/spec/sync/reset.md, Denied
-type Named = Option<(sequence::Writer, Option<u64>, Vec<sequence::Writer>)>;
+/// docs/spec/sync/drift.yaml, Diverged
+type Named = Option<(sequence::Writer, Option<u64>)>;
 
 /// docs/spec/sync/remote.yaml, Identified
 #[derive(Default)]
@@ -1502,7 +1501,7 @@ impl Session {
         Ok(())
     }
 
-    /// docs/spec/sync/reset.md, Denied
+    /// docs/spec/sync/drift.yaml, Diverged
     fn named(&self) -> RemoteResult<Named> {
         let replica = ReplicaId::decode(self.store.replica()?);
         self.store.step(Partition, |store| {
@@ -1512,13 +1511,11 @@ impl Session {
                 (None, Some(replica)) => replica.writer(),
                 (None, None) => return Ok(None),
             };
-            let mut retired = store.replica().writers()?;
-            retired.retain(|each| *each != writer);
-            Ok(Some((writer, fields.acked()?, retired)))
+            Ok(Some((writer, fields.acked()?)))
         })
     }
 
-    /// docs/spec/sync/reset.md, Denied; docs/spec/sync/reclaim.yaml, Taken; docs/spec/sync/drift.yaml, Diverged
+    /// docs/spec/sync/reclaim.yaml, Taken; docs/spec/sync/drift.yaml, Diverged
     pub(crate) fn follow(&mut self, through: bool) -> RemoteResult<()> {
         if !self.ops.watching() {
             self.following.owed = true;
@@ -1526,9 +1523,7 @@ impl Session {
         }
         let named = self.named()?;
         let moved = match (&named, &self.following.named) {
-            (Some((writer, at, retired)), Some((was, at_was, retired_was))) => {
-                writer != was || retired != retired_was || (through && at != at_was)
-            }
+            (Some((writer, at)), Some((was, at_was))) => writer != was || (through && at != at_was),
             (named, was) => named.is_some() != was.is_some(),
         };
         if moved {
@@ -1599,56 +1594,6 @@ impl Session {
             deployment.epoch_write(&named)?;
             Ok(Stands::Held)
         })
-    }
-
-    /// docs/spec/sync/reset.md, Denied
-    pub(crate) fn denied(
-        result: Option<&FunctionResult>,
-    ) -> RemoteResult<Vec<(String, i64, Code, sequence::Writer)>> {
-        let Some(FunctionResult::Value(value)) = result else {
-            return Ok(Vec::new());
-        };
-        let value = &value.value()?;
-        let Some(denied) = value.get("denied") else {
-            return Ok(Vec::new());
-        };
-        let Value::Array(denied) = denied else {
-            return Err(denial_unread());
-        };
-        let mut out = Vec::with_capacity(denied.len());
-        for record in denied {
-            let counter = match record.get("counter") {
-                Some(Value::Float64(number)) => crate::codec::Number::decode(*number),
-                Some(Value::Int64(integer)) => Some(*integer),
-                _ => None,
-            };
-            let (
-                Some(Value::String(field)),
-                Some(counter),
-                Some(Value::String(code)),
-                Some(writer),
-            ) = (
-                record.get("field"),
-                counter,
-                record.get("code"),
-                record
-                    .get("writer")
-                    .and_then(Value::as_str)
-                    .and_then(value::Hex::decode)
-                    .and_then(|bytes| bytes.try_into().ok())
-                    .map(sequence::Writer),
-            )
-            else {
-                return Err(denial_unread());
-            };
-            out.push((
-                field.clone(),
-                counter,
-                Code::decode(code).unwrap_or(Code::Invariant),
-                writer,
-            ));
-        }
-        Ok(out)
     }
 
     /// docs/spec/sync/reset.md, Pushed
@@ -2032,13 +1977,6 @@ fn convex_error_code(data: &Value) -> Option<&str> {
         },
         _ => None,
     }
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn denial_unread() -> RemoteError {
-    RemoteError::protocol("embedded:pull identity denied is no list of denied records")
 }
 
 #[cold]

@@ -24,14 +24,12 @@ impl Wire for Row<'_> {
 pub(crate) struct Answered<'a> {
     pub(crate) writer: &'a [u8],
     pub(crate) through: Option<u64>,
-    pub(crate) retired: Option<Vec<&'a [u8]>>,
 }
 impl Wire for Answered<'_> {
     fn wire(self) -> Value {
         Object::default()
             .field("writer", self.writer)
             .optional("through", self.through)
-            .optional("retired", self.retired)
             .finish()
     }
 }

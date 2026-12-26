@@ -27,16 +27,14 @@ pub(crate) fn run_function(function: &str) -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(&[WIRE_TRANSPORT_MODULE, "/", module, ":", WIRE_TRANSPORT_RUN].concat())
 }
 
-/// docs/spec/sync/drift.yaml, Diverged; docs/spec/sync/reset.md, Denied
+/// docs/spec/sync/drift.yaml, Diverged
 pub(crate) fn identity_args(
     contract_ids: &[&str],
-    answered: Option<&(sequence::Writer, Option<u64>, Vec<sequence::Writer>)>,
+    answered: Option<&(sequence::Writer, Option<u64>)>,
 ) -> SerializedArgs {
-    let answered = answered.map(|(writer, through, retired)| Answered {
+    let answered = answered.map(|(writer, through)| Answered {
         writer: &writer.0,
         through: *through,
-        retired: (!retired.is_empty())
-            .then(|| retired.iter().map(|retired| &retired.0[..]).collect()),
     });
     serialized(PullRequest::Identity {
         contract_ids: contract_ids.to_vec(),

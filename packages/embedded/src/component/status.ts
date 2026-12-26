@@ -1,4 +1,4 @@
-import { type Infer, v } from "convex/values";
+import { v } from "convex/values";
 
 import type { Settled, Slice } from "../../../../docs/spec/fields/log.yaml";
 import type { Indexed, Moved } from "../../../../docs/spec/sync/peers.yaml";
@@ -10,7 +10,6 @@ export const narrowedValidator = () =>
     v.object({ kind: v.literal("rows"), limit: v.number() }),
     v.object({ kind: v.literal("flip") }),
   );
-export type Narrowed = Infer<ReturnType<typeof narrowedValidator>>;
 
 /** {@link Moved} */
 export const nextValidator = () =>

@@ -4,7 +4,6 @@ use crate::fields::{Follow, Followed, Unshown};
 use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::store::receivers::scoped;
-use crate::types::{CommitResult, RetainedRevision};
 
 /// docs/spec/sync/pages.yaml, Rewritten
 type Unprinted = Vec<(String, [u8; 8])>;
@@ -90,20 +89,6 @@ impl Fields<'_> {
 
     pub fn disclosers(&self, table: &str, row: &str) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_disclosers(table, row))
-    }
-
-    /// docs/spec/sync/reset.md, Denied
-    pub fn denied(
-        &self,
-        denied: &[(Writer, String, u64, crate::types::Rejection)],
-    ) -> Result<(Vec<CommitResult>, Vec<RetainedRevision>), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let mut kept = Vec::new();
-                let committed = txn.fields_denied(denied, &mut kept)?;
-                Ok((committed, kept))
-            })
-        })
     }
 
     pub fn pending(&self, place: &FieldPlace) -> Result<bool, StorageError> {

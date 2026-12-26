@@ -1,46 +1,12 @@
-import type { EmbeddedErrorCode } from "../lib/error";
 import { Keyrings } from "./keyring";
 import { Meter } from "./meter";
-import { Controls } from "./sequenced/controls";
-import { ORIGIN, type Past, logPast } from "./sequenced/log";
 import { View } from "./sequenced/view";
 import type { Receipt } from "./sequenced/answers";
 import { Writer } from "../sequence/writer";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { CLEARED, Contract } from "./contract";
-import { SCRUBBED, Stamp, type Waited } from "./stamp";
-import type { Parked } from "./stamped";
-import type {
-  Cleared,
-  Cost,
-  Denied,
-  Folded,
-  Ids,
-  Kept,
-  Slices,
-} from "../../../../docs/spec/sync/reset.md";
-import type { Flipped } from "../../../../docs/spec/fields/log.yaml";
-
-/** {@link Flipped} */
-const FLIPPED: EmbeddedErrorCode = "EMBEDDED_REJECTED";
-
-/** {@link Denied} */
-type Unfolded =
-  | { readonly waits: Waited }
-  | {
-      readonly row: string;
-      readonly writer: string;
-      readonly counter: number;
-      readonly code: string;
-    };
-
-interface Read {
-  readonly field: string;
-  readonly created: number;
-  readonly unfolded?: Unfolded;
-}
-
-type Cursor = Past & { readonly table: string; readonly rowId: string; readonly wedged?: string };
+import { SCRUBBED, Stamp } from "./stamp";
+import type { Cleared, Cost, Folded, Ids, Kept, Slices } from "../../../../docs/spec/sync/reset.md";
 
 /** {@link Slices} */
 export class Reset {
@@ -59,20 +25,6 @@ export class Reset {
     const kept = (): { index?: number } => (index === 0 ? {} : { index });
     const line = Meter.plus(Meter.STEP, Meter.LINE);
     if (resume === undefined || resume.kind === "read") {
-      if (resume?.table !== "keyrings") {
-        for await (const { field, created, unfolded } of this.#logged(resume?.after ?? 0)) {
-          const at = { kind: "read", table: "fieldLog", after: created, ...kept() } as const;
-          if (unfolded !== undefined && "waits" in unfolded) {
-            await Stamp.park(ctx, at, field, unfolded.waits);
-            return;
-          }
-          if (unfolded !== undefined) await this.#deny(field, unfolded);
-          if ((await meter.shortfall(line)) !== undefined) {
-            await Stamp.start(ctx, at);
-            return;
-          }
-        }
-      }
       const keyrings = new Keyrings(ctx);
       const after = resume?.table === "keyrings" ? resume.after : 0;
       for await (const head of ctx.db
@@ -170,101 +122,13 @@ export class Reset {
     else if (kept.clock < clock) await ctx.db.patch("fieldClocks", kept._id, { clock });
   }
 
-  /** {@link Folded}, {@link Denied}; docs/spec/fields/log.yaml, Collected */
-  async *#logged(after: number): AsyncGenerator<Read> {
-    const cursors = new Map<string, Cursor | null>();
-    for await (const doc of this.ctx.db
-      .query("fieldLog")
-      .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
-      const cursor = cursors.has(doc.field)
-        ? (cursors.get(doc.field) ?? null)
-        : await this.#cursor(doc.field);
-      cursors.set(doc.field, cursor);
-      const read = { field: doc.field, created: doc._creationTime };
-      const denied = (code: string): Read => ({
-        ...read,
-        unfolded: { row: doc._id, writer: doc.writer, counter: doc.counter, code },
-      });
-      const at = logPast(doc);
-      if (doc.verdict === "refused") yield denied(FLIPPED);
-      else if (
-        cursor === null ||
-        !(at.ts > cursor.ts || (at.ts === cursor.ts && at.seq > cursor.seq))
-      )
-        yield read;
-      else if (cursor.wedged === undefined)
-        yield {
-          ...read,
-          unfolded: { waits: { table: cursor.table, rowId: cursor.rowId } },
-        };
-      else yield denied(cursor.wedged);
-    }
-  }
-
-  /** {@link Denied} */
-  async #cursor(field: string): Promise<Cursor | null> {
-    const { db } = this.ctx;
-    const controls = new Controls(db);
-    const owner = await controls.field(field);
-    if (owner === null) return null;
-    const failure = Controls.failure(await controls.row(owner.table, owner.rowId));
-    const root = await db
-      .query("fieldRoots")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .first();
-    const past = {
-      ...(root === null ? ORIGIN : logPast(root.upTo)),
-      table: owner.table,
-      rowId: owner.rowId,
-    };
-    return failure === undefined ? past : { ...past, wedged: failure.code };
-  }
-
-  /** {@link Denied}; docs/spec/fields/log.yaml, Flipped */
-  async #deny(
-    field: string,
-    { row, writer, counter, code }: Exclude<Unfolded, { readonly waits: Waited }>,
-  ): Promise<void> {
-    const { db } = this.ctx;
-    if (
-      (await db
-        .query("denials")
-        .withIndex("by_row", (q) => q.eq("row", row))
-        .first()) !== null
-    )
-      return;
-    await db.insert("denials", { row, writer, field, counters: [counter], code });
-  }
-
-  /** {@link Denied} */
-  static async denied(
-    this: void,
-    db: QueryCtx["db"],
-    writer: string,
-  ): Promise<{ field: string; counter: number; code: string }[]> {
-    const out = [];
-    for await (const { field, counters, code } of db
-      .query("denials")
-      .withIndex("by_writer", (q) => q.eq("writer", writer)))
-      for (const counter of counters) out.push({ field, counter, code });
-    return out;
-  }
-
   /** {@link Folded} */
-  static async waiting(
-    this: void,
-    db: QueryCtx["db"],
-  ): Promise<{ folds: boolean; waits?: Parked }> {
+  static async waiting(this: void, db: QueryCtx["db"]): Promise<{ folds: boolean }> {
     const { row } = await Contract.open(db);
     if (row?.status.kind !== "reset") return { folds: true };
     const progress = await Stamp.progress(db, row._id);
     const status = progress?.status;
     if (status?.kind === "clear" || status?.kind === "remint") return { folds: false };
-    return status?.kind === "parked" ? { folds: true, waits: status } : { folds: true };
-  }
-
-  /** {@link Folded} */
-  static async wake(this: void, ctx: MutationCtx, waits: Parked | undefined): Promise<void> {
-    if (waits !== undefined) await Stamp.start(ctx, Stamp.resume(waits));
+    return { folds: true };
   }
 }

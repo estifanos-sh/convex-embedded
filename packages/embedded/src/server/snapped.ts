@@ -61,8 +61,7 @@ export class Snapped {
       else asked.push({ table, rowId, id });
     }
     if (asked.length === 0) return;
-    const { rows: read, at } = await Settles.read(
-      this.ctx,
+    const { rows: read, at } = await new Settles(this.ctx).read(
       asked.map(({ table, id }) => ({ table, id })),
     );
     const own = at === meta.getSnapshotTs();

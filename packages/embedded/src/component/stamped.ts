@@ -25,11 +25,7 @@ const resumeValidator = () =>
 
 /** {@link Slices}, {@link Folded} */
 export const sliceStatusValidator = () =>
-  v.union(
-    v.object({ kind: v.literal("begun") }),
-    ...resumeValidator().members,
-    v.object({ kind: v.literal("parked"), ...place, field: v.string() }),
-  );
+  v.union(v.object({ kind: v.literal("begun") }), ...resumeValidator().members);
 
 /** {@link Slices} */
 export type Resume = Infer<ReturnType<typeof resumeValidator>>;
@@ -47,4 +43,3 @@ export type ContractStatus = Infer<ReturnType<typeof contractStatusValidator>>;
 export type SliceStatus = Infer<ReturnType<typeof sliceStatusValidator>>;
 
 /** {@link Folded} */
-export type Parked = Extract<SliceStatus, { kind: "parked" }>;

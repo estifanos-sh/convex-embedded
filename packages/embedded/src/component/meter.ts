@@ -27,7 +27,6 @@ import type {
   Line,
   Ranged,
   Replay,
-  Settle,
   System,
   Text,
   Worded,
@@ -136,13 +135,6 @@ export class Meter {
     };
   }
 
-  /** {@link Settle} */
-  static readonly FOLD: Partial<Usage> = {
-    documentsRead: 256,
-    bytesRead: 4 * LIMITS.documentBytes,
-    databaseQueries: 128,
-  };
-
   /** {@link Line} */
   static readonly LINE: Partial<Usage> = Object.fromEntries(
     Limit.METRICS.map((metric): [Metric, number] => [
@@ -205,12 +197,6 @@ export class Meter {
     const left = Meter.#left(metrics, reserve);
     for (const metric of Limit.METRICS) left[metric] = Math.max(0, left[metric]);
     return left;
-  }
-
-  /** {@link Guarded} */
-  async within(need: Partial<Usage>, reserve: Partial<Usage>): Promise<Usage | string> {
-    const metrics = await this.ctx.meta.getTransactionMetrics();
-    return Meter.short(metrics, need) ?? this.#hand(metrics, reserve);
   }
 
   async used(): Promise<Usage> {

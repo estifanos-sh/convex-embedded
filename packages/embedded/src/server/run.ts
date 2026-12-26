@@ -466,7 +466,13 @@ export class Run {
         most: target === reference ? 2 : 1,
         loads: target,
         read: async () => {
-          tally?.add(await tally.apart(() => Settles.loads(this.ctx, target)));
+          const loads = async () =>
+            await this.ctx.runMutation(
+              Settles.LOADS,
+              { target },
+              { transactionLimits: { functionsScheduled: 0 } },
+            );
+          tally?.add(await tally.apart(loads));
         },
       });
     }

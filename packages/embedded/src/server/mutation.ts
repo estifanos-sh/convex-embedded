@@ -132,7 +132,7 @@ export class Mutation {
       // docs/spec/fields/log.yaml, Collected; docs/spec/runtime/limits/transactions.yaml, Overhead
       const dropped = run.capture.dropped.splice(0);
       await run.close();
-      const handles = writes.length === 0 ? undefined : await Settles.handles();
+      const handles = writes.length === 0 ? undefined : await new Settles(ctx).handles();
       const asking = await this.asking(run.capture, writes);
       const audiences = run.capture.cross();
       const senders = await run.capture.senders();

@@ -1518,11 +1518,11 @@ export class Replay {
   }
 
   /** docs/spec/mutations/admission.yaml, Marked: what each skipped read would have found is found.
-   * `reads`: the `mints` and `amends` ranges the second insert of a writer reads, its first
+   * `reads`: the `mints` ranges the second insert of a writer reads, its first
    * acknowledged. Then a minted id filed by a writer's first push, by another writer of its root,
    * by one a second move away, or beside a lower counter of another table, claimed again by the
    * writer that minted it, is refused, and across a reset too. Each red names its case. */
-  async marked(): Promise<{ failed: string[]; reads: { mints: number; amends: number } }> {
+  async marked(): Promise<{ failed: string[]; reads: { mints: number } }> {
     return await this.#quiet(async () => {
       const failed: string[] = [];
       let epoch: string | undefined;
@@ -1605,7 +1605,6 @@ export class Replay {
       await applied("a second insert", pushed(plain, 1, { ids: [id(plain, 401)], acked: 0 }));
       const reads = {
         mints: this.#store.tabled.ranged["mints"] ?? 0,
-        amends: this.#store.tabled.ranged["amends"] ?? 0,
       };
 
       await applied("a writer's first push", pushed(first, 0, { ids: [id(first, 7)] }));

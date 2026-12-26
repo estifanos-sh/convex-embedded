@@ -152,10 +152,9 @@ Resets:
     stamp may have moved. The round trips the deployment refused while its state is reset, a forward
     it answered `moved` among them (sync/reset.md, Pushed), are held and sent again in request order, each under a new request number, once a read answers
     that no reset runs. A read that says no reset runs and names another epoch than the store
-    replicated ends the instance, the writes it denied kept `rejected` first; only an answer of a
+    replicated ends the instance; only an answer of a
     contract this build speaks names an epoch, and a store that never read one takes it.
-  from:
-    [sync/driver.Reset, sync/reset.Begin, sync/reset.Epoch, sync/reset.Denied, sync/reset.Adopted]
+  from: [sync/driver.Reset, sync/reset.Begin, sync/reset.Epoch, sync/reset.Adopted]
 
 Routed:
   rule: >-

@@ -58,7 +58,7 @@ Diverged:
     and nothing changes after, so the read runs again when a restore moves the admission below the
     counter or takes the writer whole, and never at a push admitted past it, for the device keeps
     the read subscribed (sync/reset.md, Identity), naming its counter anew at each connect and its
-    writer anew at each rotation (sync/reset.md, Denied): an idle device, connected and online,
+    writer anew at each rotation (sync/reset.md, Identity): an idle device, connected and online,
     learns the restore before it goes offline, which catches a device whose cursor never passed
     its own rows, and (sync/reset.md, Forgotten) stays what a device meets at its next push when
     it was connected across the restore without naming its counter. Both are read after what

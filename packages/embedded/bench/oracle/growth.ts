@@ -118,7 +118,7 @@ const TRAILINGS: readonly (readonly [run: Trailed, rooms: number])[] = [
  * retirement bounds and marks, by less than a logged counter adds, so the call that logs one pages the
  * receipt. */
 const DENIED = 1000;
-const SHORT = 90;
+const SHORT = 60;
 /** {@link Growth.forwarded}: the bytes each forwarded id leaves of a document, and whether its call
  * runs: 163 leaves its receipt one character of the widest, and 162 none. */
 const IDS: readonly (readonly [short: number, fits: boolean])[] = [
@@ -1326,9 +1326,9 @@ export class Growth {
   /** docs/spec/mutations/admission.yaml, Marked: {@link Replay.marked}. */
   static async marked(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const { failed, reads } = await new Replay(SEED).marked();
-    const red = reads.mints + reads.amends > 0;
+    const red = reads.mints > 0;
     print(
-      `growth: ${red ? "RED deployment" : "deployment"} a writer's second insert, its first acknowledged: mints ranges read ${reads.mints}, amends ranges ${reads.amends}, none past its marks`,
+      `growth: ${red ? "RED deployment" : "deployment"} a writer's second insert, its first acknowledged: mints ranges read ${reads.mints}, none past its mark`,
     );
     for (const line of failed) print(`growth: RED deployment ${line}`);
     if (failed.length === 0)

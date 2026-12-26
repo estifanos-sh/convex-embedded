@@ -10,21 +10,19 @@ export const skipValidator = () =>
     v.object({ kind: v.literal("through"), counter: v.number() }),
   );
 export type Skip = Infer<ReturnType<typeof skipValidator>>;
-export type Skipped = "claimed" | "minted" | "amendable";
+export type Skipped = "claimed" | "minted";
 
 /** {@link MarkedLaw} */
 export class Skips {
   static readonly NONE = {
     claimed: { kind: "none" },
     minted: { kind: "none" },
-    amendable: { kind: "none" },
   } as const satisfies Record<Skipped, Skip>;
 
   /** {@link Slot} */
   static readonly WIDEST = {
     claimed: { kind: "through", counter: Number.MAX_SAFE_INTEGER },
     minted: { kind: "through", counter: Number.MAX_SAFE_INTEGER },
-    amendable: { kind: "through", counter: Number.MAX_SAFE_INTEGER },
   } as const satisfies Record<Skipped, Skip>;
 
   constructor(private readonly db: MutationCtx["db"]) {}
@@ -52,11 +50,7 @@ export class Skips {
     await this.db.patch(
       "admissions",
       row._id,
-      name === "claimed"
-        ? { claimed: mark }
-        : name === "minted"
-          ? { minted: mark }
-          : { amendable: mark },
+      name === "claimed" ? { claimed: mark } : { minted: mark },
     );
   }
 }

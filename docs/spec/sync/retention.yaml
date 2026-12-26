@@ -8,7 +8,7 @@ Retired:
     Retired), so it deletes everything kept for that writer alone: its directory rows and the
     publics beside them in its own call, then, in a job of steps (`steps:release`), the claims it
     made and passed on (sync/peers.yaml, Superseded), every receipt it was answered, every
-    denial a reset recorded for it (sync/reset.md, Denied) and every upload it reserved and never
+    upload it reserved and never
     bound (files/upload.yaml, Reserve), each step deleting as many as its
     transaction holds short of the Line (runtime/limits/transactions.yaml, Line) and scheduling
     the next past the last row it deleted, so no step walks the index entries an earlier one's
@@ -24,14 +24,13 @@ Silent:
   rule: >-
     A device that stops and is never retired keeps what one writer holds: its admission row, the
     receipts its last acknowledgement has not passed, its directory row and published key, its
-    claims, the uploads it reserved and never bound, and the denials of a reset it never read.
+    claims and the uploads it reserved and never bound.
     Each is bounded by that writer's own unsettled work, never by the deployment's history, and
     none goes without an event, for no event says a device is gone and elapsed time decides
     nothing; so `replicas:retire`, which an operator or the application runs for a device it
     knows is gone, is the event, as the account log's `Remove` is for the directory
     (sync/peers.yaml, Members). A writer a device rotated (sync/reclaim.yaml, Sealed) drains its
-    receipts on its seal as its pushes' would, and keeps its denials, which its device reads
-    while a field holds a record of it.
+    receipts on its seal as its pushes' would.
   from: [Retired, principles.Events, principles.Cost]
 
 Lineage:

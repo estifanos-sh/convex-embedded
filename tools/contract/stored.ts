@@ -648,10 +648,8 @@ const PLAIN: Record<string, readonly string[]> = {
     "entries.keyed.address",
     "forwarded",
   ],
-  amends: ["writer", "code", "field"],
-  contracts: ["wire", "status.epoch", "handles.remint", "handles.run"],
-  denials: ["row", "writer", "field", "code"],
-  slices: ["status.table", "status.id", "status.field"],
+  contracts: ["wire", "status.epoch", "handles.remint"],
+  slices: ["status.table", "status.id"],
   uploads: [
     "identity",
     "replicaId",

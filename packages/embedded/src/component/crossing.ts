@@ -309,7 +309,6 @@ const logged = async (
       judgment: { kind: "refused", error: await Runs.refusal(ctx, inserted.error, undefined) },
     });
   if (inserted.through !== undefined) admissions.raise(writer.hex, "minted", inserted.through);
-  if (args.fields.length > 0) admissions.raise(writer.hex, "amendable", counter);
   const snapshot = ctx.meta.getSnapshotTs();
   const now = stamp(snapshot);
   const writing = new Author(ctx.db, snapshot);

@@ -1407,7 +1407,7 @@ impl PushLane {
         turned
     }
 
-    /// docs/spec/sync/reset.md, Denied; docs/spec/fields/log.yaml, Unshown
+    /// docs/spec/fields/log.yaml, Unshown
     fn refused(
         session: &Session,
         tick: &mut RemoteTick,
@@ -1549,82 +1549,6 @@ impl PushLane {
         })?;
         held.apply(delta);
         Ok((settled, written))
-    }
-
-    /// docs/spec/sync/reset.md, Denied
-    pub(crate) fn denied(
-        &mut self,
-        session: &Session,
-        result: Option<&FunctionResult>,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<()> {
-        let denied = Session::denied(result)?;
-        if denied.is_empty() {
-            return Ok(());
-        }
-        let Some(replica) = ReplicaId::decode(session.store.replica()?) else {
-            return Ok(());
-        };
-        let (held, _) = Self::held_of(
-            (&mut self.held, &mut self.gone),
-            session,
-            replica.writer(),
-            tick,
-        )?;
-        let named = session.store.step(Partition, |store| {
-            let (places, _) = store.fields().held(&[], |holds| {
-                Ok(holds
-                    .places
-                    .iter()
-                    .map(|(name, place)| (name.clone(), place.clone()))
-                    .collect::<Vec<_>>())
-            })?;
-            let mut named = HashMap::with_capacity(places.len());
-            for (name, place) in places {
-                let row = hosted_id_of(store, &place.table, &place.row)?
-                    .unwrap_or_else(|| place.row.clone());
-                named.insert(storage::reference(&place.table, &row, &place.name), name);
-            }
-            Ok(named)
-        })?;
-        let (records, logged): (Vec<_>, Vec<_>) = denied
-            .into_iter()
-            .partition(|(field, ..)| named.contains_key(field));
-        let records: Vec<(String, i64, Code, Writer)> = records
-            .into_iter()
-            .filter_map(|(field, counter, code, writer)| {
-                Some((named.get(&field)?.clone(), counter, code, writer))
-            })
-            .collect();
-        if !records.is_empty() {
-            let mut fields: Vec<String> = records.iter().map(|(name, ..)| name.clone()).collect();
-            fields.sort_unstable();
-            fields.dedup();
-            Self::refused(session, tick, &fields, &mut |fields| {
-                held.denied(fields, &records)
-            })?;
-        }
-        let logged: Vec<(Writer, String, u64, storage::Rejection)> = logged
-            .into_iter()
-            .filter_map(|(field, counter, code, writer)| {
-                Some((
-                    writer,
-                    field,
-                    u64::try_from(counter).ok()?,
-                    code.rejection(),
-                ))
-            })
-            .collect();
-        if !logged.is_empty() {
-            let (committed, kept) = session
-                .store
-                .step(Partition, |store| Ok(store.fields().denied(&logged)?))?;
-            for commit in &committed {
-                tick.committed(commit);
-            }
-            tick.revisions(kept, crate::Retained::Archive);
-        }
-        Ok(())
     }
 
     /// docs/spec/sync/reclaim.yaml, Taken

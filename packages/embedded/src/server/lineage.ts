@@ -14,8 +14,7 @@ import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import { TableNumber } from "../lib/table";
 import type { IdReference } from "../schema/id";
-import type { Cut } from "../component/sequenced/cut";
-import { Lineage as Minting, type Named, type Positions } from "../component/sequenced/lineage";
+import { type Named, type Positions } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import { Value } from "../client/value";
@@ -593,17 +592,6 @@ export class Lineages {
     return [...this.#numbers].flatMap(([table, number]) =>
       number === undefined ? [] : [{ table, number }],
     );
-  }
-
-  /** {@link Rendered} */
-  answered(cuts: readonly Cut[], named: readonly Named[]): void {
-    const pairs = new Map<string, Map<string, string>>();
-    for (const { table, id, lineage } of named) Lineages.#slot(pairs, table).set(lineage, id);
-    for (const { table, lineage } of Minting.minting(Minting.values(cuts)).values()) {
-      const id = pairs.get(table)?.get(lineage) ?? null;
-      this.#find(table, lineage, id);
-      if (id !== null) this.#lineage(table, id, lineage);
-    }
   }
 
   /** {@link Shared}, {@link Inline} */

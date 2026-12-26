@@ -41,11 +41,6 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
     rewritten: true,
     why: "the writer's receipt and a record's, each read and then patched or retired (mutations/admission.yaml, Retired)",
   },
-  amends: {
-    base: 1,
-    record: 1,
-    why: "a fold's amend of a record's receipt, and the one a settle retires (mutations/admission.yaml, Amended)",
-  },
   replicas: { base: 1, record: 0, why: "the writer's replica (mutations/admission.yaml)" },
   contracts: { base: 1, record: 0, why: "the stamped contract (sync/reset.md, Current)" },
   keys: { base: 1, record: 0, why: "the deployment's secret (fields/disclosure.yaml)" },

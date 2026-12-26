@@ -4519,10 +4519,7 @@ export class App {
       registry.add(`${Transport.READS}/${MODULE}:${name}`, registration);
     const settle = this.#settle;
     const settled: Record<string, unknown> = {
-      run: settle.run,
-      fold: settle.fold,
       rows: settle.rows,
-      driving: settle.driving,
       remint: settle.remint,
       loads: settle.loads,
     };

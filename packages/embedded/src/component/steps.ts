@@ -36,9 +36,6 @@ export const pass = step({
       const work = await new Reaper(ctx).pass(taken);
       if ((work.gone ?? 0) < work.rows.length) return work;
       const left = await new Collect(ctx).step(work);
-      const field = reset.waits?.field;
-      if (work.rows.some(({ fields }) => field !== undefined && fields.includes(field)))
-        await Reset.wake(ctx, reset.waits);
       return left;
     });
   },
@@ -68,17 +65,14 @@ export const retire = step({
       at,
       row.acked ?? -1,
       row.retiredForwards,
-      row.retiredAmends,
       row.retiredThrough,
     );
     const retiredForwards = Receipts.progressed(at, next, row);
     const retiredThrough = Receipts.retired(next, row);
-    const retiredAmends = Receipts.amended(at, next, row);
     if (next !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, at: next });
     await receipts.kept(row, {
       ...(next === undefined ? { collection: "idle" as const } : {}),
       ...(retiredForwards === undefined ? {} : { retiredForwards }),
-      ...(retiredAmends === undefined ? {} : { retiredAmends }),
       ...(retiredThrough === undefined ? {} : { retiredThrough }),
     });
   },

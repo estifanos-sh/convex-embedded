@@ -303,7 +303,6 @@ export class Replicas {
       signer: _signer,
       claimed: _claimed,
       minted: _minted,
-      amendable: _amendable,
       ...held
     } = row;
     return held;

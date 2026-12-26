@@ -114,15 +114,10 @@ export class Admissions implements Admitted<Logged> {
   }
 
   #risen(row: Record<Skipped, Skip>, writer: string): Partial<Record<Skipped, Skip>> {
-    const { minted, amendable } = this.#raised.get(writer) ?? {};
-    return {
-      ...(minted === undefined || Skips.covers(row.minted, minted)
-        ? {}
-        : { minted: { kind: "through", counter: minted } }),
-      ...(amendable === undefined || Skips.covers(row.amendable, amendable)
-        ? {}
-        : { amendable: { kind: "through", counter: amendable } }),
-    };
+    const { minted } = this.#raised.get(writer) ?? {};
+    return minted === undefined || Skips.covers(row.minted, minted)
+      ? {}
+      : { minted: { kind: "through", counter: minted } };
   }
 
   get from(): number {
@@ -171,7 +166,6 @@ export class Admissions implements Admitted<Logged> {
       retired,
       acked,
       (await this.#merged(writer)) ?? {},
-      ((await this.marks(writer)) ?? Skips.NONE).amendable,
     );
     this.settle(bounds);
     if (owed && (await this.#merged(writer))?.collection === "idle") {
