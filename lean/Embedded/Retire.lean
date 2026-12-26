@@ -42,9 +42,7 @@ There is no bit saying the run wrote what was sent: it would tell a caller wheth
 read holds its guess (`a_bit_would_leak`).
 
 A transition's `rows` are what every subscribed page brought by it, so a record goes as its
-write's rows are released (`docs/spec/sync/pages.yaml, Applied`). The rule is for a record whose
-push wrote the row in its own transaction: one that only appended to a logged field would end
-before its row holds it (`logged_vanishes`).
+write's rows are released (`docs/spec/sync/pages.yaml, Applied`).
 
 Not modelled: a refusal (`Pending.lean`), a resend's `reminted` rows, an inserted row the run did
 not make, or one deleted before any page carried it.
@@ -75,8 +73,6 @@ structure World where
   log : List (Key × Nat × Nat) := []
   ran : List (Nat × Nat) := []
   retracted : List Nat := []
-  /-- The writes a logged field's push appended, no row written until a settle renders them. -/
-  unrendered : List (Key × Nat) := []
   /-- The device: the rows as last answered, its transition's version, the rows it inserted that no
   page has carried, its records and each write's field, a write named by its place. -/
   stored : List (Key × Nat) := []
@@ -91,10 +87,6 @@ inductive Event where
   | write (key : Key)
   /-- The deployment runs write `op`; `keeps` says whether the run wrote the field. -/
   | commit (op : Nat) (keeps : Bool)
-  /-- A pure push of a logged field: it commits and writes no row. -/
-  | append (op : Nat)
-  /-- The settle renders what pushes appended. -/
-  | render
   /-- Another change of the deployment. -/
   | other
   /-- The answer of `op`'s run, or a resend's of it, lands. -/
@@ -149,16 +141,6 @@ def step (rule : Rule) (w : World) : Event → World
         { w with now := w.now + 1, ran := w.ran ++ [(op, w.now + 1)],
                  log := if keeps then w.log ++ [(key, op, w.now + 1)] else w.log,
                  retracted := if keeps then w.retracted else w.retracted ++ [op] }
-  | .append op =>
-    match w.wrote[op]? with
-    | none => w
-    | some key =>
-      if op ∈ w.ran.map Prod.fst then w else
-        { w with now := w.now + 1, ran := w.ran ++ [(op, w.now + 1)],
-                 unrendered := w.unrendered ++ [(key, op)] }
-  | .render =>
-    { w with now := w.now + 1, unrendered := [],
-             log := w.log ++ w.unrendered.map fun e => (e.1, e.2, w.now + 1) }
   | .other => { w with now := w.now + 1 }
   | .answer op =>
     match w.records.find? (waits op), w.ran.lookup op with
@@ -395,18 +377,6 @@ theorem inv_step {w : World} (I : Inv w) (e : Event) : Inv (step .design w e) :=
     intro x m
     obtain ⟨c, a, b⟩ := I.stored x m
     exact ⟨c, a, by cases keeps <;> simp [b]⟩
-  | append op =>
-    simp only [step]
-    split
-    · exact I
-    split
-    · exact I
-    exact { I with }
-  | render =>
-    refine { I with stored := ?_ }
-    intro x m
-    obtain ⟨c, a, b⟩ := I.stored x m
-    exact ⟨c, a, List.mem_append_left _ b⟩
   | other => exact { I with }
   | answer op =>
     simp only [step]
@@ -554,14 +524,6 @@ theorem insert_only_shows_older :
 theorem local_row_keeps_retracted :
     let w := after .local [.write (0, 0), .commit 0 false, .answer 0, .transition 1 []]
     w.shows (0, 0) = [0] ∧ w.records = [] := by decide
-
-/-- A pure push of a logged field writes no row, so the transition at its commit ends the record
-over a row without the write, which returns only with the settle: such a record waits for the
-field's feed instead (`docs/spec/fields/log.yaml, Feed`). -/
-theorem logged_vanishes :
-    let w := after .design [.write (0, 0), .append 0, .answer 0, .transition 1 [0]]
-    w.shows (0, 0) = [] ∧ w.retracted = [] ∧
-      (step .design (step .design w .render) (.transition 2 [0])).shows (0, 0) = [0] := by decide
 
 /-! ## Why the answer carries no bit -/
 

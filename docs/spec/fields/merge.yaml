@@ -447,9 +447,7 @@ Verdicts:
     The device keeps a settled record of a field its push folded with the answer's commit, its ops
     over the row as the deployment last answered it, never as the device's run wrote it, and lets
     it go as the write's rows are released (sync/pages.yaml, Applied), never folding its ops into
-    that row; on a row no page has carried it stays (sync/pages.yaml, Release). A logged field's
-    record that wrote no row waits for the field's feed, which answers each of its rows applied,
-    retracted, replaced by a correction or refused (fields/log.yaml, Feed, Flipped).
+    that row; on a row no page has carried it stays (sync/pages.yaml, Release).
   from: [Turn, principles.Authorization, principles.NoLoss, principles.Cost]
 
 Versioned:
