@@ -894,9 +894,10 @@ impl Txn<'_> {
             }
             let (value, keyed) = self.held_named(held, (&table, &document_id, &field), value)?;
             let rendered_as_written = at.is_none() && held.writes_view(&value, version);
+            let argued = argument.is_some() && mutation.is_some();
             let counter = held.write(
                 &value,
-                version,
+                (version, argued),
                 (0, mutation.cloned().unwrap_or_default()),
                 &mut || keyed.map_or_else(|| self.held_keyed(&table, &document_id, &field), Ok),
             )?;

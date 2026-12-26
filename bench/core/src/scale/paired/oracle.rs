@@ -240,10 +240,13 @@ pub(super) enum Act {
         paint: Paint,
     },
     /// Device `at` wrote `block`'s rich text whole from its view (`blocks:edit`), one letter no
-    /// other edit types added at its end, as an editor that writes what it shows does.
+    /// other edit types added at its end, as an editor that writes what it shows does; `same`,
+    /// with nothing added, as a form saved unchanged.
     Edit {
         at: usize,
         block: usize,
+        #[serde(default)]
+        same: bool,
     },
     /// Device `at`'s network slowed so its host holds each upload its core asks in flight, or,
     /// `held` false, let them land, as a phone's POSTs wait on a slow link
@@ -1332,10 +1335,11 @@ enum Then {
         base: String,
         paint: Paint,
     },
-    /// `block`'s rich text written whole, `letter` added to the text its device showed.
+    /// `block`'s rich text written whole, `letter` added to the text its device showed, none
+    /// where it wrote what it showed.
     Edited {
         block: usize,
-        letter: char,
+        letter: Option<char>,
     },
     Remove {
         block: usize,
@@ -2761,6 +2765,9 @@ pub(super) struct Rooms {
     /// Each call a device's outbox replayed after its store was emptied, by its device and mutation
     /// id (**called**; docs/spec/storage/outbox.md, Reconcile).
     replayed: BTreeSet<(usize, String)>,
+    /// Each block saved as its device showed it, its key and that text: no run of it takes a
+    /// letter, the deployment's head among them (**edited**).
+    resaved: BTreeSet<(String, String)>,
     /// The accounts each device's calls were bound to, by device and function (**identity**).
     bound: BTreeMap<(usize, String), Bound>,
     /// Each account a device's session ever stood in (**alone**).
@@ -2936,6 +2943,7 @@ impl Rooms {
             cleared: BTreeMap::new(),
             places: Default::default(),
             replayed: BTreeSet::new(),
+            resaved: BTreeSet::new(),
             bound: BTreeMap::new(),
             stood_in: BTreeSet::new(),
             setup,
@@ -4699,7 +4707,7 @@ impl Rooms {
                 if self.formatted.contains_key(&block) {
                     self.formatted.insert(block, Formatted::Contested);
                 }
-                self.edited.push((at, block, letter));
+                self.edited.extend(letter.map(|letter| (at, block, letter)));
             }
             Then::Typed {
                 block,
@@ -7383,7 +7391,7 @@ impl Rooms {
                     },
                 )?;
             }
-            Act::Edit { at, block } => {
+            Act::Edit { at, block, same } => {
                 let (Some((key, base)), Some(listed)) =
                     (self.shown_text(at, block), self.listed(at, block))
                 else {
@@ -7394,12 +7402,17 @@ impl Rooms {
                     Some(Value::Object(content)) => content.get("marks").cloned(),
                     _ => None,
                 };
-                self.letters += 1;
-                let Some(letter) = char::from_u32(0x100 + (self.letters - 1) % 0x80) else {
-                    return Ok(());
+                let letter = if same {
+                    None
+                } else {
+                    self.letters += 1;
+                    char::from_u32(0x100 + (self.letters - 1) % 0x80)
                 };
                 if let Some(made) = self.blocks.get(block) {
                     *self.saves.entry(made.page).or_default() += 1;
+                }
+                if same {
+                    self.resaved.insert((key.clone(), base.clone()));
                 }
                 let excused = self.away(block);
                 self.call(
@@ -7414,10 +7427,7 @@ impl Rooms {
                         (
                             "content",
                             object(&[
-                                (
-                                    "text",
-                                    Value::String(base.chars().chain([letter]).collect()),
-                                ),
+                                ("text", Value::String(base.chars().chain(letter).collect())),
                                 ("marks", marks.unwrap_or_else(|| Value::Array(Vec::new()))),
                             ]),
                         ),
@@ -9948,7 +9958,12 @@ impl Rooms {
             let headed: Vec<&serde_json::Value> = decided
                 .iter()
                 .filter(|record| {
+                    let args = &record["args"];
                     record["outcome"] == "head"
+                        && !self.resaved.iter().any(|(key, text)| {
+                            args["block"] == key.as_str()
+                                && args["content"]["text"] == text.as_str()
+                        })
                         && record["args"]["block"]
                             .as_str()
                             .is_some_and(|named| keys.iter().any(|key| key == named))
@@ -10498,7 +10513,10 @@ impl Rooms {
             offered.push((Act::Retype { at, block }, 1));
             offered.push((Act::Clear { at, block }, 1));
             if self.shown_text(at, block).is_some() {
-                offered.push((Act::Edit { at, block }, 2));
+                offered.extend(
+                    [(false, 2), (true, 1)]
+                        .map(|(same, weight)| (Act::Edit { at, block, same }, weight)),
+                );
             }
             if self
                 .shown_text(at, block)

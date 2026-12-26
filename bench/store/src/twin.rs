@@ -1194,7 +1194,7 @@ impl<'a> System<'a> {
                 ..Mutation::default()
             };
             let counter = field
-                .write(&next, version, (0, mutation), &mut || Ok(true))
+                .write(&next, (version, false), (0, mutation), &mut || Ok(true))
                 .map_err(|error| format!("its write: {error}"))?;
             // docs/spec/sync/reclaim.yaml, Ahead
             if let Some(counter) = counter
@@ -2651,7 +2651,12 @@ fn items_written(n: u64) -> Out<u64> {
     let write = |field: &mut Field, value: &Value| -> Out<()> {
         let version = field.sequence();
         field
-            .write(value, version, (0, Mutation::default()), &mut || Ok(true))
+            .write(
+                value,
+                (version, false),
+                (0, Mutation::default()),
+                &mut || Ok(true),
+            )
             .map_err(held)?;
         Ok(())
     };
@@ -2714,7 +2719,7 @@ fn spent_flushed(n: u64) -> Out<u64> {
         let counter = field
             .write(
                 &listed(at + 1),
-                version,
+                (version, false),
                 (0, Mutation::default()),
                 &mut || Ok(true),
             )
@@ -2753,7 +2758,7 @@ fn spent_flushed(n: u64) -> Out<u64> {
         field
             .write(
                 &listed(n + 2 + edit),
-                version,
+                (version, false),
                 (0, Mutation::default()),
                 &mut || Ok(true),
             )
@@ -2811,7 +2816,7 @@ fn flushed(n: u64) -> Out<u64> {
         field
             .write(
                 &Value::String(text),
-                version,
+                (version, false),
                 (0, Mutation::default()),
                 &mut || Ok(true),
             )
@@ -3148,9 +3153,12 @@ fn beside(current: Writer) -> Out<(Held, Fields, i64, Page)> {
         };
         let version = field.sequence();
         let written = field
-            .write(&list(&["x", item]), version, (0, mutation), &mut || {
-                Ok(true)
-            })
+            .write(
+                &list(&["x", item]),
+                (version, false),
+                (0, mutation),
+                &mut || Ok(true),
+            )
             .map_err(held)?;
         Ok((field, written.ok_or("a write minted no record")?))
     };
@@ -3370,7 +3378,7 @@ fn pushed(writers: &[(Writer, u64)]) -> Out<Field> {
             field
                 .write(
                     &Value::String(text.clone()),
-                    version,
+                    (version, false),
                     (0, mutation),
                     &mut || Ok(true),
                 )
@@ -3609,7 +3617,7 @@ fn named_in(n: u64) -> Out<u64> {
             field
                 .write(
                     &Value::String(text.clone()),
-                    version,
+                    (version, false),
                     (0, Mutation::default()),
                     &mut || Ok(true),
                 )
@@ -3746,7 +3754,7 @@ fn unnamed_field(n: u64) -> Out<Field> {
         field
             .write(
                 &Value::String(text.clone()),
-                version,
+                (version, false),
                 (0, Mutation::default()),
                 &mut || Ok(true),
             )
@@ -3835,7 +3843,7 @@ fn written(writers: impl IntoIterator<Item = (String, u64)>) -> Out<Field> {
             field
                 .write(
                     &Value::String(text.clone()),
-                    version,
+                    (version, false),
                     (0, Mutation::default()),
                     &mut || Ok(true),
                 )

@@ -2192,7 +2192,7 @@ fn roomed(store: &EmbeddedStore, id: &str, writer: sequence::Writer) -> Result<(
     let counter = field
         .write(
             &list("m"),
-            field.sequence(),
+            (field.sequence(), false),
             (0, storage::held::Mutation::default()),
             &mut || Ok(true),
         )

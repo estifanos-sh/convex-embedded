@@ -2410,7 +2410,7 @@ fn composed_sample(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         let version = field.sequence();
         field.write(
             &next,
-            version,
+            (version, false),
             (0, crate::held::Mutation::default()),
             &mut || Ok(true),
         )?;

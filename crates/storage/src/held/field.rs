@@ -814,11 +814,11 @@ impl Field {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Removed
+    /// docs/spec/fields/log.yaml, Removed; docs/spec/fields/base.yaml, Declared
     pub fn write(
         &mut self,
         written: &Value,
-        version: u64,
+        (version, argued): (u64, bool),
         (client, mutation): (u32, Mutation),
         row: &mut dyn FnMut() -> Result<bool, StorageError>,
     ) -> Result<Option<i64>, StorageError> {
@@ -830,7 +830,7 @@ impl Field {
             (false, true) => Emptied::Written,
             (false, false) => Emptied::No,
         };
-        let spare = (emptied != Emptied::No).then(|| mutation.clone());
+        let spare = (argued || emptied != Emptied::No).then(|| mutation.clone());
         let began = match self.began() {
             Some(began) => began,
             None => !row()?,
@@ -841,7 +841,7 @@ impl Field {
         };
         let moved = match spare {
             Some(mutation) if made.is_none() => {
-                (removed == self.keyed().map_or_else(&mut *row, Ok)?).then_some(mutation)
+                (argued || removed == self.keyed().map_or_else(&mut *row, Ok)?).then_some(mutation)
             }
             _ => None,
         };

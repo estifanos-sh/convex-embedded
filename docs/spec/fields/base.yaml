@@ -196,5 +196,7 @@ Declared:
     its client was handed and returns whole; a value the handler made (an increment, a text it
     built from the store's) is diffed against the field as it stands, as it read it. So a call
     declaring one argument that also writes another field of the row a value it made names no
-    argument for that field.
+    argument for that field. A write of the call's makes its record though it changes
+    nothing, an empty one, so its push names the field and the deployment's run never writes the
+    argument over what another writer added.
   from: [Device]
