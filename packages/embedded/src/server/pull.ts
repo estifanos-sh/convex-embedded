@@ -4,7 +4,6 @@ import {
   type GenericDataModel,
   type GenericQueryCtx,
   type RegisteredQuery,
-  type FunctionArgs,
 } from "convex/server";
 
 import {
@@ -15,7 +14,6 @@ import {
   selectWireContractId,
 } from "../contract/wire";
 import { ReplicaWriter } from "../component/replicawriter";
-import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
 import { followFields, tailsValidator } from "../component/sequenced/answers";
 import { LOG_FIELD } from "../component/sequenced/log";
@@ -23,21 +21,11 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import type { CapabilityRefused, Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import { homeValidator, listedValidator } from "../component/listed";
-import type { Follow } from "../../../../docs/spec/fields/log.yaml";
 import { memberValidator, statusAnswerValidator } from "../component/status";
 import { errorMessage, hostedError } from "../lib/error";
-import { Limit, type Usage } from "../lib/limit";
-import { Meter, readValidator as costValidator } from "../component/meter";
-import {
-  followedValidator,
-  refusedFollowValidator,
-  renewedFollowValidator,
-  startedValidator,
-  unstartedValidator,
-} from "./batch";
+import { Limit } from "../lib/limit";
+import { Meter } from "../component/meter";
 import { rowValidator } from "../schema/embedded";
-import { entryOf, valueOf } from "./settles";
-import { HeldKind } from "./held";
 import { Roots } from "./roots";
 import type { Installation } from "./installation";
 import { Principal } from "./principal";
@@ -49,7 +37,7 @@ import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Looked } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Owed, Spent, Wedged, Confirmed } from "../../../../docs/spec/fields/log.yaml";
+import type { Owed, Spent, Wedged } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
   Denied,
@@ -86,30 +74,6 @@ const pullRequestValidator = () =>
     v.object({
       kind: v.literal("owed"),
       rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
-    }),
-    /** {@link Follow} */
-    v.object({
-      kind: v.literal("follow"),
-      writer: v.string(),
-      cost: v.optional(costValidator()),
-      rows: v.array(
-        v.object({
-          table: v.string(),
-          rowId: v.string(),
-          fields: v.array(
-            v.object({
-              name: v.string(),
-              field: v.string(),
-              version: v.optional(versionValidator()),
-              cap: v.optional(v.string()),
-              upTo: v.optional(v.int64()),
-              seed: v.optional(v.string()),
-              /** docs/spec/sync/peers.yaml, Placed */
-              members: v.optional(v.array(v.string())),
-            }),
-          ),
-        }),
-      ),
     }),
     /** {@link Tail} */
     v.object({
@@ -190,23 +154,6 @@ export const pullReturnsValidator = () =>
     }),
     /** {@link Tail} */
     v.object({ tails: tailsValidator() }),
-    v.object({
-      cost: costValidator(),
-      follow: v.array(
-        v.union(
-          v.null(),
-          v.array(
-            v.union(
-              unstartedValidator(),
-              startedValidator(),
-              followedValidator(),
-              refusedFollowValidator(),
-              renewedFollowValidator(),
-            ),
-          ),
-        ),
-      ),
-    }),
     statusAnswerValidator(),
     memberValidator(),
   );
@@ -351,7 +298,6 @@ export class Pull {
         release: RELEASE,
       };
     if (args.kind === "owed") return await this.owed(ctx, args.rows);
-    if (args.kind === "follow") return await this.follow(ctx, args);
     if (args.kind === "tail") return await this.tail(ctx, args.follows);
     if (args.kind === "lookup") return await this.lookup(ctx, args.rows);
     if (args.kind === "status") {
@@ -404,106 +350,6 @@ export class Pull {
         fields,
         room,
       }),
-    };
-  }
-
-  /** {@link Follow}, {@link Confirmed} */
-  private async follow(
-    ctx: GenericQueryCtx<GenericDataModel>,
-    args: Extract<Infer<ReturnType<typeof pullRequestValidator>>, { kind: "follow" }>,
-  ): Promise<Infer<ReturnType<typeof pullReturnsValidator>>> {
-    const identity = (await Principal.open(ctx))?.key;
-    const meter = new Meter(ctx);
-    const reference = this.installation.component.chunks.follow;
-    const load = this.installation.loads.of(reference);
-    const asked: {
-      spent: Partial<Usage>;
-      owner: { table: string; rowId: string };
-      fields: {
-        seed: string | undefined;
-        field: FunctionArgs<typeof reference>["rows"][number]["fields"][number];
-      }[];
-    }[] = [];
-    let read: Partial<Usage> = {};
-    for (const { table, rowId, fields } of args.rows) {
-      const metrics = await meter.metrics();
-      const row = Meter.max(args.cost ?? {}, Meter.times(read, 2));
-      if (
-        asked.length > 0 &&
-        Meter.short(metrics, Meter.plus(load, Meter.times(row, asked.length + 1))) !== undefined
-      )
-        break;
-      const id = ctx.db.normalizeId(table, rowId);
-      const doc = id === null ? null : await ctx.db.get(table, id);
-      const spent = Meter.most({}, Meter.usage(metrics), await meter.used());
-      read = Meter.max(read, spent);
-      asked.push({
-        spent,
-        owner: { table, rowId },
-        fields: fields.map(({ name, field, version, cap, upTo, seed, members }) => {
-          const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
-          if (kind === undefined)
-            throw hostedError(
-              "EMBEDDED_INVALID_ARGUMENT",
-              `${table}.${name} is not held as chunks`,
-            );
-          if (Lineage.ref(table, rowId, name) !== field)
-            throw hostedError(
-              "EMBEDDED_INVALID_ARGUMENT",
-              `field ${field} is not ${table}.${name}`,
-            );
-          const entry = entryOf(doc, name);
-          return {
-            seed,
-            field: {
-              field,
-              name,
-              ...(upTo === undefined ? {} : { upTo }),
-              ...(cap === undefined ? {} : { cap }),
-              kind,
-              value: valueOf(doc, name, kind),
-              ...(entry === undefined ? {} : { entry }),
-              ...(version === undefined ? {} : { version }),
-              ...(members === undefined ? {} : { members }),
-            },
-          };
-        }),
-      });
-    }
-    const answered = await ctx.runQuery(reference, {
-      ...(identity === undefined ? {} : { identity }),
-      writer: args.writer,
-      rows: asked.map(({ owner, fields }) => ({ owner, fields: fields.map(({ field }) => field) })),
-    });
-    let costliest: Partial<Usage> = {};
-    const follow = answered.rows.map((answers, at) => {
-      const row = asked[at];
-      costliest = Meter.max(costliest, Meter.plus(row?.spent ?? {}, answered.costliest));
-      return answers.map((answer, index) => {
-        const held = row?.fields[index]?.field;
-        const seed = row?.fields[index]?.seed;
-        const version = {
-          ...(held?.entry === undefined ? {} : { version: held.entry }),
-          digest: digest(held?.value),
-        };
-        if (answer.kind === "unstarted")
-          return {
-            kind: "unstarted" as const,
-            row: version,
-            ...(seed === undefined || seed === version.digest ? {} : { value: held?.value }),
-          };
-        if (answer.kind !== "started") return answer;
-        const { adopted: _, ...started } = answer;
-        return started;
-      });
-    });
-    return {
-      follow: [...follow, ...args.rows.slice(follow.length).map(() => null)],
-      cost: {
-        databaseQueries: costliest.databaseQueries ?? 0,
-        documentsRead: costliest.documentsRead ?? 0,
-        bytesRead: costliest.bytesRead ?? 0,
-      },
     };
   }
 

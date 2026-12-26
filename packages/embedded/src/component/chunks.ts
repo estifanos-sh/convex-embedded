@@ -18,25 +18,18 @@ import type { Dictionary } from "./chunked/dictionary";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { framedValidator, Patched } from "./chunked/patched";
 import { versionValidator } from "./chunked/version";
-import {
-  followedValidator,
-  refusedFollowValidator,
-  renewedFollowValidator,
-  startedValidator,
-} from "../server/batch";
+import { startedValidator } from "../server/batch";
 import { fieldedValidator, type Held, heldValidator } from "./chunked/holder";
 import { Ancestry } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
-import { Capabilities } from "./sequenced/capabilities";
-import { Meter, readValidator } from "./meter";
+import { Meter } from "./meter";
 import { handlesValidator } from "./handles";
 import { Stamp } from "./stamp";
 import { memberValidator, nextValidator, statusAnswerValidator } from "./status";
-import type { Follow, Hold, Hosted as HostedLaw } from "../../../../docs/spec/fields/log.yaml";
+import type { Hold, Hosted as HostedLaw } from "../../../../docs/spec/fields/log.yaml";
 import type { Indexed, Moved, Status } from "../../../../docs/spec/sync/peers.yaml";
 import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Renewed } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Abreast, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
 export const experimental_reuseContext = true;
@@ -207,123 +200,6 @@ export const hosted = mutation({
       return reminting === undefined ? "reset" : { reminting: reminting.index ?? 0 };
     }
     return await hostedFields(ctx, fields);
-  },
-});
-
-const answered = () =>
-  v.union(
-    v.object({ kind: v.literal("unstarted") }),
-    startedValidator().extend({ adopted: v.boolean() }),
-    followedValidator(),
-    refusedFollowValidator(),
-    renewedFollowValidator(),
-  );
-
-const wired = (answer: Chunks): Infer<ReturnType<typeof answered>> => {
-  if (answer.kind === "unstarted") return answer;
-  if (answer.kind === "followed")
-    return {
-      ...answer,
-      members: answer.members === undefined ? undefined : [...answer.members],
-      folds: answer.folds.map((fold) => ({
-        counter: fold.counter,
-        nonce: fold.nonce,
-        next: fold.next,
-        records: stored(fold.records),
-        entries: stored(fold.entries),
-      })),
-    };
-  return { ...shipped(answer), adopted: answer.adopted };
-};
-
-/** {@link Follow}, {@link Wait}, {@link Renewed} */
-export const follow = query({
-  get args() {
-    return {
-      identity: v.optional(v.string()),
-      writer: v.optional(v.string()),
-      rows: v.array(
-        v.object({
-          owner: v.object({ table: v.string(), rowId: v.string() }),
-          fields: v.array(
-            v.object({
-              field: v.string(),
-              name: v.string(),
-              upTo: v.optional(v.int64()),
-              cap: v.optional(v.string()),
-              kind: kindValidator(),
-              value: v.any(),
-              entry: v.optional(versionValidator()),
-              version: v.optional(versionValidator()),
-              /** docs/spec/sync/peers.yaml, Placed */
-              members: v.optional(v.array(v.string())),
-            }),
-          ),
-        }),
-      ),
-    };
-  },
-  get returns() {
-    return v.object({ rows: v.array(v.array(answered())), costliest: readValidator() });
-  },
-  handler: async (ctx, args) => {
-    const capabilities = await Capabilities.open(ctx.db);
-    const meter = new Meter(ctx);
-    const db = new Reserved(ctx.db, meter);
-    const reads = new ConvexReads(
-      { ...ctx, db },
-      new Map(
-        args.rows.flatMap(({ owner, fields }) =>
-          fields.map(({ field }) => [field, owner.rowId] as const),
-        ),
-      ),
-    );
-    const answers = new Answers(reads);
-    const rows = [];
-    let costliest: Partial<Usage> = {};
-    for (const row of args.rows) {
-      const metrics = await meter.metrics();
-      const out = [];
-      try {
-        for (const asked of row.fields) {
-          const owner = { ...row.owner, name: asked.name };
-          const bound = await capabilities.bound(reads, args.identity, owner, asked);
-          if (bound.kind !== "read") {
-            out.push(bound);
-            continue;
-          }
-          out.push(
-            wired(
-              await answers.chunks(
-                asked.field,
-                ensureKind(asked.kind),
-                asked.value,
-                asked.entry,
-                asked.version,
-                args.writer,
-                [],
-                undefined,
-                asked.members,
-              ),
-            ),
-          );
-        }
-      } catch (error) {
-        Reserved.spent(error);
-        break;
-      }
-      rows.push(out);
-      costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
-      db.passed();
-    }
-    return {
-      rows,
-      costliest: {
-        databaseQueries: costliest.databaseQueries ?? 0,
-        documentsRead: costliest.documentsRead ?? 0,
-        bytesRead: costliest.bytesRead ?? 0,
-      },
-    };
   },
 });
 

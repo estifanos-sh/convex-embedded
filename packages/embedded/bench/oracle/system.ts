@@ -1248,7 +1248,6 @@ export class System {
         undefined,
         version,
         undefined,
-        [],
         undefined,
         roomed,
       );

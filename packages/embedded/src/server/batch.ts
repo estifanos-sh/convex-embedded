@@ -57,7 +57,6 @@ import type {
 import type {
   Born,
   Faithful,
-  Follow,
   Hold,
   Reads,
   Snapshot,
@@ -78,7 +77,7 @@ import type {
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Audience, Opened, Image, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
-import type { CapabilityRefused, Reasked, Renewed } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
 
 /**
  * The wire contract id every request carries ({@link EnvelopeLaw}). Any string here, so a replica
@@ -514,33 +513,6 @@ export const startedValidator = () =>
     ),
     raw: v.optional(v.any()),
   });
-
-/** {@link Follow}, {@link CapabilityRefused} */
-export const refusedFollowValidator = () =>
-  v.object({
-    kind: v.literal("refused"),
-    refusal: v.union(v.literal("capabilityMissing"), v.literal("capabilityForeign")),
-  });
-
-/** {@link Renewed} */
-export const renewedFollowValidator = () => v.object({ kind: v.literal("renew") });
-
-/** {@link Follow} */
-export const followedValidator = () =>
-  startedValidator()
-    .omit("kind", "router", "directory", "nested", "chunks", "maps", "retired", "raw")
-    .extend({
-      kind: v.literal("followed"),
-      folds: v.array(
-        v.object({
-          counter: v.number(),
-          nonce: v.string(),
-          next: v.number(),
-          records: v.bytes(),
-          entries: v.bytes(),
-        }),
-      ),
-    });
 
 /** A held field holding no control: its row's version entry and its value's digest, the value a
  * first state would be born from ({@link Unstarted}); on a push's answer of a field it held bare,

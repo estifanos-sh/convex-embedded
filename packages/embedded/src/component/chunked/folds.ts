@@ -8,10 +8,7 @@ import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import { Dropped } from "../../sequence/chunk/dropped";
 import { Rank } from "../../sequence/chunk/rank";
-import type { Router } from "../../sequence/chunk/router";
-import type { Kind } from "../../sequence/schema";
 import { Addressed } from "./addressed";
-import { Later } from "./later";
 import { writerTie } from "./records";
 import { type Fields, stored } from "./store";
 import { type Version, sameVersion } from "./version";
@@ -126,20 +123,6 @@ export class Folds {
     for (let at = this.kept.length - 1; at >= 0; at -= 1)
       if (this.kept[at]?.digest === seed) return this.#from(at);
     return undefined;
-  }
-
-  /** {@link Follow} */
-  handed(version: Version, router: Router, kind: Kind): Folded[] | undefined {
-    const at = this.#at(version);
-    if (at === undefined) return undefined;
-    const later = new Later(router, kind);
-    for (let next = this.kept.length - 1; next >= at; next -= 1) {
-      const fold = this.kept[next];
-      if (fold?.whole !== true) return undefined;
-      for (const landed of Folds.#landed(fold.records).reverse())
-        if (!later.leaves(landed)) return undefined;
-    }
-    return this.#past(at);
   }
 
   /** {@link Patch} */

@@ -4,7 +4,6 @@ import type { Value } from "convex/values";
 
 import type {
   Flipped,
-  Follow,
   Raw,
   Repointed,
   Reseeded,
@@ -21,10 +20,9 @@ import type { Kind } from "../../sequence/schema";
 import { type Control, Field, type Stored } from "./field";
 import { Dictionary } from "./dictionary";
 import { EmbeddedInvariantError } from "../../lib/error";
-import { type Folded, Folds } from "./folds";
 import type { ConvexReads } from "./reads";
 import { sameAddress } from "./store";
-import { FIRST, type Version, sameVersion, unseeded } from "./version";
+import { type Version, sameVersion, unseeded } from "./version";
 
 interface Named {
   readonly control: Version;
@@ -42,7 +40,6 @@ interface Named {
 
 export type Chunks =
   | { readonly kind: "unstarted" }
-  | (Named & { readonly kind: "followed"; readonly folds: readonly Folded[] })
   | (Named & {
       readonly kind: "started";
       readonly router: Uint8Array;
@@ -60,15 +57,9 @@ export type Chunks =
 
 export interface Member {
   readonly writer: string;
-  readonly ready?: number;
   readonly index?: number;
   /** {@link Placed} */
   readonly folded?: number;
-}
-
-export interface Asked {
-  readonly writer: string;
-  readonly ready: number | undefined;
 }
 
 export interface Nested {
@@ -99,25 +90,21 @@ export class Answers {
     writer: string | undefined,
     roomed: readonly string[],
     read: Stored,
-  ): Promise<Exclude<Chunks, { kind: "followed" }>> {
-    const answer = await this.#chunks(
+  ): Promise<Chunks> {
+    return await this.#chunks(
       field,
       kind,
       row,
       entry,
       named?.version,
       writer,
-      [],
       read,
       roomed,
-      named?.adopted === true ? "reseed" : "chunks",
+      named?.adopted === true,
     );
-    if (answer.kind === "followed")
-      throw new EmbeddedInvariantError("chunked: a page's run handed folds");
-    return answer;
   }
 
-  /** {@link Repointed}, {@link Reseeded}, {@link Follow} */
+  /** {@link Repointed}, {@link Reseeded} */
   async chunks(
     field: string,
     kind: Kind,
@@ -125,22 +112,10 @@ export class Answers {
     entry: Version | undefined,
     version?: Version,
     writer?: string,
-    members: readonly Asked[] = [],
     read?: Stored,
     roomed: readonly string[] = [],
   ): Promise<Chunks> {
-    return await this.#chunks(
-      field,
-      kind,
-      { value },
-      entry,
-      version,
-      writer,
-      members,
-      read,
-      roomed,
-      "folds",
-    );
+    return await this.#chunks(field, kind, { value }, entry, version, writer, read, roomed, false);
   }
 
   async #chunks(
@@ -150,10 +125,9 @@ export class Answers {
     entry: Version | undefined,
     named: Version | undefined,
     writer: string | undefined,
-    members: readonly Asked[],
     read: Stored | undefined,
     roomed: readonly string[],
-    asked: "folds" | "chunks" | "reseed",
+    reseed: boolean,
   ): Promise<Chunks> {
     const held = await Field.open(
       this.reads,
@@ -169,24 +143,8 @@ export class Answers {
     await held.lay();
     const raw = held.raw;
     /** {@link Abreast} */
-    const version = asked === "reseed" && !sameVersion(named, control.version) ? undefined : named;
+    const version = reseed && !sameVersion(named, control.version) ? undefined : named;
     const replaced = unseeded(version, control.seeded);
-    const folds =
-      asked !== "folds" ||
-      version === undefined ||
-      sameVersion(version, FIRST) ||
-      raw ||
-      adopted ||
-      replaced ||
-      sameVersion(version, control.version)
-        ? undefined
-        : Folds.decode(control).handed(version, held.router, kind);
-    if (folds !== undefined)
-      return {
-        kind: "followed",
-        ...(await this.#named(field, held.digest(value), control, entry, writer, members, roomed)),
-        folds,
-      };
     const collected = control.mapped?.collected;
     const since =
       version === undefined ||
@@ -221,8 +179,7 @@ export class Answers {
             : {}),
         });
       }
-      if (raw || (sameVersion(version, control.version) && (!adopted || asked === "reseed")))
-        continue;
+      if (raw || (sameVersion(version, control.version) && (!adopted || reseed))) continue;
       for (const each of container.router.entries)
         if (each.version > since)
           docs.push({ inc: each.inc, chunk: await container.document(each.inc, "chunk") });
@@ -263,7 +220,7 @@ export class Answers {
             .map(({ map }) => new Uint8Array(map));
     return {
       kind: "started",
-      ...(await this.#named(field, held.digest(value), control, entry, writer, members, roomed)),
+      ...(await this.#named(field, held.digest(value), control, entry, writer, roomed)),
       maps,
       ...(held.retired === undefined ? {} : { retired: held.retired }),
       router: Field.router(held.router),
@@ -281,30 +238,17 @@ export class Answers {
     control: Control,
     entry: Version | undefined,
     writer: string | undefined,
-    members: readonly Asked[],
     roomed: readonly string[],
   ): Promise<Named> {
     const dictionary = new Dictionary(this.reads, field, control);
     const name = writer === undefined ? undefined : await dictionary.read(writer);
     const own = name?.index;
     const newest = name?.folded;
-    const folded = new Map<string, number | undefined>();
-    for (const member of roomed) {
-      const name = await dictionary.read(member);
-      if (name?.folded !== undefined) folded.set(member, name.folded);
-    }
-    const asked = new Map(members.map(({ writer: member, ready }) => [member, ready]));
-    for (const member of folded.keys()) if (!asked.has(member)) asked.set(member, undefined);
     const named: Member[] = [];
-    for (const [member, ready] of asked) {
-      const index = (await dictionary.read(member))?.index;
-      const fed = folded.get(member);
-      named.push({
-        writer: member,
-        ...(ready === undefined ? {} : { ready }),
-        ...(index === undefined ? {} : { index }),
-        ...(fed === undefined ? {} : { folded: fed }),
-      });
+    for (const member of new Set(roomed)) {
+      const { index, folded } = (await dictionary.read(member)) ?? {};
+      if (folded !== undefined)
+        named.push({ writer: member, ...(index === undefined ? {} : { index }), folded });
     }
     return {
       control: control.version,
