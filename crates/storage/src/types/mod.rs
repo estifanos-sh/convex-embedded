@@ -1,6 +1,7 @@
 //! docs/spec/storage/layout.md, Mirror
 
 mod doc;
+mod landed;
 mod lease;
 mod migration;
 mod mutation;
@@ -20,6 +21,7 @@ mod sort;
 mod upload;
 
 pub use doc::*;
+pub use landed::{Answer, Changed, Committed, Landed};
 pub use lease::Lease;
 pub use migration::*;
 pub use mutation::*;

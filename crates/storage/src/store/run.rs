@@ -21,9 +21,9 @@ use crate::keyspace::documents::Doc;
 use crate::query::FieldPath;
 use crate::types::EMBEDDED;
 use crate::types::{
-    CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunChange, RunEffects,
-    RunFinish, RunFinished, RunMerged, RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite,
-    RunWritten,
+    Changed, CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunChange,
+    RunEffects, RunFinish, RunFinished, RunMerged, RunPushed, RunRoom, RunRow, RunStart,
+    RunStarted, RunWrite, RunWritten,
 };
 
 /// docs/spec/sync/peers.yaml, Effects
@@ -941,13 +941,13 @@ impl Txn<'_> {
     pub(super) fn run_changed(
         &self,
         table: &str,
-    ) -> Result<Vec<crate::types::Changed>, StorageError> {
+    ) -> Result<Vec<crate::types::Touched>, StorageError> {
         let changed = self.with_run(&mut |run| {
             Ok(run
                 .rows
                 .iter()
                 .filter(|touched| !touched.fresh && touched.table == table)
-                .map(|touched| crate::types::Changed {
+                .map(|touched| crate::types::Touched {
                     id: touched.id.clone(),
                     before: value::Object::new(),
                     after: touched.write().map(|write| write.data.clone()),
@@ -1641,8 +1641,10 @@ impl Txn<'_> {
             #[cfg(feature = "counters")]
             commit_seq: commit.commit_seq,
             commit_ts: commit.commit_ts,
-            changes: changed,
-            changed_tables,
+            changed: Changed {
+                tables: changed_tables,
+                rows: changed,
+            },
             maintenance: 0,
         })
     }

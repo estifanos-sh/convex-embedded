@@ -40,7 +40,7 @@ impl Run<'_> {
     }
 
     /// docs/spec/sync/keys.yaml, Owed, Moved
-    pub fn changed(&self, table: &str) -> Result<Vec<crate::types::Changed>, StorageError> {
+    pub fn changed(&self, table: &str) -> Result<Vec<crate::types::Touched>, StorageError> {
         self.store.read(|txn| txn.run_changed(table))
     }
 

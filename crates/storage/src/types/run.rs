@@ -171,8 +171,7 @@ pub struct RunFinished {
     #[cfg(feature = "counters")]
     pub commit_seq: i64,
     pub commit_ts: Option<i64>,
-    pub changes: Vec<RunChange>,
-    pub changed_tables: Vec<String>,
+    pub changed: super::Changed,
     pub maintenance: u64,
 }
 
@@ -185,7 +184,7 @@ pub struct OverlayRow {
 
 /// docs/spec/sync/keys.yaml, Owed
 #[derive(Debug, Clone)]
-pub struct Changed {
+pub struct Touched {
     pub id: String,
     pub before: value::Object,
     pub after: Option<value::Object>,
