@@ -1408,11 +1408,15 @@ export class Growth {
   }
 
   /** docs/spec/principles.yaml, Cost: the documents read by a write of one node's text, and by one
-   * appending a node, in a tree of blocks each holding a rich text, at 400 nodes and 4,000. */
+   * appending a node, in a tree and in a list of blocks each holding a rich text, at 400 and
+   * 4,000. */
   static async itemised(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const counted = async (n: number): Promise<[edit: number, append: number]> => {
+    const counted = async (
+      kind: "tree" | "list",
+      n: number,
+    ): Promise<[edit: number, append: number]> => {
       const row = new Hosted({
-        kind: "tree",
+        kind,
         item: { kind: "map", fields: [["content", { kind: "rich" }]] },
       });
       const content = (text: string): Value => ({ marks: [], text });
@@ -1422,7 +1426,7 @@ export class Growth {
       for (const written of [
         () =>
           blocks().map((each, at) =>
-            at === 1 ? { ...valueObject(each), content: content("xy") } : each,
+            at === n / 2 ? { ...valueObject(each), content: content("xy") } : each,
           ),
         () => [...blocks(), { content: content("z") }],
       ]) {
@@ -1430,7 +1434,7 @@ export class Growth {
         const kept = await row.write(next);
         const shown = kept ?? next;
         const [wrote, shows] = [next, shown].map((each) =>
-          Array.isArray(each) ? valueField(each[1], "content") : undefined,
+          Array.isArray(each) ? valueField(each[n / 2], "content") : undefined,
         );
         if (
           !Array.isArray(shown) ||
@@ -1442,12 +1446,16 @@ export class Growth {
       }
       return [spent[0] ?? 0, spent[1] ?? 0];
     };
-    const [small, big] = [await counted(400), await counted(4000)];
-    const red = big.some((read, at) => read > 2 * (small[at] ?? 0));
-    print(
-      `growth: ${red ? "RED deployment" : "deployment"} a write to one block of a tree of rich texts, documents read, 400 -> 4000 blocks: edit ${small[0]} -> ${big[0]}, append ${small[1]} -> ${big[1]}`,
-    );
-    return { failed: red ? 1 : 0 };
+    let failed = 0;
+    for (const kind of ["tree", "list"] as const) {
+      const [small, big] = [await counted(kind, 400), await counted(kind, 4000)];
+      const red = big.some((read, at) => read > 2 * (small[at] ?? 0));
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} a write to one block of a ${kind} of rich texts, documents read, 400 -> 4000 blocks: edit ${small[0]} -> ${big[0]}, append ${small[1]} -> ${big[1]}`,
+      );
+    }
+    return { failed };
   }
 
   /** docs/spec/principles.yaml, Cost: the engine calls of a write emptying a list, each a whole

@@ -771,7 +771,7 @@ export class Field {
     const out = new Set<string>();
     for (const { address, container } of this.#parts.values())
       if (container.loaded)
-        for (let depth = 2; depth <= address.length; depth++)
+        for (let depth = 1; depth <= address.length; depth++)
           out.add(named(address.slice(0, depth)));
     return out;
   }
