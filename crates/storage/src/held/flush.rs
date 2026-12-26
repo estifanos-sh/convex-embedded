@@ -159,6 +159,8 @@ pub struct Tip {
     pub fed: BTreeMap<sequence::Writer, i64>,
     /// docs/spec/sync/reclaim.yaml, Ahead
     pub copied: Option<u32>,
+    /// docs/spec/fields/log.yaml, Reseeded
+    pub floor: Inc,
 }
 
 impl Tip {
@@ -183,6 +185,7 @@ impl Tip {
             out.i64(*counter);
         }
         out.option(self.copied.as_ref(), &mut |out, index| out.u32(*index));
+        out.u32(self.floor);
         out.finish()
     }
 
@@ -205,6 +208,7 @@ impl Tip {
                 fed.insert(writer, reader.i64()?);
             }
             let copied = reader.option(&mut |reader| reader.u32())?;
+            let floor = reader.u32()?;
             reader.finish()?;
             Ok(Self {
                 containers,
@@ -219,6 +223,7 @@ impl Tip {
                 sequence,
                 fed,
                 copied,
+                floor,
             })
         };
         read(&mut reader).map_err(|refusal| StorageError::unread("a held field's head", &refusal))
@@ -484,6 +489,7 @@ impl Chars {
             sequence: self.sequence,
             fed: BTreeMap::new(),
             copied: None,
+            floor: 0,
         }
         .encode()
     }

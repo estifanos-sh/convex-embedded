@@ -483,6 +483,8 @@ export default defineSchema({
     /** docs/spec/fields/log.yaml, Raw */
     raw: v.optional(v.literal(true)),
     next: v.number(),
+    /** docs/spec/fields/log.yaml, Reseeded */
+    floor: v.optional(v.number()),
     writers: v.number(),
     bytes: v.number(),
     /** docs/spec/fields/merge.yaml, Floor */

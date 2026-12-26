@@ -7,7 +7,7 @@ use crate::chunk::Chosen;
 use crate::chunk::bits::Bits;
 use crate::chunk::codec::{Chunk, Names, read_spans};
 use crate::chunk::items::{Ids, Item, ItemId};
-use crate::chunk::key::{Author, Minter, Tie, Who};
+use crate::chunk::key::{Author, Inc, Minter, Tie, Who};
 use crate::chunk::keyed::Slots;
 use crate::chunk::list;
 use crate::chunk::map::Maps;
@@ -309,6 +309,7 @@ pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> 
     let author = (Author::new(who, minter), reader.u64()?);
     let mut counter =
         i64::try_from(reader.u64()?).map_err(|_| Error::mismatch("a counter past its range"))?;
+    let floor = reader.u32()?;
     let count = reader.count()?;
     let mut parts = Vec::with_capacity(count.min(1024));
     for _ in 0..count {
@@ -352,7 +353,7 @@ pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> 
             )
         })
         .collect();
-    let mut views = Addressed(Chosen::default());
+    let mut views = Addressed(Chosen::default(), floor);
     for (address, lent) in &lent {
         match lent {
             Some(lent) => {
@@ -386,9 +387,13 @@ pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> 
 }
 
 /// docs/spec/principles.yaml, Cost
-struct Addressed<'a>(Chosen<&'a [String], Option<View<'a>>>);
+struct Addressed<'a>(Chosen<&'a [String], Option<View<'a>>>, Inc);
 
 impl Views for Addressed<'_> {
+    fn floor(&self) -> Inc {
+        self.1
+    }
+
     fn unmoved(&self, address: &[String]) -> bool {
         matches!(self.0.get(address), Some(None))
     }

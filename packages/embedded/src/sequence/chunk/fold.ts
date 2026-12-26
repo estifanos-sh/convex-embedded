@@ -112,12 +112,14 @@ export class Fold {
   }
 
   /** {@link Composed} */
-  static empty(this: void, kind: Kind): View {
+  static empty(this: void, kind: Kind, floor = 0): View {
     const listed = kind.kind === "list" || kind.kind === "tree";
     return {
-      router: new Router([{ inc: FIRST, version: 0, chars: 0 }]),
+      router: new Router([{ inc: floor + FIRST, version: 0, chars: 0 }]),
       maps: new KeyMaps(),
-      chunks: [listed ? Chunk.list(FIRST, new Text(), []) : new Chunk(FIRST, new Text())],
+      chunks: [
+        listed ? Chunk.list(floor + FIRST, new Text(), []) : new Chunk(floor + FIRST, new Text()),
+      ],
       ids: [],
       slots: [],
       values: [],

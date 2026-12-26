@@ -493,6 +493,7 @@ impl Deployment {
                 counter: u64::from(seeded),
                 nonce: u64::from(seeded) + 1,
             }),
+            floor: 0,
             page: self.page(),
             writer,
             own: self.named.contains(&index).then_some(index),

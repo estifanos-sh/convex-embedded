@@ -33,8 +33,7 @@ import type { Kind } from "./model";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import { type Metered, System } from "./system";
 import { Versions } from "./store";
-import { Deployment } from "./deployment";
-import { Lineage } from "../../src/component/sequenced/lineage";
+import { Hosted } from "./hosted";
 import { Meter as Budget } from "../../src/component/meter";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Capture } from "../../src/server/capture";
@@ -1340,41 +1339,47 @@ export class Growth {
 
   /** docs/spec/fields/kinds.yaml, Diff */
   static async covered(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const [table, name, rowId] = ["notes", "body", "notes:1"];
-    const kind = { kind: "text" } as const;
-    const store = new Versions();
-    const deployment = new Deployment(store, table, [name], kind);
+    const row = new Hosted({ kind: "text" });
     const base = ["a", "b", "c", "d"].map((each) => each.repeat(2500)).join("");
     const emptied = base.slice(0, 2500) + base.slice(5000);
     const edited = `${emptied.slice(0, 2498)}A${emptied.slice(2499, 2501)}B${emptied.slice(5101)}`;
-    let value: Value = "";
-    let entry: unknown;
     let red = false;
-    for (const written of [base, emptied, edited]) {
-      const out: unknown = await store.write(
-        async (ctx) =>
-          await deployment.hosted(ctx, store.now, {
-            field: Lineage.ref(table, rowId, name),
-            table,
-            rowId,
-            name,
-            kind,
-            value,
-            rest: 0,
-            ...(entry === undefined ? {} : { entry }),
-            written,
-            framed: { row: { table, id: rowId }, base: 0, versions: 0, stored: 0 },
-          }),
-      );
-      const folded: unknown = Reflect.get(Object(out), "folded");
-      const shown: unknown = Reflect.get(Object(folded), "value");
-      red ||= shown !== undefined && shown !== written;
-      value = written;
-      if (Reflect.get(Object(folded), "entered") === true)
-        entry = Reflect.get(Object(folded), "version");
-    }
+    for (const written of [base, emptied, edited]) red ||= (await row.write(written)) !== undefined;
     print(
       `growth: ${red ? "RED deployment" : "deployment"} a write on both sides of an emptied chunk renders what it wrote`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
+  /** docs/spec/fields/log.yaml, Reseeded */
+  static async reseeded(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const row = new Hosted({
+      kind: "list",
+      item: { kind: "map", fields: [["t", { kind: "text" }]] },
+    });
+    const retexted = (t: string): Value => {
+      const [item] = Array.isArray(row.value) ? row.value : [];
+      return [{ ...Object(item), t }];
+    };
+    await row.write([{ t: "a" }]);
+    await row.write(retexted("ab"));
+    for (const outside of ["c", "d"]) {
+      // Plain code writes the row, and the next hosted write re-seeds.
+      row.value = retexted(outside);
+      await row.write(retexted(`${outside}e`));
+    }
+    const held = await row.store.read(row.store.now, async (ctx) => {
+      const docs: unknown[] = await ctx.db.query("chunkBodies").collect();
+      return docs.flatMap((doc) => {
+        const address: unknown = Reflect.get(Object(doc), "address");
+        if (address === undefined) return [];
+        const inc: unknown = Reflect.get(Object(doc), "inc");
+        return [`${JSON.stringify(address)} ${String(inc)}`];
+      });
+    });
+    const red = held.length < 3 || new Set(held).size !== held.length;
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} an item's containers number past the generations before them: ${held.length} documents, ${new Set(held).size} apart`,
     );
     return { failed: red ? 1 : 0 };
   }
@@ -2296,6 +2301,7 @@ export class Growth {
       reds += stamped.failed;
       reds += (await Growth.marked(print)).failed;
       reds += (await Growth.covered(print)).failed;
+      reds += (await Growth.reseeded(print)).failed;
       reds += (await Growth.several(print)).failed;
       reds += (await Growth.gapped(print)).failed;
       reds += (await Growth.stamping(print)).failed;

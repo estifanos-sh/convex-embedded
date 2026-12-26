@@ -367,6 +367,7 @@ impl Containers {
         let _unkeying = crate::Phase::enter("reseed: unkeyed");
         refused.sort_by_key(|(at, _)| *at);
         let mut before = Self::empty(self.kind.clone())?;
+        before.floored(self.floor)?;
         before.hold(seed);
         before.own = self.own;
         before.tie = self.tie;

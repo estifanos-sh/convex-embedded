@@ -286,13 +286,29 @@ impl Docs {
 
     /// docs/spec/fields/kinds.yaml, Composed
     pub fn item(content: Content) -> Result<Self, StorageError> {
-        let mut next = fold::FIRST - 1;
+        Self::floored(content, 0)
+    }
+
+    /// docs/spec/fields/log.yaml, Reseeded
+    fn floored(content: Content, floor: Inc) -> Result<Self, StorageError> {
+        let mut next = floor;
         let mut docs = Self::empty(content, &mut next)?;
         if matches!(content, Content::Text | Content::Marks) {
+            let first = floor + fold::FIRST;
             docs.chunks
-                .insert(fold::FIRST, Chunk::new(fold::FIRST, Text::default()));
+                .insert(first, Chunk::new(first, Text::default()));
         }
         Ok(docs)
+    }
+
+    /// docs/spec/fields/log.yaml, Reseeded
+    fn blanks(floor: Inc) -> Result<Box<[Self; 4]>, StorageError> {
+        Ok(Box::new([
+            Self::floored(Content::Text, floor)?,
+            Self::floored(Content::Marks, floor)?,
+            Self::floored(Content::List, floor)?,
+            Self::floored(Content::Tree, floor)?,
+        ]))
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
@@ -710,6 +726,8 @@ pub struct Containers {
     next_slot: usize,
     /// docs/spec/fields/kinds.yaml, Composed
     blanks: Box<[Docs; 4]>,
+    /// docs/spec/fields/log.yaml, Reseeded
+    floor: Inc,
     view: Layer,
     refold: Refold,
     readers: Readers,
@@ -919,9 +937,14 @@ pub(super) struct Shown<'a> {
     slots: &'a BTreeMap<Vec<String>, usize>,
     views: FxHashMap<usize, Viewed<'a>>,
     blanks: [Viewed<'a>; 4],
+    floor: Inc,
 }
 
 impl Views for Shown<'_> {
+    fn floor(&self) -> Inc {
+        self.floor
+    }
+
     fn view(&self, address: &[String]) -> Result<View<'_>, sequence::Error> {
         let held = self
             .slots
@@ -976,12 +999,8 @@ impl Containers {
             containers,
             slots,
             next_slot: roots,
-            blanks: Box::new([
-                Docs::item(Content::Text)?,
-                Docs::item(Content::Marks)?,
-                Docs::item(Content::List)?,
-                Docs::item(Content::Tree)?,
-            ]),
+            blanks: Docs::blanks(0)?,
+            floor: 0,
             view: Layer::new(),
             refold: Refold::Fresh,
             readers: Readers::default(),
@@ -1090,6 +1109,15 @@ impl Containers {
         Ok(at)
     }
 
+    /// docs/spec/fields/log.yaml, Reseeded
+    pub fn floored(&mut self, floor: Inc) -> Result<(), StorageError> {
+        if self.floor != floor {
+            self.blanks = Docs::blanks(floor)?;
+            self.floor = floor;
+        }
+        Ok(())
+    }
+
     /// docs/spec/fields/kinds.yaml, Composed
     pub(super) fn declared(&self, address: &[String]) -> Option<(Kind, Content)> {
         let kind = kind_at(&self.kind, address).ok()?;
@@ -1112,7 +1140,7 @@ impl Containers {
                 address,
                 content,
                 kind,
-                head: Docs::item(content)?,
+                head: Docs::floored(content, self.floor)?,
             },
         );
         Ok(())
@@ -1436,6 +1464,7 @@ impl Containers {
         Shown {
             kind: &self.kind,
             slots: &self.slots,
+            floor: self.floor,
             views: self
                 .containers
                 .iter()

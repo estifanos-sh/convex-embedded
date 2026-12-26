@@ -110,7 +110,7 @@ impl Containers {
                 let head = &self.at(at)?.head;
                 for span in edited.ops.iter().flat_map(keys) {
                     let inc = inc_of(&span.run)?;
-                    if !head.router.holds(inc) && !head.maps.holds(inc) {
+                    if inc <= self.floor || (!head.router.holds(inc) && !head.maps.holds(inc)) {
                         gone.push(*dot);
                         break 'edits;
                     }

@@ -56,6 +56,8 @@ pub enum Chunks {
         seed: u128,
         /// docs/spec/fields/log.yaml, Reseeded
         seeded: Option<Version>,
+        /// docs/spec/fields/log.yaml, Reseeded
+        floor: Inc,
         page: Page,
         /// docs/spec/sync/link.yaml, Folded
         writer: Writer,
@@ -2861,6 +2863,7 @@ fn land(
             control,
             seed,
             seeded,
+            floor,
             page,
             writer,
             own,
@@ -2903,13 +2906,16 @@ fn land(
                             chars.retire(retired)?;
                             Vec::new()
                         }
-                        Field::Kinds(kinds) => land_containers(
-                            kinds,
-                            own,
-                            (containers, docs),
-                            maps,
-                            (seed, foreign, seeded),
-                        )?,
+                        Field::Kinds(kinds) => {
+                            kinds.floored(floor)?;
+                            land_containers(
+                                kinds,
+                                own,
+                                (containers, docs),
+                                maps,
+                                (seed, foreign, seeded),
+                            )?
+                        }
                     };
                     None
                 }
@@ -3679,6 +3685,9 @@ fn place(
     }
     let mut owners: HashMap<Inc, usize> = HashMap::new();
     for (at, held) in &field.containers {
+        if held.address.iter().any(|key| key.starts_with('$')) {
+            continue;
+        }
         owners.extend(
             held.head
                 .router
@@ -3688,6 +3697,9 @@ fn place(
         );
     }
     for (address, _, head) in heads.iter() {
+        if address.iter().any(|key| key.starts_with('$')) {
+            continue;
+        }
         if let Some(at) = field.slot(address) {
             for entry in head.router.entries() {
                 owners.entry(entry.inc).or_insert(at);

@@ -395,6 +395,7 @@ impl Containers {
                 sequence: self.sequence,
                 fed: self.fed.clone(),
                 copied: self.copied,
+                floor: self.floor,
             }
             .encode(),
             ..Flush::default()
@@ -564,6 +565,7 @@ impl Containers {
         field.sequence = writing.sequence;
         field.fed = writing.fed;
         field.copied = writing.copied;
+        field.floored(writing.floor)?;
         field.origin = writing.origin.map(|digest| Origin {
             digest,
             named: writing.named,

@@ -119,6 +119,8 @@ export class Correction {
     private readonly tie: Tie,
     /** {@link Born} */
     private readonly born = false,
+    /** {@link Composed} */
+    private readonly floor = 0,
   ) {}
 
   /** {@link Born} {@link Composed} */
@@ -188,6 +190,7 @@ export class Correction {
       out.u32(typeof who === "number" ? who : who.named);
       out.u64((BigInt(this.tie.hi) << 32n) | BigInt(this.tie.lo));
       out.u64(BigInt(counter.next));
+      out.u32(this.floor);
       out.count(sought.length);
       for (const each of sought) {
         writeAddress(out, each.address);

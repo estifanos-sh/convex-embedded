@@ -116,8 +116,15 @@ export class Container {
   }
 
   /** docs/spec/fields/kinds.yaml, Composed */
-  static item(this: void, kind: Kind, field: string, store: Reads, housed: Address): Container {
-    const empty = Container.empty(kind, { inc: 0 });
+  static item(
+    this: void,
+    kind: Kind,
+    field: string,
+    store: Reads,
+    housed: Address,
+    floor = 0,
+  ): Container {
+    const empty = Container.empty(kind, { inc: floor });
     const made = new Container(
       kind,
       empty.router,

@@ -1268,6 +1268,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
             "chunks",
             "maps",
             "retired",
+            "floor",
             "members",
             "own",
             "folded",
@@ -1301,7 +1302,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
                 containers: containers(&wire)?,
                 docs,
                 maps: maps(&wire)?,
-                retired: retired(&wire)?,
+                retired: incarnation(&wire, "retired")?,
                 raw: wire
                     .present("raw")
                     .map(|raw| {
@@ -1322,6 +1323,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
         control: version(wire.required("control")?)?,
         seed: u128::from_str_radix(&wire.string("seed")?, 16).map_err(|_| undecoded("seed"))?,
         seeded: wire.present("seeded").map(version).transpose()?,
+        floor: incarnation(&wire, "floor")?.unwrap_or(0),
         page,
         writer,
         own,
@@ -1348,10 +1350,10 @@ fn maps(wire: &Spans<'_>) -> RemoteResult<Vec<Map>> {
     Ok(maps)
 }
 
-/// docs/spec/fields/merge.yaml, Floor
-fn retired(wire: &Spans<'_>) -> RemoteResult<Option<Inc>> {
-    wire.optional_count("retired")?
-        .map(|inc| Inc::try_from(inc).map_err(|_| undecoded("retired")))
+/// docs/spec/fields/merge.yaml, Floor; docs/spec/fields/log.yaml, Reseeded
+fn incarnation(wire: &Spans<'_>, name: &'static str) -> RemoteResult<Option<Inc>> {
+    wire.optional_count(name)?
+        .map(|inc| Inc::try_from(inc).map_err(|_| undecoded(name)))
         .transpose()
 }
 

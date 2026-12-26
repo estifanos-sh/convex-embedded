@@ -92,8 +92,9 @@ Composed:
     addressed by its list's or tree's address, then `$` and the item's `_id` (no declared key
     spells it, for Convex refuses a field name opening `$`), then the item's keys to it, and so on
     at each level. An item's container is
-    made by its item's put, one empty chunk numbered from its own first incarnation, so every
-    side that folds the put derives it from the address alone and never from a fold's count; a
+    made by its item's put, one empty chunk numbered from its own first incarnation past its
+    generation's floor (fields/log.yaml, Reseeded), so every side that folds the put derives it from
+    the address and that floor alone and never from a fold's count; a
     write of a new item diffs its containers from that empty one, of a held item from its view;
     the item renders each as its value, its kind's empty value included; and a dropped item takes
     its containers, and all under them, with it, the drop's fold uncounting their documents and a pass scheduled in its

@@ -282,6 +282,12 @@ Reseeded:
     past every document the control gave, its dictionary, cursor and row version kept, at control
     version counter plus one with a nonce hashed from the control's version and the row's digest,
     so every reader holding the same documents derives the same state and the device keys on it.
+    The state's floor is the last incarnation the control it replaces counts, which every container of
+    the new one numbers past, an item's among them: the control counts every incarnation any
+    container takes, the chunk answer carries the floor, and a device keeps it, so while the control
+    lasts no incarnation of one generation is another's (`lean/Embedded/Nested.lean`, `floor_apart`);
+    collecting a dropped row deletes the control (Collected), so a row put back under its id, as an
+    import does, numbers from the start again.
     The control names that version as `seeded`. The fold writes it in place of the state it
     replaced and folds the rows logged since on it. Its bodies and maps are keyed by that version,
     the state's generation, so the fold only inserts the new one's and schedules a pass that deletes
@@ -290,8 +296,9 @@ Reseeded:
     derivation at its counter) folds to nothing, for the outside write committed after it and
     overwrote what it wrote. A device's row keyed on a seed the control no longer holds is answered
     re-keyed, and its record runs at head (Outrun). A member's
-    pending row another writer placed (sync/peers.yaml, Placed) that names an incarnation the
-    landing's control neither holds nor maps is keyed against a replaced version too: the landing
+    pending row another writer placed (sync/peers.yaml, Placed) that names an incarnation at or
+    below the floor (`stale_below`), or one the landing's control neither holds nor maps in that
+    container, is keyed against a replaced version too: the landing
     that replaces the control forgets it, as the deployment folds it to nothing, and never re-keys
     it, for its writer's own device holds the record and keys it again or keeps its refusal. A row the
     deployment no longer holds renders no state to key on, and no answer will hand one, so a record

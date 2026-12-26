@@ -274,7 +274,7 @@ export class Field {
     if (item === undefined) throw new EmbeddedInvariantError("chunked: an address its field lacks");
     const made = new Part(
       item,
-      Container.item(declared(this.kind, item), this.field, this.store, item),
+      Container.item(declared(this.kind, item), this.field, this.store, item, this.control.floor),
       new KeyMaps(),
     );
     this.#parts.set(named(item), made);
@@ -413,7 +413,7 @@ export class Field {
       seed,
       ...(from?.row === undefined ? {} : { row: from.row }),
       ...(from?.last === undefined ? {} : { last: from.last }),
-      ...(from === undefined ? {} : { seeded: version }),
+      ...(from === undefined ? {} : { seeded: version, floor: from.next }),
     };
     const next = { inc: from?.next ?? 0 };
     if (kind.kind === "text") {
@@ -710,7 +710,7 @@ export class Field {
         this.#parts.get(named(address))?.view ??
         (housed(address) === undefined
           ? this.#part(address).view
-          : Fold.empty(declared(this.kind, address))),
+          : Fold.empty(declared(this.kind, address), this.control.floor)),
     };
   }
 
@@ -765,7 +765,11 @@ export class Field {
     counter: { next: number },
     kept = false,
   ): Edited[] {
-    return new Correction(this.kind, author, tie, kept).written(this.#views, written, counter);
+    return new Correction(this.kind, author, tie, kept, this.control.floor).written(
+      this.#views,
+      written,
+      counter,
+    );
   }
 
   /** {@link Raw} */
@@ -867,7 +871,7 @@ export class Field {
   /** {@link Indexed} */
   #tied(edits: readonly Edited[], own: number, tie: Tie, unread: Set<number>): Tied {
     let unnamed = false;
-    const tables = new Map<Inc, Map<number, Tie>>();
+    const tables = new Map<Draft, Map<Inc, Map<number, Tie>>>();
     for (const edited of edits) {
       const draft = this.#at(edited, own).draft;
       for (const op of edited.ops) {
@@ -896,7 +900,7 @@ export class Field {
   }
 
   #collides(edits: readonly Edited[], own: number, tie: Tie): boolean {
-    const tables = new Map<Inc, Map<number, Tie>>();
+    const tables = new Map<Draft, Map<Inc, Map<number, Tie>>>();
     for (const edited of edits) {
       const draft = this.#at(edited, own).draft;
       for (const op of edited.ops)
@@ -937,14 +941,16 @@ export class Field {
     draft: Draft,
     span: Span,
     own: number,
-    tables: Map<Inc, Map<number, Tie>>,
+    tables: Map<Draft, Map<Inc, Map<number, Tie>>>,
   ): ReadonlyMap<number, Tie>[] {
+    const held = tables.get(draft) ?? new Map<Inc, Map<number, Tie>>();
+    tables.set(draft, held);
     return draft.current(span, [own]).map((piece) => {
       const inc = incOf(piece.run);
-      let table = tables.get(inc);
+      let table = held.get(inc);
       if (table === undefined) {
         table = Field.#tables(draft.chunk(inc).text);
-        tables.set(inc, table);
+        held.set(inc, table);
       }
       return table;
     });
@@ -1076,7 +1082,12 @@ export class Field {
     const written: Written[] = [];
     for (const part of this.#parts.values())
       written.push({ address: part.address, folded: part.finish(), container: part.container });
-    this.next = pending.next;
+    // docs/spec/fields/log.yaml, Reseeded
+    this.next = written.reduce(
+      (top, { container }) =>
+        container.housed === undefined ? top : Math.max(top, container.last),
+      pending.next,
+    );
     yield* this.#loading(() => this.#dropped());
     return written.filter(
       (each) => this.#parts.get(named(each.address))?.container === each.container,
@@ -1135,7 +1146,7 @@ export class Field {
     const value = await Field.named(this.kind, opened, this.control.adopted);
     const composed = this.#composed;
     if (composed) await this.all();
-    const correction = new Correction(this.kind, author, tie);
+    const correction = new Correction(this.kind, author, tie, false, this.control.floor);
     const sought: Sought[] = [];
     const lent: Lent[] = [];
     for (const address of new Fold(this.kind).addresses) {

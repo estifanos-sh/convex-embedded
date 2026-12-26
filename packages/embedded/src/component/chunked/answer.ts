@@ -50,6 +50,8 @@ export type Chunks =
       /** {@link Floor} */
       readonly retired?: number;
       /** {@link Reseeded} */
+      readonly floor?: number;
+      /** {@link Reseeded} */
       readonly adopted: boolean;
       /** {@link Raw} */
       readonly raw?: Value;
@@ -223,6 +225,7 @@ export class Answers {
       ...(await this.#named(field, held.digest(value), control, entry, writer, roomed)),
       maps,
       ...(held.retired === undefined ? {} : { retired: held.retired }),
+      ...(control.floor === undefined ? {} : { floor: control.floor }),
       router: Field.router(held.router),
       ...(directory === undefined ? {} : { directory }),
       nested,

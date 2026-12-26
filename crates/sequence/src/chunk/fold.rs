@@ -183,21 +183,15 @@ pub struct Empty {
 
 impl Empty {
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(floor: Inc) -> Self {
         Self {
             router: Router::new(vec![super::router::Entry {
-                inc: FIRST,
+                inc: floor + FIRST,
                 version: 0,
                 chars: 0,
             }]),
-            chunk: Chunk::new(FIRST, Text::default()),
+            chunk: Chunk::new(floor + FIRST, Text::default()),
         }
-    }
-}
-
-impl Default for Empty {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -229,6 +223,11 @@ pub struct View<'a> {
 /// docs/spec/fields/kinds.yaml, Composed
 pub trait Views {
     fn view(&self, address: &[String]) -> Result<View<'_>, Error>;
+
+    /// docs/spec/fields/log.yaml, Reseeded
+    fn floor(&self) -> Inc {
+        0
+    }
 
     /// docs/spec/fields/kinds.yaml, Composed
     fn unmoved(&self, _: &[String]) -> bool {
@@ -1311,7 +1310,7 @@ impl<'a> Inner<'a> {
         if self.contained.is_empty() {
             return Ok(());
         }
-        let empty = Empty::new();
+        let empty = Empty::new(views.floor());
         let maps = Maps::default();
         let chunks = [&empty.chunk];
         let mut placed: Chosen<*const Value, ItemId> = Chosen::default();

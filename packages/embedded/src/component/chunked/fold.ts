@@ -623,6 +623,7 @@ export class Folder {
         : {
             seed: field.control.seed,
             seeded: field.control.seeded,
+            floor: field.control.floor,
             adopted: field.control.adopted,
           }),
     };
