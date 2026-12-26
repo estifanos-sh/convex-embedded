@@ -1384,6 +1384,28 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
+  /** docs/spec/runtime/limits/fields.yaml, Fits */
+  static async maximal(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const row = new Hosted({
+      kind: "list",
+      item: {
+        kind: "map",
+        fields: [
+          ["a", { kind: "text" }],
+          ["b", { kind: "text" }],
+        ],
+      },
+    });
+    const red = await row.write(Array.from({ length: 7900 }, () => ({ a: "x", b: "y" }))).then(
+      () => !Array.isArray(row.value) || row.value.length !== 7900,
+      () => true,
+    );
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a list of 7,900 items of two collaborative texts is written whole`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
   /** docs/spec/sync/push.yaml, Batch: {@link Replay.several}. */
   static async several(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const failed = await new Replay(SEED).several();
@@ -2302,6 +2324,7 @@ export class Growth {
       reds += (await Growth.marked(print)).failed;
       reds += (await Growth.covered(print)).failed;
       reds += (await Growth.reseeded(print)).failed;
+      reds += (await Growth.maximal(print)).failed;
       reds += (await Growth.several(print)).failed;
       reds += (await Growth.gapped(print)).failed;
       reds += (await Growth.stamping(print)).failed;

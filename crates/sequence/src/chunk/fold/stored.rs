@@ -538,6 +538,12 @@ struct Change {
     ops: Vec<Op>,
 }
 
+impl Change {
+    fn parts(&self) -> impl Iterator<Item = usize> {
+        self.holders.iter().map(|&(at, _)| at).chain(self.part)
+    }
+}
+
 struct Record {
     names: [u32; 1],
     rank: Option<Rank>,
@@ -639,10 +645,16 @@ impl Write {
     }
 
     /// docs/spec/fields/log.yaml, Bounded
-    fn run(&self, folds: &mut [Fold<'_>], out: &mut Vec<Ran>) -> Result<(), Error> {
+    fn run(&self, parts: &mut Parts<'_>, out: &mut Vec<Ran>) -> Result<(), Error> {
         let mut bytes = self.bytes;
         let mut failed: Option<Error> = None;
-        let mut left = vec![false; folds.len()];
+        let mut left = vec![false; parts.held.len()];
+        let mut uses = vec![0_usize; parts.held.len()];
+        for change in self.records.iter().flat_map(|record| &record.changes) {
+            for at in change.parts() {
+                *uses.get_mut(at).ok_or_else(absent)? += 1;
+            }
+        }
         for record in &self.records {
             let mut ran = Ran {
                 refused: None,
@@ -658,7 +670,7 @@ impl Write {
                     if left.get(part) != Some(&false) {
                         continue;
                     }
-                    let fold = folds.get_mut(part).ok_or_else(absent)?;
+                    let fold = parts.open(part)?;
                     match fold.judge(&change.ops, &record.names, self.text) {
                         Ok((found, added)) => {
                             held |= found;
@@ -682,40 +694,48 @@ impl Write {
             }
             bytes = ran.bytes;
             for (at, change) in record.changes.iter().enumerate() {
-                let mut standing = true;
-                for &(holder, id) in &change.holders {
-                    let holder = folds.get_mut(holder).ok_or_else(absent)?;
-                    match holder.stands(id) {
-                        Ok(stands) => standing &= stands,
-                        Err(error) => drop(failed.get_or_insert(error)),
+                'change: {
+                    let mut standing = true;
+                    for &(holder, id) in &change.holders {
+                        match parts.open(holder)?.stands(id) {
+                            Ok(stands) => standing &= stands,
+                            Err(error) => drop(failed.get_or_insert(error)),
+                        }
                     }
-                }
-                ran.whole &= standing;
-                let Some(part) = change.part.filter(|_| standing) else {
-                    ran.applied.push(Outcome {
-                        change: at,
-                        ops: Vec::new(),
-                        under: Vec::new(),
-                    });
-                    continue;
-                };
-                if left.get(part) != Some(&false) {
-                    continue;
-                }
-                let fold = folds.get_mut(part).ok_or_else(absent)?;
-                fold.ranked(record.rank);
-                match fold.record(&change.ops, &record.names) {
-                    Ok(None) => {
-                        let applied = fold.applied().ok_or_else(absent)?;
-                        ran.whole &= applied.whole;
-                        ran.floored |= applied.floored;
+                    ran.whole &= standing;
+                    let Some(part) = change.part.filter(|_| standing) else {
                         ran.applied.push(Outcome {
                             change: at,
-                            ops: applied.ops.clone(),
-                            under: applied.under.clone(),
+                            ops: Vec::new(),
+                            under: Vec::new(),
                         });
+                        break 'change;
+                    };
+                    if left.get(part) != Some(&false) {
+                        break 'change;
                     }
-                    Ok(Some(error)) | Err(error) => leave(&mut left, part, &mut failed, error),
+                    let fold = parts.open(part)?;
+                    fold.ranked(record.rank);
+                    match fold.record(&change.ops, &record.names) {
+                        Ok(None) => {
+                            let applied = fold.applied().ok_or_else(absent)?;
+                            ran.whole &= applied.whole;
+                            ran.floored |= applied.floored;
+                            ran.applied.push(Outcome {
+                                change: at,
+                                ops: applied.ops.clone(),
+                                under: applied.under.clone(),
+                            });
+                        }
+                        Ok(Some(error)) | Err(error) => leave(&mut left, part, &mut failed, error),
+                    }
+                }
+                for part in change.parts() {
+                    let uses = uses.get_mut(part).ok_or_else(absent)?;
+                    *uses -= 1;
+                    if *uses == 0 && failed.is_none() {
+                        parts.close(part, true)?;
+                    }
                 }
             }
             if record.judged != UNJUDGED {
@@ -870,81 +890,181 @@ impl Finished {
     }
 }
 
-/// docs/engineering/shape.yaml, Engines
-struct Pass {
-    ran: Vec<Ran>,
-    recorded: Vec<u8>,
-    finished: Option<(Inc, Vec<Finished>)>,
+/// docs/spec/principles.yaml, Cost
+enum Part<'a> {
+    Lent(&'a mut Lent),
+    Open(Box<Open<'a>>),
+    Closed(Closed),
 }
 
-fn pass(write: &Write, lent: &mut [Lent], finish: bool, moved: bool) -> Result<Pass, Error> {
-    let finishing = write.finishing.as_ref().filter(|_| finish);
-    let mut folds = Vec::with_capacity(lent.len());
-    let mut rest = Vec::with_capacity(lent.len());
-    let mut unloaded: Option<Error> = None;
-    for each in lent {
-        let mut fold = each
-            .container
-            .fold(&each.kind, &each.maps, &mut each.provided);
-        if finishing.is_some() {
-            if let Err(error) = fold.reload(&each.container.residue) {
-                unloaded.get_or_insert(error);
+struct Open<'a> {
+    fold: Fold<'a>,
+    own: Option<Inc>,
+    container: &'a Container,
+    spare: &'a mut Provided,
+}
+
+#[derive(Default)]
+struct Closed {
+    recorded: Vec<u8>,
+    finished: Option<Written>,
+}
+
+struct Written {
+    documents: Vec<u8>,
+    split: bool,
+}
+
+/// docs/spec/principles.yaml, Cost
+struct Parts<'a> {
+    held: Vec<Part<'a>>,
+    finishing: Option<&'a Finish>,
+    moved: bool,
+    next: Inc,
+    unloaded: Option<Error>,
+    failed: Option<Error>,
+}
+
+impl<'a> Parts<'a> {
+    fn open(&mut self, at: usize) -> Result<&mut Fold<'a>, Error> {
+        let part = self.held.get_mut(at).ok_or_else(absent)?;
+        if matches!(part, Part::Lent(_))
+            && let Part::Lent(lent) = std::mem::replace(part, Part::Closed(Closed::default()))
+        {
+            let Lent {
+                kind,
+                own,
+                maps,
+                container,
+                provided,
+                spare,
+            } = lent;
+            let mut fold = container.fold(kind, maps, provided);
+            if self.finishing.is_some() {
+                if let Err(error) = fold.reload(&container.residue) {
+                    self.unloaded.get_or_insert(error);
+                }
+            } else {
+                fold.resume(&container.residue);
             }
-        } else {
-            fold.resume(&each.container.residue);
+            fold.following();
+            *part = Part::Open(Box::new(Open {
+                fold,
+                own: *own,
+                container,
+                spare,
+            }));
         }
-        fold.following();
-        folds.push(fold);
-        rest.push((each.own, &each.container, &mut each.spare));
+        match part {
+            Part::Open(open) => Ok(&mut open.fold),
+            Part::Lent(_) | Part::Closed(_) => Err(absent()),
+        }
     }
-    let mut ran = Vec::with_capacity(write.records.len());
-    write.run(&mut folds, &mut ran)?;
-    if let Some(error) = unloaded {
-        return Err(error);
-    }
-    let mut recorded = Bytes::new();
-    for (fold, (_, container, _)) in folds.iter().zip(&rest) {
-        fold.recorded(&container.residue, moved, &mut recorded)?;
-    }
-    let recorded = recorded.finish();
-    let finished = match finishing.filter(|_| ran.last().is_none_or(|ran| ran.refused.is_none())) {
-        None => None,
-        Some(finishing) => {
-            let mut next = finishing.next;
-            let mut finished = Vec::with_capacity(folds.len());
-            let mut failed = None;
-            for (fold, (own, container, spare)) in folds.into_iter().zip(rest) {
-                let mut counter = own.unwrap_or(next);
+
+    /// docs/spec/principles.yaml, Cost
+    fn close(&mut self, at: usize, finish: bool) -> Result<(), Error> {
+        if matches!(self.held.get(at), Some(Part::Closed(_))) {
+            return Ok(());
+        }
+        self.open(at)?;
+        let part = self.held.get_mut(at).ok_or_else(absent)?;
+        let Part::Open(open) = std::mem::replace(part, Part::Closed(Closed::default())) else {
+            return Err(absent());
+        };
+        let Open {
+            fold,
+            own,
+            container,
+            spare,
+        } = *open;
+        let mut recorded = Bytes::new();
+        fold.recorded(&container.residue, self.moved, &mut recorded)?;
+        let finished = match self.finishing.filter(|_| finish) {
+            None => None,
+            Some(finishing) => {
+                let mut counter = own.unwrap_or(self.next);
                 let folded = fold
                     .finish(&finishing.bound, &mut counter, finishing.version)
                     .and_then(|mut folded| {
                         let applied = valued(&mut folded, spare, finishing, &mut counter)?;
-                        Ok((folded, applied))
+                        let finished = Finished {
+                            content: container.content,
+                            folded,
+                            applied,
+                        };
+                        let mut out = Bytes::new();
+                        finished.write(&mut out)?;
+                        Ok(Written {
+                            documents: out.finish(),
+                            split: finished.split(&container.valued),
+                        })
                     });
                 if own.is_none() {
-                    next = counter;
+                    self.next = counter;
                 }
-                match folded {
-                    Ok((folded, applied)) => finished.push(Finished {
-                        content: container.content,
-                        folded,
-                        applied,
-                    }),
-                    Err(error) => {
-                        failed.get_or_insert(error);
-                    }
-                }
+                folded
+                    .map_err(|error| {
+                        self.failed.get_or_insert(error);
+                    })
+                    .ok()
             }
-            if let Some(error) = failed {
-                return Err(error);
-            }
-            Some((next, finished))
-        }
+        };
+        *part = Part::Closed(Closed {
+            recorded: recorded.finish(),
+            finished,
+        });
+        Ok(())
+    }
+}
+
+/// docs/engineering/shape.yaml, Engines
+struct Pass {
+    ran: Vec<Ran>,
+    recorded: Vec<Vec<u8>>,
+    finished: Option<(Inc, Vec<Written>)>,
+}
+
+fn pass(write: &Write, lent: &mut [Lent], finish: bool, moved: bool) -> Result<Pass, Error> {
+    let finishing = write.finishing.as_ref().filter(|_| finish);
+    let mut parts = Parts {
+        held: lent.iter_mut().map(Part::Lent).collect(),
+        finishing,
+        moved,
+        next: finishing.map_or_default(|finishing| finishing.next),
+        unloaded: None,
+        failed: None,
     };
+    let mut ran = Vec::with_capacity(write.records.len());
+    let applied = write.run(&mut parts, &mut ran);
+    let refused = ran.last().is_some_and(|ran| ran.refused.is_some());
+    // docs/spec/principles.yaml, Cost
+    for at in 0..parts.held.len() {
+        let closed = parts.close(at, applied.is_ok() && !refused && parts.unloaded.is_none());
+        if applied.is_ok() {
+            closed?;
+        }
+    }
+    applied?;
+    if let Some(error) = parts.unloaded {
+        return Err(error);
+    }
+    if !refused && let Some(error) = parts.failed {
+        return Err(error);
+    }
+    let (mut recorded, mut finished) = (Vec::new(), Vec::new());
+    for part in parts.held {
+        let Part::Closed(closed) = part else {
+            return Err(absent());
+        };
+        recorded.push(closed.recorded);
+        finished.extend(closed.finished);
+    }
     Ok(Pass {
         ran,
         recorded,
-        finished,
+        finished: finishing
+            .filter(|_| !refused)
+            .map(|_| (parts.next, finished)),
     })
 }
 
@@ -979,7 +1099,7 @@ pub(crate) fn write(kinds: Kinds, reader: &mut Reader<'_>, out: &mut Bytes) -> R
     let (write, mut lent) = Write::read(reader, kinds)?;
     let mut passed = pass(&write, &mut lent, true, write.finishing.is_none());
     let split = matches!(&passed, Ok(Pass { finished: Some((_, finished)), .. })
-        if finished.iter().zip(&lent).any(|(each, lent)| each.split(&lent.container.valued)));
+        if finished.iter().any(|each| each.split));
     if split && let Ok(passed) = &mut passed {
         passed.recorded = pass(&write, &mut lent, false, true)?.recorded;
     }
@@ -1024,11 +1144,13 @@ pub(crate) fn write(kinds: Kinds, reader: &mut Reader<'_>, out: &mut Bytes) -> R
     }
     out.bool(passed.finished.is_some());
     out.bool(split);
-    out.raw(&passed.recorded);
+    for recorded in passed.recorded {
+        out.raw(&recorded);
+    }
     if let Some((next, finished)) = passed.finished {
         out.u32(next);
         for each in finished {
-            each.write(out)?;
+            out.raw(&each.documents);
         }
     }
     Ok(())
