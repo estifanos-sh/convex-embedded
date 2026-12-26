@@ -9738,11 +9738,7 @@ impl Rooms {
                 && self.attached.iter().any(|made| {
                     made.unkept && record["args"]["token"] == format!("token-{}", made.key)
                 });
-            let crossed = record["message"].as_str().is_some_and(|message| {
-                message.ends_with("was written from a state its device no longer holds.")
-            }) && record["mutation"].as_str().is_some_and(|mutation| {
-                (0..DEVICES).any(|of| self.replayed.contains(&(of, mutation.to_owned())))
-            });
+            let crossed = self.crossed(record);
             let unshown = record["reason"] == UNKEYED && self.unshown(record)?;
             if !own && !forged && !unkept && !crossed && !unshown && record["planted"] != true {
                 self.failed.push((
@@ -11924,18 +11920,29 @@ impl Rooms {
         Ok(())
     }
 
+    /// Whether the deployment refused `record`, replayed across a reset, for writing an argument
+    /// its device no longer holds the base of (docs/spec/fields/base.yaml, Restart).
+    fn crossed(&self, record: &serde_json::Value) -> bool {
+        record["message"].as_str().is_some_and(|message| {
+            message.ends_with("was written from a state its device no longer holds.")
+        }) && record["mutation"].as_str().is_some_and(|mutation| {
+            (0..DEVICES).any(|of| self.replayed.contains(&(of, mutation.to_owned())))
+        })
+    }
+
     /// Each block one mark, or two devices' bold, wrote since the last quiet, its text still the
     /// text they painted, holds what the oracle computes from the acts alone (**marked**): bold
     /// over every scalar a set mark painted, or none left once cleared (docs/spec/fields/log.yaml,
     /// Valued, Rendered; docs/spec/fields/conflicts.yaml, Marks).
     fn marked(&mut self, blocks: &[serde_json::Value]) -> Result<(), String> {
         // A mark refused FORBIDDEN, its painter a viewer by the time it was pushed, painted
-        // nothing (docs/spec/principles.yaml, Authorization).
+        // nothing (docs/spec/principles.yaml, Authorization), nor did one carried across a reset
+        // ([`Self::crossed`]).
         let rejected = self.world.socket.rejected()?;
-        let forbidden: BTreeSet<String> = rejected
+        let unpainted: BTreeSet<String> = rejected
             .iter()
             .skip(std::mem::replace(&mut self.judged, rejected.len()))
-            .filter(|record| record["code"].as_str() == Some("FORBIDDEN"))
+            .filter(|record| record["code"].as_str() == Some("FORBIDDEN") || self.crossed(record))
             .filter_map(|record| record["mutation"].as_str().map(str::to_owned))
             .collect();
         let refused: BTreeSet<String> = self
@@ -11947,7 +11954,7 @@ impl Rooms {
                 record["path"].as_str() == Some("blocks:mark")
                     && record["mutation"]
                         .as_str()
-                        .is_some_and(|mutation| forbidden.contains(mutation))
+                        .is_some_and(|mutation| unpainted.contains(mutation))
             })
             .filter_map(|record| record["args"]["block"].as_str().map(str::to_owned))
             .collect();
