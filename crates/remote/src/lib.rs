@@ -263,6 +263,7 @@ pub(crate) fn pried(
                     argument: (forged.form == Forged::Held).then(|| forged.argument.clone()),
                     minted: Some((Vec::new(), held::Pair::default())),
                     emptied: false,
+                    astray: forged.form == Forged::Astray,
                 })
             })
             .collect()
@@ -276,19 +277,6 @@ pub(crate) fn prying(args: &value::Value) -> bool {
         argued
             .iter()
             .any(|forged| forged.form.held() && forged.marks(args))
-    })
-}
-
-/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/lineage.yaml, Aliased
-#[cfg(feature = "counters")]
-pub(crate) fn astray(table: &str, name: &str, held: &str) -> bool {
-    ARGUED.with_borrow(|argued| {
-        argued.iter().any(|forged| {
-            forged.form == Forged::Astray
-                && forged.table == table
-                && forged.field == name
-                && storage::reference(&forged.table, &forged.row_id, &forged.field) == held
-        })
     })
 }
 

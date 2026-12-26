@@ -168,6 +168,8 @@ impl PushEnvelope {
                     argument: entry.argument,
                     minted: None,
                     emptied: false,
+                    #[cfg(feature = "counters")]
+                    astray: false,
                 })
             })
             .collect::<RemoteResult<Vec<_>>>()?;
@@ -624,6 +626,9 @@ pub struct HeldEntry {
     pub emptied: bool,
     /// docs/spec/fields/log.yaml, Entrusted
     pub grant: Option<(String, i64)>,
+    /// docs/spec/runtime/dispatch.yaml, Harness
+    #[cfg(feature = "counters")]
+    pub astray: bool,
 }
 
 /// docs/spec/sync/push.yaml, Sent
@@ -637,11 +642,7 @@ impl HeldEntry {
             Json::Owned(Value::Float64(Number::encode(self.counter))),
         ));
         #[cfg(feature = "counters")]
-        let named = if crate::astray(&self.table, &self.name, &self.held) {
-            ""
-        } else {
-            self.name.as_str()
-        };
+        let named = if self.astray { "" } else { self.name.as_str() };
         #[cfg(not(feature = "counters"))]
         let named = self.name.as_str();
         entry.push((
