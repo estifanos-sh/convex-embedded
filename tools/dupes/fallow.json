@@ -31,7 +31,7 @@
     "packages/embedded/src/component/sequenced/fragment.ts:62-67|packages/embedded/src/component/sequenced/keyed.ts:29-34",
     "demos/notes/web/src/new-space.tsx:173-179|demos/notes/web/src/new-space.tsx:86-92",
     "packages/embedded/src/runtime/globals/fetch/request.ts:235-258|packages/embedded/src/runtime/globals/fetch/response.ts:147-170",
-    "demos/notes/convex/pages.ts:556-559|demos/notes/convex/spaces.ts:177-182",
+    "demos/notes/convex/pages.ts:556-559|demos/notes/convex/spaces.ts:178-183",
     "tools/contract/kotlin.ts:329-333|tools/contract/swift.ts:370-375",
     "packages/embedded/src/native/blobs.ts:29-38|packages/embedded/src/storage/blobs.ts:30-39",
     "demos/notes/tui/src/note.tsx:148-152|demos/notes/tui/src/note.tsx:83-87",

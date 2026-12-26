@@ -398,11 +398,15 @@ function Connection(props: { space: Space | undefined }): ReactNode {
   );
 }
 
-/** Seats the caller in the open space where `get` answers them unseated (`spaces.ts`, `seat`). */
+/**
+ * Seats the caller in the open space where `get` answers them unseated and this device's keys are
+ * unlocked (`spaces.ts`, `seat`).
+ */
 function SeatSpace(props: { id: Id<"spaces">; report: (error: unknown) => void }): ReactNode {
   const { id, report } = props;
   const got = useQuery(api.spaces.get, { id });
-  const unseated = got?.seated === false ? got.space._id : undefined;
+  const unlocked = decodeLock(useQuery(state, {})).kind === "unlocked";
+  const unseated = unlocked && got?.seated === false ? got.space._id : undefined;
   useEffect(() => {
     if (unseated !== undefined) client.mutation(api.spaces.seat, { space: unseated }).catch(report);
   }, [unseated, report]);
