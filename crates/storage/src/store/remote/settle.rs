@@ -91,7 +91,7 @@ impl Txn<'_> {
             RemoteSettlementOutcome::Applied { ids, dropped, .. } => (
                 ids.iter()
                     .filter(|mapping| {
-                        mapping.table != super::super::revision::REVISIONS
+                        mapping.table != crate::types::REVISIONS
                             && value::Minted::decode(&mapping.local_document_id)
                                 .is_some_and(|minted| minted.table == mapping.table)
                     })
@@ -340,7 +340,7 @@ impl Txn<'_> {
         let mut committed = Vec::new();
         for viewed in &envelope.after_images {
             let (table, row_id) = viewed.row();
-            if table == super::super::revision::REVISIONS
+            if table == crate::types::REVISIONS
                 || carried.contains_key(&(table, row_id))
                 || unmade.contains(&(table, row_id))
             {

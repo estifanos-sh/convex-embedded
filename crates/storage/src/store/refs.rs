@@ -84,7 +84,7 @@ impl Txn<'_> {
                 StorageError::undecoded("a batch's document", refusal.to_string())
             };
             // docs/spec/principles.yaml, Cost
-            if write.table == super::revision::REVISIONS
+            if write.table == crate::types::REVISIONS
                 && let Some((_, value)) = value::Entries::new(&write.data)
                     .map_err(undecoded)?
                     .find(|(name, _)| *name == "value")
@@ -154,13 +154,13 @@ impl Txn<'_> {
         for run in batch.doc_writes.chunk_by(|a, b| a.table == b.table) {
             let Some(first) = run.first() else { continue };
             let runtime = self.store().runtime(&first.table)?;
-            let revisions = first.table == super::revision::REVISIONS;
+            let revisions = first.table == crate::types::REVISIONS;
             if runtime.walk.is_none() && !revisions {
                 continue;
             }
             for write in run {
                 let mut unnamed = Vec::new();
-                let note: &mut crate::store::walk::Bind<'_> = &mut |tables, id| {
+                let note: &mut crate::walk::Bind<'_> = &mut |tables, id| {
                     let named = match kept.unnamed(id, tables) {
                         Some(unnamed) => unnamed.to_vec(),
                         None => match self.local_sought(tables, id, Alias::Derive)? {
@@ -251,10 +251,10 @@ impl Txn<'_> {
             self.refs_renamed(
                 named,
                 &|runtime, fields| {
-                    let bind: &mut crate::store::walk::Bind<'_> = &mut |tables, id| {
+                    let bind: &mut crate::walk::Bind<'_> = &mut |tables, id| {
                         Ok((id == hosted && tables.contains(&table)).then(|| minted.clone()))
                     };
-                    if runtime.def.name == super::revision::REVISIONS {
+                    if runtime.def.name == crate::types::REVISIONS {
                         return self.rev_rewrite(fields, bind);
                     }
                     (runtime.walk.as_ref()).map_or(Ok(false), |walk| walk.rewrite(fields, bind))
@@ -262,7 +262,7 @@ impl Txn<'_> {
                 &mut rows,
             )?;
             // docs/spec/mutations/revisions.yaml, Refused
-            if (rows.iter()).any(|row| row.table == super::revision::REVISIONS) {
+            if (rows.iter()).any(|row| row.table == crate::types::REVISIONS) {
                 self.refs_carded([hosted, minted], &mut rows)?;
             }
         }
@@ -280,7 +280,7 @@ impl Txn<'_> {
         let written = batch.doc_writes.iter().map(|write| &write.id);
         rows.extend(
             (written.chain(batch.deletes.iter().map(|delete| &delete.id))).map(|id| RowKey {
-                table: super::revision::REVISIONS.to_owned(),
+                table: crate::types::REVISIONS.to_owned(),
                 document_id: id.clone(),
             }),
         );
@@ -458,7 +458,7 @@ fn held_renamed(
     rename: &dyn Fn(&mut Value) -> bool,
 ) -> Result<bool, value::Refusal> {
     let mut changed = rename(fields);
-    if table == super::revision::REVISIONS
+    if table == crate::types::REVISIONS
         && let Some(Value::Bytes(bytes)) = fields.get_mut("value")
     {
         let mut held = Value::decode(bytes)?;

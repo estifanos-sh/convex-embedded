@@ -4,8 +4,6 @@ use sequence::Kind;
 
 use super::batch::BatchRows;
 use super::fields::entry_at;
-use super::revision::REVISIONS;
-use super::walk::Walk;
 use super::{
     Arc, ColValue, CommitOptions, CommitResult, CommitSource, DEFAULT_READ_PAGE, DocWrite,
     EmbeddedStore, FxHashMap, FxHashSet, Ident, Page, READ_CAP, ReadSpec, StorageError, TableDef,
@@ -16,9 +14,11 @@ use crate::fields::Kinds;
 use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
 use crate::objects::Objects;
 use crate::outbox::ItemRecord;
+use crate::types::REVISIONS;
 use crate::types::{
     Bound, CommitChanges, CommitKept, IdMap, IdMappingContent, RowKey, TablePlacement,
 };
+use crate::walk::Walk;
 use std::collections::BTreeMap;
 
 /// docs/spec/principles.yaml, Explicit
@@ -571,7 +571,7 @@ impl Txn<'_> {
     ) -> Result<Option<(Vec<u8>, usize)>, StorageError> {
         let runtime = self.store().runtime(table)?;
         let data = &runtime.layout.data;
-        let mut measure = super::walk::Measure::new(runtime.walk.as_deref());
+        let mut measure = crate::walk::Measure::new(runtime.walk.as_deref());
         let mut row = None;
         self.documents(&runtime, |documents| {
             documents.visit(&mut std::iter::once(id), &mut |id, creation_time, bytes| {

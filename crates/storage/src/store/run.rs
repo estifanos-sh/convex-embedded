@@ -1010,8 +1010,8 @@ impl Txn<'_> {
     /// docs/spec/runtime/limits/documents.yaml, Measured
     pub(super) fn weigh<'w>(
         &self,
-        measure: &mut super::walk::Measure<'w>,
-        ids: &[super::walk::Named<'w>],
+        measure: &mut crate::walk::Measure<'w>,
+        ids: &[crate::walk::Named<'w>],
     ) -> Result<usize, StorageError> {
         for table in measure.unknown(ids) {
             measure.learn(table, self.hosted_length(table)?);
@@ -1021,7 +1021,7 @@ impl Txn<'_> {
 
     /// docs/spec/runtime/limits/documents.yaml, Measured
     fn measured(&self, target: &Target<'_>, fields: &Object) -> Result<usize, StorageError> {
-        let mut measure = super::walk::Measure::new(target.runtime.walk.as_deref());
+        let mut measure = crate::walk::Measure::new(target.runtime.walk.as_deref());
         let ids = measure.object(fields);
         Ok(DocumentSize::fields(fields, target.hosted) - self.weigh(&mut measure, &ids)?)
     }
@@ -1031,7 +1031,7 @@ impl Txn<'_> {
         if target.runtime.def.placement != TablePlacement::Replicated {
             return Ok(0);
         }
-        let (ids, numbered) = super::walk::Measure::new(target.runtime.walk.as_deref()).plain(
+        let (ids, numbered) = crate::walk::Measure::new(target.runtime.walk.as_deref()).plain(
             fields,
             &target.runtime.merged,
             target.room.audience,
@@ -1092,7 +1092,7 @@ impl Txn<'_> {
         let run = run.as_mut().ok_or_else(no_run)?;
         let hosted = self.run_hosted(run, &runtime.def)?;
         let data = &runtime.layout.data;
-        let mut measure = super::walk::Measure::new(runtime.walk.as_deref());
+        let mut measure = crate::walk::Measure::new(runtime.walk.as_deref());
         let (row, size) = if let Some(touched) = run.touched(table, id) {
             let Change::Written(write) = &touched.change else {
                 return Ok(None);

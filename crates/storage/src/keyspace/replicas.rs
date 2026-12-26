@@ -3,7 +3,7 @@
 use super::Keys;
 use super::table::Table;
 use crate::error::StorageError;
-use crate::store::replica::view::Replica;
+use crate::types::Replica;
 
 /// docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Fresh, Sealed
 #[derive(Clone, Debug, PartialEq, Eq)]

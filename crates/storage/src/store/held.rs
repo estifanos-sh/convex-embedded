@@ -102,6 +102,15 @@ pub struct Rejected {
 // docs/spec/mutations/revisions.yaml, AfterImage
 pub(crate) type CutImages = rustc_hash::FxHashMap<String, Vec<((String, String, String), Value)>>;
 
+/// docs/spec/fields/log.yaml, Prepared
+pub trait RemoteVerdicts {
+    fn names(&mut self) -> Vec<String>;
+    fn answer(
+        &mut self,
+        holds: &mut Holds,
+    ) -> Result<(std::collections::BTreeSet<String>, Vec<Rejected>), StorageError>;
+}
+
 /// docs/spec/fields/held.yaml, Unborn
 #[derive(Debug, Default)]
 pub struct Passed {
@@ -1419,7 +1428,7 @@ impl Txn<'_> {
     /// docs/spec/fields/log.yaml, Prepared
     pub(crate) fn held_verdicts(
         &self,
-        verdicts: &mut dyn crate::types::RemoteVerdicts,
+        verdicts: &mut dyn RemoteVerdicts,
     ) -> Result<Written, StorageError> {
         let names = verdicts.names();
         self.held_pass(&names, Pass::Untaken, &mut |holds| {

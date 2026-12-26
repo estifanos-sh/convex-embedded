@@ -175,7 +175,7 @@ pub(crate) enum Origin {
     /// docs/spec/mutations/scheduler.yaml, Allocated
     PushAllocated(Vec<super::ScheduledJob>),
     /// docs/spec/storage/outbox.md, Seals
-    PushSeals(crate::outbox::Seals),
+    PushSeals(crate::types::Seals),
     /// docs/spec/storage/outbox.md, Parked, Crossed
     PushLaid(crate::Waited),
     /// docs/spec/storage/outbox.md, Rejected
@@ -442,7 +442,7 @@ impl Origin {
             OriginKind::PushAllocated => Self::PushAllocated(allocated_jobs(&mut values)?),
             OriginKind::PushSeals => {
                 let mut input = value::Reader::new(values.bytes()?);
-                let seals = crate::outbox::Seals::read(&mut input).map_err(|_| unframed())?;
+                let seals = crate::types::Seals::read(&mut input).map_err(|_| unframed())?;
                 input.finish().map_err(|_| unframed())?;
                 Self::PushSeals(seals)
             }

@@ -5,7 +5,7 @@ use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::store::{REVISIONS, SETTLED};
+use crate::types::{REVISIONS, SETTLED};
 use crate::types::{RevKey, RevLifecycle, RevState, RowChangeOp, RowKey};
 
 #[derive(Clone, Debug)]

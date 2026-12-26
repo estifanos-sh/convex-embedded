@@ -126,7 +126,7 @@ pub struct CommitPush {
     /// docs/spec/fields/sealed.yaml, Image
     pub(crate) sealed: Vec<SealedImage>,
     /// docs/spec/storage/outbox.md, Seals
-    pub(crate) seals: crate::outbox::Seals,
+    pub(crate) seals: crate::types::Seals,
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) parked: bool,
     /// docs/spec/storage/outbox.md, Claim, Reconcile
@@ -139,11 +139,11 @@ pub struct CommitPush {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Under {
     Current,
-    Claimed(crate::outbox::Claim),
+    Claimed(crate::types::Claim),
 }
 
 impl Under {
-    pub(crate) const fn claim(&self) -> Option<&crate::outbox::Claim> {
+    pub(crate) const fn claim(&self) -> Option<&crate::types::Claim> {
         match self {
             Self::Current => None,
             Self::Claimed(claim) => Some(claim),
@@ -231,3 +231,42 @@ impl MutationStatus {
 }
 
 pub type Digest = value::Digest;
+
+/// docs/spec/storage/outbox.md, Claim
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub root: [u8; 16],
+    pub writer: [u8; 16],
+    /// docs/spec/fields/ids.yaml, Owner
+    pub key: Option<[u8; 32]>,
+    pub counter: u64,
+    /// docs/spec/mutations/admission.yaml, Clock
+    pub clock: i64,
+    pub minted: i64,
+    /// docs/spec/storage/outbox.md, Claim
+    pub time: i64,
+}
+
+impl Claim {
+    pub(crate) fn write(&self, out: &mut value::Writer) {
+        out.raw(&self.root);
+        out.raw(&self.writer);
+        out.option(self.key.as_ref(), &mut |out, key| out.raw(key));
+        out.u64(self.counter);
+        out.i64(self.clock);
+        out.i64(self.minted);
+        out.i64(self.time);
+    }
+
+    pub(crate) fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        Ok(Self {
+            root: input.array()?,
+            writer: input.array()?,
+            key: input.option(&mut |input| input.array())?,
+            counter: input.u64()?,
+            clock: input.i64()?,
+            minted: input.i64()?,
+            time: input.i64()?,
+        })
+    }
+}

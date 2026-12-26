@@ -281,7 +281,7 @@ impl Txn<'_> {
         let mut delivered = FxHashSet::default();
         for fresh in records {
             let (mut record, matched) = fresh?;
-            if record.table == super::super::revision::REVISIONS {
+            if record.table == crate::types::REVISIONS {
                 self.rev_pulled(&mut record)?;
             }
             let unmapped = matches!(&matched, Match::Found(found) if found.mapping.is_none());
@@ -327,7 +327,7 @@ impl Txn<'_> {
             for stale_id in &stale_document_ids {
                 self.detach_stale_projection_document(&record, stale_id, &mut reroots)?;
             }
-            if record.table == super::super::revision::REVISIONS {
+            if record.table == crate::types::REVISIONS {
                 self.id_filed(unfiled.take())?;
                 if self.rev_beneath(&record, &local_id, existing.as_ref())? {
                     continue;

@@ -272,11 +272,13 @@ pub use store::archived_nested;
 pub use store::deployment::Epoch;
 pub use store::fields::view::Fields;
 pub use store::file::view::{CHUNK_BYTES, CHUNK_ROOM, FileBody};
+pub use store::held::RemoteVerdicts;
 pub use store::outbox::{
     Batch, CutFrames, Held, Maker, Opened, Quotes, Replayed, Requeued, Waited, Witness,
 };
-pub use store::replica::view::{Replica, ReplicaName, Rotated};
-pub use store::walk;
+pub use store::replica::view::Rotated;
+pub use types::{Replica, ReplicaName};
+pub mod walk;
 pub use store::{
     Archived, Builds, Built, Documents, EmbeddedStore, FieldAt, HeldPlace, Holds, LeftHeld,
     MaintenanceStep, Moved, Named, Namers, Passed, PlacedHeld, Rejected, Rendered, Retaken, SEALED,
@@ -296,13 +298,13 @@ pub use types::{
     RemoteFileState, RemoteHeldPage, RemoteHeldWrite, RemoteIdMap, RemoteMember, RemotePageAttempt,
     RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
     RemotePrint, RemoteRevisionMap, RemoteRowTarget, RemoteScheduleMap, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, RemoteVerdicts, ResultEntry, ResultParts,
-    ResultRow, ResultSince, RetainedRevision, RowChangeOp, RowHead, RowKey, RunCall, RunChange,
-    RunEffects, RunFinish, RunFinished, RunMerged, RunPush, RunPushed, RunRoom, RunRow, RunStart,
-    RunStarted, RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, SealedImage, SearchHit, SearchRanked, SearchRow, SearchSpec,
-    ServedFile, SettledRows, StoreContract, StoreSchema, TableDef, TablePlacement, Unreturned,
-    UploadClaim, UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, VectorHit,
-    VectorIndexDef, VectorSpec, Walk, WriteBatch, Writes,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, ResultParts, ResultRow,
+    ResultSince, RetainedRevision, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects,
+    RunFinish, RunFinished, RunMerged, RunPush, RunPushed, RunRoom, RunRow, RunStart, RunStarted,
+    RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob,
+    ScheduledState, SealedImage, SearchHit, SearchRanked, SearchRow, SearchSpec, ServedFile,
+    SettledRows, StoreContract, StoreSchema, TableDef, TablePlacement, Unreturned, UploadClaim,
+    UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, VectorHit, VectorIndexDef,
+    VectorSpec, Walk, WriteBatch, Writes,
 };
 pub use value::Value;

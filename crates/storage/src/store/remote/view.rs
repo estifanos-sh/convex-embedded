@@ -1,3 +1,4 @@
+use crate::store::held::RemoteVerdicts;
 use std::ops::Bound;
 
 use crate::store::codec::push_seq;
@@ -10,9 +11,7 @@ use crate::store::{
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, RemoteWork,
     RowHead, StorageError, Txn, Written,
 };
-use crate::types::{
-    Attempt, HeldWritten, Membership, Origin, OriginKind, RemoteHeldWrite, RemoteVerdicts,
-};
+use crate::types::{Attempt, HeldWritten, Membership, Origin, OriginKind, RemoteHeldWrite};
 
 fn unwritten() -> RemotePageWriteResult {
     RemotePageWriteResult {
@@ -271,14 +270,14 @@ impl Envelope<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Seals
-    pub fn seals(&self, mutation_id: &str) -> Result<Vec<crate::outbox::SealEntry>, StorageError> {
+    pub fn seals(&self, mutation_id: &str) -> Result<Vec<crate::types::SealEntry>, StorageError> {
         self.store
             .read(|txn| Ok(txn.queued_seals(mutation_id)?.entries))
     }
 
     /// docs/spec/storage/outbox.md, Seals
     #[cfg(feature = "counters")]
-    pub fn seals_kept(&self, mutation_id: &str) -> Result<crate::outbox::Seals, StorageError> {
+    pub fn seals_kept(&self, mutation_id: &str) -> Result<crate::types::Seals, StorageError> {
         self.store.read(|txn| txn.queued_seals(mutation_id))
     }
 
@@ -997,7 +996,7 @@ impl Settled<'_> {
                 let mut newest = None;
                 for table in tables {
                     newest = newest.max(keys.settled_newest(&identity, table)?);
-                    if *table == crate::store::REVISIONS {
+                    if *table == crate::types::REVISIONS {
                         newest = newest.max(keys.dirty_committed_last(&identity)?);
                     }
                 }
@@ -1032,7 +1031,7 @@ impl Settled<'_> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver.keys(&mut |keys| {
-                if table == crate::store::REVISIONS {
+                if table == crate::types::REVISIONS {
                     return Ok(keys.dirty_newest(&identity, table)?.is_some());
                 }
                 keys.dirty_in(&identity, table)

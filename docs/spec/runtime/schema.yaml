@@ -146,7 +146,7 @@ Walked:
   rule: >-
     Where a validator types `v.id`, and the tables each such position may name, is compiled once per
     validator, a union's members folding into one shape; a value's ids are walked by that compile,
-    in path order, on the device (`crates/storage/src/store/walk.rs`) and the deployment alike
+    in path order, on the device (`crates/storage/src/walk.rs`) and the deployment alike
     (fields/lineage.yaml, Row).
   from: [Exported, fields/lineage.Row]
 

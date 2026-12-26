@@ -7,18 +7,12 @@ use std::cell::OnceCell;
 use crate::data::{Fields, at_path, put_path};
 use crate::push::PushView;
 use crate::push::{Image, Push};
-use crate::types::{Bound, ColValue};
-
-/// docs/spec/sync/retention.yaml, Revisions
-pub const REVISIONS: &str = "__e_revisions";
+use crate::types::{Bound, ColValue, REVISIONS, SETTLED};
 
 /// docs/spec/mutations/revisions.yaml, Own
 pub(super) fn devices_own(origin: Option<&str>) -> bool {
     matches!(origin, Some("rejected" | "replaced" | "unseen"))
 }
-
-/// docs/spec/sync/pages.yaml, Applied
-pub(crate) const SETTLED: i64 = 0;
 
 /// docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Laid, Delivered
 fn delivered(args: value::Value) -> value::Value {
@@ -650,7 +644,7 @@ impl Txn<'_> {
     pub(super) fn rev_rewrite(
         &self,
         fields: &mut value::Value,
-        bind: &mut super::walk::Bind<'_>,
+        bind: &mut crate::walk::Bind<'_>,
     ) -> Result<bool, StorageError> {
         let Some(table) = fields.get("table").and_then(value::Value::as_str) else {
             return Ok(false);
@@ -689,7 +683,7 @@ impl Txn<'_> {
     pub(super) fn rev_rebound(
         &self,
         row: &[u8],
-        bind: &mut super::walk::Bind<'_>,
+        bind: &mut crate::walk::Bind<'_>,
     ) -> Result<(), StorageError> {
         let unread = |refusal: value::Refusal| StorageError::unread("a revision", &refusal);
         let entries = value::Entries::new(row).map_err(unread)?;

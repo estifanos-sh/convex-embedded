@@ -7,7 +7,7 @@ use value::Value;
 use super::{CommitOptions, CommitSource};
 use crate::StorageError;
 use crate::keyspace::documents::Layout;
-use crate::store::walk::Walk;
+use crate::walk::Walk;
 
 /// docs/spec/storage/layout.md, Tagged
 #[derive(Debug, Clone, PartialEq)]

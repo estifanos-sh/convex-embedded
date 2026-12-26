@@ -11,7 +11,7 @@ use super::frame::id_read;
 #[cfg(feature = "counters")]
 use super::frame::sealed_read;
 #[cfg(feature = "counters")]
-use super::seals::Seals;
+use crate::types::Seals;
 #[cfg(feature = "counters")]
 use value::Value;
 

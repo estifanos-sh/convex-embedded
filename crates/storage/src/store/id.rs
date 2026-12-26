@@ -445,7 +445,7 @@ impl Txn<'_> {
         };
         let runtime = self.store().runtime(&record.table)?;
         let now = record.received_time;
-        if record.table == super::revision::REVISIONS {
+        if record.table == crate::types::REVISIONS {
             let undecoded = |refusal: value::Refusal| {
                 StorageError::undecoded("a pulled revision", refusal.to_string())
             };

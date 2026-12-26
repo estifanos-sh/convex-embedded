@@ -134,7 +134,7 @@ pub struct RunPushed {
     /// docs/spec/fields/sealed.yaml, Image
     pub sealed: Vec<super::SealedImage>,
     /// docs/spec/storage/outbox.md, Seals
-    pub seals: crate::outbox::Seals,
+    pub seals: crate::types::Seals,
     /// docs/spec/fields/sealed.yaml, Call
     pub args: Option<value::Value>,
 }

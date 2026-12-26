@@ -151,7 +151,7 @@ impl Txn<'_> {
     pub(in super::super) fn outbox_reclaimed(
         &self,
         id: &str,
-        claim: crate::outbox::Claim,
+        claim: crate::types::Claim,
     ) -> Result<(), StorageError> {
         let Some(mut call) = self.driver.outbox_read(&mut |outbox| outbox.read(id))? else {
             return Ok(());
@@ -249,7 +249,7 @@ impl Txn<'_> {
     fn queued_keep(
         &self,
         seq: i64,
-        add: impl FnOnce(&mut crate::outbox::Seals) -> bool,
+        add: impl FnOnce(&mut crate::types::Seals) -> bool,
     ) -> Result<(), StorageError> {
         let Some(id) = self.push_after(std::ops::Bound::Excluded(seq - 1))? else {
             return Ok(());
@@ -321,7 +321,7 @@ impl Txn<'_> {
         }
         self.queued_push_held_write(mutation_id, &push)?;
         // docs/spec/storage/outbox.md, Seals
-        let handed = crate::outbox::Seals {
+        let handed = crate::types::Seals {
             entries: Vec::new(),
             ..self.queued_seals(mutation_id)?
         };
@@ -375,12 +375,12 @@ impl Txn<'_> {
             Option<crate::keyspace::replicas::ReplicaRecord>,
         ),
         based: bool,
-        (sealed, seals): (&[crate::types::SealedImage], &crate::outbox::Seals),
+        (sealed, seals): (&[crate::types::SealedImage], &crate::types::Seals),
     ) -> Result<crate::outbox::Frame, StorageError> {
         let args = self.hosted_value(&push.args)?;
         let replica = self.replica_held(replica)?;
         let writer = replica.writer_of(push.commit_seq);
-        let claim = crate::outbox::Claim {
+        let claim = crate::types::Claim {
             root: replica.root,
             writer: writer.id,
             key: writer.key,
@@ -416,7 +416,7 @@ impl Txn<'_> {
             super::super::FxHashMap::default();
         for (at, image) in push.after_images.iter().enumerate() {
             let (table, row_id) = image.row();
-            if table == super::super::revision::REVISIONS {
+            if table == crate::types::REVISIONS {
                 continue;
             }
             let inserted = minted.contains(&(table, row_id));
@@ -504,7 +504,7 @@ impl Txn<'_> {
         let Some(Image::Value { table, row_id, .. }) = push.after_images.get(at) else {
             return Ok(None);
         };
-        if table == super::super::revision::REVISIONS {
+        if table == crate::types::REVISIONS {
             return Ok(None);
         }
         self.hosted_bind(table, &mut base)?;
@@ -603,7 +603,7 @@ impl Txn<'_> {
             &[],
             &[],
             &crate::outbox::Allocated::default(),
-            &crate::outbox::Seals::default(),
+            &crate::types::Seals::default(),
             outcome,
         ))
     }
@@ -629,7 +629,7 @@ impl Txn<'_> {
     pub(in super::super) fn forward_next(
         &self,
         mutation_id: &str,
-        replica: crate::store::replica::view::Replica,
+        replica: crate::types::Replica,
     ) -> Result<Option<u64>, StorageError> {
         let Some(crate::types::Origin::PushForwarded(crate::types::Forwarded { barrier })) =
             self.queued_origin(OriginKind::PushForwarded, mutation_id.as_bytes())?
@@ -1172,8 +1172,8 @@ impl Txn<'_> {
         &self,
         push: &Push,
         sealed: &[crate::types::SealedImage],
-        mut seals: crate::outbox::Seals,
-    ) -> Result<crate::outbox::Seals, StorageError> {
+        mut seals: crate::types::Seals,
+    ) -> Result<crate::types::Seals, StorageError> {
         // docs/spec/principles.yaml, Cost
         if handles(&push.args, sealed, &[]).is_empty() && pushed_files(push).is_empty() {
             return Ok(seals);
@@ -1201,10 +1201,10 @@ impl Txn<'_> {
     pub(crate) fn queued_seals(
         &self,
         mutation_id: &str,
-    ) -> Result<crate::outbox::Seals, StorageError> {
+    ) -> Result<crate::types::Seals, StorageError> {
         match self.queued_origin(OriginKind::PushSeals, mutation_id.as_bytes())? {
             Some(crate::types::Origin::PushSeals(seals)) => Ok(seals),
-            _ => Ok(crate::outbox::Seals::default()),
+            _ => Ok(crate::types::Seals::default()),
         }
     }
 
@@ -1329,7 +1329,7 @@ fn owing<'a>(
 }
 
 /// docs/spec/storage/outbox.md, Seals
-fn carry(seals: &mut crate::outbox::Seals, proposed: &crate::KeyringProposed) -> bool {
+fn carry(seals: &mut crate::types::Seals, proposed: &crate::KeyringProposed) -> bool {
     if seals
         .entries
         .iter()
@@ -1340,7 +1340,7 @@ fn carry(seals: &mut crate::outbox::Seals, proposed: &crate::KeyringProposed) ->
     let calls = proposed.staged.iter().chain([&proposed.append]);
     seals
         .entries
-        .extend(calls.map(|bytes| crate::outbox::SealEntry {
+        .extend(calls.map(|bytes| crate::types::SealEntry {
             root: proposed.root,
             bytes: bytes.clone(),
         }));

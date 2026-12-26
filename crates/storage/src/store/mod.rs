@@ -78,8 +78,8 @@ mod txn;
 pub(crate) mod upload;
 mod vector;
 pub(crate) mod wal;
-pub mod walk;
 
+pub use crate::types::REVISIONS;
 pub use documents::view::{Builds, Built, Documents};
 pub use held::{LeftHeld, PlacedHeld, Rendered};
 pub use maintenance::MaintenanceStep;
@@ -87,11 +87,10 @@ pub use migration::target::Target;
 pub use receivers::FieldAt;
 #[cfg(feature = "counters")]
 pub use records::Samples;
-pub(crate) use revision::SETTLED;
+pub use revision::CALLED;
 #[cfg(feature = "counters")]
 pub use revision::archived_nested;
 use revision::devices_own;
-pub use revision::{CALLED, REVISIONS};
 pub(crate) use txn::Txn;
 
 #[cfg(not(target_arch = "wasm32"))]

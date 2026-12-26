@@ -540,7 +540,7 @@ impl EmbeddedStore {
         self.def(table)
     }
 
-    pub fn walk(&self, table: &str) -> Result<Option<Arc<super::walk::Walk>>, StorageError> {
+    pub fn walk(&self, table: &str) -> Result<Option<Arc<crate::walk::Walk>>, StorageError> {
         self.runtime(table)
             .map(|runtime| runtime.walk.as_ref().map(Arc::clone))
     }

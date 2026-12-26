@@ -5,7 +5,7 @@ use std::ops::Bound;
 
 use sequence::Writer;
 
-use crate::store::replica::view::Replica;
+use crate::types::Replica;
 
 use crate::keyspace::counts::Count;
 use crate::keyspace::fields::Place;
@@ -303,7 +303,7 @@ impl Txn<'_> {
             // docs/spec/storage/outbox.md, Claim
             for queued in self.fields_queued()? {
                 if let Some(push) = self.queued_push_held(&queued)? {
-                    let claim = crate::outbox::Claim {
+                    let claim = crate::types::Claim {
                         root: replica.root,
                         writer: id,
                         key,
@@ -331,7 +331,7 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Reconcile; docs/spec/sync/reclaim.yaml, Fresh
-    pub(super) fn replica_claims(&self, claim: &crate::outbox::Claim) -> Result<(), StorageError> {
+    pub(super) fn replica_claims(&self, claim: &crate::types::Claim) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         let mut replica = self.ensure_replica_for_identity(&identity, false)?;
         if replica.root == claim.root {
@@ -352,7 +352,7 @@ impl Txn<'_> {
     /// docs/spec/storage/outbox.md, Reconcile; docs/spec/sync/reclaim.yaml, Fresh
     pub(super) fn replica_replayed(
         &self,
-        claim: &crate::outbox::Claim,
+        claim: &crate::types::Claim,
         commit_seq: i64,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();

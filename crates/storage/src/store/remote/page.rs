@@ -6,9 +6,9 @@ use crate::keyspace::memberships::PageNames;
 use crate::types::{HeldRow, Membership, RecordOrder, RowKey};
 use std::borrow::Cow;
 
-use super::super::revision::REVISIONS;
 use super::adopt::{Delivered, Fresh, Match};
 use super::{Deletion, Ids, Located, Membered, PartsDisclosure, Resolved, ResultDisclosure, Stood};
+use crate::types::REVISIONS;
 
 /// docs/spec/sync/pages.yaml, Unchanged
 #[derive(Default)]

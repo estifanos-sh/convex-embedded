@@ -249,7 +249,7 @@ impl Txn<'_> {
         };
         let Some(head) = self.remote_doc_read(table, local_id)? else {
             // docs/spec/mutations/revisions.yaml, Refused
-            if table != super::revision::REVISIONS {
+            if table != crate::types::REVISIONS {
                 return Ok(());
             }
             let Some(row) = self.doc_image(table, local_id)? else {
@@ -1116,7 +1116,7 @@ pub(crate) fn captured(txn: &Txn<'_>) -> Result<usize, StorageError> {
             usize::MAX,
         )
     })?;
-    let revisions = origin_key(&[super::revision::REVISIONS.as_bytes()]);
+    let revisions = origin_key(&[crate::types::REVISIONS.as_bytes()]);
     let mut captured = 0;
     for record in records.iter().filter(|record| {
         record.identity_key == *identity

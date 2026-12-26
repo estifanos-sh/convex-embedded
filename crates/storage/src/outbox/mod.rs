@@ -33,9 +33,12 @@ mod record;
 mod rejoin;
 mod rename;
 mod scan;
-mod seals;
 mod sync;
 
+pub use crate::types::Claim;
+pub use crate::types::SealEntry;
+pub use crate::types::Seals;
+pub use crate::types::Secret;
 #[cfg(feature = "counters")]
 pub use anatomy::Anatomy;
 #[cfg(feature = "counters")]
@@ -81,7 +84,6 @@ use file::Shut;
 use file::Taken;
 pub use frame::Allocated;
 pub use frame::Carried;
-pub use frame::Claim;
 pub use frame::Forward;
 pub use frame::Frame;
 pub use frame::Outcome;
@@ -105,9 +107,6 @@ pub use record::Kept;
 pub use record::Receipt;
 pub use record::Run;
 use rejoin::Rejoin;
-pub use seals::SealEntry;
-pub use seals::Seals;
-pub use seals::Secret;
 
 use crate::error::StorageError;
 use lsm::Cipher;

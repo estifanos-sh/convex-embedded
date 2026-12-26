@@ -213,7 +213,7 @@ impl Txn<'_> {
         edits: Vec<FieldWrite>,
         (client, claim): (
             Option<(crate::Handed, &Value)>,
-            Option<&crate::outbox::Claim>,
+            Option<&crate::types::Claim>,
         ),
     ) -> Result<Authored, StorageError> {
         let identity = self.fields_identity();

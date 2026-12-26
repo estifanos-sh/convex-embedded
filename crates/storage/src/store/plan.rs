@@ -232,7 +232,7 @@ struct Walk<'p> {
     after: Option<Vec<ColValue>>,
     after_at: Option<usize>,
     last: Option<Place>,
-    measure: super::walk::Measure<'p>,
+    measure: crate::walk::Measure<'p>,
     unresolved: Unresolved<'p>,
 }
 
@@ -240,7 +240,7 @@ impl<'p> Walk<'p> {
     fn new(
         plan: &'p Plan,
         staging: Option<Buffered<'p>>,
-        measure: super::walk::Measure<'p>,
+        measure: crate::walk::Measure<'p>,
     ) -> Self {
         Self {
             plan,
@@ -437,7 +437,7 @@ impl Txn<'_> {
             },
             None => None,
         };
-        let measure = super::walk::Measure::new(runtime.walk.as_deref());
+        let measure = crate::walk::Measure::new(runtime.walk.as_deref());
         let mut walk = Walk::new(plan, staging, measure);
         let mut chunk = plan.take.clamp(1, DEFAULT_READ_PAGE);
         let mut kept: Vec<Found> = Vec::new();

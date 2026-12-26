@@ -498,7 +498,7 @@ impl Keys<'_> {
         &self,
         principal: &str,
         handles: &BTreeSet<String>,
-    ) -> Result<Vec<crate::outbox::SealEntry>, StorageError> {
+    ) -> Result<Vec<crate::types::SealEntry>, StorageError> {
         let mut unsent = Vec::new();
         for handle in handles {
             let prefix = self.keyrings(UNSENT, principal).fixed(handle_of(handle)?);
@@ -530,7 +530,7 @@ impl Keys<'_> {
                     kept.staged
                         .into_iter()
                         .chain([kept.append])
-                        .map(|bytes| crate::outbox::SealEntry { root, bytes }),
+                        .map(|bytes| crate::types::SealEntry { root, bytes }),
                 );
             }
             let at = self
@@ -545,7 +545,7 @@ impl Keys<'_> {
                 object.insert("key", value::Value::Bytes(key.to_vec()));
                 object.insert("record", value::Value::Bytes(record));
                 object.insert("sender", value::Value::String(sender));
-                entries.push(crate::outbox::SealEntry {
+                entries.push(crate::types::SealEntry {
                     root,
                     bytes: value::Value::Object(object).encode(),
                 });
@@ -558,10 +558,10 @@ impl Keys<'_> {
     pub(crate) fn keyrings_unseal(
         &mut self,
         principal: &str,
-        entries: &[crate::outbox::SealEntry],
+        entries: &[crate::types::SealEntry],
     ) -> Result<(), StorageError> {
         let mut calls: BTreeMap<[u8; 32], Vec<(&[u8], value::Object)>> = BTreeMap::new();
-        for crate::outbox::SealEntry { root, bytes } in entries {
+        for crate::types::SealEntry { root, bytes } in entries {
             let Ok(value::Value::Object(object)) = value::Value::decode(bytes) else {
                 return Err(malformed());
             };

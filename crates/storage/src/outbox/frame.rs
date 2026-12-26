@@ -5,11 +5,12 @@ use super::index::Stance;
 use super::record::Receipt;
 use super::rename::renamed;
 use super::rename::renamed_id;
-use super::seals::Seals;
 use super::unreadable;
 use crate::error::StorageError;
 use crate::push::Image;
+use crate::types::Claim;
 use crate::types::SealedImage;
+use crate::types::Seals;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -635,21 +636,6 @@ pub(crate) fn signed_in((issuer, subject): &(String, String)) -> String {
     format!("{}|{issuer}|{subject}", issuer.len())
 }
 
-/// docs/spec/storage/outbox.md, Claim
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Claim {
-    pub root: [u8; 16],
-    pub writer: [u8; 16],
-    /// docs/spec/fields/ids.yaml, Owner
-    pub key: Option<[u8; 32]>,
-    pub counter: u64,
-    /// docs/spec/mutations/admission.yaml, Clock
-    pub clock: i64,
-    pub minted: i64,
-    /// docs/spec/storage/outbox.md, Claim
-    pub time: i64,
-}
-
 /// docs/spec/storage/outbox.md, Coded; docs/spec/fields/sealed.yaml, Image
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sealed {
@@ -783,30 +769,6 @@ impl Outcome {
                 }
             }
         }
-    }
-}
-
-impl Claim {
-    pub(super) fn write(&self, out: &mut value::Writer) {
-        out.raw(&self.root);
-        out.raw(&self.writer);
-        out.option(self.key.as_ref(), &mut |out, key| out.raw(key));
-        out.u64(self.counter);
-        out.i64(self.clock);
-        out.i64(self.minted);
-        out.i64(self.time);
-    }
-
-    pub(super) fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
-        Ok(Self {
-            root: input.array()?,
-            writer: input.array()?,
-            key: input.option(&mut |input| input.array())?,
-            counter: input.u64()?,
-            clock: input.i64()?,
-            minted: input.i64()?,
-            time: input.i64()?,
-        })
     }
 }
 

@@ -759,21 +759,6 @@ pub struct RemoteHeldWrite {
     pub lent: Option<String>,
 }
 
-/// docs/spec/fields/log.yaml, Prepared
-pub trait RemoteVerdicts {
-    fn names(&mut self) -> Vec<String>;
-    fn answer(
-        &mut self,
-        holds: &mut crate::store::Holds,
-    ) -> Result<
-        (
-            std::collections::BTreeSet<String>,
-            Vec<crate::store::Rejected>,
-        ),
-        StorageError,
-    >;
-}
-
 /// docs/spec/sync/pages.yaml, Untaken
 #[derive(Debug)]
 pub enum HeldWritten {

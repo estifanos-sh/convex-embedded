@@ -138,7 +138,7 @@ impl Hosted<'_> {
     pub fn excess(&self, table: &str, document: &value::Object) -> Result<usize, StorageError> {
         self.store.snapshot(|txn| {
             let runtime = txn.store().runtime(table)?;
-            let mut measure = crate::store::walk::Measure::new(runtime.walk.as_deref());
+            let mut measure = crate::walk::Measure::new(runtime.walk.as_deref());
             let ids = measure.object(document);
             txn.weigh(&mut measure, &ids)
         })

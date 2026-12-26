@@ -12,12 +12,13 @@ use crate::outbox::{
 use crate::push::Image;
 use crate::store::id::Alias;
 use crate::store::receivers::scoped;
-use crate::store::revision::{Left, REVISIONS, Subject};
+use crate::store::revision::{Left, Subject};
 use crate::store::{
     CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMap, IdMappingContent,
     StorageError, Txn, WriteBatch,
 };
 use crate::types::Origin;
+use crate::types::REVISIONS;
 use crate::types::{CommitChanges, CommitPush, Forwarded, OriginKind, TablePlacement, Under};
 use value::Value;
 

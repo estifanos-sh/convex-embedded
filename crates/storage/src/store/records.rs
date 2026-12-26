@@ -347,13 +347,13 @@ fn pushed_frames() -> Vec<Origin> {
     ]
 }
 
-fn seals() -> crate::outbox::Seals {
-    crate::outbox::Seals {
-        entries: vec![crate::outbox::SealEntry {
+fn seals() -> crate::types::Seals {
+    crate::types::Seals {
+        entries: vec![crate::types::SealEntry {
             root: [5; 32],
             bytes: vec![1, 2, 3],
         }],
-        secrets: vec![crate::outbox::Secret {
+        secrets: vec![crate::types::Secret {
             root: [5; 32],
             key: [6; 16],
             wrapped: vec![7; 48],
@@ -619,7 +619,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
         .map(|(witness, landed)| Origin::PushLaid(crate::Waited { witness, landed }))
         .to_vec(),
         OriginKind::PushSeals => vec![
-            Origin::PushSeals(crate::outbox::Seals::default()),
+            Origin::PushSeals(crate::types::Seals::default()),
             Origin::PushSeals(seals()),
         ],
         OriginKind::PushAllocated => vec![
@@ -1498,7 +1498,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
             keys.dirty_write(
                 IDENTITY,
-                (super::REVISIONS, &format!("{}|{ROW}", super::REVISIONS)),
+                (
+                    crate::types::REVISIONS,
+                    &format!("{}|{ROW}", crate::types::REVISIONS),
+                ),
                 RowChangeOp::Write,
                 7,
                 3,
