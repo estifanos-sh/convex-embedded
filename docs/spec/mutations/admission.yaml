@@ -227,9 +227,10 @@ Reminted:
     A settled record's receipt keeps the held rows its push sent, each by its held field's place,
     paged as its other lists are, a row past a document's bytes split in order, so no push fails on
     them untyped; they leave with the receipt once `acked` covers the record (Retired), never by
-    elapsed time. A resend whose held rows of a field are not the
-    receipt's, its store having minted the record again (a restored copy's, sync/reclaim.yaml,
-    Copies), is answered from its receipt with that field `reminted` and the receipt's rows of it:
+    elapsed time. A resend whose held rows of a field are not the receipt's, its store having minted
+    the record again (a restored copy's, sync/reclaim.yaml, Copies), is answered from its receipt
+    with that field `reminted` and the receipt's rows of it, whatever its run did with the field,
+    so no resend tells whether the deployment kept the write (principles.yaml, Authorization):
     the device takes the receipt's rows as the record's, each key and id it minted becoming the
     receipt's in order, rewrites each later record of its writer naming them, and sends those
     again, the writer's later calls already on the wire answered `out-of-order` until the reminted record
@@ -237,7 +238,15 @@ Reminted:
     deployment's log holds of the record, and none is lost or doubled. A
     record's key is a dense position between the neighbours its minter saw (fields/log.yaml,
     Runs), so a record minted twice holds other keys, and only the receipt's rows name the log's.
-  from: [Resend, Retired, sync/push.Behind, fields/merge.Verdicts, principles.NoLoss]
+  from:
+    [
+      Resend,
+      Retired,
+      sync/push.Behind,
+      fields/merge.Verdicts,
+      principles.NoLoss,
+      principles.Authorization,
+    ]
 
 Asked:
   rule: >-
