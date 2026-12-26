@@ -213,21 +213,15 @@ impl Session<'_, '_> {
         &self,
         table: &str,
         id: value::RowId<'_>,
+        deleted: bool,
     ) -> Result<Option<String>, StorageError> {
-        match id {
-            value::RowId::Hosted { .. } => self.env.store.id().lineage(table, id).map(Some),
-            value::RowId::Minted { .. } => Ok(None),
-        }
-    }
-
-    /// docs/spec/mutations/revisions.yaml, Content
-    fn revision_deleted(
-        &self,
-        table: &str,
-        id: value::RowId<'_>,
-    ) -> Result<Option<String>, StorageError> {
-        if self.env.store.embedded().named(table)? {
-            return self.revision_lineage(table, id);
+        // docs/spec/storage/ids.md, Files
+        let carried = !deleted && !table.starts_with('_');
+        if carried || self.env.store.embedded().named(table)? {
+            return match id {
+                value::RowId::Hosted { .. } => self.env.store.id().lineage(table, id).map(Some),
+                value::RowId::Minted { .. } => Ok(None),
+            };
         }
         Ok(match id {
             value::RowId::Minted { .. } => self
@@ -255,7 +249,7 @@ impl Session<'_, '_> {
                 let mut lineage = None;
                 if let Some(row) = decoded {
                     for table in tables {
-                        if let Some(named) = self.revision_lineage(table, row)?
+                        if let Some(named) = self.revision_lineage(table, row, false)?
                             && named != id
                         {
                             lineage = Some(named);
@@ -276,13 +270,10 @@ impl Session<'_, '_> {
             .map_err(authored)?;
         }
         let lineage = match value::RowId::decode(&row.id) {
-            Some(id) => if row.deleted {
-                self.revision_deleted(&row.table, id)
-            } else {
-                self.revision_lineage(&row.table, id)
-            }
-            .map_err(authored)?
-            .unwrap_or_else(|| row.id.clone()),
+            Some(id) => self
+                .revision_lineage(&row.table, id, row.deleted)
+                .map_err(authored)?
+                .unwrap_or_else(|| row.id.clone()),
             None => row.id.clone(),
         };
         let moved = lineage != row.id;

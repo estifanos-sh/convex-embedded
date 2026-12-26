@@ -296,7 +296,8 @@ export class Lineages {
   ): Promise<ReadonlyMap<string, string>> {
     const carried = new Map<string, string>();
     const loose = [...references, { table, id }].filter(
-      (reference) => !this.installation.named.has(reference.table),
+      ({ table: owner }) =>
+        this.installation.replicated.has(owner) && !this.installation.named.has(owner),
     );
     if (loose.length === 0) return carried;
     const normalized = this.ctx.db.normalizeId(table, id);

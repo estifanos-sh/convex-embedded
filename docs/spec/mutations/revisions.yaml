@@ -128,7 +128,7 @@ Content:
     revision, one state of a row is one revision on every replica, held once by each, and a
     `create` or `retain` of a held state is that revision. A deleted row of a table no
     collaborative value may name leaves the deployment no lineage (Bound) and is named by its
-    hosted id.
+    hosted id, as is a file or a scheduled function, which carries none.
   from: [principles.Convex, principles.Cost, fields/lineage.Inline]
 
 Derived:
