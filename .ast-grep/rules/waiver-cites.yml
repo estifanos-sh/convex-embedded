@@ -130,7 +130,8 @@ ignores:
   - crates/storage/src/outbox/mod.rs # 4 reasons
   - crates/storage/src/query/expression.rs # 1 reason
   - crates/storage/src/store/documents.rs # 2 reasons
-  - crates/storage/src/store/fields.rs # 3 reasons
+  - crates/storage/src/store/fields/commit.rs # 1 reason
+  - crates/storage/src/store/fields/tail.rs # 2 reasons
   - crates/storage/src/store/overlay.rs # 2 reasons
   - crates/storage/src/store/records.rs # 2 reasons
   - crates/storage/src/store/remote/adopt.rs # 1 reason

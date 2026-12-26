@@ -7,7 +7,8 @@ use rustc_hash::FxHashMap;
 use sequence::Writer;
 use sequence::fold::{Frontier, Row, Second};
 
-use super::{at_place, corrupt};
+use super::faults::corrupt;
+use super::places::at_place;
 use crate::error::StorageError;
 use crate::fields::{Logged, Meta};
 use crate::keyspace::fields::FieldPlace;

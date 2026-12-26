@@ -76,7 +76,7 @@ The run of a mutation is the one long-held view: `store.run().start` holds the s
 
 - `store/`: `EmbeddedStore`, `Txn`, and every receiver's implementation: `core.rs` (open, close,
   jobs, layout, commit), `documents.rs` and `plan.rs` (tables, scans and the executor), `run.rs`
-  (a mutation's run and staging), `fields.rs` and `collaborative.rs` (field writes),
+  (a mutation's run and staging), `fields/` and `collaborative.rs` (field writes),
   `remote.rs` (applying pages and settlements), revisions, files, schedules, ids, migration, and
   `views/`, one file per receiver.
 - `keyspace/`: one file per keyspace (documents, search, fields, content, schedules, mappings,

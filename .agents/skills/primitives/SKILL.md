@@ -111,7 +111,7 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 
 ### The field log (collaborative rows by anyone)
 
-- **Files:** `store/fields.rs` (`fields_commit`), `store/fields/placed.rs` (another writer's
+- **Files:** `store/fields/commit.rs` (`fields_commit`), `store/fields/placed.rs` (another writer's
   rows, waiting on their frontier), `keyspace/fields.rs`.
 - **For:** the rows a collaborative field's writes author, own and foreign. A foreign row files as
   its writer's pending row once its frontier is held.
