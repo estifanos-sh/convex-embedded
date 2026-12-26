@@ -12,6 +12,7 @@ import Embedded.Refused
 import Embedded.Named
 import Embedded.Outcome
 import Embedded.Pages
+import Embedded.PageRecord
 import Embedded.Peer
 import Embedded.Acked
 import Embedded.Admit
