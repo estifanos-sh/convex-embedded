@@ -2,7 +2,7 @@ import type { Wire } from "../../../../docs/spec/sync/contracts.yaml";
 
 /** {@link Wire} */
 export const WRITE_DECLARATION = {
-  roots: ["Write", "Tend", "SeatRequest", "Wrote", "Thrown"],
+  roots: ["Write", "Tend", "SeatRequest", "Wrote", "Thrown", "Tended"],
   types: {
     IdPair: { fields: { minted: "id", hosted: "id" } },
     Write: {
@@ -103,14 +103,30 @@ export const WRITE_DECLARATION = {
       },
     },
     SeatRequest: { fields: { contract: "str", replica: "str", root: "str", epoch: "i64" } },
-    Wrote: { fields: { ids: "IdPair[]", heads: "bytes?" } },
+    Wrote: { fields: { ids: "IdPair[]", uploads: "str[]?", heads: "bytes?" } },
+    Receipt: {
+      fields: { ids: "IdPair[]", uploads: "str[]?", heads: "bytes?", at: "i64", error: "value?" },
+    },
+    Outcome: { values: ["behind", "acked", "taken", "reclaimed", "filed"] },
+    Reseal: { fields: { handle: "bytes", generation: "u32", row: "str" } },
     Thrown: {
       tag: "kind",
       variants: {
         refused: { code: "str", message: "str", data: "value?" },
-        resent: { ids: "IdPair[]", heads: "bytes?" },
+        resent: { receipt: "Receipt" },
+        told: { outcome: "Outcome", readyThrough: "f64" },
+        clock: { clock: "f64" },
+        reseal: { reseal: "Reseal[]" },
         unbound: {},
       },
     },
+    Answered: {
+      tag: "kind",
+      variants: {
+        receipt: { counter: "u64", receipt: "Receipt" },
+        told: { counter: "u64", outcome: "Outcome", readyThrough: "f64" },
+      },
+    },
+    Tended: { fields: { answers: "Answered[]", readyThrough: "f64", reseal: "Reseal[]?" } },
   },
 } as const;

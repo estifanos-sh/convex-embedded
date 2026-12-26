@@ -163,8 +163,33 @@ export const seatRequestValidator = () =>
 export type SeatRequest = Infer<ReturnType<typeof seatRequestValidator>>;
 
 export const wroteValidator = () =>
-  v.object({ ids: v.array(idPairValidator()), heads: v.optional(v.bytes()) });
+  v.object({
+    ids: v.array(idPairValidator()),
+    uploads: v.optional(v.array(v.string())),
+    heads: v.optional(v.bytes()),
+  });
 export type Wrote = Infer<ReturnType<typeof wroteValidator>>;
+
+export const receiptValidator = () =>
+  v.object({
+    ids: v.array(idPairValidator()),
+    uploads: v.optional(v.array(v.string())),
+    heads: v.optional(v.bytes()),
+    at: v.int64(),
+    error: v.optional(v.any()),
+  });
+
+export const outcomeValidator = () =>
+  v.union(
+    v.literal("behind"),
+    v.literal("acked"),
+    v.literal("taken"),
+    v.literal("reclaimed"),
+    v.literal("filed"),
+  );
+
+export const resealValidator = () =>
+  v.object({ handle: v.bytes(), generation: v.number(), row: v.string() });
 
 export const thrownValidator = () =>
   v.union(
@@ -174,11 +199,29 @@ export const thrownValidator = () =>
       message: v.string(),
       data: v.optional(v.any()),
     }),
-    v.object({
-      kind: v.literal("resent"),
-      ids: v.array(idPairValidator()),
-      heads: v.optional(v.bytes()),
-    }),
+    v.object({ kind: v.literal("resent"), receipt: receiptValidator() }),
+    v.object({ kind: v.literal("told"), outcome: outcomeValidator(), readyThrough: v.number() }),
+    v.object({ kind: v.literal("clock"), clock: v.number() }),
+    v.object({ kind: v.literal("reseal"), reseal: v.array(resealValidator()) }),
     v.object({ kind: v.literal("unbound") }),
   );
 export type Thrown = Infer<ReturnType<typeof thrownValidator>>;
+
+export const answeredValidator = () =>
+  v.union(
+    v.object({ kind: v.literal("receipt"), counter: v.number(), receipt: receiptValidator() }),
+    v.object({
+      kind: v.literal("told"),
+      counter: v.number(),
+      outcome: outcomeValidator(),
+      readyThrough: v.number(),
+    }),
+  );
+
+export const tendedValidator = () =>
+  v.object({
+    answers: v.array(answeredValidator()),
+    readyThrough: v.number(),
+    reseal: v.optional(v.array(resealValidator())),
+  });
+export type Tended = Infer<ReturnType<typeof tendedValidator>>;
