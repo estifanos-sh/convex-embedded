@@ -778,13 +778,15 @@ export class Cross {
       prepared = preparation.held;
     }
     if (run?.kind === "thrown") {
-      const { error, audiences, files } = run.thrown;
+      const { error, audiences, files, stale } = run.thrown;
       return await this.#judge(
         pushed,
-        (await this.#judged(pushed, prepared, [], files, audiences)) ?? {
-          kind: "refused",
-          error,
-        },
+        stale === true
+          ? { kind: "stale" }
+          : ((await this.#judged(pushed, prepared, [], files, audiences)) ?? {
+              kind: "refused",
+              error,
+            }),
       );
     }
     const ran = await this.#step(pushed, prepared, run);

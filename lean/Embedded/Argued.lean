@@ -360,32 +360,50 @@ def stands (run : Run) (value : Nat) : Answer :=
   | .unwritten => .committed
   | .wrote => .wrote value
 
-/-- The answer of a record whose argument is `sent` where the field's head is `head`
-(fields/log.yaml, Contained): where they differ, the run as sent first, which stands unless it
-writes the field; only then the run handed the head, refused unless it writes it too. -/
+/-- A record's first push, its argument `sent` and the field's head `head` (fields/log.yaml,
+Contained): handed nothing, it runs on `sent` alone, and only a write of the field where the head
+differs is answered `stale` (`none`), to be sent again prepared. -/
+def first (run : Nat → Run) (sent head : Nat) : Option Answer :=
+  match run sent with
+  | .wrote => if sent = head then some (.wrote head) else none
+  | other => some (stands other sent)
+
+/-- The answer of its prepared push: the run as sent first, which stands unless it writes the field;
+only then the run handed the head, refused unless it writes it too. -/
 def answered (run : Nat → Run) (sent head : Nat) : Answer :=
-  if sent = head then stands (run head) head
-  else
-    match run sent with
-    | .wrote =>
-      match run head with
-      | .wrote => .wrote head
-      | _ => .refused
-    | other => stands other sent
+  match run sent with
+  | .wrote =>
+    match run head with
+    | .wrote => .wrote head
+    | _ => .refused
+  | other => stands other sent
+
+/-- The values a prepared push's handler runs on, in order: a caller reads how many there were in
+how long its answer takes, and on a development deployment in what it logs. -/
+def runs (run : Nat → Run) (sent head : Nat) : List Nat :=
+  [sent, if run sent = .wrote then head else sent]
 
 /-- A handler that writes the named field for no value, an application refusing a removed member by
-a throw among them, answers the same whatever the head: its caller cannot test a guess of the field
-by choosing the argument. -/
+a throw among them, answers a first push the same whatever the head, after one run. -/
+theorem first_hides_head (run : Nat → Run) (h : ∀ value, run value ≠ .wrote) (guess u v : Nat) :
+    first run guess u = first run guess v := by
+  unfold first
+  split
+  · next w => exact absurd w (h guess)
+  · rfl
+
+/-- And a prepared one the same: its caller cannot test a guess of the field by choosing the
+argument. -/
 theorem refusing_hides_head (run : Nat → Run) (h : ∀ value, run value ≠ .wrote) (guess u v : Nat) :
     answered run guess u = answered run guess v := by
-  have sent : ∀ head, answered run guess head = stands (run guess) guess := by
-    intro head
-    unfold answered
-    split
-    · next e => rw [e]
-    · split
-      · next w => exact absurd w (h guess)
-      · rfl
-  rw [sent u, sent v]
+  unfold answered
+  split
+  · next w => exact absurd w (h guess)
+  · rfl
+
+/-- Nor do a prepared push's runs turn on the head, so neither does the time its answer takes. -/
+theorem runs_hide_head (run : Nat → Run) (h : ∀ value, run value ≠ .wrote) (guess u v : Nat) :
+    runs run guess u = runs run guess v := by
+  simp [runs, h guess]
 
 end Embedded.Argued

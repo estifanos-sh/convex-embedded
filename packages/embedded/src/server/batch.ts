@@ -765,6 +765,8 @@ export const crossedValidator = () =>
 export const thrownValidator = () =>
   v.object({
     error: errorValidator(),
+    /** {@link Contained} */
+    stale: v.optional(v.literal(true)),
     /** {@link Rooted} */
     audiences: v.array(deferralValidator().fields.root),
     /** docs/spec/files/storage.yaml, Replayed */

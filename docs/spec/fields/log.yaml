@@ -132,22 +132,25 @@ Entrusted:
 
 Contained:
   rule: >-
-    A record in which a field it names an argument for would hand that argument another value than
-    the one sent (the field's head with the record's edit, Prepared) first runs on its arguments as
-    sent, in a mutation that commits nothing. Its handler is then handed the head only for the
-    fields that run wrote, or whose rows it deleted, each judged by its own entry, for one argument
-    may name two fields; where it wrote none, or threw, the record runs as sent. A run handed the
-    head commits only where its handlers wrote every such field and left it holding that value, in a
-    row they kept, judged before the record's sealed values are written, and no run commits a write
-    of a field whose differing head it was not handed. Otherwise, as where a handed run throws or
-    crosses a limit or its validator refuses the handed value, the record is refused
-    `EMBEDDED_REJECTED`, committing nothing and carrying no handler data and no row the run read. So
-    whether an argument its caller chose is a field's head shows in no answer of a handler that does
-    not write that field for that caller (`lean/Embedded/Argued.lean`, `refusing_hides_head`), save
-    where its reads cross half a Convex limit: the run that commits nothing reads them again, so such
-    a record is refused `limitExceeded`, writing nothing and kept, only where its head moved. A
-    crossed record (fields/base.yaml, Restart) is handed nothing, so no answer of it turns on the
-    head. Its
+    A push not prepared hands no argument a field's head: its run is on its arguments as sent, and
+    one that writes a field it names an argument for, or deletes that row, where the head with the
+    record's edit is another value than the one sent, is answered `stale`, filing nothing, and goes
+    again prepared (Prepared). A prepared push that would hand one first runs on its arguments as
+    sent, in a mutation that commits nothing, whatever the head holds; its handler is then handed the
+    head only for the fields that run wrote, or whose rows it deleted, each judged by its own entry,
+    for one argument may name two fields, and where it wrote none, or threw, the record runs as sent.
+    So on neither push does how often the handler runs, how long that takes or what it logs turn on
+    comparing the head with what was sent. A run handed another value than the one sent commits only
+    where its handlers wrote every such field and left it holding that value, in a row they kept,
+    judged before the record's sealed values are written, and no prepared push commits a write of a
+    field whose differing head it was not handed. Otherwise, as where a handed run throws or crosses
+    a limit or its validator refuses the handed value, the record is refused `EMBEDDED_REJECTED`,
+    committing nothing and carrying no handler data and no row the run read. So whether an argument
+    its caller chose is a field's head shows in no answer of a handler that does not write that field
+    for that caller (`lean/Embedded/Argued.lean`, `first_hides_head`, `refusing_hides_head`). A
+    prepared push that would hand a head counts its handler's reads twice, so above half a Convex
+    limit it is refused `limitExceeded`, writing nothing and kept, whatever the head holds. A crossed
+    record (fields/base.yaml, Restart) is handed nothing, so no answer of it turns on the head. Its
     caller was shown the field (Entrusted) and perhaps never this value, so the value stays only in
     a field the application's handler let that caller write (principles.yaml, Authorization); a
     handler that transforms what it stores is refused, and one that also returns, logs (a refused

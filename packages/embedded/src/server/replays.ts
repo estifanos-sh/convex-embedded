@@ -592,19 +592,20 @@ export class Replays {
       ...argued,
       ...stated.map((each) => ({ ...each, at: held + each.at })),
     ]);
-    let rewritten = moved;
     // docs/spec/fields/log.yaml, Contained
-    if (moved.length > 0) {
-      const written = await this.#probe(ctx, step);
-      rewritten = moved.filter(({ at }) => written.has(at));
-    }
+    const written =
+      prepared !== undefined && (argued.length > 0 || stated.length > 0)
+        ? await this.#probe(ctx, step)
+        : new Set<unknown>();
+    const rewritten = moved.filter(({ at }) => written.has(at));
     const kept = new Set(rewritten);
     const handed = this.handed(authored, rewritten, []);
-    const unfiled = (error: Refused): unknown =>
+    const unfiled = (error: Refused, stale = false): unknown =>
       Unfiled.encode({
         kind: "thrown",
         thrown: {
           error,
+          ...(stale ? { stale: true as const } : {}),
           audiences: rewritten.length > 0 ? [] : run.capture.cross(),
           files: run.files.claims,
         },
@@ -653,7 +654,7 @@ export class Replays {
         names,
       )
     )
-      throw unfiled(Replays.#unwritten);
+      throw unfiled(Replays.#unwritten, prepared === undefined);
     await new Swaps(run.capture).apply(pushed.sealed ?? [], run.opens);
     await run.settle();
     return { inserts, handed };
