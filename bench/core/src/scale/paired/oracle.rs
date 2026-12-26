@@ -3902,7 +3902,6 @@ impl Rooms {
 
     /// What the rules make of device `at`'s call settling now, its target taken away since it was
     /// made when `taken`.
-    #[expect(clippy::too_many_lines, reason = "one arm per answer a call admits")]
     fn expect(&self, at: usize, then: &Then, taken: bool) -> Expect {
         let written = self.written(then);
         match *then {
@@ -3990,10 +3989,6 @@ impl Rooms {
             {
                 Expect::Either(vec![(UNHELD, "docs/spec/fields/sealed.yaml, Unkeyed")])
             }
-            Then::Seated if self.lock(at) != Lock::Open => Expect::Refuses {
-                codes: UNHELD,
-                rule: "docs/spec/sync/keys.yaml, Loaded",
-            },
             // A locked device trusts no account until its own secret's proof arrives, so it
             // writes into no audience, a keyless one included, whose root it cannot tell from
             // one the deployment forged (docs/spec/fields/sealed.yaml, Rooted).

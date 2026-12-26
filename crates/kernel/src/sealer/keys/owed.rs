@@ -39,7 +39,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Held
-    pub(crate) fn unkeyed(&self) -> Option<bool> {
+    pub(super) fn unkeyed(&self) -> Option<bool> {
         if self.account.is_some() {
             return None;
         }
