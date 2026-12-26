@@ -109,7 +109,7 @@ class UnplacedRow extends ConvexError<{ code: string; message: string }> {
 }
 
 export class Field {
-  readonly #pages: TreeRead;
+  readonly #pages: TreeRead = { nodes: new Map(), bodies: new Map() };
   #viewing: Ids | undefined;
   #folded: Container[] | undefined;
   readonly #read = new Rows<Logged[]>();
@@ -128,24 +128,8 @@ export class Field {
     readonly rendered: Doc<"fieldRendered"> | null,
     readonly tail: Tail,
     readonly entered: boolean,
-    pages: TreeRead = { nodes: new Map(), bodies: new Map() },
   ) {
-    this.#pages = pages;
     this.lists = { held: tail.seeds, marks: tail.marks, tail };
-  }
-
-  /** {@link Settled} */
-  again(): Field {
-    return new Field(
-      this.db,
-      this.ref,
-      this.kind,
-      this.root,
-      this.rendered,
-      Tail.decode(this.tail.wire),
-      this.entered,
-      this.#pages,
-    );
   }
 
   /** {@link Hold} {@link Started} */
@@ -899,71 +883,6 @@ export class Field {
       if (error instanceof UnplacedRow) return undefined;
       throw error;
     }
-  }
-
-  /** {@link Settled} {@link Unplaced} */
-  async walk(
-    steps: readonly (readonly [View, View])[],
-    own?: string,
-  ): Promise<{ cuts: Cut[][]; chained: boolean; unplaced?: number }> {
-    const named = steps.reduce(
-      (held, [before, after]) => held.union(before).union(after),
-      new View(),
-    );
-    const taken = await this.tail.take(
-      named.past(this.state),
-      this.entered,
-      this.shown,
-      async (missing) => logDots(this.db, this.ref, missing),
-    );
-    const least = new View(
-      named.held.map(([writer, counter]) => [
-        writer,
-        steps.reduce(
-          (low, [before, after]) => Math.min(low, before.get(writer), after.get(writer)),
-          counter,
-        ),
-      ]),
-    );
-    const { moved, since } = await this.#moved(named, least);
-    const regions = this.#paged ? [] : moved.map(({ row }) => row);
-    if (
-      this.root?.removed === true ||
-      [...this.#routes(taken, regions, since !== undefined).values()].some(
-        ({ route }) => route.kind !== "text",
-      )
-    ) {
-      const cuts: Cut[][] = [];
-      for (const [at, [, after]] of steps.entries()) {
-        const cut = await this.through(after, undefined, own);
-        if (cut === undefined) return { cuts, chained: false, unplaced: at };
-        cuts.push(cut);
-      }
-      return { cuts, chained: false };
-    }
-    const skipped = new Map<string, number>();
-    const cuts = await this.cuts(
-      taken,
-      regions,
-      steps,
-      undefined,
-      since,
-      own,
-      (placing) => {
-        for (const [writer, counter] of placing.skipped)
-          if (named.knows(writer, counter))
-            skipped.set(writer, Math.min(skipped.get(writer) ?? counter, counter));
-      },
-      await this.#beside(taken, named),
-    );
-    if (skipped.size === 0) return { cuts, chained: true };
-    const unplaced = Math.max(
-      0,
-      steps.findIndex(([, after]) =>
-        [...skipped].some(([writer, counter]) => after.knows(writer, counter)),
-      ),
-    );
-    return { cuts: cuts.slice(0, unplaced), chained: true, unplaced };
   }
 
   /** {@link Stated} */

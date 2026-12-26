@@ -1,13 +1,11 @@
 import { v } from "convex/values";
 
 import { epochValidator } from "./sequenced/answers";
-import { carriedValidator } from "./carried";
 import { sealValidator } from "./seal";
 import { Uploads, bindRequestValidator, reserveRequestValidator } from "./uploads";
 import { mutation, query } from "./server";
 import { Stamp } from "./stamp";
 import type { Reserve, Bind, Provenance } from "../../../../docs/spec/files/upload.yaml";
-import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
 import type { Attached, Named } from "../../../../docs/spec/fields/sealed.yaml";
 
 export const experimental_reuseContext = true;
@@ -75,23 +73,5 @@ export const forget = mutation({
   handler: async (ctx, args) => {
     if (await Stamp.stands(ctx)) await new Uploads(ctx).forget(args.storageId);
     return null;
-  },
-});
-
-/** {@link Replayed} */
-export const carried = query({
-  get args() {
-    return {
-      identity: v.optional(v.string()),
-      replicaId: v.string(),
-      storageIds: v.array(v.string()),
-    };
-  },
-  get returns() {
-    return v.array(v.union(carriedValidator(), v.null()));
-  },
-  handler: async (ctx, { storageIds, ...owner }) => {
-    await new Stamp(ctx.db).ensure();
-    return await Uploads.carried(ctx.db, owner, storageIds);
   },
 });

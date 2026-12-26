@@ -37,17 +37,6 @@ async function standing(db: QueryCtx["db"]): Promise<Infer<typeof standingValida
   return stamped === "reset" && (await Stamp.stalled(db)) ? "stalled" : stamped;
 }
 
-/** docs/spec/sync/reset.md, Stamp; {@link Sealed} */
-export const read = query({
-  get args() {
-    return {};
-  },
-  get returns() {
-    return standingValidator;
-  },
-  handler: async (ctx) => await standing(ctx.db),
-});
-
 /** {@link Sealed} {@link Epoch} {@link Denied} {@link Diverged} */
 export const identity = query({
   get args() {

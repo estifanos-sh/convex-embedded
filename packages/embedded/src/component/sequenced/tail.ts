@@ -9,7 +9,6 @@ import { Row } from "../../sequence/fold/row";
 import { Absorbed, absorbedValidator } from "./absorbed";
 import { arrayBuffer } from "./bytes";
 import { type Logged, OWN, logNamed, ownLogged, pastOrder } from "./log";
-import { pathSlot } from "./route";
 import { View } from "./view";
 import type { Stored } from "./lists";
 import type { Marks } from "./marks";
@@ -264,26 +263,6 @@ export class Tail {
   absorb(absorbed: Absorbed): void {
     this.absorbed.set(absorbed.slot, absorbed);
     this.#absorbs.add(absorbed.slot);
-  }
-
-  /** {@link Settled} */
-  shed(): void {
-    if (this.absorbed.size === 0) return;
-    for (const [writer, held] of this.#rows)
-      for (const [counter, { row, refused }] of held) {
-        const slots = row.ops.map(({ path }) => pathSlot(path));
-        if (
-          refused ||
-          slots.length === 0 ||
-          !Absorbed.covers(this.absorbed, writer, counter, slots)
-        )
-          continue;
-        held.delete(counter);
-        const counters = this.#counters.get(writer) ?? [];
-        counters.splice(Tail.#after(counters, counter) - 1, 1);
-        this.#added.delete(`${writer}:${counter}`);
-        this.#fresh.delete(`${writer}:${counter}`);
-      }
   }
 
   static key(this: void, held: { readonly ts: bigint; readonly seq: number }): string {

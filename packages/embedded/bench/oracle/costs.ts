@@ -76,12 +76,7 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
 const ROWS = 2;
 
 /** The component functions a handler calls itself ({@link Costs.judge}). */
-const ASKED: ReadonlySet<string> = new Set([
-  "fields:view",
-  "fields:walk",
-  "rows:named",
-  "chunks:unfolded",
-]);
+const ASKED: ReadonlySet<string> = new Set(["fields:view", "rows:named", "chunks:unfolded"]);
 
 /** The component's tables: an application table's reads and writes are its handlers', which plain
  * Convex's mutation pays alike, and the scheduler's are Convex's own. */
