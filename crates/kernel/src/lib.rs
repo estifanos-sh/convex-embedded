@@ -71,8 +71,6 @@ use crate::schedule::Schedule;
 pub use crate::scope::Rejoined;
 use crate::scope::Scope;
 #[cfg(feature = "counters")]
-pub use crate::sealer::Bench as Sealing;
-#[cfg(feature = "counters")]
 pub use crate::sealer::Carriers;
 pub use crate::sealer::Share;
 #[cfg(feature = "counters")]

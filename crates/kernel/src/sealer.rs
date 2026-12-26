@@ -22,8 +22,6 @@ pub(crate) use kept::{Inputs, Kept, Marked, Place, marked};
 
 /// docs/spec/sync/keys.yaml, Resealed
 pub(crate) type Swaps = Vec<(Vec<u8>, Vec<u8>)>;
-#[cfg(feature = "counters")]
-pub use keys::Bench;
 pub use keys::Share;
 use keys::{Keys, Lacked, Unopened};
 pub(crate) use keys::{Listed, Moved, Read, Seated, Status, Unverified, Wanted};

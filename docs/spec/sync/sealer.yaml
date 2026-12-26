@@ -295,7 +295,5 @@ Counted:
     opened and sealed, keys wrapped, pending deletes and account logs a turn looked at, owes looked
     at and the after-images their rebuild read, generations taken as the account's newest, lookups' visits, the members, rooms and owes
     a change of trust touched (sync/keys.yaml, Trusted), and entries re-appended or dropped by why; and the sealed values delivered unopened since the store opened, which the keys report
-    (sync/keys.yaml, Observed). Built with the bench's `counters` feature alone, a harness handle
-    (`kernel::Sealing`, which `bench-core scale sealer` drives) loads, extends, seals, opens and
-    turns the keys with no store or deployment as a turn does; no shipped build holds it.
+    (sync/keys.yaml, Observed).
   from: [sync/keys.Observed, principles.Cost]

@@ -2,8 +2,6 @@
 
 mod acts;
 mod answers;
-#[cfg(feature = "counters")]
-mod bench;
 mod invites;
 mod owed;
 mod paged;
@@ -41,8 +39,6 @@ use crate::sealer::Seatings;
 use crate::stamped::{Stamped, Stamps};
 pub(crate) use acts::{Listed, Moved, Read, Status, Unverified, Wanted};
 pub(crate) use answers::Appended;
-#[cfg(feature = "counters")]
-pub use bench::Bench;
 pub use invites::Share;
 pub(crate) use owed::kept_calls;
 pub(crate) use roots::{Barred, unfiled_row};
