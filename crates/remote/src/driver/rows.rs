@@ -125,6 +125,8 @@ pub(super) struct PageWatch {
     first: First,
     /// docs/spec/sync/pages.yaml, Abreast
     named: Option<Arc<Named>>,
+    /// docs/spec/sync/pages.yaml, Restated
+    subscription: crate::Subscribed,
     pub(super) look: Look,
     /// docs/spec/sync/pages.yaml, Restated
     pub(super) restated: bool,
@@ -859,6 +861,8 @@ struct Ask {
     subscriber: Option<SubscriberId>,
     /// docs/spec/sync/pages.yaml, Abreast
     named: Option<Arc<Named>>,
+    /// docs/spec/sync/pages.yaml, Restated
+    subscription: crate::Subscribed,
 }
 
 #[derive(Default)]
@@ -3720,6 +3724,7 @@ impl RowsLane {
                 then,
                 subscriber,
                 named,
+                subscription: crate::Subscribed::open(),
             },
         );
         Ok(())
@@ -3772,7 +3777,8 @@ impl RowsLane {
         };
         let read = match result {
             FunctionResult::Value(value) => {
-                match self.prepare(session, &ask.then, ask.named.as_deref(), value.shared()) {
+                let asked = (ask.named.as_deref(), ask.subscription);
+                match self.prepare(session, &ask.then, asked, value.shared()) {
                     Ok(read) => Some(read),
                     Err(error) => {
                         self.slot(front, ask);
@@ -3786,6 +3792,7 @@ impl RowsLane {
             then,
             subscriber,
             named,
+            subscription,
         } = ask;
         self.unask(&then);
         let subscriber = subscriber.filter(|_| matches!(then, Then::Open { .. }));
@@ -3798,7 +3805,7 @@ impl RowsLane {
         };
         let taken = self.read(session, names, pulls, (then, read), subscriber, tick);
         if let Some(subscriber) = subscriber {
-            self.stand(session, subscriber, named.as_ref());
+            self.stand(session, subscriber, (named.as_ref(), subscription));
         }
         taken
     }
@@ -3821,7 +3828,7 @@ impl RowsLane {
         &mut self,
         session: &mut Session,
         subscriber: SubscriberId,
-        named: Option<&Arc<Named>>,
+        (named, subscription): (Option<&Arc<Named>>, crate::Subscribed),
     ) {
         let stamp = session.base.latest_results().stamp(&subscriber);
         for page_id in std::mem::take(&mut self.standing) {
@@ -3844,6 +3851,7 @@ impl RowsLane {
                 printed: None,
                 first: First::Taken,
                 named: named.cloned(),
+                subscription,
                 look: Look::Taken,
                 restated: false,
             });
@@ -3993,6 +4001,7 @@ impl RowsLane {
                     else {
                         continue;
                     };
+                    let subscription = crate::Subscribed::open();
                     self.mark(&scope, Mark::Withheld, false);
                     self.released(subscriber.query());
                     self.owed = true;
@@ -4001,11 +4010,11 @@ impl RowsLane {
                             open: Box::new(held),
                             own: false,
                         };
-                        let read =
-                            self.prepare(session, &then, named.as_deref(), value.shared())?;
+                        let asked = (named.as_deref(), subscription);
+                        let read = self.prepare(session, &then, asked, value.shared())?;
                         self.read(session, names, pulls, (then, read), Some(subscriber), tick)?;
                     }
-                    self.stand(session, subscriber, named.as_ref());
+                    self.stand(session, subscriber, (named.as_ref(), subscription));
                 }
                 Some(result) => {
                     let (refused, code, refusal, data) =
@@ -4026,7 +4035,7 @@ impl RowsLane {
         &self,
         session: &mut Session,
         then: &Then,
-        named: Option<&Named>,
+        (named, subscription): (Option<&Named>, crate::Subscribed),
         read: &::value::Shared,
     ) -> RemoteResult<Read> {
         let (page_id, seam) = match then {
@@ -4044,7 +4053,8 @@ impl RowsLane {
         };
         let answer = PageAnswer::decode(read, page_id, seam)?
             .at(session.results_ts)
-            .under(named);
+            .under(named)
+            .subscribed(subscription);
         Ok(Read {
             answers: vec![answer],
         })
@@ -5053,6 +5063,7 @@ impl RowsLane {
             },
             printed: before.and_then(|watch| watch.printed),
             named: open.named,
+            subscription: crate::Subscribed::open(),
             look: Look::Unseen,
             restated,
         });
@@ -5514,8 +5525,10 @@ impl RowsLane {
         let named = self
             .watch_of(page_id)
             .and_then(|watch| watch.named.as_deref());
-        let answer =
-            PageAnswer::decode(value.shared(), page_id.to_owned(), held.opened())?.under(named);
+        let subscription = self.watch_of(page_id).map(|watch| watch.subscription);
+        let answer = PageAnswer::decode(value.shared(), page_id.to_owned(), held.opened())?
+            .under(named)
+            .subscribed(subscription.unwrap_or_default());
         Ok(Some(match answer {
             PageAnswer::Withheld {
                 refused,

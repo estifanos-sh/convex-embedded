@@ -2959,8 +2959,15 @@ fn foreign(holding: &Hold, field: &Field, seed: u128, seeded: Option<Version>) -
 
 impl Held {
     /// docs/spec/sync/pages.yaml, Restated
-    pub(crate) fn outweighs(&self, fields: &Fields, name: &str, chunks: &Chunks) -> Out<bool> {
+    pub(crate) fn outweighs(
+        &self,
+        fields: &Fields,
+        name: &str,
+        chunks: &Chunks,
+        subscription: crate::Subscribed,
+    ) -> Out<bool> {
         let Chunks::Started {
+            control,
             seed,
             seeded,
             landing:
@@ -3004,7 +3011,16 @@ impl Held {
                 .find_map(|(router, head)| shelf(router, head, *number));
             weighed.weigh(brought, laid, bytes);
         }
-        crate::weighed(weighed.held, weighed.lacked);
+        #[cfg(feature = "counters")]
+        crate::restated::weighed(
+            subscription,
+            (self.writer, name, *seed),
+            control.counter,
+            brought.map(|brought| brought.counter),
+            &weighed.documents,
+        );
+        #[cfg(not(feature = "counters"))]
+        let _ = (subscription, control);
         Ok(weighed.held > weighed.lacked)
     }
 }
@@ -3014,10 +3030,16 @@ impl Held {
 struct Weighed {
     held: usize,
     lacked: usize,
+    /// docs/spec/sync/pages.yaml, Restated
+    #[cfg(feature = "counters")]
+    documents: Vec<(Option<u32>, usize)>,
 }
 
 impl Weighed {
     fn weigh(&mut self, brought: Option<Version>, laid: Option<(Shelf, u32)>, document: &[u8]) {
+        #[cfg(feature = "counters")]
+        self.documents
+            .push((laid.map(|(_, written)| written), document.len()));
         match (brought, laid) {
             (Some(brought), Some((_, written))) if u64::from(written) <= brought.counter => {
                 self.held += document.len();

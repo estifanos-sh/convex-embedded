@@ -16,6 +16,8 @@ mod protocol;
 pub mod pull;
 pub mod push;
 mod release;
+#[cfg(feature = "counters")]
+pub mod restated;
 pub mod stack;
 mod store;
 pub mod sync;
@@ -355,19 +357,20 @@ pub(crate) static UNPRINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 pub static UNRELEASED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/pages.yaml, Restated
-#[cfg(feature = "counters")]
-pub static WEIGHED: [std::sync::atomic::AtomicU64; 2] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
-
-/// docs/spec/sync/pages.yaml, Restated
-#[inline]
-pub(crate) fn weighed(held: usize, lacked: usize) {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Subscribed {
     #[cfg(feature = "counters")]
-    for (counter, bytes) in WEIGHED.iter().zip([held, lacked]) {
-        counter.fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
+    number: u64,
+}
+
+impl Subscribed {
+    /// docs/spec/sync/pages.yaml, Restated
+    pub(crate) fn open() -> Self {
+        #[cfg(feature = "counters")]
+        return restated::subscribed();
+        #[cfg(not(feature = "counters"))]
+        Self::default()
     }
-    #[cfg(not(feature = "counters"))]
-    let _ = (held, lacked);
 }
 
 /// docs/spec/sync/link.yaml, Counted

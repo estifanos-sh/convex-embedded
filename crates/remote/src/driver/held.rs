@@ -352,7 +352,7 @@ struct Changes {
 }
 
 /// docs/spec/sync/pages.yaml, Abreast
-type Read<'a> = (Name, &'a [u8], (Option<Version>, bool));
+type Read<'a> = (Name, &'a pull::PullText);
 
 #[derive(Default)]
 struct Plan<'a> {
@@ -796,7 +796,7 @@ impl Watch {
                 Some(Left::Limit) => drop(changes.limit.insert(*name)),
                 None => {
                     moved = true;
-                    reads.push((*name, text.read.bytes(), text.named.unwrap_or_default()));
+                    reads.push((*name, text));
                 }
             }
         }
@@ -873,16 +873,22 @@ impl Watch {
                     // docs/spec/sync/pages.yaml, Abreast
                     let mut fits: BTreeMap<Name, Option<Chunks>> = BTreeMap::new();
                     let mut outweighed = Vec::new();
-                    for (name, bytes, named) in plan.chunks.iter().rev() {
-                        let answer = chunks(bytes, held.writer)?;
+                    for (name, text) in plan.chunks.iter().rev() {
+                        let answer = chunks(text.read.bytes(), held.writer)?;
+                        let named = text.named.unwrap_or_default();
                         // docs/spec/sync/pages.yaml, Restated
-                        if held.outweighs(&holds.fields, &name.text(), &answer)? {
+                        if held.outweighs(
+                            &holds.fields,
+                            &name.text(),
+                            &answer,
+                            text.subscription,
+                        )? {
                             outweighed.push(*name);
                         }
                         if matches!(fits.get(name), Some(Some(_))) {
                             continue;
                         }
-                        let fit = answer.fits(*named, held.stands(&name.text()));
+                        let fit = answer.fits(named, held.stands(&name.text()));
                         if fit.is_some() || !fits.contains_key(name) {
                             fits.insert(*name, fit);
                         }

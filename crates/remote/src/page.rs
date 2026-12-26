@@ -283,6 +283,17 @@ impl PageAnswer {
         self
     }
 
+    /// docs/spec/sync/pages.yaml, Restated
+    #[must_use]
+    pub(crate) fn subscribed(mut self, subscription: crate::Subscribed) -> Self {
+        if let Self::Rows { page, .. } = &mut self {
+            for text in &mut page.texts {
+                text.subscription = subscription;
+            }
+        }
+        self
+    }
+
     #[must_use]
     pub fn page_id(&self) -> &str {
         match self {

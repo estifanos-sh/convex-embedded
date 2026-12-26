@@ -30,8 +30,8 @@
 //!   (docs/spec/storage/outbox.md, Kept);
 //! - **ran**: no device's core ends in a turn of its host, where only an act that ends a store
 //!   ends one (docs/spec/runtime/calls.yaml, Ended, Terminal);
-//! - **restated**: the documents the page answers the devices took brought them, held and new,
-//!   stay within three times those they brought new (docs/spec/sync/pages.yaml, Restated);
+//! - **restated**: the documents each page subscription of a device brought it, held and new, stay
+//!   within three times those it brought new (docs/spec/sync/pages.yaml, Restated);
 //! - **marked**: no host finds two writes of one slot's marker asked at once, each a write the
 //!   core asked before the last was answered, and no frame leaves a device while its host's last
 //!   marker write was refused (docs/spec/storage/durability.md, Marker);
@@ -2778,9 +2778,7 @@ impl Rooms {
     ) -> Result<Self, String> {
         drop(std::fs::remove_dir_all(dir));
         super::super::device::entropy_reset();
-        for weighed in &remote::WEIGHED {
-            weighed.store(0, std::sync::atomic::Ordering::Relaxed);
-        }
+        remote::restated::clear();
         let (mut world, space, held) = super::space(pack, program, dir, entropy)?;
         let mut second = Peer::new("alice", 3, Driven::apart(pack, &dir.join("alice-second"))?);
         second.boot()?;
@@ -12909,15 +12907,12 @@ impl Rooms {
         })
     }
 
-    /// What the page answers this history's devices took brought them stays within three times
-    /// what they brought new: a document a device held is brought it again by no more answers
-    /// than weigh it against the new (**restated**; docs/spec/sync/pages.yaml, Restated).
+    /// What each page subscription of this history's devices brought stays within three times what
+    /// it brought new (**restated**; docs/spec/sync/pages.yaml, Restated).
     fn restated() -> Option<String> {
-        let [held, lacked] =
-            [0, 1].map(|at| remote::WEIGHED[at].load(std::sync::atomic::Ordering::Relaxed));
-        (held > 2 * lacked).then(|| {
+        remote::restated::outweighed().map(|(held, lacked)| {
             format!(
-                "the page answers the devices took brought {held} bytes of documents they held beside {lacked} new"
+                "a page subscription brought {held} bytes of documents it held beside {lacked} new"
             )
         })
     }

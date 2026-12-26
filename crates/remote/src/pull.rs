@@ -44,6 +44,8 @@ pub struct PullText {
     pub read: Shared,
     /// docs/spec/sync/pages.yaml, Abreast
     pub named: Option<(Option<crate::held::Version>, bool)>,
+    /// docs/spec/sync/pages.yaml, Restated
+    pub subscription: crate::Subscribed,
 }
 
 impl PullText {
@@ -70,6 +72,7 @@ impl PullText {
                 name: scratch.word("name")?.into(),
                 read,
                 named: None,
+                subscription: crate::Subscribed::default(),
             });
         }
         Ok(())
