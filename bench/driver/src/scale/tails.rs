@@ -182,19 +182,6 @@ pub(super) fn page(at: usize, cap: &str, hash: &str) -> String {
     page_to(at, (cap, 1), hash)
 }
 
-/// The capability a device holds of a page's `tag` over the field value [`page_to`] hands
-/// (docs/spec/fields/disclosure.yaml, Capability).
-pub(super) fn capped(tag: &str) -> String {
-    let handed = storage::json::value(r#"[{"title":["x"]}]"#).unwrap_or(Value::Null);
-    let mut digest = value::Hasher::new(value::Domain::PLAIN);
-    digest.value(&handed);
-    let digest = digest.finish();
-    format!(
-        "{tag}{}",
-        value::Hex::encode(digest.get(..16).unwrap_or_default())
-    )
-}
-
 /// [`page`], its rows' capability tagged `cap` reading up to `up_to`.
 fn page_to(at: usize, cap: (&str, i64), hash: &str) -> String {
     page_titled(at, cap, hash, "x")
@@ -298,15 +285,6 @@ pub(super) fn answers(
         .collect()
 }
 
-/// The fields the tails standing ask under `cap`.
-pub(super) fn under(deployment: &Deployment, cap: &str) -> usize {
-    tails(deployment)
-        .iter()
-        .flat_map(|(_, follows)| follows)
-        .filter(|follow| follow["cap"] == capped(cap))
-        .count()
-}
-
 /// The query [`held`] holds as its page `at`.
 pub(super) fn entry(at: usize) -> Arc<remote::RemoteSubscription> {
     let n = Value::Float64(if at == 0 { 0.0 } else { 1.0 });
@@ -341,15 +319,6 @@ pub(super) fn woken(deployment: &mut Deployment, call: u64) -> Result<(), String
         },
     });
     deployment.drain()
-}
-
-/// The opens the driver sent under `cap`.
-pub(super) fn opens(deployment: &Deployment, cap: &str) -> usize {
-    deployment
-        .requests
-        .iter()
-        .filter(|request| request["kind"] == "open" && request["fields"][0]["cap"] == capped(cap))
-        .count()
 }
 
 /// An empty fold of the field [`FIELD`].

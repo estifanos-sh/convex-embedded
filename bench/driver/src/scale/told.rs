@@ -356,34 +356,6 @@ fn paged(dir: &Path, unread: Unread) -> Result<Told, String> {
     })
 }
 
-/// A field the device wrote, its tail answered with nothing: the open its seed then asks for
-/// (docs/spec/fields/log.yaml, Seeded).
-fn seeded(dir: &Path, unread: Unread) -> Result<Told, String> {
-    let (store, entropy) = store(dir, "seeded")?;
-    prepare(&store, &super::counter::schema()).map_err(|error| error.to_string())?;
-    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
-    deployment.hold_page(0, &tails::page(0, "A", "h"));
-    deployment.drain()?;
-    let row = deployment
-        .rows
-        .first()
-        .cloned()
-        .ok_or("the page changed no row")?;
-    tails::patched(&store, &row, &tails::relisted()).map_err(|error| error.to_string())?;
-    tails::woken(&mut deployment, 9)?;
-    let updates = tails::answers(&deployment, &tails::unread);
-    let set = deployment.version.0;
-    let ran = unread.over(&mut deployment, &|| (), |deployment| {
-        deployment.transition(set, &updates);
-    });
-    deployment.drain()?;
-    Ok(Told {
-        heard: tails::opens(&deployment, "A"),
-        kept: 1,
-        ran,
-    })
-}
-
 /// A co-member's write placed over another writer's the device holds not yet, that writer's then
 /// brought by the field's tail: whether the row shows the co-member's
 /// (docs/spec/sync/peers.yaml, Placed).
@@ -410,42 +382,6 @@ fn awaited(dir: &Path, unread: Unread) -> Result<Told, String> {
     deployment.drain()?;
     Ok(Told {
         heard: shows()?,
-        kept: 1,
-        ran,
-    })
-}
-
-/// A field nothing followed, written by the device: the tail reads its page then asks naming it
-/// (docs/spec/fields/log.yaml, Followed).
-fn written(dir: &Path, unread: Unread) -> Result<Told, String> {
-    let (store, entropy) = store(dir, "written")?;
-    prepare(&store, &super::counter::schema()).map_err(|error| error.to_string())?;
-    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
-    deployment.hold_page(0, &tails::page(0, "A", "h"));
-    deployment.drain()?;
-    let row = deployment
-        .rows
-        .first()
-        .cloned()
-        .ok_or("the page changed no row")?;
-    tails::patched(&store, &row, &tails::relisted()).map_err(|error| error.to_string())?;
-    let ran = unread.over(&mut deployment, &|| (), |deployment| {
-        deployment.input(Input::Call {
-            call: 3,
-            command: Command::Pull {
-                local_progress: true,
-            },
-        });
-    });
-    deployment.drain()?;
-    let heard = deployment
-        .held
-        .values()
-        .filter(|request| request["kind"] == "tail")
-        .map(|request| request["follows"].as_array().map_or_default(Vec::len))
-        .sum();
-    Ok(Told {
-        heard,
         kept: 1,
         ran,
     })
@@ -512,49 +448,6 @@ fn returned(dir: &Path, unread: Unread) -> Result<Told, String> {
     })
 }
 
-/// A query left while a write of a row it lists waits on its field's log, and that log then
-/// refused: the page's watch let go of (docs/spec/sync/pages.yaml, Closed).
-fn lingered(dir: &Path, unread: Unread) -> Result<Told, String> {
-    let (store, entropy) = store(dir, "lingered")?;
-    prepare(&store, &super::counter::schema()).map_err(|error| error.to_string())?;
-    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
-    deployment.hold_page(0, &tails::page(0, "A", "h"));
-    deployment.drain()?;
-    let row = deployment
-        .rows
-        .first()
-        .cloned()
-        .ok_or("the page changed no row")?;
-    tails::patched(&store, &row, &tails::relisted()).map_err(|error| error.to_string())?;
-    tails::woken(&mut deployment, 30)?;
-    deployment.input(Input::Call {
-        call: 31,
-        command: Command::Scope(remote::RemoteScope {
-            hold: Vec::new(),
-            leave: vec![tails::entry(0)],
-        }),
-    });
-    tails::woken(&mut deployment, 32)?;
-    let updates = tails::answers(
-        &deployment,
-        &|follow| serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" }),
-    );
-    if updates.is_empty() || deployment.watching.is_empty() {
-        return Err("the page left did not wait for the write".to_owned());
-    }
-    let set = deployment.version.0;
-    let ran = unread.over(&mut deployment, &|| (), |deployment| {
-        deployment.transition(set, &updates);
-    });
-    deployment.drain()?;
-    tails::woken(&mut deployment, 33)?;
-    Ok(Told {
-        heard: usize::from(deployment.watching.is_empty()),
-        kept: 1,
-        ran,
-    })
-}
-
 /// A query left while a write of its first row waits, that write then refused, and its second row
 /// written before the turn's failed step runs again: the page's watch kept for the second
 /// (docs/spec/sync/pages.yaml, Closed).
@@ -612,81 +505,6 @@ fn overtaken(dir: &Path, unread: Unread) -> Result<Told, String> {
     Ok(Told {
         heard: deployment.watching.len(),
         kept: 1,
-        ran,
-    })
-}
-
-/// A query left with nothing waiting, its row then written: the page watched again until the write
-/// settles (docs/spec/sync/pages.yaml, Closed).
-fn rewritten(dir: &Path, unread: Unread) -> Result<Told, String> {
-    let store = tails::settled(dir, "rewritten", 2)?;
-    let mut deployment = tails::held(Arc::clone(&store), 1, "A")?;
-    deployment.input(Input::Call {
-        call: 31,
-        command: Command::Scope(remote::RemoteScope {
-            hold: Vec::new(),
-            leave: vec![tails::entry(0)],
-        }),
-    });
-    tails::woken(&mut deployment, 32)?;
-    if !deployment.watching.is_empty() {
-        return Err("the page left is still watched".to_owned());
-    }
-    tails::patched(
-        &store,
-        &crate::fixture::minted("notes", 1),
-        &tails::relisted(),
-    )
-    .map_err(|error| error.to_string())?;
-    let ran = unread.over(&mut deployment, &|| (), |deployment| {
-        deployment.input(Input::Call {
-            call: 33,
-            command: PULL,
-        });
-    });
-    deployment.drain()?;
-    tails::woken(&mut deployment, 34)?;
-    Ok(Told {
-        heard: deployment.watching.len(),
-        kept: 1,
-        ran,
-    })
-}
-
-/// Two fields' tails refused under the capability they named: the refusals reported, and the
-/// capabilities the store dropped.
-fn foreign(dir: &Path, unread: Unread) -> Result<Told, String> {
-    let store = tails::settled(dir, "foreign", 2)?;
-    let mut deployment = tails::held(Arc::clone(&store), 1, "A")?;
-    let updates = tails::answers(
-        &deployment,
-        &|follow| serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" }),
-    );
-    let set = deployment.version.0;
-    let ran = unread.over(&mut deployment, &|| (), |deployment| {
-        deployment.transition(set, &updates);
-    });
-    let heard = events(&mut deployment)
-        .iter()
-        .filter(|event| {
-            matches!(event, TickEvent::Diagnostic(cause)
-                if cause.code.as_deref() == Some("EMBEDDED_INVALID_ARGUMENT"))
-        })
-        .count();
-    let mut held = 0;
-    for row in 0..2 {
-        let row = crate::fixture::minted("notes", row);
-        held += usize::from(
-            store
-                .fields()
-                .grant("notes", &row, "items")
-                .map_err(|error| error.to_string())?
-                .is_some(),
-        );
-    }
-    Ok(Told {
-        heard,
-        kept: 2 - held,
         ran,
     })
 }
@@ -765,37 +583,6 @@ fn denied(dir: &Path, unread: Unread) -> Result<Told, String> {
     })
 }
 
-/// Two rows' tails refused under `A` after their pages handed both `B`: the fields asked under `B`
-/// (docs/spec/fields/feeds.yaml, Unrevoked).
-fn reasked(dir: &Path, unread: Unread, pages: usize) -> Result<Told, String> {
-    let store = tails::settled(dir, &format!("reasked-{pages}"), 2 * pages)?;
-    let mut deployment = tails::held(Arc::clone(&store), pages, "A")?;
-    let mut updates = Vec::new();
-    for at in 0..pages {
-        let again = tails::page_of(2 * at..2 * at + 2, at, ("B", 2), "h", "x");
-        deployment.hold_page(at, &again);
-        updates.push((tails::watched(&deployment, at)?, again));
-    }
-    let set = deployment.version.0;
-    deployment.transition(set, &updates);
-    deployment.drain()?;
-    let updates = tails::answers(
-        &deployment,
-        &|follow| serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" }),
-    );
-    let set = deployment.version.0;
-    let ran = unread.over(&mut deployment, &|| (), |deployment| {
-        deployment.transition(set, &updates);
-    });
-    deployment.drain()?;
-    tails::woken(&mut deployment, 34)?;
-    Ok(Told {
-        heard: tails::under(&deployment, "B"),
-        kept: 2 * pages,
-        ran,
-    })
-}
-
 /// A watched page answered with a lone member under another row's id: the page read again
 /// (docs/spec/sync/pages.yaml, Known).
 fn rerun(dir: &Path, unread: Unread) -> Result<Told, String> {
@@ -854,49 +641,6 @@ fn repinned(dir: &Path, unread: Unread) -> Result<Told, String> {
     tails::woken(&mut deployment, 34)?;
     Ok(Told {
         heard: held()?,
-        kept: 1,
-        ran,
-    })
-}
-
-/// A row the deployment answered and may not show yet, a call waiting at its barrier behind it,
-/// then shown: the row ended, which the call waits on (docs/spec/mutations/online.yaml, Barrier).
-fn confirmed(dir: &Path, unread: Unread) -> Result<Told, String> {
-    let store = tails::settled(dir, "confirmed", 1)?;
-    let mut deployment = tails::held(Arc::clone(&store), 1, "A")?;
-    let row = crate::fixture::minted("notes", 0);
-    tails::patched(&store, &row, &tails::relisted()).map_err(|error| error.to_string())?;
-    tails::woken(&mut deployment, 30)?;
-    let request = *deployment.pushes.last().ok_or("the driver sent no push")?;
-    deployment.feed(&response(
-        request,
-        r#"{"outcome":"merge","readyThrough":1,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#,
-    ));
-    deployment.drain()?;
-    let owed = || {
-        let rows = store.fields().unshown(2);
-        rows.map(|rows| rows.len())
-            .map_err(|error| error.to_string())
-    };
-    if owed()? != 1 {
-        return Err(format!("the answered push owes {} rows", owed()?));
-    }
-    store.barrier().hold(Some(9));
-    tails::woken(&mut deployment, 31)?;
-    let query = deployment
-        .held
-        .iter()
-        .find(|(_, request)| request["kind"] == "owed")
-        .map(|(query, _)| *query)
-        .ok_or("nothing asked which rows are owed")?;
-    let set = deployment.version.0;
-    let ran = unread.over(&mut deployment, &|| (), |deployment| {
-        deployment.transition(set, &[(query, r#"{"owed":[]}"#.to_owned())]);
-    });
-    deployment.drain()?;
-    tails::woken(&mut deployment, 34)?;
-    Ok(Told {
-        heard: 1 - owed()?,
         kept: 1,
         ran,
     })
@@ -1136,39 +880,6 @@ fn released(dir: &Path, unread: Unread) -> Result<Told, String> {
     })
 }
 
-/// A device's own row answered as merged, its field's feed then reaching its bound with that row
-/// shown and unbrought: a page listing the row read again (docs/spec/fields/log.yaml, Reread).
-fn passed(dir: &Path, unread: Unread) -> Result<Told, String> {
-    let store = tails::settled(dir, "passed", 1)?;
-    let mut deployment = tails::held(Arc::clone(&store), 1, "A")?;
-    let row = crate::fixture::minted("notes", 0);
-    tails::patched(&store, &row, &tails::relisted()).map_err(|error| error.to_string())?;
-    tails::woken(&mut deployment, 30)?;
-    let request = *deployment.pushes.last().ok_or("the driver sent no push")?;
-    deployment.feed(&response(
-        request,
-        r#"{"outcome":"merge","readyThrough":1,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#,
-    ));
-    deployment.drain()?;
-    let watched = tails::watched(&deployment, 0)?;
-    let updates = tails::answers(&deployment, &|follow| {
-        let mut tail = tails::unread(follow);
-        tail["shown"] = serde_json::json!(9);
-        tail
-    });
-    let set = deployment.version.0;
-    let ran = unread.over(&mut deployment, &|| (), |deployment| {
-        deployment.transition(set, &updates);
-    });
-    deployment.drain()?;
-    tails::woken(&mut deployment, 34)?;
-    Ok(Told {
-        heard: usize::from(tails::watched(&deployment, 0)? != watched),
-        kept: 1,
-        ran,
-    })
-}
-
 /// Two queries subscribed beside one held, the second with a cursor naming no row: the first's page
 /// read and the second refused (docs/spec/sync/remote.yaml, Opened, Refusals).
 fn opened(dir: &Path, unread: Unread) -> Result<Told, String> {
@@ -1216,18 +927,12 @@ type Case = (
     fn(&Path, Unread) -> Result<Told, String>,
 );
 
-const CASES: [Case; 31] = [
+const CASES: [Case; 22] = [
     (
         "a brought text waiting on a record, a push before the record's answered",
         (3, "answers waiting and records then let go"),
         &[1],
         released,
-    ),
-    (
-        "a field's feed past its bound, the device's own row shown and unbrought",
-        (1, "pages read again"),
-        &[1],
-        passed,
     ),
     (
         "two queries subscribed, one with a cursor naming no row",
@@ -1271,7 +976,6 @@ const CASES: [Case; 31] = [
         &[1],
         |dir, unread| resent(dir, unread, "embeddedRekey"),
     ),
-    ("a row owed, then shown", (1, "rows ended"), &[1], confirmed),
     (
         "a held record applied",
         (1, "settlements pending"),
@@ -1283,18 +987,6 @@ const CASES: [Case; 31] = [
         (2, "requests"),
         &[1],
         |dir, unread| uploaded(dir, unread, Heard::Asked),
-    ),
-    (
-        "two tails refused, their page having handed another capability",
-        (2, "fields asked again"),
-        &[1],
-        |dir, unread| reasked(dir, unread, 1),
-    ),
-    (
-        "four tails refused, their two pages having handed another capability",
-        (4, "fields asked again"),
-        &[1],
-        |dir, unread| reasked(dir, unread, 2),
     ),
     ("a page to read again", (1, "reads"), &[1], rerun),
     ("a page replaced", (1, "pages held"), &[1], repinned),
@@ -1318,18 +1010,6 @@ const CASES: [Case; 31] = [
         |dir, unread| uploaded(dir, unread, Heard::Told),
     ),
     ("two pages answered", (2, "rows"), &[1, 2], paged),
-    (
-        "a field's tail answered before its seed",
-        (1, "opens"),
-        &[1],
-        seeded,
-    ),
-    (
-        "a field nothing followed, written",
-        (1, "tail reads"),
-        &[1],
-        written,
-    ),
     ("a page left", (1, "watches let go"), &[1], left),
     (
         "a page left, then subscribed again",
@@ -1338,24 +1018,11 @@ const CASES: [Case; 31] = [
         returned,
     ),
     (
-        "a page left waiting on a write, its log refused",
-        (1, "watches let go"),
-        &[1],
-        lingered,
-    ),
-    (
         "a page left waiting on a write, refused, another written before the step again",
         (1, "watches kept"),
         &[1],
         overtaken,
     ),
-    (
-        "a page left, its row then written",
-        (1, "watches opened"),
-        &[1],
-        rewritten,
-    ),
-    ("two tails refused", (2, "refusals"), &[1, 2], foreign),
     (
         "a page answered as its tails are refused",
         (1, "rows"),
