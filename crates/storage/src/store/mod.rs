@@ -224,7 +224,6 @@ pub struct EmbeddedStore {
     rendered: AtomicU64,
     replayed: AtomicU64,
     retried: AtomicU64,
-    walked: AtomicU64,
     #[cfg(feature = "counters")]
     writers: AtomicU64,
     stages: Guarded<content::Stages>,

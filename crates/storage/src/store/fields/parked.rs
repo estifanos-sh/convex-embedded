@@ -19,7 +19,6 @@ pub(super) struct Parked {
     settled: VecDeque<Logged>,
     held: VecDeque<Logged>,
     pub(super) retried: u64,
-    pub(super) walked: u64,
 }
 
 impl Parked {
@@ -83,9 +82,7 @@ impl Parked {
         let Some(on) = self.on.get_mut(&writer) else {
             return;
         };
-        self.walked += 1;
         while let Some(entry) = on.first_entry().filter(|entry| *entry.key() <= counter) {
-            self.walked += 1;
             for logged in entry.remove() {
                 match logged {
                     Logged::Held(_, _) => self.held.push_back(logged),

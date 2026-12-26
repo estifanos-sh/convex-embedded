@@ -1072,8 +1072,6 @@ impl Core {
             at,
             On::Device(commit.pushed),
         );
-        #[cfg(feature = "counters")]
-        self.committed();
     }
 
     fn wait(&mut self, wait: &Wait) {

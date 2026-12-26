@@ -104,13 +104,6 @@ pub struct Found<S, T> {
 
 pub(crate) type Visit<'a, U> = dyn FnMut(&U, &<U as Unit>::Tag, u32, u32) + 'a;
 
-pub struct Branch<'a, U: Unit> {
-    pub children: &'a [u32],
-    pub sums: &'a [U::Sum],
-    pub tags: &'a [U::Tag],
-    pub leaves: bool,
-}
-
 pub enum Write<'f, U: Unit> {
     Tag(U::Tag),
     Change(&'f mut dyn FnMut(&mut U)),
@@ -1423,17 +1416,6 @@ impl<U: Unit> Tree<U> {
     #[must_use]
     pub const fn tag(&self) -> U::Tag {
         self.tag
-    }
-
-    #[must_use]
-    pub fn node(&self, node: u32) -> Branch<'_, U> {
-        let held = &self.nodes[wide(node)];
-        Branch {
-            children: &held.children,
-            sums: &held.sums,
-            tags: &held.tags,
-            leaves: held.leaves,
-        }
     }
 
     #[must_use]

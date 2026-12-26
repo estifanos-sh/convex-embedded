@@ -93,12 +93,6 @@ impl Core {
         self.store.fault()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Freed
-    #[cfg(feature = "counters")]
-    pub const fn corrupt_after(&mut self, commits: u32) {
-        self.corrupting = Some(commits);
-    }
-
     /// docs/spec/storage/end.md, Unwind
     #[cfg(feature = "counters")]
     pub const fn panic_next(&mut self) {
@@ -112,17 +106,6 @@ impl Core {
             !std::mem::take(&mut self.panics),
             "the bench's panic outside a store job"
         );
-    }
-
-    #[cfg(feature = "counters")]
-    pub(super) fn committed(&mut self) {
-        if let Some(left) = &mut self.corrupting {
-            *left = left.saturating_sub(1);
-            if *left == 0 {
-                self.corrupting = None;
-                self.store.corrupted();
-            }
-        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Freed

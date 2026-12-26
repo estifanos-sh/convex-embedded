@@ -383,13 +383,6 @@ impl Engine {
         self.cache.closed();
     }
 
-    /// docs/spec/storage/segments.md, Admission
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn held_blocks(&self) -> usize {
-        self.cache.held_blocks()
-    }
-
     /// docs/spec/storage/maintenance.md, Machine
     #[must_use]
     pub fn maintenance(&self) -> Maintenance<'_> {

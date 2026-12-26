@@ -394,12 +394,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    pub(crate) fn fields_walked_count(&self) -> u64 {
-        self.store()
-            .walked
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     pub(super) fn fields_resident(&self, at: Place<'_>) -> Result<bool, StorageError> {
         let key = self.driver.keys(&mut |keys| {
             Ok(keys

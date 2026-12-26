@@ -215,8 +215,6 @@ pub struct Core {
     sealing: seal::Entropy,
     /// docs/spec/sync/keys.yaml, Resealed
     resealing: Option<(String, Option<sealer::Seen>)>,
-    #[cfg(feature = "counters")]
-    corrupting: Option<u32>,
     /// docs/spec/storage/outbox.md, Crossed
     #[cfg(feature = "counters")]
     empties: u64,
@@ -490,8 +488,6 @@ impl Core {
             scope: Scope::default(),
             authors: BTreeMap::new(),
             authoring: BTreeMap::new(),
-            #[cfg(feature = "counters")]
-            corrupting: None,
             #[cfg(feature = "counters")]
             empties: 0,
             #[cfg(feature = "counters")]

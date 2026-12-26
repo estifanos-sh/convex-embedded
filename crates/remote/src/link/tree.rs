@@ -52,8 +52,6 @@ struct Paths {
     free: Vec<u32>,
     /// docs/spec/sync/link.yaml, Forest
     stack: Vec<u32>,
-    /// docs/spec/sync/link.yaml, Counted
-    steps: u64,
 }
 
 impl Paths {
@@ -133,7 +131,6 @@ impl Paths {
     }
 
     fn rotate(&mut self, at: u32) {
-        self.steps += 1;
         let up = self.get(at).parent;
         let above = self.get(up).parent;
         let side = usize::from(self.get(up).child[1] == at);
@@ -181,7 +178,6 @@ impl Paths {
         let mut below = NIL;
         let mut walk = at;
         while walk != NIL {
-            self.steps += 1;
             self.splay(walk);
             self.at(walk).child[1] = below;
             self.pull(walk);
@@ -206,7 +202,6 @@ impl Paths {
             if left == NIL {
                 break;
             }
-            self.steps += 1;
             walk = left;
         }
         self.splay(walk);
@@ -251,12 +246,11 @@ impl Side {
     }
 
     /// docs/spec/sync/link.yaml, Forest
-    fn step(&mut self, tree: &BTreeMap<Key, BTreeSet<Key>>, visits: &mut u64) -> bool {
+    fn step(&mut self, tree: &BTreeMap<Key, BTreeSet<Key>>) -> bool {
         let Some(at) = self.next.pop() else {
             return true;
         };
         for far in tree.get(&at).into_iter().flatten() {
-            *visits += 1;
             if self.seen.insert(*far) {
                 self.next.push(*far);
             }
@@ -277,8 +271,6 @@ pub(super) struct Forest {
     /// docs/spec/sync/link.yaml, Forest
     spans: BTreeMap<(Key, Key), u32>,
     paths: Paths,
-    /// docs/spec/sync/link.yaml, Counted
-    walks: u64,
     /// docs/spec/sync/link.yaml, Forest
     pub(super) version: u64,
 }
@@ -311,11 +303,6 @@ impl Forest {
             room: Some(room),
             ..Self::default()
         }
-    }
-
-    /// docs/spec/sync/link.yaml, Counted
-    pub(super) const fn visits(&self) -> u64 {
-        self.walks + self.paths.steps
     }
 
     /// docs/spec/sync/link.yaml, Forest
@@ -405,7 +392,6 @@ impl Forest {
             let mut lightest: Option<Weight> = None;
             for from in &small {
                 for to in self.set.get(from).into_iter().flatten() {
-                    self.walks += 1;
                     if !small.contains(to) {
                         let crossing = weight(self.room.as_ref(), from, to);
                         if lightest.is_none_or(|held| crossing < held) {
@@ -427,30 +413,12 @@ impl Forest {
         let mut ours = Side::new(a);
         let mut theirs = Side::new(b);
         loop {
-            if ours.step(&self.tree, &mut self.walks) {
+            if ours.step(&self.tree) {
                 return ours.seen;
             }
-            if theirs.step(&self.tree, &mut self.walks) {
+            if theirs.step(&self.tree) {
                 return theirs.seen;
             }
         }
-    }
-
-    /// docs/spec/sync/link.yaml, Forest
-    pub(super) fn hops(&mut self, from: &Key) -> BTreeMap<Key, Key> {
-        let mut first: BTreeMap<Key, Key> = BTreeMap::new();
-        let mut next = vec![*from];
-        while let Some(at) = next.pop() {
-            let hop = first.get(&at).copied();
-            for far in self.tree.get(&at).into_iter().flatten() {
-                self.walks += 1;
-                if *far == *from || first.contains_key(far) {
-                    continue;
-                }
-                first.insert(*far, hop.unwrap_or(*far));
-                next.push(*far);
-            }
-        }
-        first
     }
 }

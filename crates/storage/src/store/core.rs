@@ -187,7 +187,6 @@ impl EmbeddedStore {
                 rendered: super::AtomicU64::new(0),
                 replayed: super::AtomicU64::new(0),
                 retried: super::AtomicU64::new(0),
-                walked: super::AtomicU64::new(0),
                 #[cfg(feature = "counters")]
                 writers: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),

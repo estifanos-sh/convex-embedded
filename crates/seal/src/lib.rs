@@ -37,6 +37,3 @@ pub use wrap::{unwrap, wrap};
 type Kem = hpke::kem::XWing;
 type Kdf = hpke::kdf::HkdfSha256;
 type WrapAead = hpke::aead::ChaCha20Poly1305;
-
-/// docs/spec/sync/seal.yaml, Wrapped
-pub const WRAPPED: usize = 1 + 2 + ENCAPSULATED + 1 + 32 + TAG;

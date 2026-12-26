@@ -616,12 +616,6 @@ impl Cache {
     }
 
     /// docs/spec/storage/segments.md, Admission
-    #[cfg(feature = "counters")]
-    pub(crate) fn held_blocks(&self) -> usize {
-        self.used().held().map_or_default(|held| held.len())
-    }
-
-    /// docs/spec/storage/segments.md, Admission
     pub(crate) fn hit(&self, segment: u64, block: usize, admit: Admit, decoded: &Arc<Block>) {
         match admit {
             Admit::Index => {

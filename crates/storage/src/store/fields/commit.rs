@@ -162,7 +162,6 @@ impl Txn<'_> {
         let store = self.store();
         let relaxed = std::sync::atomic::Ordering::Relaxed;
         store.retried.fetch_add(parked.retried, relaxed);
-        store.walked.fetch_add(parked.walked, relaxed);
         if !parked.behind.is_empty() {
             return Err(corrupt("a field's row before a row its frontier names"));
         }

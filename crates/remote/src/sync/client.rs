@@ -85,9 +85,6 @@ pub struct SyncClient {
     /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/reset.md, Refused
     reset_refused: bool,
     heard: Vec<Heard>,
-    /// docs/spec/sync/link.yaml, Counted
-    #[cfg(feature = "counters")]
-    looks: std::cell::Cell<u64>,
 }
 
 /// docs/spec/sync/link.yaml, Requests
@@ -142,8 +139,6 @@ impl SyncClient {
             refused: BTreeMap::new(),
             reset_refused: false,
             heard: Vec::new(),
-            #[cfg(feature = "counters")]
-            looks: std::cell::Cell::new(0),
         }
     }
 
@@ -849,19 +844,10 @@ impl SyncClient {
     }
 
     fn held(&self, request: SessionRequestSeqNumber) -> Option<f64> {
-        #[cfg(feature = "counters")]
-        self.looks.set(self.looks.get() + 1);
         self.mutations
             .get(&request)
             .map(|(_, at)| *at)
             .or_else(|| self.committed.get(&request).map(|(_, at)| *at))
-    }
-
-    /// docs/spec/sync/link.yaml, Counted
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn looks(&self) -> u64 {
-        self.looks.get()
     }
 
     /// docs/spec/sync/link.yaml, Requests

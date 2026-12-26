@@ -32,13 +32,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    #[must_use]
-    pub fn walked(&self) -> u64 {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.fields_walked_count()))
-            .unwrap_or(0)
-    }
-
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"

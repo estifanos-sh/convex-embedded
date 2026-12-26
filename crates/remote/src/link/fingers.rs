@@ -337,17 +337,6 @@ impl Overlay {
     pub fn spans(&self, a: &Key, b: &Key) -> bool {
         self.forest.spans(a, b)
     }
-
-    /// docs/spec/sync/peers.yaml, Tree
-    pub fn upstreams(&mut self, end: &Key) -> BTreeMap<Key, Key> {
-        self.forest.hops(end)
-    }
-
-    /// docs/spec/sync/link.yaml, Counted
-    #[must_use]
-    pub const fn visits(&self) -> u64 {
-        self.forest.visits()
-    }
 }
 
 /// docs/spec/sync/peers.yaml, Fingers
