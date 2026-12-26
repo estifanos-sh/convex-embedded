@@ -14,9 +14,7 @@ import type {
 import { Rows } from "../component/sequenced/dropped";
 import { Meter } from "../component/meter";
 import { type Cut, applyCuts } from "../component/sequenced/cut";
-import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
-import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson, worded } from "../client/validate";
 import { fieldValue } from "../schema/field";
 import { sealedAudiences } from "../schema/meta";
@@ -29,8 +27,7 @@ import { Digests } from "./digests";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Declared } from "./declared";
-import { emptyValue, unnamedValue } from "../sequence/schema";
-import { DocumentSize } from "../lib/size";
+import { emptyValue } from "../sequence/schema";
 import { Folds } from "./folds";
 import { EMBEDDED, Embedded, type Written as Rendered } from "../schema/embedded";
 import { entryOf, Settles, shows, valueOf } from "./settles";
@@ -132,12 +129,10 @@ export class Mutation {
       await run.close();
       const handles = writes.length === 0 ? undefined : await Settles.handles();
       const asking = await this.asking(run.capture, writes);
-      const { logged } = asking;
       const audiences = run.capture.cross();
       const senders = await run.capture.senders();
       // docs/spec/storage/component/tables.md, Crossed
       const answered =
-        logged.length === 0 &&
         asking.held.length === 0 &&
         audiences.length === 0 &&
         dropped.length === 0 &&
@@ -147,7 +142,6 @@ export class Mutation {
               audiences: Mutation.#audiences(audiences),
               held: asking.asked,
               owed: asking.owed,
-              writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               ...(handles === undefined ? {} : { handles }),
               ...(dropped.length === 0 ? {} : { dropped: Rows.encode(dropped) }),
               ...(senders.length === 0 ? {} : await Principal.signs(ctx, senders)),
@@ -162,41 +156,9 @@ export class Mutation {
             ? { reminting: answered.index }
             : (answered?.held ?? []),
       );
-      const appended =
-        answered === undefined
-          ? { logged: [], named: [], woken: [] }
-          : answered.kind === "reset"
-            ? null
-            : answered.kind === "owed"
-              ? "owed"
-              : answered;
-      const held = appended === "owed" ? null : appended;
-      if (held !== null) run.capture.lineages.hand(held.named, []);
-      const logs = new Map((held?.logged ?? []).map((entry) => [entry.field, entry]));
-      const woken = new Set(held?.woken);
-      const stamped: { log: string; digest: string; raises: boolean }[] = [];
-      const rows = new Keyed<{ table: string; rowId: string }>();
-      for (const { table, rowId, field, ref, value, inserted, kind } of logged) {
-        const log = logs.get(ref);
-        const row = inserted ? {} : await run.capture.base(table, rowId);
-        const stored =
-          appended === "owed" && value !== undefined && kind !== undefined
-            ? Remint.bare(kind, value)
-            : log === undefined || row === null
-              ? value
-              : await this.rendered(run.capture, row, table, field, log.cuts);
-        renders.push({ table, rowId, field, value: stored });
-        const digest = hashValue(Domain.PLAIN, stored ?? null);
-        if (log?.log !== undefined && digest !== log.digest)
-          stamped.push({ log: log.log, digest, raises: false });
-        if (woken.has(ref)) rows.set(table, rowId, { table, rowId });
-      }
-      for (const [table, rowId] of rows.entries())
-        await new Settles(ctx.scheduler).logged(table, rowId);
       await this.units(run.capture, renders, run.capture.placed);
       await run.capture.render(renders);
       await run.capture.unseat();
-      if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
       return { result, capture: run.capture };
     } catch (error) {
       // docs/spec/fields/sealed.yaml, Rooted
@@ -206,7 +168,6 @@ export class Mutation {
           audiences: Mutation.#audiences(audiences),
           held: [],
           owed: {},
-          writes: [],
         });
         if (answered.kind === "refused") throw Mutation.#refused(audiences, answered.at);
       }
@@ -249,17 +210,9 @@ export class Mutation {
       const row = await capture.found(table, rowId);
       held.push({ table, rowId, field, ref, value, kind, row });
     }
-    // docs/spec/runtime/limits/transactions.yaml, Ranged
-    const logged = writes.filter(
-      ({ inserted, kind, value }) =>
-        HeldKind.decode(kind) === undefined &&
-        (!inserted || (kind !== undefined && unnamedValue(kind, value))),
-    );
     const owing = new Keyed<number>();
     for (const { table, id, bytes } of capture.owing) owing.set(table, id, bytes);
-    for (const [table, rowId, row] of (await capture.due(logged)).entries())
-      owing.set(table, rowId, DocumentSize.value(row));
-    const due = held.length === 0 ? undefined : await capture.due([...logged, ...held]);
+    const due = held.length === 0 ? undefined : await capture.due(held);
     const names = new Keyed<string[]>();
     for (const { table, rowId, field } of held) names.group(table, rowId, field);
     const framed = new Keyed<ReturnType<typeof Folds.framed>>();
@@ -293,7 +246,7 @@ export class Mutation {
       };
     });
     const owed = Recorder.unwritten([...owing.entries()].map(([, , bytes]) => ({ bytes })));
-    return { held, asked, owed, logged };
+    return { held, asked, owed };
   }
 
   /** {@link Hold} */

@@ -18,7 +18,6 @@ import {
   query,
   type QueryCtx,
 } from "./server";
-import { internal } from "./_generated/api";
 import { Pass } from "./pass";
 import { Cross } from "./crossing";
 import { handlesValidator } from "./handles";
@@ -37,8 +36,8 @@ import { Capabilities } from "./sequenced/capabilities";
 import { Collect } from "./sequenced/collect";
 import { type Begun, Controls, type Key } from "./sequenced/controls";
 import { Rows } from "./sequenced/dropped";
-import { type Cut, cutValidator, applyCuts } from "./sequenced/cut";
-import { Field, STATE_SCALARS, type Owner } from "./sequenced/field";
+import { type Cut, cutValidator } from "./sequenced/cut";
+import { Field, STATE_SCALARS } from "./sequenced/field";
 import {
   Lineage,
   type Named,
@@ -47,9 +46,7 @@ import {
   type Positions,
   positionsValidator,
 } from "./sequenced/lineage";
-import { Mentions } from "./sequenced/mentions";
 import { Meter, readValidator } from "./meter";
-import { DocumentSize } from "../lib/size";
 import {
   type Logged,
   ORIGIN,
@@ -84,7 +81,7 @@ import { Display } from "./sequenced/display";
 import { Tail, tailValidator } from "./sequenced/tail";
 import { ownerValidator, stepValidator } from "./pushed";
 import { View } from "./sequenced/view";
-import { type Compiled, Author } from "./sequenced/author";
+import { Author } from "./sequenced/author";
 import type {
   Adopted,
   Collected,
@@ -416,62 +413,6 @@ export const view = query({
   },
 });
 
-const hostingValidator = () =>
-  v.object({
-    field: v.string(),
-    owner: ownerValidator(),
-    kind: v.any(),
-    head: v.optional(v.any()),
-    headDigest: v.optional(v.string()),
-    written: v.optional(v.any()),
-    digest: v.string(),
-    held: v.optional(v.any()),
-    heads: v.optional(v.array(positionsValidator())),
-    ids: v.optional(v.array(positionsValidator())),
-  });
-
-const compiledValidator = () =>
-  v.object({
-    compiled: v.array(
-      v.object({
-        field: v.string(),
-        adopted: v.optional(stepValidator()),
-        written: v.optional(stepValidator().extend({ digest: v.string() })),
-        standing: v.optional(v.literal(true)),
-        cuts: v.array(cutValidator()),
-        named: v.optional(v.array(namedValidator())),
-        unstarted: v.optional(v.literal(true)),
-      }),
-    ),
-    at: v.int64(),
-  });
-
-const compiling = async (
-  db: QueryCtx["db"],
-  snapshot: bigint,
-  writes: readonly Infer<ReturnType<typeof hostingValidator>>[],
-  entered: boolean,
-): Promise<Infer<ReturnType<typeof compiledValidator>>> => {
-  const compiled = [];
-  for (const write of writes) {
-    const step = await Author.compile(db, snapshot, write, new Tail(), entered);
-    if (step !== undefined) compiled.push({ field: write.field, ...step });
-  }
-  return { compiled, at: snapshot };
-};
-
-/** {@link Hosted}, {@link Snapshot} */
-export const compile = internalQuery({
-  get args() {
-    return { writes: v.array(hostingValidator()) };
-  },
-  get returns() {
-    return compiledValidator();
-  },
-  handler: async (ctx, { writes }) =>
-    await compiling(ctx.db, ctx.meta.getSnapshotTs(), writes, false),
-});
-
 /** {@link Snapshot}; docs/spec/sync/push.yaml, Chained */
 export const snapshot = internalQuery({
   get args() {
@@ -527,16 +468,6 @@ const hostedValidator = () =>
     v.object({
       kind: v.literal("hosted"),
       held: v.array(hostedFieldValidator()),
-      logged: v.array(
-        v.object({
-          field: v.string(),
-          log: v.optional(v.string()),
-          digest: v.string(),
-          cuts: v.array(cutValidator()),
-        }),
-      ),
-      named: v.array(namedValidator()),
-      woken: v.array(v.string()),
     }),
   );
 
@@ -551,7 +482,6 @@ export const hosted = mutation({
       /** {@link Hold} */
       held: v.array(hostingFieldValidator()),
       owed: owedValidator(),
-      writes: v.array(hostingValidator()),
       handles: v.optional(handlesValidator()),
       /** {@link Collected} */
       dropped: v.optional(v.bytes()),
@@ -566,12 +496,11 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { audiences, held, owed, writes, handles, dropped, senders, principal },
+    { audiences, held, owed, handles, dropped, senders, principal },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
     if (senders !== undefined) await new Senders(ctx).hosted(senders, principal);
     if (dropped !== undefined) await collected(ctx, dropped);
-    if (audiences.length === 0 && held.length === 0 && writes.length === 0)
-      return { kind: "hosted", held: [], logged: [], named: [], woken: [] };
+    if (audiences.length === 0 && held.length === 0) return { kind: "hosted", held: [] };
     const keyrings = new Keyrings(ctx);
     for (const [at, { table, row, refuse }] of audiences.entries())
       if (refuse.includes(await keyrings.rooted(table, row))) return { kind: "refused", at };
@@ -581,87 +510,7 @@ export const hosted = mutation({
         ? { kind: "reset" }
         : { kind: "owed", index: reminting.index ?? 0 };
     }
-    const snapshot = ctx.meta.getSnapshotTs();
-    const stale: Infer<ReturnType<typeof compiledValidator>> =
-      writes.length === 0
-        ? { compiled: [], at: snapshot }
-        : await ctx.runQuery(internal.fields.compile, { writes }, { useStaleSnapshot: true });
-    const { compiled } =
-      stale.at < snapshot ? await compiling(ctx.db, snapshot, writes, true) : stale;
-    const based = new Map(
-      writes.map((write) => [write.field, write.held !== undefined ? write.held : write.head]),
-    );
-    const writing = new Author(ctx.db, snapshot);
-    const logged: { field: string; log?: string; digest: string; cuts: Cut[] }[] = [];
-    const hosting = new Map(writes.map((write) => [write.field, write]));
-    const woken = new Set<string>();
-    const steps: (Compiled & { field: string })[] = [];
-    for (const step of compiled) {
-      const write = hosting.get(step.field);
-      if (step.unstarted !== true) steps.push(step);
-      else if (write !== undefined && (write.head !== undefined || write.written !== undefined)) {
-        const started = await writing.start(
-          { field: write.field, owner: write.owner, kind: write.kind, started: false },
-          write,
-        );
-        woken.add(write.field);
-        if (started !== undefined) steps.push({ field: write.field, ...started });
-      }
-    }
-    const named = steps.flatMap((step) => step.named ?? []);
-    const hostedOf = new Map(named.map(({ id, lineage }) => [lineage, id]));
-    const meter = new Meter(ctx);
-    // docs/spec/runtime/limits/transactions.yaml, Ranged
-    let later: Partial<Usage> = owed;
-    for (const { field, adopted, written, standing, cuts } of steps) {
-      const owner = (): Owner => {
-        const named = hosting.get(field)?.owner;
-        if (named === undefined)
-          throw hostedError("EMBEDDED_INVARIANT", "a hosted row names no row");
-        return named;
-      };
-      if (adopted !== undefined) await writing.adopted(field, owner(), adopted);
-      const rendering = () => {
-        const rendered = applyCuts(based.get(field), cuts);
-        const shown = Lineage.hosting(rendered, hostedOf) ?? null;
-        return { rendered, shown, digest: hashValue(Domain.PLAIN, shown) };
-      };
-      if (standing === true) {
-        const { digest } = rendering();
-        await writing.shown(field, digest);
-        logged.push({ field, digest, cuts });
-      } else if (written?.row !== undefined) {
-        const { rendered, shown, digest } = rendering();
-        const before = await meter.used();
-        const log = await writing.hosted(
-          field,
-          owner(),
-          Row.decode(new Uint8Array(written.row)),
-          digest,
-        );
-        logged.push({ field, log, digest, cuts });
-        const value = hosting.get(field)?.written;
-        later = Meter.plus(later, {
-          bytesWritten: DocumentSize.value(rendered ?? null) - DocumentSize.value(value ?? null),
-        });
-        // docs/spec/fields/log.yaml, Shown
-        if (new Mentions(shown).minted.size > 0) {
-          const { bytesWritten, documentsWritten } = await meter.used();
-          later = Meter.plus(later, {
-            bytesWritten: bytesWritten - before.bytesWritten,
-            documentsWritten: documentsWritten - before.documentsWritten,
-          });
-        }
-      } else if (written !== undefined) await writing.shown(field, written.digest);
-      if (adopted?.row !== undefined || written?.row !== undefined) woken.add(field);
-    }
-    return {
-      kind: "hosted",
-      held: await hostedFields(ctx, held, later),
-      logged,
-      named,
-      woken: [...woken],
-    };
+    return { kind: "hosted", held: await hostedFields(ctx, held, owed) };
   },
 });
 
@@ -766,28 +615,6 @@ export const push: RegisteredMutation<"public", CrossAsk, Promise<CrossReply>> =
       return { kept: "moved" as const };
     await Receipts.keep(ctx.db, row, forward, outcome);
     return { kept: null };
-  },
-});
-
-/** {@link Adopted}, {@link Shown} */
-export const rendered = mutation({
-  get args() {
-    return {
-      writes: v.array(v.object({ log: v.string(), digest: v.string(), raises: v.boolean() })),
-    };
-  },
-  get returns() {
-    return v.null();
-  },
-  handler: async (ctx, { writes }) => {
-    const writing = new Author(ctx.db, ctx.meta.getSnapshotTs());
-    for (const { log, digest, raises } of writes) {
-      const id = ctx.db.normalizeId("fieldLog", log);
-      if (id === null) continue;
-      await ctx.db.patch("fieldLog", id, { digest });
-      if (raises) await writing.unmoved(id);
-    }
-    return null;
   },
 });
 

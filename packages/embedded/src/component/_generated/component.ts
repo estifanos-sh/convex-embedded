@@ -426,28 +426,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           owed: { bytesWritten?: number; documentsWritten?: number };
           principal?: string;
           senders?: Array<{ handle: string; row: string; table: string }>;
-          writes: Array<{
-            digest: string;
-            field: string;
-            head?: any;
-            headDigest?: string;
-            heads?: Array<{
-              count?: number;
-              from?: number;
-              path: string;
-              table: string;
-            }>;
-            held?: any;
-            ids?: Array<{
-              count?: number;
-              from?: number;
-              path: string;
-              table: string;
-            }>;
-            kind: any;
-            owner: { name: string; rowId: string; table: string };
-            written?: any;
-          }>;
         },
         | { kind: "reset" }
         | { index: number; kind: "owed" }
@@ -470,57 +448,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 }
             >;
             kind: "hosted";
-            logged: Array<{
-              cuts: Array<
-                | {
-                    after: string;
-                    before: string;
-                    kind: "text";
-                    marks?: Array<{
-                      from: number;
-                      key: string;
-                      to: number;
-                      value: any;
-                    }>;
-                    offset: number;
-                    path: Array<string | number>;
-                    removed: number;
-                    rich: boolean;
-                    unit: number;
-                  }
-                | {
-                    key: string;
-                    kind: "key";
-                    path: Array<string | number>;
-                    value?: any;
-                  }
-                | {
-                    kind: "member";
-                    member: any;
-                    path: Array<string | number>;
-                    present: boolean;
-                  }
-                | { kind: "value"; path: Array<string | number>; value?: any }
-                | {
-                    at: number;
-                    kind: "splice";
-                    path: Array<string | number>;
-                    placed: Array<any>;
-                    removed: number;
-                  }
-                | {
-                    field: any;
-                    kind: "presence";
-                    path: Array<string | number>;
-                    present: boolean;
-                  }
-              >;
-              digest: string;
-              field: string;
-              log?: string;
-            }>;
-            named: Array<{ id: string; lineage: string; table: string }>;
-            woken: Array<string>;
           },
         Name
       >;
@@ -547,13 +474,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { request: any },
         any,
-        Name
-      >;
-      rendered: FunctionReference<
-        "mutation",
-        "internal",
-        { writes: Array<{ digest: string; log: string; raises: boolean }> },
-        null,
         Name
       >;
       seed: FunctionReference<
