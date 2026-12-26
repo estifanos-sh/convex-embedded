@@ -1,6 +1,7 @@
 use crate::store::held::RemoteVerdicts;
 use std::ops::Bound;
 
+use crate::keyspace::counts::Count;
 use crate::store::codec::push_seq;
 use crate::store::origin::Projection;
 use crate::store::receivers::{scoped, subviews};
@@ -635,19 +636,17 @@ impl Txn<'_> {
 }
 
 impl Pending<'_> {
+    /// docs/spec/sync/status.yaml, Inflight
     pub fn queued(&self) -> Result<Queued, StorageError> {
         self.store.read(|txn| {
-            let identity = txn.identity_key.read();
             txn.driver.keys(&mut |keys| {
-                let count = keys.remote_pending(&identity)?;
-                Ok(Queued {
-                    count,
-                    since: if count == 0 {
-                        None
-                    } else {
-                        keys.remote_oldest(&identity)?
-                    },
-                })
+                let mut queued = Queued::default();
+                for (identity, count) in keys.count_partitions(Count::Envelopes)? {
+                    let oldest = keys.remote_oldest(&identity)?;
+                    queued.count = queued.count.saturating_add(count);
+                    queued.since = queued.since.into_iter().chain(oldest).min();
+                }
+                Ok(queued)
             })
         })
     }

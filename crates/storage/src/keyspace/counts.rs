@@ -1,6 +1,7 @@
 //! docs/spec/storage/layout.md, Numbers
 
 use super::Keys;
+use super::names::Kind;
 use super::record::Values;
 use super::table::Table;
 use crate::error::StorageError;
@@ -80,6 +81,36 @@ impl Keys<'_> {
         let held = self.count_held(&key);
         self.done(key.into());
         held
+    }
+
+    /// docs/spec/sync/status.yaml, Inflight
+    pub(crate) fn count_partitions(
+        &mut self,
+        count: Count,
+    ) -> Result<Vec<(String, usize)>, StorageError> {
+        let prefix = self.table(Table::Counts);
+        let mut held = Vec::new();
+        self.range_from(
+            &prefix,
+            prefix.as_bytes(),
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            lsm::Admit::Cache,
+            &mut |mut fields, value| {
+                let identity = fields.ordinal()?;
+                if fields.text()? == count.name() {
+                    held.push((identity, Values::new(value).int()?));
+                }
+                Ok(true)
+            },
+        )?;
+        held.into_iter()
+            .map(|(identity, held)| {
+                let held = usize::try_from(held).unwrap_or(0);
+                Ok((self.named(Kind::Identity, identity)?, held))
+            })
+            .collect()
     }
 
     pub(crate) fn count_add(
