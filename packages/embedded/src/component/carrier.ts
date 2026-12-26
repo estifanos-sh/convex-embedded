@@ -75,6 +75,7 @@ export class Carrier {
     const inserted = new Set(Taken.decode(inserts));
     const unfiled = await keyrings.unfiled(this.calls);
     const appended = new Set(unfiled);
+    const dropped = new Set<Append>();
     for (const { call, table, row, keyed } of named) {
       const carries = Carrier.#carries(facts.get(table, row), keyed, inserted);
       // docs/spec/sync/keys.yaml, Borne
@@ -82,8 +83,18 @@ export class Carrier {
         if (!carries) rows.delete(table, row);
         continue;
       }
-      if (!carries || (await keyrings.rooted(table, row)) !== "unrooted") return denied;
+      const rooted = await keyrings.rooted(table, row);
+      if (carries && rooted === "unrooted") continue;
+      // docs/spec/sync/keys.yaml, Borne
+      if (
+        keyed ||
+        rooted !== "keyless" ||
+        !(carries || (await keyrings.find(call.principal, { table, row }, undefined)).length > 0)
+      )
+        return denied;
+      dropped.add(call);
+      rows.delete(table, row);
     }
-    return { kind: "rooted", calls: unfiled, rows };
+    return { kind: "rooted", calls: unfiled.filter((call) => !dropped.has(call)), rows };
   }
 }
