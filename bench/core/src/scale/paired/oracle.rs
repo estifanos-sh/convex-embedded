@@ -3688,7 +3688,8 @@ impl Rooms {
         // A keystroke's merged text is its argument where nobody else wrote the block, which the
         // deployment refuses of a call an emptying crossed.
         if matches!(then, Then::Edited { .. })
-            || matches!(then, Then::Typed { .. }) && sealed.is_some_and(|made| emptied > made)
+            || matches!(then, Then::Typed { .. } | Then::Title { .. })
+                && sealed.is_some_and(|made| emptied > made)
         {
             expect = expect.rewound();
         }
