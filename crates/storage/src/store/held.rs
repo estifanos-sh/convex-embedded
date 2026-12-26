@@ -875,7 +875,7 @@ impl Txn<'_> {
             }
             let name = super::reference(&table, &document_id, &field);
             self.held_open(&mut holds, [&name])?;
-            let argument = argument(args, declared, &value);
+            let argument = argument(args, declared, (&field, &value));
             // docs/spec/fields/base.yaml, Restart, Unwritten
             let stale = argument.is_some()
                 && (handed == crate::Handed::Lost || holds.rewound(&name, handed.at()));
@@ -968,12 +968,14 @@ impl Txn<'_> {
 fn argument<'a>(
     args: &Value,
     declared: &'a [(String, String)],
-    written: &Value,
+    (field, written): (&str, &Value),
 ) -> Option<&'a str> {
-    declared
-        .iter()
-        .find(|(arg, _)| args.get(arg) == Some(written))
-        .map(|(arg, _)| arg.as_str())
+    let equal = |arg: &str| args.get(arg) == Some(written);
+    let mut named = declared.iter().map(|(arg, _)| arg.as_str());
+    named
+        .clone()
+        .find(|arg| *arg == field && equal(arg))
+        .or_else(|| named.find(|arg| equal(arg)))
 }
 
 /// docs/spec/fields/log.yaml, Prepared

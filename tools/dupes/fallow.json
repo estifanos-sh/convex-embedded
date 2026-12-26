@@ -82,7 +82,7 @@
     "demos/notes/web/src/ceremonies.ts:35-45|demos/notes/web/src/ceremonies.ts:7-17",
     "tools/spec/bound.ts:122-127|tools/spec/bound.ts:143-149",
     "demos/notes/convex/pages.ts:190-195|demos/notes/convex/pages.ts:60-65",
-    "packages/embedded/src/component/sequenced/log.ts:158-163|packages/embedded/src/component/sequenced/log.ts:197-202",
+    "packages/embedded/src/component/sequenced/log.ts:155-160|packages/embedded/src/component/sequenced/log.ts:194-199",
     "demos/notes/convex/pages.ts:165-172|demos/notes/convex/pages.ts:657-664",
     "packages/embedded/src/browser/proxy.ts:806-812|packages/embedded/src/node/runner.ts:180-187",
     "packages/embedded/src/component/keyring.ts:1876-1883|packages/embedded/src/server/push.ts:205-211",
@@ -110,7 +110,6 @@
     "demos/notes/convex/telemetry.ts:12-21|demos/notes/lib/telemetry.ts:3-12",
     "packages/embedded/src/runtime/globals/intl/datetime.ts:371-379|packages/embedded/src/runtime/globals/intl/duration.ts:157-165",
     "demos/notes/native/src/links.tsx:17-21|demos/notes/native/src/links.tsx:25-29",
-    "packages/embedded/src/component/sequenced/field.ts:356-360|packages/embedded/src/component/sequenced/field.ts:438-442",
     "packages/embedded/src/runtime/globals/text.ts:103-107|packages/embedded/src/runtime/globals/text.ts:95-99",
     "packages/embedded/src/node/carried.ts:19-24|packages/embedded/src/schema/analysis.ts:66-71",
     "packages/embedded/src/storage/host.ts:161-169|packages/embedded/src/storage/host.ts:227-235",
@@ -164,7 +163,7 @@
     "packages/embedded/src/sequence/fold/row.ts:116-120|packages/embedded/src/sequence/fold/row.ts:134-138",
     "packages/embedded/src/runtime/globals/temporal/plain-month-day.ts:51-56|packages/embedded/src/runtime/globals/temporal/plain-year-month.ts:49-54",
     "packages/embedded/src/sequence/chunk/router.ts:63-67|packages/embedded/src/sequence/chunk/valued.ts:56-60",
-    "packages/embedded/src/component/pushed.ts:43-47|packages/embedded/src/component/pushed.ts:52-57",
+    "packages/embedded/src/component/pushed.ts:38-42|packages/embedded/src/component/pushed.ts:47-52",
     "tools/build.ts:1079-1083|tools/build.ts:992-996",
     "packages/embedded/src/runtime/globals/temporal/instant.ts:92-96|packages/embedded/src/runtime/globals/temporal/made.ts:68-73",
     "demos/notes/convex/blocks.ts:303-307|demos/notes/convex/pages.ts:100-104",
@@ -172,7 +171,6 @@
     "demos/notes/web/src/join.tsx:193-204|demos/notes/web/src/keys.tsx:294-303",
     "packages/embedded/src/runtime/globals/temporal/plain-date-time.ts:35-45|packages/embedded/src/runtime/globals/temporal/plain-date.ts:27-37",
     "demos/notes/native/src/history.tsx:295-304|demos/notes/native/src/settings.tsx:400-409",
-    "packages/embedded/src/component/fields.ts:122-127|packages/embedded/src/component/viewed.ts:68-73",
     "demos/notes/web/src/keys.tsx:101-105|demos/notes/web/src/new-space.tsx:205-209"
   ],
   "clone_fingerprints": [
@@ -285,7 +283,6 @@
     "dup:c43e1072:2",
     "dup:3b0eb700:2",
     "dup:773a0291:2",
-    "dup:87ceb064:2",
     "dup:aa53c86d:2",
     "dup:cd63b9b4:2",
     "dup:1de5cf4f:2",
@@ -347,7 +344,6 @@
     "dup:3019bd62:2",
     "dup:68750347:2",
     "dup:11cf9f2f:2",
-    "dup:5e250d3c:2",
     "dup:00e771aa:2"
   ],
   "normalized_clone_fingerprints": [
@@ -460,7 +456,6 @@
     "dup:fb3f9e6f:2",
     "dup:6c8ca862:2",
     "dup:0e27469b:2",
-    "dup:05c7af38:2",
     "dup:504f3dad:2",
     "dup:26aa7d32:2",
     "dup:034ac430:2",
@@ -522,7 +517,6 @@
     "dup:aa7b5082:2",
     "dup:c0253e18:2",
     "dup:4e799343:2",
-    "dup:fb34e8df:2",
     "dup:820585f3:2"
   ]
 }

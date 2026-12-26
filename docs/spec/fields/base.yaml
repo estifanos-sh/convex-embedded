@@ -193,7 +193,7 @@ Shown:
 Declared:
   rule: >-
     A written value is the call's when it equals one of the call's top-level arguments, the value
-    its client was handed and returns whole; a value the handler made (an increment, a text it
+    its client was handed and returns whole, the one of the field's own name where several are equal; a value the handler made (an increment, a text it
     built from the store's) is diffed against the field as it stands, as it read it. So a call
     declaring one argument that also writes another field of the row a value it made names no
     argument for that field. A write of the call's makes its record though it changes
