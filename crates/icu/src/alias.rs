@@ -315,10 +315,7 @@ impl Aliases {
 
     /// docs/spec/runtime/icu.yaml, Locales
     fn variant(&self, tags: &mut Subtags) -> Result<bool, Error> {
-        for index in 0..tags.variants.len() {
-            let Some(variant) = tags.variants.get_mut(index) else {
-                continue;
-            };
+        for variant in &mut tags.variants {
             let Some(found) = Self::find(&self.variant, &Chars::of(&*variant))? else {
                 continue;
             };
