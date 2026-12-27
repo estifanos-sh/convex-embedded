@@ -13,10 +13,11 @@ const $transports = new Transports($app, "history").register([
   "get",
   "list",
   "page",
+  "remove",
   "restore",
   "save",
   "whole"
 ]);
 
 // prettier-ignore
-export const { drop, get, list, page, restore, save, whole } = $transports;
+export const { drop, get, list, page, remove, restore, save, whole } = $transports;

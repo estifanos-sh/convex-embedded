@@ -167,6 +167,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     "get": "query",
     "list": "query",
     "page": "query",
+    "remove": "mutation",
     "restore": "mutation",
     "save": "mutation",
     "whole": "query"
@@ -242,6 +243,8 @@ export const { replicated, revisions } = new Module<typeof schema>({
   },
   "mistakes": {
     "asked": "query",
+    "dropped": "mutation",
+    "job": "query",
     "large": "query",
     "literal": "mutation",
     "made": "mutation",

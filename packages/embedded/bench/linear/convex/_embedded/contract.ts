@@ -635,6 +635,11 @@ const entries = {
       "placement": "replicated",
       "visibility": "public"
     },
+    "remove": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
     "restore": {
       "kind": "mutation",
       "placement": "replicated",
@@ -958,6 +963,16 @@ const entries = {
   },
   "mistakes": {
     "asked": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "dropped": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "job": {
       "kind": "query",
       "placement": "replicated",
       "visibility": "public"
@@ -3707,7 +3722,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "421358c53877c757be7d142c86b34536a9f9d72b995fd315884750217a03585d";
+export const moduleGraphHash = "8297399b9383fb3177c6e667783511cb6d7ccdf2e859c843e9889e54442f79ee";
 
 export const schemaHash = "0fba15347c7bab9a6395ba3ba51b43c83b6f9f10282756bf69b5aa853437effb";
 

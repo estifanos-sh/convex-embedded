@@ -12,7 +12,7 @@ use storage::{ColValue, RunMerged, StorageError};
 use value::{Large, Limits, Minted, Value};
 
 use super::finish::bounded;
-use super::session::Fault;
+use super::session::{Fault, system};
 
 /// docs/spec/runtime/meta.yaml, Nested
 pub(crate) const JOBS: &str = "_scheduled_functions";
@@ -1729,7 +1729,7 @@ impl Meter {
         rows: usize,
         size: usize,
     ) -> Result<(), StorageError> {
-        if table.starts_with('_') {
+        if system(table) {
             return Ok(());
         }
         self.tally
@@ -1746,7 +1746,7 @@ impl Meter {
         let Mode::Page(paged) = &mut self.mode else {
             return self.rows(table, rows, size);
         };
-        if table.starts_with('_') {
+        if system(table) {
             return Ok(());
         }
         [(Metric::DocumentsRead, rows), (Metric::BytesRead, size)]

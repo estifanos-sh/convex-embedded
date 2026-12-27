@@ -1,8 +1,10 @@
+import { componentsGeneric, type FunctionReference } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/history";
 
 const history = revisions("notes");
+const removal: FunctionReference<"mutation", "internal"> = componentsGeneric().embedded.rev.remove;
 
 /**
  * A note's text, its list's items, each with the `_id` the engine gave it, and its plain text: a
@@ -19,6 +21,19 @@ export const save = replicated.mutation({
   handler: async (ctx, { id }) => {
     const saved = await history.create(ctx, id);
     return { revId: saved.revId, ...shape(await ctx.db.get(id))! };
+  },
+});
+
+/** Revision `revId` of the note removed by a call handed `bytesRead` bytes to read. */
+export const remove = replicated.mutation({
+  args: { id: v.id("notes"), revId: v.string(), bytesRead: v.number() },
+  handler: async (ctx, { id, revId, bytesRead }) => {
+    await ctx.runMutation(
+      removal,
+      { revId, of: { subject: "row", table: "notes", rowId: id } },
+      { transactionLimits: { bytesRead } },
+    );
+    return null;
   },
 });
 

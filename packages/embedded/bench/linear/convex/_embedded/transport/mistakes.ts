@@ -10,6 +10,8 @@ export const experimental_reuseContext = true;
 // prettier-ignore
 const $transports = new Transports($app, "mistakes").register([
   "asked",
+  "dropped",
+  "job",
   "large",
   "literal",
   "made",
@@ -18,4 +20,4 @@ const $transports = new Transports($app, "mistakes").register([
 ]);
 
 // prettier-ignore
-export const { asked, large, literal, made, taken, tried } = $transports;
+export const { asked, dropped, job, large, literal, made, taken, tried } = $transports;

@@ -3,7 +3,8 @@
 //! the watch of its document answer `null` where the delete applied, and the file is left where it
 //! did not. A file a local function stores or is posted is the device's alone, through an emptying
 //! of the store. A replicated mutation's delete of a local table's row is refused
-//! (docs/spec/runtime/dispatch.yaml, Reached). One `gate` line a case.
+//! (docs/spec/runtime/dispatch.yaml, Reached), and a component's delete past the bytes its call may
+//! read is refused (docs/spec/runtime/dispatch.yaml, Metered). One `gate` line a case.
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use std::cell::RefCell;
@@ -31,6 +32,10 @@ const ROW: Function = (CallKind::Mutation, "local/shapes:insert");
 const POINT: Function = (CallKind::Query, "local/shapes:point");
 const DROPPED: Function = (CallKind::Mutation, "mistakes:dropped");
 const JOB: Function = (CallKind::Query, "mistakes:job");
+const NOTE: Function = (CallKind::Mutation, "notes:create");
+const SAVE: Function = (CallKind::Mutation, "history:save");
+const REMOVE: Function = (CallKind::Mutation, "history:remove");
+const REVISIONS: Function = (CallKind::Query, "history:list");
 
 /// What a gate line found: whether it held, and what it saw.
 type Found = (bool, String);
@@ -417,6 +422,32 @@ fn reached(driven: &mut Driven) -> Result<Found, String> {
     ))
 }
 
+/// A revision removed by a call handed a byte to read, less than its row holds, and the note's
+/// revisions after.
+fn narrowed(driven: &mut Driven, on: (u32, u32)) -> Result<Found, String> {
+    // docs/spec/runtime/dispatch.yaml, Metered
+    let id = call(driven, NOTE, [])?;
+    let saved = call(driven, SAVE, [("id", id.clone())])?;
+    let revision = saved.get("revId").cloned().ok_or("no revision")?;
+    let removed = call(
+        driven,
+        REMOVE,
+        [
+            ("id", id.clone()),
+            ("revId", revision),
+            ("bytesRead", Value::Float64(1.0)),
+        ],
+    );
+    let listed = watched(driven, on, REVISIONS, &id)?;
+    let refused = removed.as_ref().is_err_and(|message| {
+        message.contains("Too many bytes read in a single function execution (limit: 1 bytes)")
+    });
+    Ok((
+        refused && listed.as_array().is_some_and(|listed| listed.len() == 1),
+        format!("remove {removed:?}, revisions {listed:?}"),
+    ))
+}
+
 const DELETES: [(&str, Function, Ends); 6] = [
     (
         "files: an action's delete stays applied where it returns after",
@@ -467,6 +498,10 @@ pub(super) fn run(args: &[String]) -> ExitCode {
                 )
             })
             .collect();
+        found.push((
+            "meter: a component's delete past the bytes it may read is refused, not dropped",
+            narrowed(&mut driven, (provider, 7)).unwrap_or_else(|error| (false, error)),
+        ));
         // A device of its own, which stops replicating.
         let (mut jobs, _) = opened(pack, &Path::new(dir).join("reach"))?;
         found.push((

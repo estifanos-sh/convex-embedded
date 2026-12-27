@@ -27,7 +27,8 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                                           scale relaid)
                               files       a device's action or mutation deletes a stored file,
                                           returning or throwing after, and a replicated
-                                          mutation's delete of a local row (bench-core scale files)
+                                          mutation's delete of a local row and a component's
+                                          delete past its read limit (bench-core scale files)
                               unreturned  a Node device's own run of an access-checking query
                                           under a held write, with and without the row it
                                           checks (bench/unreturned.ts)
