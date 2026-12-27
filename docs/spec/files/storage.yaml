@@ -41,7 +41,7 @@ Replayed:
     record `EMBEDDED_REJECTED` (files/upload.yaml, Named). The run reads no upload: it answers the
     `store` with the carried file, and its crossing answers the record `stale` where the replica's
     upload did not bind that file with the stored blob's sha256 and size, so the record's
-    prepared-first run answers as this rule states (fields/log.yaml, Hold).
+    run answers as this rule states (fields/log.yaml, Hold).
   from: [Stored, files/upload.Order, files/upload.Named, fields/log.Hold]
 
 Delete:

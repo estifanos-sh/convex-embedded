@@ -21,12 +21,10 @@ import { Overrun } from "./overrun";
 import type { Loaded } from "./loaded";
 import type { Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type {
-  Component,
   Convex,
   Guarded,
   Line,
   Ranged,
-  Replay,
   System,
   Text,
   Worded,
@@ -48,84 +46,9 @@ export type Read = Infer<ReturnType<typeof readValidator>>;
 /** {@link Line} */
 export const WARNING = 0.8;
 
-/** {@link Replay} */
-export interface Admit {
-  readonly epoch: boolean;
-  readonly answered: boolean;
-}
-
 /** {@link Convex}, {@link Text} */
 export class Meter {
   static readonly UNREAD: Read = { databaseQueries: 0, documentsRead: 0, bytesRead: 0 };
-
-  /** {@link Replay} */
-  static replays(
-    this: void,
-    held: Admit,
-    contexts: { readonly context: number; readonly fields: number; readonly push: number },
-    minted: readonly string[],
-    roots: number,
-  ): Partial<Usage> {
-    const stamped = held.epoch ? 0 : 1;
-    const ancestry = held.answered ? 0 : 1;
-    const settles = 3 * ancestry + 2;
-    const looked =
-      minted.length === 0 ? 0 : contexts.fields === 0 ? LIMITS.loadIndexRanges : contexts.fields;
-    let mintedBytes = 0;
-    for (const table of minted)
-      mintedBytes +=
-        LIMITS.componentRowBytes + 2 * table.length + LIMITS.mintBlock * (2 + LIMITS.longestId);
-    return Meter.plus(
-      {
-        documentsRead:
-          LIMITS.replayDocumentsRead + settles * LIMITS.settleDocumentsRead + minted.length,
-        bytesRead: LIMITS.replayBytesRead + settles * LIMITS.settleBytesRead + mintedBytes,
-        databaseQueries:
-          contexts.push +
-          LIMITS.loadIndexRanges +
-          Math.max(Meter.#admit(held), Meter.#reserved(contexts.fields)) +
-          contexts.context +
-          settles * LIMITS.settleIndexRanges +
-          looked +
-          minted.length,
-        documentsWritten:
-          stamped * LIMITS.stampDocumentsWritten + LIMITS.replayDocumentsWritten + ancestry,
-        bytesWritten: stamped * LIMITS.stampBytesWritten + LIMITS.replayBytesWritten,
-        functionsScheduled: 1,
-        scheduledFunctionArgsBytes: LIMITS.stepArgumentBytes,
-      },
-      Meter.plus(Meter.file(held, contexts.fields), Meter.roots(roots)),
-    );
-  }
-
-  /** {@link Replay}, {@link Component}; docs/spec/fields/log.yaml, Hold */
-  static file(this: void, held: Admit, fields: number): Partial<Usage> {
-    return {
-      documentsRead: LIMITS.replayDocumentsRead + LIMITS.settleDocumentsRead + 1,
-      bytesRead: LIMITS.replayBytesRead + LIMITS.settleBytesRead + LIMITS.documentBytes,
-      databaseQueries: Meter.#reserved(fields) + Meter.#admit(held) + LIMITS.settleIndexRanges + 1,
-    };
-  }
-
-  /** {@link Replay} */
-  static #admit(this: void, held: Admit): number {
-    return LIMITS.startIndexRanges + (held.epoch ? 0 : LIMITS.stampIndexRanges);
-  }
-
-  /** {@link Guarded} */
-  static #reserved(this: void, context: number): number {
-    return context === 0 ? LIMITS.callIndexRanges : context;
-  }
-
-  /** {@link Replay}; docs/spec/sync/keys.yaml, Borne, Paged */
-  static roots(this: void, roots: number): Partial<Usage> {
-    const ranges = roots * LIMITS.rootIndexRanges;
-    return {
-      databaseQueries: ranges,
-      documentsRead: ranges,
-      bytesRead: ranges * Math.floor(LIMITS.bytesRead / LIMITS.indexRanges),
-    };
-  }
 
   /** {@link Line} */
   static readonly LINE: Partial<Usage> = Object.fromEntries(

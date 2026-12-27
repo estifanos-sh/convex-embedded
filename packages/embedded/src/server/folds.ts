@@ -12,14 +12,14 @@ import type { Framed } from "../component/chunked/patched";
 import { DocumentSize } from "../lib/size";
 import { EMBEDDED, Embedded } from "../schema/embedded";
 import type { Hold, Slice } from "../../../../docs/spec/fields/log.yaml";
-import type { Ranged, Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Ranged } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
 
 type Query = GenericQueryCtx<GenericDataModel>;
 
 export class Folds {
-  /** {@link Stale}, {@link Started} */
+  /** {@link Stale} */
   readonly rows: RegisteredQuery<
     "internal",
     { rows: { table: string; id: string }[]; standing?: true },

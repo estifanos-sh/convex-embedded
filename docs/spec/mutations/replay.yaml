@@ -47,10 +47,7 @@ Admitted:
     read (fields/log.yaml, Hold): a counter that row does not file as the next (a receipt, an
     acknowledged, reclaimed, out-of-order or clock-refused counter, an unbound root) commits
     nothing and is answered from that row (sync/push.yaml, Behind), and one whose handler threw is
-    filed refused only where it is the next (sync/push.yaml, Refused).
-    A rollback restores no budget the run spent, so the nested
-    call's limits keep back the crossing's reads and answers (runtime/limits/transactions.yaml,
-    Replay). A call
+    filed refused only where it is the next (sync/push.yaml, Refused). A call
     reads ahead only what its record names: the `B` of the collaborative fields it reads or writes,
     so a plain record's push reads one admission row and writes its receipt.
   from: [mutations/admission.Verdict, sync/push.Refused, principles.Cost]
@@ -73,15 +70,14 @@ Calls:
     (fields/log.yaml, Snapshot), naming there the ids the run knows no lineage of
     (fields/lineage.yaml, Unhosted), and settles each row it wrote inline in the same call, the pairs
     it named hosting the lineages its cuts place (fields/hosted.yaml, Write; fields/log.yaml,
-    Hosted). A pushed record's handler runs through its transport as one nested `ctx.runMutation` of its push
-    (sync/push.yaml, Batch) whose `transactionLimits` keep back what filing a
-    refusal costs (sync/push.yaml, Refused). A pure record's push then appends a log row to each
+    Hosted). A pushed record's handler runs in its transport's own transaction (sync/push.yaml,
+    Batch). A pure record's push then appends a log row to each
     field the record wrote and files its receipt, writing no field's state and rendering nothing,
     and the row's settle folds it later (fields/log.yaml, Hold, Settled): it reads the rows it
     names, each field's settled state and its writer's own unfolded rows in its transaction (fields/log.yaml, Snapshot), and leaves the record's
     premises to its settle, the only record a settle refuses. A mixed record's push settles each row
-    it writes inline, inside the handler's nested call after the handler, with the settle's own fold
-    and render: it adopts a write outside the log first, judged against the row as it stood before
+    it writes inline, in its crossing, with the settle's own fold and render: it adopts a write
+    outside the log first, judged against the row as it stood before
     the handler (fields/log.yaml, Adopted), folds the row's unfolded rows in log order and its own
     record last, judging every premise of the record there, and renders the row, reading and writing
     the row's control as a settle does, so it conflicts as plain Convex's write of the row does; a
@@ -110,12 +106,10 @@ Calls:
 
 Run:
   rule: >-
-    An admitted record runs its mutation through its transport as one nested `ctx.runMutation`, its
-    `transactionLimits` leaving the headroom to file a refusal: a throw, a Convex limit, the user
-    timeout or memory exhausted, or a throw of its admission or read-ahead, is caught and filed
-    refused on the record's receipt (sync/push.yaml, Refused), so only a failure no handler threw
-    leaves a call untyped (sync/push.yaml, Resent); a conflict past its retries closes the socket
-    (sync/push.yaml, Lost).
+    An admitted record runs its mutation in its transport's own transaction: a throw, or a Convex
+    limit its run meets, is judged refused (sync/push.yaml, Refused); the user timeout or memory
+    exhausted fails the call untyped (sync/push.yaml, Resent), and a conflict past its retries
+    closes the socket (sync/push.yaml, Lost).
   from: [principles.Typed, principles.NoLoss]
 
 Argued:

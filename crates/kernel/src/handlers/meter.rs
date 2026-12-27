@@ -849,7 +849,7 @@ impl Meter {
         self.mode = Mode::Page;
     }
 
-    /// docs/spec/runtime/limits/transactions.yaml, Replay, Guarded; docs/spec/mutations/replay.yaml, Held
+    /// docs/spec/runtime/limits/transactions.yaml, Replay, Component, Guarded; docs/spec/mutations/replay.yaml, Held
     pub(crate) fn replays(
         &mut self,
         args: &Value,

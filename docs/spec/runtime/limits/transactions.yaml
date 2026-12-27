@@ -98,7 +98,7 @@ Undercounted:
     did, maybe one within its bounds' slack. What it cannot see (a `B` whose log past its base costs
     more than its bound, replay reads of rows it lacked, a mixed record's reads in its push's
     transaction of a row and of unfolded log rows its device never held (fields/log.yaml, Hold), a
-    lookup of more minted ids than a push starts a record naming (Started), a context a deployment
+    context a deployment
     bundled other than its build counted (Guarded), the stamp of a state whose contract rotated
     while every table a reset clears stood empty, which a push naming the state's epoch reaches, a
     root its run did not carry that its push carries, bound to its insert by a later record or
@@ -127,91 +127,14 @@ Carried:
 
 Replay:
   rule: >-
-    A push makes no admit: its one crossing, after the handler
-    (fields/log.yaml, Hold), reads the admission row and settles in the same call, so a push makes
-    one component call, two for a record prepared first (one preparing it before its run, one
-    filing it after), and its record's run holds the crossing after it back besides its own
-    settle, a prepared-first run's limits leaving out what its preparing crossing spent,
-    since a rollback restores no read, range or schedule the run spent, so the crossing never
-    crosses a limit its handler's run was let spend. The crossing pays once the component's load, the stamp of a
-    push naming no epoch (the deployment's first), the one row holding the stamp and the epoch, the
-    replica's admission row and bind (mutations/admission.yaml, Bound), a replica admitted before
-    bound by its admission row alone, a new one by its root's last ancestry row, and the answers the
-    push asked again (mutations/admission.yaml, Asked); of the
-    replica's rows it reads its admission row and, for a new replica, its root's last ancestry row,
-    which it files the replica beside, the row holding its prefix (fields/ids.yaml, Prefix) and the
-    newest claim of its writer (mutations/admission.yaml, Marked), both within the settles a new
-    replica's prediction adds. And before the crossing after its run, ran or thrown, the push holds
-    the run to the
-    device's prediction (Predicted), the one rule both ports hold
-    (`crates/kernel/src/handlers/meter.rs`, `replays`; `packages/embedded/src/component/meter.ts`,
-    `Meter.replays`): a run whose spend with it passes a Convex limit is judged refused
-    `limitExceeded` without crossing. The prediction counts what each root the push carries reads
-    in the crossing (sync/keys.yaml, Borne): `rootIndexRanges` (10) index ranges, a root's own call
-    (sync/keys.yaml, Paged), the read of its row's keyrings that admits it, of its head that finds
-    it unfiled, and of its account log's entry at its anchor's length where the anchor is older
-    than the log (sync/keys.yaml, Anchored), as many documents, and the bytes one index range's
-    share of Convex's reads holds (`bytesRead / indexRanges`) for each: the deployment for each
-    root the push carries, the device for each audience whose root an insert of its run carries
-    (an audience row it inserted and roots, or the caller's membership it inserted of a row no root
-    of the device names), once an audience however many of its memberships the run inserted. So a record crossing a limit, or whose handler throws, is refused (sync/push.yaml,
-    Refused), archived `rejected`, and one the user timeout or memory exhaustion ends fails untyped
-    (sync/push.yaml, Resent) and is refused `EMBEDDED_REJECTED`, never `limitExceeded`: no error
-    of it reaches the push, and a production client is told no message
-    (mutations/replay.yaml, Run). The
-    handler's call holds back the one read of each row the push writes after it, its held rows'
-    once the record is not pure and the rows whose plain writes its seats carry
-    (mutations/nested.yaml, Seated), never a write a seat drops, whole as the row stood, a pure
-    record holding back none, as plain Convex's patch of
-    the row reads it (fields/log.yaml, Hold), so a record whose reads leave that read no room
-    settles refused typed (`limitExceeded`) and the push never throws past its handler. The
-    settling cost is counted, not bounded: the rows the refusal's settle reads and, for the rows the
-    record's fields name, one stale read of them, which reads none of them in its transaction
-    (fields/log.yaml, Collected), so a record's fields of many rows cost it what plain Convex's run
-    of it reads. The writes a push makes once are predicted only where the device's state leaves
-    them possible: the stamp's while its pushes name no epoch, a new replica's ancestry, and the
-    reads of its root's last ancestry row by its bind and its settle, while no record of its replica
-    was answered. A record files its minted ids in `mints` blocks in the same transaction, and each
-    insert's `insertions` row where a collaborative value may name it (fields/lineage.yaml, Filed),
-    so a replicated record lands at most what Convex's documents written leave once each insert
-    counts once, or twice into a table a collaborative value names, a block each 32 consecutive
-    counters of a run, the receipt and the admission row; its settle reads no row the record's own run
-    inserted and wrote no more (sync/push.yaml, Answered), and again only one a nested call
-    inserted, and each run of inserts reads one index range at most (mutations/admission.yaml, Marked) and, counted on the device, one `mints` block (32 hosted ids): its claim's read finds none for a writer minting upward, but may find
-    another writer's block under a shared prefix that it does not overlap (fields/lineage.yaml,
-    Filed). A record
-    reads the settled state of fields held as chunks (fields/merge.yaml, Holds) in its transaction, so it
-    counts against its limits: an index range for each such field it writes, the lookup of its
-    control, one more, that control's patch, where the field is started, and one for each row it
-    patches, beside the dictionary entries and bodies its ops reach. What it reads of a row beside
-    its handler counts against none where its stale snapshot is the transaction's own
-    (fields/log.yaml, Snapshot). A row is charged only for the handler's read of
-    it, as plain Convex's run reads it, and for the push's one write of it, the run's and, for a mixed record, its inline settle's
-    (fields/log.yaml, Hold): a write of only collaborative fields is the run's own, never the
-    row's, and reads nothing until that write. A pure record's push
-    writes no field's state and renders nothing: it appends, and what it reads and writes is what it
-    reads and writes once a call (the writer's admission row, read and written), for each field the
-    record writes its log row, as the log spells it, its id and wake at the longest an id spells. A
-    mixed record's push spends besides what its inline settle of the row reads and writes: the
-    adoption of a write outside the log, the fold of the row's unfolded rows and its own record, the
-    row's render and control (`fold*`), and the birth the call holds back for the rows its record
-    inserted (`born*`; fields/log.yaml, Born). A push past a limit refuses the run typed
-    (`EMBEDDED_INADMISSIBLE` `limitExceeded`), rolled back whole, as plain Convex refuses a mutation
-    past its limits. The push holds that back before the record runs, through the call's end,
-    against a refusal's settle, the larger of the two, for a record either settles refused or
-    appends or settles inline, never both, so a record the call cannot hold settles refused, never
-    failing the call untyped; it holds the once
-    term as the call that spends it, the push, its module's context as the build counted it
-    (Guarded), with what its log reads of the writer once. The record's call is handed what the
-    push leaves it, its start spent within it (Guarded), for Convex sets the limits it hands a call
-    before the call's context runs, so what the push holds back past the call stays held. The push
-    endpoint's own module context Convex adds to the transaction as the push starts, before the
-    record, as the build counted it. The device's prediction (Predicted) holds the same terms: the
-    push's context, the admit, the record's call's load, the replay's settle and the refusal's, the
-    crossing that files a refusal, held back though a later call now files it, its
-    log, a row's once a record however often its run writes it, each insert's lineage, a field's
-    log row, and a mixed record's inline settle of its row, so it never admits a record
-    the deployment refuses.
+    A push runs its record's handler in its own transaction, as Convex runs a mutation, and after
+    it crosses the component once to write what the run did (Guarded). The deployment predicts
+    nothing of that and holds nothing back for it: a limit the run or the crossing meets refuses the
+    record (sync/push.yaml, Refused), archived `rejected`, as `limitExceeded` wherever the push
+    catches it, one Embedded's own work meets after the handler returned too, and one the user
+    timeout or memory exhaustion ends fails untyped (sync/push.yaml, Resent). A device holds each
+    run of a record it will push to its own prediction of the push's spend (Predicted;
+    `crates/kernel/src/handlers/meter.rs`, `replays`).
   from: [Convex, principles.NoLoss]
 
 Guarded:
@@ -239,12 +162,8 @@ Guarded:
     answers a metrics read issued after the call was dispatched, so a check holds back what the
     calls admitted and not yet dispatched hold and what those dispatched after its read was issued
     hold, each a running sum by dispatch order, never a call the metrics show and never a scan of
-    the calls outstanding; only the push's settles
-    and births (Replay; fields/log.yaml, Born) start on what the push holds back for them instead,
-    their start spent within it, as every call a run hands limits does (a fold's settle and check,
-    a page's query): Convex sets a call's limits before its context runs, so a call loading its
-    context never eats what the transaction holds back past it,
-    and a query on a stale snapshot, whose context's reads its own transaction spends
+    the calls outstanding;
+    a query on a stale snapshot, whose context's reads its own transaction spends
     (runtime/meta.yaml, Uncharged), starts free. Each call is checked once, as it starts, never held to
     the end. Every
     call of a module that keeps its context, the record's own, a nested call's and a component
@@ -264,8 +183,7 @@ Guarded:
     same at each nested call of its run of a record, a dry run's too, and of a page, beside what the
     replay is predicted to spend, a call handed `transactionLimits` inside them as Convex charges
     it, its load spent before them and its context within them (runtime/meta.yaml, Nested), and checks the deployment's own calls it predicts (a lookup, a
-    collection pass) at each; the replay's settle after the handler starts on what the push holds
-    back for it (Replay); a run with no record, a job a device that does
+    collection pass) at each; a run with no record, a job a device that does
     not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none. A nested call a
     replicated mutation's handler makes on the deployment is checked by none either: near the limit
     it ends as Convex ends it, which a handler cannot count on catching, and a push that fails so
@@ -309,44 +227,12 @@ Overhead:
     (principles.OnePath). The cost is measured, never a limit of its own (principles.Cost).
   from: [Convex, Guarded, principles.Cost, principles.OnePath]
 
-Started:
-  rule: >-
-    A push starts its record only while its transaction holds back, past a refusal's settling cost
-    (`settleContexts`: its find of the rows the record names and the refusal, which collects those
-    that stand no more, fields/log.yaml, Collected) and the birth of the rows the record inserts (fields/log.yaml, Born), what it can spend before
-    the record's handler runs that no guard holds: the load of the record's own call
-    (`callIndexRanges`) and, when the record names ids a replica minted, the load of their lookup
-    and what it reads, an index range and a `mints` block for each id it looks up (32 hosted ids,
-    besides two copies of its table's name) (fields/lineage.yaml,
-    Shared). The record's call is handed what the transaction has left past the settling cost once
-    the lookup ran, so no later step spends what the lookup took. A record that cannot start is
-    refused `EMBEDDED_INADMISSIBLE` `limitExceeded` on its receipt and archived
-    (sync/push.yaml, Refused). A record naming a field of a row whose minted id is not of the
-    field's replicated table is refused `EMBEDDED_REJECTED` before any lookup. A device's run of a
-    mutation it will push holds no gate of its own: its prediction of a record's fields (Predicted)
-    passes this before the record's start could, so the device's ceiling on a record's fields is
-    the deployment's. Once a record's handler returns or throws the push crosses only while what its
-    call was handed still holds the crossing's load. A limit Embedded's own work meets after a
-    handler returned is refused `limitExceeded`, as one the handler meets is, never
-    `EMBEDDED_REJECTED` as the handler's own throw.
-  from: [Convex, Predicted, sync/push.Batch, principles.NoLoss]
-  source:
-    - name: convex-backend run_udf
-      what: a nested call's error before its handler upgraded to a system error
-      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/async_syscall.rs
-    - name: convex-backend Transaction::set_transaction_limits
-      what: a nested call capped at the transaction's usage as it starts plus the budget handed to it
-      url: https://github.com/get-convex/convex-backend/blob/main/crates/database/src/transaction.rs
-
 Line:
   rule: >-
     The line at which Convex warns of a transaction near any of its limits
     (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each) bounds no push: a call's first record has the whole transaction
-    (sync/push.yaml, Batch), and each record's read-ahead, log and detaching of a refused record's gone rows
-    (sync/drift.yaml, Elsewhere) are held back from what its handler's call is handed
-    beside a refusal's settling cost (Replay); a limit the first record crosses refuses it on its
-    receipt (sync/push.yaml, Refused), and one a later record crosses leaves it to go first in the
-    next call. Work the deployment splits across transactions of its own holds each
+    (sync/push.yaml, Batch), and a limit its run crosses refuses it on its receipt (sync/push.yaml,
+    Refused). Work the deployment splits across transactions of its own holds each
     below the line. A page's read runs its query in its own transaction
     (sync/pages.yaml, Reduced), one Convex `paginate` whose own limits split a page past one
     transaction (queries/pagination.yaml, Grown, Split), and a run
@@ -356,15 +242,13 @@ Line:
 
 Viewed:
   rule: >-
-    A push reads each held row its record names before the record runs, and the fields' settled state
-    after it, or before it where the record is prepared first, in its transaction (Replay; fields/log.yaml, Snapshot). A mixed record's push settles its row inline, inside the handler's
-    nested call after the handler: it reads and writes, in its transaction, the row, its control and
-    every unfolded row of its log, folds them and its own record, judging every premise of the
-    record there, and renders the row (fields/log.yaml, Hold, Prepared). So a record holds back past
-    its handler only what its push spends for its fields in the transaction (`reserve`), a pure
-    record's log rows, a mixed record's inline settle, beside a refusal's settling cost; a record whose reserve the transaction
-    cannot hold is refused `limitExceeded` on its receipt (sync/push.yaml, Refused), as plain Convex
-    refuses a mutation past its limits.
+    A push reads each held row its record names after the record runs, and its crossing reads the
+    fields' settled state, in its transaction (fields/log.yaml, Snapshot). A mixed record's push
+    settles its row inline in that crossing: it reads and writes, in its transaction, the row, its
+    control and every unfolded row of its log, folds them and its own record, judging every premise
+    of the record there, and renders the row (fields/log.yaml, Hold, Prepared). A record whose
+    settle crosses a limit is refused `limitExceeded` on its receipt (sync/push.yaml, Refused), as
+    plain Convex refuses a mutation past its limits.
   from: [Replay, sync/push.Refused, fields/log.Hold, principles.Convex, principles.OnePath]
 
 Memory:
@@ -397,20 +281,20 @@ Declared:
     it, so neither language holds a copy of its own: the document bounds
     (runtime/limits/documents.yaml, Document), a replicated query's page reads
     (runtime/limits/transactions.yaml, Query), a replay's spend
-    (runtime/limits/transactions.yaml, Predicted) and what a push holds back for the
-    rows its record inserts (fields/log.yaml, Born). `recordCommands` holds (fields/kinds.yaml, Commands), `settleContexts`
-    (runtime/limits/transactions.yaml, Started), and the `sequencer*` bounds. A
+    (runtime/limits/transactions.yaml, Predicted) and what a prediction holds for the
+    rows a record inserts (fields/log.yaml, Born). `recordCommands` holds (fields/kinds.yaml, Commands), `settleContexts`
+    and the `sequencer*` bounds. A
     figure lives in the declaration alone: a rule names what a term covers and where it is counted,
     never a measurement taken on a deployment or the day it was taken, nor a count of the ranges,
-    documents or bytes a term spends. The device's meter (`packages/embedded/src/component/meter.ts`)
-    charges each term as the deployment's push spends it, and `packages/embedded/src/lib/limits.ts`
+    documents or bytes a term spends. The device's meter (`crates/kernel/src/handlers/meter.rs`)
+    charges each term (Predicted), and `packages/embedded/src/lib/limits.ts`
     holds them for every reader.
     The terms are Convex's limits on one transaction (documents and bytes read, index ranges read,
     documents and bytes written, and the functions it schedules with their argument bytes), the
     file storage it may write and read, which `getTransactionMetrics` reports beside the others, the
     arguments one function call takes, which bound a device's batch push (Results bounds what a
-    call answers), and the rows a search ranks with the filters it takes; and what a push holds back
-    (Settle) or spends beyond a handler's own reads and writes. A push spends, past a record's
+    call answers), and the rows a search ranks with the filters it takes; and what a prediction
+    holds (Settle) or a push spends beyond a handler's own reads and writes. A push spends, past a record's
     handler, the admit, the stamp of the deployment's first push, each record's replay and settle, each insert's
     lineage and `mints` block, each collaborative field's records and view, and each held field's log
     and hold; the device's meter adds them to its run of a record it will push, so a run the replay
@@ -427,7 +311,6 @@ Declared:
       Settle,
       fields/log.Born,
       fields/kinds.Commands,
-      Started,
       sync/push.Answered,
       fields/lineage.Filed,
       fields/log.Hold,
@@ -445,10 +328,9 @@ Results:
 
 Settle:
   rule: >-
-    What a push holds back for the record it runs past its handler's own spend: the reads that
+    What a device's prediction of a push holds past its handler's own spend: the reads that
     settling a refused record costs after its run, and the load of a call whose module the build
-    counted no context for (Guarded, Replay). A device's run of a record it will push, and of a
-    page, checks the same.
+    counted no context for (Guarded, Replay), for a record it will push and for a page.
   from: [Guarded]
 
 Page:

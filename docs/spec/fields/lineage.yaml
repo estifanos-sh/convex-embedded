@@ -211,7 +211,7 @@ Shared:
     either way) beyond those it was handed, a row a device insert took by the record's inserts and
     its answer's hosted ids alone (mutations/replay.yaml, Inserts), so a run's answer carries what
     it learned. A lookup reads one index range and one `mints` block for each minted id it
-    looks up, as the device counts them (runtime/limits/transactions.yaml, Started). A pair
+    looks up, as the device counts them (runtime/limits/transactions.yaml, Predicted). A pair
     Behind fabricated (storage/ids.md, Behind) goes to the run too, so a handler writing the id it
     was handed stores the device's bytes.
     Within a record a nested call is handed the pairs its caller knows of the ids its arguments
