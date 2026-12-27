@@ -526,7 +526,11 @@ impl Sealer {
 
     /// docs/spec/fields/sealed.yaml, Served
     fn stated(&mut self, under: Under, metadata: &FileMetadata) -> Option<Vec<Audience>> {
-        let own = matches!(metadata.state, FileState::Own { .. })
+        let stored = matches!(
+            metadata.state,
+            FileState::Own { .. } | FileState::Held { stored: true, .. }
+        );
+        let own = stored
             .then(|| self.held.keys_mut())
             .flatten()
             .and_then(|keys| keys.own(under.generation, under.handle));

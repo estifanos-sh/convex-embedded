@@ -4,27 +4,28 @@
 The model of the rule that replaces `docs/spec/files/hosted.yaml, Rows`. A file is a row of
 `_storage`: a run reads its document or asks for its URL, and the run's result may hold either. A
 query's answer sends the document's metadata where the run read it and returned it whole, the
-metadata, URL and bytes where the run asked for the URL and returned it, and says a file the run
-read is gone only where its result names the file (`Run.sends`). A URL counts as returned where the
-run asked for it and its result holds that string, whoever wrote it there: who holds a URL can fetch
-its bytes. A device holds a file while a query it holds was sent it, or where it stored the file
-itself, which it owes the deployment until its upload binds, deleted meanwhile or not (`Device`).
+metadata, URL and bytes where the run asked for the URL and returned it, and says nothing of any
+other file, there or gone (`Run.sends`). A URL counts as returned where the run asked for it and its
+result holds that string, whoever wrote it there: who holds a URL can fetch its bytes. A device holds
+a file while a query it holds was sent it, or where it stored the file itself: that one is its own
+until its upload has bound and an answer serves it, deleted meanwhile or not (`Device`).
 
 - An answer depends on a file no more than its result does: two deployments that differ only in
-  files the run did not return, and lack the same of those its result names, give one answer
-  (`blind`). A run that read a file and names it nowhere is sent nothing of it, there or gone
-  (`unnamed_sends_nothing`); saying every file it read is gone would tell the device the id and the
-  deletion of a file only a withheld row names (`asked_discloses`).
+  files the run did not return give one answer (`blind`), and a run that returns no URL or document
+  of a file is sent nothing of it (`unreturned_sends_nothing`). Saying a file the result names by id
+  is gone would tell a file deleted from one the handler hid (`gone_discloses`).
 - A device holds a file's bytes only where it stored the file, or where a query it holds asked for
   the file's URL and returned it (`bytes_returned`), and its metadata only where one returned the
   document or the URL (`metadata_returned`).
 - A URL a run returns without asking for it, a string some member wrote into a row, sends nothing
   (`pasted_sends_nothing`), and part of a document sends none of the rest (`part_sends_nothing`).
-- A file leaves in the step that drops the last query sent it (`dropped`), and one an answer says is
-  gone leaves in that answer's step (`gone_leaves`), save one this device still owes: the deployment
-  lacks it because its upload has not bound. No step before that bind takes its bytes, its own
-  delete included, for the record that stored it replays only over the uploaded file
-  (`stored_stays`); a deleted one leaves as it binds (`deleted_leaves`).
+- A file leaves in the step that drops the last query sent it (`dropped`) or lands an answer that
+  no longer serves it (`lost_leaves`), save one this device still owes: the deployment lacks it
+  because its upload has not bound. No step before that bind takes its bytes, its own delete
+  included, for the record that stored it replays only over the uploaded file (`stored_stays`); a
+  deleted one leaves as it binds (`deleted_leaves`). A file this device stored is held as any other
+  once an answer serves it after that bind (`served_hands_over`), so one the deployment deletes
+  later leaves with the answer that stops serving it (`uploaded_leaves`).
 - The rule before, every file a returned row names, gives a member who writes a file's id into a row
   of his own the file's bytes (`named_leaks`), and keeping only its digest in that row's fingerprint
   still tells him whether a guess at the file is right (`print_confirms`).
@@ -78,7 +79,6 @@ abbrev Deployment := Nat → Option Nat
 /-- What an answer says of a file. -/
 inductive Sent where
   | nothing
-  | gone
   | described (digest : Nat)
   | served (digest : Nat)
   deriving DecidableEq
@@ -101,39 +101,32 @@ instance (run : Run) (file : Nat) : Decidable (run.describes file) := by
 
 def Run.sends (run : Run) (held : Deployment) (file : Nat) : Sent :=
   match held file with
-  | none => if run.asked file ∧ .id file ∈ run.result then .gone else .nothing
+  | none => .nothing
   | some digest =>
     if run.serves file then .served digest
     else if run.describes file then .described digest
     else .nothing
 
 theorem blind (run : Run) (one two : Deployment)
-    (returned : ∀ file, run.serves file ∨ run.describes file → one file = two file)
-    (lacked : ∀ file, run.asked file → .id file ∈ run.result →
-      (one file).isNone = (two file).isNone) :
+    (returned : ∀ file, run.serves file ∨ run.describes file → one file = two file) :
     run.sends one = run.sends two := by
   funext file
   by_cases sent : run.serves file ∨ run.describes file
   · simp [Run.sends, returned file sent]
   · have ⟨serves, describes⟩ := not_or.mp sent
-    by_cases asked : run.asked file ∧ .id file ∈ run.result
-    · have := lacked file asked.1 asked.2
-      cases h : one file <;> cases h' : two file <;>
-        simp_all [Run.sends]
-    · cases h : one file <;> cases h' : two file <;>
-        simp [Run.sends, h, h', serves, describes, asked]
+    cases h : one file <;> cases h' : two file <;>
+      simp [Run.sends, h, h', serves, describes]
 
-theorem unnamed_sends_nothing (run : Run) (held : Deployment) (file : Nat)
-    (named : .id file ∉ run.result) (serves : ¬ run.serves file)
-    (describes : ¬ run.describes file) :
+theorem unreturned_sends_nothing (run : Run) (held : Deployment) (file : Nat)
+    (serves : ¬ run.serves file) (describes : ¬ run.describes file) :
     run.sends held file = .nothing := by
-  cases h : held file <;> simp [Run.sends, h, named, serves, describes]
+  cases h : held file <;> simp [Run.sends, h, serves, describes]
 
 theorem pasted_sends_nothing (run : Run) (held : Deployment) (file : Nat)
     (unasked : ¬ run.asked file) : run.sends held file = .nothing := by
   have serves : ¬ run.serves file := fun h => unasked (.inr h.1)
   have describes : ¬ run.describes file := fun h => unasked (.inl h.1)
-  cases h : held file <;> simp [Run.sends, h, unasked, serves, describes]
+  exact unreturned_sends_nothing run held file serves describes
 
 theorem part_sends_nothing (held : Deployment) (file digest : Nat)
     (holds : held file = some digest) :
@@ -144,6 +137,10 @@ theorem part_sends_nothing (held : Deployment) (file digest : Nat)
 structure Answer where
   run : Run
   sent : Nat → Sent
+
+def Sent.serves : Sent → Bool
+  | .served _ => true
+  | _ => false
 
 /-- A file this device stored: owed until its upload binds, `deleted` where its delete came first. -/
 inductive Own where
@@ -198,11 +195,9 @@ def step (d : Device) : Event → Device
     let sent := run.sends held
     Device.kept
       { d with
-        queries := fun q =>
-          if q = query then some ⟨run, sent⟩
-          else (d.queries q).map fun other =>
-            { other with sent := fun file => if sent file = .gone then .gone else other.sent file }
-        own := fun file => if sent file = .gone ∧ d.own file = .bound then .none else d.own file }
+        queries := fun q => if q = query then some ⟨run, sent⟩ else d.queries q
+        own := fun file =>
+          if (sent file).serves ∧ d.own file = .bound then .none else d.own file }
   | .drop query =>
     Device.kept { d with queries := fun q => if q = query then none else d.queries q }
   | .install file => { d with bytes := fun f => d.bytes f ∨ (f = file ∧ d.served file) }
@@ -239,17 +234,7 @@ theorem step_honest (d : Device) (event : Event) (honest : Honest d) : Honest (s
     split at holds
     · cases holds
       exact sends_honest run held
-    · cases h : d.queries query with
-      | none => simp [h] at holds
-      | some other =>
-        simp only [h, Option.map_some, Option.some.injEq] at holds
-        subst holds
-        intro file
-        constructor <;> intro digest shown <;> dsimp only at shown <;> split at shown
-        · cases shown
-        · exact (honest query other h file).1 digest shown
-        · cases shown
-        · exact (honest query other h file).2 digest shown
+    · exact honest query answer holds
   | drop q =>
     simp only [step, Device.kept] at holds
     split at holds
@@ -311,24 +296,38 @@ theorem dropped (d : Device) (query file : Nat) (unowned : d.own file = .none)
     · cases holds
     · exact last q sent digest (by assumption) holds served
 
-theorem gone_leaves (d : Device) (query file : Nat) (run : Run) (held : Deployment)
-    (asked : run.asked file) (named : .id file ∈ run.result) (lacks : held file = none)
-    (sent : ¬ (d.own file).unsent) :
+theorem lost_leaves (d : Device) (query file : Nat) (run : Run) (held : Deployment)
+    (lacks : held file = none) (unowned : d.own file = .none)
+    (last : ∀ q answer digest, q ≠ query → d.queries q = some answer →
+      answer.sent file ≠ .served digest) :
     ¬ (step d (.answer query run held)).bytes file := by
-  have gone : run.sends held file = .gone := by
-    simp [Run.sends, lacks, asked, named]
+  have nothing : run.sends held file = .nothing := by simp [Run.sends, lacks]
   rintro ⟨_, own | ⟨q, sent, digest, holds, served⟩⟩
-  · cases h : d.own file <;> simp_all [Own.unsent]
+  · simp [nothing, Sent.serves, unowned] at own
   · dsimp only at holds
     split at holds
     · cases holds
-      simp [gone] at served
-    · cases h : d.queries q with
-      | none => simp [h] at holds
-      | some other =>
-        simp only [h, Option.map_some, Option.some.injEq] at holds
-        subst holds
-        simp [gone] at served
+      simp [nothing] at served
+    · exact last q sent digest (by assumption) holds served
+
+theorem served_hands_over (d : Device) (query file digest : Nat) (run : Run) (held : Deployment)
+    (served : run.sends held file = .served digest) (bound : d.own file = .bound) :
+    (step d (.answer query run held)).own file = .none := by
+  simp [step, Device.kept, served, Sent.serves, bound]
+
+/-- A file this device uploaded and an answer served, deleted on the deployment: it leaves with the
+next answer. -/
+theorem uploaded_leaves (d : Device) (query file digest : Nat) (run : Run) (held later : Deployment)
+    (bound : d.own file = .bound) (served : run.sends held file = .served digest)
+    (lacks : later file = none)
+    (last : ∀ q answer digest, q ≠ query → d.queries q = some answer →
+      answer.sent file ≠ .served digest) :
+    ¬ (step (step d (.answer query run held)) (.answer query run later)).bytes file := by
+  refine lost_leaves _ query file run later lacks
+    (served_hands_over d query file digest run held served bound) ?_
+  intro q answer other different holds
+  simp [step, Device.kept, different] at holds
+  exact last q answer other different holds
 
 /-- The bytes of a file whose upload has not bound stay through every step, its delete included,
 and it stays unsent until its upload binds. -/
@@ -367,19 +366,18 @@ theorem deleted_leaves (d : Device) (file : Nat) (deleted : d.own file = .delete
   · simp [Own.bind, deleted] at own
   · exact unserved served
 
-/-- Saying each file a run read is gone, its result naming it or not. -/
-def asked (run : Run) (held : Deployment) (file : Nat) : Sent :=
-  match held file with
-  | none => if run.asked file then .gone else .nothing
-  | some _ => run.sends held file
+/-- Whether an answer would say a file is gone, saying so where the run asked for it and its result
+names its id. -/
+def Run.gone (run : Run) (held : Deployment) (file : Nat) : Prop :=
+  held file = none ∧ run.asked file ∧ .id file ∈ run.result
 
-/-- A run that asks for a file's URL and returns nothing: by that rule its answer tells the file
-deleted from the file there, by this one it does not. -/
-theorem asked_discloses (file digest : Nat) :
-    let run : Run := ⟨[.url file], []⟩
-    asked run (fun _ => none) file ≠ asked run (fun _ => some digest) file ∧
+/-- A run that asks for a file's URL, hides what it was handed and returns the id: that fact tells
+the file deleted from the file there, and the answer does not. -/
+theorem gone_discloses (file digest : Nat) :
+    let run : Run := ⟨[.url file], [.id file]⟩
+    run.gone (fun _ => none) file ∧ ¬ run.gone (fun _ => some digest) file ∧
       run.sends (fun _ => none) file = run.sends (fun _ => some digest) file := by
-  simp [asked, Run.sends, Run.asked, Run.serves, Run.describes]
+  simp [Run.gone, Run.sends, Run.asked, Run.serves, Run.describes]
 
 /-- The rule before: an answer serves every file a returned row names. -/
 def named (run : Run) (held : Deployment) (file : Nat) : Sent :=
@@ -418,13 +416,13 @@ theorem listed_whole (one two : Run) (before after : Deployment)
     one.result = two.result ∧ one.sends before = two.sends after := by
   simpa [hash] using same
 
-/-- A run that returns a file's id and asks for its document: once the file goes, the hash over the
-result alone stands though the answer now says it is gone. -/
+/-- A run that asks for a file's URL and returns that string as a row holds it: once the file goes,
+the hash over the result alone stands though the answer no longer serves it. -/
 theorem result_misses (file digest : Nat) :
-    let run : Run := ⟨[.document file], [.id file]⟩
+    let run : Run := ⟨[.url file], [.url file]⟩
     hash false run (fun _ => some digest) = hash false run (fun _ => none) ∧
       run.sends (fun _ => some digest) file ≠ run.sends (fun _ => none) file := by
-  simp [hash, Run.sends, Run.asked, Run.serves, Run.describes]
+  simp [hash, Run.sends, Run.serves]
 
 theorem landed_twice (d : Device) (query : Nat) (run : Run) (held : Deployment) :
     step (step d (.answer query run held)) (.answer query run held) =
@@ -432,15 +430,7 @@ theorem landed_twice (d : Device) (query : Nat) (run : Run) (held : Deployment) 
   have queries : (step (step d (.answer query run held)) (.answer query run held)).queries =
       (step d (.answer query run held)).queries := by
     funext q
-    by_cases same : q = query
-    · simp [step, Device.kept, same]
-    · cases h : d.queries q with
-      | none => simp [step, Device.kept, same, h]
-      | some other =>
-        simp only [step, Device.kept, same, h, ite_false, Option.map_some, Option.some.injEq,
-          Answer.mk.injEq, true_and]
-        funext file
-        split <;> simp_all
+    by_cases same : q = query <;> simp [step, Device.kept, same]
   have own : (step (step d (.answer query run held)) (.answer query run held)).own =
       (step d (.answer query run held)).own := by
     funext file

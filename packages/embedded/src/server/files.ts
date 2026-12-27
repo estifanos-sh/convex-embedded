@@ -36,10 +36,6 @@ export class Files {
       const { storageId } = held;
       const id = this.ctx.db.system.normalizeId("_storage", storageId);
       if (id === null) continue;
-      if (held.kind === "gone") {
-        files.push({ storageId, file: null });
-        continue;
-      }
       const document = await this.ctx.db.system.get("_storage", id);
       if (document === null) continue;
       const seal = seals.get(storageId);

@@ -1362,6 +1362,21 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             },
         )?,
         Table::Files => {
+            let held = BRANCHES.map(|stored| FileState::Held {
+                seal: seal(true),
+                stored,
+            });
+            let states = held
+                .into_iter()
+                .chain([FileState::Own { seal: seal(true) }]);
+            for (n, state) in states.enumerate() {
+                let metadata = FileMetadata {
+                    storage_id: format!("_storage|state:{n}"),
+                    state,
+                    ..file(true)
+                };
+                keys.file_write(IDENTITY, &metadata)?;
+            }
             for full in BRANCHES {
                 keys.file_write(IDENTITY, &file(full))?;
             }

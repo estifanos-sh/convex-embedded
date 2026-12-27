@@ -30,8 +30,7 @@ use crate::types::page::{
 };
 use crate::types::{
     Answered, AuthoritativeRow, BoundIds, Changed, CommitOptions, CommitResult, CommitSeq,
-    CommitSource, DeleteIn, HostedFile, IdMap, RemoteFile, RemoteFileState, RowChangeOp, RunChange,
-    Unreturned, WriteBatch,
+    CommitSource, DeleteIn, IdMap, RemoteFile, RowChangeOp, RunChange, Unreturned, WriteBatch,
 };
 
 pub struct Pages<'a> {
@@ -1245,10 +1244,7 @@ impl Txn<'_> {
     fn page_served(&self, files: &[File<'_>]) -> Result<Box<[Served]>, StorageError> {
         let mut served = Vec::new();
         for file in files {
-            let RemoteFileState::Hosted(HostedFile {
-                served: Some(told), ..
-            }) = &file.file
-            else {
+            let Some(told) = &file.file.served else {
                 continue;
             };
             if let Some(mapping) = self.id_hosted("_storage", file.storage.text())? {

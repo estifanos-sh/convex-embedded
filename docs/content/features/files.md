@@ -40,12 +40,13 @@ replay's `store` answers the file the device uploaded, so the deployment keeps o
 and stores count toward Convex's file limits (`filesRead`, `fileReadBytes`, `filesWritten`,
 `fileWriteBytes`) on the device as on the deployment.
 
-A file created on the deployment or on another device reaches the device through the rows that
-name it: when a held page's rows name it, the device downloads it, checks its size and sha256, and
-installs it under the id the row names. Online, a query reading it loads (`undefined`) until it
-lands; offline, a read of it before its bytes arrive is refused `EMBEDDED_UNHELD`, never
-answered `null`. It leaves the device once no held page names it,
-and a delete on the deployment takes it off every device.
+A file created on the deployment or on another device reaches the device through a query that asks
+for its URL and returns it: the device downloads it, checks its size and sha256, and installs it
+under the file's id. Online, a query reading it loads (`undefined`) until it lands; offline, a read
+of it before its bytes arrive is refused `EMBEDDED_UNHELD`, never answered `null`. It leaves the
+device once no held query's answer serves it, so a delete on the deployment reaches a device as
+those queries answer again. No answer says a file is gone, so a query that reads a deleted file
+shows the deployment's result and does not run on the device.
 
 A file named by a [sealed field](./sealed-fields.md#sealed-files)
 (`e.sealed(v.id("_storage"), audience)`) is sealed on the device before it uploads, so the

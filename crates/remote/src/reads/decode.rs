@@ -7,7 +7,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqA
 use storage::json::{Decoder, Raw, Seed};
 use storage::landing::{File, HostedId, ReadAnswer, RowAt, Stand, Text};
 use storage::page::Failure;
-use storage::{FileSeal, HostedFile, Packed, RemoteFileState, ServedFile, Unreturned};
+use storage::{FileSeal, HostedFile, Packed, ServedFile, Unreturned};
 
 use crate::codec::Number;
 use crate::{RemoteError, RemoteResult};
@@ -434,30 +434,18 @@ impl<'de> Visitor<'de> for Filed {
 struct Body;
 
 impl<'de> DeserializeSeed<'de> for Body {
-    type Value = RemoteFileState;
+    type Value = HostedFile;
 
     fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<Self::Value, D::Error> {
-        reader.deserialize_option(self)
+        reader.deserialize_map(self)
     }
 }
 
 impl<'de> Visitor<'de> for Body {
-    type Value = RemoteFileState;
+    type Value = HostedFile;
 
     fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a hosted file or null")
-    }
-
-    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(RemoteFileState::Gone)
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(RemoteFileState::Gone)
-    }
-
-    fn visit_some<D: Deserializer<'de>>(self, reader: D) -> Result<Self::Value, D::Error> {
-        reader.deserialize_map(self)
+        formatter.write_str("a hosted file")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
@@ -475,13 +463,13 @@ impl<'de> Visitor<'de> for Body {
                 _ => return Err(de::Error::custom("a hosted file's field")),
             }
         }
-        Ok(RemoteFileState::Hosted(HostedFile {
+        Ok(HostedFile {
             sha256: required(sha256, "sha256")?,
             size: required(size, "size")?,
             content_type,
             created_time,
             served,
-        }))
+        })
     }
 }
 

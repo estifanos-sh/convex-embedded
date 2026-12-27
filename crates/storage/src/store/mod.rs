@@ -16,9 +16,9 @@ use crate::types::{
     DeleteIn, DocWrite, FileMetadata, FileSeal, FileState, FileStoreInput, HostedFile, IdMap,
     IdMappingContent, Lease, MigrationCandidate, MigrationStep, MutationRecord, MutationStatus,
     OriginCursor, OriginKind, OriginRecord, Page, PendingDownload, PendingUpload, ReadSpec,
-    RemoteFile, RemoteFileState, RevKey, RevState, RowChangeOp, RowKey, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, ServedFile, StoreContract, StoreSchema, TableDef, TablePlacement,
-    UploadClaim, UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
+    RemoteFile, RevKey, RevState, RowChangeOp, RowKey, ScheduledFunctionKind, ScheduledJob,
+    ScheduledState, ServedFile, StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim,
+    UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
 };
 
 mod batch;

@@ -4,12 +4,20 @@ Uninstalled:
   rule: >-
     A file an answer discloses the URL of, whose bytes the device has not installed, is pending: a
     read of its URL or bytes waits for them online, a watch whose run caught the refusal loading as
-    one that threw it, and is refused `EMBEDDED_UNHELD` offline. `null` answers only a file an answer
-    said is gone (files/hosted.yaml, Gone) or this device deleted. Any other file the device does not
-    hold, or holds the metadata of alone where the read is of its URL or bytes, is a row it does not
-    hold (queries/watches.yaml, Named): the watch shows its held copy, offline as online, and with
-    none loads online and is refused `EMBEDDED_UNHELD` offline, and a mutation is the deployment's.
-  from: [principles.Deterministic, principles.Convex, files/hosted.Install, files/hosted.Gone]
+    one that threw it, and is refused `EMBEDDED_UNHELD` offline. `null` answers only a file this
+    device deleted, for no answer says a file is gone (files/hosted.yaml, Rows). Any other file the
+    device does not hold, or holds the metadata of alone where the read is of its URL or bytes, is a
+    row it does not hold (queries/watches.yaml, Named): the watch shows its held copy, offline as
+    online, and with none loads online and is refused `EMBEDDED_UNHELD` offline, and a mutation is
+    the deployment's.
+  from:
+    [
+      principles.Deterministic,
+      principles.Convex,
+      principles.Authorization,
+      files/hosted.Install,
+      files/hosted.Rows,
+    ]
 
 Local:
   rule: >-

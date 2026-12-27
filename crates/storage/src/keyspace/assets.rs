@@ -52,7 +52,9 @@ fn file_encode(file: &FileMetadata) -> Vec<u8> {
     match &file.state {
         FileState::Described => record.int(0),
         FileState::Awaited { url, seal } => seal_encode(record.int(1).text(url), seal),
-        FileState::Held { seal } => seal_encode(record.int(2), seal),
+        FileState::Held { seal, stored } => {
+            seal_encode(record.int(if *stored { 4 } else { 2 }), seal)
+        }
         FileState::Own { seal } => seal_encode(record.int(3), seal),
     }
     .into_bytes()
@@ -73,8 +75,9 @@ fn file_decode(storage_id: String, bytes: &[u8]) -> Result<FileMetadata, Storage
                 url: values.text()?,
                 seal: seal_decode(&mut values)?,
             },
-            2 => FileState::Held {
+            state @ (2 | 4) => FileState::Held {
                 seal: seal_decode(&mut values)?,
+                stored: state == 4,
             },
             3 => FileState::Own {
                 seal: seal_decode(&mut values)?,

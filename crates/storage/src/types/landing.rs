@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use value::QueryKey;
 
 use super::page::{Failure, Request};
-use super::{Packed, RemoteFileState, Unreturned};
+use super::{HostedFile, Packed, Unreturned};
 use crate::json::Raw;
 use crate::room::UnitLanded;
 
@@ -60,7 +60,7 @@ pub struct RowAt<'a> {
 #[derive(Debug)]
 pub struct File<'a> {
     pub storage: HostedId<'a>,
-    pub file: RemoteFileState,
+    pub file: HostedFile,
 }
 
 /// docs/spec/sync/pages.yaml, Abreast

@@ -10,22 +10,14 @@ Rows:
     holds that URL as a string, at any depth. No string is matched but against a URL the same run was
     handed, so a URL a member wrote into a row discloses nothing. A file the run asked for and did not
     return, or returned in part, is in no part of the answer, its digests included, nor is one only
-    `db.system.query` listed.
+    `db.system.query` listed; an answer says of no file that it is gone or was never stored
+    (`lean/Embedded/ReadFiles.lean`, `blind`, `gone_discloses`).
   from: [principles.Authorization, sync/pages.Unreturned]
 
 Dated:
   rule: >-
     A file's creation time, which its bytes do not tell, goes with its metadata only where the result
     holds the document that states it.
-  from: [Rows]
-
-Gone:
-  rule: >-
-    An answer says a file is gone only where its run asked for the file's URL or document, was handed
-    `null`, and the result holds the id as a string, at any depth: one yes/no fact for each such id,
-    that the deployment holds no file by it, deleted or never stored. Convex keeps it from a client
-    whose handler hid the `null`, but without it the device could not run the query, as without a
-    withheld row's mark (queries/watches.yaml, Unreturned).
   from: [Rows]
 
 Install:
@@ -47,10 +39,9 @@ Absent:
   rule: >-
     A file whose URL answers 404 ends nothing by itself: a proxy, a stale host or a captive portal
     answers it as readily as a deleted file's host does. Its download stays pending
-    (files/reads.yaml, Uninstalled), read again at the next connection event, until an answer
-    says the file is gone (Gone), which is what deletes it, as Convex's `getUrl` answers `null` for
-    a deleted file, or no held query is answered it (Leaves).
-  from: [Downloads, Gone, files/reads.Uninstalled, principles.Convex, principles.Events]
+    (files/reads.yaml, Uninstalled), read again at the next connection event, until no held query is
+    answered it (Leaves).
+  from: [Downloads, Leaves, files/reads.Uninstalled, principles.Events]
 
 Refused:
   rule: >-
@@ -65,10 +56,10 @@ Leaves:
   rule: >-
     A device keeps with each answer it retains the files that answer told of, and a file with its
     bytes only while one of them discloses its URL: it leaves in the commit that drops the last such
-    answer, lands one in its place without it, or lands an answer that says it is gone, its id
-    still mapped. A file this device stored stays until its delete, and until its upload ends though
-    deleted, for the mutation that stored it replays only over the uploaded file
-    (files/storage.yaml, Delete); an answer that says it is gone meanwhile leaves it, the deployment
-    lacking it only because it has not arrived (`lean/Embedded/ReadFiles.lean`, `stored_stays`,
-    `gone_leaves`).
-  from: [Rows, Gone, files/storage.Delete, sync/pages.Release]
+    answer or lands one in its place without it, its id still mapped, so a file the deployment
+    deleted leaves with the answers that stop serving it. A file this device stored stays until its
+    delete, or until an answer serves it, from when it is held as any other, its bytes still ones
+    this device stored (fields/sealed.yaml, Served); and until its upload ends though deleted, for
+    the mutation that stored it replays only over the uploaded file (files/storage.yaml, Delete)
+    (`lean/Embedded/ReadFiles.lean`, `stored_stays`, `lost_leaves`, `uploaded_leaves`).
+  from: [Rows, files/storage.Delete, sync/pages.Release]

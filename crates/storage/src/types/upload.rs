@@ -30,9 +30,18 @@ impl FileMetadata {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileState {
     Described,
-    Awaited { url: String, seal: FileSeal },
-    Held { seal: FileSeal },
-    Own { seal: FileSeal },
+    Awaited {
+        url: String,
+        seal: FileSeal,
+    },
+    /// docs/spec/fields/sealed.yaml, Served
+    Held {
+        seal: FileSeal,
+        stored: bool,
+    },
+    Own {
+        seal: FileSeal,
+    },
 }
 
 impl FileState {
@@ -40,7 +49,7 @@ impl FileState {
     pub const fn seal(&self) -> Option<&FileSeal> {
         match self {
             Self::Described => None,
-            Self::Awaited { seal, .. } | Self::Held { seal } | Self::Own { seal } => Some(seal),
+            Self::Awaited { seal, .. } | Self::Held { seal, .. } | Self::Own { seal } => Some(seal),
         }
     }
 }
@@ -196,13 +205,7 @@ pub enum UploadLeaseWrite {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteFile {
     pub storage_id: String,
-    pub file: RemoteFileState,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteFileState {
-    Hosted(HostedFile),
-    Gone,
+    pub file: HostedFile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

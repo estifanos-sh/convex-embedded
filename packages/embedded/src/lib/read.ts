@@ -59,7 +59,7 @@ export const pageFileBodyValidator = () =>
   });
 
 export const pageFileValidator = () =>
-  v.object({ storageId: v.string(), file: v.union(pageFileBodyValidator(), v.null()) });
+  v.object({ storageId: v.string(), file: pageFileBodyValidator() });
 
 export const standValidator = () => v.object({ cursor: v.string(), at: v.string() });
 

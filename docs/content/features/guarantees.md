@@ -386,11 +386,11 @@ feed page whose ids do not hold writes nothing and installs a snapshot of the fi
   is cured by a new reservation; one whose sha256 or size differs is rejected and no retry cures it.
   A rejected binding drops the upload, and each write naming the file settles `EMBEDDED_REJECTED`
   and is archived. `store(blob, { sha256 })` refuses a blob whose digest differs.
-- A file a held page's rows name is downloaded into a stage, checked by size and sha256, and
-  installed whole under the id the row names; online a read of it loads until it lands, and offline
-  it is refused `EMBEDDED_UNHELD`. A failed or mismatched download is discarded and read again at
-  the next connection event, never dropped. It leaves the device once no held page's row names it,
-  and is deleted once a page answers it `null`, as Convex's `getUrl` does.
+- A file whose URL a held query returns is downloaded into a stage, checked by size and sha256, and
+  installed whole under the file's id; online a read of it loads until it lands, and offline it is
+  refused `EMBEDDED_UNHELD`. A failed or mismatched download is discarded and read again at the next
+  connection event, never dropped. It leaves the device once no held query's answer serves it, which
+  is how a delete on the deployment reaches the device: no answer says a file is gone.
 - A row stays in the store while a held query lists it or a device write to it is pending, and
   leaves only by a release. An applied write's rows are released once every held page the app
   subscribes has answered at or after its commit. A query the app unsubscribes stays on the

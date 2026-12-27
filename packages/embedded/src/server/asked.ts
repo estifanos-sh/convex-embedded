@@ -4,22 +4,20 @@ import { Value } from "../client/value";
 import { compare } from "../lib/compare";
 import { record } from "../lib/record";
 import { Returned } from "../lib/returned";
-import type { Dated, Gone, Rows } from "../../../../docs/spec/files/hosted.yaml";
+import type { Dated, Rows } from "../../../../docs/spec/files/hosted.yaml";
 
 /** {@link Rows} */
 export const askedValidator = () =>
   v.object({ storageId: v.string(), url: v.optional(v.string()), documents: v.array(v.any()) });
 type File = Infer<ReturnType<typeof askedValidator>>;
 
-/** {@link Rows}, {@link Gone} */
-export type Disclosed =
-  | { readonly kind: "gone"; readonly storageId: string }
-  | {
-      readonly kind: "described" | "served";
-      readonly storageId: string;
-      /** {@link Dated} */
-      readonly dated: boolean;
-    };
+/** {@link Rows} */
+export interface Disclosed {
+  readonly kind: "described" | "served";
+  readonly storageId: string;
+  /** {@link Dated} */
+  readonly dated: boolean;
+}
 
 /** {@link Rows} */
 export class Asked {
@@ -48,7 +46,7 @@ export class Asked {
     }
   }
 
-  /** {@link Rows}, {@link Gone} */
+  /** {@link Rows} */
   disclosed(result: unknown): Disclosed[] {
     if (this.#files.size === 0) return [];
     const texts = new Set<string>();
@@ -61,10 +59,7 @@ export class Asked {
       whole.set(name, whole.get(name) === true || fields?._creationTime !== undefined);
     const out: Disclosed[] = [];
     for (const { storageId, url, documents } of this.#files.values()) {
-      if (url === undefined && documents.length === 0) {
-        if (texts.has(storageId)) out.push({ kind: "gone", storageId });
-        continue;
-      }
+      if (url === undefined && documents.length === 0) continue;
       const dated = whole.get(storageId) === true;
       if (url !== undefined && texts.has(url)) out.push({ kind: "served", storageId, dated });
       else if (whole.has(storageId)) out.push({ kind: "described", storageId, dated });

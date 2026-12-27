@@ -41,7 +41,7 @@ export const READ_DECLARATION = {
         served: "Served?",
       },
     },
-    PageFile: { fields: { storageId: "str", file: "PageFileBody|null" } },
+    PageFile: { fields: { storageId: "str", file: "PageFileBody" } },
     Stand: { fields: { cursor: "str", at: "str" } },
     ReadAnswer: {
       tag: "kind",
