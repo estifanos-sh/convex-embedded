@@ -94,9 +94,7 @@ impl Hasher for Numbers {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.write_u64(u64::from(byte));
-        }
+        self.write_u64(u64::from(crate::checksum::of(bytes)));
     }
 
     fn write_u64(&mut self, value: u64) {
