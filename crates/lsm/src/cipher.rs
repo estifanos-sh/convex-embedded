@@ -332,9 +332,7 @@ impl BlockCipherEncClosure for Keyed<'_> {
             } else {
                 backend.encrypt_tail_blocks((&mut stream[..count]).into());
             }
-            for (bytes, key) in lanes.chunks_mut(BLOCK).zip(stream.iter()) {
-                xor(bytes, key);
-            }
+            xor(lanes, Array::slice_as_flattened(&stream[..count]));
             // The last block made is the spare: the next call takes what this one left of it.
             self.keys.spare = stream[count - 1].into();
             self.keys.used = (lanes.len() - 1) % BLOCK + 1;
