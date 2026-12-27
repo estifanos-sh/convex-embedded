@@ -78,12 +78,6 @@ pub(crate) enum CommitKept {
     Restored,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CommitChanges {
-    Rows,
-    Omit,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommitPush {
     pub(crate) mutation_id: String,
@@ -142,7 +136,6 @@ pub struct CommitOptions {
     pub(crate) source: CommitSource,
     pub(crate) mutation: CommitMutation,
     pub push: Option<CommitPush>,
-    pub(crate) changes: CommitChanges,
     pub(crate) kept: CommitKept,
     pub commit_ts: bool,
     pub mutation_result_commit_ts: bool,
@@ -154,7 +147,6 @@ impl Default for CommitOptions {
             source: CommitSource::Local,
             mutation: CommitMutation::None,
             push: None,
-            changes: CommitChanges::Rows,
             kept: CommitKept::Carried,
             commit_ts: false,
             mutation_result_commit_ts: false,
@@ -166,7 +158,7 @@ impl Default for CommitOptions {
 pub struct CommitResult {
     pub commit_seq: i64,
     pub commit_ts: Option<i64>,
-    pub rows: Vec<super::doc::RowKey>,
+    pub changed: super::Changed,
     pub maintenance: u64,
 }
 

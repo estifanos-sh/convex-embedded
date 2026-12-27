@@ -104,7 +104,7 @@ fn carried(
     (handlers, hosted, waiting): (Option<&mut Handlers>, &mut Hosted, &Outbox),
     step: &storage::Step<'_>,
 ) -> Result<Landed, StorageError> {
-    let outbox = step.outbox();
+    let outbox = step.lifecycle().outbox();
     match carry {
         Carry::Requeue => {
             let live: Vec<&str> = waiting

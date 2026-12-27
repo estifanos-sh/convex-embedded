@@ -46,7 +46,10 @@ impl Core {
         fresh.watches.follow(&mut ended.watches, emptied);
         fresh.replication.follow(&ended.replication);
         std::mem::swap(&mut fresh.client, &mut ended.client);
-        fresh.store.session().follow(ended.store.session().open());
+        fresh
+            .store
+            .identity()
+            .follow(ended.store.identity().session());
         fresh.fetches.next = ended.fetches.next;
         fresh.watches.next_first = ended.watches.next_first;
         fresh.identity.follow(&ended.identity);

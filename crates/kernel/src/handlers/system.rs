@@ -88,7 +88,7 @@ impl SystemTable for Files {
         session: &'s Session<'_, '_>,
         walk: &storage::Walk<'_>,
     ) -> Result<Page<'s>, Fault> {
-        let page = session.env.store.file().page(walk).map_err(authored)?;
+        let page = session.env.store.files().page(walk).map_err(authored)?;
         Ok(Box::new(page.into_iter().map(move |file| {
             let stamp = file
                 .created_time
@@ -107,7 +107,7 @@ impl SystemTable for Files {
         let effects = staged_effects(session.state);
         Ok(match effects.and_then(|effects| effects.files.get(local)) {
             Some((file, _)) => file_row(file),
-            None => (session.env.store.file().read(local).map_err(authored)?)
+            None => (session.env.store.files().read(local).map_err(authored)?)
                 .as_ref()
                 .and_then(file_row),
         })
@@ -143,7 +143,7 @@ impl SystemTable for Jobs {
         session: &'s Session<'_, '_>,
         walk: &storage::Walk<'_>,
     ) -> Result<Page<'s>, Fault> {
-        let page = session.env.store.schedule().page(walk).map_err(authored)?;
+        let page = session.env.store.schedules().page(walk).map_err(authored)?;
         Ok(Box::new(page.into_iter().map(move |job| {
             let row = session.job_row(&job);
             (Some((job.created_time, job.job_id)), Some(row))
@@ -155,8 +155,13 @@ impl SystemTable for Jobs {
         Ok(
             match effects.and_then(|effects| effects.schedules.get(local)) {
                 Some(job) => Some(session.job_row(job)),
-                None => (session.env.store.schedule().read(local).map_err(authored)?)
-                    .map(|job| session.job_row(&job)),
+                None => (session
+                    .env
+                    .store
+                    .schedules()
+                    .read(local)
+                    .map_err(authored)?)
+                .map(|job| session.job_row(&job)),
             },
         )
     }
@@ -430,7 +435,7 @@ impl Session<'_, '_> {
                 Some(minted @ value::RowId::Minted { table: owner, .. }) => self
                     .env
                     .store
-                    .id()
+                    .ids()
                     .resolve(owner, minted)
                     .map_err(authored)?
                     .into_id(),

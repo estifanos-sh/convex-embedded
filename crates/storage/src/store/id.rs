@@ -1,10 +1,13 @@
 pub(crate) mod view;
 
 use crate::keyspace::Keys;
+use crate::keyspace::names::Kind;
 use crate::store::id::view::{HOSTED_NUMBER_META, HOSTED_TABLE_META};
 use crate::types::{KeptIds, LocalDocumentId, Locus};
 
 use std::collections::hash_map::Entry;
+
+use value::{DocId, TableId};
 
 use super::refs::STORAGE;
 use super::remote::{Ids, Resolved};
@@ -71,10 +74,13 @@ impl Txn<'_> {
     }
 
     fn id_filed(&self, mapping: &IdMap, file: &FileRows<'_>) -> Result<(), StorageError> {
+        self.changed.borrow_mut().mapping();
         let identity = self.identity_key.read();
-        let holder = self
-            .driver
-            .keys(&mut |keys| file(keys, &identity, mapping))?;
+        let holder = self.driver.keys(&mut |keys| {
+            // docs/spec/storage/layout.md, Names
+            keys.ordinal(Kind::Table, &mapping.table)?;
+            file(keys, &identity, mapping)
+        })?;
         self.id_renames(mapping, holder.as_deref());
         Ok(())
     }
@@ -166,6 +172,15 @@ impl Txn<'_> {
         Ok(Some(u32::from_le_bytes(number)))
     }
 
+    pub(super) fn doc_names(&self, doc: DocId) -> Result<(String, String), StorageError> {
+        self.driver.keys(&mut |keys| keys.doc_names(doc))
+    }
+
+    pub(super) fn table_name(&self, table: TableId) -> Result<String, StorageError> {
+        self.driver
+            .keys(&mut |keys| keys.named(Kind::Table, u64::from(table.ordinal())))
+    }
+
     pub(super) fn hosted_table(&self, number: u32) -> Result<Option<String>, StorageError> {
         self.read_meta(&format!("{HOSTED_NUMBER_META}{number}"))?
             .map(|bytes| {
@@ -216,6 +231,10 @@ impl Txn<'_> {
                 continue;
             }
             hosted_ids.push(hosted.to_owned());
+            // docs/spec/storage/ids.md, Tables
+            if let Some(number) = value::Hosted::decode(hosted) {
+                self.hosted_number_note(table, number.table, i64::MIN)?;
+            }
             // docs/spec/storage/ids.md, Settled
             if own.is_some() || self.doc_has(table, minted)? || self.room_rowed(table, minted)? {
                 let convex_id = hosted.to_owned();
@@ -246,10 +265,6 @@ impl Txn<'_> {
         minted: &str,
         mapping: IdMappingContent,
     ) -> Result<(), StorageError> {
-        // docs/spec/storage/ids.md, Tables
-        if let Some(number) = mapping.hosted().and_then(value::Hosted::decode) {
-            self.hosted_number_note(table, number.table, i64::MIN)?;
-        }
         let now = self.store().clock.lock().reading.now_ms();
         self.id_write(&IdMap {
             table: table.to_owned(),

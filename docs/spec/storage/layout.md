@@ -51,6 +51,15 @@ sync access handle for each, well under the about 250 WebKit grants.
 writes reaches them: the two files of calls, then the two kept files (storage/outbox.md, Files).
 Frozen from 1.0 (storage/outbox.md, Frozen).
 
+## Changed
+
+A commit that writes documents answers, for each row it wrote or deleted, the key of each declared
+index and of the creation-time order before and after: none before for a new row, none after for a
+deleted one, and the same on both sides where the row's key did not move. A key is the part after
+its table and index prefix, so the range a read covers is compared with it and depends only on the
+index's definition and the values. A write rolled back answers nothing, and a range cleared names no
+key.
+
 ## Chunks
 
 A growing byte string held in chunks that are never moved: a full chunk is kept and a new one

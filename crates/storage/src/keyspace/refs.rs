@@ -13,16 +13,13 @@ impl Keys<'_> {
         id: &str,
         holder: &str,
         row: &str,
-        plain: bool,
     ) -> Result<(), StorageError> {
         let key = self.rowed(Table::Refs, identity, table, id)?;
         let key = self.row_named(key, holder, row)?;
         self.write(key, Vec::new());
-        if plain {
-            let key = self.rowed(Table::RefsByHolder, identity, holder, row)?;
-            let key = self.row_named(key, table, id)?;
-            self.write(key, Vec::new());
-        }
+        let key = self.rowed(Table::RefsByHolder, identity, holder, row)?;
+        let key = self.row_named(key, table, id)?;
+        self.write(key, Vec::new());
         Ok(())
     }
 

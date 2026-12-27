@@ -1,7 +1,12 @@
 //! docs/spec/storage/layout.md, Contents
 
+use std::borrow::Cow;
+use std::ops::ControlFlow;
+
 use super::Keys;
+use super::codec::{Field, Record as Stored, space};
 use super::fronts::Queue;
+use super::key::{Fields, Key};
 use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
@@ -25,13 +30,59 @@ fn invalid(what: &'static str) -> StorageError {
     StorageError::corrupt(what, "an invalid stored value".to_owned())
 }
 
-impl Content {
-    fn encode(self) -> Vec<u8> {
-        Record::default()
+/// docs/spec/storage/layout.md, Contents
+#[derive(Clone, Copy)]
+pub(crate) struct Sha([u8; 32]);
+
+/// docs/spec/storage/layout.md, Contents
+#[derive(Clone, Copy)]
+pub(crate) struct Serial(u64);
+
+impl Field<'_> for Sha {
+    fn put(&self, key: Key) -> Key {
+        key.fixed(&self.0)
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Option<Self> {
+        fields.fixed(32).ok()?.try_into().ok().map(Self)
+    }
+}
+
+impl Field<'_> for Serial {
+    fn put(&self, key: Key) -> Key {
+        key.fixed(&self.0.to_be_bytes())
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Option<Self> {
+        let bytes = fields.fixed(8).ok()?.try_into().ok()?;
+        Some(Self(u64::from_be_bytes(bytes)))
+    }
+}
+
+impl Stored for Sha {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0);
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        bytes
+            .try_into()
+            .map(Self)
+            .map_err(|_| invalid("a file hold"))
+    }
+}
+
+space!(FileContents = Table::FileContents, Sha => Content);
+space!(FileBodies = Table::FileBodies, Serial => Body);
+space!(FileHolds = Table::FileHolds, (i64, u64, Cow<'k, str>) => Sha);
+
+impl Stored for Content {
+    fn encode(&self, out: &mut Vec<u8>) {
+        *out = Record::extending(std::mem::take(out))
             .int(self.id.cast_signed())
             .int(self.size.cast_signed())
             .int(self.holders.cast_signed())
-            .into_bytes()
+            .into_bytes();
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
@@ -51,19 +102,19 @@ pub(crate) struct Body {
     pub(crate) runs: Runs,
 }
 
-impl Body {
-    fn encode(&self) -> Vec<u8> {
+impl Stored for Body {
+    fn encode(&self, out: &mut Vec<u8>) {
         let runs = self.runs.runs();
         let mut packed = Vec::with_capacity(runs.len() * 12);
         for (at, count) in runs {
             packed.extend_from_slice(&at.to_be_bytes());
             packed.extend_from_slice(&count.to_be_bytes());
         }
-        Record::default()
+        *out = Record::extending(std::mem::take(out))
             .int(i64::from(self.arena))
             .int(self.size.cast_signed())
             .bytes(&packed)
-            .into_bytes()
+            .into_bytes();
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
@@ -128,48 +179,39 @@ impl Tally {
 }
 
 impl Keys<'_> {
-    fn content_key(&self, sha256: &[u8; 32]) -> Vec<u8> {
-        self.table(Table::FileContents).fixed(sha256).into_bytes()
+    fn hold_key<'k>(
+        &self,
+        generation: i64,
+        identity: &str,
+        storage_id: &'k str,
+    ) -> Result<(i64, u64, Cow<'k, str>), StorageError> {
+        let identity = self.ordinal(Kind::Identity, identity)?;
+        Ok((generation, identity, Cow::Borrowed(storage_id)))
     }
 
-    fn body_key(&self, content: u64) -> Vec<u8> {
-        self.table(Table::FileBodies)
-            .fixed(&content.to_be_bytes())
-            .into_bytes()
-    }
-
-    fn hold_key(
+    fn hold_spelled(
         &self,
         generation: i64,
         identity: &str,
         storage_id: &str,
     ) -> Result<Vec<u8>, StorageError> {
-        Ok(self
-            .table(Table::FileHolds)
-            .int(generation)
-            .ordinal(self.ordinal(Kind::Identity, identity)?)
-            .text(storage_id)
-            .into_bytes())
+        let key = self.hold_key(generation, identity, storage_id)?;
+        Ok(key.put(self.table(Table::FileHolds)).into_bytes())
     }
 
     pub(crate) fn content_read(
         &mut self,
         sha256: &[u8; 32],
     ) -> Result<Option<Content>, StorageError> {
-        let key = self.content_key(sha256);
-        let mut content = None;
-        self.read_with(&key, &mut |bytes| content = Some(Content::decode(bytes)))?;
-        content.transpose()
+        self.get::<FileContents>(&Sha(*sha256))
     }
 
     pub(crate) fn content_write(&mut self, sha256: &[u8; 32], content: Content) {
-        let key = self.content_key(sha256);
-        self.write(key, content.encode());
+        self.put::<FileContents>(&Sha(*sha256), &content);
     }
 
     pub(crate) fn content_delete(&mut self, sha256: &[u8; 32]) {
-        let key = self.content_key(sha256);
-        self.delete(key);
+        self.remove::<FileContents>(&Sha(*sha256));
     }
 
     pub(crate) fn content_mint(&mut self) -> Result<u64, StorageError> {
@@ -187,20 +229,15 @@ impl Keys<'_> {
     }
 
     pub(crate) fn body_read(&mut self, content: u64) -> Result<Option<Body>, StorageError> {
-        let key = self.body_key(content);
-        let mut body = None;
-        self.read_with(&key, &mut |bytes| body = Some(Body::decode(bytes)))?;
-        body.transpose()
+        self.get::<FileBodies>(&Serial(content))
     }
 
     pub(crate) fn body_write(&mut self, content: u64, body: &Body) {
-        let key = self.body_key(content);
-        self.write(key, body.encode());
+        self.put::<FileBodies>(&Serial(content), body);
     }
 
     pub(crate) fn body_delete(&mut self, content: u64) {
-        let key = self.body_key(content);
-        self.delete(key);
+        self.remove::<FileBodies>(&Serial(content));
     }
 
     pub(crate) fn body_next(
@@ -209,33 +246,27 @@ impl Keys<'_> {
         after: u64,
         bytes: usize,
     ) -> Result<(u64, Option<Body>, bool), StorageError> {
-        let table = self.table(Table::FileBodies);
-        let from = table.clone().fixed(&after.to_be_bytes()).into_bytes();
         let mut last = after;
         let mut found = None;
         let mut read = 0usize;
         let mut more = false;
-        self.range(
-            table,
-            Some(&from),
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
+        self.each_after::<FileBodies, Serial>(
+            &|key| key,
+            Some(&Serial(after)),
+            &mut |Serial(id), value| {
                 if read >= bytes {
                     more = true;
-                    return Ok(false);
+                    return Ok(ControlFlow::Break(()));
                 }
-                let id =
-                    <[u8; 8]>::try_from(fields.fixed(8)?).map_err(|_| invalid("a content id"))?;
-                last = u64::from_be_bytes(id);
+                last = id;
                 read = read.saturating_add(value.len() + 8);
                 let body = Body::decode(value)?;
                 if body.arena == arena {
                     found = Some(body);
                     more = true;
-                    return Ok(false);
+                    return Ok(ControlFlow::Break(()));
                 }
-                Ok(true)
+                Ok(ControlFlow::Continue(()))
             },
         )?;
         Ok((last, found, more))
@@ -256,10 +287,8 @@ impl Keys<'_> {
         identity: &str,
         storage_id: &str,
     ) -> Result<Option<[u8; 32]>, StorageError> {
-        let key = self.hold_key(generation, identity, storage_id);
-        let mut held = None;
-        self.read_with(&key?, &mut |bytes| held = Some(<[u8; 32]>::try_from(bytes)))?;
-        held.transpose().map_err(|_| invalid("a file hold"))
+        let key = self.hold_key(generation, identity, storage_id)?;
+        Ok(self.get::<FileHolds>(&key)?.map(|Sha(sha256)| sha256))
     }
 
     pub(crate) fn hold_write(
@@ -269,8 +298,8 @@ impl Keys<'_> {
         storage_id: &str,
         sha256: &[u8; 32],
     ) -> Result<(), StorageError> {
-        let key = self.hold_key(generation, identity, storage_id);
-        self.write(key?, sha256.to_vec());
+        let key = self.hold_key(generation, identity, storage_id)?;
+        self.put::<FileHolds>(&key, &Sha(*sha256));
         Ok(())
     }
 
@@ -280,8 +309,8 @@ impl Keys<'_> {
         identity: &str,
         storage_id: &str,
     ) -> Result<(), StorageError> {
-        let key = self.hold_key(generation, identity, storage_id);
-        self.delete(key?);
+        let key = self.hold_key(generation, identity, storage_id)?;
+        self.remove::<FileHolds>(&key);
         Ok(())
     }
 
@@ -301,7 +330,7 @@ impl Keys<'_> {
             prefix = prefix.ordinal(self.ordinal(Kind::Identity, identity)?);
         }
         let after = after
-            .map(|(identity, storage_id)| self.hold_key(generation, identity, storage_id))
+            .map(|(identity, storage_id)| self.hold_spelled(generation, identity, storage_id))
             .transpose()?;
         let floor = match identity {
             Some(_) => prefix.as_bytes().to_vec(),
@@ -338,7 +367,7 @@ impl Keys<'_> {
         identity: &str,
         storage_id: &str,
     ) -> Result<(), StorageError> {
-        let key = self.hold_key(generation, identity, storage_id)?;
+        let key = self.hold_spelled(generation, identity, storage_id)?;
         let queue = self.holds_dropped(generation);
         self.queue_past(&queue, &key);
         Ok(())

@@ -314,13 +314,7 @@ impl<'a, 'e> Session<'a, 'e> {
         if let Some(&length) = self.state.reads.hosted.get(&def.name) {
             return Ok(length);
         }
-        let length = self
-            .env
-            .store
-            .id()
-            .hosted()
-            .length(&def.name)
-            .map_err(authored)?;
+        let length = self.env.store.ids().length(&def.name).map_err(authored)?;
         self.state.reads.hosted.insert(def.name.clone(), length);
         Ok(length)
     }
@@ -332,7 +326,7 @@ impl<'a, 'e> Session<'a, 'e> {
         id: value::RowId<'_>,
     ) -> Result<Option<String>, Fault> {
         Ok(
-            match self.env.store.id().resolve(table, id).map_err(authored)? {
+            match self.env.store.ids().resolve(table, id).map_err(authored)? {
                 storage::Locus::Unbound { .. } => None,
                 filing => Some(filing.into_id()),
             },
@@ -349,8 +343,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let excess = self
             .env
             .store
-            .id()
-            .hosted()
+            .ids()
             .excess(&def.name, document)
             .map_err(authored)?;
         Ok((document.size() + hosted).saturating_sub(id_length + excess))
@@ -548,7 +541,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     #[inline(never)]
     fn deployment_metadata(&self) -> Result<Value, Fault> {
-        let held = self.env.store.deployment().read().map_err(authored)?;
+        let held = self.env.store.identity().deployment().map_err(authored)?;
         held.ok_or_else(|| {
             fault(
                 "EMBEDDED_OFFLINE",
@@ -563,7 +556,12 @@ impl<'a, 'e> Session<'a, 'e> {
         let at = if let Some(at) = self.state.reads.snapshot {
             at
         } else {
-            let at = self.env.store.clock().commit().map_err(authored)?;
+            let at = self
+                .env
+                .store
+                .lifecycle()
+                .commit_clock()
+                .map_err(authored)?;
             self.state.reads.snapshot = Some(at);
             at
         };

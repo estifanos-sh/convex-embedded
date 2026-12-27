@@ -1,11 +1,9 @@
 use crate::keyspace::ledger::MutationRow;
 use crate::store::StorageError;
-use crate::store::receivers::{scoped, subviews};
+use crate::store::receivers::scoped;
 use crate::types::{MutationRecord, MutationStatus};
 
-scoped! { Mutation, Receipt }
-
-subviews!(Mutation { receipt: Receipt });
+scoped! { Receipt }
 
 impl Receipt<'_> {
     pub fn read(

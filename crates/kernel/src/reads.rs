@@ -45,16 +45,16 @@ impl Reads<'_> {
         let tally = self.tally;
         Ok(match read {
             Read::Page { spec } => {
-                let page = store.doc().page().read(&spec.try_into()?)?;
+                let page = store.documents().page(&spec.try_into()?)?;
                 tally.page(page.0.len());
                 page.try_into()?
             }
             Read::File { storage_id } => ReadAnswer::File {
-                file: store.file().read(&storage_id)?.map(Into::into),
+                file: store.files().read(&storage_id)?.map(Into::into),
             },
             Read::Jobs { walk } => ReadAnswer::Jobs {
                 jobs: store
-                    .schedule()
+                    .schedules()
                     .page(&walk.storage())?
                     .into_iter()
                     .map(TryInto::try_into)
@@ -62,8 +62,8 @@ impl Reads<'_> {
             },
             Read::Uploads { after, limit } => ReadAnswer::Uploads {
                 uploads: store
-                    .upload()
-                    .page(after.as_deref(), limit as usize)?
+                    .files()
+                    .uploads(after.as_deref(), limit as usize)?
                     .into_iter()
                     .map(Into::into)
                     .collect(),
@@ -77,7 +77,7 @@ impl Reads<'_> {
                 value: self.handlers.map(Handlers::functions),
             },
             Read::Counts => {
-                let engine = store.maintenance().counters();
+                let engine = store.lifecycle().counters();
                 ReadAnswer::Counts {
                     counts: ReadCounts {
                         reads: count(tally.reads.get()),

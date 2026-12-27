@@ -534,11 +534,19 @@ impl Watch {
         }
         let brought = std::mem::take(&mut paged.brought);
         session.store.step(Partition, |store| {
-            let places: Vec<(&str, &str, &str)> = brought
-                .iter()
-                .map(|text| (&*text.table, &*text.row, &*text.name))
+            let ids = store.ids();
+            let mut places = Vec::with_capacity(brought.len());
+            let mut packed = Vec::with_capacity(brought.len());
+            for text in &brought {
+                let doc = ids.within(&text.table, &text.row)?;
+                places.extend(doc.map(|doc| (doc, &*text.name)));
+                packed.push(doc.is_some());
+            }
+            let mut answered = store.held().texts(&places)?.into_iter();
+            let names: Vec<Option<String>> = packed
+                .into_iter()
+                .map(|packed| packed.then(|| answered.next().flatten()).flatten())
                 .collect();
-            let names = store.fields().texts(&places)?;
             let mut turn: Vec<(Name, Brought)> = Vec::new();
             for (text, name) in brought.into_iter().zip(names) {
                 let Some(name) = name.filter(|name| held.holds(name)) else {
@@ -787,14 +795,14 @@ impl Watch {
     ) -> RemoteResult<(Taken, crate::held::Delta, [Vec<Name>; 2])> {
         let heard = session
             .store
-            .step(Partition, |store| Ok(store.fields().heard()?))?;
+            .step(Partition, |store| Ok(store.held().heard()?))?;
         let mut touched = held.moving(&plan.edits, heard);
         touched.extend(plan.chunks.iter().map(|read| read.0.owned()));
         touched.sort_unstable();
         touched.dedup();
         session.store.step(Partition, |store| {
             let ((settled, delta, names), written) =
-                store.fields().transition(&touched, |holds| {
+                store.held().transition(&touched, |holds| {
                     let mut transition = plan.edits.clone();
                     // docs/spec/sync/pages.yaml, Abreast
                     let mut fits: BTreeMap<Name, Option<Chunks>> = BTreeMap::new();
@@ -894,7 +902,7 @@ impl Watch {
                     .map(|name| name.text().to_string())
                     .filter(|name| !held.holds(name))
                     .collect::<Vec<_>>();
-                for name in store.fields().listed(unheld)? {
+                for name in store.held().listed(unheld)? {
                     held.hold(&name);
                 }
                 for name in stored {
@@ -1123,7 +1131,7 @@ impl Watch {
         #[cfg(feature = "counters")]
         crate::reread("place", &name);
         // docs/spec/storage/fields/cost.md, Resident, Reopen
-        let (located, _) = store.fields().held(&[name.to_owned()], |holds| {
+        let (located, _) = store.held().held(&[name.to_owned()], |holds| {
             Ok(holds.places.get(&*name).cloned().map(|place| {
                 let field = holds.fields.get(&*name);
                 let unwritten = field.and_then(storage::held::Field::unwritten);

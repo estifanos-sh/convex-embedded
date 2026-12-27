@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{JobCompletion, MutationRecord, RowChangeOp, ScheduledJob};
+use super::{JobCompletion, MutationRecord, ScheduledJob};
 
 #[derive(Debug, Clone)]
 pub struct RunStart {
@@ -157,15 +157,6 @@ pub enum RunFinish {
     Threw,
 }
 
-#[derive(Debug, Clone)]
-pub struct RunEdit {
-    pub op: RowChangeOp,
-    pub table: String,
-    pub id: String,
-    pub row: Option<value::Value>,
-    pub fields: Option<Vec<String>>,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct RunFinished {
     #[cfg(feature = "counters")]
@@ -173,8 +164,7 @@ pub struct RunFinished {
     pub commit_ts: Option<i64>,
     /// docs/spec/queries/watches.yaml, Stood
     pub queued: Option<super::CommitSeq>,
-    pub changes: Vec<RunEdit>,
-    pub changed_tables: Vec<String>,
+    pub changed: super::Changed,
     pub maintenance: u64,
 }
 

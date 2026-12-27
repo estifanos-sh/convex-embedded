@@ -1,10 +1,8 @@
 use crate::store::StorageError;
-use crate::store::receivers::scoped;
-
-scoped! { Rooms }
+use crate::store::receivers::Rooms;
 
 /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Marker
-impl Rooms<'_> {
+impl<At> Rooms<'_, At> {
     /// docs/spec/sync/peers.yaml, Room
     #[must_use]
     pub fn seat(&self, room: crate::room::Room) -> u64 {
@@ -81,7 +79,12 @@ impl Rooms<'_> {
         rows: Option<&[(String, String)]>,
     ) -> Result<(Vec<(String, String)>, crate::store::Rendered), StorageError> {
         self.store.read(|txn| {
-            txn.atomic(|| Ok((txn.room_unseat(rows)?, crate::store::Rendered::default())))
+            let (moved, changed) = txn.gathered(|| txn.atomic(|| txn.room_unseat(rows)))?;
+            let rendered = crate::store::Rendered {
+                changed,
+                ..crate::store::Rendered::default()
+            };
+            Ok((moved, rendered))
         })
     }
 }

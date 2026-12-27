@@ -337,7 +337,7 @@ impl Open {
         turn: &mut Turn<'_>,
         step: &storage::Step<'_>,
     ) -> Result<Step, StorageError> {
-        let maintenance = step.maintenance();
+        let maintenance = step.lifecycle().maintenance();
         // docs/spec/storage/maintenance.md, Fenced
         let due = if maintenance.fenced() {
             0

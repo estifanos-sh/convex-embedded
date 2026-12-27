@@ -40,8 +40,8 @@ impl Room {
     ) -> Result<Vec<[u8; 32]>, StorageError> {
         let mut dials = Vec::new();
         if self.stream.fencing() {
-            let fence = store.wal().fence_after()?;
-            outbound.fence = Some((store.replica().sends()?, fence));
+            let fence = store.lifecycle().fence_after()?;
+            outbound.fence = Some((store.identity().sends()?, fence));
         }
         let outs: Vec<Out> = self.stream.effects().collect();
         for out in outs {

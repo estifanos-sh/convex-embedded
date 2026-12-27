@@ -2,6 +2,7 @@
 
 use crate::store::Access::Partition;
 use std::collections::BTreeSet;
+use storage::surface::Changed as _;
 
 use storage::{
     PendingUpload, StorageError, UploadClaim, UploadLeaseWrite, UploadPlace, UploadReceipt,
@@ -132,23 +133,16 @@ impl Posted {
                 storage_id: receipt.storage_id,
                 replica: self.replica,
             });
-        let leases = store.upload().lease();
-        if hold && leases.current(&self.claim) {
+        let files = store.files();
+        if hold && files.current(&self.claim) {
             return Ok(match receipt {
-                Ok(receipt)
-                    if store
-                        .upload()
-                        .receipt()
-                        .keep(&self.claim, &receipt, now_ms)? =>
-                {
-                    Settled::Held(receipt)
-                }
+                Ok(receipt) if files.kept(&self.claim, &receipt, now_ms)? => Settled::Held(receipt),
                 Ok(_) => Settled::Failed(lost(self.claim.local_storage_id())),
                 Err(error @ RemoteError::Protocol(_)) => Settled::Refused(error),
                 Err(error) => Settled::Failed(error),
             });
         }
-        leases.release(&self.claim, receipt.as_ref().ok(), now_ms)?;
+        files.release(&self.claim, receipt.as_ref().ok(), now_ms)?;
         Ok(Settled::Released)
     }
 }
@@ -213,7 +207,7 @@ impl Uploads {
         }
         if session
             .store
-            .step(Partition, |store| Ok(store.upload().has_pending()?))?
+            .step(Partition, |store| Ok(store.files().pending()?))?
         {
             self.walk_on(signed, session, tick, Pass::Clear)
         } else {
@@ -460,7 +454,7 @@ impl Uploads {
                 Claimed::Unsent(upload, content, handle) => {
                     let replica = session
                         .store
-                        .step(Partition, |store| Ok(store.replica().id()?))?;
+                        .step(Partition, |store| Ok(store.identity().replica()?))?;
                     let request = Upload {
                         replica: &ReplicaId::held(storage::Replica {
                             id: replica,
@@ -540,7 +534,7 @@ impl Uploads {
     ) -> RemoteResult<()> {
         let replica = session
             .store
-            .step(Partition, |store| Ok(store.replica().id()?))?;
+            .step(Partition, |store| Ok(store.identity().replica()?))?;
         let op = session.ops.upload(Posted {
             claim,
             replica,
@@ -645,7 +639,7 @@ impl Uploads {
         let now_ms = session.clock.now_ms();
         session.store.step(Partition, move |store| {
             for local_storage_id in uploads {
-                store.upload().lease().write(UploadLeaseWrite::Unclaimed {
+                store.files().lease(UploadLeaseWrite::Unclaimed {
                     local_storage_id: local_storage_id.clone(),
                     now_ms,
                 })?;
@@ -659,7 +653,7 @@ impl Uploads {
         let now_ms = session.clock.now_ms();
         let (after, posting) = (self.walk.after.clone(), session.ops.posts());
         let leased = session.store.step(Partition, move |store| {
-            Ok(store.upload().lease().write(UploadLeaseWrite::Claimed {
+            Ok(store.files().lease(UploadLeaseWrite::Claimed {
                 now_ms,
                 after,
                 posting,
@@ -676,7 +670,7 @@ impl Uploads {
     fn read(session: &Session, upload: PendingUpload) -> RemoteResult<Claimed> {
         session.store.step(Partition, move |store| {
             let mapped = value::RowId::decode(&upload.local_storage_id)
-                .map(|id| store.id().mapping("_storage", id))
+                .map(|id| store.ids().mapping("_storage", id))
                 .transpose()?
                 .flatten()
                 .and_then(|mapping| mapping.mapping.hosted().map(str::to_owned));
@@ -686,7 +680,7 @@ impl Uploads {
             if let Some(receipt) = upload.receipt.clone() {
                 return Ok(Claimed::Posted(upload, receipt));
             }
-            let unsendable = match store.file().body(&upload.sha256)? {
+            let unsendable = match store.files().body(&upload.sha256)? {
                 None => format!(
                     "pending upload {} is missing local blob bytes",
                     upload.local_storage_id
@@ -700,7 +694,7 @@ impl Uploads {
                 }
                 // docs/spec/fields/sealed.yaml, Stated
                 Some(body) => match store
-                    .file()
+                    .files()
                     .head(body.content)?
                     .as_deref()
                     .map(seal::sealed_under)
@@ -732,13 +726,13 @@ impl Uploads {
         let now_ms = session.clock.now_ms();
         let completed = session.store.step(Partition, move |store| {
             Ok(store
-                .upload()
-                .complete(&local_storage_id, &storage_id, now_ms)?)
+                .files()
+                .uploaded(&local_storage_id, &storage_id, now_ms)?)
         })?;
         self.claimed.remove(&upload.local_storage_id);
         self.struck.remove(&upload.local_storage_id);
         if let Some(commit) = completed {
-            tick.rows_applied += commit.rows.len();
+            tick.rows_applied += commit.changed.rows().count();
             tick.committed(&commit);
             Ok(())
         } else {
@@ -753,7 +747,7 @@ impl Uploads {
     fn delete(&mut self, session: &Session, upload: &PendingUpload) -> RemoteResult<()> {
         let local_storage_id = upload.local_storage_id.clone();
         session.store.step(Partition, move |store| {
-            store.upload().delete(&local_storage_id)?;
+            store.files().delete(&local_storage_id)?;
             Ok(())
         })?;
         self.claimed.remove(&upload.local_storage_id);
@@ -784,7 +778,7 @@ impl Uploads {
                 let local_storage_id = upload.local_storage_id.clone();
                 let now_ms = session.clock.now_ms();
                 session.store.step(Partition, move |store| {
-                    store.upload().receipt().forget(&local_storage_id, now_ms)?;
+                    store.files().forget(&local_storage_id, now_ms)?;
                     Ok(())
                 })?;
                 Ok(Bind::Refused(error))
@@ -830,7 +824,7 @@ impl Uploads {
     fn claimed(session: &Session, upload: &PendingUpload) -> RemoteResult<Option<UploadClaim>> {
         let local_storage_id = upload.local_storage_id.clone();
         session.store.step(Partition, move |store| {
-            Ok(store.upload().lease().claim(&local_storage_id)?)
+            Ok(store.files().claim(&local_storage_id)?)
         })
     }
 }

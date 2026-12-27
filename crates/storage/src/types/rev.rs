@@ -1,6 +1,6 @@
 //! docs/spec/storage/layout.md, Revs
 
-use super::doc::RowKey;
+use super::RowKey;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct RevKey {

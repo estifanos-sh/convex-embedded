@@ -755,7 +755,7 @@ impl Identity {
         step: &storage::Step<'_>,
         stage: &mut Stage<'_>,
     ) -> Result<(), StorageError> {
-        if !refresh && stage.store.standing().named(&stage.calls.standing().key) {
+        if !refresh && stage.store.identity().named(&stage.calls.standing().key) {
             return Ok(());
         }
         // docs/spec/storage/lifecycle.yaml, Stepped
@@ -763,9 +763,10 @@ impl Identity {
         // docs/spec/storage/outbox.md, Refused
         let standing = stage.calls.standing();
         if standing.key == key && standing.identity != identity {
-            let filed: Vec<(String, String)> = (step.outbox().file_refused()?.into_iter())
-                .map(|row| (row.table, row.document_id))
-                .collect();
+            let filed: Vec<(String, String)> =
+                (step.lifecycle().outbox().file_refused()?.into_iter())
+                    .map(|row| (row.table, row.document_id))
+                    .collect();
             stage.watches.placed(&filed);
         }
         if standing.key != key {
@@ -797,7 +798,7 @@ impl Identity {
         step: &storage::Step<'_>,
         stage: &mut Stage<'_>,
     ) -> Result<(), StorageError> {
-        if stage.store.gate().held() {
+        if stage.store.lifecycle().gated() {
             return Ok(());
         }
         let signing: Vec<u32> = self

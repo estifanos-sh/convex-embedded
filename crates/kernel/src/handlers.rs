@@ -472,8 +472,8 @@ fn replays(
     contexts: [usize; 5],
 ) -> Result<(), StorageError> {
     let held = meter::Held {
-        epoch: matches!(store.deployment().epoch()?, Some(storage::Epoch::Named(_))),
-        answered: store.run().acked()?.is_some(),
+        epoch: matches!(store.identity().epoch()?, Some(storage::Epoch::Named(_))),
+        answered: store.writes().run().acked()?.is_some(),
     };
     meter.replays(args, held, contexts)
 }
@@ -806,7 +806,7 @@ impl Handlers {
         validator: &value::Validator,
         args: &Value,
     ) -> Result<(), Fault> {
-        let refusal = store.id().hosted().refusal(validator, args);
+        let refusal = store.ids().refusal(validator, args);
         match refusal.map_err(authored)? {
             Some(refusal) => Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal.argument())),
             None => Ok(()),
@@ -1088,7 +1088,7 @@ impl Handlers {
             };
         }
         let seed = seeded.unwrap_or_else(|| self.draw());
-        let met = cx.store.fields().met();
+        let met = cx.store.held().met();
         let executed = self.execute(
             cx,
             &mut state,
@@ -1101,7 +1101,7 @@ impl Handlers {
             Ok(_) => self.finish(cx, state, met, call.origin.replay().is_some()),
             Err(failure) => {
                 if call.kind == Kind::Mutation {
-                    cx.store.run().finish(RunFinish::Threw).ok();
+                    cx.store.writes().run().finish(RunFinish::Threw).ok();
                 }
                 Ran {
                     opened: state.kept.exposed,
@@ -1133,6 +1133,7 @@ impl Handlers {
             }
         };
         let started = store
+            .writes()
             .run()
             .start(RunStart {
                 device,
@@ -1159,7 +1160,7 @@ impl Handlers {
         if let Some((mutation_id, _)) = push {
             // docs/spec/storage/maintenance.md, Gate
             if let Err(error) = replays(store, meter, &admitted.args, admitted.contexts) {
-                store.run().finish(RunFinish::Threw).ok();
+                store.writes().run().finish(RunFinish::Threw).ok();
                 return Err(authored(error));
             }
             mutation.route = Route::Pushed(Box::new(Replay {
@@ -1729,7 +1730,7 @@ impl Handlers {
                 .unwrap_or_else(|| Value::Object(Object::new())),
             (due, now),
         );
-        cx.store.schedule().write(&job).map_err(authored)?;
+        cx.store.schedules().write(&job).map_err(authored)?;
         let rows = vec![system_row("_scheduled_jobs", job.job_id.clone())];
         out.commits.push(Commit::effect(&[], rows, true));
         Ok(Value::String(job.job_id))
@@ -1743,7 +1744,7 @@ impl Handlers {
         let id = text(argument, "id").unwrap_or("");
         let canceled = cx
             .store
-            .schedule()
+            .schedules()
             .cancel(id, cx.now.now_ms(), true)
             .map_err(authored)?;
         let rows = canceled
@@ -1771,16 +1772,16 @@ impl Handlers {
             bits: self.draw(),
         }
         .text();
-        let stage = cx.store.stage().open().map_err(authored)?;
+        let stage = cx.store.lifecycle().stage().map_err(authored)?;
         let now = cx.now.now_ms();
         let content_type = text(argument, "contentType")
             .filter(|held| !held.is_empty())
             .map(str::to_owned);
         let written = bytes
             .chunks(stage.chunk.max(1))
-            .try_for_each(|piece| cx.store.stage().append(stage.stage, piece))
+            .try_for_each(|piece| cx.store.lifecycle().append(stage.stage, piece))
             .and_then(|()| {
-                cx.store.file().write(
+                cx.store.files().write(
                     stage.stage,
                     storage::FileStoreInput {
                         storage_id,
@@ -1792,7 +1793,7 @@ impl Handlers {
                 )
             });
         let written = written.map_err(|error| {
-            cx.store.stage().discard(stage.stage);
+            cx.store.lifecycle().discard(stage.stage);
             authored(error)
         })?;
         out.commits.push(Commit::effect(
@@ -1829,13 +1830,13 @@ impl Handlers {
         let local = match value::RowId::decode(named) {
             Some(id) => cx
                 .store
-                .id()
+                .ids()
                 .resolve("_storage", id)
                 .map_err(authored)?
                 .into_id(),
             None => named.to_owned(),
         };
-        let metadata = cx.store.file().read(&local).map_err(authored)?;
+        let metadata = cx.store.files().read(&local).map_err(authored)?;
         if metadata.as_ref().is_some_and(storage::FileMetadata::held) {
             return Ok(metadata);
         }

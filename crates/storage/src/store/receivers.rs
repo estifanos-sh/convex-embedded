@@ -1,16 +1,10 @@
+use std::marker::PhantomData;
+
 use super::EmbeddedStore;
-use crate::store::book;
-use crate::store::clock;
-use crate::store::deployment;
-use crate::store::documents::view as doc;
-use crate::store::download;
-use crate::store::fence;
-use crate::store::fields::view as fields;
-use crate::store::file::view as file;
-use crate::store::gate;
+use crate::store::documents::view as documents;
+use crate::store::file::view as files;
 use crate::store::held::view as held;
-use crate::store::id::view as id;
-use crate::store::identity;
+use crate::store::id::view as ids;
 use crate::store::keyrings;
 use crate::store::maintenance;
 use crate::store::migration::view as migration;
@@ -18,14 +12,10 @@ use crate::store::mutation::view as mutation;
 use crate::store::outbox;
 use crate::store::pages;
 use crate::store::remote::view as remote;
-use crate::store::replica::view as replica;
-use crate::store::room::view as rooms;
 use crate::store::run::view as run;
-use crate::store::schedule::view as schedule;
-use crate::store::stage;
-use crate::store::upload::view as upload;
-use crate::store::wal;
+use crate::store::schedule::view as schedules;
 use crate::store::writes::view as writes;
+use crate::store::writes::view::Writes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FieldAt<'a> {
@@ -45,16 +35,28 @@ impl<'a> FieldAt<'a> {
     }
 }
 
+/// docs/spec/storage/lifecycle.yaml, Stepped
+pub struct Stepped;
+
+/// docs/spec/storage/lifecycle.yaml, Stepped
+pub struct Unstepped;
+
+#[cfg(feature = "counters")]
+type Outer = Stepped;
+#[cfg(not(feature = "counters"))]
+type Outer = Unstepped;
+
 // docs/engineering/shape.yaml, Composition
 macro_rules! receivers {
-    (held { $($held:ident: $hmodule:ident::$hview:ident),* $(,)? }
-     stepped { $($name:ident: $module:ident::$view:ident),* $(,)? }) => {
+    (open { $($open:ident: $omodule:ident::$oview:ident),* $(,)? }
+     stepped { $($name:ident: $module:ident::$view:ident),* $(,)? }
+     mixed { $($mixed:ident: $mview:ident),* $(,)? }) => {
         // docs/spec/storage/lifecycle.yaml, Stepped
         impl EmbeddedStore {
             $(
                 #[must_use]
-                pub fn $held(&self) -> $hmodule::$hview<'_> {
-                    $hmodule::$hview { store: self }
+                pub fn $open(&self) -> $omodule::$oview<'_> {
+                    $omodule::$oview { store: self }
                 }
             )*
             $(
@@ -64,13 +66,19 @@ macro_rules! receivers {
                     $module::$view { store: self }
                 }
             )*
+            $(
+                #[must_use]
+                pub fn $mixed(&self) -> $mview<'_, Outer> {
+                    $mview { store: self, at: PhantomData }
+                }
+            )*
         }
 
         impl super::Step<'_> {
             $(
                 #[must_use]
-                pub fn $held(&self) -> $hmodule::$hview<'_> {
-                    $hmodule::$hview { store: self.store }
+                pub fn $open(&self) -> $omodule::$oview<'_> {
+                    $omodule::$oview { store: self.store }
                 }
             )*
             $(
@@ -79,43 +87,35 @@ macro_rules! receivers {
                     $module::$view { store: self.store }
                 }
             )*
+            $(
+                #[must_use]
+                pub fn $mixed(&self) -> $mview<'_, Stepped> {
+                    $mview { store: self.store, at: PhantomData }
+                }
+            )*
         }
     };
 }
 
 receivers! {
-    held {
-        standing: identity::Standing,
-        rooms: rooms::Rooms,
-        clock: clock::Clock,
-        gate: gate::Gate,
-        session: remote::Session,
-        id: id::Id,
+    open {
         pages: pages::Pages,
+        names: ids::Names,
+        ids: ids::Ids,
     }
     stepped {
-        identity: identity::Identity,
-        book: book::Book,
-        keyrings: keyrings::Keyrings,
-        remote: remote::Remote,
-        schedule: schedule::Schedule,
-        upload: upload::Upload,
-        doc: doc::Doc,
-        file: file::File,
-        download: download::Download,
-        stage: stage::Stage,
-        mutation: mutation::Mutation,
+        documents: documents::Documents,
         writes: writes::Writes,
-        migration: migration::Migration,
-        deployment: deployment::Deployment,
-        fence: fence::Fence,
-        fields: fields::Fields,
+        files: files::Files,
+        schedules: schedules::Schedules,
         held: held::Held,
-        run: run::Run,
-        wal: wal::Wal,
-        maintenance: maintenance::Maintenance,
-        replica: replica::Replicas,
-        outbox: outbox::Outbox,
+        keyrings: keyrings::Keyrings,
+        migration: migration::Migration,
+    }
+    mixed {
+        identity: Identity,
+        rooms: Rooms,
+        lifecycle: Lifecycle,
     }
 }
 
@@ -130,14 +130,26 @@ macro_rules! scoped {
     };
 }
 
+// docs/spec/storage/lifecycle.yaml, Stepped
+macro_rules! mixed {
+    ($($view:ident),* $(,)?) => {
+        $(
+            pub struct $view<'a, At> {
+                pub(crate) store: &'a $crate::store::EmbeddedStore,
+                pub(crate) at: std::marker::PhantomData<At>,
+            }
+        )*
+    };
+}
+
 macro_rules! subviews {
-    ($parent:ident { $($(#[$attr:meta])* $name:ident: $view:ident),* $(,)? }) => {
+    ($parent:ident { $($(#[$attr:meta])* $name:ident: $($view:ident)::+),* $(,)? }) => {
         impl<'a> $parent<'a> {
             $(
                 $(#[$attr])*
                 #[must_use]
-                pub fn $name(&self) -> $view<'a> {
-                    $view { store: self.store }
+                pub fn $name(&self) -> $($view)::+<'a> {
+                    $($view)::+ { store: self.store }
                 }
             )*
         }
@@ -145,3 +157,23 @@ macro_rules! subviews {
 }
 
 pub(super) use {scoped, subviews};
+
+subviews!(Writes {
+    run: run::Run,
+    receipt: mutation::Receipt,
+    remote: remote::Remote,
+});
+
+mixed! { Identity, Rooms, Lifecycle }
+
+impl<'a> Lifecycle<'a, Stepped> {
+    #[must_use]
+    pub const fn maintenance(&self) -> maintenance::Maintenance<'a> {
+        maintenance::Maintenance { store: self.store }
+    }
+
+    #[must_use]
+    pub const fn outbox(&self) -> outbox::Outbox<'a> {
+        outbox::Outbox { store: self.store }
+    }
+}

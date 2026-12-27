@@ -220,7 +220,7 @@ fn run(
     write: &RunWrite,
     row: &[u8],
 ) -> Result<(), StorageError> {
-    store.run().start(RunStart {
+    store.writes().run().start(RunStart {
         device: push.is_none(),
         args: push.map(|_| Value::Object(Object::new())),
         call: None,
@@ -235,8 +235,8 @@ fn run(
             parked: false,
         }),
     })?;
-    store.run().write(write, ROOM, row)?;
-    store.run().finish(RunFinish::Returned {
+    store.writes().run().write(write, ROOM, row)?;
+    store.writes().run().finish(RunFinish::Returned {
         result: None,
         commit_ts: false,
         effects: RunEffects::default(),
@@ -261,7 +261,7 @@ fn searched(
             _ => f32::NAN,
         })
         .collect();
-    let hits = store.doc().vector().search(&VectorSpec {
+    let hits = store.documents().vector(&VectorSpec {
         table: ROWS.to_owned(),
         index: INDEX.to_owned(),
         vector,

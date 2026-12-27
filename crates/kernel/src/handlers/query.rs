@@ -362,7 +362,7 @@ impl Source for Walk {
         let plan = session.plan_of(&head.def, &selection, self.after.clone(), take)?;
         #[cfg(feature = "counters")]
         let read_phase = storage::Phase::enter("page plan read");
-        let read = session.env.store.doc().plan().read(&plan);
+        let read = session.env.store.documents().plan(&plan);
         #[cfg(feature = "counters")]
         drop(read_phase);
         let mut answer = read.map_err(|error| session.unread(&head.def, error))?;
@@ -866,7 +866,10 @@ impl Session<'_, '_> {
         }
         let written = &mut |table: &str| {
             Ok(def.placement == TablePlacement::Replicated
-                && self.env.store.writes().unreleased(table)?)
+                && match self.env.store.names().table(table)? {
+                    Some(table) => self.env.store.writes().unreleased(table)?,
+                    None => false,
+                })
         };
         (self.state.meter.meet(&def.name, whole, written)).map_err(authored)
     }
@@ -946,15 +949,12 @@ impl Session<'_, '_> {
         self.state.reads.tracker.table(&def.name);
         // docs/spec/mutations/online.yaml, Crossed
         self.state.reads.tracker.unvouched |= def.placement == TablePlacement::Replicated;
-        let mut total = self
-            .env
-            .store
-            .doc()
-            .count()
-            .read(&def.name)
+        let store = self.env.store;
+        let mut total = (store.names().table(&def.name).map_err(authored)?)
+            .map_or(Ok(0), |table| store.documents().count(table))
             .map_err(authored)?;
         if self.writing() {
-            total += self.env.store.run().delta(&def.name).map_err(authored)?;
+            total += store.writes().run().delta(&def.name).map_err(authored)?;
         }
         Ok(Value::Float64(total as f64))
     }

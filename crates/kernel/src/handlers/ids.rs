@@ -2,7 +2,7 @@
 
 use rustc_hash::FxHashMap;
 use storage::StorageError;
-use value::{Entropy, Minted, Value};
+use value::{DocId, Entropy, Minted, Value};
 
 /// docs/spec/runtime/dispatch.yaml, Prefixed; docs/spec/fields/ids.yaml, Prefix
 pub(crate) struct Ids {
@@ -30,7 +30,7 @@ impl Ids {
         store: &storage::Step<'_>,
         table: &str,
     ) -> Result<String, StorageError> {
-        let prefix = store.fields().minting()?;
+        let prefix = store.held().minting()?;
         #[cfg(feature = "counters")]
         if let Some(forged) = self.forged.take() {
             let mut bits = [0u8; 16];
@@ -59,7 +59,7 @@ pub(crate) fn filed(store: &storage::Step<'_>, value: &mut Value) -> Result<(), 
         else {
             return;
         };
-        match store.id().resolve(table, id) {
+        match store.ids().resolve(table, id) {
             Ok(filing) if filing.id() != text => {
                 filed.insert(text.to_owned(), filing.into_id());
             }
@@ -76,6 +76,37 @@ pub(crate) fn filed(store: &storage::Step<'_>, value: &mut Value) -> Result<(), 
     Ok(())
 }
 
+pub(crate) fn at<T>(
+    store: &storage::Step<'_>,
+    table: &str,
+    text: &str,
+    read: impl FnOnce(DocId) -> Result<Option<T>, StorageError>,
+) -> Result<Option<T>, StorageError> {
+    store.ids().within(table, text)?.map_or(Ok(None), read)
+}
+
+type Within<'w> = dyn Fn(&str, &str) -> Result<Option<DocId>, StorageError> + 'w;
+
+/// docs/spec/storage/layout.md, Names
+pub(crate) fn docs<'r>(
+    rows: impl IntoIterator<Item = (&'r str, &'r str)>,
+    within: &Within<'_>,
+) -> Result<Vec<DocId>, StorageError> {
+    rows.into_iter()
+        .filter_map(|(table, id)| within(table, id).transpose())
+        .collect()
+}
+
+/// docs/spec/fields/lineage.yaml, Row
+pub(crate) fn lineage(
+    store: &storage::Step<'_>,
+    table: &str,
+    text: &str,
+) -> Result<String, StorageError> {
+    value::RowId::decode(text)
+        .map_or_else(|| Ok(text.to_owned()), |id| store.ids().lineage(table, id))
+}
+
 /// docs/spec/storage/ids.md, Reached
 pub(crate) fn reached(
     store: &storage::Step<'_>,
@@ -86,7 +117,7 @@ pub(crate) fn reached(
         return Ok(None);
     };
     for table in tables {
-        match store.id().resolve(table, row)? {
+        match store.ids().resolve(table, row)? {
             storage::Locus::Unbound { .. } => {}
             filing => return Ok(Some(filing.into_id())),
         }

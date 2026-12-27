@@ -1,56 +1,28 @@
-use crate::keyspace::bootstrap::MaterializeState;
-use crate::keyspace::documents::Stored;
+use super::step::{At, Ran};
+use crate::keyspace::documents::{Image, Put, PutIds, Stored};
 use crate::keyspace::names::Kind;
 use crate::keyspace::record::{Record, Values};
 use crate::store::writes::carried::{Candidate, unsealed};
-use crate::store::{
-    DocWrite, MigrationStep, OriginCursor, OriginRecord, REVISIONS, StorageError, TablePlacement,
-    Txn, devices_own,
-};
-use crate::types::{Unreleased, WriteBatch};
-use std::borrow::Cow;
+use crate::store::{REVISIONS, StorageError, TablePlacement, Txn, devices_own};
+use crate::types::Unreleased;
 use value::{DocId, Value};
 
 type DevicePage = (String, String, Vec<Stored>, crate::data::Data);
 
-impl Txn<'_> {
-    pub(crate) fn materialize_candidate_step(&self) -> Result<MigrationStep, StorageError> {
-        match self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY)?
-            .as_deref()
-            .and_then(MaterializeState::decode)
-        {
-            Some(MaterializeState::Complete) => {
-                return Ok(MigrationStep {
-                    done: true,
-                    records: 0,
-                });
-            }
-            Some(MaterializeState::Documents) => return self.materialize_documents_step(),
-            _ => {}
-        }
-        self.atomic(|| self.materialize_write_step())
-    }
+fn walked(bytes: &[u8]) -> Result<(u64, u64), StorageError> {
+    let mut values = Values::new(bytes);
+    let after = (values.int()?.cast_unsigned(), values.int()?.cast_unsigned());
+    values.end()?;
+    Ok(after)
+}
 
+impl Txn<'_> {
     /// docs/spec/storage/migration.md, Carried
-    fn materialize_write_step(&self) -> Result<MigrationStep, StorageError> {
-        let after = self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
-            .map(|bytes| -> Result<(u64, u64), StorageError> {
-                let mut values = Values::new(&bytes);
-                let after = (values.int()?.cast_unsigned(), values.int()?.cast_unsigned());
-                values.end()?;
-                Ok(after)
-            })
-            .transpose()?;
+    pub(super) fn materialize_writes(&self, unit: &At<'_>) -> Result<Ran, StorageError> {
+        let after = unit.cursor.map(walked).transpose()?;
         let Some((at, pending)) = self.writes().walk(after)? else {
-            self.write_bootstrap(
-                crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-                MaterializeState::Documents.bytes(),
-            )?;
-            self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?;
-            return Ok(MigrationStep {
-                done: false,
+            return Ok(Ran {
+                cursor: None,
                 records: 0,
             });
         };
@@ -60,32 +32,57 @@ impl Txn<'_> {
             Unreleased::Cut { envelope } => unsealed(&envelope)?.docs,
             Unreleased::Queued(_) | Unreleased::Refused { .. } => Vec::new(),
         };
-        if !docs.is_empty() {
-            let identity = self
-                .driver
-                .keys(&mut |keys| keys.named(Kind::Identity, at.0))?;
-            let previous = self.identity_key.read();
-            self.identity_key.write(identity.into());
-            let written = docs.iter().try_for_each(|&doc| self.materialize_row(doc));
-            self.identity_key.write(previous);
-            written?;
-        }
+        let identity = self
+            .driver
+            .keys(&mut |keys| keys.named(Kind::Identity, at.0))?;
+        self.as_identity(&identity, &mut || {
+            docs.iter().try_for_each(|&doc| self.materialize_row(doc))
+        })?;
         let next = Record::default()
             .int(at.0.cast_signed())
             .int(at.1.cast_signed())
             .into_bytes();
-        self.write_bootstrap(
-            crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-            MaterializeState::Started.bytes(),
-        )?;
-        self.write_bootstrap(
-            crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
-            &next,
-        )?;
-        Ok(MigrationStep {
-            done: false,
+        Ok(Ran {
+            cursor: Some(next),
             records: 1,
         })
+    }
+
+    pub(super) fn materialize_documents(&self, unit: &At<'_>) -> Result<Ran, StorageError> {
+        let cursor = unit.cursor.map(DocumentCursor::decode).transpose()?;
+        let page = self.documents_page_read(unit.source, cursor.as_ref())?;
+        let Some((table, identity, rows, data)) = page else {
+            return Ok(Ran {
+                cursor: None,
+                records: 0,
+            });
+        };
+        self.as_identity(&identity, &mut || {
+            rows.iter()
+                .try_for_each(|row| self.materialize_document(&table, &data, row))
+        })?;
+        let records = rows.len();
+        let next = DocumentCursor {
+            after: rows.last().map(|row| row.key.clone()),
+            table,
+            identity,
+        };
+        Ok(Ran {
+            cursor: Some(next.encode()),
+            records,
+        })
+    }
+
+    fn as_identity(
+        &self,
+        identity: &str,
+        run: &mut dyn FnMut() -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let previous = self.identity_key.read();
+        self.identity_key.write(identity.into());
+        let ran = run();
+        self.identity_key.write(previous);
+        ran
     }
 
     fn materialize_row(&self, doc: DocId) -> Result<(), StorageError> {
@@ -110,128 +107,37 @@ impl Txn<'_> {
         Ok(())
     }
 
-    #[inline(never)]
-    pub(in crate::store) fn origin_page_read(
-        &self,
-        generation: i64,
-        after: &OriginCursor,
-        page_size: usize,
-    ) -> Result<Vec<OriginRecord>, StorageError> {
-        let bytes = lsm::STEP;
-        self.driver.keys(&mut |keys| {
-            keys.origin_page(
-                generation,
-                (&after.identity_key, after.kind, &after.record_key),
-                page_size,
-                bytes,
-            )
-        })
-    }
-
-    fn materialize_documents_step(&self) -> Result<MigrationStep, StorageError> {
-        let source = self.documents_source()?;
-        let cursor = self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
-            .map(|bytes| DocumentCursor::decode(&bytes))
-            .transpose()?;
-        let Some((table, identity, rows, data)) =
-            self.documents_page_read(source, cursor.as_ref())?
-        else {
-            self.atomic(|| {
-                self.write_bootstrap(
-                    crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-                    MaterializeState::Complete.bytes(),
-                )?;
-                self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
-            })?;
-            return Ok(MigrationStep {
-                done: true,
-                records: 0,
-            });
-        };
-        let records = rows.len();
-        let next = DocumentCursor {
-            after: rows.last().map(|row| row.key.clone()),
-            table: table.clone(),
-            identity: identity.clone(),
-        };
-        self.atomic(|| {
-            let previous_identity = self.identity_key.read();
-            self.identity_key.write(identity.as_str().into());
-            let written = rows
-                .iter()
-                .try_for_each(|row| self.materialize_document(&table, &data, row));
-            self.identity_key.write(previous_identity);
-            written?;
-            self.write_bootstrap(
-                crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
-                &next.encode(),
-            )
-        })?;
-        Ok(MigrationStep {
-            done: false,
-            records,
-        })
-    }
-
-    fn sourced<T>(
-        &self,
-        source: i64,
-        read: &mut dyn FnMut() -> Result<T, StorageError>,
-    ) -> Result<T, StorageError> {
-        let bound = self.driver.generation();
-        self.driver.generation_write(source);
-        let answer = read();
-        self.driver.generation_write(bound);
-        answer
-    }
-
-    fn documents_source(&self) -> Result<i64, StorageError> {
-        self.bootstrap_i64_read(crate::keyspace::bootstrap::CANDIDATE_SOURCE_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "candidate has no source generation; the active store was preserved".to_owned(),
-                )
-            })
-    }
-
     fn documents_page_read(
         &self,
         source: i64,
         cursor: Option<&DocumentCursor>,
     ) -> Result<Option<DevicePage>, StorageError> {
-        let schema = self.sourced(source, &mut || self.stored_schema_manifest())?;
-        let schema = schema.ok_or_else(|| {
-            StorageError::IncompatibleStore(
-                "the source generation has no stored schema manifest".to_owned(),
-            )
-        })?;
+        let schema = self
+            .under(source, &mut || self.stored_schema_manifest())?
+            .ok_or_else(|| {
+                StorageError::IncompatibleStore(
+                    "the source generation has no stored schema manifest".to_owned(),
+                )
+            })?;
         let held = self.store().tables.lock();
-        let mut tables: Vec<&str> = schema
+        let mut defs: Vec<_> = schema
             .tables
             .iter()
-            .map(|table| table.name.as_str())
-            .filter(|table| held.def(table).is_some())
+            .filter(|def| cursor.is_none_or(|cursor| def.name >= cursor.table))
+            .filter(|def| held.def(&def.name).is_some())
             .collect();
         drop(held);
-        tables.sort_unstable();
-        let budget = lsm::STEP;
-        for table in tables {
-            let after = match cursor {
-                Some(cursor) if table < cursor.table.as_str() => continue,
-                Some(cursor) if table == cursor.table => cursor.after.as_deref(),
-                _ => None,
-            };
-            let def = schema.tables.iter().find(|def| def.name == table);
-            let data = match def {
-                Some(def) => crate::data::Data::of(def, def.validator()?.as_ref()),
-                None => crate::data::Data::default(),
-            };
-            let page = self
-                .driver
-                .keys(&mut |keys| keys.documents_rows(source, table, after, budget, &data))?;
+        defs.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        for def in defs {
+            let after = cursor
+                .filter(|cursor| cursor.table == def.name)
+                .and_then(|cursor| cursor.after.as_deref());
+            let data = crate::data::Data::of(def, def.validator()?.as_ref());
+            let page = self.driver.keys(&mut |keys| {
+                keys.documents_rows(source, &def.name, after, lsm::STEP, &data)
+            })?;
             if let Some((identity, rows)) = page {
-                return Ok(Some((table.to_owned(), identity, rows, data)));
+                return Ok(Some((def.name.clone(), identity, rows, data)));
             }
         }
         Ok(None)
@@ -261,17 +167,12 @@ impl Txn<'_> {
         {
             return Ok(());
         }
-        self.rows_write(&mut WriteBatch {
-            doc_writes: vec![DocWrite {
-                table: table_name.to_owned(),
-                id: row.id.clone(),
-                data: Cow::Owned(Value::Object(fields).encode()),
-                creation_time: row.doc.creation_time(),
-                insert: false,
-            }],
-            ..WriteBatch::default()
-        })?;
-        Ok(())
+        let image = Image::Put(Put {
+            data: &Value::Object(fields).encode(),
+            creation_time: row.doc.creation_time(),
+            binding: &PutIds::default(),
+        });
+        self.commit((table_name, &row.id), image, &mut self.changed.borrow_mut())
     }
 }
 

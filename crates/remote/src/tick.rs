@@ -1,4 +1,5 @@
 use storage::RetainedRevision;
+use storage::surface::{Changed as _, ChangedRow as _};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteWork {
@@ -130,11 +131,14 @@ pub struct ChangedRow {
 impl ChangedRow {
     /// docs/spec/sync/link.yaml, Ticked
     fn committed(commit: &storage::CommitResult) -> impl Iterator<Item = Self> + '_ {
-        commit.rows.iter().map(|row| Self {
-            table: row.table.clone(),
-            id: row.document_id.clone(),
-            fields: Vec::new(),
-            deleted: false,
+        commit.changed.rows().map(|row| {
+            let (table, id) = row.name();
+            Self {
+                table: table.to_owned(),
+                id: id.to_owned(),
+                fields: Vec::new(),
+                deleted: false,
+            }
         })
     }
 }

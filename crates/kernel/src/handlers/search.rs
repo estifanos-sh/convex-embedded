@@ -128,9 +128,8 @@ impl Source for Search {
         let ranked = session
             .env
             .store
-            .doc()
-            .search()
-            .read(&spec, want)
+            .documents()
+            .search(&spec, want)
             .map_err(authored)?;
         let stood = spec.after;
         inputs.filters = spec.filters;
@@ -303,7 +302,13 @@ impl Session<'_, '_> {
             deleted: Vec::new(),
         };
         if self.writing() {
-            let overlay = self.env.store.run().overlay(table).map_err(authored)?;
+            let overlay = self
+                .env
+                .store
+                .writes()
+                .run()
+                .overlay(table)
+                .map_err(authored)?;
             inputs.staged = overlay
                 .rows
                 .into_iter()

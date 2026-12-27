@@ -36,6 +36,8 @@ mod owed;
 pub mod query;
 pub use store::room;
 mod store;
+/// docs/engineering/shape.yaml, Composition
+pub mod surface;
 mod types;
 pub use contract::{
     CURRENT_HOST_BRIDGE_CONTRACT_ID, CURRENT_LINK_CONTRACT_ID, CURRENT_STORAGE_BINDING_CONTRACT_ID,
@@ -194,19 +196,20 @@ pub use store::Samples;
 #[cfg(feature = "counters")]
 pub use store::archived_nested;
 pub use store::deployment::Epoch;
-pub use store::fields::view::Fields;
 pub use store::file::view::{CHUNK_BYTES, CHUNK_ROOM, FileBody};
 pub use store::held::RemoteVerdicts;
 pub use store::outbox::{
     Batch, CutFrames, Held, Maker, Opened, Quotes, Replayed, Requeued, Waited, Witness,
 };
-pub use store::replica::view::Rotated;
+pub use store::replica::Rotated;
+pub use store::stage::FileStage;
+pub use types::Touched;
 pub use types::{Replica, ReplicaName};
 pub mod walk;
 pub use store::{
-    Archived, Builds, Built, Documents, EmbeddedStore, FieldAt, HeldPlace, Holds, LeftHeld,
-    MaintenanceStep, Moved, Named, Namers, Passed, PlacedHeld, Rejected, Rendered, Retaken, SEALED,
-    Step, Target, Written, reference,
+    Archived, Builds, Built, EmbeddedStore, FieldAt, HeldPlace, Holds, LeftHeld, MaintenanceStep,
+    Moved, Named, Namers, Passed, PlacedHeld, Rejected, Rendered, Retaken, Returned, SEALED, Step,
+    Stepped, Target, Unstepped, Written, reference,
 };
 pub use store::{CALLED, REVISIONS, devices_own};
 pub use types::push;
@@ -221,13 +224,12 @@ pub use types::{
     Queued, QueuedPush, ReadSpec, Receipt, Record, Refusal, Rejection, Released, Reminted,
     RemoteFile, RemoteIdMap, RemoteMember, RemotePrint, RemoteRevisionMap, RemoteRowTarget,
     RemoteScheduleMap, RemoteSettlementOutcome, RetainedRevision, RowChangeOp, RowKey, RunCall,
-    RunChange, RunEdit, RunEffects, RunFinish, RunFinished, RunMerged, RunPush, RunPushed, RunRoom,
-    RunRow, RunStart, RunStarted, RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS,
-    ScheduledFunctionKind, ScheduledJob, ScheduledState, SealedImage, SearchHit, SearchRanked,
-    SearchRow, SearchSpec, ServedFile, Settled, StoreContract, StoreSchema, TableDef,
-    TablePlacement, Unreleased, Unreturned, UploadClaim, UploadClaims, UploadLeaseWrite,
-    UploadPlace, UploadReceipt, VectorHit, VectorIndexDef, VectorSpec, Walk, WriteBatch,
-    WriteOutcome, Writes,
+    RunEffects, RunFinish, RunFinished, RunMerged, RunPush, RunPushed, RunRoom, RunRow, RunStart,
+    RunStarted, RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind,
+    ScheduledJob, ScheduledState, SealedImage, SearchHit, SearchRanked, SearchRow, SearchSpec,
+    ServedFile, Settled, StoreContract, StoreSchema, TableDef, TablePlacement, Unreleased,
+    Unreturned, UploadClaim, UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, VectorHit,
+    VectorIndexDef, VectorSpec, Walk, WriteBatch, WriteOutcome, Writes,
 };
 pub use types::{landing, page};
 pub use value::Value;

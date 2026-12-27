@@ -15,33 +15,39 @@ pub(super) struct OwnerLease {
 
 impl OwnerLease {
     pub(super) fn take(path: &str, path_key: &str) -> Result<Option<Self>, StorageError> {
-        if memory(path) {
-            return Ok(None);
-        }
-        let file = owner_file(path_key)?;
-        locked(&file)?;
-        Self::taken(file).map(Some)
+        Self::open(path, path_key, &locked)
     }
 
     pub(super) fn try_take(path: &str, path_key: &str) -> Result<Option<Self>, StorageError> {
-        if memory(path) {
-            return Ok(None);
-        }
-        let file = owner_file(path_key)?;
-        file.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => held(),
-            TryLockError::Error(error) => error.into(),
-        })?;
-        Self::taken(file).map(Some)
+        Self::open(path, path_key, &|file| {
+            file.try_lock().map_err(|error| match error {
+                TryLockError::WouldBlock => held(),
+                TryLockError::Error(error) => error.into(),
+            })
+        })
     }
 
-    fn taken(file: File) -> Result<Self, StorageError> {
+    fn open(
+        path: &str,
+        path_key: &str,
+        lock: &dyn Fn(&File) -> Result<(), StorageError>,
+    ) -> Result<Option<Self>, StorageError> {
+        if path == ":memory:" || path.starts_with("file::memory:") {
+            return Ok(None);
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(Path::new(path_key).with_added_extension("owner"))?;
+        lock(&file)?;
         let lease = Self {
             file,
             taken: AtomicU64::new(0),
         };
         lease.advance()?;
-        Ok(lease)
+        Ok(Some(lease))
     }
 
     /// docs/spec/storage/owner.yaml, Suspended
@@ -68,23 +74,6 @@ impl OwnerLease {
         self.taken.store(next, Ordering::Release);
         Ok(found)
     }
-}
-
-fn memory(path: &str) -> bool {
-    path == ":memory:" || path.starts_with("file::memory:")
-}
-
-fn owner_file(path_key: &str) -> Result<File, StorageError> {
-    let owner_extension = Path::new(path_key).extension().map_or_else(
-        || "owner".to_owned(),
-        |extension| format!("{}.owner", extension.to_string_lossy()),
-    );
-    Ok(OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(Path::new(path_key).with_extension(owner_extension))?)
 }
 
 fn locked(file: &File) -> Result<(), StorageError> {

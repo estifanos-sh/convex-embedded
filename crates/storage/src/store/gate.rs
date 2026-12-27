@@ -1,12 +1,8 @@
-use crate::store::receivers::scoped;
+use crate::store::receivers::Lifecycle;
 
-scoped! {
-    Gate
-}
-
-impl Gate<'_> {
+impl<At> Lifecycle<'_, At> {
     #[must_use]
-    pub fn held(&self) -> bool {
+    pub fn gated(&self) -> bool {
         self.store.run.lock().is_some()
     }
 }

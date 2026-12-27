@@ -169,6 +169,7 @@ impl Draft<'_> {
             rows,
             placed: rendered.placed,
             left: rendered.left,
+            changed: rendered.changed,
             ..Moved::default()
         }
     }

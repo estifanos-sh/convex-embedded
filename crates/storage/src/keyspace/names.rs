@@ -1,6 +1,7 @@
 //! docs/spec/storage/layout.md, Names
 
 use rustc_hash::FxHashMap;
+use value::TableId;
 
 use super::Keys;
 use super::key::{Fields, Key};
@@ -91,6 +92,17 @@ fn corrupt() -> StorageError {
 }
 
 impl Keys<'_> {
+    /// docs/spec/storage/layout.md, Names
+    pub(crate) fn table_id(&self, table: &str) -> Result<Option<TableId>, StorageError> {
+        self.name(Kind::Table, table)?
+            .map(|ordinal| {
+                u32::try_from(ordinal)
+                    .map(TableId::new)
+                    .map_err(|_| corrupt())
+            })
+            .transpose()
+    }
+
     pub(crate) fn name(&self, kind: Kind, name: &str) -> Result<Option<u64>, StorageError> {
         if let Some(ordinal) = self.names.lock().held[kind as usize].get(name) {
             return Ok(Some(*ordinal));

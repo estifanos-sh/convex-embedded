@@ -164,7 +164,7 @@ impl Directory {
             return Ok(());
         }
         self.moved |= session.store.step(Partition, |store| {
-            Ok(store.book().relayed(&answer.relays)?)
+            Ok(store.rooms().relayed(&answer.relays)?)
         })?;
         let Some(Named {
             principal,
@@ -198,7 +198,7 @@ impl Directory {
             return Ok(());
         }
         let listed = session.store.step(Partition, |store| {
-            Ok(store.book().member(&principal, &listing.key)?)
+            Ok(store.rooms().member(&principal, &listing.key)?)
         })?;
         if listed.is_some_and(|member| member.relay.as_ref() == home) {
             return Ok(());
@@ -234,7 +234,7 @@ impl Directory {
             let Some(keys) = keys else {
                 self.moved |= session
                     .store
-                    .step(Partition, |store| Ok(store.book().homed(&root, &[])?))?;
+                    .step(Partition, |store| Ok(store.rooms().homed(&root, &[])?))?;
                 continue;
             };
             let named: Vec<String> = keys.iter().map(|key| Hex::encode(key)).collect();
@@ -271,7 +271,7 @@ impl Directory {
                 .collect();
             self.moved |= session
                 .store
-                .step(Partition, |store| Ok(store.book().homed(&root, &homes)?))?;
+                .step(Partition, |store| Ok(store.rooms().homed(&root, &homes)?))?;
         }
         Ok(())
     }
@@ -383,7 +383,7 @@ impl Reach {
         let reach = match self {
             Reach::Fresh if done => {
                 moved |= session.store.step(Partition, |store| {
-                    Ok(store.book().members(principal, &answer.members)?)
+                    Ok(store.rooms().members(principal, &answer.members)?)
                 })?;
                 Reach::Synced {
                     principal: principal.to_owned(),
@@ -403,7 +403,7 @@ impl Reach {
                 if done {
                     let members: Vec<_> = members.into_iter().collect();
                     moved |= session.store.step(Partition, |store| {
-                        Ok(store.book().members(principal, &members)?)
+                        Ok(store.rooms().members(principal, &members)?)
                     })?;
                     Reach::Synced {
                         principal: principal.to_owned(),
@@ -420,7 +420,7 @@ impl Reach {
             Reach::Synced { .. } => {
                 moved |= session.store.step(Partition, |store| {
                     Ok(store
-                        .book()
+                        .rooms()
                         .moved(principal, &answer.members, &answer.gone)?)
                 })?;
                 Reach::Synced {

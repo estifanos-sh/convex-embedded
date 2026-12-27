@@ -1,5 +1,6 @@
 //! docs/spec/mutations/settlement.yaml, Atomic
 
+use crate::types::Shown;
 use std::collections::{BTreeMap, BTreeSet};
 
 use value::{DocId, Object, Value};
@@ -33,6 +34,21 @@ impl Writes<'_, '_> {
         session: Option<&Answered<'_>>,
         now_ms: i64,
     ) -> Result<Settled, StorageError> {
+        let ((mut settled, shown), mut changed) = self
+            .txn
+            .gathered(|| self.settle_gathered(seq, outcome, session, now_ms))?;
+        changed.show(shown);
+        settled.changed = changed;
+        Ok(settled)
+    }
+
+    fn settle_gathered(
+        &self,
+        seq: CommitSeq,
+        outcome: WriteOutcome,
+        session: Option<&Answered<'_>>,
+        now_ms: i64,
+    ) -> Result<(Settled, Vec<Shown>), StorageError> {
         let (record, heard) = match self.pending(seq)? {
             Some(Unreleased::Queued(record)) => (record, false),
             Some(Unreleased::Refused { record, .. }) => (record, true),
@@ -56,7 +72,7 @@ impl Writes<'_, '_> {
                         Ok(())
                     })?;
                 }
-                return Ok(Settled::default());
+                return Ok((Settled::default(), Vec::new()));
             }
             WriteOutcome::Refused(failure) => {
                 // docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Quoted
@@ -114,14 +130,14 @@ impl Writes<'_, '_> {
             moved.insert(doc, op);
         }
         self.reshow(&applied, now_ms, &mut moved)?;
-        settled.changed = moved.into_iter().collect();
+        let shown = self.txn.shown(moved)?;
         released.committed.append(&mut settled.released.committed);
         // docs/spec/queries/watches.yaml, Stood
         if refused {
             released.writes.push(seq);
         }
         settled.released = released;
-        Ok(settled)
+        Ok((settled, shown))
     }
 
     /// docs/spec/sync/peers.yaml, Unmade
@@ -249,7 +265,7 @@ impl Writes<'_, '_> {
                 .ok_or_else(unqueued)
         };
         self.txn
-            .schedule_settled(push.local_schedules.iter().map(String::as_str))?;
+            .schedule_settled(push.local_schedules.iter().map(String::as_str), None)?;
         for (ordinal, id) in hosted {
             self.txn.schedule_hosted(local(*ordinal)?, id, now_ms)?;
         }
@@ -352,10 +368,9 @@ impl Writes<'_, '_> {
         (now_ms, moved): (i64, &mut Moved),
         settled: &mut Settled,
     ) -> Result<(), StorageError> {
-        self.txn.schedule_refused(
-            &record.push.local_schedules,
-            now_ms,
-            &failure.rejection.record(),
+        self.txn.schedule_settled(
+            record.push.local_schedules.iter().map(String::as_str),
+            Some((&failure.rejection.record(), now_ms)),
         )?;
         // docs/spec/storage/migration.md, Policy
         let mut docs = Vec::with_capacity(record.docs.len());

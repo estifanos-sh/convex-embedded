@@ -16,11 +16,13 @@ use super::replaced::{Kept, Named, Replaced};
 use crate::error::StorageError;
 use crate::fields::Kinds;
 use crate::held::{Basis, Field, Mutation, Phase, Rendition, SHOWN, Shows, Unkeyed};
+use crate::keyspace::documents::PutIds;
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::push::HeldRow;
 use crate::types::write::Unreleased;
 use crate::types::{
-    CommitResult, DeleteIn, FieldWrite, Rejection, Reminted, RetainedRevision, RowKey, WriteBatch,
+    CommitOptions, CommitResult, CommitSource, DeleteIn, FieldWrite, Rejection, Reminted,
+    RetainedRevision, RowKey, WriteBatch,
 };
 
 /// docs/spec/sync/peers.yaml, Enrolled
@@ -40,13 +42,14 @@ pub struct LeftHeld {
 }
 
 /// docs/spec/sync/peers.yaml, Committed, Enrolled, Dropped
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rendered {
     pub moved: bool,
     pub placed: Vec<PlacedHeld>,
     pub left: Vec<LeftHeld>,
     /// docs/spec/sync/peers.yaml, Placed
     pub unlanded: Vec<(String, String)>,
+    pub changed: crate::types::Changed,
 }
 
 /// docs/spec/sync/peers.yaml, Placed
@@ -1046,7 +1049,12 @@ impl Txn<'_> {
                 &mut written.kept,
             )?);
         }
-        let committed = &mut written.committed;
+        let remote = CommitOptions {
+            source: CommitSource::Remote,
+            ..CommitOptions::default()
+        };
+        let binding = PutIds::default();
+        let mut rows = Vec::new();
         let mut rendered = Vec::new();
         for Moved {
             field,
@@ -1073,7 +1081,16 @@ impl Txn<'_> {
             else {
                 continue;
             };
-            committed.push(self.commit_rendered(write)?);
+            runtime.def.commit_source(&remote)?;
+            let (row, image) = ((&*write.table, &*write.id), write.image(&binding));
+            self.commit(row, image, &mut self.changed.borrow_mut())?;
+            rows.push(RowKey {
+                table: write.table,
+                document_id: write.id,
+            });
+        }
+        if !rows.is_empty() {
+            written.committed.push(self.write_commit(&remote)?);
         }
         self.held_filed(names, &before, &filed, &rendered)?;
         self.store().held.lock().put_out(before.keys());
@@ -1601,7 +1618,7 @@ impl Txn<'_> {
         &self,
         held: &[HeldRow],
         room: crate::held::Roomed,
-    ) -> Result<Vec<(String, String)>, StorageError> {
+    ) -> Result<crate::types::Changed, StorageError> {
         let mut counters: BTreeMap<String, Vec<i64>> = BTreeMap::new();
         for row in held {
             counters
@@ -1618,12 +1635,11 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        Ok(written
-            .committed
-            .iter()
-            .flat_map(|commit| commit.rows.iter())
-            .map(|row| (row.table.clone(), row.document_id.clone()))
-            .collect())
+        let mut changed = crate::types::Changed::default();
+        for commit in written.committed {
+            changed.append(commit.changed);
+        }
+        Ok(changed)
     }
 
     /// docs/spec/sync/peers.yaml, Enrolled

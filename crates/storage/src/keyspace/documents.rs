@@ -1,7 +1,12 @@
 //! docs/spec/storage/layout.md, Documents
 
+use crate::surface::Keyed;
+use crate::types::{Changed, RowChangeOp};
+use std::borrow::Cow;
 use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
+
+use rustc_hash::FxHashSet;
 
 use super::Keys;
 use super::counts::Rows;
@@ -26,7 +31,7 @@ pub(crate) type Searched<'w> = dyn FnMut(
         Option<&mut super::vector::Vectors<'_, '_>>,
     ) -> Result<(), StorageError>
     + 'w;
-use crate::types::{ColValue, TableDef};
+use crate::types::{BoundIds, ColValue, TableDef};
 
 pub(crate) const DOCUMENTS: u8 = 0x10;
 const ROWS: u8 = 0;
@@ -53,6 +58,7 @@ pub(crate) enum Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Index {
     pub(crate) name: String,
+    at: u32,
     /// docs/spec/storage/layout.md, Documents
     pub(crate) columns: Vec<Source>,
 }
@@ -221,6 +227,25 @@ pub(crate) struct Scan {
 
 type Bounds<'a> = (Bound<&'a [u8]>, Bound<&'a [u8]>);
 
+/// docs/spec/storage/layout.md, Changed
+pub(crate) fn span(table: &str, columns: &[Column], scan: &Scan) -> (Vec<u8>, Vec<u8>) {
+    let base = Key::default();
+    let (lower, upper) = range(&base, table, columns, scan);
+    let past = |mut key: Vec<u8>| {
+        key.push(0);
+        key
+    };
+    let lower = match lower {
+        Bound::Included(key) => key,
+        Bound::Excluded(key) => past(key),
+        Bound::Unbounded => Vec::new(),
+    };
+    let through = (scan.until.as_ref())
+        .map(|until| past(fold(&base, table, columns, until, scan.path).into_bytes()));
+    let upper = through.map_or_else(|| upper.clone(), |through| through.min(upper.clone()));
+    (lower, upper)
+}
+
 fn split<'a>(
     (lower, upper): Bounds<'a>,
     until: &'a [u8],
@@ -236,6 +261,46 @@ fn split<'a>(
             (lower, Bound::Included(until)),
             (Bound::Excluded(until), upper),
         )
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PutIds<'a> {
+    pub(crate) ids: Cow<'a, BoundIds>,
+    pub(crate) minting: FxHashSet<&'a str>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Put<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) creation_time: f64,
+    pub(crate) binding: &'a PutIds<'a>,
+}
+
+/// docs/spec/storage/layout.md, Documents
+#[derive(Clone, Copy)]
+pub(crate) enum Image<'a> {
+    Born(Put<'a>),
+    Put(Put<'a>),
+    Data(Put<'a>, &'a Doc),
+    Gone,
+}
+
+enum Write<'a> {
+    Insert(Doc),
+    Replace(Doc, Doc),
+    Data(&'a Doc, Doc),
+    Delete(Doc),
+}
+
+impl Write<'_> {
+    const fn sides(&self) -> (Option<&Doc>, Option<&Doc>) {
+        match self {
+            Self::Insert(doc) => (None, Some(doc)),
+            Self::Replace(held, doc) => (Some(held), Some(doc)),
+            Self::Data(held, doc) => (Some(*held), Some(doc)),
+            Self::Delete(held) => (Some(held), None),
+        }
     }
 }
 
@@ -271,9 +336,6 @@ impl Layout {
 
     /// docs/spec/search/cost.yaml, Retokenize
     fn held(&self, time: f64, data: &[u8], kept: &[bool]) -> Result<Held, StorageError> {
-        if self.search.is_empty() {
-            return Ok(Vec::new());
-        }
         let fields = self.data.entries(data)?;
         self.search
             .iter()
@@ -288,9 +350,6 @@ impl Layout {
 
     /// docs/spec/storage/layout.md, Vectors
     fn was(&self, data: &[u8]) -> Result<Was, StorageError> {
-        if self.vector.is_empty() {
-            return Ok(Vec::new());
-        }
         let fields = self.data.entries(data)?;
         self.vector
             .iter()
@@ -298,38 +357,16 @@ impl Layout {
             .collect()
     }
 
-    fn compared(
-        &self,
-        value: &[u8],
-        unless: Option<&Doc>,
-        (kept, terms, was): (&mut Vec<bool>, &mut Held, &mut Was),
-    ) -> Result<Option<Doc>, StorageError> {
-        let (_, data) = self.data.split(value)?;
-        let (bytes, time) = (value.get(..8).unwrap_or_default(), stored_time(value)?);
-        *was = self.was(data)?;
-        match unless {
-            None => *terms = self.held(time, data, &[])?,
-            Some(doc) if doc.value().get(..8) == Some(bytes) && doc.data() == data => {
-                was.clear();
-                return Ok(None);
-            }
-            Some(doc) => {
-                let mask = self.kept(doc, bytes, data)?;
-                *terms = self.held(time, data, &mask)?;
-                *kept = mask;
-            }
-        }
-        self.data.keys(value).map(Some)
-    }
-
     pub(crate) fn new(def: &TableDef, document: Option<&value::Value>) -> Self {
         let slots = def.slots();
         let indexes = def
             .indexes
             .iter()
-            .filter(|index| !index.built_in() && !Self::clustered(&index.fields))
-            .map(|index| Index {
+            .zip(0u32..)
+            .filter(|(index, _)| !index.built_in() && !Self::clustered(&index.fields))
+            .map(|(index, at)| Index {
                 name: index.name.clone(),
+                at,
                 columns: index
                     .physical()
                     .iter()
@@ -953,8 +990,7 @@ impl Documents<'_, '_> {
         key
     }
 
-    fn fetch(&mut self, prefix: &Key, id: &str) -> Result<Option<Doc>, StorageError> {
-        let key = self.row_key(prefix, id);
+    fn fetch(&mut self, key: Key) -> Result<Option<Doc>, StorageError> {
         let codec = &self.layout.data;
         let mut doc = None;
         self.keys.read_with(key, &mut |value| {
@@ -963,32 +999,9 @@ impl Documents<'_, '_> {
         doc.transpose()
     }
 
-    #[expect(
-        clippy::option_option,
-        reason = "a row that holds the bytes and one that holds nothing differ"
-    )]
-    /// docs/spec/search/cost.yaml, Write
-    fn fetch_keys(
-        &mut self,
-        key: &Key,
-        unless: Option<&Doc>,
-        held_by: (&mut Vec<bool>, &mut Held, &mut Was),
-    ) -> Result<Option<Option<Doc>>, StorageError> {
-        let layout = self.layout;
-        let (kept, terms, was) = held_by;
-        let mut held = None;
-        self.keys.read_with(key, &mut |value| {
-            held = Some(layout.compared(value, unless, (&mut *kept, &mut *terms, &mut *was)));
-        })?;
-        match held {
-            Some(read) => read.map(|doc| doc.map(Some)),
-            None => Ok(Some(None)),
-        }
-    }
-
     pub(crate) fn read(&mut self, id: &str) -> Result<Option<Doc>, StorageError> {
         match self.partition(false)? {
-            Some(prefix) => self.fetch(&prefix, id),
+            Some(prefix) => self.fetch(self.row_key(&prefix, id)),
             None => Ok(None),
         }
     }
@@ -1027,159 +1040,162 @@ impl Documents<'_, '_> {
     }
 
     /// docs/spec/storage/layout.md, Documents
-    pub(crate) fn write(
+    fn joined<'a>(
+        &mut self,
+        row: &Key,
+        image: Image<'a>,
+    ) -> Result<Option<Write<'a>>, StorageError> {
+        let data = &self.layout.data;
+        Ok(match image {
+            Image::Born(put) => Some(Write::Insert(data.keyed(put.data, put.creation_time)?)),
+            Image::Put(put) => {
+                let doc = data.keyed(put.data, put.creation_time)?;
+                match self.fetch(self.keys.copy(row))? {
+                    None => Some(Write::Insert(doc)),
+                    Some(held)
+                        if held.value().get(..8) == doc.value().get(..8)
+                            && held.data() == doc.data() =>
+                    {
+                        None
+                    }
+                    Some(held) => Some(Write::Replace(held, doc)),
+                }
+            }
+            Image::Data(put, held) => {
+                let mut doc = data.stored(put.data, put.creation_time, &[])?;
+                if let (Some(into), Some(time)) = (doc.bytes.get_mut(..8), held.bytes.get(..8)) {
+                    into.copy_from_slice(time);
+                }
+                (held.data() != doc.data()).then_some(Write::Data(held, doc))
+            }
+            Image::Gone => self.fetch(self.keys.copy(row))?.map(Write::Delete),
+        })
+    }
+
+    /// docs/spec/storage/layout.md, Documents
+    pub(crate) fn commit(
         &mut self,
         _: &Token,
         id: &str,
-        doc: Doc,
-        insert: bool,
-    ) -> Result<(), StorageError> {
-        let prefix = self
-            .partition(true)?
-            .ok_or_else(|| decoded("a partition"))?;
-        let row = self.row_key(&prefix, id);
-        let spelled = Self::spelled(&prefix, &row);
-        let mut kept = Vec::new();
-        let mut terms = Vec::new();
-        let mut was = Vec::new();
-        let old = if insert {
-            None
-        } else {
-            // docs/spec/storage/layout.md, Documents
-            let Some(old) = self.fetch_keys(&row, Some(&doc), (&mut kept, &mut terms, &mut was))?
-            else {
-                self.keys.done(row.into());
-                self.keys.done(prefix.into());
-                return Ok(());
+        image: Image<'_>,
+        changed: &mut Changed,
+    ) -> Result<Option<RowChangeOp>, StorageError> {
+        let created = matches!(image, Image::Born(_) | Image::Put(_));
+        let Some(prefix) = self.partition(created)? else {
+            return match image {
+                Image::Data(..) => Err(untargeted(self.table, id)),
+                _ => Ok(None),
             };
-            old
         };
-        for index in &self.layout.indexes {
-            let base = self
-                .index_prefix(&prefix, index, true)?
-                .ok_or_else(|| decoded("an index"))?;
-            let stale = old
-                .as_ref()
-                .map(|old| Self::index_key(self.keys.copy(&base), index, spelled, old));
-            let entry = Self::index_key(base, index, spelled, &doc);
-            match stale {
-                Some(stale) if stale == entry => {
-                    self.keys.done(stale.into());
-                    self.keys.done(entry.into());
-                    continue;
-                }
-                Some(stale) => self.keys.delete(stale),
-                None => {}
-            }
-            self.keys.write(entry, Vec::new());
-        }
-        let creation_time = doc.creation_time();
-        match old.as_ref().map(Doc::creation_time) {
-            Some(held) if held.to_bits() == creation_time.to_bits() => {}
-            Some(held) => {
-                let stale = self.order_key(&prefix, held, spelled);
-                self.keys.delete(stale);
-                self.write_order(&prefix, spelled, creation_time);
-            }
-            None => self.write_order(&prefix, spelled, creation_time),
-        }
-        let number = if let Some(old) = &old {
-            old.number
+        let row = self.row_key(&prefix, id);
+        let Some(write) = self.joined(&row, image)? else {
+            self.keys.done(row.into());
+            self.keys.done(prefix.into());
+            return Ok(None);
+        };
+        let layout = self.layout;
+        let (before, after) = write.sides();
+        let was_keyed = before.map(|held| layout.data.keys(held)).transpose()?;
+        let now_keyed = match &write {
+            Write::Data(..) => was_keyed.as_ref(),
+            _ => after,
+        };
+        let spelled = Self::spelled(&prefix, &row);
+        self.entries(&prefix, spelled, (was_keyed.as_ref(), now_keyed), changed)?;
+        let number = if let Some(held) = before {
+            held.number
         } else {
             let number = self.rows_add(1)?;
-            self.layout.data.numbered().then_some(number)
+            layout.data.numbered().then_some(number)
         };
+        let kept = before
+            .zip(after)
+            .map(|(held, doc)| {
+                layout.kept(doc, held.value().get(..8).unwrap_or_default(), held.data())
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let terms = before
+            .map(|held| layout.held(held.creation_time(), held.data(), &kept))
+            .transpose()?
+            .unwrap_or_default();
+        let was = before
+            .map(|held| layout.was(held.data()))
+            .transpose()?
+            .unwrap_or_default();
         let written = Written {
             number,
-            doc: Some(&doc),
+            doc: after,
             terms: &terms,
             kept: &kept,
             was: &was,
-            insert,
+            insert: before.is_none(),
         };
         self.search_write(&prefix, id, &written)?;
         self.vector_write(&prefix, id, &written)?;
-        self.keys.write(row, doc.into_row(number));
+        let op = match write {
+            Write::Insert(doc) | Write::Replace(_, doc) | Write::Data(_, doc) => {
+                self.keys.write(row, doc.into_row(number));
+                RowChangeOp::Write
+            }
+            Write::Delete(_) => {
+                self.keys.delete(row);
+                self.rows_add(-1)?;
+                RowChangeOp::Delete
+            }
+        };
         self.keys.done(prefix.into());
+        Ok(Some(op))
+    }
+
+    /// docs/spec/storage/layout.md, Changed
+    fn entries(
+        &mut self,
+        prefix: &Key,
+        id: &[u8],
+        (was, now): (Option<&Doc>, Option<&Doc>),
+        changed: &mut Changed,
+    ) -> Result<(), StorageError> {
+        let layout = self.layout;
+        for index in &layout.indexes {
+            // docs/spec/storage/layout.md, Documents
+            let base = self.index_prefix(prefix, index, now.is_some())?;
+            let skip = base.as_ref().map_or_default(|base| base.as_bytes().len());
+            let base = base.unwrap_or_default();
+            let stale = was.map(|doc| Self::index_key(self.keys.copy(&base), index, id, doc));
+            let entry = now.map(|doc| Self::index_key(base, index, id, doc));
+            self.moved((Keyed::Index(index.at), skip), stale, entry, changed);
+        }
+        let skip = prefix.as_bytes().len() + 1;
+        let stale = was.map(|doc| self.order_key(prefix, doc.creation_time(), id));
+        let entry = now.map(|doc| self.order_key(prefix, doc.creation_time(), id));
+        self.moved((Keyed::Creation, skip), stale, entry, changed);
         Ok(())
     }
 
-    fn write_order(&mut self, prefix: &Key, id: &[u8], creation_time: f64) {
-        let key = self.order_key(prefix, creation_time, id);
-        self.keys.write(key, Vec::new());
-    }
-
-    pub(crate) fn update_data(
+    fn moved(
         &mut self,
-        _: &Token,
-        id: &str,
-        mut doc: Doc,
-        held: &Doc,
-    ) -> Result<bool, StorageError> {
-        let Some(prefix) = self.partition(false)? else {
-            return Ok(false);
-        };
-        if held.data() == doc.data() {
-            return Ok(true);
+        (order, skip): (Keyed, usize),
+        stale: Option<Key>,
+        entry: Option<Key>,
+        changed: &mut Changed,
+    ) {
+        let [before, after] =
+            [&stale, &entry].map(|key| key.as_ref().and_then(|key| key.as_bytes().get(skip..)));
+        changed.moved(order, before, after);
+        if stale == entry || skip == 0 {
+            stale
+                .into_iter()
+                .chain(entry)
+                .for_each(|key| self.keys.done(key.into()));
+            return;
         }
-        let time = held.value().get(..8).unwrap_or_default();
-        if let Some(into) = doc.bytes.get_mut(..8) {
-            into.copy_from_slice(time);
+        if let Some(stale) = stale {
+            self.keys.delete(stale);
         }
-        let kept = self.layout.kept(&doc, time, held.data())?;
-        let terms = self.layout.held(held.creation_time(), held.data(), &kept)?;
-        let was = self.layout.was(held.data())?;
-        let written = Written {
-            number: held.number,
-            doc: Some(&doc),
-            terms: &terms,
-            kept: &kept,
-            was: &was,
-            insert: false,
-        };
-        self.search_write(&prefix, id, &written)?;
-        self.vector_write(&prefix, id, &written)?;
-        let row = self.row_key(&prefix, id);
-        self.keys.write(row, doc.into_row(held.number));
-        Ok(true)
-    }
-
-    pub(crate) fn delete(&mut self, _: &Token, id: &str) -> Result<bool, StorageError> {
-        let Some(prefix) = self.partition(false)? else {
-            return Ok(false);
-        };
-        let row = self.row_key(&prefix, id);
-        let mut terms = Vec::new();
-        let mut was = Vec::new();
-        let Some(old) = self
-            .fetch_keys(&row, None, (&mut Vec::new(), &mut terms, &mut was))?
-            .flatten()
-        else {
-            return Ok(false);
-        };
-        let spelled = Self::spelled(&prefix, &row);
-        for index in &self.layout.indexes {
-            if let Some(base) = self.index_prefix(&prefix, index, false)? {
-                let entry = Self::index_key(base, index, spelled, &old);
-                self.keys.delete(entry);
-            }
+        if let Some(entry) = entry {
+            self.keys.write(entry, Vec::new());
         }
-        let written = Written {
-            number: old.number,
-            doc: None,
-            terms: &terms,
-            kept: &[],
-            was: &was,
-            insert: false,
-        };
-        self.search_write(&prefix, id, &written)?;
-        self.vector_write(&prefix, id, &written)?;
-        let order = self.order_key(&prefix, old.creation_time(), spelled);
-        self.keys.delete(order);
-        self.keys.delete(row);
-        self.keys.done(prefix.into());
-        self.rows_add(-1)?;
-        Ok(true)
     }
 
     fn rows_add(&mut self, delta: i64) -> Result<u64, StorageError> {
@@ -1219,6 +1235,7 @@ impl Documents<'_, '_> {
             }
         };
         let (lower, upper) = range(&base, self.table, &columns, scan);
+        let upper = Bound::Excluded(upper);
         let until = scan
             .until
             .as_ref()
@@ -1647,6 +1664,13 @@ fn spans<'b>(bytes: &'b [u8], ends: &[usize]) -> Vec<&'b [u8]> {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
+fn untargeted(table: &str, id: &str) -> StorageError {
+    StorageError::Invariant(format!("data-only update target was missing: {table} {id}"))
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
 fn missing(id: &str) -> StorageError {
     StorageError::corrupt(
         "an index entry",
@@ -1661,12 +1685,7 @@ fn width(path: Path, columns: usize) -> usize {
     }
 }
 
-fn range(
-    base: &Key,
-    table: &str,
-    columns: &[Column],
-    scan: &Scan,
-) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+fn range(base: &Key, table: &str, columns: &[Column], scan: &Scan) -> (Bound<Vec<u8>>, Vec<u8>) {
     let at = |values: &[ColValue]| {
         values
             .iter()
@@ -1677,13 +1696,13 @@ fn range(
     };
     let equal = at(&scan.equal);
     let mut lower = Bound::Included(equal.as_bytes().to_vec());
-    let mut upper = Bound::Excluded(past(
+    let mut upper = past(
         &equal,
         scan.equal
             .len()
             .checked_sub(1)
             .and_then(|last| columns.get(last)),
-    ));
+    );
     let edge = |value: &ColValue| {
         let mut values = scan.equal.clone();
         values.push(value.clone());
@@ -1700,16 +1719,16 @@ fn range(
     }
     if let Some((value, inclusive)) = &scan.upper {
         let key = edge(value);
-        upper = Bound::Excluded(if *inclusive {
+        upper = if *inclusive {
             past(&key, ranged)
         } else {
             key.into_bytes()
-        });
+        };
     }
     if let Some(after) = &scan.after {
         let key = fold(base, table, columns, after, scan.path).into_bytes();
         if scan.descending {
-            upper = Bound::Excluded(key);
+            upper = key;
         } else {
             lower = Bound::Excluded(key);
         }

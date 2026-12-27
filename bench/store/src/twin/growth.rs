@@ -244,7 +244,7 @@ pub(super) struct Probe {
 impl Probe {
     fn engine(store: Option<&EmbeddedStore>) -> [u64; 2] {
         store.map_or([0, 0], |store| {
-            let counters = store.maintenance().counters();
+            let counters = store.lifecycle().counters();
             [counters.operations, counters.steps]
         })
     }

@@ -134,8 +134,9 @@ enum RoomWork {
 impl RoomWork {
     fn step(&self, store: &storage::Step<'_>, rooms: &mut Rooms) -> Result<Moved, StorageError> {
         let unseat = |rows: Option<&[(String, String)]>| {
-            store.rooms().unseat(rows).map(|(rows, _)| Moved {
+            store.rooms().unseat(rows).map(|(rows, rendered)| Moved {
                 rows,
+                changed: rendered.changed,
                 ..Moved::default()
             })
         };
@@ -296,11 +297,11 @@ impl Peers {
     /// docs/spec/sync/peers.yaml, Book; docs/spec/storage/end.md, Failed
     pub(crate) fn book(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         if self.unwritten.started {
-            store.book().browsed()?;
+            store.rooms().browsed()?;
             self.unwritten.started = false;
         }
         while let Some((key, addresses)) = self.unwritten.found.first_key_value() {
-            store.book().found(key, addresses)?;
+            store.rooms().found(key, addresses)?;
             self.unwritten.found.pop_first();
         }
         Ok(())
@@ -373,7 +374,7 @@ impl Peers {
         (released, unseated): (bool, bool),
     ) {
         let row = (table.to_owned(), row.to_owned());
-        let key = store.standing().key();
+        let key = store.identity().key();
         match self.work.back_mut() {
             Some((
                 at,
@@ -408,7 +409,7 @@ impl Peers {
 
     fn owe(&mut self, store: &EmbeddedStore, work: RoomWork) {
         self.work
-            .push_back((store.standing().key(), Owed::Fresh(work)));
+            .push_back((store.identity().key(), Owed::Fresh(work)));
     }
 
     /// docs/spec/storage/end.md, Failed
@@ -419,7 +420,7 @@ impl Peers {
         broken: &mut Broken,
     ) -> Moved {
         while let Some((key, owed)) = self.work.pop_front() {
-            if !store.standing().named(&key) {
+            if !store.identity().named(&key) {
                 continue;
             }
             match broken.step(store, owed, &mut self.rooms, |work, rooms, step| {
@@ -694,7 +695,7 @@ impl Peers {
         let mut members = Vec::new();
         for (peer, relay, link) in self.rooms.devices() {
             let (mut v4, mut v6) = (0u32, 0u32);
-            for address in store.book().read(&peer)? {
+            for address in store.rooms().addresses(&peer)? {
                 match address.ip() {
                     IpAddr::V6(ip) if ip.to_ipv4_mapped().is_none() => v6 = v6.saturating_add(1),
                     IpAddr::V4(_) | IpAddr::V6(_) => v4 = v4.saturating_add(1),
@@ -740,12 +741,12 @@ impl Peers {
     /// docs/spec/sync/peers.yaml, Admitted
     fn home(store: &storage::Step<'_>, slot: &Slot) -> Result<Option<String>, StorageError> {
         let listed = slot.listed().map_or(Ok(false), |(principal, key, ..)| {
-            Ok::<bool, StorageError>(store.book().wanted(principal)?.contains_key(key))
+            Ok::<bool, StorageError>(store.rooms().wanted(principal)?.contains_key(key))
         })?;
         if !listed {
             return Ok(None);
         }
-        Ok(store.book().relays()?.into_iter().next())
+        Ok(store.rooms().relays()?.into_iter().next())
     }
 
     /// docs/spec/sync/peers.yaml, Book
@@ -762,7 +763,7 @@ impl Peers {
         let after: BTreeSet<[u8; 32]> = match &self.listing {
             // docs/spec/sync/peers.yaml, Members
             Some(listing) => store
-                .book()
+                .rooms()
                 .wanted(&listing.principal)?
                 .into_keys()
                 .chain(self.rooms.keys())

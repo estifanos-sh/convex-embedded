@@ -1,6 +1,7 @@
 //! docs/spec/sync/push.yaml, Answered, Refused, Resent
 
 use crate::store::Access::Partition;
+use storage::surface::{Changed as _, ChangedRow as _};
 
 use storage::{
     Answered, CommitSeq, Failure, Record, Rejection, Unreleased, WIRE_ENDPOINT_PUSH, WriteOutcome,
@@ -155,7 +156,7 @@ impl Pushes {
             Thrown::Clock { clock } => {
                 let counter = flown.counter;
                 session.store.step(Partition, move |store| {
-                    Ok(store.fields().reclock(counter, clock)?)
+                    Ok(store.held().reclock(counter, clock)?)
                 })?;
                 self.not_run(session, tick, flown)?;
             }
@@ -277,7 +278,7 @@ impl Pushes {
                 self.settled(session, reads, tick, (seq, flown), outcome, &[])?;
                 let through = u64::try_from(ready_through).unwrap_or(0);
                 session.store.step(Partition, move |store| {
-                    Ok(store.fields().reclaimed(through)?)
+                    Ok(store.held().reclaimed(through)?)
                 })
             }
             // docs/spec/mutations/admission.yaml, Gap
@@ -401,8 +402,8 @@ impl Pushes {
             .filter(|_| !reads.holding())
             .map(|ts| Version::new(ts.nanos()));
         let fences = session.store.step(Partition, |store| {
-            let wal = store.wal();
-            Ok((wal.fences()?, wal.begun()?))
+            let fences = store.lifecycle().fences()?;
+            Ok((fences.done, fences.begun))
         })?;
         let verdict = end.refused.as_ref().map_or(Verdict::Applied, |(code, _)| {
             Verdict::Refused(Code::decode(code.as_str()).unwrap_or(Code::Rejected))
@@ -491,21 +492,14 @@ fn report(
     end: End,
     hosted_ms: u64,
 ) -> RemoteResult<()> {
-    let (landed, changed) = session.store.step(Partition, |store| {
+    let landed = session.store.step(Partition, |store| {
         let writes = store.writes();
-        let landed = settled
+        Ok(settled
             .released
             .rows
             .iter()
             .map(|&doc| writes.names(doc))
-            .collect::<Result<Vec<_>, _>>()?;
-        let changed = settled
-            .changed
-            .rows
-            .iter()
-            .map(|change| Ok((writes.names(change.doc)?, change.op)))
-            .collect::<Result<Vec<_>, storage::StorageError>>()?;
-        Ok((landed, changed))
+            .collect::<Result<Vec<_>, _>>()?)
     })?;
     // docs/spec/queries/watches.yaml, Stood
     if !settled.released.writes.is_empty() {
@@ -525,12 +519,13 @@ fn report(
             .into_iter()
             .map(|(table, document_id)| TickEvent::Landed(storage::RowKey { table, document_id })),
     );
-    for ((table, id), op) in changed {
+    for row in settled.changed.rows() {
+        let (table, id) = row.name();
         tick.row(ChangedRow {
-            table,
-            id,
+            table: table.to_owned(),
+            id: id.to_owned(),
             fields: Vec::new(),
-            deleted: op == storage::RowChangeOp::Delete,
+            deleted: row.op() == storage::RowChangeOp::Delete,
         });
     }
     // docs/spec/storage/ids.md, First

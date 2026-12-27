@@ -203,7 +203,7 @@ impl Session {
         now: value::Time,
         ops: Operations,
     ) -> RemoteResult<Self> {
-        let (id, numbered) = store.step(Access::Session, |store| Ok(store.session().open()))?;
+        let (id, numbered) = store.step(Access::Session, |store| Ok(store.identity().session()))?;
         let mut base = SyncClient::new();
         base.number_from(numbered);
         Ok(Self {
@@ -660,7 +660,7 @@ impl Session {
         let next = self.base.next_request();
         if next > self.numbered {
             self.store.step(Access::Session, |store| {
-                store.session().advance(next);
+                store.identity().advance(next);
                 Ok(())
             })?;
             self.numbered = next;
@@ -680,7 +680,7 @@ impl Session {
                 && let Some((mutation, owner)) = self.untaken.get(request_id)
             {
                 self.store.step(Access::Partition, |store| {
-                    Ok(store.mutation().receipt().send(owner, mutation)?)
+                    Ok(store.writes().receipt().send(owner, mutation)?)
                 })?;
                 self.untaken.remove(request_id);
             }

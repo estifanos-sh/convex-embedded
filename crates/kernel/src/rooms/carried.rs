@@ -98,9 +98,9 @@ impl Rooms {
             self.custodied = None;
         }
         if !up {
-            let (current, origin) = (store.replica().own()?, store.replica().root()?);
+            let (current, origin) = (store.identity().own()?, store.identity().root()?);
             // docs/spec/sync/reclaim.yaml, Fresh, Owners
-            let retired = store.replica().retired()?;
+            let retired = store.identity().retired()?;
             let outbound = store.writes();
             let barrier = outbound.barrier()?.into_iter().chain(deferred).min();
             while let Some((seq, queued)) =
@@ -127,10 +127,11 @@ impl Rooms {
                     || !queued.sealed.is_empty()
                     || !push.files.is_empty()
                     || push.uploads > 0
-                    || store.upload().waits(
+                    || store.files().waits(
                         &push.args,
                         &push.files,
-                        push.revision_checkpoints
+                        &mut push
+                            .revision_checkpoints
                             .iter()
                             .filter_map(|checkpoint| checkpoint.revision.as_ref()),
                     )?

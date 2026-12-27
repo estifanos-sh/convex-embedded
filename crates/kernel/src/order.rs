@@ -132,12 +132,14 @@ impl Open {
         };
         let sealing = (request.name.as_str(), &author);
         let stored = self.seal_stored(turn, sealing, &mut args, &mut |step, args| {
-            kept =
-                step.outbox()
-                    .refused(maker, (&durable, &request.name, args), (code, &failure))?;
+            kept = step.lifecycle().outbox().refused(
+                maker,
+                (&durable, &request.name, args),
+                (code, &failure),
+            )?;
             // docs/spec/runtime/tabs.yaml, Receipt
             request.replay.as_ref().map_or(Ok(()), |replay| {
-                step.mutation()
+                step.writes()
                     .receipt()
                     .answer(&replay.owner, &replay.mutation_id, Err(&receipt))
             })
@@ -220,7 +222,9 @@ impl Open {
         for (call, durable, (name, mut args), receipt, account, author) in gated {
             let outcome = storage::Outcome::Gated { receipt, account };
             let regated = |step: &storage::Step<'_>, args: &Value| {
-                step.outbox().regate(&durable, (&name, args), &outcome)
+                step.lifecycle()
+                    .outbox()
+                    .regate(&durable, (&name, args), &outcome)
             };
             let stored = if let Some(author) = &author {
                 self.seal_stored(turn, (&name, author), &mut args, &mut |step, args| {

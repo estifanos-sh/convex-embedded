@@ -113,9 +113,9 @@ impl Carries {
         };
         // docs/spec/storage/durability.md, Marker
         match session.store.step(Partition, |store| {
-            let armed = store.replica().arm()?;
+            let armed = store.identity().arm()?;
             if armed.is_some() {
-                store.replica().fence()?;
+                store.identity().fence()?;
             }
             Ok(armed)
         }) {

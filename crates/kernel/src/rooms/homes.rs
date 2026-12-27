@@ -99,14 +99,14 @@ impl Rooms {
     ) -> Result<BTreeMap<[u8; 32], Option<String>>, StorageError> {
         let mut homes = BTreeMap::new();
         for root in roots {
-            homes.extend(store.book().homes(&Hex::encode(root))?);
+            homes.extend(store.rooms().homes(&Hex::encode(root))?);
         }
         if let Some(principal) = principal
             && self.held.accounts().next().is_some()
         {
             homes.extend(
                 store
-                    .book()
+                    .rooms()
                     .wanted(principal)?
                     .into_iter()
                     .map(|(key, member)| (key, member.relay)),

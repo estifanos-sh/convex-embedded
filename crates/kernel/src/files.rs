@@ -178,7 +178,7 @@ impl Open {
                 "Embedded upload URL is expired or already used.".to_owned(),
             )));
         }
-        let opened = turn.stored(&mut |store| store.stage().open())?;
+        let opened = turn.stored(&mut |store| store.lifecycle().stage())?;
         let lent = self.client.operations_mut().lend(Lent::Stage(opened.stage));
         match lent {
             Ok(op) => Ok(CoreAnswer::Transfer {
@@ -191,7 +191,7 @@ impl Open {
             }),
             Err(error) => {
                 turn.stored(&mut |store| {
-                    store.stage().discard(opened.stage);
+                    store.lifecycle().discard(opened.stage);
                     Ok(())
                 })?;
                 Err(error.into())
@@ -219,12 +219,12 @@ impl Open {
                 return Err(StorageError::Ended);
             };
             let written = if unnamed {
-                store.file().keep(stage, input)
+                store.files().keep(stage, input)
             } else {
-                store.file().write(stage, input)
+                store.files().write(stage, input)
             };
             if written.is_err() {
-                store.stage().discard(stage);
+                store.lifecycle().discard(stage);
             }
             written
         })?;
@@ -235,7 +235,7 @@ impl Open {
     /// docs/spec/runtime/kernel.yaml, Lent; docs/spec/fields/sealed.yaml, Served
     fn lend_body(&mut self, turn: &mut Turn<'_>, storage_id: &str) -> Result<CoreAnswer, Failure> {
         let none = CoreAnswer::Transfer { transfer: None };
-        let metadata = turn.stored(&mut |store| store.file().read(storage_id))?;
+        let metadata = turn.stored(&mut |store| store.files().read(storage_id))?;
         let Some(metadata) = metadata.filter(storage::FileMetadata::held) else {
             return Ok(none);
         };
@@ -251,7 +251,7 @@ impl Open {
             Err(Unread::Unloaded) => return Ok(none),
             Err(Unread::Refused(failure)) => return Err(failure),
         };
-        let Some(body) = turn.stored(&mut |store| store.file().body(&metadata.sha256))? else {
+        let Some(body) = turn.stored(&mut |store| store.files().body(&metadata.sha256))? else {
             return Ok(none);
         };
         let op = self
@@ -298,7 +298,7 @@ fn discard(turn: &mut Turn<'_>, stage: u64) {
             reports"
     )]
     turn.stored(&mut |store| {
-        store.stage().discard(stage);
+        store.lifecycle().discard(stage);
         Ok(())
     })
     .ok();

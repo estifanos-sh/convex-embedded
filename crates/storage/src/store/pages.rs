@@ -1,5 +1,6 @@
 //! docs/spec/sync/pages.yaml, Held, Release, Dropped
 
+use crate::types::Shown;
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,8 +30,8 @@ use crate::types::page::{
     Answer, Body, Carried, CarriedRow, Dormant, Failure, Landed, Member, Page, Request, Served,
 };
 use crate::types::{
-    Answered, AuthoritativeRow, BoundIds, Changed, CommitOptions, CommitResult, CommitSeq,
-    CommitSource, DeleteIn, IdMap, RemoteFile, RowChangeOp, RunChange, Unreturned, WriteBatch,
+    Answered, AuthoritativeRow, BoundIds, CommitOptions, CommitResult, CommitSeq, CommitSource,
+    DeleteIn, IdMap, RemoteFile, RowChangeOp, Unreturned, WriteBatch,
 };
 
 /// docs/spec/mutations/online.yaml, Woken; docs/spec/sync/pages.yaml, Hidden
@@ -134,27 +135,6 @@ fn part(query: QueryKey) -> String {
 }
 
 /// docs/spec/storage/ids.md, Spelled
-pub(in crate::store) fn spelled(
-    keys: &Keys<'_>,
-    doc: DocId,
-) -> Result<(String, String), StorageError> {
-    let table = keys.named(Kind::Table, u64::from(doc.table.ordinal()))?;
-    let id = match doc.row {
-        value::RowKey::Minted(bits) => value::Minted {
-            table: &table,
-            bits,
-        }
-        .text(),
-        value::RowKey::Hosted { number, internal } => Hosted {
-            table: number,
-            internal,
-        }
-        .text(),
-    };
-    Ok((table, id))
-}
-
-/// docs/spec/storage/ids.md, Spelled
 pub(in crate::store) fn packed(
     keys: &Keys<'_>,
     table: &str,
@@ -162,20 +142,23 @@ pub(in crate::store) fn packed(
 ) -> Result<DocId, StorageError> {
     let ordinal =
         u32::try_from(keys.ordinal(Kind::Table, table)?).map_err(|_| unspelled(table, id))?;
-    let row = if let Some(minted) = value::Minted::decode(id).filter(|minted| minted.table == table)
-    {
-        value::RowKey::Minted(minted.bits)
-    } else {
-        let hosted = Hosted::decode(id).ok_or_else(|| unspelled(table, id))?;
-        value::RowKey::Hosted {
-            number: hosted.table,
-            internal: hosted.internal,
-        }
-    };
     Ok(DocId {
         table: TableId::new(ordinal),
-        row,
+        row: row_key(table, id).ok_or_else(|| unspelled(table, id))?,
     })
+}
+
+/// docs/spec/storage/ids.md, Minted, Spelled
+pub(in crate::store) fn row_key(table: &str, id: &str) -> Option<value::RowKey> {
+    value::Minted::decode(id)
+        .filter(|minted| minted.table == table)
+        .map(|minted| value::RowKey::Minted(minted.bits))
+        .or_else(|| {
+            Hosted::decode(id).map(|hosted| value::RowKey::Hosted {
+                number: hosted.table,
+                internal: hosted.internal,
+            })
+        })
 }
 
 /// docs/spec/queries/watches.yaml, Rebuilt
@@ -408,35 +391,40 @@ impl Pages<'_> {
     ) -> Result<Landed, StorageError> {
         let now = now.now_ms();
         self.store.read(|txn| {
-            let (landed, committed) = txn.atomic(|| {
-                let mut written = Written::default();
-                let mut answers = Vec::with_capacity(replies.len());
-                for reply in replies {
-                    answers.push(Arc::new(txn.page_land(
-                        reply,
-                        session,
-                        now,
-                        &mut written,
-                    )?));
-                }
-                txn.page_renamed(&mut written)?;
-                let released = txn.writes().release(session, now)?;
-                written.committed.extend(released.committed.iter().cloned());
-                let changed = txn.page_changed(&written)?;
-                Ok((
-                    Landed {
-                        answers,
-                        released,
-                        changed,
-                        units: written.units,
-                        carried: written.carried,
-                        named: written.named,
-                        late: Box::default(),
-                        switched: written.switched,
-                    },
-                    written.committed,
-                ))
+            let ((mut landed, committed, shown), mut changed) = txn.gathered(|| {
+                txn.atomic(|| {
+                    let mut written = Written::default();
+                    let mut answers = Vec::with_capacity(replies.len());
+                    for reply in replies {
+                        answers.push(Arc::new(txn.page_land(
+                            reply,
+                            session,
+                            now,
+                            &mut written,
+                        )?));
+                    }
+                    txn.page_renamed(&mut written)?;
+                    let released = txn.writes().release(session, now)?;
+                    written.committed.extend(released.committed.iter().cloned());
+                    let shown = txn.page_changed(&written)?;
+                    Ok((
+                        Landed {
+                            answers,
+                            released,
+                            changed: crate::types::Changed::default(),
+                            units: written.units,
+                            carried: written.carried,
+                            named: written.named,
+                            late: Box::default(),
+                            switched: written.switched,
+                        },
+                        written.committed,
+                        shown,
+                    ))
+                })
             })?;
+            changed.show(shown);
+            landed.changed = changed;
             txn.store().observe_commit_results(&committed);
             if !committed.is_empty() {
                 txn.store().observe_clock(Some(session.through.nanos()));
@@ -453,7 +441,7 @@ impl Pages<'_> {
     /// docs/spec/mutations/online.yaml, Woken; docs/spec/queries/watches.yaml, Upgraded
     pub fn dormant(
         &self,
-        rows: &[(&str, &str)],
+        rows: &[DocId],
         live: &dyn Fn(QueryKey) -> bool,
     ) -> Result<Dormant, StorageError> {
         self.store.snapshot(|txn| txn.page_dormant(rows, live))
@@ -471,24 +459,27 @@ impl Pages<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Scope
-    pub fn scoped(&self, query: QueryKey) -> Result<Vec<(String, String)>, StorageError> {
-        self.store.snapshot(|txn| txn.page_scoped(query))
+    pub fn scoped(&self, query: QueryKey) -> Result<Vec<DocId>, StorageError> {
+        self.store.snapshot(|txn| {
+            let rows = txn.page_scoped(query)?;
+            txn.paged(&mut |keys, _| {
+                rows.iter()
+                    .map(|(table, id)| packed(keys, table, id))
+                    .collect()
+            })
+        })
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt
-    pub fn made(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        self.store.snapshot(|txn| {
-            txn.paged(&mut |keys, partition| match packed(keys, table, id) {
-                Ok(doc) => made(keys, partition, doc),
-                Err(_) => Ok(false),
-            })
-        })
+    pub fn made(&self, doc: DocId) -> Result<bool, StorageError> {
+        self.store
+            .snapshot(|txn| txn.paged(&mut |keys, partition| made(keys, partition, doc)))
     }
 
     /// docs/spec/storage/ids.md, Spelled
     pub fn spelled(&self, doc: DocId) -> Result<(String, String), StorageError> {
         self.store
-            .snapshot(|txn| txn.paged(&mut |keys, _| spelled(keys, doc)))
+            .snapshot(|txn| txn.paged(&mut |keys, _| keys.doc_names(doc)))
     }
 }
 
@@ -508,15 +499,12 @@ impl Txn<'_> {
     /// docs/spec/mutations/online.yaml, Woken, Roused; docs/spec/queries/watches.yaml, Upgraded
     fn page_dormant(
         &self,
-        rows: &[(&str, &str)],
+        rows: &[DocId],
         live: &dyn Fn(QueryKey) -> bool,
     ) -> Result<Dormant, StorageError> {
         let mut dormant = Dormant::default();
-        for &(table, id) in rows {
+        for &doc in rows {
             let read = self.paged(&mut |keys, partition| {
-                let Ok(doc) = packed(keys, table, id) else {
-                    return Ok(None);
-                };
                 // docs/spec/sync/pages.yaml, Applied
                 if made(keys, partition, doc)? {
                     return Ok(None);
@@ -532,10 +520,11 @@ impl Txn<'_> {
                     })?;
                 }
                 Some((doc, Lister::Unlisted)) => {
-                    let hosted = matches!(doc.row, value::RowKey::Hosted { .. })
-                        || self
-                            .id_read(table, id)?
-                            .is_some_and(|mapping| mapping.convex_id().is_some());
+                    let hosted = matches!(doc.row, value::RowKey::Hosted { .. }) || {
+                        let (table, id) = self.paged(&mut |keys, _| keys.doc_names(doc))?;
+                        self.id_read(&table, &id)?
+                            .is_some_and(|mapping| mapping.convex_id().is_some())
+                    };
                     if hosted {
                         dormant.unlisted.push(doc);
                     }
@@ -835,7 +824,9 @@ impl Txn<'_> {
         }
         // docs/spec/storage/durability.md, Commit
         if !batch.doc_writes.is_empty() || !batch.deletes.is_empty() {
-            written.committed.push(self.commit(&mut batch, &landing())?);
+            written
+                .committed
+                .push(self.commit_writes(&mut batch, &landing())?);
         }
         self.origin_units_land(&units, &ids)?;
         written.units.extend(units);
@@ -1024,7 +1015,7 @@ impl Txn<'_> {
             return Ok(());
         };
         self.paged(&mut |keys, _| {
-            for row in &renamed.rows {
+            for row in renamed.changed.row_keys() {
                 written
                     .moved
                     .entry(packed(keys, &row.table, &row.document_id)?)
@@ -1079,7 +1070,7 @@ impl Txn<'_> {
                 adopted.bound = BoundIds::Part(kept);
                 written
                     .committed
-                    .push(self.commit(&mut adopted, &landing())?);
+                    .push(self.commit_writes(&mut adopted, &landing())?);
             }
         }
         Ok(())
@@ -1152,7 +1143,9 @@ impl Txn<'_> {
         } else {
             RowChangeOp::Delete
         };
-        written.committed.push(self.commit(&mut batch, &landing())?);
+        written
+            .committed
+            .push(self.commit_writes(&mut batch, &landing())?);
         written.moved.insert(doc, op);
         Ok(())
     }
@@ -1189,7 +1182,7 @@ impl Txn<'_> {
             let shown = before
                 .union(&after)
                 .filter(|doc| switches || !before.contains(*doc))
-                .map(|&doc| spelled(keys, doc))
+                .map(|&doc| keys.doc_names(doc))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok((exited, shown))
         })?;
@@ -1222,7 +1215,7 @@ impl Txn<'_> {
                 if listed {
                     return Ok(None);
                 }
-                spelled(keys, doc).map(Some)
+                keys.doc_names(doc).map(Some)
             })?;
             let Some((table, id)) = named else {
                 continue;
@@ -1253,7 +1246,9 @@ impl Txn<'_> {
                 }],
                 ..WriteBatch::default()
             };
-            written.committed.push(self.commit(&mut batch, &landing())?);
+            written
+                .committed
+                .push(self.commit_writes(&mut batch, &landing())?);
             self.rev_delete_current(&table, &id)?;
             self.origin_units_drop(&table, &id)?;
             if let Some(hosted) = hosted.filter(|hosted| *hosted != id) {
@@ -1303,29 +1298,12 @@ impl Txn<'_> {
     }
 
     /// docs/spec/runtime/kernel.yaml, Recorded
-    fn page_changed(&self, written: &Written) -> Result<Changed, StorageError> {
-        let mut moved = written.moved.clone();
-        self.paged(&mut |keys, _| {
-            for id in &written.files {
-                moved
-                    .entry(packed(keys, "_storage", id)?)
-                    .or_insert(RowChangeOp::Write);
-            }
-            Ok(())
-        })?;
-        let mut changed = Changed::default();
-        for (doc, op) in moved {
-            if !changed.tables.contains(&doc.table) {
-                changed.tables.push(doc.table);
-            }
-            changed.rows.push(RunChange {
-                op,
-                doc,
-                row: None,
-                fields: None,
-            });
+    fn page_changed(&self, written: &Written) -> Result<Vec<Shown>, StorageError> {
+        {
+            let mut changed = self.changed.borrow_mut();
+            written.files.iter().for_each(|id| changed.file(id));
         }
-        Ok(changed)
+        self.shown(written.moved.iter().map(|(&doc, &op)| (doc, op)))
     }
 
     /// docs/spec/sync/peers.yaml, Scope; docs/spec/storage/ids.md, Bound
@@ -1337,7 +1315,7 @@ impl Txn<'_> {
             page.body
                 .docs()
                 .iter()
-                .map(|member| spelled(keys, member.doc))
+                .map(|member| keys.doc_names(member.doc))
                 .collect::<Result<Vec<_>, StorageError>>()
         })?;
         let mut rows = Vec::with_capacity(named.len());
@@ -1372,7 +1350,7 @@ impl Txn<'_> {
                 .body
                 .docs()
                 .iter()
-                .map(|member| spelled(keys, member.doc))
+                .map(|member| keys.doc_names(member.doc))
                 .collect::<Result<Vec<_>, StorageError>>()?;
             Ok(Some((page, named)))
         })?;
@@ -1406,7 +1384,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let told = self
             .driver
-            .keys(&mut |keys| keys.files_told(&identity, &part(query), None))?;
+            .keys(&mut |keys| keys.files_told(&identity, &part(query)))?;
         drop(identity);
         let mut files = Vec::new();
         for (hosted, file) in told {

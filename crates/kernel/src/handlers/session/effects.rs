@@ -130,12 +130,8 @@ impl Session<'_, '_> {
         {
             return Err(invalid("A mutation cannot cancel itself"));
         }
-        let job = self
-            .env
-            .store
-            .id()
-            .resolve(JOBS, aim.row)
-            .map_err(authored)?;
+        let store = self.env.store;
+        let job = store.ids().resolve(JOBS, aim.row).map_err(authored)?;
         self.state.meter.point(JOBS, job.id()).map_err(authored)?;
         let completion = JobCompletion {
             job_id: aim.id.to_owned(),
@@ -177,13 +173,14 @@ impl Session<'_, '_> {
     /// docs/spec/runtime/dispatch.yaml, Located, Fetched
     fn local_file(&self, storage_id: &str) -> Result<String, Fault> {
         Ok(match value::RowId::decode(storage_id) {
-            Some(id) => self
-                .env
-                .store
-                .id()
-                .resolve("_storage", id)
-                .map_err(authored)
-                .map(Locus::into_id)?,
+            Some(id) => {
+                let store = self.env.store;
+                store
+                    .ids()
+                    .resolve("_storage", id)
+                    .map_err(authored)
+                    .map(Locus::into_id)?
+            }
             None => storage_id.to_owned(),
         })
     }
@@ -207,7 +204,7 @@ impl Session<'_, '_> {
         if self.deleted(&local) {
             return Ok(None);
         }
-        let metadata = self.env.store.file().read(&local).map_err(authored)?;
+        let metadata = self.env.store.files().read(&local).map_err(authored)?;
         if metadata.is_none() {
             self.unfiled(&local, storage_id)?;
         }
@@ -311,7 +308,7 @@ impl Session<'_, '_> {
         let local = self.local_file(storage_id)?;
         self.state.meter.point(FILES, &local).map_err(authored)?;
         let deleted = self.deleted(&local);
-        let held = self.env.store.file().read(&local).map_err(authored)?;
+        let held = self.env.store.files().read(&local).map_err(authored)?;
         if deleted || held.is_none() {
             self.unfiled(&local, storage_id)?;
             return Err(unfound(storage_id));
@@ -408,7 +405,7 @@ impl Session<'_, '_> {
             }));
         }
         let local = self.local_file(storage_id)?;
-        match self.env.store.file().read(&local).map_err(authored)? {
+        match self.env.store.files().read(&local).map_err(authored)? {
             Some(metadata) if metadata.held() => file_chunk(self.env.store, &metadata, index),
             _ => Ok(Value::Null),
         }
@@ -448,7 +445,7 @@ pub(crate) fn file_blob(
     metadata: &FileMetadata,
 ) -> Result<Value, Fault> {
     Ok(
-        match store.file().body(&metadata.sha256).map_err(authored)? {
+        match store.files().body(&metadata.sha256).map_err(authored)? {
             Some(body) => blob(body.size, metadata.content_type.clone()),
             None => Value::Null,
         },
@@ -461,7 +458,7 @@ pub(crate) fn file_chunk(
     metadata: &FileMetadata,
     index: usize,
 ) -> Result<Value, Fault> {
-    let Some(body) = store.file().body(&metadata.sha256).map_err(authored)? else {
+    let Some(body) = store.files().body(&metadata.sha256).map_err(authored)? else {
         return Ok(Value::Null);
     };
     let Ok(index) = u32::try_from(index) else {
@@ -470,7 +467,7 @@ pub(crate) fn file_chunk(
     let mut bytes = Vec::with_capacity(body.chunk);
     Ok(
         if store
-            .file()
+            .files()
             .read_chunk(body.content, index, &mut bytes, &mut |_, _| {})
             .map_err(authored)?
         {
@@ -500,7 +497,7 @@ pub(crate) fn gone(
     let Some(row) = row else {
         return Ok(false);
     };
-    let mapping = store.id().mapping("_storage", row).map_err(authored)?;
+    let mapping = store.ids().mapping("_storage", row).map_err(authored)?;
     Ok(mapping.is_some_and(|map| matches!(map.mapping, storage::IdMappingContent::Deleted { .. })))
 }
 
@@ -554,7 +551,7 @@ fn export(
     metadata: &FileMetadata,
     opening: Option<crate::sealer::Plain>,
 ) -> Result<bool, Fault> {
-    let Some(body) = store.file().body(&metadata.sha256).map_err(authored)? else {
+    let Some(body) = store.files().body(&metadata.sha256).map_err(authored)? else {
         return Ok(false);
     };
     std::fs::create_dir_all(directory).map_err(|error| unexported(&error))?;
@@ -572,7 +569,7 @@ fn export(
             &mut |index, out| {
                 out.resize(storage::CHUNK_ROOM, 0);
                 store
-                    .file()
+                    .files()
                     .read_chunk(body.content, index, out, &mut |_, _| {})
             },
         )

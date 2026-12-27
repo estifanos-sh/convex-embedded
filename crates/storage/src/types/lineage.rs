@@ -1,3 +1,5 @@
+//! docs/spec/fields/lineage.yaml, Packed
+
 use value::{Hasher, Minted, Reader, Refusal, Writer};
 
 use crate::keyspace::hosted::Hosted;
@@ -16,30 +18,27 @@ struct Block {
     entries: Box<[[[u8; ID]; 2]]>,
 }
 
+impl Block {
+    fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let table = input.text()?.into();
+        let number = input.u32()?;
+        let entries = input.list(&mut |input| Ok([input.array()?, input.array()?]))?;
+        if !entries.is_sorted_by(|[a, _], [b, _]| a < b) {
+            return Err(input.refusal_at(input.at(), "pairs in hosted order"));
+        }
+        Ok(Self {
+            table,
+            number,
+            entries: entries.into(),
+        })
+    }
+}
+
 impl Packed {
     /// docs/spec/fields/lineage.yaml, Packed
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let count = input.count()?;
-        let mut blocks = input.reserve(count);
-        for _ in 0..count {
-            let table = input.text()?.into();
-            let number = input.u32()?;
-            let count = input.count()?;
-            let mut entries = input.reserve(count);
-            for _ in 0..count {
-                entries.push([input.array()?, input.array()?]);
-            }
-            let at = input.at();
-            if !entries.is_sorted_by(|[a, _], [b, _]| a < b) {
-                return Err(input.refusal_at(at, "pairs in hosted order"));
-            }
-            blocks.push(Block {
-                table,
-                number,
-                entries: entries.into(),
-            });
-        }
+        let mut blocks = input.list(&mut Block::decode)?;
         let at = input.at();
         blocks.sort_unstable_by_key(|block| block.number);
         if !blocks.is_sorted_by(|a, b| a.number < b.number) {

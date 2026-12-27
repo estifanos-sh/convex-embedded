@@ -57,7 +57,7 @@ impl Open {
         if !turn.life.is_open() {
             return Ok(());
         }
-        turn.stored(&mut |store| store.outbox().keep())?;
+        turn.stored(&mut |store| store.lifecycle().outbox().keep())?;
         self.release_landings(turn, false);
         self.end_instance(turn, true);
         Ok(())
@@ -226,7 +226,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Freed
     pub fn close(&mut self, now: Time) -> Result<(), StorageError> {
-        self.open.store.clock().write(now);
+        self.open.store.lifecycle().clock(now);
         if !matches!(self.life, Life::Closed { .. }) {
             self.lend(now, Open::closes);
         }
@@ -276,7 +276,7 @@ impl Core {
 pub(crate) fn maintain(step: &storage::Step<'_>) -> Result<Step, StorageError> {
     #[cfg(feature = "counters")]
     let _phase = storage::Phase::enter("store maintenance");
-    let maintenance = step.maintenance();
+    let maintenance = step.lifecycle().maintenance();
     if maintenance.fenced() {
         return Ok(IDLE);
     }

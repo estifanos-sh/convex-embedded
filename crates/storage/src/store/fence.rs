@@ -1,11 +1,9 @@
 use crate::store::StorageError;
-use crate::store::receivers::scoped;
+use crate::store::receivers::{Lifecycle, Stepped};
 
-scoped! { Fence }
-
-impl Fence<'_> {
+impl Lifecycle<'_, Stepped> {
     /// docs/spec/storage/durability.md, Leader
-    pub fn write(&self, floor: Option<&str>) -> Result<String, StorageError> {
+    pub fn floor(&self, floor: Option<&str>) -> Result<String, StorageError> {
         let floor = floor
             .map(|floor| {
                 floor.parse::<i64>().map_err(|_| {

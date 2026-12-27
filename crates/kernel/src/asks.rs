@@ -93,8 +93,8 @@ impl Open {
                         Err(turn.life.refused())
                     } else {
                         turn.stored(&mut |store| {
-                            let fence = store.fence().write(floor.as_deref())?;
-                            Ok((fence, store.mutation().receipt().owners()?))
+                            let fence = store.lifecycle().floor(floor.as_deref())?;
+                            Ok((fence, store.writes().receipt().owners()?))
                         })
                     }
                     .map(|(fence, owners)| {
@@ -112,12 +112,12 @@ impl Open {
                         let anchors = self.peers.cleared();
                         turn.stored(&mut |store| store.identity().clear(&anchors))
                     }
-                    .map(|queued| {
+                    .map(|()| {
                         self.schedule.cleared();
                         let rereads = self.watches.cleared();
                         self.tally.reread(rereads);
                         self.restart();
-                        turn.out.cleared(queued);
+                        turn.out.cleared(false);
                         self.carry(turn);
                         CoreAnswer::Done
                     }),
@@ -151,9 +151,9 @@ impl Open {
         let copying = self.copying(turn.life);
         turn.stored(&mut |store| {
             if !copying {
-                store.mutation().receipt().flush()?;
+                store.writes().receipt().flush()?;
             }
-            store.replica().edge()
+            store.identity().edge()
         })
     }
 }
@@ -161,7 +161,7 @@ impl Open {
 impl Turn<'_> {
     /// docs/spec/storage/maintenance.md, Called; docs/spec/runtime/calls.yaml, Visible
     pub(crate) fn hidden(&mut self) {
-        if let Err(error) = self.stored(&mut |store| store.maintenance().hidden()) {
+        if let Err(error) = self.stored(&mut |store| store.lifecycle().hidden()) {
             self.out.effect(&CoreEffect::Trace {
                 span: "store.hidden".to_owned(),
                 failure: Failure::from(error),

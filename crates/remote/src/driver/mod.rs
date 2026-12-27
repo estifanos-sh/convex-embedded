@@ -1123,7 +1123,7 @@ impl Driver {
                 return self
                     .session
                     .store
-                    .step(Partition, |store| Ok(store.replica().keyed(key)?));
+                    .step(Partition, |store| Ok(store.identity().keyed(key)?));
             }
         };
         match input {
@@ -1485,7 +1485,7 @@ impl Driver {
         let session = &self.session;
         let replica = crate::push::ReplicaId::held(forwarding.replica)?;
         let next = session.store.step(Partition, |store| {
-            let outbox = store.outbox();
+            let outbox = store.lifecycle().outbox();
             Ok(outbox.next(&forwarding.mutation, forwarding.replica)?)
         })?;
         // docs/spec/sync/push.yaml, Sent

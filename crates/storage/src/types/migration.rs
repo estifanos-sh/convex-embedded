@@ -1,5 +1,6 @@
+use std::sync::LazyLock;
+
 use crate::error::StorageError;
-use crate::guarded::Guarded;
 use crate::keyspace::record::{Record, Values};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,16 +39,12 @@ impl OriginKind {
     }
 
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
-        match value {
-            14 => Ok(Self::RoomRow),
-            17 => Ok(Self::QueuedRuntimes),
-            20 => Ok(Self::PushFrames),
-            26 => Ok(Self::PushRooms),
-            _ => Err(StorageError::corrupt(
-                "an origin record",
-                format!("unknown kind {value}"),
-            )),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|kind| *kind as i64 == value)
+            .ok_or_else(|| {
+                StorageError::corrupt("an origin record", format!("unknown kind {value}"))
+            })
     }
 }
 
@@ -139,27 +136,16 @@ struct Layout {
     origin_writer: String,
 }
 
-impl Layout {
-    fn current() -> &'static Self {
-        static CURRENT: Guarded<Option<&'static Layout>> = Guarded::new(None);
-        let mut current = CURRENT.lock();
-        if let Some(layout) = *current {
-            return layout;
-        }
-        let layout: &'static Self = Box::leak(Box::new(Self {
-            bootstrap: manifest_hash(&crate::keyspace::bootstrap::manifest()),
-            generation: manifest_hash(&crate::keyspace::table::Table::generation_manifest()),
-            origin_writer: manifest_hash(&origin_writer_manifest()),
-        }));
-        *current = Some(layout);
-        layout
-    }
-}
+static LAYOUT: LazyLock<Layout> = LazyLock::new(|| Layout {
+    bootstrap: manifest_hash(&crate::keyspace::bootstrap::manifest()),
+    generation: manifest_hash(&crate::keyspace::table::Table::generation_manifest()),
+    origin_writer: manifest_hash(&ORIGIN_WRITERS.map(str::to_owned)),
+});
 
 impl StoreContract {
     #[must_use]
     pub(crate) fn for_schema(schema: &super::StoreSchema) -> Self {
-        let layout = Layout::current();
+        let layout = &*LAYOUT;
         Self {
             app_schema_hash: schema.hash.clone(),
             bootstrap_layout_hash: layout.bootstrap.clone(),
@@ -170,18 +156,10 @@ impl StoreContract {
 
     #[must_use]
     pub(crate) fn has_exact_current_layout(&self) -> bool {
-        let layout = Layout::current();
+        let layout = &*LAYOUT;
         self.bootstrap_layout_hash == layout.bootstrap
             && self.generation_layout_hash == layout.generation
             && self.origin_writer_hash == layout.origin_writer
-    }
-
-    #[must_use]
-    pub(crate) fn has_same_candidate_identity(&self, other: &Self) -> bool {
-        self.app_schema_hash == other.app_schema_hash
-            && self.bootstrap_layout_hash == other.bootstrap_layout_hash
-            && self.generation_layout_hash == other.generation_layout_hash
-            && self.origin_writer_hash == other.origin_writer_hash
     }
 }
 
@@ -200,34 +178,13 @@ pub struct MigrationStep {
     pub records: usize,
 }
 
-fn origin_structural_encoding(kind: OriginKind) -> &'static str {
-    match kind {
-        OriginKind::RoomRow => "room-row-record",
-        OriginKind::QueuedRuntimes => "queued-runtimes-record",
-        OriginKind::PushFrames => "push-frames-record",
-        OriginKind::PushRooms => "push-rooms-record",
-    }
-}
-
-fn origin_writer_manifest() -> Vec<String> {
-    OriginKind::ALL
-        .into_iter()
-        .map(|kind| {
-            format!(
-                "{}={}:{}",
-                kind as i64,
-                origin_structural_encoding(kind),
-                if kind.pushed() {
-                    "push"
-                } else if kind.roomed() {
-                    "room"
-                } else {
-                    "kind"
-                }
-            )
-        })
-        .collect()
-}
+/// docs/spec/storage/layout.md, `OriginLog`
+const ORIGIN_WRITERS: [&str; 4] = [
+    "14=room-row-record:kind",
+    "17=queued-runtimes-record:kind",
+    "20=push-frames-record:room",
+    "26=push-rooms-record:push",
+];
 
 fn manifest_hash(entries: &[String]) -> String {
     let mut record = Record::default().int(i64::try_from(entries.len()).unwrap_or(i64::MAX));

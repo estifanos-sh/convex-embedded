@@ -1,56 +1,8 @@
+use value::Value;
+
 use crate::keyspace::bootstrap::{DEPLOYMENT_KEY, EPOCH_KEY};
 use crate::store::StorageError;
-use crate::store::receivers::scoped;
-
-scoped! { Deployment }
-
-impl Deployment<'_> {
-    pub fn read(&self) -> Result<Option<value::Value>, StorageError> {
-        self.store.snapshot(|txn| {
-            txn.bootstrap_read(DEPLOYMENT_KEY)?
-                .map(|bytes| {
-                    value::Value::decode(&bytes).map_err(|error| {
-                        StorageError::corrupt(
-                            "a deployment record",
-                            format!("the deployment's metadata is corrupt: {error}"),
-                        )
-                    })
-                })
-                .transpose()
-        })
-    }
-
-    pub fn write(&self, metadata: &value::Value) -> Result<(), StorageError> {
-        let bytes = metadata.encode();
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                if txn.bootstrap_read(DEPLOYMENT_KEY)?.as_deref() != Some(bytes.as_slice()) {
-                    txn.write_bootstrap(DEPLOYMENT_KEY, &bytes)?;
-                }
-                Ok(())
-            })
-        })
-    }
-
-    /// docs/spec/sync/reset.md, Epoch
-    pub fn epoch(&self) -> Result<Option<Epoch>, StorageError> {
-        self.store
-            .snapshot(|txn| txn.bootstrap_kept(EPOCH_KEY, Epoch::decode))
-    }
-
-    pub fn epoch_write(&self, epoch: &Epoch) -> Result<(), StorageError> {
-        let bytes = epoch.encode();
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                if txn.bootstrap_kept(EPOCH_KEY, |held| Ok(held == bytes.as_slice()))? != Some(true)
-                {
-                    txn.write_bootstrap(EPOCH_KEY, &bytes)?;
-                }
-                Ok(())
-            })
-        })
-    }
-}
+use crate::store::receivers::{Identity, Stepped};
 
 /// docs/spec/sync/reset.md, Epoch
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,27 +15,63 @@ impl Epoch {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            Self::Before => value::Value::Null,
-            Self::Named(id) => value::Value::String(id.clone()),
+            Self::Before => Value::Null,
+            Self::Named(id) => Value::String(id.clone()),
         }
         .encode()
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
-        match value::Value::decode(bytes) {
-            Ok(value::Value::Null) => Ok(Self::Before),
-            Ok(value::Value::String(id)) => Ok(Self::Named(id)),
-            _ => Err(corrupt_epoch()),
+        match Value::decode(bytes) {
+            Ok(Value::Null) => Ok(Self::Before),
+            Ok(Value::String(id)) => Ok(Self::Named(id)),
+            _ => Err(corrupt("the deployment's epoch is corrupt".to_owned())),
         }
+    }
+}
+
+impl Identity<'_, Stepped> {
+    pub fn deployment(&self) -> Result<Option<Value>, StorageError> {
+        self.store.snapshot(|txn| {
+            txn.bootstrap_read(DEPLOYMENT_KEY)?
+                .map(|bytes| {
+                    Value::decode(&bytes).map_err(|error| {
+                        corrupt(format!("the deployment's metadata is corrupt: {error}"))
+                    })
+                })
+                .transpose()
+        })
+    }
+
+    pub fn deployed(&self, metadata: &Value) -> Result<(), StorageError> {
+        self.keep(DEPLOYMENT_KEY, &metadata.encode())
+    }
+
+    /// docs/spec/sync/reset.md, Epoch
+    pub fn epoch(&self) -> Result<Option<Epoch>, StorageError> {
+        self.store
+            .snapshot(|txn| txn.bootstrap_kept(EPOCH_KEY, Epoch::decode))
+    }
+
+    pub fn epoch_write(&self, epoch: &Epoch) -> Result<(), StorageError> {
+        self.keep(EPOCH_KEY, &epoch.encode())
+    }
+
+    fn keep(&self, key: &str, bytes: &[u8]) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                if txn.bootstrap_kept(key, |held| Ok(held == bytes))? != Some(true) {
+                    txn.write_bootstrap(key, bytes)?;
+                }
+                Ok(())
+            })
+        })
     }
 }
 
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn corrupt_epoch() -> StorageError {
-    StorageError::corrupt(
-        "a deployment record",
-        "the deployment's epoch is corrupt".to_owned(),
-    )
+fn corrupt(what: String) -> StorageError {
+    StorageError::corrupt("a deployment record", what)
 }

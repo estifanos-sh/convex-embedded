@@ -8,7 +8,7 @@ use value::QueryKey;
 
 use crate::keyspace::codec::Field as _;
 use crate::keyspace::pages::{Pages, PagesByDoc};
-use crate::store::pages::{packed, spelled};
+use crate::store::pages::packed;
 
 impl Txn<'_> {
     /// docs/spec/sync/pages.yaml, Closed
@@ -20,7 +20,7 @@ impl Txn<'_> {
             page.body
                 .docs()
                 .iter()
-                .map(|member| spelled(keys, member.doc))
+                .map(|member| keys.doc_names(member.doc))
                 .collect()
         })?;
         let mut names = Vec::new();

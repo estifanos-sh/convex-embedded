@@ -92,7 +92,7 @@ impl Txn<'_> {
         {
             None
         } else {
-            Some(self.commit(
+            Some(self.commit_writes(
                 &mut batch,
                 &CommitOptions {
                     source: CommitSource::Remote,

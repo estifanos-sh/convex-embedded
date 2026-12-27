@@ -217,7 +217,11 @@ impl EmbeddedStore {
         {
             let state = IdentityState::decode(&state)
                 .map_err(|error| StorageError::corrupt("identity state", error.to_string()))?;
-            crate::store::identity::Identity { store: self }.write(
+            crate::store::receivers::Identity {
+                store: self,
+                at: std::marker::PhantomData,
+            }
+            .write(
                 &state.identity_key,
                 state.identity.as_ref(),
                 state.user.as_deref(),
@@ -262,7 +266,7 @@ impl EmbeddedStore {
             }
             // docs/spec/storage/durability.md, Marker
             let disarmed = if durable && txn.driver.committing() {
-                txn.atomic(|| txn.replica_disarm()).map(|_| ())
+                txn.atomic(|| txn.replica_disarm())
             } else {
                 Ok(())
             };
@@ -798,6 +802,7 @@ impl Txn<'_> {
     /// docs/spec/storage/durability.md, Cached
     pub(super) fn rolled_back(&self) {
         self.filed.take();
+        self.changed.take();
         self.store().rowed.write(None);
         self.store().printed.lock().clear();
         self.store().held.lock().undo(None);

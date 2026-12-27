@@ -440,7 +440,7 @@ impl Txn<'_> {
         }
         let mut batch = self.rev_carded(places, &moved, now_ms)?;
         batch.doc_writes.append(&mut doc_writes);
-        self.commit(
+        self.commit_writes(
             &mut batch,
             &CommitOptions {
                 source: CommitSource::Remote,
@@ -507,7 +507,7 @@ impl Txn<'_> {
             now_ms,
         )?);
         // docs/spec/errors/codes.yaml, Settled
-        self.commit(
+        self.commit_writes(
             &mut batch,
             &CommitOptions {
                 source: CommitSource::Remote,
@@ -813,7 +813,7 @@ impl Txn<'_> {
         if batch.doc_writes.is_empty() && batch.deletes.is_empty() {
             return Ok(None);
         }
-        self.commit(
+        self.commit_writes(
             &mut batch,
             &CommitOptions {
                 source: CommitSource::Remote,
@@ -1070,7 +1070,7 @@ impl Txn<'_> {
             return Ok(None);
         }
         deletes.sort_by(|a, b| a.id.cmp(&b.id));
-        let commit = self.commit(
+        let commit = self.commit_writes(
             &mut WriteBatch {
                 deletes,
                 ..WriteBatch::default()

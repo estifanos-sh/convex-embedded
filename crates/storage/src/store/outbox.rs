@@ -18,7 +18,7 @@ use crate::store::{
 };
 use crate::types::REVISIONS;
 use crate::types::write::Uncommitted;
-use crate::types::{CommitChanges, CommitPush, Forwarded, OriginKind, TablePlacement, Under};
+use crate::types::{CommitPush, Forwarded, OriginKind, TablePlacement, Under};
 use value::Value;
 
 scoped! {
@@ -172,6 +172,70 @@ impl Batch {
 }
 
 impl Outbox<'_> {
+    /// docs/spec/storage/outbox.md, Frame, Records, Coded
+    #[cfg(feature = "counters")]
+    pub fn outbox_anatomy(&self) -> Result<crate::outbox::Anatomy, StorageError> {
+        self.store
+            .driver
+            .outbox_read(&mut crate::outbox::Outbox::anatomy)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Called
+    #[cfg(feature = "counters")]
+    pub fn called_in(
+        &self,
+        identity: &str,
+        mutation_id: &str,
+        path: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        self.store.read(|txn| {
+            let standing = txn.identity_key.read();
+            txn.identity_key.write(identity.into());
+            let held = txn.rev_called_args(mutation_id, path);
+            txn.identity_key.write(standing);
+            held
+        })
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Refused
+    #[cfg(feature = "counters")]
+    pub fn refused_all(&self) -> Result<Vec<value::Value>, StorageError> {
+        self.store.read(crate::store::revision::refused_all)
+    }
+
+    /// docs/spec/storage/outbox.md, Live, Coded
+    #[cfg(feature = "counters")]
+    pub fn outbox_calls(
+        &self,
+        visit: &mut dyn FnMut(crate::outbox::Queued),
+    ) -> Result<(), StorageError> {
+        self.store
+            .driver
+            .outbox_read(&mut |outbox| outbox.calls(visit))
+    }
+
+    /// docs/spec/storage/outbox.md, Live
+    #[cfg(feature = "counters")]
+    pub fn outbox_watch(&self) {
+        self.store
+            .driver
+            .outbox_read(&mut crate::outbox::Outbox::watch);
+    }
+
+    /// docs/spec/storage/outbox.md, Live
+    #[cfg(feature = "counters")]
+    pub fn outbox_drained(&self) -> Option<crate::outbox::Changed> {
+        self.store
+            .driver
+            .outbox_read(&mut crate::outbox::Outbox::drained)
+    }
+
+    /// docs/spec/storage/outbox.md, Live, Renames
+    #[cfg(feature = "counters")]
+    pub fn outbox_call(&self, id: &str) -> Result<Option<crate::outbox::Queued>, StorageError> {
+        self.store.driver.outbox_read(&mut |outbox| outbox.call(id))
+    }
+
     /// docs/spec/storage/outbox.md, Kept
     pub fn keep(&self) -> Result<usize, StorageError> {
         self.store
@@ -582,7 +646,6 @@ impl Outbox<'_> {
                         under,
                         replica: None,
                     }),
-                    changes: CommitChanges::Omit,
                     kept: crate::types::CommitKept::Carried,
                     commit_ts: false,
                     mutation_result_commit_ts: false,
@@ -709,7 +772,7 @@ impl Txn<'_> {
                 (refused.code(), &refused.failure(crate::Quotes::Coded)),
                 false,
             )?;
-            rows.extend(kept.rows);
+            rows.extend(kept.changed.row_keys());
             self.writes().uncommitted_remove(identity, &call.id)?;
             // docs/spec/storage/migration.md, Policy
             let Some(&seq) = entries.get(&call.id) else {
@@ -1351,7 +1414,7 @@ impl Txn<'_> {
                 (remote, CommitSource::Remote),
             ] {
                 if !batch.doc_writes.is_empty() {
-                    self.commit(
+                    self.commit_writes(
                         &mut batch,
                         &CommitOptions {
                             source,

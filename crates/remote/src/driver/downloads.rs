@@ -110,7 +110,7 @@ impl Downloads {
         session.ops.abandon(get.op);
         let stage = get.stage;
         session.store.step(Partition, move |store| {
-            store.stage().discard(stage);
+            store.lifecycle().discard(stage);
             Ok(())
         })
     }
@@ -174,7 +174,7 @@ impl Downloads {
             let next = session
                 .store
                 .step(Partition, |store| {
-                    Ok(store.download().page(after.as_deref(), 1)?)
+                    Ok(store.files().downloads(after.as_deref(), 1)?)
                 })?
                 .pop();
             let Some(download) = next else {
@@ -185,16 +185,16 @@ impl Downloads {
                 };
                 return Ok(());
             };
-            if session.store.step(Partition, |store| {
-                Ok(store.download().install(&download, None)?)
+            if let Some(installed) = session.store.step(Partition, |store| {
+                Ok(store.files().install(&download, None)?)
             })? {
-                *after = Some(download.local_storage_id.clone());
-                tick.stored(vec![download.local_storage_id]);
+                *after = Some(installed.clone());
+                tick.stored(vec![installed]);
                 continue;
             }
             let opened = session
                 .store
-                .step(Partition, |store| Ok(store.stage().open()?))?;
+                .step(Partition, |store| Ok(store.lifecycle().stage()?))?;
             let stage = opened.stage;
             let op = session.ops.issue(Host::Fetch { stage })?;
             session.effects.push(Effect::Download {
@@ -222,18 +222,20 @@ impl Downloads {
         let download = &get.download;
         if !succeeded {
             session.store.step(Partition, move |store| {
-                store.stage().discard(stage);
+                store.lifecycle().discard(stage);
                 Ok(())
             })?;
             return Ok(None);
         }
         session.store.step(Partition, move |store| {
-            let (sha256, size) = store.stage().digest(stage)?;
+            let (sha256, size) = store.lifecycle().digest(stage)?;
             if sha256 != download.sha256 || i64::try_from(size).ok() != Some(download.size) {
-                store.stage().discard(stage);
+                store.lifecycle().discard(stage);
                 return Ok(None);
             }
-            Ok(Some(store.download().install(download, Some(stage))?))
+            Ok(Some(
+                store.files().install(download, Some(stage))?.is_some(),
+            ))
         })
     }
 }

@@ -20,11 +20,37 @@ pub(super) struct Stages {
     open: FxHashMap<u64, Stage>,
 }
 
-impl Txn<'_> {
-    pub(crate) const fn chunk_bytes() -> usize {
-        CHUNK
+impl Stage {
+    fn record(&mut self, arenas: &Arenas, chunk: &[u8]) -> Result<(), lsm::Error> {
+        self.runs.push(arenas.append(self.arena, chunk)?);
+        Ok(())
     }
 
+    fn append(&mut self, arenas: &Arenas, piece: &[u8]) -> Result<(), lsm::Error> {
+        let open = (CHUNK - self.tail.len()) % CHUNK;
+        let (topped, rest) = piece.split_at(open.min(piece.len()));
+        self.tail.extend_from_slice(topped);
+        if self.tail.len() == CHUNK {
+            self.flush(arenas)?;
+        }
+        let (whole, part) = rest.as_chunks::<CHUNK>();
+        for chunk in whole {
+            self.record(arenas, chunk)?;
+        }
+        self.tail.extend_from_slice(part);
+        Ok(())
+    }
+
+    fn flush(&mut self, arenas: &Arenas) -> Result<(), lsm::Error> {
+        if !self.tail.is_empty() {
+            self.runs.push(arenas.append(self.arena, &self.tail)?);
+            self.tail.clear();
+        }
+        Ok(())
+    }
+}
+
+impl Txn<'_> {
     /// docs/spec/files/storage.yaml, Transfer
     pub(crate) fn stage_open(&self) -> Result<u64, StorageError> {
         let arena = self.driver.keys(&mut |keys| keys.tally_read())?.active;
@@ -44,34 +70,14 @@ impl Txn<'_> {
         Ok(handle)
     }
 
-    pub(crate) fn stage_append(&self, handle: u64, mut piece: &[u8]) -> Result<(), StorageError> {
-        let arenas = self.driver.arenas();
+    pub(crate) fn stage_append(&self, handle: u64, piece: &[u8]) -> Result<(), StorageError> {
         let mut stages = self.store().stages.lock();
         let stage = stages.open.get_mut(&handle).ok_or(StorageError::Ended)?;
         stage.hash.fixed(piece);
         stage.size += piece.len() as u64;
-        while !piece.is_empty() {
-            if stage.tail.is_empty() && piece.len() >= CHUNK {
-                let (whole, rest) = piece.split_at(CHUNK);
-                let at = arenas
-                    .append(stage.arena, whole)
-                    .map_err(|error| self.driver.failed(error))?;
-                stage.runs.push(at);
-                piece = rest;
-                continue;
-            }
-            let taken = (CHUNK - stage.tail.len()).min(piece.len());
-            stage.tail.extend_from_slice(&piece[..taken]);
-            piece = &piece[taken..];
-            if stage.tail.len() == CHUNK {
-                let at = arenas
-                    .append(stage.arena, &stage.tail)
-                    .map_err(|error| self.driver.failed(error))?;
-                stage.runs.push(at);
-                stage.tail.clear();
-            }
-        }
-        Ok(())
+        stage
+            .append(self.driver.arenas(), piece)
+            .map_err(|error| self.driver.failed(error))
     }
 
     pub(crate) fn stage_discard(&self, handle: u64) {
@@ -91,13 +97,10 @@ impl Txn<'_> {
         let arenas = self.driver.arenas();
         let mut stages = self.store().stages.lock();
         let stage = stages.open.get_mut(&handle).ok_or(StorageError::Ended)?;
-        if !stage.tail.is_empty() {
-            let at = arenas
-                .append(stage.arena, &stage.tail)
-                .map_err(|error| self.driver.failed(error))?;
-            stage.runs.push(at);
-            stage.tail = Vec::new();
-        }
+        stage
+            .flush(arenas)
+            .map_err(|error| self.driver.failed(error))?;
+        stage.tail = Vec::new();
         let sha256 = stage.hash.clone().finish();
         let (size, arena) = (stage.size, stage.arena);
         let fresh = self.driver.keys(&mut |keys| {
@@ -151,11 +154,10 @@ impl Txn<'_> {
         let held = self
             .driver
             .keys(&mut |keys| keys.hold_read(generation, identity, storage_id))?;
-        match held {
-            Some(held) if held == *sha256 => return Ok(()),
-            Some(_) => self.file_release(generation, identity, storage_id)?,
-            None => {}
+        if held == Some(*sha256) {
+            return Ok(());
         }
+        self.file_release(generation, identity, storage_id)?;
         self.driver.keys(&mut |keys| {
             let mut content = keys.content_read(sha256)?.ok_or_else(|| {
                 StorageError::corrupt(
@@ -235,14 +237,13 @@ impl Txn<'_> {
     }
 
     pub(crate) fn holds_release_identity(&self, identity: &str) -> Result<(), StorageError> {
-        let budget = lsm::STEP;
         let generations = self.driver.keys(&mut |keys| keys.hold_generations())?;
         for generation in generations {
             let mut after: Option<String> = None;
             loop {
                 let page = self.driver.keys(&mut |keys| {
                     let from = after.as_deref().map(|storage_id| (identity, storage_id));
-                    keys.holds_page(generation, Some(identity), from, budget)
+                    keys.holds_page(generation, Some(identity), from, lsm::STEP)
                 })?;
                 let Some((_, last)) = page.last() else {
                     break;
@@ -283,11 +284,21 @@ impl Txn<'_> {
         loop {
             let tally = self.driver.keys(&mut |keys| keys.tally_read())?;
             let go = match phase {
+                Phase::Sealed { .. } if work >= budget => false,
                 Phase::Sealed {
-                    moving: Some(_), ..
-                } => work < budget && self.clean_copy(phase, tally, &mut work)?,
+                    after,
+                    moving: Some(moving),
+                } => {
+                    if self.clean_copy(after, moving, tally.active, &mut work)? {
+                        *phase = Phase::Sealed {
+                            after: *after,
+                            moving: None,
+                        };
+                    }
+                    true
+                }
                 Phase::Sealed { moving: None, .. } => {
-                    work < budget && self.clean_next(phase, tally, budget, &mut work)?
+                    self.clean_next(phase, tally, budget, &mut work)?
                 }
                 Phase::Rest => self.clean_look(phase, tally)?,
             };
@@ -297,46 +308,36 @@ impl Txn<'_> {
         }
     }
 
+    /// docs/spec/storage/arenas.md, Stages
     fn clean_copy(
         &self,
-        phase: &mut Phase,
-        tally: Tally,
+        after: &mut u64,
+        moving: &mut Relocation,
+        active: u8,
         work: &mut u64,
     ) -> Result<bool, StorageError> {
-        let Phase::Sealed { after, moving } = phase else {
-            return Ok(false);
-        };
-        let Some(Relocation {
+        let Relocation {
             stage,
             content,
             body,
             runs,
-        }) = moving
-        else {
-            return Ok(false);
-        };
+        } = moving;
         let arenas = self.driver.arenas();
         let failed = |error| self.driver.failed(error);
         let copied = runs.count();
-        if u64::from(copied) < body.size.div_ceil(CHUNK as u64) {
+        if let Some(at) = body.runs.at(copied) {
             let len = Arenas::chunk(body.size, copied);
-            let at = body.runs.at(copied).ok_or_else(|| {
-                StorageError::corrupt(
-                    "a file body",
-                    "it names fewer records than its size".to_owned(),
-                )
-            })?;
             let mut appended = None;
             arenas
                 .read(body.arena, at, len, &mut |payload| {
-                    appended = Some(arenas.append(tally.active, payload));
+                    appended = Some(arenas.append(active, payload));
                 })
                 .map_err(failed)?;
             if let Some(appended) = appended {
                 runs.push(appended.map_err(failed)?);
             }
             *work += len;
-            return Ok(true);
+            return Ok(false);
         }
         if let Some(handle) = *stage {
             let mut stages = self.store().stages.lock();
@@ -348,18 +349,17 @@ impl Txn<'_> {
                 if open.runs.count() > copied {
                     body.runs = open.runs.clone();
                     body.size = u64::from(open.runs.count()) * CHUNK as u64;
-                    return Ok(true);
+                    return Ok(false);
                 }
-                open.arena = tally.active;
+                open.arena = active;
                 open.runs = std::mem::take(runs);
             }
-            *moving = None;
             return Ok(true);
         }
-        arenas.order(tally.active).map_err(failed)?;
+        arenas.order(active).map_err(failed)?;
         let bytes = Arenas::bytes(body.size);
         let copy = Body {
-            arena: tally.active,
+            arena: active,
             size: body.size,
             runs: std::mem::take(runs),
         };
@@ -383,7 +383,6 @@ impl Txn<'_> {
             return Err(error);
         }
         *after = *content;
-        *moving = None;
         Ok(true)
     }
 

@@ -1,22 +1,23 @@
 use std::ops::{Bound, ControlFlow};
+use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
 
+use super::step::{At, Ran};
 use crate::keyspace::Keys;
-use crate::keyspace::bootstrap::CopyState;
 use crate::keyspace::counts::Count;
 use crate::keyspace::documents::read_id;
 use crate::keyspace::key::{Fields, Key};
 use crate::keyspace::names::Kind;
 use crate::keyspace::record::{Record, Values};
-use crate::keyspace::replicas::ReplicaRecord;
 use crate::keyspace::table::Table;
 use crate::store::{
-    IDENTITY_STATE_META, MigrationStep, OriginCursor, REVISIONS, StorageError, TablePlacement, Txn,
+    IDENTITY_STATE_META, OriginCursor, REVISIONS, StorageError, TableDef, TablePlacement, Txn,
 };
 use crate::types::Origin;
 
-const COPY_PAGE: usize = 64;
+/// docs/spec/storage/migration.md, Carried
+type Replicated = FxHashMap<String, Arc<TableDef>>;
 
 #[derive(Debug, Default)]
 pub(in crate::store) struct ReplicaCursor {
@@ -30,435 +31,208 @@ impl ReplicaCursor {
 
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
-        let cursor = Self {
-            identity_key: values.text()?,
-        };
-        values.end()?;
-        Ok(cursor)
+        values
+            .text()
+            .and_then(|identity_key| values.end().map(|()| Self { identity_key }))
+            .map_err(|error| {
+                StorageError::IncompatibleStore(format!(
+                    "candidate replica copy cursor is invalid: {error}"
+                ))
+            })
     }
 }
 
-/// docs/spec/storage/migration.md, Carried
-#[derive(Default)]
-struct Kept {
-    replicated: FxHashSet<String>,
-    held: FxHashSet<(String, String)>,
+fn held_after(bytes: &[u8]) -> Result<(String, String), StorageError> {
+    let mut values = Values::new(bytes);
+    let after = (values.text()?, values.text()?);
+    values.end()?;
+    Ok(after)
 }
 
-struct CandidateReplica {
-    identity_key: String,
-    replica: ReplicaRecord,
+fn origin_after(bytes: &[u8]) -> Result<OriginCursor, StorageError> {
+    OriginCursor::decode(bytes).map_err(|error| {
+        StorageError::IncompatibleStore(format!("candidate copy cursor is corrupt: {error}"))
+    })
 }
 
 impl Txn<'_> {
-    pub(crate) fn candidate_origin_copy_step(
-        &self,
-        source_generation: i64,
-        candidate_generation: i64,
-    ) -> Result<MigrationStep, StorageError> {
-        match self.candidate_copy_state_read()? {
-            Some(CopyState::Origins | CopyState::Complete) => {}
-            Some(CopyState::Tables) => {
-                return self.candidate_tables_copy_step(source_generation, candidate_generation);
+    pub(super) fn copy_replicas(&self, unit: &At<'_>) -> Result<Ran, StorageError> {
+        let after = unit.cursor.map(ReplicaCursor::decode).transpose()?;
+        let after = after.unwrap_or_default();
+        let page = self
+            .driver
+            .keys(&mut |keys| keys.replicas_after(&after.identity_key, lsm::STEP))?;
+        self.under(unit.generation, &mut || {
+            for (identity_key, replica) in &page {
+                self.write_replica_for_identity(identity_key, replica)?;
             }
-            Some(CopyState::Holds) => {
-                return self.candidate_holds_copy_step(source_generation, candidate_generation);
-            }
-            _ => return self.candidate_replicas_copy_step(source_generation, candidate_generation),
-        }
-        if self.candidate_origin_copy_complete()? {
-            return Ok(MigrationStep {
-                done: true,
-                records: 0,
-            });
-        }
-        let cursor = self.candidate_origin_copy_cursor_read()?;
-        let page = self.origin_page_read(source_generation, &cursor, usize::MAX)?;
-        if page.is_empty() {
-            self.atomic(|| {
-                self.write_bootstrap(
-                    crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
-                    CopyState::Complete.bytes(),
+            Ok(())
+        })?;
+        Ok(Ran {
+            cursor: page.last().map(|(identity_key, _)| {
+                ReplicaCursor {
+                    identity_key: identity_key.clone(),
+                }
+                .encode()
+            }),
+            records: page.len(),
+        })
+    }
+
+    pub(super) fn copy_tables(&self, unit: &At<'_>) -> Result<Ran, StorageError> {
+        let after = unit.cursor.and_then(<[u8]>::split_first);
+        let replicated = self.candidate_replicated(unit.generation)?;
+        let first = after.map_or_default(|(at, _)| *at);
+        let (copied, next) = self.driver.keys(&mut |keys| {
+            let keys: &Keys<'_> = keys;
+            let (mut copied, mut bytes) = (Vec::new(), 0);
+            for (at, table) in (0u8..).zip(Table::CARRIED).skip(usize::from(first)) {
+                let from = Keys::table_at(table, unit.source).into_bytes();
+                let to = Keys::table_at(table, unit.generation).into_bytes();
+                let end = Key::past(&from);
+                let lower = after
+                    .filter(|(resumed, _)| **resumed == at)
+                    .map_or(Bound::Included(from.as_slice()), |(_, key)| {
+                        Bound::Excluded(key)
+                    });
+                let mut full = None;
+                keys.visit_read(
+                    (lower, Bound::Excluded(end.as_slice())),
+                    &mut |key, value| {
+                        let rest = key.get(from.len()..).unwrap_or_default();
+                        if carried(keys, &replicated, table, rest)? {
+                            bytes += key.len() + value.len();
+                            copied.push(([&to[..], rest].concat(), value.to_vec()));
+                        }
+                        Ok(if bytes < lsm::STEP {
+                            ControlFlow::Continue(())
+                        } else {
+                            full = Some(key.to_vec());
+                            ControlFlow::Break(())
+                        })
+                    },
                 )?;
-                self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
-            })?;
-            return Ok(MigrationStep {
-                done: false,
-                records: 0,
-            });
+                if let Some(last) = full {
+                    return Ok((copied, Some((at, last))));
+                }
+            }
+            Ok((copied, None))
+        })?;
+        let records = copied.len();
+        let mut copied = copied.into_iter();
+        self.driver.keys(&mut |keys| {
+            for (key, value) in &mut copied {
+                keys.write(key, value);
+            }
+            Ok(())
+        })?;
+        Ok(Ran {
+            cursor: next.map(|(at, last)| [&[at][..], &last].concat()),
+            records,
+        })
+    }
+
+    pub(super) fn copy_holds(&self, unit: &At<'_>) -> Result<Ran, StorageError> {
+        let after = unit.cursor.map(held_after).transpose()?;
+        let after = after
+            .as_ref()
+            .map(|(identity, storage_id)| (identity.as_str(), storage_id.as_str()));
+        let page = self
+            .driver
+            .keys(&mut |keys| keys.holds_page(unit.source, None, after, lsm::STEP))?;
+        for (identity, storage_id) in &page {
+            let held = self
+                .driver
+                .keys(&mut |keys| keys.hold_read(unit.source, identity, storage_id))?;
+            if let Some(sha256) = held {
+                self.file_hold(unit.generation, identity, storage_id, &sha256)?;
+            }
         }
+        Ok(Ran {
+            cursor: page.last().map(|(identity, storage_id)| {
+                Record::default()
+                    .text(identity)
+                    .text(storage_id)
+                    .into_bytes()
+            }),
+            records: page.len(),
+        })
+    }
+
+    pub(super) fn copy_origins(&self, unit: &At<'_>) -> Result<Ran, StorageError> {
+        let after = unit.cursor.map(origin_after).transpose()?;
+        let after = after.unwrap_or_default();
+        let page = self.driver.keys(&mut |keys| {
+            keys.origin_page(
+                unit.source,
+                (&after.identity_key, after.kind, &after.record_key),
+                usize::MAX,
+                lsm::STEP,
+            )
+        })?;
         for record in &page {
             Origin::decode(record.kind, &record.payload)?;
+            self.origin_record_write(unit.generation, record)?;
         }
-        let Some(last) = page.last() else {
-            return Ok(MigrationStep {
-                done: true,
-                records: 0,
-            });
-        };
-        let next = last.cursor();
-        let encoded = next.encode();
-        let records = page.len();
-        self.atomic(|| {
-            for record in &page {
-                self.origin_record_write(candidate_generation, record)?;
-            }
-            self.write_bootstrap(
-                crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY,
-                &encoded,
-            )
-        })?;
-        Ok(MigrationStep {
-            done: false,
-            records,
-        })
-    }
-
-    fn candidate_copy_phase_advance(
-        &self,
-        phase: CopyState,
-    ) -> Result<MigrationStep, StorageError> {
-        self.atomic(|| {
-            self.write_bootstrap(
-                crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
-                phase.bytes(),
-            )?;
-            self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)
-        })?;
-        Ok(MigrationStep {
-            done: false,
-            records: 0,
-        })
-    }
-
-    fn candidate_copy_state_read(&self) -> Result<Option<CopyState>, StorageError> {
-        self.bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY)?
-            .map(|bytes| {
-                CopyState::decode(&bytes).ok_or_else(|| {
-                    StorageError::IncompatibleStore(format!(
-                        "candidate copy state is invalid: {}",
-                        String::from_utf8_lossy(&bytes)
-                    ))
-                })
-            })
-            .transpose()
-    }
-
-    fn candidate_replicas_copy_step(
-        &self,
-        source_generation: i64,
-        candidate_generation: i64,
-    ) -> Result<MigrationStep, StorageError> {
-        let cursor = self.candidate_replica_cursor_read()?;
-        let page = self.candidate_replicas_read(&cursor.identity_key)?;
-        let Some(last) = page.last() else {
-            return self.candidate_copy_phase_advance(CopyState::Tables);
-        };
-        let next = ReplicaCursor {
-            identity_key: last.identity_key.clone(),
-        };
-        self.driver.generation_write(candidate_generation);
-        let written = self.atomic(|| {
-            for replica in &page {
-                self.write_replica_for_identity(&replica.identity_key, &replica.replica)?;
-            }
-            self.candidate_replica_cursor_write(&next)
-        });
-        self.driver.generation_write(source_generation);
-        written?;
-        Ok(MigrationStep {
-            done: false,
+        Ok(Ran {
+            cursor: page.last().map(|record| record.cursor().encode()),
             records: page.len(),
         })
     }
 
-    fn candidate_tables_copy_step(
-        &self,
-        source_generation: i64,
-        candidate_generation: i64,
-    ) -> Result<MigrationStep, StorageError> {
-        let cursor = self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
-            .unwrap_or_default();
-        let (mut at, mut after) = match cursor.split_first() {
-            Some((at, after)) => (usize::from(*at), Some(after.to_vec())),
-            None => (0, None),
-        };
-        let budget = lsm::STEP;
-        let mut copied: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        let mut bytes = 0;
-        let mut schema = None;
-        while let Some(table) = Table::CARRIED.get(at) {
-            let from = Keys::table_at(*table, source_generation).into_bytes();
-            let to = Keys::table_at(*table, candidate_generation).into_bytes();
-            let end = Key::past(&from);
-            let mut page: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-            self.driver.keys(&mut |keys| {
-                let lower = after
-                    .as_deref()
-                    .map_or(Bound::Included(from.as_slice()), Bound::Excluded);
-                keys.visit(
-                    lower,
-                    Bound::Excluded(end.as_slice()),
-                    lsm::Order::Asc,
-                    COPY_PAGE,
-                    &mut |key, value| {
-                        page.push((key.to_vec(), value.to_vec()));
-                        ControlFlow::Continue(())
-                    },
+    fn candidate_replicated(&self, generation: i64) -> Result<Replicated, StorageError> {
+        let schema = self
+            .under(generation, &mut || self.stored_schema_manifest())?
+            .ok_or_else(|| {
+                StorageError::IncompatibleStore(
+                    "the candidate generation has no stored schema manifest".to_owned(),
                 )
             })?;
-            let Some((last, _)) = page.last() else {
-                at += 1;
-                after = None;
-                continue;
-            };
-            after = Some(last.clone());
-            for (key, value) in page {
-                let rest = key.get(from.len()..).unwrap_or_default();
-                if !carried(*table, rest)?
-                    || !self.candidate_entry_carried(
-                        *table,
-                        rest,
-                        candidate_generation,
-                        &mut schema,
-                    )?
-                {
-                    continue;
-                }
-                bytes += key.len() + value.len();
-                let mut moved = to.clone();
-                moved.extend_from_slice(rest);
-                copied.push((moved, value));
-            }
-            if bytes >= budget {
-                break;
-            }
-        }
-        let Some(table) = u8::try_from(at).ok().filter(|_| at < Table::CARRIED.len()) else {
-            return self.atomic(|| {
-                self.driver.keys(&mut |keys| {
-                    for (key, value) in std::mem::take(&mut copied) {
-                        keys.write(key, value);
-                    }
-                    Ok(())
-                })?;
-                self.candidate_copy_phase_advance(CopyState::Holds)
-            });
-        };
-        let mut next = vec![table];
-        next.extend_from_slice(after.as_deref().unwrap_or_default());
-        let records = copied.len();
-        self.atomic(|| {
-            self.driver.keys(&mut |keys| {
-                for (key, value) in std::mem::take(&mut copied) {
-                    keys.write(key, value);
-                }
-                Ok(())
-            })?;
-            self.write_bootstrap(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &next)
-        })?;
-        Ok(MigrationStep {
-            done: false,
-            records,
-        })
-    }
-
-    fn candidate_holds_copy_step(
-        &self,
-        source_generation: i64,
-        candidate_generation: i64,
-    ) -> Result<MigrationStep, StorageError> {
-        let after = self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
-            .map(|bytes| -> Result<(String, String), StorageError> {
-                let mut values = Values::new(&bytes);
-                let cursor = (values.text()?, values.text()?);
-                values.end()?;
-                Ok(cursor)
-            })
-            .transpose()?;
-        let budget = lsm::STEP;
-        let page = self.driver.keys(&mut |keys| {
-            let held = keys.holds_page(
-                source_generation,
-                None,
-                after
-                    .as_ref()
-                    .map(|(identity, storage_id)| (identity.as_str(), storage_id.as_str())),
-                budget,
-            )?;
-            let mut page = Vec::with_capacity(held.len());
-            for (identity, storage_id) in held {
-                let sha256 = keys.hold_read(source_generation, &identity, &storage_id)?;
-                page.push((identity, storage_id, sha256));
-            }
-            Ok(page)
-        })?;
-        let Some((identity, storage_id, _)) = page.last() else {
-            return self.candidate_copy_phase_advance(CopyState::Origins);
-        };
-        let next = Record::default()
-            .text(identity)
-            .text(storage_id)
-            .into_bytes();
-        self.atomic(|| {
-            for (identity, storage_id, sha256) in &page {
-                if let Some(sha256) = sha256 {
-                    self.file_hold(candidate_generation, identity, storage_id, sha256)?;
-                }
-            }
-            self.write_bootstrap(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &next)
-        })?;
-        Ok(MigrationStep {
-            done: false,
-            records: page.len(),
-        })
-    }
-
-    /// docs/spec/storage/migration.md, Policy, Carried
-    fn candidate_entry_carried(
-        &self,
-        table: Table,
-        rest: &[u8],
-        candidate_generation: i64,
-        schema: &mut Option<Kept>,
-    ) -> Result<bool, StorageError> {
-        let rowed = matches!(
-            table,
-            Table::DirtyHeads | Table::PendingByDoc | Table::Copies | Table::Uncarried
-        );
-        let held = matches!(
-            table,
-            Table::FieldHeld
-                | Table::FieldHeldDocs
-                | Table::FieldHeldRecords
-                | Table::FieldReplaced
-        );
-        if !rowed && !held {
-            return Ok(true);
-        }
-        let schema = match schema {
-            Some(schema) => schema,
-            None => schema.insert(self.candidate_kept(candidate_generation)?),
-        };
-        let (name, field) = self.driver.keys(&mut |keys| {
-            let mut fields = Fields::new(rest, 0);
-            fields.ordinal()?;
-            let name = keys.table_of(&mut fields)?;
-            if !held {
-                return Ok((name, None));
-            }
-            read_id(&mut fields, &name)?;
-            let field = keys.named(Kind::Field, fields.ordinal()?)?;
-            Ok((name, Some(field)))
-        })?;
-        Ok(match field {
-            Some(field) => schema.held.contains(&(name, field)),
-            None => {
-                schema.replicated.contains(&name) || name == REVISIONS && table == Table::DirtyHeads
-            }
-        })
-    }
-
-    fn candidate_kept(&self, candidate_generation: i64) -> Result<Kept, StorageError> {
-        let bound = self.driver.generation();
-        self.driver.generation_write(candidate_generation);
-        let schema = self.stored_schema_manifest();
-        self.driver.generation_write(bound);
-        let schema = schema?.ok_or_else(|| {
-            StorageError::IncompatibleStore(
-                "the candidate generation has no stored schema manifest".to_owned(),
-            )
-        })?;
-        let mut kept = Kept::default();
-        for table in &schema.tables {
-            if table.placement != TablePlacement::Replicated {
-                continue;
-            }
-            kept.replicated.insert(table.name.clone());
-            for field in &table.merge_fields {
-                kept.held.insert((table.name.clone(), field.field.clone()));
-            }
-        }
-        Ok(kept)
-    }
-
-    fn candidate_replica_cursor_read(&self) -> Result<ReplicaCursor, StorageError> {
-        self.bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
-            .map(|bytes| {
-                ReplicaCursor::decode(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "candidate replica copy cursor is invalid: {error}"
-                    ))
-                })
-            })
-            .transpose()
-            .map(Option::unwrap_or_default)
-    }
-
-    fn candidate_replica_cursor_write(&self, cursor: &ReplicaCursor) -> Result<(), StorageError> {
-        self.write_bootstrap(
-            crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
-            CopyState::Replicas.bytes(),
-        )?;
-        self.write_bootstrap(
-            crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY,
-            &cursor.encode(),
-        )
-    }
-
-    fn candidate_replicas_read(
-        &self,
-        identity_key: &str,
-    ) -> Result<Vec<CandidateReplica>, StorageError> {
-        let budget = lsm::STEP;
-        Ok(self
-            .driver
-            .keys(&mut |keys| keys.replicas_after(identity_key, budget))?
+        Ok(schema
+            .tables
             .into_iter()
-            .map(|(identity_key, replica)| CandidateReplica {
-                identity_key,
-                replica,
-            })
+            .filter(|table| table.placement == TablePlacement::Replicated)
+            .map(|table| (table.name.clone(), table))
             .collect())
-    }
-
-    fn candidate_origin_copy_complete(&self) -> Result<bool, StorageError> {
-        Ok(self.candidate_copy_state_read()? == Some(CopyState::Complete))
-    }
-
-    fn candidate_origin_copy_cursor_read(&self) -> Result<OriginCursor, StorageError> {
-        Ok(self
-            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
-            .map(|bytes| {
-                OriginCursor::decode(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "candidate copy cursor is corrupt: {error}"
-                    ))
-                })
-            })
-            .transpose()?
-            .unwrap_or_default())
     }
 }
 
-fn carried(table: Table, rest: &[u8]) -> Result<bool, StorageError> {
-    let name = |rest: &[u8]| -> Result<String, StorageError> {
-        let mut fields = Fields::new(rest, 0);
-        fields.ordinal()?;
-        fields.text()
-    };
+/// docs/spec/storage/migration.md, Policy, Carried
+fn carried(
+    keys: &Keys<'_>,
+    replicated: &Replicated,
+    table: Table,
+    rest: &[u8],
+) -> Result<bool, StorageError> {
+    let mut fields = Fields::new(rest, 0);
     Ok(match table {
         Table::Counts => {
-            let name = name(rest)?;
-            name == Count::Uploads.name()
-                || name == Count::Stood.name()
-                || name == Count::Envelopes.name()
+            fields.ordinal()?;
+            let name = fields.text()?;
+            [Count::Uploads, Count::Stood, Count::Envelopes]
+                .iter()
+                .any(|count| count.name() == name)
         }
         Table::Meta => {
-            let name = name(rest)?;
-            name == IDENTITY_STATE_META
+            fields.ordinal()?;
+            fields.text()? == IDENTITY_STATE_META
+        }
+        Table::DirtyHeads | Table::PendingByDoc | Table::Copies | Table::Uncarried => {
+            fields.ordinal()?;
+            let name = keys.table_of(&mut fields)?;
+            replicated.contains_key(&name) || name == REVISIONS && table == Table::DirtyHeads
+        }
+        Table::FieldHeld
+        | Table::FieldHeldDocs
+        | Table::FieldHeldRecords
+        | Table::FieldReplaced => {
+            fields.ordinal()?;
+            let name = keys.table_of(&mut fields)?;
+            read_id(&mut fields, &name)?;
+            let field = keys.named(Kind::Field, fields.ordinal()?)?;
+            replicated
+                .get(&name)
+                .is_some_and(|def| def.merge_fields.iter().any(|merge| merge.field == field))
         }
         _ => true,
     })

@@ -566,7 +566,7 @@ impl Session {
     fn named(&self) -> RemoteResult<Named> {
         let replica = ReplicaId::decode(self.store.replica()?);
         self.store.step(Partition, |store| {
-            let fields = store.fields();
+            let fields = store.held();
             let writer = match (fields.writer()?, &replica) {
                 (Some(writer), _) => writer,
                 (None, Some(replica)) => replica.writer(),
@@ -681,7 +681,7 @@ impl Session {
     /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn deployment(&self, deployment: &Value) -> RemoteResult<()> {
         self.store.step(Partition, |store| {
-            Ok(store.deployment().write(deployment)?)
+            Ok(store.identity().deployed(deployment)?)
         })
     }
 

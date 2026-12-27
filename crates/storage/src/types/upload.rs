@@ -24,6 +24,11 @@ impl FileMetadata {
     pub const fn held(&self) -> bool {
         matches!(self.state, FileState::Held { .. } | FileState::Own { .. })
     }
+
+    /// docs/spec/files/hosted.yaml, Install
+    pub(crate) const fn awaited(&self) -> bool {
+        matches!(self.state, FileState::Awaited { .. })
+    }
 }
 
 /// docs/spec/files/hosted.yaml, Leaves

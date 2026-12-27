@@ -1,6 +1,6 @@
 //! docs/spec/sync/pages.yaml, Applied, Rejected
 
-use value::{DocId, MutationId, Object, Time};
+use value::{DocId, MutationId, Object, TableId, Time};
 
 use std::ops::ControlFlow;
 
@@ -202,16 +202,14 @@ impl Writes<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Applied
-    pub fn applied(self, table: &str, id: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-            let writes = txn.writes();
-            writes.applied(writes.doc(table, id)?)
-        })
+    pub fn applied(self, doc: DocId) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.writes().applied(doc))
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt
-    pub fn unreleased(self, table: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.writes().unreleased(table))
+    pub fn unreleased(self, table: TableId) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| txn.writes().unreleased(&txn.table_name(table)?))
     }
 
     /// docs/spec/sync/hosted.yaml, Logs

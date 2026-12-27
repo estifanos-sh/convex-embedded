@@ -437,7 +437,14 @@ impl Session<'_, '_> {
         if !rewrite.touches(fields, audience) {
             return Ok(());
         }
-        let Some(read) = self.env.store.run().read(&def.name, id).map_err(authored)? else {
+        let Some(read) = self
+            .env
+            .store
+            .writes()
+            .run()
+            .read(&def.name, id)
+            .map_err(authored)?
+        else {
             return Ok(());
         };
         let before = Value::decode(&read.row).map_err(|refusal| page_fault(&refusal))?;
@@ -500,6 +507,7 @@ impl Session<'_, '_> {
         let written = self
             .env
             .store
+            .writes()
             .run()
             .write(
                 write,

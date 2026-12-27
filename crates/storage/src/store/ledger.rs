@@ -1,6 +1,5 @@
 use super::{CommitMutation, CommitOptions, CommitResult, MutationStatus, StorageError, Txn};
 use crate::keyspace::ledger::MutationRow;
-use crate::types::RowKey;
 
 impl Txn<'_> {
     /// docs/spec/runtime/tabs.yaml, Receipt
@@ -28,7 +27,6 @@ impl Txn<'_> {
     #[inline(never)]
     pub(super) fn write_commit(
         &self,
-        rows: Vec<RowKey>,
         options: &CommitOptions,
     ) -> Result<CommitResult, StorageError> {
         let commit_seq = self.reserve_commit_seq()?;
@@ -44,7 +42,7 @@ impl Txn<'_> {
         Ok(CommitResult {
             commit_seq,
             commit_ts: None,
-            rows,
+            changed: self.drained(),
             maintenance: 0,
         })
     }

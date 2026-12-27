@@ -84,6 +84,7 @@ impl Txn<'_> {
             }
         }
         for stale_document_id in &stale_document_ids {
+            self.changed.borrow_mut().mapping();
             let identity = self.identity_key.read();
             self.driver
                 .keys(&mut |keys| keys.id_mapping_delete(&identity, table, stale_document_id))?;

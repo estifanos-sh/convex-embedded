@@ -1,6 +1,8 @@
+use crate::types::{Changed, ChangedMark, RowChangeOp, Shown};
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::sync::MutexGuard;
+use value::DocId;
 
 use crate::error::StorageError;
 use crate::keyspace::Keys;
@@ -18,6 +20,9 @@ pub(crate) struct Txn<'a> {
     unnamed: RefCell<Vec<String>>,
     /// docs/spec/storage/ids.md, Unnamed
     pub(super) filed: RefCell<super::refs::Filed>,
+    /// docs/spec/storage/layout.md, Changed
+    pub(super) changed: RefCell<Changed>,
+    pub(super) gathered: RefCell<Option<Changed>>,
 }
 
 pub(crate) struct Source<'a> {
@@ -75,6 +80,8 @@ impl<'a> Txn<'a> {
             identity_key: &store.identity_key,
             unnamed: RefCell::default(),
             filed: RefCell::default(),
+            changed: RefCell::default(),
+            gathered: RefCell::default(),
         }
     }
 
@@ -94,6 +101,49 @@ impl<'a> Txn<'a> {
         if let Mode::Locked { scope, .. } = &self.driver.mode {
             scope.set(entered);
         }
+    }
+
+    pub(super) fn drained(&self) -> Changed {
+        let changed = self.changed.take();
+        if let Some(gathered) = self.gathered.borrow_mut().as_mut() {
+            gathered.append(changed.clone());
+        }
+        changed
+    }
+
+    pub(super) fn gathered<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, StorageError>,
+    ) -> Result<(T, Changed), StorageError> {
+        let outer = self.gathered.replace(Some(Changed::default()));
+        let done = work();
+        let left = self.changed.take();
+        let mut gathered = self.gathered.replace(outer).unwrap_or_default();
+        gathered.append(left);
+        if let Some(outer) = self.gathered.borrow_mut().as_mut() {
+            outer.append(gathered.clone());
+        }
+        Ok((done?, gathered))
+    }
+
+    pub(super) fn shown(
+        &self,
+        moved: impl IntoIterator<Item = (DocId, RowChangeOp)>,
+    ) -> Result<Vec<Shown>, StorageError> {
+        moved
+            .into_iter()
+            .map(|(doc, op)| {
+                let (table, id) = self.driver.keys(&mut |keys| keys.doc_names(doc))?;
+                Ok(Shown {
+                    doc,
+                    op,
+                    table,
+                    id,
+                    image: None,
+                    fields: None,
+                })
+            })
+            .collect()
     }
 
     pub(super) fn unname(&self, id: &str) {
@@ -128,6 +178,8 @@ impl<'a> Txn<'a> {
             self.driver.savepoint()?,
             self.unnamed.borrow().len(),
             self.filed.borrow_mut().open(),
+            self.changed.borrow().mark(),
+            self.gathered.borrow().as_ref().map(Changed::mark),
             self.store().held.lock().mark(),
             self.store().rooms.lock().mark(),
             self.store().replica_id.read(),
@@ -136,7 +188,7 @@ impl<'a> Txn<'a> {
 
     fn unit_end(
         &self,
-        (savepoint, unnamed, filed, held, rooms, replica_id): &Unit,
+        (savepoint, unnamed, filed, changed, gathered, held, rooms, replica_id): &Unit,
         kept: bool,
     ) -> Result<(), StorageError> {
         if kept {
@@ -146,6 +198,10 @@ impl<'a> Txn<'a> {
         self.driver.rollback_to(savepoint)?;
         self.unnamed.borrow_mut().truncate(*unnamed);
         self.filed.borrow_mut().undo(*filed);
+        self.changed.borrow_mut().rewind(*changed);
+        if let Some((gathered, mark)) = self.gathered.borrow_mut().as_mut().zip(*gathered) {
+            gathered.rewind(mark);
+        }
         self.store().rowed.write(None);
         self.store().printed.lock().clear();
         self.store().replica_id.write(*replica_id);
@@ -162,6 +218,8 @@ type Unit = (
     Savepoint,
     usize,
     usize,
+    ChangedMark,
+    Option<ChangedMark>,
     Option<super::held::Mark>,
     usize,
     Option<crate::Replica>,

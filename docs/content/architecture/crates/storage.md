@@ -45,7 +45,7 @@ queue's first sequence id, so a read and a pop each cost a seek however many ent
 
 | Type                 | Role                                                                                                                                                               |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `EmbeddedStore`      | the store: `open`, `close`, `job`, `delete`, and one view per receiver (`store.doc()`, `store.run()`…)                                                             |
+| `EmbeddedStore`      | the store: `open`, `close`, `job`, `delete`, and one view per receiver (`store.documents()`, `store.writes()`…)                                                    |
 | `Txn`                | the held operation lock; `Txn::atomic` runs one engine transaction and nested calls join it                                                                        |
 | `Driver`             | owns the engine, the arenas, the open transaction, the staged outbox frames and the maintenance debt                                                               |
 | `Keys`               | typed keyspace work inside one engine transaction: `read`, `scan`, `visit`, `write`, `delete_range`                                                                |
@@ -62,14 +62,15 @@ queue's first sequence id, so a read and a pop each cost a seek however many ent
 
 ## Views
 
-A caller never touches the engine. It asks the store for a receiver (`store.remote()`,
-`store.fields()`, `store.run()`, `store.schedule()`, and about twenty more), and each call on a
+A caller never touches the engine. It asks the store for a receiver (`store.documents()`,
+`store.writes()`, `store.files()`, `store.lifecycle()`, …), with narrower views nested under it
+(`store.writes().run()`), and each call on a
 view takes the store's operation lock as a `Txn` for its duration. A few reads (documents by id,
 the clock, the deployment record, files, ids) read a pinned snapshot of the engine instead, which
 takes no lock. Work a view does inside a transaction joins it; work outside one runs in its own
 engine transaction and commits at once.
 
-The run of a mutation is the one long-held view: `store.run().start` holds the store's gate until
+The run of a mutation is the one long-held view: `store.writes().run().start` holds the store's gate until
 `finish` or `rewind`, so no replication job interleaves with a handler's reads and writes.
 
 ## Inside
@@ -86,7 +87,7 @@ The run of a mutation is the one long-held view: `store.run().start` holds the s
   rows a field knows, folded on demand, its kinds, names and renames.
 - `held/`: a field held on the `sequence` chunk core: the head the deployment last answered, in
   chunks under a router, and the device's pending records over it.
-- `query/`: the filter expression. `types/`: the public data shapes. `json.rs`: the Convex JSON
+- `query/`: the filter expression. `types/`: the public data shapes. `json/`: the Convex JSON
   codec. `opfs.rs`: the browser's files, over the worker's OPFS handles.
 
 ## Commit and durability

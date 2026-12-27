@@ -68,7 +68,7 @@ impl Entries {
         envelope: &PushEnvelope,
     ) -> RemoteResult<Option<(String, Seat, String, bool)>> {
         let store = ids.store;
-        let fields = store.fields();
+        let fields = store.held();
         for entry in &envelope.held {
             let mut unkeyed = false;
             let keyed = fields.minted(&entry.held, |holds| {
@@ -111,21 +111,33 @@ impl Entries {
 
     /// docs/spec/fields/log.yaml, Sown
     fn sown(store: &storage::Step<'_>, held: &mut Held, entry: &HeldEntry) -> RemoteResult<bool> {
-        let fields = store.fields();
+        let fields = store.held();
+        let ids = store.ids();
         let sown = fields.minted(&entry.held, |holds| {
             Ok(held.sown(&holds.fields, &entry.held)
                 && held
                     .named(&mut holds.fields, &entry.held, entry.counter)
                     .map_err(storage::StorageError::from)?)
         })?;
-        Ok(sown && fields.disclosers(&entry.table, &entry.row_id)?.is_empty())
+        if !sown {
+            return Ok(false);
+        }
+        Ok(match ids.within(&entry.table, &entry.row_id)? {
+            Some(doc) => fields.disclosers(doc)?.is_empty(),
+            None => true,
+        })
     }
 
     fn unborn(ids: &mut Resolved<'_, '_>, table: &str, row_id: &str) -> RemoteResult<bool> {
         Ok(match ids.named(row_id)? {
             Some(Locus::Minted {
                 id, hosted: None, ..
-            }) => ids.store.doc().row(table, &id)?.is_none(),
+            }) => ids
+                .store
+                .ids()
+                .within(table, &id)?
+                .map_or(Ok(None), |doc| ids.store.documents().row(doc))?
+                .is_none(),
             _ => false,
         })
     }
@@ -150,7 +162,7 @@ impl Entries {
         if held.behind().is_some_and(|walked| *walked >= last) {
             return Ok(());
         }
-        for name in store.fields().owned()? {
+        for name in store.held().owned()? {
             held.hold(&name);
         }
         held.walked(last);
@@ -159,7 +171,7 @@ impl Entries {
 
     /// docs/spec/fields/log.yaml, Refused
     fn unkeyed(store: &storage::Step<'_>, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
-        let fields = store.fields();
+        let fields = store.held();
         let written = envelope.held.len();
         let mut kept = Vec::with_capacity(written);
         for entry in std::mem::take(&mut envelope.held) {
@@ -185,7 +197,7 @@ impl Entries {
         held: &mut Held,
         envelope: &mut PushEnvelope,
     ) -> RemoteResult<Option<String>> {
-        let fields = ids.store.fields();
+        let fields = ids.store.held();
         let mut oversized = None;
         let mut cursors = BTreeMap::<String, i64>::new();
         for entry in &mut envelope.held {
@@ -253,7 +265,7 @@ impl Pushes {
         if held.lagging() > 0 || !self.gone.is_empty() {
             let (stood, fell) = session
                 .store
-                .step(Partition, |store| Ok(store.fields().fallen()?))?
+                .step(Partition, |store| Ok(store.held().fallen()?))?
                 .into_iter()
                 .partition(|name| self.gone.contains(name));
             held.fell(fell);
@@ -277,7 +289,7 @@ impl Pushes {
         if !lags.is_empty() {
             let standing = session
                 .store
-                .step(Partition, |store| Ok(store.fields().standing(&lags)?))?;
+                .step(Partition, |store| Ok(store.held().standing(&lags)?))?;
             for (name, stands) in lags.into_iter().zip(standing) {
                 held.lag(&name, stands);
                 if stands {
@@ -311,7 +323,7 @@ impl Pushes {
         if slot.as_ref().is_none_or(|held| held.writer != writer) {
             let retaken = session
                 .store
-                .step(Partition, |store| Ok(store.replica().retake()?))?;
+                .step(Partition, |store| Ok(store.identity().retake()?))?;
             told(tick, (Vec::new(), retaken.written));
             *slot = None;
             gone.clear();
@@ -327,7 +339,7 @@ impl Pushes {
     fn stored(session: &Session, writer: Writer) -> RemoteResult<Held> {
         let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
         session.store.step(Partition, |store| {
-            let ((minted, unsent, placed, left), _) = store.fields().held(&[], |holds| {
+            let ((minted, unsent, placed, left), _) = store.held().held(&[], |holds| {
                 let (mut minted, mut unsent) = (Vec::new(), Vec::new());
                 let (mut placed, mut left) = (Vec::new(), Vec::new());
                 for (name, field) in &holds.fields {
@@ -372,7 +384,7 @@ impl Pushes {
                 .collect();
             if !lost.is_empty() {
                 let names: Vec<String> = lost.into_iter().collect();
-                store.fields().held(&names, |holds| {
+                store.held().held(&names, |holds| {
                     for record in minted.iter().filter(|record| !record.answered) {
                         if let Some(field) = holds.fields.get_mut(&record.name) {
                             field.keep(record.counter);
@@ -465,9 +477,10 @@ impl Pushes {
         } else {
             // docs/spec/sync/driver.yaml, Heard
             let dormant = session.store.step(Partition, |store| {
+                let docs: Vec<_> = store.ids().within(&row.0, &filed)?.into_iter().collect();
                 Ok(store
                     .pages()
-                    .dormant(&[(&row.0, &filed)], &|query| reads.watches(query))?)
+                    .dormant(&docs, &|query| reads.watches(query))?)
             })?;
             if !dormant.pages.is_empty() {
                 let pages = dormant.pages.into_iter();
@@ -486,7 +499,7 @@ impl Pushes {
         let writer = session.replica()?.writer();
         let held = Self::resumed((&mut self.held, &mut self.gone), session, writer, tick)?;
         let taken = session.store.step(Partition, |store| {
-            Ok(store.fields().settled(&names, |holds| {
+            Ok(store.held().settled(&names, |holds| {
                 let settled = held
                     .unshown(&mut holds.fields, &names)
                     .map_err(storage::StorageError::from)?;
@@ -556,7 +569,7 @@ impl Pushes {
         };
         // docs/spec/storage/end.md, Failed
         let plan = session.store.step(Partition, |store| {
-            let (plan, _) = store.fields().held(&[], |holds| {
+            let (plan, _) = store.held().held(&[], |holds| {
                 held.prepare(&mut holds.fields, &entries, fence)
                     .map_err(storage::StorageError::from)
             })?;
@@ -608,10 +621,10 @@ impl Pushes {
         };
         let heard = session
             .store
-            .step(Partition, |store| Ok(store.fields().heard()?))?;
+            .step(Partition, |store| Ok(store.held().heard()?))?;
         let names = held.calling(&answer, heard);
         let ((settled, delta), written) = session.store.step(Partition, |store| {
-            Ok(store.fields().settled(&names, |holds| {
+            Ok(store.held().settled(&names, |holds| {
                 let answered = held
                     .answer(&mut holds.fields, answer, heard)
                     .map_err(storage::StorageError::from)?;
@@ -633,7 +646,7 @@ impl Pushes {
         }
         let names = held.retracted(through);
         let (retracted, written) = session.store.step(Partition, |store| {
-            Ok(store.fields().held(&names, |holds| {
+            Ok(store.held().held(&names, |holds| {
                 held.retract(&mut holds.fields, through)
                     .map_err(storage::StorageError::from)
             })?)
@@ -653,9 +666,9 @@ impl Pushes {
         }
         let heard = session
             .store
-            .step(Partition, |store| Ok(store.fields().heard()?))?;
+            .step(Partition, |store| Ok(store.held().heard()?))?;
         let ((settled, delta), written) = session.store.step(Partition, |store| {
-            Ok(store.fields().settled(&deferring, |holds| {
+            Ok(store.held().settled(&deferring, |holds| {
                 let heard = held
                     .hear(&mut holds.fields, heard)
                     .map_err(storage::StorageError::from)?;

@@ -127,7 +127,7 @@ deployment does not hold and an older spelling only `normalizeId` still reads ar
 ## Decoded
 
 An id is decoded once on entering the store (`value::RowId`); every lookup by id goes through
-`store.id().resolve`.
+`store.ids().resolve`.
 
 ## Tables
 

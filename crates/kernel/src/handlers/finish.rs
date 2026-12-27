@@ -2,9 +2,10 @@
 
 use binding::{Failure, WatchChange, WatchedDoc};
 use rustc_hash::FxHashMap;
+use storage::surface::{Changed as _, ChangedRow as _, System};
 use storage::{
-    JobCompletion, MutationStatus, RowChangeOp, RunEffects, RunFinish, RunPushed, RunRoom,
-    RunWrite, SealedImage, StorageError,
+    JobCompletion, MutationStatus, RunEffects, RunFinish, RunPushed, RunRoom, RunWrite,
+    SealedImage, StorageError,
 };
 use value::{Digest, Large, Limits, Object, Value};
 
@@ -220,7 +221,7 @@ impl Handlers {
         outcome: Outcome,
         met: u64,
     ) -> Ran {
-        let unreached = store.fields().met() != met
+        let unreached = store.held().met() != met
             && matches!(outcome, Outcome::Finished(Finished::Returned(_)));
         #[cfg(feature = "counters")]
         let wired = storage::Phase::enter("query reads");
@@ -290,8 +291,7 @@ impl Handlers {
         };
         let value = Value::decode(bytes).map_err(|_| invariant())?;
         match store
-            .id()
-            .hosted()
+            .ids()
             .refusal(validator, &value)
             .map_err(|error| Done::Failed(authored(error)))?
         {
@@ -329,7 +329,7 @@ impl Handlers {
             })
             .and_then(|returned| Self::staged(cx, &mut ending, kept, mutation, returned))
             .inspect_err(|_| {
-                cx.store.run().finish(RunFinish::Threw).ok();
+                cx.store.writes().run().finish(RunFinish::Threw).ok();
             });
         let mut ran = ready
             .and_then(|ready| Self::commit(cx, ready, recorded))
@@ -347,10 +347,13 @@ impl Handlers {
         if rows.is_empty() {
             return Ok(None);
         }
+        let docs = super::ids::docs(rows.iter().copied(), &|table, id| {
+            cx.store.ids().within(table, id)
+        })?;
         let dormant = cx
             .store
             .pages()
-            .dormant(&rows, &|query| live.covers(query))?;
+            .dormant(&docs, &|query| live.covers(query))?;
         Ok((!dormant.listed.is_empty()).then(|| Unready::Dormant {
             rows: rows
                 .iter()
@@ -506,7 +509,7 @@ impl Handlers {
         };
         let declared = &*cx.sealer;
         let audience = |table: &str, field: &str| declared.audienced(table) == Some(field);
-        let finished = store.run().projected(
+        let finished = store.writes().run().projected(
             RunFinish::Returned {
                 result: recorded.then(|| value.clone()),
                 commit_ts,
@@ -539,7 +542,7 @@ impl Handlers {
             }
         };
         let commit = Box::new(Commit {
-            change: watch_change(finished.changes, finished.changed_tables, systems),
+            change: watch_change(&finished.changed, systems),
             scheduled,
             wrote: Wrote::Run {
                 pushed,
@@ -685,6 +688,7 @@ impl Handlers {
         let mut fields = Object::with_capacity(1);
         fields.insert(field, value);
         cx.store
+            .writes()
             .run()
             .write(
                 &RunWrite::Patch {
@@ -748,7 +752,7 @@ impl Handlers {
         images: &mut Vec<SealedImage>,
     ) -> Result<(), Unsealed> {
         for (table, id, before, root) in audienced {
-            let Some(row) = cx.store.run().read(&table, &id).map_err(stored)? else {
+            let Some(row) = cx.store.writes().run().read(&table, &id).map_err(stored)? else {
                 continue;
             };
             let Ok(after) = Value::decode(&row.row) else {
@@ -774,7 +778,7 @@ impl Handlers {
     fn written<'k>(cx: &mut Context<'_>, kept: &'k Kept) -> Result<Vec<Written<'k>>, Unsealed> {
         let mut written: Vec<Written<'k>> = Vec::with_capacity(kept.written.len());
         for (table, id, field) in &kept.written {
-            let Some(row) = cx.store.run().read(table, id).map_err(stored)? else {
+            let Some(row) = cx.store.writes().run().read(table, id).map_err(stored)? else {
                 continue;
             };
             let Ok(after) = Value::decode(&row.row) else {
@@ -833,31 +837,25 @@ fn system_rows(effects: &RunEffects) -> Vec<WatchedDoc> {
     jobs.chain(files).collect()
 }
 
-fn watch_change(
-    rows: Vec<storage::RunEdit>,
-    tables: Vec<String>,
-    systems: Vec<WatchedDoc>,
-) -> WatchChange {
-    let mut change = WatchChange {
-        tables: Vec::new(),
-        rows: systems,
-    };
-    change.rows.extend(rows.into_iter().map(|row| WatchedDoc {
-        doc: row.row.filter(|_| row.op == RowChangeOp::Write),
-        table: row.table,
-        id: row.id,
-        fields: row.fields,
-    }));
-    for table in tables {
-        if table.starts_with('_')
-            && !matches!(table.as_str(), "_scheduled_jobs" | "_storage")
-            && !change.tables.contains(&table)
-            && !change.rows.iter().any(|row| row.table == table)
-        {
-            change.tables.push(table);
+fn watch_change(changed: &storage::Changed, mut rows: Vec<WatchedDoc>) -> WatchChange {
+    rows.extend(changed.rows().map(|row| {
+        let (table, id) = row.name();
+        WatchedDoc {
+            table: table.to_owned(),
+            id: id.to_owned(),
+            doc: row.image().cloned(),
+            fields: row.fields().map(<[String]>::to_vec),
         }
-    }
-    change
+    }));
+    let tables = changed
+        .system()
+        .filter_map(|write| match write {
+            System::Uploads => Some("_pending_uploads".to_owned()),
+            System::Mappings => Some("_id_mappings".to_owned()),
+            System::File(_) | System::Job(_) => None,
+        })
+        .collect();
+    WatchChange { tables, rows }
 }
 
 /// docs/spec/runtime/tabs.yaml, Receipt; docs/spec/sync/hosted.yaml, Handoff
@@ -878,8 +876,7 @@ pub(crate) fn keep(
     mutation: &str,
     answer: &binding::CoreAnswer,
 ) -> Result<(), StorageError> {
-    let receipt = store.mutation();
-    let receipt = receipt.receipt();
+    let receipt = store.writes().receipt();
     match answer {
         binding::CoreAnswer::Returned { value } => {
             let value = Value::decode(value).unwrap_or(Value::Null);

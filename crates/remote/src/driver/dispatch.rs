@@ -183,13 +183,13 @@ impl Synced {
     /// docs/spec/storage/durability.md, Asked, Sent
     fn ask(&mut self, session: &Session) -> RemoteResult<()> {
         self.asked = Some(session.store.step(Partition, |store| {
-            let sends = store.replica().arm()?;
+            let sends = store.identity().arm()?;
             let through = store
                 .writes()
                 .last()?
                 .map_or_default(CommitSeq::cast_signed);
             Ok(Awaited {
-                fence: store.wal().fence_after()?,
+                fence: store.lifecycle().fence_after()?,
                 through,
                 sends,
             })
@@ -204,7 +204,7 @@ impl Synced {
         };
         let fences = session
             .store
-            .step(Partition, |store| Ok(store.wal().fences()?))?;
+            .step(Partition, |store| Ok(store.lifecycle().fences()?.done))?;
         Ok(asked.fence <= fences)
     }
 
@@ -610,7 +610,7 @@ impl Pushes {
     /// docs/spec/storage/durability.md, Sent
     fn trails(session: &Session, sent: i64) -> RemoteResult<bool> {
         session.store.step(Partition, |store| {
-            Ok(store.wal().committed()? > sent
+            Ok(store.lifecycle().fences()?.committed > sent
                 && store
                     .writes()
                     .last()?
@@ -621,8 +621,8 @@ impl Pushes {
     /// docs/spec/storage/durability.md, Marker, Sent
     fn sends(&mut self, session: &Session, front: Option<CommitSeq>) -> RemoteResult<bool> {
         let sends = session.store.step(Partition, |store| {
-            let armed = store.replica().armed()?;
-            if armed && self.synced.holds(store.wal().committed()?) {
+            let armed = store.identity().armed()?;
+            if armed && self.synced.holds(store.lifecycle().fences()?.committed) {
                 return Ok(true);
             }
             Ok(front.is_none_or(|front| armed && self.synced.holds(front.cast_signed())))
@@ -648,7 +648,7 @@ impl Pushes {
             return Ok(());
         }
         let (answered, begun) = session.store.step(Partition, |store| {
-            Ok((store.fields().acked()?, store.wal().begun()?))
+            Ok((store.held().acked()?, store.lifecycle().fences()?.begun))
         })?;
         self.answers = Answers {
             fenced: None,
@@ -667,7 +667,7 @@ impl Pushes {
     fn reclaim(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<()> {
         let reclaimed = session
             .store
-            .step(Partition, |store| Ok(store.fields().reclaim()?))?;
+            .step(Partition, |store| Ok(store.held().reclaim()?))?;
         let key = session.replica()?.replica().key;
         let through = match (reclaimed, self.taken) {
             (_, Some(_)) => None,
@@ -681,7 +681,7 @@ impl Pushes {
             {
                 return Ok(None);
             }
-            Ok(Some(store.replica().rotate(key)?))
+            Ok(Some(store.identity().rotate(key)?))
         })?;
         let Some(storage::Rotated {
             replica: fresh,
@@ -708,7 +708,7 @@ impl Pushes {
         let current = session.replica()?;
         let front = front.map(CommitSeq::cast_signed);
         let (id, drained) = session.store.step(Partition, |store| {
-            let retired = store.replica().retired()?;
+            let retired = store.identity().retired()?;
             if retired.is_empty() {
                 return Ok((None, Vec::new()));
             }
@@ -802,7 +802,7 @@ impl Pushes {
         if let Bound::Rotated = self.bound {
             session
                 .store
-                .step(Partition, |store| Ok(store.wal().fence_write()?))?;
+                .step(Partition, |store| Ok(store.lifecycle().fence_write()?))?;
             self.rotated(session, tick)?;
             session.follow(false)?;
             self.load(session)?;
@@ -842,7 +842,7 @@ impl Pushes {
         }
         let fences = session
             .store
-            .step(Partition, |store| Ok(store.wal().fences()?))?;
+            .step(Partition, |store| Ok(store.lifecycle().fences()?.done))?;
         self.answers.fence(fences);
         if !self.sends(session, seq)? {
             if let Some(seq) = seq {
@@ -884,11 +884,7 @@ impl Pushes {
         let writer = session.replica()?.writer();
         let batch = author.replica.writer();
         let (mut envelope, shown, files) = session.store.step(Partition, |store| {
-            if store
-                .fields()
-                .writer()?
-                .is_some_and(|bound| bound != writer)
-            {
+            if store.held().writer()?.is_some_and(|bound| bound != writer) {
                 return Err(RemoteError::foreign(
                     "the store's records are another deployment's or replica's".to_owned(),
                 ));
@@ -1021,7 +1017,7 @@ impl Pushes {
         // docs/spec/sync/peers.yaml, Moved
         let moved = session
             .store
-            .step(Partition, |store| Ok(store.fields().succeeded()?))?
+            .step(Partition, |store| Ok(store.held().succeeded()?))?
             .filter(|moved| moved.writer == batch && counter == 0);
         let (held, call) = self.flight(session, batch, entries)?;
         let seat = (!retired)
@@ -1186,7 +1182,7 @@ impl Pushes {
         let sealing: Vec<[u8; 16]> = sealing.iter().map(|replica| replica.id).collect();
         session
             .store
-            .step(Partition, |store| Ok(store.replica().sealed(&sealing)?))
+            .step(Partition, |store| Ok(store.identity().sealed(&sealing)?))
     }
 
     /// docs/spec/sync/push.yaml, Untyped; docs/spec/fields/log.yaml, Hold, Flipped
@@ -1233,9 +1229,9 @@ const UNKEYED: &str = "a collaborative field's write was refused before it was k
 /// docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Sealed
 fn arm(session: &mut Session) -> RemoteResult<()> {
     let armed = session.store.step(Partition, |store| {
-        let replica = store.replica();
-        let armed = replica.arm()?;
-        replica.fence()?;
+        let identity = store.identity();
+        let armed = identity.arm()?;
+        identity.fence()?;
         Ok(armed)
     })?;
     if let Some(sends) = armed {

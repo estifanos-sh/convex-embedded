@@ -179,7 +179,7 @@ impl Unsent {
         }
         let outboxed = match &mut held.outboxed {
             Some(outboxed) => outboxed,
-            None => held.outboxed.insert(store.outbox().inserted()?),
+            None => held.outboxed.insert(store.lifecycle().outbox().inserted()?),
         };
         // docs/spec/sync/keys.yaml, Borne, Declined
         Ok(if outboxed.contains(carrier) {

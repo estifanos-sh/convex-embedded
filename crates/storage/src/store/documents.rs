@@ -1,8 +1,11 @@
 pub(crate) mod view;
 
 use sequence::Kind;
+use std::borrow::Cow;
 
 use super::batch::BatchRows;
+use super::pages::packed;
+use super::refs::STORAGE;
 use super::revision::ARCHIVE;
 use super::{
     Arc, ColValue, CommitOptions, CommitResult, CommitSource, DEFAULT_READ_PAGE, DocWrite,
@@ -11,13 +14,12 @@ use super::{
 };
 use crate::data::{Records, Sink};
 use crate::fields::Kinds;
-use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
+use crate::keyspace::documents::{Bodies, Documents, Found, Image, Layout, Path, PutIds, Scan};
 use crate::objects::Objects;
 use crate::outbox::ItemRecord;
+use crate::surface::{Keyed, Span};
 use crate::types::REVISIONS;
-use crate::types::{
-    Bound, CommitChanges, CommitKept, IdMap, IdMappingContent, RowKey, TablePlacement,
-};
+use crate::types::{Bound, Changed, CommitKept, IdMap, IdMappingContent, TablePlacement};
 use crate::walk::Walk;
 use std::collections::BTreeMap;
 
@@ -45,10 +47,17 @@ pub(super) fn sample(
     table: &str,
     row: &str,
     layout: &Layout,
-    doc: crate::keyspace::documents::Doc,
+    (data, creation_time): (&[u8], f64),
 ) -> Result<(), StorageError> {
+    use crate::keyspace::documents::Put;
+    let image = Image::Put(Put {
+        data,
+        creation_time,
+        binding: &PutIds::default(),
+    });
     keys.documents(table, super::records::IDENTITY, layout)
-        .write(&Token(()), row, doc, false)
+        .commit(&Token(()), row, image, &mut Changed::default())
+        .map(drop)
 }
 
 pub(super) struct TableRuntime {
@@ -324,6 +333,37 @@ pub(super) fn doc_scan(
         }
     }
     Ok(scan)
+}
+
+/// docs/spec/storage/layout.md, Changed
+pub(super) fn doc_bounds(
+    runtime: &TableRuntime,
+    order: Keyed,
+    read: &Span<'_>,
+) -> Result<(Vec<u8>, Vec<u8>), StorageError> {
+    let index = match order {
+        Keyed::Creation => None,
+        Keyed::Index(at) => Some(
+            (usize::try_from(at).ok())
+                .and_then(|at| runtime.def.indexes.get(at))
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable(format!(
+                        "unknown index {at} on {}",
+                        runtime.def.name
+                    ))
+                })?,
+        ),
+    };
+    let index = index.map(|index| index.name.as_str());
+    let mut scan = doc_scan(runtime, index, read.bounds, false)?;
+    scan.after = read.after.map(<[ColValue]>::to_vec);
+    scan.until = read.through.map(<[ColValue]>::to_vec);
+    let columns = runtime.layout.columns(scan.path);
+    Ok(crate::keyspace::documents::span(
+        &runtime.def.name,
+        &columns,
+        &scan,
+    ))
 }
 
 pub(super) fn doc_scan_run(
@@ -696,58 +736,41 @@ impl Txn<'_> {
         let (held, minted) = self.held_written(batch, writes, options.push.as_ref(), minted)?;
         #[cfg(feature = "counters")]
         drop(held_phase);
-        let mut result = if options.push.is_some() {
-            self.writes().commit(batch, options, (held, minted))?
-        } else {
-            self.commit(batch, &options)?
-        };
+        let (mut result, changed) = self.gathered(|| {
+            if options.push.is_some() {
+                self.writes().commit(batch, options, (held, minted))
+            } else {
+                self.commit_writes(batch, &options)
+            }
+        })?;
+        result.changed = changed;
         result.commit_ts = timestamp;
         Ok(result)
     }
 
-    /// docs/spec/storage/ids.md, Reached; docs/spec/sync/peers.yaml, Committed
-    pub(super) fn rows_write<'b>(
+    /// docs/spec/storage/layout.md, Documents; docs/spec/storage/ids.md, Reached
+    pub(super) fn commit(
         &self,
-        batch: &'b mut WriteBatch<'_>,
-    ) -> Result<(&'b WriteBatch<'b>, BatchRows<'b>), StorageError> {
-        self.refs_note(batch)?;
-        self.refs_written(batch)?;
-        // docs/spec/sync/pages.yaml, Rewritten
-        self.writes().rewritten(
-            (batch.doc_writes.iter())
-                .map(|write| (&*write.table, &*write.id))
-                .chain((batch.deletes.iter()).map(|delete| (&*delete.table, &*delete.id))),
-        )?;
-        let batch: &'b WriteBatch<'_> = batch;
-        let rows = BatchRows::new(batch);
-        self.write_rows(batch, &rows)?;
-        Ok((batch, rows))
-    }
-
-    #[inline(never)]
-    fn write_rows(&self, batch: &WriteBatch, rows: &BatchRows<'_>) -> Result<(), StorageError> {
-        for run in batch.doc_writes.chunk_by(|a, b| a.table == b.table) {
-            let Some(first) = run.first() else { continue };
-            let table = self.store().runtime(&first.table)?;
-            for write in run {
-                if rows.data_only(&write.table, &write.id).is_none() {
-                    self.creation_time_note(write.creation_time);
-                }
+        (table, id): (&str, &str),
+        image: Image<'_>,
+        changed: &mut Changed,
+    ) -> Result<(), StorageError> {
+        let runtime = self.store().runtime(table)?;
+        match image {
+            Image::Born(put) | Image::Put(put) | Image::Data(put, _) => {
+                self.refs_bound(&runtime, id, put)?;
+                self.creation_time_note(put.creation_time);
             }
-            self.documents(&table, |documents| {
-                run.iter().try_for_each(|write| {
-                    let data_only = rows.data_only(&write.table, &write.id);
-                    Self::doc_written(documents, write, &table, data_only)
-                })
-            })?;
+            Image::Gone => self.refs_reclaim((table, id))?,
         }
-        for run in batch.deletes.chunk_by(|a, b| a.table == b.table) {
-            let Some(first) = run.first() else { continue };
-            let table = self.store().runtime(&first.table)?;
-            self.documents(&table, |documents| {
-                run.iter()
-                    .try_for_each(|delete| documents.delete(&Token(()), &delete.id).map(drop))
-            })?;
+        // docs/spec/sync/pages.yaml, Rewritten
+        self.writes().rewritten(std::iter::once((table, id)))?;
+        let op = self.documents(&runtime, |documents| {
+            documents.commit(&Token(()), id, image, changed)
+        })?;
+        if let Some(op) = op {
+            let doc = self.driver.keys(&mut |keys| packed(keys, table, id))?;
+            changed.wrote(doc, op, (table, id));
         }
         Ok(())
     }
@@ -766,25 +789,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Rendered
-    pub(super) fn commit_rendered(
-        &self,
-        write: DocWrite<'_>,
-    ) -> Result<CommitResult, StorageError> {
-        self.commit(
-            &mut WriteBatch {
-                doc_writes: vec![write],
-                ..WriteBatch::default()
-            },
-            &CommitOptions {
-                source: CommitSource::Remote,
-                changes: CommitChanges::Rows,
-                ..CommitOptions::default()
-            },
-        )
-    }
-
-    pub(super) fn commit(
+    pub(super) fn commit_writes(
         &self,
         batch: &mut WriteBatch,
         options: &CommitOptions,
@@ -799,7 +804,28 @@ impl Txn<'_> {
         if options.kept == CommitKept::Carried {
             self.items_carry(batch, options.push.is_some())?;
         }
-        let (written, rows) = self.rows_write(batch)?;
+        let rows = BatchRows::new(batch);
+        {
+            let binding = PutIds {
+                ids: Cow::Borrowed(&batch.bound),
+                minting: (batch.id_mappings.iter())
+                    .filter(|mapping| mapping.table == STORAGE)
+                    .map(|mapping| mapping.local_id.as_str())
+                    .collect(),
+            };
+            let changed = &mut *self.changed.borrow_mut();
+            for write in &batch.doc_writes {
+                let image = rows.data_only(&write.table, &write.id).map_or_else(
+                    || write.image(&binding),
+                    |held| Image::Data(write.put(&binding), held),
+                );
+                self.commit((&write.table, &write.id), image, changed)?;
+            }
+            for delete in &batch.deletes {
+                self.commit((&delete.table, &delete.id), Image::Gone, changed)?;
+            }
+        }
+        let written: &WriteBatch = batch;
         for mapping in &written.id_mappings {
             if mapping.mapping == IdMappingContent::Local
                 && rows.fresh(&mapping.table, &mapping.local_id)
@@ -817,11 +843,8 @@ impl Txn<'_> {
             self.schedule_complete_held(completion)?;
         }
         for cancel in &written.cancels {
-            let canceled = if options.source == CommitSource::Device {
-                self.schedule_cancel_local(&cancel.job_id, cancel.now_ms)?
-            } else {
-                self.schedule_cancel(&cancel.job_id, cancel.now_ms)?
-            };
+            let local = options.source == CommitSource::Device;
+            let canceled = self.schedule_cancel(&cancel.job_id, cancel.now_ms, local)?;
             // docs/spec/mutations/scheduler.yaml, Ended
             if let (Some(job), Some(push)) = (canceled, &options.push)
                 && job.call.as_deref() == Some(push.mutation_id.as_str())
@@ -832,23 +855,11 @@ impl Txn<'_> {
         for storage_id in &written.file_deletes {
             self.file_delete(storage_id)?;
         }
-        let mut result = self.write_commit(Vec::new(), options)?;
+        let result = self.write_commit(options)?;
         #[cfg(feature = "counters")]
         let _dirty = crate::Phase::enter("dirty");
         if options.source == CommitSource::Local {
             self.write_dirty_heads_for_batch(result.commit_seq, written, &rows)?;
-        }
-        if options.changes == CommitChanges::Rows {
-            let written = std::mem::take(&mut batch.doc_writes)
-                .into_iter()
-                .map(|write| (write.table, write.id));
-            let deleted = std::mem::take(&mut batch.deletes)
-                .into_iter()
-                .map(|delete| (delete.table, delete.id));
-            result.rows = written
-                .chain(deleted)
-                .map(|(table, document_id)| RowKey { table, document_id })
-                .collect();
         }
         Ok(result)
     }
@@ -956,26 +967,5 @@ impl Txn<'_> {
             }
         }
         self.driver.outbox_items(record)
-    }
-
-    fn doc_written(
-        documents: &mut Documents<'_, '_>,
-        doc_write: &DocWrite<'_>,
-        table: &TableRuntime,
-        data_only: Option<&Doc>,
-    ) -> Result<(), StorageError> {
-        let data = &table.layout.data;
-        if let Some(stored) = data_only {
-            let doc = data.stored(&doc_write.data, doc_write.creation_time, &[])?;
-            if !documents.update_data(&Token(()), &doc_write.id, doc, stored)? {
-                return Err(StorageError::Invariant(format!(
-                    "data-only update target was missing: {} {}",
-                    doc_write.table, doc_write.id
-                )));
-            }
-            return Ok(());
-        }
-        let doc = data.keyed(&doc_write.data, doc_write.creation_time)?;
-        documents.write(&Token(()), &doc_write.id, doc, doc_write.insert)
     }
 }

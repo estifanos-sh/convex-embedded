@@ -166,7 +166,7 @@ impl Session<'_, '_> {
         if head.limit != Some(0) {
             #[cfg(feature = "counters")]
             let _read = storage::Phase::enter("page plan read");
-            let answered = self.env.store.doc().plan().read(&plan);
+            let answered = self.env.store.documents().plan(&plan);
             read = answered.map_err(|error| self.unread(&head.def, error))?;
             self.state
                 .meter
@@ -296,12 +296,11 @@ impl Session<'_, '_> {
             Some(row) => self.mapped(&def.name, row)?,
             None => None,
         };
-        let Some((row, _)) = self
-            .env
-            .store
-            .doc()
-            .row(&def.name, filed.as_deref().unwrap_or(row_id))
-            .map_err(|error| self.unread(def, error))?
+        let store = self.env.store;
+        let row_id = filed.as_deref().unwrap_or(row_id);
+        let Some((row, _)) =
+            super::ids::at(store, &def.name, row_id, |doc| store.documents().row(doc))
+                .map_err(|error| self.unread(def, error))?
         else {
             return Ok(key);
         };

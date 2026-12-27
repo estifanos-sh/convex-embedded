@@ -48,20 +48,17 @@ impl ScheduledJob {
     /// docs/spec/storage/outbox.md, Items; docs/spec/mutations/scheduler.yaml, Ended
     pub(crate) fn kept(&self) -> value::Value {
         let text = |text: &str| value::Value::String(text.to_owned());
-        let mut fields = value::Object::new();
-        fields.insert("kind".to_owned(), text(self.kind.as_str()));
-        fields.insert("name".to_owned(), text(&self.name));
-        fields.insert("args".to_owned(), self.args.clone());
-        fields.insert("due".to_owned(), value::Value::Int64(self.due_time));
-        fields.insert("state".to_owned(), text(self.state.as_str()));
-        fields.insert("created".to_owned(), value::Value::Int64(self.created_time));
-        fields.insert("updated".to_owned(), value::Value::Int64(self.updated_time));
-        if let Some(error) = &self.error {
-            fields.insert("error".to_owned(), text(error));
-        }
-        if let Some(call) = &self.call {
-            fields.insert("call".to_owned(), text(call));
-        }
+        let mut fields = value::Object::from([
+            ("kind", text(self.kind.as_str())),
+            ("name", text(&self.name)),
+            ("args", self.args.clone()),
+            ("due", value::Value::Int64(self.due_time)),
+            ("state", text(self.state.as_str())),
+            ("created", value::Value::Int64(self.created_time)),
+            ("updated", value::Value::Int64(self.updated_time)),
+        ]);
+        fields.extend(self.error.as_deref().map(|error| ("error", text(error))));
+        fields.extend(self.call.as_deref().map(|call| ("call", text(call))));
         value::Value::Object(fields)
     }
 
@@ -70,22 +67,21 @@ impl ScheduledJob {
         let value::Value::Object(fields) = kept else {
             return None;
         };
-        let text = |name: &str| match fields.get(name) {
-            Some(value::Value::String(text)) => Some(text.clone()),
-            _ => None,
+        let text = |name: &str| {
+            let text = fields.get(name).and_then(value::Value::as_str);
+            text.map(str::to_owned)
         };
         let int = |name: &str| match fields.get(name) {
             Some(value::Value::Int64(int)) => Some(*int),
             _ => None,
         };
-        let state = ScheduledState::decode(&text("state")?)?;
         Some(Self {
             job_id,
             kind: ScheduledFunctionKind::decode(&text("kind")?)?,
             name: text("name")?,
             args: fields.get("args")?.clone(),
             due_time: int("due")?,
-            state,
+            state: ScheduledState::decode(&text("state")?)?,
             created_time: int("created")?,
             updated_time: int("updated")?,
             error: text("error"),
@@ -117,11 +113,9 @@ impl ScheduledFunctionKind {
 
     #[must_use]
     pub fn decode(value: &str) -> Option<Self> {
-        match value {
-            "mutation" => Some(Self::Mutation),
-            "action" => Some(Self::Action),
-            _ => None,
-        }
+        [Self::Mutation, Self::Action]
+            .into_iter()
+            .find(|kind| kind.as_str() == value)
     }
 }
 
@@ -136,9 +130,6 @@ pub enum ScheduledState {
 }
 
 impl ScheduledState {
-    pub(crate) const CANCELED: &'static str = "canceled";
-    pub(crate) const COMPLETE: &'static str = "complete";
-    pub(crate) const FAILED: &'static str = "failed";
     pub(crate) const PENDING: &'static str = "pending";
     pub(crate) const IN_PROGRESS: &'static str = "inProgress";
 
@@ -147,24 +138,24 @@ impl ScheduledState {
         match self {
             Self::Pending => Self::PENDING,
             Self::InProgress { .. } => Self::IN_PROGRESS,
-            Self::Complete => Self::COMPLETE,
-            Self::Canceled => Self::CANCELED,
-            Self::Failed => Self::FAILED,
+            Self::Complete => "complete",
+            Self::Canceled => "canceled",
+            Self::Failed => "failed",
         }
     }
 
     #[must_use]
     pub fn decode(value: &str) -> Option<Self> {
-        match value {
-            Self::PENDING => Some(Self::Pending),
-            Self::IN_PROGRESS => Some(Self::InProgress {
-                lease: super::Lease::Free,
-            }),
-            Self::COMPLETE => Some(Self::Complete),
-            Self::CANCELED => Some(Self::Canceled),
-            Self::FAILED => Some(Self::Failed),
-            _ => None,
-        }
+        let lease = super::Lease::Free;
+        [
+            Self::Pending,
+            Self::InProgress { lease },
+            Self::Complete,
+            Self::Canceled,
+            Self::Failed,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == value)
     }
 
     pub(crate) fn decode_stored(value: &str, owner: Option<&[u8]>) -> Option<Self> {

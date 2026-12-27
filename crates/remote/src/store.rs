@@ -52,7 +52,7 @@ impl Store {
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     pub(crate) fn leaves(&self, partition: &str) -> RemoteResult<bool> {
         self.fenced()?;
-        Ok(!self.held.standing().named(partition))
+        Ok(!self.held.identity().named(partition))
     }
 
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
@@ -60,7 +60,7 @@ impl Store {
         self.partition
             .borrow()
             .as_deref()
-            .is_some_and(|bound| !self.held.standing().named(bound))
+            .is_some_and(|bound| !self.held.identity().named(bound))
     }
 
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Post
@@ -79,12 +79,12 @@ impl Store {
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     fn fence(&self) -> Result<String, StorageError> {
         self.fenced()?;
-        Ok(self.held.standing().key())
+        Ok(self.held.identity().key())
     }
 
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     fn fenced(&self) -> Result<(), StorageError> {
-        let identity = self.held.standing();
+        let identity = self.held.identity();
         let mut partition = self.partition.borrow_mut();
         match partition.as_deref() {
             Some(bound) if identity.named(bound) => Ok(()),
@@ -106,7 +106,7 @@ impl Store {
         self.fenced()?;
         match self.held.replica_held() {
             Some(replica) => Ok(replica),
-            None => self.step(Access::Partition, |store| Ok(store.replica().own()?)),
+            None => self.step(Access::Partition, |store| Ok(store.identity().own()?)),
         }
     }
 
@@ -118,7 +118,7 @@ impl Store {
         {
             return Ok(*root);
         }
-        let root = self.step(Access::Partition, |store| Ok(store.replica().root()?))?;
+        let root = self.step(Access::Partition, |store| Ok(store.identity().root()?))?;
         *self.root.borrow_mut() = Some((key, root));
         Ok(root)
     }

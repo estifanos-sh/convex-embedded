@@ -10,10 +10,19 @@ use crate::store::{
     Arc, ColValue, MigrationStep, ReadSpec, StorageError, StoreSchema, TableDef, TablePlacement,
     Txn,
 };
+use crate::types::Order;
 use crate::types::push::{Image, Push};
-use crate::types::{MergeFieldKind, Order};
 
 const CHECK_PAGE: usize = 512;
+const KINDS: [&str; 7] = [
+    "count",
+    "set",
+    "object",
+    "text",
+    "rich text",
+    "list",
+    "tree",
+];
 
 pub struct Target {
     schema: StoreSchema,
@@ -115,32 +124,25 @@ impl Target {
                 .get(name)
                 .filter(|table| table.def.placement == TablePlacement::Replicated)
         };
-        for image in &push.after_images {
-            match image {
-                Image::Deleted { table, .. } => {
-                    if replicated(table).is_none() {
-                        return Ok(false);
-                    }
-                }
-                Image::Value { table, value, .. } => {
-                    let Some(held) = replicated(table) else {
-                        return Ok(false);
-                    };
-                    if let Some(wire) = &held.wire
-                        && wire.refusal(value, owned)?.is_some()
-                    {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        Ok(push
+        let named = push.after_images.iter().map(|image| image.row().0);
+        let others = push
             .revision_checkpoints
             .iter()
-            .map(|checkpoint| &checkpoint.table)
-            .chain(push.inserts.iter().map(|insert| &insert.table))
-            .chain(push.fields.iter().map(|row| &row.table))
-            .all(|table| replicated(table).is_some()))
+            .map(|checkpoint| checkpoint.table.as_str())
+            .chain(push.inserts.iter().map(|insert| insert.table.as_str()))
+            .chain(push.fields.iter().map(|row| row.table.as_str()));
+        if !named.chain(others).all(|table| replicated(table).is_some()) {
+            return Ok(false);
+        }
+        for image in &push.after_images {
+            if let Image::Value { table, value, .. } = image
+                && let Some(wire) = replicated(table).and_then(|held| held.wire.as_ref())
+                && wire.refusal(value, owned)?.is_some()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -177,29 +179,22 @@ impl Txn<'_> {
         let records = rows.len();
         if let Some(whole) = &table.whole {
             for document in rows.iter() {
-                let mut row = match Value::read(&mut Reader::new(document.bytes)) {
-                    Ok(Value::Object(row)) => row,
-                    Ok(_) => return Err(held(&def.name)),
-                    Err(refusal) => {
-                        return Err(StorageError::unread("a stored document", &refusal));
-                    }
+                let value = Value::read(&mut Reader::new(document.bytes))
+                    .map_err(|refusal| StorageError::unread("a stored document", &refusal))?;
+                let Value::Object(mut row) = value else {
+                    return Err(held(&def.name));
                 };
                 let id = row.remove("_id");
                 row.remove("_creationTime");
                 let owned = self.owned();
                 if let Some(detail) = whole.refusal(&Value::Object(row), &owned)? {
-                    let id = match id {
-                        Some(Value::String(id)) => id,
-                        _ => String::new(),
-                    };
-                    return Err(rejected(def, &id, generation, &detail));
+                    let id = id.as_ref().and_then(Value::as_str).unwrap_or_default();
+                    return Err(rejected(def, id, generation, &detail));
                 }
             }
         }
-        match next {
-            Some(after) => at.after = Some(after),
-            None => at.table += 1,
-        }
+        at.table += usize::from(next.is_none());
+        at.after = next;
         self.atomic(|| self.write_bootstrap(CANDIDATE_CHECK_CURSOR_KEY, &at.encode()))?;
         Ok(MigrationStep {
             done: at.table >= target.schema.tables.len(),
@@ -251,15 +246,7 @@ fn remedy(table: &TableDef, refused: &str) -> String {
         });
     let name = &table.name;
     if let Some(merge) = merge {
-        let kind = match merge.kind {
-            MergeFieldKind::Count => "count",
-            MergeFieldKind::Set => "set",
-            MergeFieldKind::Object => "object",
-            MergeFieldKind::List => "list",
-            MergeFieldKind::Tree => "tree",
-            MergeFieldKind::Text => "text",
-            MergeFieldKind::Rich => "rich text",
-        };
+        let kind = KINDS.get(merge.kind as usize).copied().unwrap_or_default();
         return format!(
             "{name}.{} is declared a collaborative {kind} field by the target schema, and rows written before that declaration carry no value the candidate can hydrate into it. Declare it optional so those rows stay valid, or declare it as a plain field in this release and promote it to a collaborative field in a later release, once every row carries a value",
             merge.field

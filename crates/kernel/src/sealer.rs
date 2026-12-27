@@ -410,12 +410,7 @@ fn admitted(
     (table, field): (&str, &str),
     plain: &Value,
 ) -> Result<(), Failure> {
-    if store
-        .id()
-        .hosted()
-        .refusal(&declared.validator, plain)?
-        .is_some()
-    {
+    if store.ids().refusal(&declared.validator, plain)?.is_some() {
         return Err(refused(
             "EMBEDDED_INVALID_ARGUMENT",
             &format!("the value written to {table}.{field} is not what its validator declares"),
@@ -616,7 +611,7 @@ impl Sealer {
         if !self.sealing() {
             return false;
         }
-        let partition = store.standing().key();
+        let partition = store.identity().key();
         if self.stood.as_ref() != Some(&partition) {
             // docs/spec/sync/sealer.yaml, Withheld
             std::mem::take(&mut self.waiting)
@@ -1014,11 +1009,11 @@ impl Sealer {
         }
         let mut naming = Vec::new();
         for id in named {
-            if store.file().unnamed(&id).map_err(Failure::from)? {
+            if store.files().unnamed(&id).map_err(Failure::from)? {
                 naming.push(id);
                 continue;
             }
-            let Some(metadata) = store.file().read(&id).map_err(Failure::from)? else {
+            let Some(metadata) = store.files().read(&id).map_err(Failure::from)? else {
                 continue;
             };
             // docs/spec/fields/sealed.yaml, Stated
@@ -1037,7 +1032,7 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Attached; docs/spec/storage/lifecycle.yaml, Stepped
     pub(crate) fn name_all(store: &storage::Step<'_>, naming: &[String]) -> Result<(), Failure> {
         for id in naming {
-            store.file().name(id)?;
+            store.files().name(id)?;
         }
         Ok(())
     }
@@ -1062,8 +1057,7 @@ impl Sealer {
             };
             let (validator, table, placed, file) = self.veiled(arg)?;
             if store
-                .id()
-                .hosted()
+                .ids()
                 .refusal(validator, plain)
                 .map_err(Failure::from)?
                 .is_some()
@@ -1358,8 +1352,10 @@ impl Sealer {
         let Some(row) = RowId::decode(id) else {
             return Ok(Noted { met, member: None });
         };
-        let filed = store.id().resolve(table, row)?;
-        let Some(doc) = store.doc().image(table, filed.id())? else {
+        let filed = store.ids().resolve(table, row)?;
+        let Some(doc) =
+            crate::handlers::ids::at(store, table, filed.id(), |doc| store.documents().image(doc))?
+        else {
             return Ok(Noted { met, member: None });
         };
         let audience = doc.get(&readers.audience).and_then(Value::as_str);
@@ -1546,7 +1542,7 @@ impl Sealer {
                         .chain(self.readers.keys())
                         .chain(self.audiences.keys())
                     {
-                        if let Some(held) = store.id().hosted().number(table)? {
+                        if let Some(held) = store.ids().hosted_number(table)? {
                             numbers.insert(held, table.clone());
                         }
                     }
@@ -1634,12 +1630,7 @@ impl Sealer {
                     &format!("{table}.{} holds no value", field.name),
                 ));
             };
-            if store
-                .id()
-                .hosted()
-                .refusal(&field.validator, &opened)?
-                .is_some()
-            {
+            if store.ids().refusal(&field.validator, &opened)?.is_some() {
                 self.shape = self.shape.saturating_add(1);
                 return Err(sealed(
                     "shape",
@@ -1836,13 +1827,8 @@ impl Sealer {
             return Ok(false);
         };
         // docs/spec/fields/lineage.yaml, Pair
-        let row = match RowId::decode(&row) {
-            Some(id @ RowId::Hosted { .. }) => store
-                .id()
-                .lineage(&argument.table, id)
-                .map_err(Failure::from)?,
-            _ => row,
-        };
+        let row =
+            crate::handlers::ids::lineage(store, &argument.table, &row).map_err(Failure::from)?;
         self.keyless_row(store, (&argument.table, &row))
     }
 
@@ -1887,10 +1873,10 @@ impl Sealer {
             // docs/spec/fields/sealed.yaml, Looked
             if matches!(id, RowId::Hosted { .. })
                 && matches!(
-                    store.id().resolve(&table, id).map_err(Failure::from)?,
+                    store.ids().resolve(&table, id).map_err(Failure::from)?,
                     storage::Locus::Unbound { .. }
                 )
-                && store.id().lineage(&table, id).map_err(Failure::from)? == row
+                && crate::handlers::ids::lineage(store, &table, row).map_err(Failure::from)? == row
             {
                 return Err(Unsealed {
                     failure: Box::new(unheld(&format!(
@@ -2331,7 +2317,7 @@ impl Sealer {
             return Ok(());
         };
         let local = files::local_file(store, id)?;
-        let metadata = store.file().read(&local).map_err(Failure::from)?;
+        let metadata = store.files().read(&local).map_err(Failure::from)?;
         let sealed = metadata
             .as_ref()
             .and_then(|metadata| metadata.state.seal().map(|seal| *seal != FileSeal::Plain));
@@ -2596,7 +2582,7 @@ impl Sealer {
             return Ok(unseated);
         }
         for (table, readers) in &self.readers {
-            for changed in store.run().changed(table)? {
+            for changed in store.writes().run().changed(table)? {
                 let before = Value::Object(changed.before);
                 let Some(after) = changed.after.map(Value::Object) else {
                     unseated.removed.push((table.clone(), before));
@@ -2611,7 +2597,7 @@ impl Sealer {
             return Ok(unseated);
         }
         for readers in self.readers.values() {
-            for row in store.run().overlay(&readers.table)?.deleted {
+            for row in store.writes().run().overlay(&readers.table)?.deleted {
                 unseated.unhoused.insert((readers.table.clone(), row));
             }
         }
@@ -2833,7 +2819,7 @@ impl Sealer {
                 deleted: std::mem::take(&mut self.deletes),
                 ..KeyringsHeld::default()
             };
-            let written = store.keyrings().keep(&store.standing().key(), &kept);
+            let written = store.keyrings().keep(&store.identity().key(), &kept);
             if written.is_err() {
                 self.remembered = kept.members;
                 self.unmembered = kept.unmembered;
@@ -3172,7 +3158,7 @@ impl Sealer {
         let moved = self
             .stood
             .as_deref()
-            .is_some_and(|stood| !store.standing().named(stood));
+            .is_some_and(|stood| !store.identity().named(stood));
         if self.stance.keying
             || moved
             || self.stance.deployment == Deployment::Reached
@@ -3389,7 +3375,7 @@ impl Sealer {
             RowId::Hosted { number, .. } => {
                 let mut found = None;
                 for each in tables {
-                    if store.id().hosted().number(each)? == Some(number) {
+                    if store.ids().hosted_number(each)? == Some(number) {
                         found = Some(each.to_owned());
                         break;
                     }
@@ -3867,9 +3853,12 @@ fn carried(
     let Some(id) = row.get("_id").and_then(Value::as_str) else {
         return Ok(false);
     };
-    Ok(store.doc().image(table, id)?.is_some_and(|before| {
-        before.get(field) == row.get(field) && before.get(audience) == row.get(audience)
-    }))
+    Ok(
+        crate::handlers::ids::at(store, table, id, |doc| store.documents().image(doc))?
+            .is_some_and(|before| {
+                before.get(field) == row.get(field) && before.get(audience) == row.get(audience)
+            }),
+    )
 }
 
 /// docs/spec/fields/sealed.yaml, Audience, Image
@@ -3922,7 +3911,7 @@ pub(crate) fn named(
     let Some(row) = RowId::decode(id) else {
         return Ok(None);
     };
-    let filed = store.id().resolve(table, row)?;
+    let filed = store.ids().resolve(table, row)?;
     if matches!(filed, storage::Locus::Minted { .. }) {
         return Ok(Some(filed.id().to_owned()));
     }
@@ -3946,6 +3935,7 @@ fn inserted(
         return Ok(None);
     }
     Ok(store
+        .writes()
         .run()
         .read(table, id)?
         .and_then(|row| Value::decode(&row.row).ok()))
@@ -3958,7 +3948,7 @@ pub(crate) fn hosted(
     id: &str,
 ) -> Result<Option<String>, StorageError> {
     hosted_in(
-        &|table, row| Ok(store.id().resolve(table, row)?.hosted()),
+        &|table, row| Ok(store.ids().resolve(table, row)?.hosted()),
         table,
         id,
     )

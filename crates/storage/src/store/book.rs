@@ -2,13 +2,11 @@ use std::net::SocketAddr;
 
 use crate::keyspace::book::Member;
 use crate::store::StorageError;
-use crate::store::receivers::scoped;
-
-scoped! { Book }
+use crate::store::receivers::{Rooms, Stepped};
 
 /// docs/spec/sync/peers.yaml, Book
-impl Book<'_> {
-    pub fn read(&self, key: &[u8; 32]) -> Result<Vec<SocketAddr>, StorageError> {
+impl Rooms<'_, Stepped> {
+    pub fn addresses(&self, key: &[u8; 32]) -> Result<Vec<SocketAddr>, StorageError> {
         self.store
             .read(|txn| txn.driver.keys(&mut |keys| keys.book_read(key)))
     }

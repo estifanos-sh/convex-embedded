@@ -227,13 +227,15 @@ impl Session<'_, '_> {
         id: value::RowId<'_>,
         deleted: bool,
     ) -> Result<Option<String>, StorageError> {
-        let ids = self.env.store.id();
         // docs/spec/storage/ids.md, Files
         let carried = !deleted && !table.starts_with('_');
         let kept = carried || self.env.store.embedded().named(table)?;
         Ok(match (kept, id) {
-            (true, value::RowId::Hosted { .. }) => Some(ids.lineage(table, id)?),
-            (false, value::RowId::Minted { .. }) => ids
+            (true, value::RowId::Hosted { .. }) => Some(self.env.store.ids().lineage(table, id)?),
+            (false, value::RowId::Minted { .. }) => self
+                .env
+                .store
+                .ids()
                 .mapping(table, id)?
                 .and_then(|mapping| mapping.convex_id().map(str::to_owned)),
             (true, value::RowId::Minted { .. }) | (false, value::RowId::Hosted { .. }) => None,
@@ -312,7 +314,7 @@ impl Session<'_, '_> {
             (Some(value::RowId::Hosted { number, .. }), _) => {
                 let mut found = None;
                 for table in tables {
-                    if self.env.store.id().hosted().number(table)? == Some(number) {
+                    if self.env.store.ids().hosted_number(table)? == Some(number) {
                         found = Some(table.as_str());
                         break;
                     }

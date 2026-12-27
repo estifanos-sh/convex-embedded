@@ -49,7 +49,7 @@ fn mutate(store: &EmbeddedStore, mutation: &str, n: usize) -> Result<(), Storage
             "text",
             Value::Float64(f64::from(u32::try_from(at).unwrap_or(u32::MAX))),
         );
-        store.run().write(
+        store.writes().run().write(
             &RunWrite::Insert {
                 table: NOTES.to_owned(),
                 id: note(at),
@@ -114,7 +114,7 @@ fn indexed() -> StoreSchema {
 }
 
 fn push(store: &EmbeddedStore, mutation: &str) -> Result<(), StorageError> {
-    store.run().start(RunStart {
+    store.writes().run().start(RunStart {
         device: false,
         args: Some(Value::Object(Object::new())),
         call: None,
@@ -133,7 +133,7 @@ fn push(store: &EmbeddedStore, mutation: &str) -> Result<(), StorageError> {
 }
 
 fn finish(store: &EmbeddedStore) -> Result<(), StorageError> {
-    store.run().finish(RunFinish::Returned {
+    store.writes().run().finish(RunFinish::Returned {
         result: None,
         commit_ts: false,
         effects: RunEffects::default(),
@@ -185,7 +185,7 @@ impl RemoteVerdicts for Applied {
 /// Each of the `n` born rows' held list prepared.
 fn prepared(store: &EmbeddedStore, n: usize) -> Result<Vec<String>, StorageError> {
     let rows: Vec<_> = (0..n).map(|at| (NOTES.to_owned(), note(at))).collect();
-    store.fields().prepare(&rows)
+    store.held().prepare(&rows)
 }
 
 /// The answer `outcome` of the push `mutation`, its verdicts naming each held list `names`.
@@ -229,7 +229,7 @@ fn inserting(store: &EmbeddedStore, n: usize) -> Result<(), StorageError> {
         item.insert("title", Value::String(format!("item {at}")));
         let mut row = Object::new();
         row.insert("items", Value::Array(vec![Value::Object(item)]));
-        store.run().write(
+        store.writes().run().write(
             &RunWrite::Insert {
                 table: NOTES.to_owned(),
                 id: note(at),
@@ -256,7 +256,7 @@ fn editing(store: &EmbeddedStore, n: usize) -> Result<(), StorageError> {
             "items",
             Value::Array(vec![item(format!("item {at}")), item(format!("edit {at}"))]),
         );
-        store.run().write(
+        store.writes().run().write(
             &RunWrite::Patch {
                 table: NOTES.to_owned(),
                 id: note(at),
@@ -276,6 +276,7 @@ fn one(store: &EmbeddedStore, mutation: &str, write: &RunWrite) -> Result<(), St
     let mut row = Object::new();
     row.insert("text", Value::Float64(7.0));
     store
+        .writes()
         .run()
         .write(write, ROOM, &Value::Object(row).encode())?;
     finish(store)

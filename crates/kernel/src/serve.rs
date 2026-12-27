@@ -342,7 +342,8 @@ impl Open {
         let author = self.calls.author(&request.stand, account);
         let sealing = (request.name.as_str(), &author);
         if let Err(failure) = self.seal_stored(turn, sealing, &mut args, &mut |step, args| {
-            step.outbox()
+            step.lifecycle()
+                .outbox()
                 .wait(&durable, (&request.name, args), (parked, waited))
         }) {
             self.settle(turn, call, CoreAnswer::Failed { failure });
@@ -475,11 +476,11 @@ impl Open {
                 .last()?
                 .map_or_default(storage::CommitSeq::cast_signed);
             let forward = storage::Forward {
-                replica: step.replica().own()?,
+                replica: step.identity().own()?,
                 receipt: receipt.clone(),
             };
             let forwarded = storage::Forwarded { barrier: high };
-            step.outbox().forward(
+            step.lifecycle().outbox().forward(
                 (&durable, waited.as_deref()),
                 (&request.name, &args),
                 &forward,
@@ -616,7 +617,7 @@ impl Turn<'_> {
         };
         let held = self.stored(&mut |store| {
             store
-                .mutation()
+                .writes()
                 .receipt()
                 .read(&replay.owner, &replay.mutation_id)
         })?;

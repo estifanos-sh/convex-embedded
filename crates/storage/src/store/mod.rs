@@ -15,10 +15,10 @@ use crate::types::{
     AuthoritativeRow, ColValue, CommitMutation, CommitOptions, CommitResult, CommitSource,
     DeleteIn, DocWrite, FileMetadata, FileSeal, FileState, FileStoreInput, HostedFile, IdMap,
     IdMappingContent, Lease, MigrationCandidate, MigrationStep, MutationRecord, MutationStatus,
-    OriginCursor, OriginKind, OriginRecord, Page, PendingDownload, PendingUpload, ReadSpec,
-    RemoteFile, RevKey, RevState, RowChangeOp, RowKey, ScheduledFunctionKind, ScheduledJob,
-    ScheduledState, ServedFile, StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim,
-    UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
+    OriginCursor, OriginKind, Page, PendingDownload, PendingUpload, ReadSpec, RemoteFile, RevKey,
+    RevState, RowChangeOp, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, ServedFile,
+    StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim, UploadLeaseWrite,
+    UploadReceipt, WriteBatch,
 };
 
 mod batch;
@@ -78,11 +78,11 @@ pub(crate) mod wal;
 mod writes;
 
 pub use crate::types::REVISIONS;
-pub use documents::view::{Builds, Built, Documents};
+pub use documents::view::{Builds, Built, Returned};
 pub use held::{LeftHeld, PlacedHeld, Rendered};
 pub use maintenance::MaintenanceStep;
 pub use migration::target::Target;
-pub use receivers::FieldAt;
+pub use receivers::{FieldAt, Stepped, Unstepped};
 #[cfg(feature = "counters")]
 pub use records::Samples;
 pub use revision::CALLED;

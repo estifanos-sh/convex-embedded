@@ -303,7 +303,7 @@ impl Slot {
     /// docs/spec/runtime/kernel.yaml, Slotted
     fn stands(&self, owner: &Owner, store: &EmbeddedStore) -> bool {
         self.deployment.as_deref() == Some(owner.deployment.as_str())
-            && store.standing().named(&owner.key)
+            && store.identity().named(&owner.key)
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted
@@ -322,12 +322,12 @@ impl Slot {
             )
             && !self.owner().is_some_and(|owner| self.stands(owner, store))
         {
-            let Some(count) = broken.read(store, budget, |step| step.replica().sends()) else {
+            let Some(count) = broken.read(store, budget, |step| step.identity().sends()) else {
                 return;
             };
             let owner = Owner {
                 deployment: deployment.clone(),
-                key: store.standing().key(),
+                key: store.identity().key(),
                 store: self.store.clone(),
                 count,
             };
@@ -347,7 +347,7 @@ impl Slot {
         // docs/spec/sync/reclaim.yaml, Fresh, Copies
         if matches!(self.state, State::Absent { .. }) {
             if broken
-                .read(store, budget, |step| step.replica().fresh())
+                .read(store, budget, |step| step.identity().fresh())
                 .is_none()
             {
                 return;
@@ -370,7 +370,7 @@ impl Slot {
             ..
         } = self.state
         {
-            let Some(sends) = broken.read(store, budget, |step| step.replica().sends()) else {
+            let Some(sends) = broken.read(store, budget, |step| step.identity().sends()) else {
                 return;
             };
             if sends > count {

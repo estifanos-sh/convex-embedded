@@ -374,7 +374,10 @@ impl Open {
             .budget
             .broken
             .read(turn.store, &mut turn.budget.slots.woken, |step| {
-                step.pages().dormant(&rows, &|query| live.covers(query))
+                let docs = crate::handlers::ids::docs(rows.iter().copied(), &|table, id| {
+                    step.ids().within(table, id)
+                })?;
+                step.pages().dormant(&docs, &|query| live.covers(query))
             });
         let Some(dormant) = read else {
             return;

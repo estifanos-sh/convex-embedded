@@ -1,7 +1,5 @@
 //! docs/spec/fields/disclosure.yaml
 
-pub(crate) mod view;
-
 mod archive;
 mod commit;
 mod follows;

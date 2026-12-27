@@ -133,7 +133,7 @@ impl Schedule {
         }
         let owed = std::mem::replace(&mut self.expiry, Owed::Fresh(Next::Stale));
         match broken.step(store, owed, &mut (), |_, (), step| {
-            step.schedule().expire(now.now_ms())
+            step.schedules().expire(now.now_ms())
         }) {
             Took::Landed(_, gone) => self.written.extend(gone),
             Took::Owed(owed) | Took::Refused { owed, .. } => self.expiry = owed,
@@ -168,7 +168,7 @@ impl Schedule {
             return None;
         };
         match broken.step(store, owed, &mut (), |(), (), step| {
-            step.schedule().lease().write(now.now_ms(), local)
+            step.schedules().lease(now.now_ms(), local)
         }) {
             Took::Landed((), (leased, failed)) => {
                 self.written.extend(failed);
@@ -305,13 +305,13 @@ impl Schedule {
 
     fn expiring(&mut self, store: &EmbeddedStore, broken: &mut Broken) -> Next {
         Self::read(&mut self.expiry, store, broken, &mut |step| {
-            step.schedule().expiry()
+            step.schedules().expiry()
         })
     }
 
     fn due(&mut self, store: &EmbeddedStore, local: bool, broken: &mut Broken) -> Next {
         Self::read(&mut self.next, store, broken, &mut |step| {
-            step.schedule().wake(local)
+            step.schedules().wake(local)
         })
     }
 
@@ -364,9 +364,9 @@ fn settle(
 ) -> Result<(), StorageError> {
     match outcome {
         Outcome::Committed => Ok(()),
-        Outcome::Completed => store.schedule().complete(job, at).map(drop),
+        Outcome::Completed => store.schedules().complete(job, at).map(drop),
         Outcome::Failed(recorded) => store
-            .schedule()
+            .schedules()
             .fail(job, at, &recorded.uncaught())
             .map(drop),
     }

@@ -51,7 +51,7 @@ impl Envelope {
                 bytes.clear();
                 bytes.resize(CHUNK_ROOM, 0);
                 if !store
-                    .file()
+                    .files()
                     .read_chunk(self.content, index, &mut bytes, &mut |_, _| {})?
                 {
                     return Ok(false);
@@ -228,7 +228,7 @@ pub(super) struct Sealable {
 /// docs/spec/storage/ids.md, First
 pub(super) fn local_file(store: &storage::Step<'_>, id: &str) -> Result<String, Failure> {
     Ok(RowId::decode(id)
-        .map(|row| store.id().resolve("_storage", row))
+        .map(|row| store.ids().resolve("_storage", row))
         .transpose()?
         .map_or_else(|| id.to_owned(), storage::Locus::into_id))
 }
@@ -254,7 +254,7 @@ impl Sealer {
         place: (&str, &str),
     ) -> Result<Attach, Unsealed> {
         let local = local_file(store, id)?;
-        let metadata = match store.file().read(&local).map_err(Failure::from)? {
+        let metadata = match store.files().read(&local).map_err(Failure::from)? {
             Some(metadata) if metadata.held() => metadata,
             // docs/spec/files/reads.yaml, Uninstalled
             Some(metadata) => {
@@ -278,7 +278,7 @@ impl Sealer {
                 .into());
             }
         };
-        let unnamed = store.file().unnamed(&local).map_err(Failure::from)?;
+        let unnamed = store.files().unnamed(&local).map_err(Failure::from)?;
         if self.keyless_row(store, audience)? {
             if unnamed {
                 return Ok(Attach::Name(local));
@@ -326,13 +326,13 @@ impl Sealer {
         let sealable = match attach {
             Attach::Held => return Ok(()),
             Attach::Name(local) => {
-                return store.file().name(&local).map(drop).map_err(Failure::from);
+                return store.files().name(&local).map(drop).map_err(Failure::from);
             }
             Attach::Seal(sealable) => sealable,
         };
         let stream = Stream::seal(&sealable.bound, entropy, sealable.generation, &sealable.key)
             .map_err(|_| oversized())?;
-        let stage = store.stage().open().map_err(Failure::from)?;
+        let stage = store.lifecycle().stage().map_err(Failure::from)?;
         let written = Self::stream_file(
             store,
             &stream,
@@ -343,11 +343,11 @@ impl Sealer {
         )
         .and_then(|()| {
             store
-                .file()
+                .files()
                 .seal(&sealable.metadata.storage_id, stage.stage)
         });
         if let Err(error) = written {
-            store.stage().discard(stage.stage);
+            store.lifecycle().discard(stage.stage);
             return Err(Failure::from(error));
         }
         Ok(())
@@ -385,7 +385,7 @@ impl Sealer {
         let size = u64::try_from(metadata.size).map_err(|_| oversized())?;
         let chunks = Stream::chunks(size).map_err(|_| oversized())?;
         let body = store
-            .file()
+            .files()
             .body(&metadata.sha256)
             .map_err(Failure::from)?
             .ok_or_else(|| {
@@ -422,7 +422,7 @@ impl Sealer {
             plain.clear();
             plain.resize(CHUNK_ROOM, 0);
             if !store
-                .file()
+                .files()
                 .read_chunk(body.content, index, &mut plain, &mut |_, _| {})?
             {
                 return Err(StorageError::Ended);
@@ -433,7 +433,7 @@ impl Sealer {
                     .map_err(|_| StorageError::Ended)?;
                 sealed += 1;
                 if out.len() >= body.chunk {
-                    store.stage().append(stage, &out)?;
+                    store.lifecycle().append(stage, &out)?;
                     out.clear();
                 }
             }
@@ -446,7 +446,7 @@ impl Sealer {
                 &mut out,
             )
             .map_err(|_| StorageError::Ended)?;
-        store.stage().append(stage, &out)
+        store.lifecycle().append(stage, &out)
     }
 
     /// docs/spec/fields/sealed.yaml, Stated, Served
@@ -500,7 +500,7 @@ impl Sealer {
         metadata: &FileMetadata,
     ) -> Result<Enveloped, Unread> {
         let Some(body) = store
-            .file()
+            .files()
             .body(&metadata.sha256)
             .map_err(|error| Unread::Refused(Failure::from(error)))?
         else {

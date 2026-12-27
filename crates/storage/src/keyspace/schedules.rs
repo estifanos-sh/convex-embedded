@@ -1,19 +1,40 @@
 //! docs/spec/mutations/scheduler.yaml, Retention
 //! docs/spec/storage/layout.md, `ScheduleKeys`
 
+use std::borrow::Cow;
+
 use super::Keys;
+use super::codec::{self, space};
 use super::fronts::Queue;
+use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
+use super::writes::Partition;
 use crate::error::StorageError;
-use crate::types::Walk;
 use crate::types::{
-    SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob, ScheduledState,
+    SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob, ScheduledState, Walk,
 };
 
 const EXPIRY_BATCH: usize = 100;
 
+type Filed = (Queue, Vec<u8>);
+
 pub const SCHEDULED_FUNCTIONS: &str = "_scheduled_functions";
+
+space!(Schedules = Table::Schedules, (Partition, Cow<'k, str>) => Stored);
+space!(SchedulesByCreated = Table::SchedulesByCreated, (Partition, i64, Cow<'k, str>) => ());
+
+pub(crate) struct Stored(Vec<u8>);
+
+impl codec::Record for Stored {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0);
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        Ok(Self(bytes.to_vec()))
+    }
+}
 
 #[cold]
 #[optimize(size)]
@@ -63,13 +84,11 @@ fn decode(job_id: String, bytes: &[u8]) -> Result<ScheduledJob, StorageError> {
 }
 
 impl Keys<'_> {
-    fn schedule_key(&self, identity: &str, job_id: &str) -> Result<Vec<u8>, StorageError> {
-        Ok(self
-            .keyed(Table::Schedules, identity, &[job_id])?
-            .into_bytes())
+    fn schedule_partition(&self, identity: &str) -> Result<Partition, StorageError> {
+        self.ordinal(Kind::Identity, identity)
     }
 
-    fn schedule_state(
+    fn schedule_waiting(
         &self,
         identity: &str,
         state: &str,
@@ -83,57 +102,37 @@ impl Keys<'_> {
         Ok(self.queue(self.keyed(table, identity, &[state])?))
     }
 
-    fn schedule_expiry(&self, identity: &str) -> Result<Queue, StorageError> {
+    fn schedule_ends(&self, identity: &str) -> Result<Queue, StorageError> {
         Ok(self.queue(self.scoped(Table::SchedulesByExpiry, identity)?))
     }
 
-    fn schedule_index(
-        &mut self,
+    fn schedule_queued(
+        &self,
         identity: &str,
         job: &ScheduledJob,
-        write: bool,
-    ) -> Result<(), StorageError> {
-        let created = self
-            .scoped(Table::SchedulesByCreated, identity)?
-            .int(job.created_time)
-            .text(&job.job_id)
-            .into_bytes();
-        if write {
-            self.write(created, Vec::new());
-        } else {
-            self.delete(created);
-        }
+    ) -> Result<[Option<Filed>; 2], StorageError> {
+        let entry = |queue: Queue, at: i64| {
+            let key = queue.prefix.clone().int(at).text(&job.job_id);
+            Some((queue, key.into_bytes()))
+        };
         if job.state.finished() {
-            let queue = self.schedule_expiry(identity)?;
-            let key = queue
-                .prefix
-                .clone()
-                .int(job.updated_time.saturating_add(SCHEDULED_JOB_RETENTION_MS))
-                .text(&job.job_id)
-                .into_bytes();
-            if write {
-                self.queue_write(&queue, key, &|record| record)?;
-            } else {
-                self.queue_delete(&queue, key)?;
-            }
-            return Ok(());
+            let at = job.updated_time.saturating_add(SCHEDULED_JOB_RETENTION_MS);
+            return Ok([entry(self.schedule_ends(identity)?, at), None]);
         }
-        for local in [false, true] {
-            if local && !job.local() {
-                continue;
-            }
-            let queue = self.schedule_state(identity, job.state.as_str(), local)?;
-            let key = queue
-                .prefix
-                .clone()
-                .int(job.due_time)
-                .text(&job.job_id)
-                .into_bytes();
-            if write {
-                self.queue_write(&queue, key, &|record| record)?;
-            } else {
-                self.queue_delete(&queue, key)?;
-            }
+        let waiting = |local| {
+            self.schedule_waiting(identity, job.state.as_str(), local)
+                .map(|queue| entry(queue, job.due_time))
+        };
+        let local = job.local().then(|| waiting(true)).transpose()?;
+        Ok([waiting(false)?, local.flatten()])
+    }
+
+    fn schedule_unfile(&mut self, identity: &str, job: &ScheduledJob) -> Result<(), StorageError> {
+        let partition = self.schedule_partition(identity)?;
+        let id = Cow::Borrowed(job.job_id.as_str());
+        self.remove::<SchedulesByCreated>(&(partition, job.created_time, id));
+        for (queue, key) in self.schedule_queued(identity, job)?.into_iter().flatten() {
+            self.queue_delete(&queue, key)?;
         }
         Ok(())
     }
@@ -143,8 +142,9 @@ impl Keys<'_> {
         identity: &str,
         job_id: &str,
     ) -> Result<Option<ScheduledJob>, StorageError> {
-        self.read(self.schedule_key(identity, job_id)?)?
-            .map(|bytes| decode(job_id.to_owned(), &bytes))
+        let key = (self.schedule_partition(identity)?, Cow::Borrowed(job_id));
+        self.get::<Schedules>(&key)?
+            .map(|Stored(bytes)| decode(job_id.to_owned(), &bytes))
             .transpose()
     }
 
@@ -154,11 +154,15 @@ impl Keys<'_> {
         job: &ScheduledJob,
     ) -> Result<(), StorageError> {
         if let Some(old) = self.schedule_read(identity, &job.job_id)? {
-            self.schedule_index(identity, &old, false)?;
+            self.schedule_unfile(identity, &old)?;
         }
-        self.schedule_index(identity, job, true)?;
-        let key = self.schedule_key(identity, &job.job_id);
-        self.write(key?, encode(job));
+        let partition = self.schedule_partition(identity)?;
+        let id = Cow::Borrowed(job.job_id.as_str());
+        self.put::<SchedulesByCreated>(&(partition, job.created_time, id.clone()), &());
+        for (queue, key) in self.schedule_queued(identity, job)?.into_iter().flatten() {
+            self.queue_write(&queue, key, &|record| record)?;
+        }
+        self.put::<Schedules>(&(partition, id), &Stored(encode(job)));
         Ok(())
     }
 
@@ -170,61 +174,81 @@ impl Keys<'_> {
         let Some(job) = self.schedule_read(identity, job_id)? else {
             return Ok(());
         };
-        self.schedule_index(identity, &job, false)?;
-        let key = self.schedule_key(identity, job_id);
-        self.delete(key?);
+        self.schedule_unfile(identity, &job)?;
+        let key = (self.schedule_partition(identity)?, Cow::Borrowed(job_id));
+        self.remove::<Schedules>(&key);
         Ok(())
     }
 
-    pub(crate) fn schedule_transition(
+    fn schedule_entries(
         &mut self,
-        identity: &str,
-        job_id: &str,
-        expected: &str,
-        state: ScheduledState,
-        now_ms: i64,
-        error: Option<&str>,
-    ) -> Result<Option<ScheduledJob>, StorageError> {
-        let Some(job) = self.schedule_read(identity, job_id)? else {
-            return Ok(None);
-        };
-        if job.state.as_str() != expected {
-            return Ok(None);
-        }
-        let job = ScheduledJob {
-            state,
-            updated_time: now_ms,
-            error: error.map(str::to_owned),
-            ..job
-        };
-        self.schedule_write(identity, &job)?;
-        Ok(Some(job))
+        queue: &Queue,
+        until: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String)>, StorageError> {
+        let mut entries = Vec::new();
+        self.queue_range(queue, None, lsm::Order::Asc, limit, &mut |mut fields, _| {
+            let at = fields.int()?;
+            let held = at <= until;
+            if held {
+                entries.push((at, fields.text()?));
+            }
+            Ok(held)
+        })?;
+        Ok(entries)
     }
 
-    pub(crate) fn schedule_next(
+    fn schedule_next(
         &mut self,
         identity: &str,
+        until: i64,
+        local: bool,
+    ) -> Result<Vec<(i64, String)>, StorageError> {
+        let queue = self.schedule_waiting(identity, ScheduledState::PENDING, local)?;
+        self.schedule_entries(&queue, until, 1)
+    }
+
+    pub(crate) fn schedule_due(
+        &mut self,
+        identity: &str,
+        now_ms: i64,
+        local: bool,
+    ) -> Result<Vec<ScheduledJob>, StorageError> {
+        let due = self.schedule_next(identity, now_ms, local)?;
+        self.schedule_jobs(identity, due.into_iter().map(|(_, id)| id))
+    }
+
+    fn schedule_jobs(
+        &mut self,
+        identity: &str,
+        ids: impl Iterator<Item = String>,
+    ) -> Result<Vec<ScheduledJob>, StorageError> {
+        let mut jobs = Vec::new();
+        for id in ids {
+            jobs.extend(self.schedule_read(identity, &id)?);
+        }
+        Ok(jobs)
+    }
+
+    pub(crate) fn schedule_wake(
+        &mut self,
+        identity: &str,
+        owner: [u8; 16],
         local: bool,
     ) -> Result<Option<i64>, StorageError> {
-        let queue = self.schedule_state(identity, ScheduledState::PENDING, local)?;
-        self.schedule_first(&queue)
+        let orphaned = self.schedule_orphaned(identity, owner, local)?;
+        let pending = self.schedule_next(identity, i64::MAX, local)?;
+        let pending = pending.iter().map(|&(due, _)| due);
+        Ok(orphaned.iter().map(|job| job.due_time).chain(pending).min())
     }
 
     pub(crate) fn schedule_expiring(
         &mut self,
         identity: &str,
     ) -> Result<Option<i64>, StorageError> {
-        let queue = self.schedule_expiry(identity)?;
-        self.schedule_first(&queue)
-    }
-
-    fn schedule_first(&mut self, queue: &Queue) -> Result<Option<i64>, StorageError> {
-        let mut next = None;
-        self.queue_range(queue, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
-            next = Some(fields.int()?);
-            Ok(false)
-        })?;
-        Ok(next)
+        let queue = self.schedule_ends(identity)?;
+        let first = self.schedule_entries(&queue, i64::MAX, 1)?.pop();
+        Ok(first.map(|(at, _)| at))
     }
 
     pub(crate) fn schedule_expire(
@@ -232,29 +256,14 @@ impl Keys<'_> {
         identity: &str,
         now_ms: i64,
     ) -> Result<(bool, Vec<String>), StorageError> {
-        let queue = self.schedule_expiry(identity)?;
-        let mut expired = Vec::new();
-        self.queue_range(
-            &queue,
-            None,
-            lsm::Order::Asc,
-            EXPIRY_BATCH,
-            &mut |mut fields, _| {
-                let at = fields.int()?;
-                if at > now_ms {
-                    return Ok(false);
-                }
-                expired.push((at, fields.text()?));
-                Ok(true)
-            },
-        )?;
+        let queue = self.schedule_ends(identity)?;
+        let expired = self.schedule_entries(&queue, now_ms, EXPIRY_BATCH)?;
         for (at, id) in &expired {
-            if self.schedule_read(identity, id)?.is_some() {
-                self.schedule_delete(identity, id)?;
-            } else {
+            if self.schedule_read(identity, id)?.is_none() {
                 let key = queue.prefix.clone().int(*at).text(id).into_bytes();
                 self.queue_delete(&queue, key)?;
             }
+            self.schedule_delete(identity, id)?;
             self.id_mapping_delete(identity, SCHEDULED_FUNCTIONS, id)?;
         }
         let full = expired.len() == EXPIRY_BATCH;
@@ -267,11 +276,7 @@ impl Keys<'_> {
         page: &Walk<'_>,
     ) -> Result<Vec<ScheduledJob>, StorageError> {
         let ids = self.ordered_ids(identity, Table::SchedulesByCreated, Table::Schedules, page)?;
-        let mut jobs = Vec::with_capacity(ids.len());
-        for job_id in ids {
-            jobs.extend(self.schedule_read(identity, &job_id)?);
-        }
-        Ok(jobs)
+        self.schedule_jobs(identity, ids.into_iter())
     }
 
     pub(crate) fn schedule_orphaned(
@@ -280,51 +285,10 @@ impl Keys<'_> {
         owner: [u8; 16],
         local: bool,
     ) -> Result<Vec<ScheduledJob>, StorageError> {
-        let queue = self.schedule_state(identity, ScheduledState::IN_PROGRESS, local)?;
-        let mut ids = Vec::new();
-        self.queue_range(
-            &queue,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                fields.int()?;
-                ids.push(fields.text()?);
-                Ok(true)
-            },
-        )?;
-        let mut orphaned = Vec::new();
-        for id in ids {
-            if let Some(job) = self.schedule_read(identity, &id)?
-                && !job.state.lease().held(owner)
-            {
-                orphaned.push(job);
-            }
-        }
-        Ok(orphaned)
-    }
-
-    pub(crate) fn schedule_leasable(
-        &mut self,
-        identity: &str,
-        now_ms: i64,
-        owner: [u8; 16],
-        local: bool,
-    ) -> Result<Option<ScheduledJob>, StorageError> {
-        let queue = self.schedule_state(identity, ScheduledState::PENDING, local)?;
-        let mut due = None;
-        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
-            if fields.int()? <= now_ms {
-                due = Some(fields.text()?);
-            }
-            Ok(false)
-        })?;
-        let mut candidates = self.schedule_orphaned(identity, owner, local)?;
-        if let Some(id) = due {
-            candidates.extend(self.schedule_read(identity, &id)?);
-        }
-        Ok(candidates.into_iter().min_by(|left, right| {
-            (left.due_time, &left.job_id).cmp(&(right.due_time, &right.job_id))
-        }))
+        let queue = self.schedule_waiting(identity, ScheduledState::IN_PROGRESS, local)?;
+        let entries = self.schedule_entries(&queue, i64::MAX, usize::MAX)?;
+        let mut jobs = self.schedule_jobs(identity, entries.into_iter().map(|(_, id)| id))?;
+        jobs.retain(|job| !job.state.lease().held(owner));
+        Ok(jobs)
     }
 }

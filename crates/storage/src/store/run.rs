@@ -20,10 +20,10 @@ use crate::data::{Data, at_path};
 use crate::keyspace::documents::Doc;
 use crate::query::FieldPath;
 use crate::types::EMBEDDED;
+use crate::types::Shown;
 use crate::types::{
-    CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunEdit, RunEffects,
-    RunFinish, RunFinished, RunMerged, RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite,
-    RunWritten,
+    CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunEffects, RunFinish, RunFinished,
+    RunMerged, RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
 };
 
 /// docs/spec/sync/peers.yaml, Effects
@@ -184,7 +184,7 @@ struct Built {
     batch: WriteBatch<'static>,
     images: Vec<crate::push::Image>,
     inserts: Vec<crate::push::Insert>,
-    changed: Vec<RunEdit>,
+    changed: Vec<Shown>,
     written: crate::types::Writes,
     pending: bool,
     images_pending: bool,
@@ -1515,7 +1515,6 @@ impl Txn<'_> {
         batch.cancels = effects.cancels;
         batch.completes = effects.completes;
         batch.file_deletes = effects.file_deletes;
-        batch.files_stored = !effects.files.is_empty();
         for (stage, (metadata, _)) in stages.iter().zip(&effects.files) {
             self.file_store(*stage, metadata)?;
         }
@@ -1536,18 +1535,16 @@ impl Txn<'_> {
             },
             mutation,
             push,
-            changes: CommitChanges::Omit,
             kept: crate::types::CommitKept::Carried,
             commit_ts: pending || result_commit_ts,
             mutation_result_commit_ts: result_commit_ts && terminal,
         };
-        let changed_tables = batch.tables();
         let pushes = options.push.is_some();
         let commit = self.commit_batch(&mut batch, options)?;
         run.doc_writes = std::mem::take(&mut batch.doc_writes);
         if let Some(timestamp) = commit.commit_ts {
             for change in &mut changed {
-                if let Some(row) = &mut change.row {
+                if let Some(row) = &mut change.image {
                     Data::resolve_commit_ts(row, timestamp);
                 }
             }
@@ -1556,13 +1553,14 @@ impl Txn<'_> {
             self.run_born(&run.doc_writes, &mut written)?;
             project(&crate::room::Event::stood(self, &stood), &mutation, written)?;
         }
+        let mut moved = commit.changed;
+        moved.show(changed);
         Ok(RunFinished {
             #[cfg(feature = "counters")]
             commit_seq: commit.commit_seq,
             commit_ts: commit.commit_ts,
             queued: pushes.then(|| commit.commit_seq.cast_unsigned()),
-            changes: changed,
-            changed_tables,
+            changed: moved,
             maintenance: 0,
         })
     }
@@ -1637,11 +1635,12 @@ impl Txn<'_> {
                         id: row.id.clone(),
                     });
                     if changes {
-                        built.changed.push(RunEdit {
+                        built.changed.push(Shown {
+                            doc: self.writes().doc(&row.table, &row.id)?,
                             op: RowChangeOp::Delete,
                             table: row.table.clone(),
                             id: row.id.clone(),
-                            row: None,
+                            image: None,
                             fields: None,
                         });
                     }
@@ -1766,11 +1765,12 @@ impl Txn<'_> {
             };
             after.insert("_id", Value::String(row.id.to_owned()));
             after.insert("_creationTime", Value::Float64(creation_time));
-            built.changed.push(RunEdit {
+            built.changed.push(Shown {
+                doc: self.writes().doc(row.table, row.id)?,
                 op: RowChangeOp::Write,
                 table: row.table.to_owned(),
                 id: row.id.to_owned(),
-                row: Some(Value::Object(after)),
+                image: Some(Value::Object(after)),
                 fields: merge_only
                     .then(|| edited.remove(&key(row.table, row.id)).unwrap_or_default()),
             });

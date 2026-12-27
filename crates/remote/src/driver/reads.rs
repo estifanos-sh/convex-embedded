@@ -453,13 +453,18 @@ impl Subscription {
 pub(crate) type Scoper<'a> = &'a dyn Fn(QueryKey) -> RemoteResult<Vec<(String, String)>>;
 
 /// docs/spec/sync/peers.yaml, Scope
+fn named(store: &storage::Step<'_>, query: QueryKey) -> RemoteResult<Vec<(String, String)>> {
+    (store.pages().scoped(query)?.into_iter())
+        .map(|doc| Ok(store.writes().names(doc)?))
+        .collect()
+}
+
+/// docs/spec/sync/peers.yaml, Scope
 pub(crate) fn scoped(
     store: &crate::store::Store,
     query: QueryKey,
 ) -> RemoteResult<Vec<(String, String)>> {
-    store.step(crate::store::Access::Partition, |step| {
-        Ok(step.embedded().pages().scoped(query)?)
-    })
+    store.step(crate::store::Access::Partition, |step| named(step, query))
 }
 
 /// docs/spec/sync/pages.yaml, Transport
@@ -894,7 +899,7 @@ impl Reads {
                 .collect();
             self.seats.seat(carried.query, rows);
         }
-        let scoped = |query| Ok(store.pages().scoped(query)?);
+        let scoped = |query| named(store, query);
         let ends = |query: QueryKey| {
             landed
                 .answers

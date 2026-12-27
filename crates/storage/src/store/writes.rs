@@ -102,11 +102,11 @@ impl Writes<'_, '_> {
         (held, minted): (Vec<HeldRow>, Minted),
     ) -> Result<CommitResult, StorageError> {
         let Some(push) = options.push.as_ref() else {
-            return self.txn.commit(batch, &options);
+            return self.txn.commit_writes(batch, &options);
         };
         let numbers = self.txn.fields_numbered(minted, push.under.claim())?;
         let touched = self.touched(batch, &push.written)?;
-        let result = self.txn.commit(batch, &options)?;
+        let result = self.txn.commit_writes(batch, &options)?;
         if let Some(push) = options.push.take() {
             let seq = result.commit_seq;
             self.queue(push, &options.mutation, (seq, numbers, held), touched)?;

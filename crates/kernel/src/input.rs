@@ -29,7 +29,7 @@ impl Core {
         if matches!(self.life, Life::Fenced { .. } | Life::Closed { .. }) {
             return Reply::failed(&Failure::from(self.life.refused())).into();
         }
-        self.open.store.clock().write(now);
+        self.open.store.lifecycle().clock(now);
         match binding::route(request) {
             Some(Mode::Core) => {}
             Some(Mode::Read) => return self.lend(now, |open, turn| open.read(turn, request)),
@@ -63,7 +63,7 @@ impl Core {
         index: u32,
         out: &mut Vec<u8>,
     ) -> Result<bool, StorageError> {
-        self.open.store.clock().write(now);
+        self.open.store.lifecycle().clock(now);
         self.lend(now, |open, turn| {
             open.post(turn, op, index, out, &mut |out, _| {
                 out.clear();
@@ -74,7 +74,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Transferred
     pub fn append(&mut self, now: Time, op: u32, piece: &[u8]) -> Result<(), StorageError> {
-        self.open.store.clock().write(now);
+        self.open.store.lifecycle().clock(now);
         self.lend(now, |open, turn| {
             #[cfg(unix)]
             if open.pack_piece(op, piece) {
@@ -88,7 +88,7 @@ impl Core {
             match Broken::held(turn.own(
                 Asked::Somebody,
                 |slots| &mut slots.file,
-                |step| step.stage().append(stage, piece),
+                |step| step.lifecycle().append(stage, piece),
             )) {
                 Ok(()) => Ok(()),
                 Err(error) => Err(error.unwrap_or(StorageError::Ended)),
@@ -472,7 +472,7 @@ impl Open {
             Asked::Somebody,
             |slots| &mut slots.file,
             |step| {
-                read = step.file().read_chunk(content, index, out, head);
+                read = step.files().read_chunk(content, index, out, head);
                 Ok(())
             },
         )) {
@@ -487,7 +487,7 @@ impl Turn<'_> {
     /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/sync/peers.yaml, Dialed
     pub(crate) fn book(&mut self, key: &[u8]) -> Message {
         let found = match <&[u8; 32]>::try_from(key) {
-            Ok(key) => self.stored(&mut |step| step.book().read(key)),
+            Ok(key) => self.stored(&mut |step| step.rooms().addresses(key)),
             Err(_) => Ok(Vec::new()),
         };
         match found {

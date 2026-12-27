@@ -5,8 +5,10 @@ mod intervals;
 mod readers;
 mod records;
 
+use crate::handlers::system_row;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use storage::surface::{Changed as _, ChangedRow as _, System};
 
 use binding::{CallRequest, CoreAnswer, WatchChange, WatchedDoc};
 use storage::page::{Answer, Body, Landed, Member, Paged, Request};
@@ -246,10 +248,8 @@ fn alone(
     let Some(row) = value::RowId::decode(first) else {
         return Ok(false);
     };
-    match store.id().owner(row)? {
-        Some(owner) => store.pages().made(&owner, first),
-        None => Ok(false),
-    }
+    let doc = store.ids().pack(row)?;
+    doc.map_or(Ok(false), |doc| store.pages().made(doc))
 }
 
 /// docs/spec/sync/pages.yaml, Order, Sealed
@@ -1219,25 +1219,26 @@ impl Watches {
 
     /// docs/spec/queries/watches.yaml, Holds
     pub(crate) fn changed(&mut self, changed: &Changed, (outbox, broken, sealer): Sinks<'_>) {
-        if changed.rows.is_empty() && changed.tables.is_empty() {
-            return;
-        }
+        let rows = changed.rows().map(|row| {
+            let (table, id) = row.name();
+            WatchedDoc {
+                table: table.to_owned(),
+                id: id.to_owned(),
+                doc: None,
+                fields: row.fields().map(<[String]>::to_vec),
+            }
+        });
+        let files = changed.system().filter_map(|write| match write {
+            System::File(id) => Some(system_row("_storage", id.to_owned())),
+            System::Job(_) | System::Uploads | System::Mappings => None,
+        });
         let change = WatchChange {
             tables: Vec::new(),
-            rows: changed
-                .rows
-                .iter()
-                .filter_map(|row| {
-                    let (table, id) = self.store.pages().spelled(row.doc).ok()?;
-                    Some(WatchedDoc {
-                        table,
-                        id,
-                        doc: None,
-                        fields: row.fields.clone(),
-                    })
-                })
-                .collect(),
+            rows: rows.chain(files).collect(),
         };
+        if change.rows.is_empty() {
+            return;
+        }
         self.moved(&change);
         self.fetch((outbox, broken, sealer));
     }
@@ -1331,7 +1332,9 @@ impl Watches {
         let mut change = Self::named(rows);
         let images = crate::broken::stepped(store, |step| {
             (rows.iter())
-                .map(|(table, id)| step.doc().image(table, id))
+                .map(|(table, id)| {
+                    crate::handlers::ids::at(step, table, id, |doc| step.documents().image(doc))
+                })
                 .collect::<Result<Vec<_>, _>>()
         });
         match images {
@@ -1570,7 +1573,11 @@ impl Watches {
             (Some(live), Some(_)) => {
                 let rows: Vec<(&str, &str)> = reads.set.rows().collect();
                 !rows.is_empty()
-                    && match self.store.pages().dormant(&rows, live) {
+                    && match crate::handlers::ids::docs(rows, &|table, id| {
+                        self.store.ids().within(table, id)
+                    })
+                    .and_then(|docs| self.store.pages().dormant(&docs, live))
+                    {
                         Ok(dormant) => !dormant.is_empty(),
                         Err(_) => true,
                     }
@@ -1640,7 +1647,7 @@ impl Watches {
         let mut installed = true;
         let stepped = self.store.step(&mut |step| {
             for served in &copy.files {
-                let metadata = step.file().read(&served.local)?;
+                let metadata = step.files().read(&served.local)?;
                 let url = match metadata.filter(storage::FileMetadata::held) {
                     Some(metadata) => match sealer.opening(step, &metadata) {
                         Ok(opening) => {

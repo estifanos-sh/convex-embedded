@@ -912,8 +912,8 @@ fn wide_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             )
         })
         .map_err(|refusal| StorageError::undecoded("a sample", refusal.to_string()))?;
-    let doc = layout.data.keyed(&document, 1.5)?;
-    super::documents::sample(keys, "wide", "wide|row", &layout, doc)
+    let write = (&*document, 1.5);
+    super::documents::sample(keys, "wide", "wide|row", &layout, write)
 }
 
 fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
@@ -946,8 +946,8 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         std::borrow::Cow::Owned(super::run::encode_without(&fields, &[])),
         0,
     )?;
-    let doc = layout.data.keyed(&write.data, write.creation_time)?;
-    super::documents::sample(keys, TABLE, ROW, &layout, doc)?;
+    let write = (&*write.data, write.creation_time);
+    super::documents::sample(keys, TABLE, ROW, &layout, write)?;
     let row = value::Object::from([
         (
             "archivedRevId".to_owned(),
@@ -959,8 +959,8 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         ),
     ]);
     let listed = super::revision::Refused::listed(&row, Some(&value()));
-    let doc = layout.data.keyed(&listed, 2.5)?;
-    super::documents::sample(keys, TABLE, "issues|rejected", &layout, doc)
+    let listed = (&*listed, 2.5);
+    super::documents::sample(keys, TABLE, "issues|rejected", &layout, listed)
 }
 
 /// docs/spec/sync/keys.yaml, Condition
@@ -1422,7 +1422,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 bits: [2; 16],
             }
             .text();
-            keys.ref_write(IDENTITY, TABLE, &id, TABLE, &holder, true)?;
+            keys.ref_write(IDENTITY, TABLE, &id, TABLE, &holder)?;
         }
         Table::Lineages => {
             keys.lineage_write(

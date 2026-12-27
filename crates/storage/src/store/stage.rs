@@ -1,7 +1,5 @@
 use crate::store::StorageError;
-use crate::store::receivers::scoped;
-
-scoped! { Stage }
+use crate::store::receivers::{Lifecycle, Stepped};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStage {
@@ -9,12 +7,13 @@ pub struct FileStage {
     pub chunk: usize,
 }
 
-impl Stage<'_> {
-    pub fn open(&self) -> Result<FileStage, StorageError> {
+impl Lifecycle<'_, Stepped> {
+    pub fn stage(&self) -> Result<FileStage, StorageError> {
         self.store.read(|txn| {
-            let chunk = crate::store::Txn::chunk_bytes();
-            let stage = txn.stage_open()?;
-            Ok(FileStage { stage, chunk })
+            Ok(FileStage {
+                stage: txn.stage_open()?,
+                chunk: crate::arena::CHUNK,
+            })
         })
     }
 

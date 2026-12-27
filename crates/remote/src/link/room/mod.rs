@@ -111,7 +111,7 @@ impl Out {
 }
 
 /// docs/spec/sync/peers.yaml, Committed
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 #[must_use]
 pub struct Moved {
     pub rows: Vec<(String, String)>,
@@ -120,6 +120,7 @@ pub struct Moved {
     pub followed: Vec<String>,
     /// docs/spec/runtime/dispatch.yaml, Localized
     pub paired: Vec<String>,
+    pub changed: storage::Changed,
 }
 
 impl Moved {
@@ -130,6 +131,7 @@ impl Moved {
         self.left.extend(other.left);
         self.followed.extend(other.followed);
         self.paired.extend(other.paired);
+        self.changed.append(other.changed);
     }
 
     #[must_use]

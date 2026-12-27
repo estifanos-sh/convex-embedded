@@ -45,7 +45,6 @@ enum Stage {
     /// docs/spec/storage/migration.md, Candidate
     Clean(i64),
     Copy(i64),
-    Policy(i64),
     Finalize(i64),
     Materialize(i64),
     Check(i64),
@@ -114,7 +113,6 @@ impl Setup {
         matches!(
             self.stage,
             Stage::Copy(_)
-                | Stage::Policy(_)
                 | Stage::Finalize(_)
                 | Stage::Materialize(_)
                 | Stage::Check(_)
@@ -174,7 +172,7 @@ impl Setup {
                 }
             }
             Stage::Clean(generation) => {
-                let step = migration.delete().step(*generation)?;
+                let step = migration.delete(*generation)?;
                 if step.done {
                     self.stage = Stage::Prepare;
                 }
@@ -182,19 +180,11 @@ impl Setup {
             }
             Stage::Copy(generation) => {
                 let generation = *generation;
-                let step = migration.copy().step(generation)?;
-                if step.done {
-                    self.stage = Stage::Policy(generation);
-                }
-                ran("copy", step)
-            }
-            Stage::Policy(generation) => {
-                let generation = *generation;
-                let step = migration.policy().step(&self.target, generation)?;
+                let step = migration.step(&self.target, generation)?;
                 if step.done {
                     self.stage = Stage::Finalize(generation);
                 }
-                ran("policy", step)
+                ran("copy", step)
             }
             Stage::Finalize(generation) => {
                 let generation = *generation;
@@ -209,7 +199,7 @@ impl Setup {
             }
             Stage::Materialize(generation) => {
                 let generation = *generation;
-                let step = migration.materialize().step(generation)?;
+                let step = migration.hydrate(&self.target, generation)?;
                 if step.done {
                     self.stage = Stage::Check(generation);
                 }
@@ -238,7 +228,7 @@ impl Setup {
                 let Some(&generation) = self.deleted.first() else {
                     return Ok(Unit::Done);
                 };
-                let step = migration.delete().step(generation)?;
+                let step = migration.delete(generation)?;
                 if step.done {
                     self.deleted.remove(0);
                 }

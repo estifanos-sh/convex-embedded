@@ -117,7 +117,8 @@ impl Open {
         let signed_out = self.identity.signed_out().to_owned();
         let held = std::sync::Arc::clone(self.calls.held());
         let kept = turn.stored(&mut |step| {
-            step.outbox()
+            step.lifecycle()
+                .outbox()
                 .forwarded(durable, refused, (&held, &signed_out))
         });
         match kept {

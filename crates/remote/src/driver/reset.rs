@@ -107,7 +107,7 @@ impl Session {
         let name = parse_deployment(value)?.get("name").cloned();
         // docs/spec/sync/reset.md, Foreign
         if self.store.step(Partition, move |store| {
-            let held = store.deployment().read()?;
+            let held = store.identity().deployment()?;
             Ok(held.is_some_and(|held| held.get("name") != name.as_ref()))
         })? {
             return Ok(Stands::Foreign);
@@ -127,15 +127,15 @@ impl Session {
             _ => return Err(epoch_unread()),
         };
         self.store.step(Partition, move |store| {
-            let deployment = store.deployment();
-            match deployment.epoch()? {
+            let identity = store.identity();
+            match identity.epoch()? {
                 Some(held) if held == named => return Ok(Stands::Held),
                 Some(Epoch::Named(_)) => return Ok(Stands::Moved),
                 // docs/spec/sync/reset.md, Adopted
                 Some(Epoch::Before) if !first => return Ok(Stands::Moved),
                 Some(Epoch::Before) | None => {}
             }
-            deployment.epoch_write(&named)?;
+            identity.epoch_write(&named)?;
             Ok(Stands::Held)
         })
     }
@@ -143,7 +143,7 @@ impl Session {
     /// docs/spec/sync/reset.md, Pushed
     pub(crate) fn epoch(&self) -> RemoteResult<Option<Epoch>> {
         self.store
-            .step(Partition, |store| Ok(store.deployment().epoch()?))
+            .step(Partition, |store| Ok(store.identity().epoch()?))
     }
 
     /// docs/spec/sync/remote.yaml, Identified

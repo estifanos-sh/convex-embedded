@@ -229,9 +229,9 @@ impl<'e, 't> Event<'e, 't> {
         held: &[crate::push::HeldRow],
         room: &str,
         rank: sequence::room::Rank,
-    ) -> Result<Vec<(String, String)>, StorageError> {
+    ) -> Result<crate::Changed, StorageError> {
         if held.is_empty() {
-            return Ok(Vec::new());
+            return Ok(crate::Changed::default());
         }
         let roomed = (sequence::chunk::rank::Rank::roomed(room), rank);
         self.txn.held_room_ranked(held, roomed)

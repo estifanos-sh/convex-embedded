@@ -309,7 +309,7 @@ impl Txn<'_> {
         };
         let call = (mutation_id, (path, args));
         self.called_under(partition, call, (code, failure), unread)
-            .map(|kept| kept.rows)
+            .map(|kept| kept.changed.row_keys().collect())
     }
 
     /// docs/spec/mutations/revisions.yaml, Called; docs/spec/storage/outbox.md, Refused
@@ -338,7 +338,7 @@ impl Txn<'_> {
                 (code, failure),
                 false,
             )?;
-            kept.extend(filed.rows);
+            kept.extend(filed.changed.row_keys());
             self.driver
                 .outbox_stage(crate::outbox::Frame::Settled(id))?;
         }

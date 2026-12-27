@@ -56,7 +56,9 @@ fn read(
     };
     let images = ranked
         .iter()
-        .map(|(table, id)| store.doc().image(table, id))
+        .map(|(table, id)| {
+            crate::handlers::ids::at(store, table, id, |doc| store.documents().image(doc))
+        })
         .collect::<Result<_, _>>()?;
     let seq = queued
         .filter(|_| sealer.binds())

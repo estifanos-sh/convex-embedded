@@ -1,9 +1,14 @@
 //! docs/spec/storage/layout.md, Replicas
 
 use super::Keys;
+use super::codec::{Record, space};
+use super::names::Kind;
 use super::table::Table;
+use super::writes::Partition;
 use crate::error::StorageError;
 use crate::types::Replica;
+
+space!(Replicas = Table::Replicas, Partition => ReplicaRecord);
 
 /// docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Fresh, Sealed
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,15 +42,17 @@ fn key_write(out: &mut Vec<u8>, key: Option<&[u8; 32]>) {
     out.extend_from_slice(key.unwrap_or(&[0; 32]));
 }
 
-fn key_read(bytes: &[u8]) -> Result<Option<[u8; 32]>, StorageError> {
-    match (
-        bytes.first(),
-        <[u8; 32]>::try_from(bytes.get(1..KEY).unwrap_or_default()),
-    ) {
-        (Some(0), Ok(key)) if key == [0; 32] => Ok(None),
-        (Some(1), Ok(key)) => Ok(Some(key)),
-        _ => Err(ReplicaRecord::refused("holds an unknown key")),
-    }
+fn key_read([tag, key @ ..]: [u8; KEY]) -> Option<[u8; 32]> {
+    (tag == 1).then_some(key)
+}
+
+fn take<const N: usize>(
+    bytes: &mut &[u8],
+    short: &dyn Fn() -> StorageError,
+) -> Result<[u8; N], StorageError> {
+    let (head, rest) = bytes.split_first_chunk().ok_or_else(short)?;
+    *bytes = rest;
+    Ok(*head)
 }
 
 impl Retired {
@@ -54,6 +61,19 @@ impl Retired {
             id: self.id,
             key: self.key,
         }
+    }
+
+    fn decode(mut bytes: &[u8]) -> Result<Self, StorageError> {
+        let rest = &mut bytes;
+        let short = || ReplicaRecord::refused("names a retired writer of invalid width");
+        Ok(Self {
+            id: take(rest, &short)?,
+            through: i64::from_be_bytes(take(rest, &short)?),
+            sealed: take(rest, &short)? == [1],
+            draw: u64::from_be_bytes(take(rest, &short)?),
+            from: u64::from_be_bytes(take(rest, &short)?),
+            key: key_read(take(rest, &short)?),
+        })
     }
 }
 
@@ -76,85 +96,41 @@ impl ReplicaRecord {
     }
 
     pub(crate) fn writer_of(&self, commit_seq: i64) -> Replica {
-        self.retired_of(commit_seq)
-            .map_or_else(|| self.replica(), Retired::replica)
-    }
-
-    pub(crate) fn retired_of(&self, commit_seq: i64) -> Option<&Retired> {
         self.retired
             .iter()
             .find(|retired| commit_seq <= retired.through)
+            .map_or_else(|| self.replica(), Retired::replica)
     }
 
-    pub(crate) fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEAD + RETIRED * self.retired.len());
-        out.extend_from_slice(&self.id);
-        out.extend_from_slice(&self.root);
-        out.push(u8::from(self.marker));
-        key_write(&mut out, self.key.as_ref());
-        for retired in &self.retired {
-            out.extend_from_slice(&retired.id);
-            out.extend_from_slice(&retired.through.to_be_bytes());
-            out.push(u8::from(retired.sealed));
-            out.extend_from_slice(&retired.draw.to_be_bytes());
-            out.extend_from_slice(&retired.from.to_be_bytes());
-            key_write(&mut out, retired.key.as_ref());
-        }
-        out
+    /// docs/spec/sync/reclaim.yaml, Sealed; docs/spec/sync/peers.yaml, Stamp
+    pub(crate) fn retire(
+        &mut self,
+        writer: Replica,
+        through: i64,
+        sealed: bool,
+        fields: &crate::fields::Replica,
+    ) {
+        self.retired.push(Retired {
+            id: writer.id,
+            through,
+            sealed,
+            draw: fields.draw,
+            from: fields.base - fields.drawn,
+            key: writer.key,
+        });
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
-        let (Some(head), Some(rest)) = (bytes.get(..HEAD), bytes.get(HEAD..)) else {
-            return Err(Self::refused(&format!("has invalid width {}", bytes.len())));
-        };
-        let (Ok(id), Ok(root), Some(&marker), Some(key)) = (
-            <[u8; 16]>::try_from(head.get(..16).unwrap_or_default()),
-            <[u8; 16]>::try_from(head.get(16..32).unwrap_or_default()),
-            head.get(32),
-            head.get(33..),
-        ) else {
-            return Err(Self::refused(&format!("has invalid width {}", bytes.len())));
-        };
-        if id == [0; 16] || root == [0; 16] {
-            return Err(Self::refused("is all zero"));
-        }
-        if marker > 1 {
-            return Err(Self::refused("holds an unknown marker"));
-        }
-        let key = key_read(key)?;
-        let (entries, []) = rest.as_chunks::<RETIRED>() else {
-            return Err(Self::refused(&format!("has invalid width {}", bytes.len())));
-        };
-        let mut retired = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let (Ok(id), Ok(through), Some(&sealed), Ok(draw), Ok(from)) = (
-                <[u8; 16]>::try_from(entry.get(..16).unwrap_or_default()),
-                <[u8; 8]>::try_from(entry.get(16..24).unwrap_or_default()),
-                entry.get(24),
-                <[u8; 8]>::try_from(entry.get(25..33).unwrap_or_default()),
-                <[u8; 8]>::try_from(entry.get(33..41).unwrap_or_default()),
-            ) else {
-                return Err(Self::refused("names a retired writer of invalid width"));
-            };
-            if sealed > 1 {
-                return Err(Self::refused("names a retired writer of an unknown seal"));
-            }
-            retired.push(Retired {
-                id,
-                through: i64::from_be_bytes(through),
-                sealed: sealed == 1,
-                draw: u64::from_be_bytes(draw),
-                from: u64::from_be_bytes(from),
-                key: key_read(entry.get(41..).unwrap_or_default())?,
-            });
-        }
-        Ok(Self {
-            id,
-            root,
-            marker: marker == 1,
-            key,
-            retired,
-        })
+    /// docs/spec/sync/reclaim.yaml, Fresh, Rotate
+    pub(crate) fn succeed(
+        &mut self,
+        next: Replica,
+        through: i64,
+        sealed: bool,
+        fields: &crate::fields::Replica,
+    ) {
+        self.retire(self.replica(), through, sealed, fields);
+        self.id = next.id;
+        self.key = next.key;
     }
 
     #[cold]
@@ -165,13 +141,61 @@ impl ReplicaRecord {
     }
 }
 
+impl Record for ReplicaRecord {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.reserve(HEAD + RETIRED * self.retired.len());
+        out.extend_from_slice(&self.id);
+        out.extend_from_slice(&self.root);
+        out.push(u8::from(self.marker));
+        key_write(out, self.key.as_ref());
+        for retired in &self.retired {
+            out.extend_from_slice(&retired.id);
+            out.extend_from_slice(&retired.through.to_be_bytes());
+            out.push(u8::from(retired.sealed));
+            out.extend_from_slice(&retired.draw.to_be_bytes());
+            out.extend_from_slice(&retired.from.to_be_bytes());
+            key_write(out, retired.key.as_ref());
+        }
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let width = || Self::refused(&format!("has invalid width {}", bytes.len()));
+        let mut rest = bytes;
+        let id = take(&mut rest, &width)?;
+        let root = take(&mut rest, &width)?;
+        let marker = take(&mut rest, &width)? == [1];
+        let key = key_read(take(&mut rest, &width)?);
+        if id == [0; 16] || root == [0; 16] {
+            return Err(Self::refused("is all zero"));
+        }
+        let record = Self {
+            id,
+            root,
+            marker,
+            key,
+            retired: rest
+                .as_chunks::<RETIRED>()
+                .0
+                .iter()
+                .map(|entry| Retired::decode(entry))
+                .collect::<Result<_, _>>()?,
+        };
+        let mut spelled = Vec::new();
+        record.encode(&mut spelled);
+        if spelled != bytes {
+            return Err(Self::refused("is not spelled as it is written"));
+        }
+        Ok(record)
+    }
+}
+
 impl Keys<'_> {
     pub(crate) fn replica_read(
         &mut self,
         identity: &str,
     ) -> Result<Option<ReplicaRecord>, StorageError> {
-        let key = self.scoped(Table::Replicas, identity)?;
-        self.decoded(key, ReplicaRecord::decode)
+        let partition = self.ordinal(Kind::Identity, identity)?;
+        self.get::<Replicas>(&partition)
     }
 
     pub(crate) fn replica_write(
@@ -179,8 +203,8 @@ impl Keys<'_> {
         identity: &str,
         replica: &ReplicaRecord,
     ) -> Result<(), StorageError> {
-        let key = self.scoped(Table::Replicas, identity)?.into_bytes();
-        self.write(key, replica.encode());
+        let partition = self.ordinal(Kind::Identity, identity)?;
+        self.put::<Replicas>(&partition, replica);
         Ok(())
     }
 
@@ -191,7 +215,6 @@ impl Keys<'_> {
     ) -> Result<Vec<(String, ReplicaRecord)>, StorageError> {
         let prefix = self.table(Table::Replicas);
         let after = self.scoped(Table::Replicas, after)?.into_bytes();
-        let keys = &*self;
         let mut out = Vec::new();
         let mut held = 0usize;
         self.range(
@@ -200,7 +223,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {
-                let identity = keys.identity_of(&mut fields)?;
+                let identity = self.identity_of(&mut fields)?;
                 held = held.saturating_add(identity.len() + value.len());
                 out.push((identity, ReplicaRecord::decode(value)?));
                 Ok(held < bytes)

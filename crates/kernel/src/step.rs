@@ -31,7 +31,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Turn, Broken, Fenced
     fn begin<'a>(&mut self, now: Time) -> Result<Effects<'a>, Vec<u8>> {
         self.open.slot.sealed = false;
-        self.open.store.clock().write(now);
+        self.open.store.lifecycle().clock(now);
         self.host.out.spans.at(now);
         #[expect(clippy::unused_result_ok, reason = "docs/spec/storage/end.md, Turn")]
         self.open.store.fence_take().ok();
@@ -52,36 +52,37 @@ impl Core {
         self.lend(now, Open::prepare);
         #[cfg(feature = "counters")]
         self.open.counters.panicked();
-        let step = if self.open.store.gate().held() || matches!(self.life, Life::Closed { .. }) {
-            self.lend(now, |open, turn| {
-                if !turn.broke() {
-                    open.keep(turn, frames);
-                }
-            });
-            IDLE
-        } else {
-            self.lend(now, |open, turn| {
-                if !turn.broke() {
-                    open.supervise(turn);
-                }
-                if !turn.broke() {
-                    open.send_hosted(turn);
-                }
-                if !turn.broke() {
-                    if open.reconciling(turn.life) || open.copying(turn.life) {
+        let step =
+            if self.open.store.lifecycle().gated() || matches!(self.life, Life::Closed { .. }) {
+                self.lend(now, |open, turn| {
+                    if !turn.broke() {
                         open.keep(turn, frames);
-                    } else if matches!(open.client, ClientState::Active(_)) {
-                        open.online(turn, frames);
-                    } else {
-                        open.offline(turn, frames);
                     }
-                }
-                if !turn.broke() {
-                    open.woken(turn);
-                }
-            });
-            self.conclude(now)
-        };
+                });
+                IDLE
+            } else {
+                self.lend(now, |open, turn| {
+                    if !turn.broke() {
+                        open.supervise(turn);
+                    }
+                    if !turn.broke() {
+                        open.send_hosted(turn);
+                    }
+                    if !turn.broke() {
+                        if open.reconciling(turn.life) || open.copying(turn.life) {
+                            open.keep(turn, frames);
+                        } else if matches!(open.client, ClientState::Active(_)) {
+                            open.online(turn, frames);
+                        } else {
+                            open.offline(turn, frames);
+                        }
+                    }
+                    if !turn.broke() {
+                        open.woken(turn);
+                    }
+                });
+                self.conclude(now)
+            };
         // docs/spec/runtime/kernel.yaml, Owes
         if self.lend(now, Open::notice) {
             Step::Busy

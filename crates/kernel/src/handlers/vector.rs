@@ -143,9 +143,8 @@ pub(crate) fn search(store: &Step<'_>, argument: &Value) -> Result<Value, Fault>
         )));
     }
     let hits = store
-        .doc()
-        .vector()
-        .search(&VectorSpec {
+        .documents()
+        .vector(&VectorSpec {
             table: table.to_owned(),
             index: index.to_owned(),
             vector,

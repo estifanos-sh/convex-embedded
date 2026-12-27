@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use storage::surface::{Changed as _, ChangedRow as _};
 
 use remote::link::room::{Moved, Principal, Resolve, Stream, frames};
 use storage::StorageError;
@@ -170,7 +171,12 @@ impl Rooms {
             },
         )?;
         for (held, room, rank) in &ranked {
-            moved.rows.extend(event.ranked(held, room, *rank)?);
+            let ranked = event.ranked(held, room, *rank)?;
+            moved.rows.extend(ranked.rows().map(|row| {
+                let (table, id) = row.name();
+                (table.to_owned(), id.to_owned())
+            }));
+            moved.changed.append(ranked);
         }
         event.framed(&push.mutation_id, pushed)?;
         Ok((moved, Delta(scopes.into_iter().zip(landings).collect())))
@@ -204,7 +210,8 @@ impl Rooms {
                 (table.as_str(), row.as_str(), units)
             })
             .collect();
-        let resolve = once(|table: &str, id: RowId<'_>| Ok(store.id().resolve(table, id)?.filed()));
+        let resolve =
+            once(|table: &str, id: RowId<'_>| Ok(store.ids().resolve(table, id)?.filed()));
         let mut lands: BTreeMap<Scope, Vec<Landed<'_>>> = BTreeMap::new();
         for &(table, row, ref units) in &rows {
             let image = stored(store, table, row)?;
@@ -238,7 +245,8 @@ impl Rooms {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        let resolve = once(|table: &str, id: RowId<'_>| Ok(store.id().resolve(table, id)?.filed()));
+        let resolve =
+            once(|table: &str, id: RowId<'_>| Ok(store.ids().resolve(table, id)?.filed()));
         let mut lands = Vec::new();
         let mut scopes = BTreeSet::new();
         for (table, row) in rows {
@@ -256,8 +264,8 @@ impl Rooms {
             // docs/spec/sync/pages.yaml, Applied
             let released = release
                 && match RowId::decode(row) {
-                    Some(at) => match store.id().resolve(table, at)?.hosted() {
-                        Some(_) => !store.writes().applied(table, row)?,
+                    Some(at) => match store.ids().resolve(table, at)?.hosted() {
+                        Some(_) => !applied(store, table, row)?,
                         None => false,
                     },
                     None => false,
@@ -419,11 +427,16 @@ fn filed(
     RowId::decode(row)
         .map(|id| {
             store
-                .id()
+                .ids()
                 .resolve(table, id)
                 .map(|filing| filing.id().to_owned())
         })
         .transpose()
+}
+
+fn applied(store: &storage::Step<'_>, table: &str, row: &str) -> Result<bool, StorageError> {
+    let applied = |doc| store.writes().applied(doc).map(Some);
+    Ok(crate::handlers::ids::at(store, table, row, applied)? == Some(true))
 }
 
 fn stored(
@@ -431,10 +444,9 @@ fn stored(
     table: &str,
     row: &str,
 ) -> Result<Option<Value>, StorageError> {
-    match filed(store, table, row)? {
-        Some(id) => store.doc().image(table, &id),
-        None => Ok(None),
-    }
+    filed(store, table, row)?.map_or(Ok(None), |id| {
+        crate::handlers::ids::at(store, table, &id, |doc| store.documents().image(doc))
+    })
 }
 
 /// docs/spec/sync/peers.yaml, Projected

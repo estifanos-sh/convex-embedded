@@ -1,17 +1,13 @@
 //! docs/spec/storage/ids.md, Files, Unnamed
 //! docs/spec/storage/layout.md, Refs
 
-use std::borrow::Cow;
-
-use value::{Minted, Value};
+use value::Value;
 
 use super::documents::TableRuntime;
 use super::id::{Alias, Sought};
-use super::{
-    CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, StorageError, Txn, WriteBatch,
-};
-use crate::keyspace::documents::Doc;
-use crate::types::{BoundIds, DocWrite, FileMetadata, IdMap, RemoteIdMap, RowKey};
+use super::{CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, StorageError, Txn};
+use crate::keyspace::documents::{Doc, Image, Put, PutIds};
+use crate::types::{BoundIds, FileMetadata, IdMap, RemoteIdMap, RowKey};
 
 pub(super) const STORAGE: &str = "_storage";
 
@@ -74,112 +70,87 @@ fn undrained() -> StorageError {
 }
 
 impl Txn<'_> {
-    /// docs/spec/storage/ids.md, Files
+    /// docs/spec/storage/ids.md, Files, Unnamed
     #[inline(never)]
-    pub(super) fn refs_note(&self, batch: &mut WriteBatch<'_>) -> Result<(), StorageError> {
-        let mut held = Vec::new();
-        for write in &batch.doc_writes {
-            let mut found = files_in(&write.data)?;
-            let undecoded = |refusal: value::Refusal| {
-                StorageError::undecoded("a batch's document", refusal.to_string())
-            };
-            // docs/spec/principles.yaml, Cost
-            if write.table == crate::types::REVISIONS
-                && let Some((_, value)) = value::Entries::new(&write.data)
-                    .map_err(undecoded)?
-                    .find(|(name, _)| *name == "value")
-                && let Value::Bytes(bytes) = Value::decode(value).map_err(undecoded)?
-            {
-                found.extend(files_in(&bytes)?);
-                found.sort_unstable();
-                found.dedup();
-            }
-            held.extend(
-                found
-                    .into_iter()
-                    .map(|id| (id, write.table.clone(), write.id.clone(), true)),
-            );
-        }
-        for write in &batch.field_writes {
-            let mut found = Vec::new();
-            write.value.held_minted(&mut |id| {
-                if Minted::decode(id).is_some_and(|minted| minted.table == STORAGE) {
-                    found.push(id.to_owned());
-                }
-            });
+    pub(super) fn refs_bound(
+        &self,
+        runtime: &TableRuntime,
+        id: &str,
+        put: Put<'_>,
+    ) -> Result<(), StorageError> {
+        let holder = runtime.def.name.as_str();
+        self.refs_note((holder, id), put.data, &put.binding.minting)?;
+        self.refs_written(runtime, id, put.data, &put.binding.ids)
+    }
+
+    /// docs/spec/storage/ids.md, Files
+    fn refs_note(
+        &self,
+        (holder, row): (&str, &str),
+        data: &[u8],
+        minting: &FxHashSet<&str>,
+    ) -> Result<(), StorageError> {
+        let mut found = files_in(data)?;
+        let undecoded = |refusal: value::Refusal| {
+            StorageError::undecoded("a batch's document", refusal.to_string())
+        };
+        // docs/spec/principles.yaml, Cost
+        if holder == crate::types::REVISIONS
+            && let Some((_, value)) = value::Entries::new(data)
+                .map_err(undecoded)?
+                .find(|(name, _)| *name == "value")
+            && let Value::Bytes(bytes) = Value::decode(value).map_err(undecoded)?
+        {
+            found.extend(files_in(&bytes)?);
             found.sort_unstable();
             found.dedup();
-            let row = &write.row;
-            held.extend(
-                found
-                    .into_iter()
-                    .map(|id| (id, row.table.clone(), row.document_id.clone(), false)),
-            );
         }
-        self.refs_reclaim(batch)?;
-        if held.is_empty() {
-            return Ok(());
-        }
-        let fresh = batch
-            .id_mappings
-            .iter()
-            .filter(|mapping| mapping.table == STORAGE)
-            .map(|mapping| mapping.local_id.as_str())
-            .collect::<FxHashSet<_>>();
-        for (id, holder, holder_id, plain) in &held {
-            let unsettled = fresh.contains(id.as_str())
+        for id in &found {
+            let unsettled = minting.contains(id.as_str())
                 || self
                     .id_read(STORAGE, id)?
                     .is_some_and(|mapping| mapping.convex_id().is_none());
             if unsettled {
                 let identity = self.identity_key.read();
-                self.driver.keys(&mut |keys| {
-                    keys.ref_write(&identity, STORAGE, id, holder, holder_id, *plain)
-                })?;
+                self.driver
+                    .keys(&mut |keys| keys.ref_write(&identity, STORAGE, id, holder, row))?;
             }
         }
         Ok(())
     }
 
     /// docs/spec/storage/ids.md, Unnamed
-    pub(super) fn refs_written(&self, batch: &WriteBatch<'_>) -> Result<(), StorageError> {
-        let kept = match &batch.bound {
+    fn refs_written(
+        &self,
+        runtime: &TableRuntime,
+        id: &str,
+        data: &[u8],
+        bound: &BoundIds,
+    ) -> Result<(), StorageError> {
+        let holder = runtime.def.name.as_str();
+        let kept = match bound {
             BoundIds::Part(kept) => kept,
-            BoundIds::Row(kept) => {
-                let notes = kept.notes();
-                return (batch.doc_writes.iter())
-                    .try_for_each(|write| self.refs_unnamed((&write.table, &write.id), &notes));
-            }
+            BoundIds::Row(kept) => return self.refs_unnamed((holder, id), &kept.notes()),
         };
-        for run in batch.doc_writes.chunk_by(|a, b| a.table == b.table) {
-            let Some(first) = run.first() else { continue };
-            let runtime = self.store().runtime(&first.table)?;
-            let revisions = first.table == crate::types::REVISIONS;
-            if runtime.walk.is_none() && !revisions {
-                continue;
-            }
-            for write in run {
-                let mut unnamed = Vec::new();
-                let note: &mut crate::walk::Bind<'_> = &mut |tables, id| {
-                    let named = match kept.unnamed(id, tables) {
-                        Some(unnamed) => unnamed.to_vec(),
-                        None => match self.local_sought(tables, id, Alias::Derive)? {
-                            Sought::Kept(unnamed) => unnamed,
-                            Sought::Unhosted | Sought::Filed(_) => return Ok(None),
-                        },
-                    };
-                    unnamed.extend(named.into_iter().map(|table| (table, id.to_owned())));
-                    Ok(None)
-                };
-                if revisions {
-                    self.rev_rebound(&write.data, note)?;
-                } else if let Some(walk) = runtime.walk.as_ref() {
-                    walk.rebound(&write.data, note)?;
-                }
-                self.refs_unnamed((&write.table, &write.id), &unnamed)?;
-            }
+        let revisions = holder == crate::types::REVISIONS;
+        let mut unnamed = Vec::new();
+        let note: &mut crate::walk::Bind<'_> = &mut |tables, id| {
+            let named = match kept.unnamed(id, tables) {
+                Some(unnamed) => unnamed.to_vec(),
+                None => match self.local_sought(tables, id, Alias::Derive)? {
+                    Sought::Kept(unnamed) => unnamed,
+                    Sought::Unhosted | Sought::Filed(_) => return Ok(None),
+                },
+            };
+            unnamed.extend(named.into_iter().map(|table| (table, id.to_owned())));
+            Ok(None)
+        };
+        if revisions {
+            self.rev_rebound(data, note)?;
+        } else if let Some(walk) = runtime.walk.as_ref() {
+            walk.rebound(data, note)?;
         }
-        Ok(())
+        self.refs_unnamed((holder, id), &unnamed)
     }
 
     /// docs/spec/storage/ids.md, Unnamed
@@ -200,7 +171,7 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             unnamed
                 .iter()
-                .try_for_each(|(table, id)| keys.ref_write(&identity, table, id, holder, row, true))
+                .try_for_each(|(table, id)| keys.ref_write(&identity, table, id, holder, row))
         })
     }
 
@@ -271,14 +242,14 @@ impl Txn<'_> {
         if rows.is_empty() {
             return Ok(None);
         }
-        self.refs_commit(rows).map(Some)
+        self.refs_commit().map(Some)
     }
 
     /// docs/spec/mutations/revisions.yaml, Refused
     fn refs_carded(&self, places: [String; 2], rows: &mut Vec<RowKey>) -> Result<(), StorageError> {
         let now_ms = self.store().clock.lock().reading.now_ms();
         let places = places.into_iter().map(|place| (place, None)).collect();
-        let mut batch = self.rev_carded(places, &std::collections::BTreeMap::new(), now_ms)?;
+        let batch = self.rev_carded(places, &std::collections::BTreeMap::new(), now_ms)?;
         let written = batch.doc_writes.iter().map(|write| &write.id);
         rows.extend(
             (written.chain(batch.deletes.iter().map(|delete| &delete.id))).map(|id| RowKey {
@@ -286,7 +257,15 @@ impl Txn<'_> {
                 document_id: id.clone(),
             }),
         );
-        self.rows_write(&mut batch).map(drop)
+        let binding = PutIds::default();
+        let changed = &mut *self.changed.borrow_mut();
+        for write in &batch.doc_writes {
+            self.commit((&write.table, &write.id), write.image(&binding), changed)?;
+        }
+        batch
+            .deletes
+            .iter()
+            .try_for_each(|delete| self.commit((&delete.table, &delete.id), Image::Gone, changed))
     }
 
     /// docs/spec/storage/ids.md, Unnamed
@@ -299,17 +278,14 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/ids.md, Unnamed
-    fn refs_reclaim(&self, batch: &WriteBatch<'_>) -> Result<(), StorageError> {
+    pub(super) fn refs_reclaim(&self, (holder, row): (&str, &str)) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        for delete in &batch.deletes {
-            let (holder, row) = (&delete.table, &delete.id);
-            let named = self
-                .driver
-                .keys(&mut |keys| keys.refs_held(&identity, holder, row))?;
-            for (table, id) in named {
-                self.driver
-                    .keys(&mut |keys| keys.ref_delete(&identity, &table, &id, holder, row))?;
-            }
+        let named = self
+            .driver
+            .keys(&mut |keys| keys.refs_held(&identity, holder, row))?;
+        for (table, id) in named {
+            self.driver
+                .keys(&mut |keys| keys.ref_delete(&identity, &table, &id, holder, row))?;
         }
         Ok(())
     }
@@ -345,7 +321,7 @@ impl Txn<'_> {
             },
             &mut rows,
         )?;
-        self.refs_commit(rows).map(Some)
+        self.refs_commit().map(Some)
     }
 
     fn refs_renamed(
@@ -373,14 +349,11 @@ impl Txn<'_> {
         Ok(())
     }
 
-    fn refs_commit(&self, rows: Vec<RowKey>) -> Result<CommitResult, StorageError> {
-        self.write_commit(
-            rows,
-            &CommitOptions {
-                source: CommitSource::Remote,
-                ..CommitOptions::default()
-            },
-        )
+    fn refs_commit(&self) -> Result<CommitResult, StorageError> {
+        self.write_commit(&CommitOptions {
+            source: CommitSource::Remote,
+            ..CommitOptions::default()
+        })
     }
 
     fn rekey_file(
@@ -413,6 +386,12 @@ impl Txn<'_> {
         if !rekeyed {
             return Ok(None);
         }
+        {
+            let mut changed = self.changed.borrow_mut();
+            changed.file(file.minted);
+            changed.file(file.hosted);
+            changed.mapping();
+        }
         self.store().printed.lock().clear();
         self.refs_take(STORAGE, file.minted).map(Some)
     }
@@ -428,16 +407,16 @@ impl Txn<'_> {
         if !rename(runtime, &mut fields)? {
             return Ok(false);
         }
-        self.rows_write(&mut WriteBatch {
-            doc_writes: vec![DocWrite {
-                table: runtime.def.name.clone(),
-                id: id.to_owned(),
-                data: Cow::Owned(fields.encode()),
-                creation_time: doc.creation_time(),
-                insert: false,
-            }],
-            ..WriteBatch::default()
-        })?;
+        let image = Image::Put(Put {
+            data: &fields.encode(),
+            creation_time: doc.creation_time(),
+            binding: &PutIds::default(),
+        });
+        self.commit(
+            (&runtime.def.name, id),
+            image,
+            &mut self.changed.borrow_mut(),
+        )?;
         Ok(true)
     }
 }

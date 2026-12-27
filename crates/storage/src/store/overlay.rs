@@ -1,16 +1,15 @@
 //! docs/spec/sync/peers.yaml, Overlaid, Ranked, Departed
 
+use crate::keyspace::names::Kind;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use value::{Object, Value};
 
 use super::origin::RoomRow;
-use super::{
-    CommitOptions, CommitSource, DeleteIn, DocWrite, Rendered, RowKey, StorageError, Txn,
-    WriteBatch,
-};
+use super::{CommitOptions, CommitSource, Rendered, RowKey, StorageError, Txn};
 use crate::keyspace::counts::Count;
+use crate::keyspace::documents::{Image, Put, PutIds};
 use crate::keyspace::writes::Copy;
 use crate::room::{Shown, Unswitched, Whose};
 use crate::types::{BoundIds, Locus, MergeFieldKind, Residue, Rowed};
@@ -37,35 +36,35 @@ impl Txn<'_> {
         room: &str,
         rows: &[crate::room::Render],
     ) -> Result<(Vec<(String, String)>, Rendered), StorageError> {
-        let mut written = Vec::new();
         let mut moved = Vec::new();
         let mut rendered = Rendered::default();
-        for row in rows {
-            let shown = self.room_show(room, row, &mut written)?;
-            rendered.placed.extend(shown.placed);
-            rendered.left.extend(shown.left);
-            rendered.unlanded.extend(shown.unlanded);
-            if shown.moved {
-                rendered.moved = true;
-                moved.push((row.table.clone(), row.id.clone()));
+        let ((), changed) = self.gathered(|| {
+            let mut written = Vec::new();
+            for row in rows {
+                let shown = self.room_show(room, row, &mut written)?;
+                rendered.placed.extend(shown.placed);
+                rendered.left.extend(shown.left);
+                rendered.unlanded.extend(shown.unlanded);
+                if shown.moved {
+                    rendered.moved = true;
+                    moved.push((row.table.clone(), row.id.clone()));
+                }
             }
-        }
-        self.room_committed(written)?;
+            self.room_committed(&written)
+        })?;
+        rendered.changed = changed;
         Ok((moved, rendered))
     }
 
     /// docs/spec/sync/peers.yaml, Committed, Unseated
-    fn room_committed(&self, written: Vec<RowKey>) -> Result<(), StorageError> {
+    fn room_committed(&self, written: &[RowKey]) -> Result<(), StorageError> {
         if written.is_empty() {
             return Ok(());
         }
-        self.write_commit(
-            written,
-            &CommitOptions {
-                source: CommitSource::Remote,
-                ..CommitOptions::default()
-            },
-        )
+        self.write_commit(&CommitOptions {
+            source: CommitSource::Remote,
+            ..CommitOptions::default()
+        })
         .map(drop)
     }
 
@@ -89,7 +88,7 @@ impl Txn<'_> {
                 moved.push((table.clone(), id.clone()));
             }
         }
-        self.room_committed(written)?;
+        self.room_committed(&written)?;
         Ok(moved)
     }
 
@@ -283,6 +282,10 @@ impl Txn<'_> {
         let shown = layered || matches!(landing, Lodged::Unlanded) || render.standing;
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
+            // docs/spec/storage/layout.md, Names
+            if shown {
+                keys.ordinal(Kind::Table, table)?;
+            }
             keys.room_rowed(&identity, room, (table, id), stands)?;
             keys.room_show(&identity, room, (table, id), shown)
         })
@@ -446,33 +449,31 @@ impl Txn<'_> {
         rendered: Option<(Object, f64)>,
         bound: BoundIds,
     ) -> Result<bool, StorageError> {
-        let mut batch = match (held, rendered) {
+        let changed = &mut *self.changed.borrow_mut();
+        let data;
+        let binding = PutIds {
+            ids: Cow::Owned(bound),
+            ..PutIds::default()
+        };
+        let image = match (held, rendered) {
             (Some((now, at)), Some((fields, created)))
                 if *now == fields && at.to_bits() == created.to_bits() =>
             {
                 return Ok(false);
             }
-            (_, Some((fields, created))) => WriteBatch {
-                doc_writes: vec![DocWrite {
-                    table: table.to_owned(),
-                    id: id.to_owned(),
-                    data: Cow::Owned(Value::Object(fields).encode()),
-                    creation_time: created,
-                    insert: held.is_none(),
-                }],
-                bound,
-                ..WriteBatch::default()
-            },
-            (Some(_), None) => WriteBatch {
-                deletes: vec![DeleteIn {
-                    table: table.to_owned(),
-                    id: id.to_owned(),
-                }],
-                ..WriteBatch::default()
-            },
+            (held, Some((fields, creation_time))) => {
+                data = Value::Object(fields).encode();
+                let put = Put {
+                    data: &data,
+                    creation_time,
+                    binding: &binding,
+                };
+                held.map_or(Image::Born(put), |_| Image::Put(put))
+            }
+            (Some(_), None) => Image::Gone,
             (None, None) => return Ok(false),
         };
-        self.rows_write(&mut batch)?;
+        self.commit((table, id), image, changed)?;
         Ok(true)
     }
 

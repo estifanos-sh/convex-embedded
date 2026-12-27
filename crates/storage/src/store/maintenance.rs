@@ -1,6 +1,6 @@
 use crate::driver::FRAME;
 use crate::store::StorageError;
-use crate::store::receivers::scoped;
+use crate::store::receivers::{Lifecycle, Stepped, scoped};
 
 scoped! { Maintenance }
 
@@ -19,11 +19,6 @@ impl MaintenanceStep {
 }
 
 impl Maintenance<'_> {
-    /// docs/spec/storage/maintenance.md, Called
-    pub fn hidden(&self) -> Result<(), StorageError> {
-        self.store.read(|txn| txn.driver.hidden())
-    }
-
     #[cfg(feature = "counters")]
     pub fn tally(&self) -> Result<Vec<(String, u64, u64, u64)>, StorageError> {
         let entries = self
@@ -46,70 +41,6 @@ impl Maintenance<'_> {
     #[cfg(feature = "counters")]
     pub fn steps(&self) -> u64 {
         self.store.driver.steps()
-    }
-
-    /// docs/spec/storage/outbox.md, Frame, Records, Coded
-    #[cfg(feature = "counters")]
-    pub fn outbox_anatomy(&self) -> Result<crate::outbox::Anatomy, StorageError> {
-        self.store
-            .driver
-            .outbox_read(&mut crate::outbox::Outbox::anatomy)
-    }
-
-    /// docs/spec/mutations/revisions.yaml, Called
-    #[cfg(feature = "counters")]
-    pub fn called_in(
-        &self,
-        identity: &str,
-        mutation_id: &str,
-        path: &str,
-    ) -> Result<Option<value::Value>, StorageError> {
-        self.store.read(|txn| {
-            let standing = txn.identity_key.read();
-            txn.identity_key.write(identity.into());
-            let held = txn.rev_called_args(mutation_id, path);
-            txn.identity_key.write(standing);
-            held
-        })
-    }
-
-    /// docs/spec/mutations/revisions.yaml, Refused
-    #[cfg(feature = "counters")]
-    pub fn refused_all(&self) -> Result<Vec<value::Value>, StorageError> {
-        self.store.read(crate::store::revision::refused_all)
-    }
-
-    /// docs/spec/storage/outbox.md, Live, Coded
-    #[cfg(feature = "counters")]
-    pub fn outbox_calls(
-        &self,
-        visit: &mut dyn FnMut(crate::outbox::Queued),
-    ) -> Result<(), StorageError> {
-        self.store
-            .driver
-            .outbox_read(&mut |outbox| outbox.calls(visit))
-    }
-
-    /// docs/spec/storage/outbox.md, Live
-    #[cfg(feature = "counters")]
-    pub fn outbox_watch(&self) {
-        self.store
-            .driver
-            .outbox_read(&mut crate::outbox::Outbox::watch);
-    }
-
-    /// docs/spec/storage/outbox.md, Live
-    #[cfg(feature = "counters")]
-    pub fn outbox_drained(&self) -> Option<crate::outbox::Changed> {
-        self.store
-            .driver
-            .outbox_read(&mut crate::outbox::Outbox::drained)
-    }
-
-    /// docs/spec/storage/outbox.md, Live, Renames
-    #[cfg(feature = "counters")]
-    pub fn outbox_call(&self, id: &str) -> Result<Option<crate::outbox::Queued>, StorageError> {
-        self.store.driver.outbox_read(&mut |outbox| outbox.call(id))
     }
 
     #[cfg(feature = "counters")]
@@ -161,10 +92,6 @@ impl Maintenance<'_> {
             .map_err(|error| self.store.driver.failed(error))
     }
 
-    pub fn counters(&self) -> lsm::Counters {
-        self.store.driver.counters()
-    }
-
     pub fn step(&self, frames: u64) -> Result<MaintenanceStep, StorageError> {
         let driver = &self.store.driver;
         let (done, remaining) = driver.step(frames)?;
@@ -194,15 +121,6 @@ impl Maintenance<'_> {
         Ok(owes || driver.called()?)
     }
 
-    /// docs/spec/storage/maintenance.md, Unit, Called
-    #[cfg(feature = "counters")]
-    pub fn unpaid(&self) -> Result<bool, StorageError> {
-        if self.fenced() {
-            return Ok(false);
-        }
-        self.store.driver.unpaid()
-    }
-
     /// docs/spec/storage/maintenance.md, Fenced
     #[must_use]
     pub fn fenced(&self) -> bool {
@@ -212,5 +130,25 @@ impl Maintenance<'_> {
     #[must_use]
     pub fn due(&self) -> u64 {
         self.store.driver.due()
+    }
+}
+
+impl Lifecycle<'_, Stepped> {
+    /// docs/spec/storage/maintenance.md, Called
+    pub fn hidden(&self) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.driver.hidden())
+    }
+
+    pub fn counters(&self) -> lsm::Counters {
+        self.store.driver.counters()
+    }
+
+    /// docs/spec/storage/maintenance.md, Unit, Called
+    #[cfg(feature = "counters")]
+    pub fn unpaid(&self) -> Result<bool, StorageError> {
+        if self.store.driver.fence_out() {
+            return Ok(false);
+        }
+        self.store.driver.unpaid()
     }
 }

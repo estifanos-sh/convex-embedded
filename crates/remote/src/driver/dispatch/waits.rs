@@ -94,7 +94,10 @@ impl Unanswered {
     ) -> RemoteResult<Self> {
         let mut ahead = Vec::with_capacity(shown.len());
         for (table, id) in shown {
-            let pages = store.fields().disclosers(&table, &id)?;
+            let pages = match store.ids().within(&table, &id)? {
+                Some(doc) => store.held().disclosers(doc)?,
+                None => Vec::new(),
+            };
             #[cfg(feature = "counters")]
             crate::HOLDERS.fetch_add(pages.len() as u64, std::sync::atomic::Ordering::Relaxed);
             ahead.push(Shown {
@@ -139,7 +142,7 @@ pub fn unfiled(
     store: &storage::Step<'_>,
     handles: &BTreeSet<[u8; seal::HANDLE]>,
 ) -> Result<Vec<([u8; 32], storage::SenderState)>, storage::StorageError> {
-    let principal = store.standing().key();
+    let principal = store.identity().key();
     let mut roots = Vec::new();
     for handle in handles {
         #[cfg(feature = "counters")]
@@ -166,7 +169,7 @@ impl Order {
         files: &BTreeSet<String>,
     ) -> RemoteResult<Self> {
         let mut heads = Vec::new();
-        let principal = store.standing().key();
+        let principal = store.identity().key();
         let owing = !files.is_empty() && {
             #[cfg(feature = "counters")]
             let _read = storage::Phase::enter("dispatch: ordered read");
@@ -178,7 +181,7 @@ impl Order {
             let hosted = Resolved::new(store).named(file)?.and_then(Locus::hosted);
             heads.extend(
                 store
-                    .file()
+                    .files()
                     .sealed_head(hosted.as_deref().unwrap_or(file))?,
             );
         }

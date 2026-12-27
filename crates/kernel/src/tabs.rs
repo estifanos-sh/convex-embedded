@@ -410,8 +410,7 @@ impl Receipts {
 }
 
 fn written(store: &storage::Step<'_>, receipt: &Receipt) -> Result<(), StorageError> {
-    let mutation = store.mutation();
-    let held = mutation.receipt();
+    let held = store.writes().receipt();
     match receipt {
         Receipt::Ack { client, mutations } => held.ack(client, mutations),
         Receipt::Keep { client, mutations } => held.keep(client, mutations),
@@ -421,7 +420,7 @@ fn written(store: &storage::Step<'_>, receipt: &Receipt) -> Result<(), StorageEr
             mutation,
             answer,
         } => crate::handlers::keep(store, client, mutation, answer),
-        Receipt::Named { names } => store.fields().named(names),
+        Receipt::Named { names } => store.held().named(names),
         Receipt::Flush => held.flush(),
     }
 }

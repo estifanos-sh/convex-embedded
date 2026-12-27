@@ -389,25 +389,29 @@ impl Keys<'_> {
         Ok(applied.unwrap_or(false))
     }
 
+    /// docs/spec/storage/ids.md, Spelled
     pub(crate) fn doc_names(&self, doc: DocId) -> Result<(String, String), StorageError> {
+        let mut id = String::new();
+        let table = self.doc_spell(doc, &mut id)?;
+        Ok((table, id))
+    }
+
+    /// docs/spec/storage/ids.md, Spelled
+    pub(crate) fn doc_spell(&self, doc: DocId, out: &mut String) -> Result<String, StorageError> {
         let table = self.named(Kind::Table, u64::from(doc.table.ordinal()))?;
-        let id = match doc.row {
-            value::RowKey::Minted(bits) => {
-                let mut id = String::new();
-                value::Minted {
-                    table: &table,
-                    bits,
-                }
-                .push(&mut id);
-                id
+        match doc.row {
+            value::RowKey::Minted(bits) => value::Minted {
+                table: &table,
+                bits,
             }
+            .push(out),
             value::RowKey::Hosted { number, internal } => Hosted {
                 table: number,
                 internal,
             }
-            .text(),
-        };
-        Ok((table, id))
+            .push(out),
+        }
+        Ok(table)
     }
 }
 

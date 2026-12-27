@@ -87,8 +87,8 @@ impl Session<'_, '_> {
         checked: &Value,
         words: fn(&value::Mismatch) -> String,
     ) -> Result<(), Fault> {
-        let hosted = self.env.store.id().hosted();
-        match validator.map(|validator| hosted.refusal(validator, checked)) {
+        let ids = self.env.store.ids();
+        match validator.map(|validator| ids.refusal(validator, checked)) {
             Some(Ok(Some(refusal))) => Err(invalid(&words(&refusal))),
             Some(Err(error)) => Err(authored(error)),
             Some(Ok(None)) | None => Ok(()),
@@ -239,7 +239,7 @@ impl Session<'_, '_> {
         let effects = mutation.staged.effects.mark();
         let lengths = self.lengths();
         Ok(Some(Undo {
-            writes: self.env.store.run().mark().map_err(authored)?,
+            writes: self.env.store.writes().run().mark().map_err(authored)?,
             meter: self.state.meter.mark(),
             effects,
             lengths,
@@ -297,16 +297,13 @@ impl Session<'_, '_> {
         ) else {
             return Ok(());
         };
-        let lineage = match value::RowId::decode(row) {
-            Some(id) => self.env.store.id().lineage(table, id).map_err(authored)?,
-            None => row.to_owned(),
-        };
+        let lineage = super::ids::lineage(self.env.store, table, row).map_err(authored)?;
         let kept = self.env.store.embedded().named(table).map_err(authored)?;
         self.state
             .meter
             .addressed(row, kept, lineage != row, false, &[])
             .map_err(authored)?;
-        let hosted = self.env.store.fields().hosted(table, &lineage);
+        let hosted = self.env.store.held().hosted(table, &lineage);
         let mut place = place.clone();
         place.insert("hosted", Value::String(hosted.map_err(authored)?));
         place.insert("lineage", Value::String(lineage));
@@ -325,11 +322,11 @@ impl Session<'_, '_> {
         let Some(id) = value::RowId::decode(place) else {
             return Ok(());
         };
-        let ids = self.env.store.id();
+        let ids = self.env.store.ids();
         let Some(table) = ids.owner(id).map_err(authored)? else {
             return Ok(());
         };
-        let hosted = self.env.store.fields().hosted(&table, place);
+        let hosted = self.env.store.held().hosted(&table, place);
         let hosted = hosted.map_err(authored)?;
         fields.insert("hosted", Value::String(hosted));
         Ok(())
@@ -547,7 +544,12 @@ impl Session<'_, '_> {
 
     /// docs/spec/mutations/nested.yaml, Rollback
     fn rolled(&mut self, undo: &Undo) -> Result<(), Fault> {
-        self.env.store.run().rewind(undo.writes).map_err(authored)?;
+        self.env
+            .store
+            .writes()
+            .run()
+            .rewind(undo.writes)
+            .map_err(authored)?;
         self.release(undo.writes)?;
         self.state.meter.rewind(undo.meter);
         if let Some(mutation) = self.state.mutation_mut() {
@@ -567,6 +569,11 @@ impl Session<'_, '_> {
         if held {
             return Ok(());
         }
-        self.env.store.run().release(writes).map_err(authored)
+        self.env
+            .store
+            .writes()
+            .run()
+            .release(writes)
+            .map_err(authored)
     }
 }

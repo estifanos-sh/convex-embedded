@@ -2419,8 +2419,11 @@ fn deleted(store: &storage::Step<'_>, table: &str, id: &str) -> Result<bool, Sto
     let Some(row) = RowId::decode(id) else {
         return Ok(false);
     };
-    let filing = store.id().resolve(table, row)?;
-    Ok(store.doc().image(table, filing.id())?.is_none()
+    let filing = store.ids().resolve(table, row)?;
+    Ok(crate::handlers::ids::at(store, table, filing.id(), |doc| {
+        store.documents().image(doc)
+    })?
+    .is_none()
         && store.writes().base(table, filing.id())?.is_some())
 }
 
@@ -2429,8 +2432,11 @@ fn gone(store: &storage::Step<'_>, table: &str, id: &str) -> Result<bool, Storag
     let Some(row) = RowId::decode(id) else {
         return Ok(true);
     };
-    let filing = store.id().resolve(table, row)?;
-    Ok(store.doc().image(table, filing.id())?.is_none()
+    let filing = store.ids().resolve(table, row)?;
+    Ok(crate::handlers::ids::at(store, table, filing.id(), |doc| {
+        store.documents().image(doc)
+    })?
+    .is_none()
         && store.writes().base(table, filing.id())?.is_none())
 }
 

@@ -172,20 +172,20 @@ impl Core {
     /// docs/spec/storage/maintenance.md, Called, Unit
     #[cfg(feature = "counters")]
     pub fn store_unpaid(&self) -> Result<bool, storage::StorageError> {
-        self.open.store.maintenance().unpaid()
+        self.open.store.lifecycle().unpaid()
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     pub fn outbox_anatomy(&self) -> Result<storage::outbox::Anatomy, storage::StorageError> {
-        self.open.store.maintenance().outbox_anatomy()
+        self.open.store.lifecycle().outbox().outbox_anatomy()
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Unpushed
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn store_partition(&self) -> String {
-        self.open.store.standing().key()
+        self.open.store.identity().key()
     }
 
     /// docs/spec/storage/outbox.md, Live, Renames
@@ -194,20 +194,20 @@ impl Core {
         &self,
         visit: &mut dyn FnMut(storage::outbox::Queued),
     ) -> Result<(), storage::StorageError> {
-        self.open.store.maintenance().outbox_calls(visit)
+        self.open.store.lifecycle().outbox().outbox_calls(visit)
     }
 
     /// docs/spec/storage/outbox.md, Live
     #[cfg(feature = "counters")]
     pub fn outbox_watch(&self) {
-        self.open.store.maintenance().outbox_watch();
+        self.open.store.lifecycle().outbox().outbox_watch();
     }
 
     /// docs/spec/storage/outbox.md, Live
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn outbox_drained(&self) -> Option<storage::outbox::Changed> {
-        self.open.store.maintenance().outbox_drained()
+        self.open.store.lifecycle().outbox().outbox_drained()
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
@@ -244,13 +244,13 @@ impl Core {
         &self,
         id: &str,
     ) -> Result<Option<storage::outbox::Queued>, storage::StorageError> {
-        self.open.store.maintenance().outbox_call(id)
+        self.open.store.lifecycle().outbox().outbox_call(id)
     }
 
     /// docs/spec/mutations/revisions.yaml, Refused
     #[cfg(feature = "counters")]
     pub fn refused_all(&self) -> Result<Vec<value::Value>, storage::StorageError> {
-        self.open.store.maintenance().refused_all()
+        self.open.store.lifecycle().outbox().refused_all()
     }
 
     /// docs/spec/mutations/revisions.yaml, Called
@@ -260,10 +260,11 @@ impl Core {
         mutation_id: &str,
         path: &str,
     ) -> Result<Option<value::Value>, storage::StorageError> {
-        self.open
-            .store
-            .maintenance()
-            .called_in(self.open.identity.signed_out(), mutation_id, path)
+        self.open.store.lifecycle().outbox().called_in(
+            self.open.identity.signed_out(),
+            mutation_id,
+            path,
+        )
     }
 
     /// docs/spec/mutations/revisions.yaml, Called
@@ -276,7 +277,8 @@ impl Core {
     ) -> Result<Option<value::Value>, storage::StorageError> {
         self.open
             .store
-            .maintenance()
+            .lifecycle()
+            .outbox()
             .called_in(partition, mutation_id, path)
     }
 

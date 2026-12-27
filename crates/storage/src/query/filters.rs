@@ -1,8 +1,11 @@
+//! docs/engineering/shape.yaml, Filter
+
 use std::cell::Cell;
 
 use value::{Object, Value};
 
 use super::{Environ, Expression, FieldPath, Refused};
+use crate::data::Data;
 
 pub struct Filters<'a> {
     expressions: &'a [Expression],
@@ -11,7 +14,7 @@ pub struct Filters<'a> {
 }
 
 struct Row<'a> {
-    system: Option<(Value, Value)>,
+    system: [(&'static str, Value); 2],
     fields: &'a Object,
     filters: &'a Filters<'a>,
 }
@@ -20,15 +23,14 @@ impl Environ for Row<'_> {
     fn field(&self, path: &FieldPath) -> Option<&Value> {
         let root = path.root();
         for (field, touched) in self.filters.declared.iter().zip(&self.filters.touched) {
-            if field.split('.').next() == Some(root) {
+            if Data::head(field) == root {
                 touched.set(true);
             }
         }
-        match (&self.system, root, path.segments().len()) {
-            (Some((id, _)), "_id", 1) => Some(id),
-            (Some((_, creation_time)), "_creationTime", 1) => Some(creation_time),
-            _ => path.within(self.fields),
-        }
+        (self.system.iter())
+            .find(|(name, _)| path.segments() == [*name])
+            .map(|(_, value)| value)
+            .or_else(|| path.within(self.fields))
     }
 }
 
@@ -46,27 +48,20 @@ impl<'a> Filters<'a> {
         if self.expressions.is_empty() {
             return Ok(true);
         }
-        self.all(&Row {
-            system: Some((Value::String(id.to_owned()), Value::Float64(creation_time))),
+        let row = Row {
+            system: [
+                ("_id", Value::String(id.to_owned())),
+                ("_creationTime", Value::Float64(creation_time)),
+            ],
             fields,
             filters: self,
-        })
-    }
-
-    fn all(&self, row: &Row<'_>) -> Result<bool, Refused> {
-        for expression in self.expressions {
-            if !expression.passes(row)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        };
+        Expression::junction(self.expressions, &row, false)
     }
 
     #[must_use]
     pub fn disclosed(&self) -> Vec<String> {
-        self.declared
-            .iter()
-            .zip(&self.touched)
+        (self.declared.iter().zip(&self.touched))
             .filter(|(_, touched)| touched.get())
             .map(|(field, _)| field.clone())
             .collect()

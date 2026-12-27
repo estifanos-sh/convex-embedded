@@ -979,14 +979,14 @@ fn map(store: &storage::Step<'_>, args: &Value) -> Result<Mapped, StorageError> 
         let mut moved = false;
         let mut pending = None;
         for (table, filing) in blocked {
-            if store.id().pending(&table, &filing)? {
+            if store.ids().pending(&table, filing.id())? {
                 pending.get_or_insert_with(|| (table, filing.into_id()));
                 continue;
             }
             let Some(id) = value::RowId::decode(filing.id()) else {
                 return Ok(Mapped::Unmapped);
             };
-            if store.id().resolve(&table, id)?.hosted().is_none() {
+            if store.ids().resolve(&table, id)?.hosted().is_none() {
                 return Ok(Mapped::Unmapped);
             }
             moved = true;
@@ -1012,7 +1012,7 @@ fn swap(
             };
             // docs/spec/sync/hosted.yaml, Ids
             let minted = matches!(id, value::RowId::Minted { .. });
-            let filing = store.id().resolve(table, id)?;
+            let filing = store.ids().resolve(table, id)?;
             let lost = minted && table == "_storage" && matches!(filing, Locus::Unbound { .. });
             if lost || matches!(filing, Locus::Minted { hosted: None, .. }) {
                 blocked.push((table.to_owned(), filing.into_owned()));

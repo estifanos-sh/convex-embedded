@@ -382,7 +382,7 @@ impl Outbox {
         if waiting.is_empty() {
             return Ok(());
         }
-        let landed = step.fields().landed()?;
+        let landed = step.held().landed()?;
         let leaving: Vec<Client> = waiting
             .keys()
             .filter_map(|client| *client)

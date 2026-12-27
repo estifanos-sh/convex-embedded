@@ -129,14 +129,14 @@ pub(in crate::driver) fn bind(
     ids: &mut Resolved<'_, '_>,
     envelope: &mut PushEnvelope,
 ) -> RemoteResult<bool> {
-    let revisions = envelope
+    let mut revisions = envelope
         .revision_checkpoints
         .iter()
         .filter_map(|checkpoint| checkpoint.revision.as_ref());
     if ids
         .store
-        .upload()
-        .waits(&envelope.args, &envelope.files, revisions)?
+        .files()
+        .waits(&envelope.args, &envelope.files, &mut revisions)?
     {
         return Ok(false);
     }
@@ -215,7 +215,7 @@ pub(super) fn filing<'a>(
             crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             #[cfg(feature = "counters")]
             crate::Resolutions::resolved(table, row_id);
-            Some(store.id().resolve(table, id)?)
+            Some(store.ids().resolve(table, id)?)
         }
         None => None,
     })
@@ -227,7 +227,7 @@ pub(super) fn filed(store: &storage::Step<'_>, table: &str, row_id: &str) -> Rem
         return Ok(filed.into_id());
     }
     Ok(match value::RowId::decode(row_id) {
-        Some(id) => store.id().resolve(table, id)?.into_id(),
+        Some(id) => store.ids().resolve(table, id)?.into_id(),
         None => row_id.to_owned(),
     })
 }

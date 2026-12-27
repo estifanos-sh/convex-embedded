@@ -74,7 +74,7 @@ impl Session<'_, '_> {
     pub(super) fn tabled(&self, aim: &Aim<'_>) -> Result<Option<String>, Fault> {
         match aim.given.or_else(|| aim.row.table()) {
             Some(table) => Ok(Some(table.to_owned())),
-            None => self.env.store.id().owner(aim.row).map_err(authored),
+            None => self.env.store.ids().owner(aim.row).map_err(authored),
         }
     }
 
@@ -94,10 +94,9 @@ impl Session<'_, '_> {
             }
             value::RowId::Hosted { .. } => None,
         };
-        let filing = self
-            .env
-            .store
-            .id()
+        let store = self.env.store;
+        let filing = store
+            .ids()
             .resolve(minted.unwrap_or(&def.name), row)
             .map_err(authored)?;
         Ok(match (minted, filing) {
@@ -116,7 +115,7 @@ impl Session<'_, '_> {
         let Some(named) = named else {
             return Ok(());
         };
-        match self.env.store.id().owner(row).map_err(authored)? {
+        match self.env.store.ids().owner(row).map_err(authored)? {
             Some(actual) if actual != named => Err(mismatch(method, named, &actual)),
             _ => Ok(()),
         }
@@ -216,7 +215,7 @@ impl Session<'_, '_> {
     #[inline(never)]
     fn unstored(&mut self, table: &str, id: &str) -> Result<bool, Fault> {
         let store = self.env.store;
-        if store.remote().doc().unstored(table, id).map_err(authored)? {
+        if store.ids().unstored(table, id).map_err(authored)? {
             return Ok(true);
         }
         let Some(row @ value::RowId::Minted { .. }) = value::RowId::decode(id) else {
@@ -225,12 +224,14 @@ impl Session<'_, '_> {
         if self.def(table)?.placement != TablePlacement::Replicated {
             return Ok(false);
         }
-        let ids = store.id();
+        let ids = store.ids();
         let filing = ids.resolve(table, row).map_err(authored)?;
         Ok(matches!(filing, Locus::Unbound { .. })
-            && !ids.pending(table, &filing).map_err(authored)?
+            && !ids.pending(table, filing.id()).map_err(authored)?
             && ids.foreign(id).map_err(authored)?
-            && store.doc().row(table, id).map_err(authored)?.is_none())
+            && crate::handlers::ids::at(store, table, id, |doc| store.documents().row(doc))
+                .map_err(authored)?
+                .is_none())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/queries/watches.yaml, Named; docs/spec/fields/disclosure.yaml, Withheld; docs/spec/mutations/online.yaml, Unheld
@@ -290,12 +291,10 @@ impl Session<'_, '_> {
             return Ok(read);
         }
         self.state.reads.tracker.doc(&def.name, id);
-        let stored = self
-            .env
-            .store
-            .doc()
-            .row(&def.name, id)
-            .map_err(|error| self.unread(def, error))?;
+        let store = self.env.store;
+        let stored =
+            crate::handlers::ids::at(store, &def.name, id, |doc| store.documents().row(doc))
+                .map_err(|error| self.unread(def, error))?;
         self.state.reads.tracker.read_point(stored.is_some(), id);
         let Some((row, fields)) = stored else {
             // docs/spec/mutations/online.yaml, Crossed
@@ -310,7 +309,14 @@ impl Session<'_, '_> {
 
     /// docs/spec/runtime/dispatch.yaml, Handed
     pub(super) fn written(&mut self, def: &TableDef, id: &str) -> Result<Option<Vec<u8>>, Fault> {
-        let Some(read) = self.env.store.run().read(&def.name, id).map_err(authored)? else {
+        let Some(read) = self
+            .env
+            .store
+            .writes()
+            .run()
+            .read(&def.name, id)
+            .map_err(authored)?
+        else {
             self.missed(&def.name, id)?;
             return Ok(None);
         };
@@ -337,7 +343,12 @@ impl Session<'_, '_> {
             Some(row @ value::RowId::Minted { table: minted, .. })
                 if minted == table || minted == name =>
             {
-                let filing = self.env.store.id().resolve(minted, row).map_err(authored)?;
+                let filing = self
+                    .env
+                    .store
+                    .ids()
+                    .resolve(minted, row)
+                    .map_err(authored)?;
                 // docs/spec/storage/ids.md, Normalize
                 if def.is_none()
                     && matches!(filing, Locus::Unbound { .. })
@@ -349,8 +360,8 @@ impl Session<'_, '_> {
                 }
             }
             Some(row @ value::RowId::Hosted { number: held, .. }) => {
-                let ids = self.env.store.id();
-                let number = ids.hosted().number(name).map_err(authored)?;
+                let ids = self.env.store.ids();
+                let number = ids.hosted_number(name).map_err(authored)?;
                 let owner = match number {
                     Some(_) => None,
                     None => ids.owner(row).map_err(authored)?,
@@ -377,7 +388,7 @@ impl Session<'_, '_> {
                 "_scheduled_functions" => self
                     .effects()
                     .is_some_and(|effects| effects.schedules.contains(id)),
-                _ => self.env.store.run().minted(table, id),
+                _ => self.env.store.writes().run().minted(table, id),
             }
     }
 
@@ -500,7 +511,7 @@ impl Session<'_, '_> {
         let builds = self
             .env
             .store
-            .doc()
+            .documents()
             .built(table, &rows, text(argument, "read"), root, &fields)
             .map_err(authored)?;
         self.state.reads.tracker.unnamed(builds.unnamed);

@@ -205,13 +205,13 @@ pub struct AuthoritativeApplyResult {
     pub committed: Vec<CommitResult>,
     pub reroots: Vec<RetainedRevision>,
     /// docs/spec/queries/watches.yaml, Paged
-    pub disclosed: FxHashSet<super::doc::RowKey>,
+    pub disclosed: FxHashSet<super::RowKey>,
     /// docs/spec/sync/keys.yaml, Deleted
-    pub deleted: FxHashSet<super::doc::RowKey>,
+    pub deleted: FxHashSet<super::RowKey>,
     /// docs/spec/queries/watches.yaml, `OwnWrites`
-    pub kept: Vec<super::doc::RowKey>,
+    pub kept: Vec<super::RowKey>,
     /// docs/spec/sync/pages.yaml, Applied; docs/spec/sync/peers.yaml, Frame
-    pub released: Vec<super::doc::RowKey>,
+    pub released: Vec<super::RowKey>,
     /// docs/spec/sync/peers.yaml, Unsigned
     pub framed: Vec<(String, Vec<u32>)>,
 }
@@ -236,7 +236,7 @@ impl Pairs {
     /// docs/spec/storage/ids.md, Unnamed
     pub fn moved(&mut self) -> impl Iterator<Item = (String, String)> + use<> {
         (self.renamed.take().into_iter())
-            .flat_map(|commit| commit.rows)
+            .flat_map(|commit| commit.changed.row_keys().collect::<Vec<_>>())
             .map(|row| (row.table, row.document_id))
     }
 }

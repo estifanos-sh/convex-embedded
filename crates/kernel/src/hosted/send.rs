@@ -93,7 +93,7 @@ impl Open {
                 })
                 .collect();
             let filed = turn
-                .stored(&mut |step| step.id().name(&maps))
+                .stored(&mut |step| step.ids().name(&maps))
                 .map(|mut pairs| {
                     let renamed: Vec<_> = pairs.moved().collect();
                     self.watches.placed(&renamed);
@@ -229,11 +229,11 @@ impl Open {
             storage::owed("low")?;
             let low = step.writes().next()?.map(|(seq, _)| seq.cast_signed());
             let fence = if unasked {
-                Some(step.wal().fence_after()?)
+                Some(step.lifecycle().fence_after()?)
             } else {
                 None
             };
-            Ok((low, fence, step.wal().fences()?))
+            Ok((low, fence, step.lifecycle().fences()?.done))
         });
         let Some((low, fence, fences)) = read else {
             return;

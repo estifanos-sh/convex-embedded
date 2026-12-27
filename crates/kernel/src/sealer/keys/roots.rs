@@ -741,7 +741,9 @@ impl Keys {
         let Some((field, keyed)) = self.keyed_tables.get(table) else {
             return Ok(Some(true));
         };
-        if let Some(doc) = store.doc().image(table, row)? {
+        if let Some(doc) =
+            crate::handlers::ids::at(store, table, row, |doc| store.documents().image(doc))?
+        {
             return Ok(Some(doc.get(field) == Some(keyed)));
         }
         let queued = store
@@ -786,7 +788,12 @@ impl Keys {
                 || audience.staging.is_some()
                 || self.sought.contains(&name)
                 || self.rooting(&name);
-            if !held && store.doc().image(&name.0, &name.1)?.is_none() {
+            if !held
+                && crate::handlers::ids::at(store, &name.0, &name.1, |doc| {
+                    store.documents().image(doc)
+                })?
+                .is_none()
+            {
                 retired.push(name);
             } else {
                 standing.insert(name);

@@ -352,7 +352,7 @@ impl Device {
         let Some(store) = &self.store else {
             return Ok(());
         };
-        let maintenance = store.maintenance();
+        let maintenance = store.lifecycle().maintenance();
         loop {
             let due = maintenance.due();
             if due == 0 {
@@ -372,7 +372,7 @@ impl Device {
         let Some(store) = &self.store else {
             return Ok(());
         };
-        let maintenance = store.maintenance();
+        let maintenance = store.lifecycle().maintenance();
         loop {
             let probe = growth::Probe::apart(Some(store));
             let owes = maintenance.idle().map_err(held)?;
@@ -402,7 +402,10 @@ impl Device {
             .to_string_lossy()
             .into_owned();
         let store = opened(&db, index, 0)?;
-        let replica = store.replica().id().map_err(|error| error.to_string())?;
+        let replica = store
+            .identity()
+            .replica()
+            .map_err(|error| error.to_string())?;
         let mut device = Self {
             index,
             writer,
@@ -432,7 +435,7 @@ impl Device {
 
     /// docs/spec/sync/reclaim.yaml, Wait: its writer and the first of its records it holds no
     /// answer for, as the driver states them before each transition and answer
-    /// (`store.fields().heard()`): a cut that took an answer back holds a chunk answer admitting
+    /// (`store.held().heard()`): a cut that took an answer back holds a chunk answer admitting
     /// that record until its push is answered again.
     fn front(&self) -> (Writer, u64) {
         let next = self
@@ -581,7 +584,7 @@ impl Device {
     fn arm(&mut self) -> Out<bool> {
         let store = self.store.as_ref().ok_or("no store")?;
         store
-            .replica()
+            .identity()
             .arm()
             .map(|armed| armed.is_some())
             .map_err(held)
@@ -590,7 +593,7 @@ impl Device {
     /// A fence: the store's files as a power cut keeps them.
     fn fence(&mut self) -> Out<()> {
         if let Some(store) = &self.store {
-            store.replica().fence().map_err(held)?;
+            store.identity().fence().map_err(held)?;
         }
         Ok(())
     }
@@ -608,7 +611,7 @@ impl Device {
     ) -> Out<Option<String>> {
         if let Some(store) = self.store.take() {
             if close {
-                let [unfolded, owed] = store.maintenance().closing().map_err(held)?;
+                let [unfolded, owed] = store.lifecycle().maintenance().closing().map_err(held)?;
                 let cold = growth::Probe::cold();
                 let probe = growth::Probe::now(None);
                 store.close().map_err(held)?;
@@ -619,7 +622,7 @@ impl Device {
         self.fields.clear();
         self.opens = self.opens.wrapping_add(1);
         let store = opened(&self.db, self.index, self.opens)?;
-        let replica = store.replica().id().map_err(held)?;
+        let replica = store.identity().replica().map_err(held)?;
         if replica != self.replica {
             self.replica = replica;
             let (writer, index) = fresh(self.index);
@@ -2009,7 +2012,7 @@ impl<'a> System<'a> {
             .store
             .as_ref()
             .ok_or("no store")?
-            .replica()
+            .identity()
             .rotate(None)
             .map_err(held)?;
         let fresh = rotated.replica.writer();

@@ -1,9 +1,10 @@
 pub(crate) mod view;
 
 use super::{
-    FileMetadata, FileSeal, FileState, HostedFile, IdMap, IdMappingContent, Lease, PendingDownload,
-    PendingUpload, RemoteFile, ServedFile, StorageError, Txn,
+    FileMetadata, FileSeal, FileState, HostedFile, IdMap, IdMappingContent, Lease, PendingUpload,
+    RemoteFile, ServedFile, StorageError, Txn,
 };
+use crate::keyspace::Keys;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// docs/spec/fields/sealed.yaml, File
@@ -24,36 +25,65 @@ pub(crate) fn restored(url: Option<&str>) -> FileState {
     }
 }
 
+pub(super) fn storage_map(
+    local_id: &str,
+    mapping: IdMappingContent,
+    created_time: i64,
+    updated_time: i64,
+) -> IdMap {
+    IdMap {
+        table: "_storage".to_owned(),
+        local_id: local_id.to_owned(),
+        mapping,
+        created_time,
+        updated_time,
+    }
+}
+
+pub(super) fn deleted(mapping: Option<&IdMap>) -> bool {
+    mapping.is_some_and(|mapping| matches!(mapping.mapping, IdMappingContent::Deleted { .. }))
+}
+
+fn file_size(size: u64) -> Result<i64, StorageError> {
+    i64::try_from(size)
+        .map_err(|_| StorageError::InvalidArgument("the file is too large to size".to_owned()))
+}
+
 impl Txn<'_> {
+    pub(super) fn own<T>(
+        &self,
+        work: &mut dyn FnMut(&mut Keys<'_>, &str) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| work(keys, &identity))
+    }
+
     #[inline(never)]
     pub(super) fn file_delete(&self, storage_id: &str) -> Result<(), StorageError> {
+        {
+            let mut changed = self.changed.borrow_mut();
+            changed.file(storage_id);
+            changed.upload();
+        }
         let now = self.store().clock.lock().reading.now_ms();
         let existing = self.id_read("_storage", storage_id)?;
-        let deleted = IdMap {
-            table: "_storage".to_owned(),
-            local_id: storage_id.to_owned(),
-            mapping: IdMappingContent::Deleted {
-                convex_id: existing
-                    .as_ref()
-                    .and_then(|mapping| mapping.convex_id().map(str::to_owned)),
-            },
-            created_time: existing
-                .as_ref()
-                .map_or(now, |mapping| mapping.created_time),
-            updated_time: now,
-        };
-        let identity = self.identity_key.read();
-        let uploading = self
-            .driver
-            .keys(&mut |keys| keys.upload_read(&identity, storage_id))?
-            .is_some();
-        self.driver
-            .keys(&mut |keys| keys.file_delete(&identity, storage_id))?;
-        drop(identity);
+        let convex_id = existing
+            .as_ref()
+            .and_then(|mapping| mapping.convex_id().map(str::to_owned));
+        let uploading = self.own(&mut |keys, identity| {
+            let uploading = keys.upload_read(identity, storage_id)?.is_some();
+            keys.file_delete(identity, storage_id)?;
+            Ok(uploading)
+        })?;
         if !uploading {
             self.file_release_here(storage_id)?;
         }
-        self.id_write(&deleted)
+        self.id_write(&storage_map(
+            storage_id,
+            IdMappingContent::Deleted { convex_id },
+            existing.map_or(now, |mapping| mapping.created_time),
+            now,
+        ))
     }
 
     pub(crate) fn file_store(
@@ -73,18 +103,18 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let (sha256, _) = self.stage_publish(stage)?;
         self.file_hold_here(&metadata.storage_id, &sha256)?;
-        self.file_meta_write(metadata)?;
-        self.id_write(&IdMap {
-            table: "_storage".to_owned(),
-            local_id: metadata.storage_id.clone(),
-            mapping: IdMappingContent::Local,
-            created_time: metadata.created_time.unwrap_or(metadata.updated_time),
-            updated_time: metadata.updated_time,
-        })
+        self.changed.borrow_mut().file(&metadata.storage_id);
+        self.own(&mut |keys, identity| keys.file_write(identity, metadata))?;
+        self.id_write(&storage_map(
+            &metadata.storage_id,
+            IdMappingContent::Local,
+            metadata.created_time.unwrap_or(metadata.updated_time),
+            metadata.updated_time,
+        ))
     }
 
-    pub(super) fn file_upload(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
-        self.upload_write(&PendingUpload {
+    fn file_upload(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
+        let upload = PendingUpload {
             local_storage_id: metadata.storage_id.clone(),
             sha256: metadata.sha256.clone(),
             size: metadata.size,
@@ -94,58 +124,52 @@ impl Txn<'_> {
             receipt: None,
             created_time: metadata.created_time.unwrap_or(metadata.updated_time),
             updated_time: metadata.updated_time,
-        })
+        };
+        self.changed.borrow_mut().upload();
+        self.own(&mut |keys, identity| keys.upload_create(identity, &upload))
     }
 
-    pub(super) fn file_unnamed(&self, storage_id: &str) -> Result<bool, StorageError> {
+    /// docs/spec/fields/sealed.yaml, Attached
+    fn file_unnamed(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
         let local = self
             .id_read("_storage", storage_id)?
             .is_some_and(|mapping| matches!(mapping.mapping, IdMappingContent::Local));
         if !local {
-            return Ok(false);
+            return Ok(None);
         }
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            Ok(keys.upload_read(&identity, storage_id)?.is_none()
-                // docs/spec/fields/sealed.yaml, Attached
-                && keys
-                    .file_read(&identity, storage_id)?
-                    .is_some_and(|file| !file.sealed()))
+        self.own(&mut |keys, identity| {
+            if keys.upload_read(identity, storage_id)?.is_some() {
+                return Ok(None);
+            }
+            Ok(keys
+                .file_read(identity, storage_id)?
+                .filter(|file| !file.sealed()))
         })
     }
 
     /// docs/spec/fields/sealed.yaml, Attached
-    pub(super) fn file_reseal(
+    fn file_reseal(
         &self,
         stage: u64,
-        metadata: &FileMetadata,
+        metadata: FileMetadata,
     ) -> Result<FileMetadata, StorageError> {
         let (sha256, size) = self.stage_publish(stage)?;
         self.file_release_here(&metadata.storage_id)?;
         self.file_hold_here(&metadata.storage_id, &sha256)?;
         let sealed = FileMetadata {
             sha256: value::Hex::encode(&sha256),
-            size: i64::try_from(size).map_err(|_| {
-                StorageError::InvalidArgument("the file is too large to size".to_owned())
-            })?,
+            size: file_size(size)?,
             content_type: Some(SEALED.to_owned()),
             updated_time: self.store().clock.lock().reading.now_ms(),
             state: FileState::Own {
                 seal: FileSeal::Sealed,
             },
-            ..metadata.clone()
+            ..metadata
         };
-        self.file_meta_write(&sealed)?;
+        self.changed.borrow_mut().file(&sealed.storage_id);
+        self.own(&mut |keys, identity| keys.file_write(identity, &sealed))?;
         self.file_upload(&sealed)?;
         Ok(sealed)
-    }
-
-    pub(super) fn file_meta_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            keys.file_write(&identity, metadata)?;
-            Ok(())
-        })
     }
 
     /// docs/spec/files/hosted.yaml, Rows
@@ -157,12 +181,9 @@ impl Txn<'_> {
     ) -> Result<(Vec<String>, bool), StorageError> {
         let storage = ["_storage".to_owned()];
         let mut locals = BTreeMap::new();
-        let mut moved = BTreeSet::new();
         for remote in files {
             let local = match self.id_hosted("_storage", &remote.storage_id)? {
-                Some(mapping) if matches!(mapping.mapping, IdMappingContent::Deleted { .. }) => {
-                    continue;
-                }
+                Some(mapping) if deleted(Some(&mapping)) => continue,
                 Some(mapping) => mapping.local_id,
                 None => self
                     .local_for(&storage, &remote.storage_id, super::id::Alias::Record(now))?
@@ -174,17 +195,18 @@ impl Txn<'_> {
             .iter()
             .map(|remote| (remote.storage_id.as_str(), &remote.file))
             .collect();
+        let mut moved = BTreeSet::new();
         let mut waiting = false;
         for file in self.files_told_write(part, &told)? {
             let local = match locals.get(file.as_str()) {
-                Some(local) => local.clone(),
-                None => match self.local_id_for_server("_storage", &file)? {
-                    Some(local) => local,
-                    None => continue,
-                },
+                Some(local) => Some(local.clone()),
+                None => self.local_id_for_server("_storage", &file)?,
             };
-            if let Some(settled) = self.file_settle(&file, &local, now)? {
-                waiting |= settled;
+            let Some(local) = local else {
+                continue;
+            };
+            if let Some(awaited) = self.file_settle(&file, &local, now)? {
+                waiting |= awaited;
                 moved.insert(local);
             }
         }
@@ -205,33 +227,30 @@ impl Txn<'_> {
         part: (&str, &str),
         told: &BTreeMap<&str, &HostedFile>,
     ) -> Result<Vec<String>, StorageError> {
-        let identity = self.identity_key.read();
-        let mut moved = Vec::new();
-        self.driver.keys(&mut |keys| {
-            let held = keys.files_told(&identity, part.0, Some(part.1))?;
+        self.own(&mut |keys, identity| {
+            let held = keys.files_told(identity, part.0)?;
             #[cfg(feature = "counters")]
             crate::COMPARED.fetch_add(
                 (held.len() + told.len()) as u64,
                 std::sync::atomic::Ordering::Relaxed,
             );
             let held: BTreeMap<String, HostedFile> = held.into_iter().collect();
+            let mut moved = Vec::new();
             for (id, file) in &held {
                 if told.get(id.as_str()) != Some(&file) {
-                    keys.file_told_delete(&identity, part, (id, file))?;
+                    keys.file_told_delete(identity, part, (id, file))?;
                     moved.push(id.clone());
                 }
             }
             for (id, file) in told {
-                if held.get(*id) != Some(*file) {
-                    keys.file_told_write(&identity, part, (id, file))?;
-                    if !held.contains_key(*id) {
-                        moved.push((*id).to_owned());
-                    }
+                let before = held.get(*id);
+                if before != Some(*file) {
+                    keys.file_told_write(identity, part, (id, file))?;
+                    moved.extend(before.is_none().then(|| (*id).to_owned()));
                 }
             }
-            Ok(())
-        })?;
-        Ok(moved)
+            Ok(moved)
+        })
     }
 
     /// docs/spec/files/hosted.yaml, Install, Leaves
@@ -241,130 +260,76 @@ impl Txn<'_> {
         local: &str,
         now: i64,
     ) -> Result<Option<bool>, StorageError> {
-        if self
-            .id_read("_storage", local)?
-            .is_some_and(|mapping| matches!(mapping.mapping, IdMappingContent::Deleted { .. }))
-        {
+        if deleted(self.id_read("_storage", local)?.as_ref()) {
             return Ok(None);
         }
-        let identity = self.identity_key.read();
-        let (prior, told) = self.driver.keys(&mut |keys| {
-            Ok((
-                keys.file_read(&identity, local)?,
-                keys.file_told(&identity, hosted)?,
-            ))
-        })?;
-        let next = Self::file_told(local, prior.as_ref(), told, now);
-        if next == prior {
-            return Ok(None);
-        }
-        let held = |file: &Option<FileMetadata>| {
-            file.as_ref().is_some_and(|file| {
-                matches!(file.state, FileState::Held { .. } | FileState::Own { .. })
-            })
-        };
-        let pending = |file: &Option<FileMetadata>| {
-            file.as_ref()
-                .is_some_and(|file| matches!(file.state, FileState::Awaited { .. }))
-        };
-        self.driver.keys(&mut |keys| {
+        let settled = self.own(&mut |keys, identity| {
+            let prior = keys.file_read(identity, local)?;
+            let told = keys.file_told(identity, hosted)?;
+            let next = told_row(local, prior.as_ref(), told, now);
+            if next == prior {
+                return Ok(None);
+            }
             match &next {
-                Some(next) => keys.file_write(&identity, next)?,
-                None => keys.file_delete(&identity, local)?,
+                Some(next) => keys.file_write(identity, next)?,
+                None => keys.file_delete(identity, local)?,
             }
-            if pending(&prior) == pending(&next) {
-                return Ok(());
+            let awaited = next.as_ref().is_some_and(FileMetadata::awaited);
+            if awaited != prior.as_ref().is_some_and(FileMetadata::awaited) {
+                keys.download_write(identity, local, awaited)?;
             }
-            keys.download_write(&identity, local, pending(&next))
+            let released = prior.as_ref().is_some_and(FileMetadata::held)
+                && !next.as_ref().is_some_and(FileMetadata::held);
+            Ok(Some((awaited, released)))
         })?;
-        drop(identity);
-        if held(&prior) && !held(&next) {
+        let Some((awaited, released)) = settled else {
+            return Ok(None);
+        };
+        if released {
             self.file_release_here(local)?;
         }
-        Ok(Some(pending(&next)))
+        Ok(Some(awaited))
     }
+}
 
-    fn file_told(
-        local: &str,
-        prior: Option<&FileMetadata>,
-        told: Option<HostedFile>,
-        now: i64,
-    ) -> Option<FileMetadata> {
-        // docs/spec/files/hosted.yaml, Leaves
-        if let Some(own) = prior
-            && matches!(own.state, FileState::Own { .. })
-            && told.as_ref().is_none_or(|told| told.served.is_none())
-        {
-            return Some(own.clone());
-        }
-        let told = told?;
-        let held = prior.filter(|prior| {
-            matches!(prior.state, FileState::Held { .. } | FileState::Own { .. })
-                && prior.sha256 == told.sha256
-        });
-        let stored = held.is_some_and(|held| {
-            matches!(
-                held.state,
-                FileState::Own { .. } | FileState::Held { stored: true, .. }
-            )
-        });
-        Some(FileMetadata {
-            storage_id: local.to_owned(),
-            sha256: told.sha256,
-            size: told.size,
-            content_type: told.content_type,
-            created_time: told.created_time,
-            updated_time: prior.map_or(now, |prior| prior.updated_time),
-            state: match told.served {
-                None => FileState::Described,
-                Some(ServedFile { seal, .. }) if held.is_some() => FileState::Held { seal, stored },
-                Some(ServedFile { url, seal }) => FileState::Awaited { url, seal },
-            },
-        })
+/// docs/spec/files/hosted.yaml, Leaves
+fn told_row(
+    local: &str,
+    prior: Option<&FileMetadata>,
+    told: Option<HostedFile>,
+    now: i64,
+) -> Option<FileMetadata> {
+    if let Some(own) = prior
+        && matches!(own.state, FileState::Own { .. })
+        && told.as_ref().is_none_or(|told| told.served.is_none())
+    {
+        return Some(own.clone());
     }
-
-    pub(super) fn download_install(
-        &self,
-        download: &PendingDownload,
-        stage: Option<u64>,
-        now: i64,
-    ) -> Result<bool, StorageError> {
-        let identity = self.identity_key.read();
-        let local = &download.local_storage_id;
-        let Some(file) = self
-            .driver
-            .keys(&mut |keys| keys.file_read(&identity, local))?
-        else {
-            return Ok(false);
-        };
-        let seal = match &file.state {
-            FileState::Awaited { url, seal }
-                if *url == download.url && file.sha256 == download.sha256 =>
-            {
-                seal.clone()
-            }
-            _ => return Ok(false),
-        };
-        let sha256 = match stage {
-            Some(stage) => self.stage_publish(stage)?.0,
-            None => value::Hex::array::<32>(&file.sha256).ok_or_else(|| {
-                StorageError::Unsatisfiable("a hosted file's digest is not sha256 hex".to_owned())
-            })?,
-        };
-        self.driver
-            .keys(&mut |keys| keys.download_write(&identity, local, false))?;
-        drop(identity);
-        self.file_hold_here(local, &sha256)?;
-        self.file_meta_write(&FileMetadata {
-            state: FileState::Held {
-                seal,
-                stored: false,
-            },
-            updated_time: now,
-            ..file
-        })?;
-        Ok(true)
-    }
+    let told = told?;
+    let same = prior
+        .filter(|prior| prior.sha256 == told.sha256)
+        .map(|prior| &prior.state);
+    let state = match (told.served, same) {
+        (None, _) => FileState::Described,
+        (
+            Some(ServedFile { seal, .. }),
+            Some(FileState::Own { .. } | FileState::Held { stored: true, .. }),
+        ) => FileState::Held { seal, stored: true },
+        (Some(ServedFile { seal, .. }), Some(FileState::Held { .. })) => FileState::Held {
+            seal,
+            stored: false,
+        },
+        (Some(ServedFile { url, seal }), _) => FileState::Awaited { url, seal },
+    };
+    Some(FileMetadata {
+        storage_id: local.to_owned(),
+        sha256: told.sha256,
+        size: told.size,
+        content_type: told.content_type,
+        created_time: told.created_time,
+        updated_time: prior.map_or(now, |prior| prior.updated_time),
+        state,
+    })
 }
 
 #[cold]

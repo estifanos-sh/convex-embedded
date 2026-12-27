@@ -316,7 +316,7 @@ impl Rooms {
             self.devices.unask(&link.key);
         }
         for key in self.devices.asked() {
-            let addresses = store.book().read(&key)?;
+            let addresses = store.rooms().addresses(&key)?;
             let relayed = relay.is_some() && self.devices.home(&key) == relay;
             if addresses.is_empty() && !relayed {
                 continue;

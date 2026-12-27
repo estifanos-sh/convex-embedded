@@ -314,15 +314,15 @@ impl Handler for storage::Step<'_> {
         let Some(id) = value::RowId::decode(&local_id) else {
             return Ok(None);
         };
-        Ok(self.id().mapping(&table, id)?.map(Into::into))
+        Ok(self.ids().mapping(&table, id)?.map(Into::into))
     }
 
     fn id_pending(&self, table: String, local_id: String) -> Result<bool, Failure> {
         let Some(id) = value::RowId::decode(&local_id) else {
             return Ok(false);
         };
-        let filing = self.id().resolve(&table, id)?;
-        Ok(self.id().pending(&table, &filing)?)
+        let filing = self.ids().resolve(&table, id)?;
+        Ok(self.ids().pending(&table, filing.id())?)
     }
 
     fn id_list(
@@ -332,7 +332,7 @@ impl Handler for storage::Step<'_> {
         limit: u32,
     ) -> Result<Vec<IdMap>, Failure> {
         Ok(self
-            .id()
+            .ids()
             .page(&table, after.as_deref(), limit as usize)?
             .into_iter()
             .map(Into::into)

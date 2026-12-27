@@ -15,7 +15,7 @@ Records:
 Composition:
   rule: >-
     Nouns are fields composed as `noun.noun.verb` (`client.trace.subscribe`,
-    `store.remote.pending.read`); Rust composes borrowing views (`store.remote().pending().read()`).
+    `store.remote.pending.read`); Rust composes borrowing views (`store.writes().remote().doc()`).
   from: []
 
 Txn:
@@ -172,7 +172,7 @@ Filter:
   rule: >-
     `.filter` is the expression convex-js serializes evaluated as convex-backend's
     `Expression::eval`, operations, index value order and refusals word for word, in two hosts: the
-    device's store in Rust (`crates/storage/src/query/expression.rs`), for its index reads and the
+    device's store in Rust (`crates/storage/src/query/eval.rs`), for its index reads and the
     rows of a search or virtual system table, and the deployment in TypeScript
     (`src/server/expression.ts`), for the rows it rebuilds a page from; each is held to
     `Expression::eval` by reading, and no other code evaluates a filter.
