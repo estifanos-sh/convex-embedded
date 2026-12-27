@@ -1669,6 +1669,11 @@ impl Driver {
                 let scoped = |query| reads::scoped(store, query);
                 self.reads.ask_again(base, &scoped, &row)
             }
+            Unhanded::Wake(pages) => {
+                let Session { base, store, .. } = &mut self.session;
+                let scoped = |query| reads::scoped(store, query);
+                self.reads.rouse(base, &scoped, &pages)
+            }
             Unhanded::Refused => self.settle_and_dispatch(tick),
         }
     }

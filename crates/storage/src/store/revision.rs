@@ -919,7 +919,11 @@ impl Txn<'_> {
                     && let Some(value::Value::Object(kept)) =
                         self.rev_refused_value(mutation_id, table, local_id)?
                 {
-                    archive_held(fields, merge(), Some(&kept));
+                    for field in merge() {
+                        if let Some(value) = at_path(&kept, field) {
+                            put_path(fields, field, Some(value.clone()));
+                        }
+                    }
                 }
                 archive_held(fields, merge(), held.as_ref());
             }

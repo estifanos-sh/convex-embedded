@@ -27,6 +27,8 @@ const UNSHOWN: &str = "no page brings the key this write's field waits for";
 pub(super) enum Unhanded {
     Waits,
     Ask(Seat),
+    /// docs/spec/mutations/online.yaml, Roused
+    Wake(Vec<(value::QueryKey, Arc<storage::page::Request>)>),
     /// docs/spec/fields/log.yaml, Unshown
     Refused,
 }
@@ -44,6 +46,8 @@ pub(super) enum Minted {
         field: String,
         /// docs/spec/fields/log.yaml, Unshown
         row: Seat,
+        /// docs/spec/sync/driver.yaml, Heard
+        filed: String,
         /// docs/spec/fields/log.yaml, Unshown
         unkeyed: bool,
     },
@@ -62,7 +66,7 @@ impl Entries {
         ids: &mut Resolved<'_, '_>,
         held: &mut Held,
         envelope: &PushEnvelope,
-    ) -> RemoteResult<Option<(String, Seat, bool)>> {
+    ) -> RemoteResult<Option<(String, Seat, String, bool)>> {
         let store = ids.store;
         let fields = store.fields();
         for entry in &envelope.held {
@@ -94,7 +98,12 @@ impl Entries {
                     .hosted(&entry.table, &entry.row_id)?
                     .unwrap_or_else(|| entry.row_id.clone());
                 let row = Seat::new((entry.table.clone(), row));
-                return Ok(Some((entry.held.clone(), row, unkeyed)));
+                return Ok(Some((
+                    entry.held.clone(),
+                    row,
+                    entry.row_id.clone(),
+                    unkeyed,
+                )));
             }
         }
         Ok(None)
@@ -434,13 +443,14 @@ impl Pushes {
                 On::Keys {
                     ref field,
                     ref row,
+                    ref filed,
                     unkeyed: true,
                 },
         } = self.lane
         else {
             return Ok(Unhanded::Waits);
         };
-        let (field, row) = (field.clone(), Seat::clone(row));
+        let (field, row, filed) = (field.clone(), Seat::clone(row), filed.clone());
         // docs/spec/fields/log.yaml, Unshown
         let seats = &reads.seats;
         if seats.holds(&row) {
@@ -452,8 +462,22 @@ impl Pushes {
                 self.asked_again = asked;
                 return Ok(Unhanded::Ask(row));
             }
-        } else if !reads.answered() {
-            return Ok(Unhanded::Waits);
+        } else {
+            // docs/spec/sync/driver.yaml, Heard
+            let dormant = session.store.step(Partition, |store| {
+                Ok(store
+                    .pages()
+                    .dormant(&[(&row.0, &filed)], &|query| reads.watches(query))?)
+            })?;
+            if !dormant.pages.is_empty() {
+                let pages = dormant.pages.into_iter();
+                return Ok(Unhanded::Wake(
+                    pages.map(|(query, page)| (query, Arc::new(page))).collect(),
+                ));
+            }
+            if !reads.answered() {
+                return Ok(Unhanded::Waits);
+            }
         }
         let mut names = self.watch.fields_of(&row);
         if !names.contains(&field) {
@@ -492,11 +516,12 @@ impl Pushes {
         let held = Self::resumed((&mut self.held, &mut self.gone), session, writer, tick)?;
         session.store.step(Partition, |store| {
             let mut ids = Resolved::new(store);
-            if let Some((field, row, unkeyed)) = Entries::keys(&mut ids, held, envelope)? {
+            if let Some((field, row, filed, unkeyed)) = Entries::keys(&mut ids, held, envelope)? {
                 Entries::behind(store, held)?;
                 return Ok(Minted::Keyless {
                     field,
                     row,
+                    filed,
                     unkeyed,
                 });
             }

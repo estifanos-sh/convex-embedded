@@ -620,6 +620,11 @@ impl Reads {
         self.ask(client, scoped, query, request, (after, Holder::App))
     }
 
+    /// docs/spec/sync/pages.yaml, Closed
+    pub(crate) fn watches(&self, query: QueryKey) -> bool {
+        self.queries.contains_key(&query)
+    }
+
     /// docs/spec/mutations/online.yaml, Roused
     pub(crate) fn rouse(
         &mut self,

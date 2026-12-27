@@ -43,6 +43,8 @@ pub(in crate::driver) enum On {
     Keys {
         field: String,
         row: Seat,
+        /// docs/spec/sync/pages.yaml, Closed
+        filed: String,
         unkeyed: bool,
     },
     /// docs/spec/sync/remote.yaml, Keyless

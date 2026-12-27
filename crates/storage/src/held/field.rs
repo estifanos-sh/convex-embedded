@@ -406,7 +406,6 @@ impl Field {
         self.recorded()
             .filter(|record| record.stage == Stage::Local)
             .map(|record| record.counter)
-            .filter(|counter| self.owners().of(*counter).is_none())
             .collect()
     }
 

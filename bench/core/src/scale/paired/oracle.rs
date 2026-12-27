@@ -11055,38 +11055,35 @@ impl Rooms {
                     None => None,
                 },
             };
+            let keeps = |held: Option<&Value>| {
+                held.and_then(|held| held.get("text"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| Ledger::edit(text) == typed)
+            };
+            let typing = |revision: &Value| {
+                call_of(revision).is_some_and(|(path, args)| {
+                    path == "blocks:type"
+                        && args
+                            .and_then(|args| args.get("block"))
+                            .and_then(Value::as_str)
+                            == Some(&key)
+                        && keeps(args)
+                })
+            };
             // A keystroke its device refused with no caller left is kept as a revision of its
             // call, its Not saved list (docs/spec/mutations/revisions.yaml, Called).
             let called = self
                 .unsaved_open(at)
                 .is_some_and(|listed| match listed.get("page") {
-                    Some(Value::Array(revisions)) => revisions.iter().any(|revision| {
-                        call_of(revision).is_some_and(|(path, args)| {
-                            path == "blocks:type"
-                                && args
-                                    .and_then(|args| args.get("block"))
-                                    .and_then(Value::as_str)
-                                    == Some(&key)
-                        })
-                    }),
+                    Some(Value::Array(revisions)) => revisions.iter().any(&typing),
                     _ => false,
                 });
             // The answer above holds one card a place, its newest; the list under a card holds
             // every refusal there.
             let listed = lists.get(at).and_then(Option::as_ref).is_some_and(|list| {
-                list.listed.iter().any(|revision| {
-                    rejected(revision).is_some()
-                        && call_of(revision).is_some_and(|(path, args)| {
-                            path == "blocks:type"
-                                && args.is_some_and(|args| {
-                                    args.get("block").and_then(Value::as_str) == Some(&key)
-                                        && args
-                                            .get("text")
-                                            .and_then(Value::as_str)
-                                            .is_some_and(|text| Ledger::edit(text) == typed)
-                                })
-                        })
-                })
+                list.listed
+                    .iter()
+                    .any(|revision| rejected(revision).is_some() && typing(revision))
             });
             let savepoint = self.saves.get(&page).copied().unwrap_or(0) > saved
                 && shown.as_ref().is_some_and(|shown| {
@@ -11102,8 +11099,13 @@ impl Rooms {
                 continue;
             }
             // Only a refusal of this block stands for its keystroke: another block's is none of it.
+            let holds = |revision: &Value| {
+                rejected(revision).is_some()
+                    && (keeps(revision.get("value"))
+                        || keeps(call_of(revision).and_then(|(_, args)| args)))
+            };
             let refused = shown.as_ref().is_some_and(|shown| {
-                rejected(shown).is_some()
+                holds(shown)
                     && (shown
                         .get("rowId")
                         .is_some_and(|id| Some(id) == row.as_ref())
@@ -11122,14 +11124,7 @@ impl Rooms {
                 if let (Some(id), Some(row)) = (self.named(at, page), row) {
                     let barred = self.barred(&lists, at, page);
                     self.block_revisions((at, barred), &id, &row, &mut |revision| {
-                        let keeps = |held: Option<&Value>| {
-                            held.and_then(|held| held.get("text"))
-                                .and_then(Value::as_str)
-                                .is_some_and(|text| Ledger::edit(text) == typed)
-                        };
-                        let holds = rejected(revision).is_some()
-                            && (keeps(revision.get("value"))
-                                || keeps(call_of(revision).and_then(|(_, args)| args)));
+                        let holds = holds(revision);
                         if holds {
                             kept = Some(created(revision));
                         }

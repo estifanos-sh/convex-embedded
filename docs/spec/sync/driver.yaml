@@ -244,10 +244,19 @@ Heard:
     held page that returns the field's row owes an answer; each is then asked again once naming the
     row, and the wait passes once each of those has answered or left. Chunks that key the record,
     brought meanwhile (sync/pages.yaml, Brought), end the wait; with none brought the record is
-    refused (fields/log.yaml, Unshown). Where no held page returns the row, the record is refused
-    once every subscribed page has answered, one at least; with none subscribed it waits for one.
-    Offline it waits.
-  from: [fields/log.Unlanded, Ends, principles.Cost, principles.Explicit, principles.Events]
+    refused (fields/log.yaml, Unshown). Where no watched page returns the row, a closed one that
+    lists it is woken for it (mutations/online.yaml, Roused); where none lists it, the record is
+    refused once every subscribed page has answered, one at least; with none subscribed it waits
+    for one. Offline it waits.
+  from:
+    [
+      fields/log.Unlanded,
+      Ends,
+      mutations/online.Roused,
+      principles.Cost,
+      principles.Explicit,
+      principles.Events,
+    ]
 
 Url:
   rule: >-
