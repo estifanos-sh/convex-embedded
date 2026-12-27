@@ -30,7 +30,7 @@ impl Engine {
         if phase != Phase::Open && !self.held(phase, running) {
             return Ok(());
         }
-        let due = Self::clear_due(phase, running);
+        let due = Self::due_clear(phase, running).is_some();
         let Some(end) = Self::called(phase, running) else {
             if due {
                 running.clear = Clear::Idle;

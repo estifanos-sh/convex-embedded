@@ -26,10 +26,17 @@ impl Engine {
     }
 
     /// docs/spec/storage/segments.md, Clear
-    pub(super) fn clear_due(phase: Phase, running: &Opened) -> bool {
-        let turn = matches!(&running.clear, Clear::Called(target)
-            if *target != Target::Whole || running.merges.is_empty());
-        turn && phase == Phase::Open && matches!(running.fold, Fold::Rest)
+    pub(super) fn due_clear(phase: Phase, running: &Opened) -> Option<&Target> {
+        match &running.clear {
+            Clear::Called(target)
+                if phase == Phase::Open
+                    && matches!(running.fold, Fold::Rest)
+                    && (*target != Target::Whole || running.merges.is_empty()) =>
+            {
+                Some(target)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn clear_freezes(running: &Opened) -> bool {
@@ -102,7 +109,7 @@ impl Engine {
     pub(crate) fn clearing(phase: Phase, running: &Opened) -> bool {
         Self::clears(phase, running).is_some()
             || Self::clear_freezes(running)
-            || Self::clear_due(phase, running)
+            || Self::due_clear(phase, running).is_some()
     }
 
     /// docs/spec/storage/maintenance.md, Debt
@@ -136,21 +143,21 @@ impl Engine {
             .map(|job| job.left().max(1))
             .sum::<u64>();
         let free = Self::free(running);
-        let due = Self::clear_due(phase, running);
-        let planned = match &running.clear {
-            Clear::Called(Target::Spans(_, work)) if due => *work,
+        let due = Self::due_clear(phase, running);
+        let planned = match due {
+            Some(Target::Spans(_, work)) => *work,
             _ => Self::called(phase, running)
                 .map_or_default(|end| free[..end].iter().map(|segment| segment.work).sum()),
         };
         let cleared = match &running.clear {
-            Clear::Frozen(Target::Whole) | Clear::Called(Target::Whole) if !due => running
+            Clear::Frozen(Target::Whole) | Clear::Called(Target::Whole) if due.is_none() => running
                 .files
                 .segments
                 .iter()
                 .map(|segment| segment.work)
                 .sum(),
             Clear::Frozen(Target::Spans(_, work)) | Clear::Called(Target::Spans(_, work))
-                if !due =>
+                if due.is_none() =>
             {
                 *work
             }

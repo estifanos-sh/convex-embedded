@@ -8,7 +8,7 @@ use crate::version::Mem;
 use std::rc::Rc;
 
 use super::state::{Claim, Job, Life, Purpose, Target, Unnamed};
-use super::{Clear, Engine, Fold, Frozen, Hide, Journaled, Opened, Options};
+use super::{Engine, Fold, Frozen, Hide, Journaled, Opened, Options};
 
 impl Engine {
     /// docs/spec/storage/lsm.yaml, Journaled; docs/spec/storage/durability.md, Fence
@@ -233,15 +233,15 @@ impl Engine {
     pub(super) fn called(phase: Phase, running: &Opened) -> Option<usize> {
         let free = Self::free(running);
         let segments = &running.files.segments;
-        match &running.clear {
-            Clear::Called(Target::Whole) if Self::clear_due(phase, running) => free
+        match Self::due_clear(phase, running) {
+            Some(Target::Whole) => free
                 .iter()
                 .any(|segment| segment.hidden > 0)
                 .then_some(free.len()),
-            Clear::Called(Target::Spans(spans, _)) if Self::clear_due(phase, running) => {
+            Some(Target::Spans(spans, _)) => {
                 (!spans.is_empty() && !segments.is_empty()).then_some(segments.len())
             }
-            _ => Self::planned(free),
+            None => Self::planned(free),
         }
     }
 
