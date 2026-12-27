@@ -348,16 +348,22 @@ impl Writes<'_, '_> {
                 continue;
             }
             let row = match self.copy(doc)? {
+                Some(Copy::Row { at: None, .. }) if inserted => None,
                 Some(_) => self.advanced(doc)?,
                 None => None,
             };
-            if !self.framed(doc)? {
+            let framed = self.framed(doc)?;
+            let unmade = inserted && row.is_none();
+            if !framed {
                 self.show(doc, row, now_ms, moved)?;
             }
             let applied = !self.effects(doc)?.is_empty();
             self.keys(&mut |keys, partition| {
-                if !applied {
+                // docs/spec/sync/peers.yaml, Overlaid
+                if !applied && !framed {
                     keys.remove::<Copies>(&(partition, doc));
+                } else if !applied && unmade {
+                    keys.put::<Copies>(&(partition, doc), &Copy::Unmade);
                 }
                 if inserted {
                     keys.remove::<Uncarried>(&(partition, doc));

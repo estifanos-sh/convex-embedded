@@ -12265,9 +12265,10 @@ impl Rooms {
                 },
             });
         }
-        // docs/spec/mutations/revisions.yaml, Own: an emptied or reset store no longer proves the
-        // row absent, so its history answers the deployment's copy; the page's refusals still name it.
-        if (emptied || self.rotated) && found.is_none() {
+        // docs/spec/mutations/revisions.yaml, Own, Refused: a row gone, or one an emptied or reset
+        // store no longer proves absent, has a history that answers the deployment's copy; the
+        // page's refusals still name it.
+        if found.is_none() && (emptied || self.rotated || self.listed(at, block).is_none()) {
             let page = [("id", id.clone())];
             self.history(at, ("rev:refused", &page), &mut |revision| {
                 found = refusal(revision);
