@@ -29,6 +29,22 @@ A new piece of work is a new lane, not a reused bookmarked one. A large lane sen
 is ready, never one report at the end. A measurement that a design decision or a speed, memory or
 size claim depends on (`spike-method`) is the one exception to the lane's build ban, and runs once.
 
+## A small change goes straight to main
+
+A small change has no lane branch, review or landing batch. Whoever makes it commits on
+`main@origin`, runs one check over what it touched and pushes `main`:
+
+```sh
+jj git fetch --remote origin && jj rebase -b @ -d main@origin
+cargo clippy -p <crate> --all-targets --all-features   # Rust; `vp check` for TypeScript; prose needs neither
+jj bookmark set main -r @ && jj git push --remote origin -b main
+```
+
+A refused push means `main` moved: run the three lines again. The next landing regenerates, runs
+every check and mirrors to GitHub, and what it finds is fixed forward. A change is not small when it
+moves a protocol message, a record layout, an access check or what happens to a write: those land
+below, as does every sweep.
+
 ## Land (the coordinator)
 
 A branch lands when its reviews and its own rows pass; only a lost write or a disclosure holds one.

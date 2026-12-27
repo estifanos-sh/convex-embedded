@@ -122,9 +122,11 @@ The linked file holds each one's full text, in this order; read it before decidi
 
 ## Lanes
 
-- A lane works in its own orb from `main@origin`, pushes `rift/<name>` to `origin` and sends the
-  coordinator the hash. Only the coordinator moves `main` (`lanes-and-landing`).
-- Push only when asked, except your own `rift/` branch.
+- A small change goes straight to `main` after one check of what it touched: no branch, review or
+  batch (`lanes-and-landing`, which says what is not small).
+- A sweep is a lane: it works in its own orb from `main@origin`, pushes `rift/<name>` to `origin` and
+  sends the coordinator the hash, and the coordinator lands it.
+- Push only when asked, except a small change and your own `rift/` branch.
 - jj is the interface; raw `git` only where jj has none.
 - Commits carry no co-author trailers.
 - Temporary artifacts (hand-offs, notes, logs) never go in the tree: `/tmp`.
