@@ -3,6 +3,7 @@
 use sequence::Writer;
 
 use crate::error::StorageError;
+use crate::fields::Move;
 use crate::store::Txn;
 use crate::types::WriteBatch;
 
@@ -123,7 +124,7 @@ impl Txn<'_> {
     /// docs/spec/sync/reclaim.yaml, Rotate
     pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
         let mut replica = self.fields_replica()?;
-        let Some(_from) = replica.writer else {
+        let Some(from) = replica.writer else {
             replica.writer = Some(to);
             replica.clock = 1;
             replica.rows = 0;
@@ -137,10 +138,13 @@ impl Txn<'_> {
         })?;
         replica.writer = Some(to);
         replica.rows = 0;
-        let first = first.unwrap_or(replica.next);
-        (replica.base, replica.next) = (replica.base + first, next);
+        replica.moved = first.map(|counter| Move {
+            writer: to,
+            from: counter,
+            succeeds: from,
+        });
+        (replica.base, replica.next) = (replica.base + first.unwrap_or(replica.next), next);
         replica.reclaimed = None;
-        replica.moved = None;
         self.fields_replica_write(&replica)
     }
 
