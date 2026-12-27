@@ -36,6 +36,13 @@ export const heldWriteValidator = () =>
   });
 export type HeldWrite = Infer<ReturnType<typeof heldWriteValidator>>;
 
+/** docs/spec/fields/base.yaml, Restart */
+export interface Typed {
+  readonly table: string;
+  readonly field: string;
+  readonly digest: string;
+}
+
 /** docs/spec/fields/sealed.yaml, Attached */
 export const attachedValidator = () =>
   v.object({ storageId: v.string(), table: v.string(), row: v.string(), place: v.string() });

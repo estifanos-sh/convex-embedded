@@ -12,7 +12,7 @@ import { Field } from "../component/chunked/field";
 import type { UnitPlacement } from "../component/placing";
 import type { Placement } from "../schema/embedded";
 import type { RoomUnit } from "../component/room";
-import type { Version } from "../component/chunked/version";
+import { digest, type Version } from "../component/chunked/version";
 import type { AudienceHandle } from "../component/senders";
 import { Lineage } from "../component/sequenced/lineage";
 import { Cells } from "../lib/cells";
@@ -29,7 +29,7 @@ import { Audiences, type Deferral, type Taken } from "./audiences";
 import { HeldKind } from "./held";
 import type { Installation, Readers } from "./installation";
 import { Lineages } from "./lineage";
-import type { HeldWrite, Ran } from "./ran";
+import type { HeldWrite, Ran, Typed } from "./ran";
 import { type Found, Reader } from "./reader";
 import { Rest } from "./rest";
 import { entryOf, valueOf } from "./settles";
@@ -88,7 +88,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
   readonly #cellsWritten = new Cells();
   readonly #moved = new Cells();
   /** docs/spec/fields/base.yaml, Restart; each collaborative value a write named, counts aside */
-  readonly typed: {
+  readonly #typed: {
     readonly table: string;
     readonly field: string;
     readonly value: ConvexValue;
@@ -102,7 +102,17 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     readonly attached: Ran["attached"];
     readonly sealing: Ran["sealing"];
     readonly removals: Ran["removals"];
-  } = { roots: [], senders: [], units: [], dropped: [], attached: [], sealing: [], removals: [] };
+    readonly typed: Typed[];
+  } = {
+    roots: [],
+    senders: [],
+    units: [],
+    dropped: [],
+    attached: [],
+    sealing: [],
+    removals: [],
+    typed: [],
+  };
   readonly #pending = new Set<Promise<unknown>>();
   /** docs/spec/fields/log.yaml, Issued; a held row's patch the crossing's version joins */
   #owed:
@@ -352,7 +362,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
   }
 
   /** {@link Nested} */
-  async absorb(ran: Ran): Promise<void> {
+  async absorb(ran: Ran, typed: readonly Typed[]): Promise<void> {
     for (const insert of ran.inserts) {
       const { table, id } = insert;
       this.#inserted.push(insert);
@@ -375,6 +385,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
       this.#nested.dropped.push({ table, rowId, fields, ...(row === undefined ? {} : { row }) });
       this.#forget(table, rowId);
     }
+    this.#nested.typed.push(...typed);
     this.#nested.roots.push(...ran.audiences);
     this.#nested.senders.push(...ran.senders);
     this.#nested.attached.push(...ran.attached);
@@ -389,6 +400,14 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     this.effects.files.push(...ran.files);
     this.effects.removed ||= ran.removed;
     this.#left.clear();
+  }
+
+  /** docs/spec/fields/base.yaml, Restart */
+  typed(): Typed[] {
+    return [
+      ...this.#nested.typed,
+      ...this.#typed.map(({ table, field, value }) => ({ table, field, digest: digest(value) })),
+    ];
   }
 
   /** {@link Rooted} */
@@ -626,14 +645,14 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
   async #landing(table: string, id: string, write: () => Promise<void>): Promise<void> {
     const fields = this.installation.mergeFields.get(table)?.keys() ?? [];
     const held = Array.from(fields, (field) => [field, this.#held.get(table, id, field)] as const);
-    const typed = this.typed.length;
+    const typed = this.#typed.length;
     try {
       await write();
     } catch (error) {
       for (const [field, prior] of held)
         if (prior === undefined) this.#held.delete(table, id, field);
         else this.#held.set(table, id, field, prior);
-      this.typed.length = typed;
+      this.#typed.length = typed;
       throw error;
     }
   }
@@ -783,7 +802,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
         this.#writes.check(table, field, held);
         /** docs/spec/fields/merge.yaml, Assigned */
         value[field] = this.#born.has(id) ? this.#named(table, field, held) : held;
-        if (definition.kind !== "count") this.typed.push({ table, field, value: held });
+        if (definition.kind !== "count") this.#typed.push({ table, field, value: held });
       }
       this.#note(
         table,

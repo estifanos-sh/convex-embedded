@@ -18,7 +18,7 @@ import type {
 
 import { validateJson, worded } from "../client/validate";
 import { Value } from "../client/value";
-import type { Version } from "../component/chunked/version";
+import { digest, type Version } from "../component/chunked/version";
 import { Meter } from "../component/meter";
 import { reach } from "../contract/reach";
 import { Rows as Dropped } from "../component/sequenced/dropped";
@@ -221,6 +221,7 @@ export class Write {
     return {
       value,
       ran: PagedRan.encode(ran),
+      typed: Paged.encode(writer.typed()),
       ...(pushed === undefined ? {} : { stored: pushed.stored.count, taken: pushed.taken }),
     };
   }
@@ -257,9 +258,9 @@ export class Write {
 
   /** docs/spec/fields/base.yaml, Restart */
   restarted(writer: Writer, authored: unknown): void {
-    const args = Object.values(record(authored) ?? {});
-    for (const { table, field, value } of writer.typed)
-      if (args.some((argument) => Value.equal(argument, value)))
+    const args = new Set(Object.values(record(authored) ?? {}).map(digest));
+    for (const { table, field, digest: written } of writer.typed())
+      if (args.has(written))
         throw hostedError(
           "EMBEDDED_REJECTED",
           `${table}.${field} was written from a state its device no longer holds.`,
@@ -358,7 +359,7 @@ export class Write {
           await writer.flushed();
           const places = [...writer.places].map(([table, count]) => ({ table, count }));
           const target = new Transport(name).reference<"mutation">();
-          const { value, ran, stored, taken } = await ctx.runMutation(
+          const { value, ran, typed, stored, taken } = await ctx.runMutation(
             target,
             {
               [Transport.ARGS]: args,
@@ -366,7 +367,7 @@ export class Write {
             },
             options,
           );
-          await writer.absorb(PagedRan.decode(ran));
+          await writer.absorb(PagedRan.decode(ran), Paged.decode(typed));
           if (stored !== undefined) pushed?.absorb({ stored, taken: taken ?? [] });
           return value;
         }),
