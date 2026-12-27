@@ -22,6 +22,9 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --race gates              the gates only a count, a byte or a second port can fail, one table
                             failing on any red: the rows of --rows
   --rows R,...              with --race gates; default parity
+                              relaid      a sealed call laid before its account is read, its pack
+                                          replaced by one that lacks the function (bench-core
+                                          scale relaid)
                               unreturned  a Node device's own run of an access-checking query
                                           under a held write, with and without the row it
                                           checks (bench/unreturned.ts)
@@ -35,7 +38,7 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --axes A,...              with --rows enterprise: pages, blocks, history, spaces, devices, web
   --out PREFIX              report prefix (default target/bench/<race>)`;
 
-const GROUPS = ["parity", "unreturned", "enterprise"] as const;
+const GROUPS = ["parity", "relaid", "unreturned", "enterprise"] as const;
 type Group = (typeof GROUPS)[number];
 const DEFAULT: readonly Group[] = ["parity"];
 
@@ -79,21 +82,19 @@ const deviceArtifacts = async (): Promise<void> => {
   await workspace.build("icu");
 };
 
-/** The notes demo's pack in `stores`, compiled as a native build compiles it and signed with the
- * bench's key. */
-const notesPack = async (stores: string): Promise<string> => {
-  await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
-  await deviceArtifacts();
-  const key = join(stores, "notes.pem");
+/** The pack `name` of the application at `app` in `stores`, compiled as a native build compiles
+ * it and signed with the bench's key. */
+const packed = async (stores: string, app: string, name: string): Promise<string> => {
+  const key = join(stores, `${name}.pem`);
   writeFileSync(key, signingKey, { mode: 0o600 });
   await workspace.must(
     "node",
     [
       join(workspace.package, "dist/internal/platform.mjs"),
       "pack",
-      join(workspace.root, "demos/notes"),
+      app,
       stores,
-      "notes",
+      name,
       "--convex",
       "convex",
       "--local",
@@ -101,7 +102,14 @@ const notesPack = async (stores: string): Promise<string> => {
     ],
     { env: workspace.environment({ CONVEX_EMBEDDED_SIGNING_KEY_FILE: key }) },
   );
-  return join(stores, "notes.pack");
+  return join(stores, `${name}.pack`);
+};
+
+/** The notes demo's pack in `stores`, after what it is compiled with is built. */
+const notesPack = async (stores: string): Promise<string> => {
+  await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
+  await deviceArtifacts();
+  return packed(stores, join(workspace.root, "demos/notes"), "notes");
 };
 
 /** The deployment's modules the oracle and the core's gates run in process: its sweep, its
@@ -262,6 +270,22 @@ const unreturnedRace = async (): Promise<Ran> => {
   }
 };
 
+/** The `relaid` gate (`bench-core scale relaid`): the notes demo's pack, and after it the bench
+ * application's, which has no `spaces:create`. */
+const relaidRace = async (): Promise<Ran> => {
+  await workspace.cargo("-p", "bench-core", "--profile", "trace");
+  const stores = mkdtempSync(join(workspace.scratch, "relaid-"));
+  try {
+    const notes = await notesPack(stores);
+    const linear = await packed(stores, join(workspace.package, "bench/linear"), "contract");
+    const ran = workspace.outcome(built("bench-core"), ["scale", "relaid", notes, linear, stores]);
+    process.stdout.write(ran.output);
+    return { harness: "relaid", ...ran };
+  } finally {
+    rmSync(stores, { recursive: true, force: true });
+  }
+};
+
 /** `scale`'s table of gates and the failures they make, as `PREFIX.gates.txt` holds them. */
 const verdicts = (scale: Scale): string => {
   const failures = scale.failures;
@@ -278,6 +302,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   const failures: string[] = [];
   if (groups.has("parity")) failures.push(...(await parityRace(prefix)));
   const ran: Ran[] = [];
+  if (groups.has("relaid")) ran.push(await relaidRace());
   if (groups.has("unreturned")) ran.push(await unreturnedRace());
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {

@@ -4,8 +4,8 @@ Version: `bench/7` (2026-12-25). A change to anything below that changes what a 
 the version, and a report states the version it was measured under.
 
 The bench holds the product to what only a count, a byte or a second port can fail: principle 8's
-one seeded whole-system oracle (`docs/engineering/shape.yaml`, Gates), and the gates the oracle cannot catch (two-port parity, frozen
-formats, disk damage and wrong keys, crypto attacks, tenfold growth). There are no example suites.
+one seeded whole-system oracle (`docs/engineering/shape.yaml`, Gates), and the gates the oracle cannot catch (two-port parity, a
+replaced pack, a run's own answer under a held write, tenfold growth). There are no example suites.
 `node packages/embedded/bench/run.ts --help` runs it (the `lanes-and-landing` skill, "Commands");
 the code is `run.ts` and `runner/*`, each report lands under `target/bench`.
 
@@ -34,14 +34,12 @@ One table: every harness prints one `gate` line per gate, a measured gate's JSON
 the gate, what it counts, the two sizes it ran at, its count at each, its bound and whether it
 holds, a verdict gate's the gate and whether it holds (`runner/scale.ts`). A red gate, or a harness
 that broke or printed none, fails the bench. `--rows` picks the
-groups; the default is `parity,store,crypto,costs`.
+groups; the default is `parity`.
 
 | Rows         | Holds                                                                                                                                                                                                                                            |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `parity`     | the merge engine's two ports line for line and its searches: the chunk core's lists, trees, keyed values and kinds, and the keyed register against its Lean oracle                                                                               |
-| `store`      | the cipher, the LSM's answers after a failed write, deletions and a reopen, kept archives and dropped uploads, and the outbox                                                                                                                    |
-| `crypto`     | the sealer's attacks, pack signatures and the frozen sealed layouts, read through both ports                                                                                                                                                     |
-| `costs`      | the writes a sync, a sign-in and a failed store read must keep, rejoined calls, the Convex array limit a push's reads and inserts meet, a record past the document bound and a keyring's reap                                                    |
+| `relaid`     | a sealed call laid before its account is read, its pack replaced by one that lacks the function (docs/spec/fields/sealed.yaml, Relaid): its argument stays a stand-in, and under the same pack it is laid again whole                            |
 | `unreturned` | a Node device's own run of a query that checks access by a row it never returns, under a write whose answer is held: its watch shows the write where another query holds that row, and the deployment's answer where none does (`unreturned.ts`) |
 | `enterprise` | the notes demo at enterprise scale on a private local backend (`scale.ts`): each size axis at `N` and `10N`, each count a unit a `gate` line red where it grows more than twofold                                                                |
 
