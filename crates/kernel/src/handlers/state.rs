@@ -1,38 +1,114 @@
 //! docs/spec/runtime/dispatch.yaml, Run, Port
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use binding::Failure;
 use runtime::RunId;
 use rustc_hash::{FxHashMap, FxHashSet};
 use storage::push::{Call, Checkpoint, File};
 use storage::{
-    Bound, ColValue, FileMetadata, JobCompletion, Order, RunPushed, ScheduledJob, TableDef,
+    Bound, ColValue, FileMetadata, JobCompletion, Order, ScheduledJob, TableDef,
 };
-use value::{Tag, Value, Writer};
+use value::Value;
 
-use super::meter::{Mark, Meter};
-use super::registry::{Placement, Scope, scope_of};
+use super::meter::{COUNT, Mark, Meter, Proves};
+use super::registry::{Placement, Scope};
 use super::tracker::Tracker;
+use super::{Push, Pushed};
+use binding::Failure;
+
+/// docs/spec/runtime/kernel.yaml, Validated, Pushed: who asked for the run, and so what of its
+/// arguments is the client's own and what is sent on.
+pub(crate) enum Origin {
+    /// docs/spec/runtime/kernel.yaml, Acked; docs/spec/fields/sealed.yaml, Laid
+    Client {
+        internal: bool,
+        handed: storage::Handed,
+        laid: bool,
+        sends: Sends,
+    },
+    /// docs/spec/runtime/kernel.yaml, Leased
+    Job { id: String },
+    /// docs/spec/runtime/dispatch.yaml, Nested
+    Nested { sends: Sends },
+    /// docs/spec/runtime/dispatch.yaml, Pinned
+    Watch { pins: Pins },
+}
+
+/// docs/spec/runtime/kernel.yaml, Pushed; docs/spec/storage/outbox.md, Parked
+pub(crate) enum Sends {
+    Nothing,
+    Push {
+        id: Pushed,
+        push: Push,
+        replay: Option<storage::RunCall>,
+    },
+}
+
+/// docs/spec/runtime/kernel.yaml, Admitted, Gated: the caller every frame of a run shares.
+pub(crate) struct Caller {
+    pub(crate) identity: Option<Value>,
+    pub(crate) token: Option<String>,
+    pub(crate) partition: String,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Run: one run in flight. A nested throw rewinds
+/// [`Body::Mutation`]'s staged writes and nothing held beside the body.
+pub(crate) struct State {
+    pub(crate) run: RunId,
+    pub(crate) caller: Caller,
+    pub(crate) request_id: String,
+    pub(crate) body: Body,
+    /// docs/spec/runtime/dispatch.yaml, Run: the root frame first.
+    pub(crate) frames: Vec<Frame>,
+    pub(crate) meter: Meter,
+    pub(crate) reads: ReadState,
+    /// docs/spec/fields/sealed.yaml, Opened, Image
+    pub(crate) kept: crate::sealer::Kept,
+    /// docs/spec/runtime/kernel.yaml, Loaded
+    pub(crate) needs: Needs,
+    pub(crate) outcome: Outcome,
+}
+
+/// docs/spec/runtime/handlers.yaml, Owned, Action
+pub(crate) enum Body {
+    Query { pins: Pins },
+    Mutation(Box<Mutation>),
+    Action { job: Option<String> },
+}
 
 /// docs/spec/runtime/dispatch.yaml, Run
-pub(crate) struct Frame {
-    pub(crate) name: String,
-    pub(crate) scope: Scope,
-    pub(crate) placement: Placement,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) mark: Option<(u32, Mark, EffectsMark, Staged)>,
-    /// docs/spec/mutations/nested.yaml, Framed
-    pub(crate) call: Option<(Call, usize)>,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) calls: FxHashMap<String, u32>,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) limits: Option<[u64; super::meter::COUNT]>,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) stale: Option<(bool, Meter)>,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) paged: Option<bool>,
+pub(crate) struct Mutation {
+    pub(crate) route: Route,
+    pub(crate) standing: Standing,
+    /// docs/spec/sync/keys.yaml, Added: kept through a rollback.
+    pub(crate) members: bool,
+    /// docs/spec/sync/keys.yaml, Generation: kept through a rollback.
+    pub(crate) removable: FxHashSet<(String, String)>,
+    pub(crate) staged: Staged,
+    pub(crate) job: Option<String>,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Revised
+pub(crate) enum Route {
+    /// docs/spec/runtime/placement.yaml, Local
+    Local,
+    Unpushed,
+    Pushed(Box<Replay>),
+}
+
+/// docs/spec/fields/disclosure.yaml, Withheld: `Forwarded` never goes back.
+pub(crate) enum Standing {
+    Deciding,
+    Forwarded,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Nested: what a nested throw takes back.
+#[derive(Default)]
+pub(crate) struct Staged {
+    pub(crate) effects: Effects,
+    /// docs/spec/sync/peers.yaml, Departed
+    pub(crate) audienced: Vec<(String, String, Value, bool)>,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Revised
@@ -44,12 +120,93 @@ pub(crate) struct Replay {
     pub(crate) files: Vec<File>,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Nested, Revised
-#[derive(Clone, Copy)]
-pub(crate) struct Staged {
+/// docs/spec/runtime/dispatch.yaml, Run
+pub(crate) struct Frame {
+    pub(crate) name: String,
+    pub(crate) scope: Scope,
+    pub(crate) placement: Placement,
+    /// docs/spec/runtime/dispatch.yaml, Run
+    pub(crate) calls: FxHashMap<String, u32>,
+    pub(crate) mode: Mode,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Run: what the frame may do, and how its reads see writes.
+pub(crate) enum Mode {
+    Query {
+        paged: Paged,
+        limits: Option<[u64; COUNT]>,
+    },
+    /// docs/spec/mutations/nested.yaml, Snapshot: a query of the stored rows inside a mutation,
+    /// metered apart.
+    Stale {
+        paged: Paged,
+        limits: Option<[u64; COUNT]>,
+        outer: Box<Meter>,
+    },
+    Mutation(Entry),
+}
+
+/// docs/spec/runtime/dispatch.yaml, Nested
+pub(crate) enum Entry {
+    Root,
+    Nested {
+        undo: Undo,
+        /// docs/spec/mutations/nested.yaml, Framed
+        call: Option<(Call, usize)>,
+        limits: Option<[u64; COUNT]>,
+    },
+}
+
+/// docs/spec/runtime/dispatch.yaml, Nested
+pub(crate) struct Undo {
+    pub(crate) writes: u32,
+    pub(crate) meter: Mark,
+    pub(crate) effects: EffectsMark,
+    pub(crate) audienced: usize,
     pub(crate) checkpoints: usize,
     pub(crate) files: usize,
-    pub(crate) audienced: usize,
+}
+
+/// docs/spec/queries/pagination.yaml, Once
+#[derive(Clone, Copy)]
+pub(crate) enum Paged {
+    Unspent,
+    Spent,
+}
+
+/// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Looked: what the run met
+/// that the device has yet to hold. The first stays, further unmapped rows joining it.
+pub(crate) enum Needs {
+    Nothing,
+    Unready(super::Unready),
+}
+
+/// docs/spec/runtime/dispatch.yaml, Run: a forecast's refusal outlasts what the script returned.
+pub(crate) enum Outcome {
+    Running,
+    Finished(Finished),
+    /// docs/spec/runtime/limits/transactions.yaml, Carried
+    Exceeded(String),
+}
+
+/// docs/spec/runtime/dispatch.yaml, Run
+pub(crate) enum Finished {
+    Returned(Vec<u8>),
+    Threw(Box<Failure>),
+}
+
+/// docs/spec/runtime/dispatch.yaml, Run: what the run's reads hold, whatever its body.
+#[derive(Default)]
+pub(crate) struct ReadState {
+    pub(crate) tracker: Tracker,
+    pub(crate) streams: FxHashMap<u64, Stream>,
+    pub(crate) next_stream: u64,
+    /// docs/spec/runtime/dispatch.yaml, Fetched
+    pub(crate) fetched: FxHashSet<String>,
+    /// docs/spec/runtime/dispatch.yaml, Reached
+    pub(crate) hosted: FxHashMap<String, usize>,
+    /// docs/spec/runtime/dispatch.yaml, Systems
+    pub(crate) snapshot: Option<i64>,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Run
@@ -63,237 +220,69 @@ pub(crate) struct Effects {
     pub(crate) files: Keyed<(FileMetadata, Vec<u8>)>,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Run
+/// docs/spec/runtime/dispatch.yaml, Run: items in the order written, the first of each id found
+/// by it.
 pub(crate) struct Keyed<T> {
-    items: Vec<T>,
-    first: FxHashMap<Arc<str>, usize>,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    firsts: Vec<Arc<str>>,
-}
-
-impl<T> Default for Keyed<T> {
-    fn default() -> Self {
-        Self {
-            items: Vec::new(),
-            first: FxHashMap::default(),
-            firsts: Vec::new(),
-        }
-    }
-}
-
-impl<T> Keyed<T> {
-    pub(crate) fn push(&mut self, id: &str, item: T) {
-        if !self.first.contains_key(id) {
-            let id: Arc<str> = Arc::from(id);
-            self.first.insert(Arc::clone(&id), self.items.len());
-            self.firsts.push(id);
-        }
-        self.items.push(item);
-    }
-
-    pub(crate) fn get(&self, id: &str) -> Option<&T> {
-        self.items.get(*self.first.get(id)?)
-    }
-
-    pub(crate) fn contains(&self, id: &str) -> bool {
-        self.first.contains_key(id)
-    }
-
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
-        self.items.iter()
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.items.len()
-    }
-
-    fn truncate(&mut self, len: usize) {
-        self.items.truncate(len);
-        while let Some(id) = self
-            .firsts
-            .pop_if(|id| self.first.get(id).is_some_and(|at| *at >= len))
-        {
-            self.first.remove(&id);
-        }
-    }
-
-    pub(crate) fn take(&mut self) -> Vec<T> {
-        self.first.clear();
-        self.firsts.clear();
-        std::mem::take(&mut self.items)
-    }
+    pub(super) items: Vec<T>,
+    pub(super) first: FxHashMap<Arc<str>, usize>,
+    pub(super) firsts: Vec<Arc<str>>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct EffectsMark {
-    schedules: usize,
-    cancels: usize,
-    deletes: usize,
-    uploads: u32,
-    files: usize,
-}
-
-impl Effects {
-    pub(crate) fn mark(&self) -> EffectsMark {
-        EffectsMark {
-            schedules: self.schedules.len(),
-            cancels: self.cancels.len(),
-            deletes: self.deletes.len(),
-            uploads: self.uploads,
-            files: self.files.len(),
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Run, Fetched
-    pub(crate) fn files_kept(&mut self) -> (Vec<(FileMetadata, Vec<u8>)>, Vec<String>) {
-        let (files, unstored): (Vec<_>, Vec<_>) = self
-            .files
-            .take()
-            .into_iter()
-            .partition(|(file, _)| !self.deletes.contains(&file.storage_id));
-        let unstored: FxHashSet<String> = unstored
-            .into_iter()
-            .map(|(file, _)| file.storage_id)
-            .collect();
-        let deletes = self
-            .deletes
-            .take()
-            .into_iter()
-            .filter(|id| !unstored.contains(id))
-            .collect();
-        (files, deletes)
-    }
-
-    pub(crate) fn rewind(&mut self, mark: EffectsMark) {
-        self.schedules.truncate(mark.schedules);
-        self.cancels.truncate(mark.cancels);
-        self.deletes.truncate(mark.deletes);
-        self.uploads = mark.uploads;
-        self.files.truncate(mark.files);
-    }
+    pub(super) schedules: usize,
+    pub(super) cancels: usize,
+    pub(super) deletes: usize,
+    pub(super) uploads: u32,
+    pub(super) files: usize,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Streamed
 pub(crate) struct Stream {
     pub(crate) def: Arc<TableDef>,
-    pub(crate) system: bool,
-    pub(crate) index: Option<String>,
-    pub(crate) index_fields: Vec<String>,
-    pub(crate) bounds: Vec<Bound>,
     pub(crate) order: Order,
     pub(crate) filters: Vec<storage::query::Expression>,
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(crate) filtered: String,
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(crate) proves: Option<super::Proves>,
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(crate) given: Buffer,
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(crate) before: Option<Vec<ColValue>>,
     pub(crate) limit: Option<usize>,
-    pub(crate) search: Option<Search>,
-    pub(crate) after: Option<Vec<ColValue>>,
-    pub(crate) last: Option<Vec<ColValue>>,
+    pub(crate) source: Source,
     pub(crate) buffer: Buffer,
-    /// docs/spec/runtime/dispatch.yaml, Streamed
-    pub(crate) hint: usize,
     pub(crate) emitted: usize,
     pub(crate) exhausted: bool,
-    pub(crate) tracked: bool,
-    pub(crate) system_read: SystemRead,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Systems
-#[derive(Default)]
-pub(crate) struct SystemRead {
-    pub(crate) time: Option<i64>,
-    pub(crate) id: Option<String>,
-    pub(crate) inclusive: bool,
-    pub(crate) walked: bool,
-    pub(crate) ahead: VecDeque<super::query::Written>,
-    pub(crate) staged: Option<VecDeque<super::query::Written>>,
+/// docs/spec/runtime/dispatch.yaml, Streamed, Searched, Systems
+pub(crate) enum Source {
+    Table(Box<Walk>),
+    Search(Box<Search>),
+    System(Box<SystemRead>),
 }
 
-/// docs/spec/runtime/dispatch.yaml, Handed
-#[derive(Default)]
-pub(crate) struct Buffer {
-    bytes: Vec<u8>,
-    ends: Vec<usize>,
-    /// docs/spec/fields/disclosure.yaml, Accessors
-    pub(crate) handed: runtime::Handed,
+/// docs/spec/runtime/dispatch.yaml, Streamed
+pub(crate) struct Walk {
+    /// The creation-time index where `None`.
+    pub(crate) index: Option<Index>,
+    pub(crate) after: Option<Vec<ColValue>>,
+    pub(crate) last: Option<Vec<ColValue>>,
+    pub(crate) hint: usize,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) coverage: Coverage,
 }
 
-impl Buffer {
-    /// docs/spec/runtime/dispatch.yaml, Handed
-    pub(crate) fn adopt(objects: storage::Objects) -> Self {
-        let (bytes, ends) = objects.into_parts();
-        Self {
-            bytes,
-            ends,
-            handed: runtime::Handed::default(),
-        }
-    }
+/// docs/spec/runtime/dispatch.yaml, Streamed
+pub(crate) struct Index {
+    pub(crate) name: String,
+    pub(crate) fields: Vec<String>,
+    pub(crate) bounds: Vec<Bound>,
+}
 
-    /// docs/spec/runtime/dispatch.yaml, Handed
-    pub(crate) fn append(&mut self, rows: Self) {
-        if self.is_empty() {
-            *self = rows;
-            return;
-        }
-        let base = self.bytes.len();
-        self.bytes.extend_from_slice(&rows.bytes);
-        self.ends.extend(rows.ends.iter().map(|end| base + end));
-        self.handed.stands.extend_from_slice(&rows.handed.stands);
-        self.handed.table = rows.handed.table;
-        self.handed.roots = rows.handed.roots;
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Handed
-    pub(crate) fn rows(&self) -> impl Iterator<Item = &[u8]> {
-        self.ends.iter().enumerate().map(|(place, &end)| {
-            let start = place
-                .checked_sub(1)
-                .map_or_default(|before| self.ends[before]);
-            self.bytes.get(start..end).unwrap_or_default()
-        })
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Handed
-    pub(crate) fn replace(&mut self, bytes: Vec<u8>, ends: Vec<usize>) {
-        self.bytes = bytes;
-        self.ends = ends;
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.ends.len()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.ends.is_empty()
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Handed
-    pub(crate) fn row(&mut self, bytes: &[u8]) {
-        self.bytes.extend_from_slice(bytes);
-        self.ends.push(self.bytes.len());
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Handed
-    pub(crate) fn bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Handed
-    pub(crate) fn write_rows(&self, out: &mut Writer) {
-        out.byte(Tag::ARRAY);
-        out.count(self.ends.len());
-        out.raw(&self.bytes);
-    }
-
-    /// docs/spec/fields/disclosure.yaml, Accessors
-    pub(crate) fn handing(&self) -> Option<runtime::Handed> {
-        (!self.handed.roots.is_empty()).then(|| self.handed.clone())
-    }
+/// docs/spec/queries/watches.yaml, Rebuilt
+pub(crate) enum Coverage {
+    Unmet,
+    Met {
+        proves: Proves,
+        filtered: String,
+        given: Buffer,
+        before: Option<Vec<ColValue>>,
+    },
 }
 
 /// docs/spec/runtime/dispatch.yaml, Searched
@@ -301,7 +290,7 @@ pub(crate) struct Search {
     pub(crate) index: String,
     pub(crate) query: String,
     pub(crate) filters: Vec<(String, Value)>,
-    /// docs/spec/search/rank.yaml, Cursor
+    /// docs/spec/search/rank.yaml, Candidates: the hit the walk stands after.
     pub(crate) after: Option<storage::SearchHit>,
     /// docs/spec/search/rank.yaml, Cursor; docs/spec/queries/pagination.yaml, Pass
     pub(crate) until: Option<storage::SearchHit>,
@@ -319,11 +308,35 @@ pub(crate) struct SearchInputs {
     pub(crate) deleted: Vec<String>,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Run
-pub(crate) enum Finished {
-    Returned(Vec<u8>),
-    Threw(Box<Failure>),
-    Exceeded(String),
+/// docs/spec/runtime/dispatch.yaml, Systems
+pub(crate) struct SystemRead {
+    pub(crate) by_id: bool,
+    pub(crate) at: SystemAt,
+    pub(crate) ahead: VecDeque<super::query::Written>,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Systems: the staged rows first taken, then the stored rows
+/// walked from a place, then neither.
+pub(crate) enum SystemAt {
+    Unstarted,
+    Stored {
+        staged: VecDeque<super::query::Written>,
+        time: Option<i64>,
+        id: Option<String>,
+        inclusive: bool,
+    },
+    Walked {
+        staged: VecDeque<super::query::Written>,
+    },
+}
+
+/// docs/spec/runtime/dispatch.yaml, Handed
+#[derive(Default)]
+pub(crate) struct Buffer {
+    pub(super) bytes: Vec<u8>,
+    pub(super) ends: Vec<usize>,
+    /// docs/spec/fields/disclosure.yaml, Accessors
+    pub(crate) handed: runtime::Handed,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Pinned, Copied
@@ -351,184 +364,6 @@ pub(crate) struct Split {
     pub(crate) cursor: Option<String>,
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each is an independent fact of one run, not a state"
-)]
-pub(crate) struct State {
-    pub(crate) run: RunId,
-    pub(crate) frames: Vec<Frame>,
-    pub(crate) identity: Option<Value>,
-    pub(crate) partition: String,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) mutation: bool,
-    /// docs/spec/fields/disclosure.yaml, Withheld
-    pub(crate) forwarded: bool,
-    /// docs/spec/sync/keys.yaml, Added
-    pub(crate) members: bool,
-    /// docs/spec/sync/keys.yaml, Generation
-    pub(crate) removable: FxHashSet<(String, String)>,
-    /// docs/spec/sync/peers.yaml, Departed
-    pub(crate) audienced: Vec<(String, String, Value, bool)>,
-    /// docs/spec/fields/sealed.yaml, Opened, Image
-    pub(crate) kept: crate::sealer::Kept,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) device: bool,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) unready: Option<super::Unready>,
-    pub(crate) meter: Meter,
-    pub(crate) tracker: Tracker,
-    pub(crate) pins: Pins,
-    pub(crate) streams: FxHashMap<u64, Stream>,
-    pub(crate) next_stream: u64,
-    pub(crate) effects: Effects,
-    /// docs/spec/runtime/dispatch.yaml, Fetched
-    pub(crate) fetched: FxHashSet<String>,
-    /// docs/spec/runtime/dispatch.yaml, Reached
-    pub(crate) hosted: FxHashMap<String, usize>,
-    pub(crate) replay: Option<Replay>,
-    /// docs/spec/runtime/limits/transactions.yaml, Carried
-    pub(crate) late: Option<String>,
-    pub(crate) logs: usize,
-    pub(crate) finished: Option<Finished>,
-    pub(crate) snapshot: Option<i64>,
-    pub(crate) request_id: String,
-    pub(crate) job: Option<String>,
-    pub(crate) token: Option<String>,
-}
-
-impl State {
-    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Looked
-    pub(crate) fn waits(&mut self, unready: super::Unready) {
-        use super::Unready::Unmapped;
-        match (&mut self.unready, unready) {
-            (Some(Unmapped(rows)), Unmapped(more)) => rows.extend(more),
-            (Some(Unmapped(_)), _) => {}
-            (slot, unready) => *slot = Some(unready),
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) fn new(
-        run: RunId,
-        name: &str,
-        placement: Placement,
-        grant: Grant,
-        request_id: String,
-    ) -> Self {
-        Self {
-            run,
-            frames: vec![Frame {
-                name: name.to_owned(),
-                scope: scope_of(name),
-                placement,
-                mark: None,
-                call: None,
-                calls: FxHashMap::default(),
-                limits: None,
-                stale: None,
-                paged: Some(false),
-            }],
-            identity: grant.identity,
-            partition: grant.partition,
-            mutation: false,
-            forwarded: false,
-            members: false,
-            removable: FxHashSet::default(),
-            audienced: Vec::new(),
-            kept: crate::sealer::Kept::default(),
-            device: placement == Placement::Local,
-            unready: None,
-            meter: Meter::new(placement == Placement::Replicated),
-            tracker: Tracker::default(),
-            pins: grant.pins,
-            streams: FxHashMap::default(),
-            next_stream: 0,
-            effects: Effects::default(),
-            fetched: FxHashSet::default(),
-            hosted: FxHashMap::default(),
-            replay: None,
-            late: None,
-            logs: 0,
-            finished: None,
-            snapshot: None,
-            request_id,
-            job: grant.job,
-            token: grant.token,
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) fn outcome(&mut self) -> Option<Finished> {
-        self.late
-            .take()
-            .map(Finished::Exceeded)
-            .or_else(|| self.finished.take())
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) fn pushed(&mut self) -> (Option<String>, Option<Box<RunPushed>>) {
-        let Some(replay) = self.replay.take() else {
-            return (None, None);
-        };
-        let files = replay
-            .files
-            .into_iter()
-            .filter(|file| !self.effects.deletes.contains(&file.storage_id))
-            .collect();
-        let pushed = RunPushed {
-            checkpoints: replay.checkpoints,
-            files,
-            sealed: Vec::new(),
-            seals: storage::Seals::default(),
-            args: None,
-        };
-        (Some(replay.mutation_id), Some(Box::new(pushed)))
-    }
-
-    pub(crate) fn top(&self) -> Option<&Frame> {
-        self.frames.last()
-    }
-
-    /// docs/spec/mutations/nested.yaml, Framed
-    pub(crate) fn frame(&self) -> Vec<Call> {
-        self.frames
-            .iter()
-            .filter_map(|frame| frame.call.as_ref().map(|(call, _)| call.clone()))
-            .collect()
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) fn mutating(&mut self) {
-        self.mutation = true;
-        if let Some(frame) = self.frames.first_mut() {
-            frame.paged = None;
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) fn spent(&self) -> bool {
-        self.frames
-            .last()
-            .is_some_and(|frame| frame.paged == Some(true))
-    }
-
-    pub(crate) fn spend(&mut self) {
-        if let Some(paged) = self
-            .frames
-            .last_mut()
-            .and_then(|frame| frame.paged.as_mut())
-        {
-            *paged = true;
-        }
-    }
-}
-
-/// docs/spec/runtime/dispatch.yaml, Run
-pub(crate) struct Grant {
-    pub(crate) identity: Option<Value>,
-    pub(crate) partition: String,
-    pub(crate) pins: Pins,
-    pub(crate) job: Option<String>,
-    pub(crate) token: Option<String>,
-}
+/// docs/spec/mutations/online.yaml, Unheld; docs/spec/fields/sealed.yaml, Looked: rows named
+/// hosted that map to no row here.
+pub(crate) type Rows = BTreeSet<(String, String)>;
