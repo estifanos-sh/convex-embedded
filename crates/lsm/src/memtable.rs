@@ -5,6 +5,7 @@ use std::cmp::Ordering as Order;
 use std::ops::Bound;
 
 use crate::Error;
+use crate::segment::{past, short};
 
 /// docs/spec/storage/lsm.yaml, Listed
 const OFFSET: u32 = 14;
@@ -430,6 +431,15 @@ impl Memtable {
 
     /// docs/spec/storage/lsm.yaml, Listed
     fn search(&self, key: &[u8], inclusive: bool) -> (u32, u32) {
+        self.descend(|record| match Self::against(record, key) {
+            Order::Less => false,
+            Order::Equal => !inclusive,
+            Order::Greater => true,
+        })
+    }
+
+    /// The last node no record of which is `past`, and the node after it.
+    fn descend(&self, past: impl Fn(&[Cell<u32>]) -> bool) -> (u32, u32) {
         let mut node = HEAD;
         let mut links = self.record(HEAD);
         let mut after = NIL;
@@ -440,12 +450,7 @@ impl Memtable {
                     break;
                 }
                 let record = self.record(after);
-                let past = match Self::against(record, key) {
-                    Order::Less => false,
-                    Order::Equal => !inclusive,
-                    Order::Greater => true,
-                };
-                if past {
+                if past(record) {
                     break;
                 }
                 node = after;
@@ -453,6 +458,17 @@ impl Memtable {
             }
         }
         (node, after)
+    }
+
+    /// The last node from `node` on `level` whose key is before `key`, and the node after it.
+    fn advance(&self, mut node: u32, level: usize, key: &[u8]) -> (u32, u32) {
+        loop {
+            let next = self.next(node, level);
+            if next == NIL || self.compare(next, key) != Order::Less {
+                return (node, next);
+            }
+            node = next;
+        }
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
@@ -501,13 +517,7 @@ impl Memtable {
             self.next(node, level)
         };
         for at in (0..level.min(top)).rev() {
-            loop {
-                after = self.next(node, at);
-                if after == NIL || self.compare(after, key) != Order::Less {
-                    break;
-                }
-                node = after;
-            }
+            (node, after) = self.advance(node, at, key);
             preds[at] = node;
         }
         (after, true)
@@ -558,11 +568,8 @@ impl Memtable {
         self.link_back(node, preds[0]);
         for (level, pred) in preds.iter_mut().enumerate().take(height) {
             // docs/spec/storage/lsm.yaml, Listed
-            let mut next = self.next(*pred, level);
-            while next != NIL && self.compare(next, key) == Order::Less {
-                *pred = next;
-                next = self.next(next, level);
-            }
+            let (before, next) = self.advance(*pred, level, key);
+            *pred = before;
             self.link(node, level, next);
             self.link(*pred, level, node);
             *pred = node;
@@ -688,21 +695,6 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
-    fn last(&self) -> u32 {
-        let mut node = HEAD;
-        for level in (0..self.top.get()).rev() {
-            loop {
-                let next = self.next(node, level);
-                if next == NIL {
-                    break;
-                }
-                node = next;
-            }
-        }
-        node
-    }
-
-    /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn range<'a>(
         &'a self,
         lower: Bound<&'a [u8]>,
@@ -714,7 +706,7 @@ impl Memtable {
             match upper {
                 Bound::Included(upper) => self.search(upper, true).0,
                 Bound::Excluded(upper) => self.search(upper, false).0,
-                Bound::Unbounded => self.last(),
+                Bound::Unbounded => self.descend(|_| false).0,
             }
         } else {
             match lower {
@@ -850,20 +842,12 @@ impl<'a> Entries<'a> {
             let start = out.len();
             memtable.key(node, out);
             let key = &out[start..];
-            let within = if self.descending {
-                match self.lower {
-                    Bound::Included(lower) => key >= lower,
-                    Bound::Excluded(lower) => key > lower,
-                    Bound::Unbounded => true,
-                }
+            let beyond = if self.descending {
+                short(key, self.lower)
             } else {
-                match self.upper {
-                    Bound::Included(upper) => key <= upper,
-                    Bound::Excluded(upper) => key < upper,
-                    Bound::Unbounded => true,
-                }
+                past(key, self.upper)
             };
-            if !within {
+            if beyond {
                 out.truncate(start);
                 self.node = NIL;
                 return None;

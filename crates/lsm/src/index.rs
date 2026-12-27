@@ -1,11 +1,12 @@
 //! docs/spec/storage/lsm.yaml, Format, Firsts; docs/spec/storage/segments.md, Partitions
 
 use std::cmp::Ordering;
+use std::convert::Infallible;
 use std::ops::Bound;
 use std::range::Range;
 
 use crate::Error;
-use crate::block::common;
+use crate::block::{bisect, common};
 use crate::frame::length;
 use crate::pages::Pages;
 use crate::range::Ranges;
@@ -329,20 +330,15 @@ impl Firsts {
         }
         let rest = &key[prefix.len()..];
         let word = word(rest);
-        let mut high = word
+        let high = word
             .checked_add(1)
             .map_or(self.count, |past| self.rank(bytes, past));
-        let mut low = self.rank(bytes, word);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let held = self.suffix(bytes, middle);
-            if held < rest || (inclusive && held == rest) {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low
+        let low = self.rank(bytes, word);
+        let Ok(passed) = bisect(high.saturating_sub(low), |middle| {
+            let held = self.suffix(bytes, low + middle);
+            Ok::<_, Infallible>(held < rest || (inclusive && held == rest))
+        });
+        low + passed
     }
 
     /// docs/spec/storage/lsm.yaml, Firsts
@@ -661,16 +657,10 @@ impl Table {
 
     /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn holding(&self, number: usize) -> usize {
-        let (mut low, mut high) = (0, self.firsts.count);
-        while low + 1 < high {
-            let middle = low + (high - low) / 2;
-            if self.number(middle) <= number {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        low
+        let Ok(started) = bisect(self.firsts.count, |part| {
+            Ok::<_, Infallible>(self.number(part) <= number)
+        });
+        started.saturating_sub(1)
     }
 
     /// docs/spec/storage/lsm.yaml, Firsts

@@ -80,17 +80,23 @@ impl Ranged {
 
     /// docs/spec/storage/lsm.yaml, Fragments
     fn holding(&self, key: &[u8]) -> Option<&Node> {
+        self.around(key).0.filter(|node| key < &*node.value.upper)
+    }
+
+    /// The last fragment starting at or before `key`, and the first after it.
+    fn around(&self, key: &[u8]) -> (Option<&Node>, Option<&Node>) {
         let mut link = &self.root;
-        let mut below = None;
+        let (mut below, mut above) = (None, None);
         while let Some(node) = link {
             if *node.key <= *key {
                 below = Some(&**node);
                 link = &node.right;
             } else {
+                above = Some(&**node);
                 link = &node.left;
             }
         }
-        below.filter(|node| key < &*node.value.upper)
+        (below, above)
     }
 
     /// docs/spec/storage/lsm.yaml, Merged
@@ -158,18 +164,7 @@ impl Ranged {
 
 impl Shadow for Ranged {
     fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>) {
-        let mut link = &self.root;
-        let mut below: Option<&Node> = None;
-        let mut above: Option<&Node> = None;
-        while let Some(node) = link {
-            if *node.key <= *key {
-                below = Some(node);
-                link = &node.right;
-            } else {
-                above = Some(node);
-                link = &node.left;
-            }
-        }
+        let (below, above) = self.around(key);
         match below {
             Some(node) if key < &*node.value.upper => (
                 true,

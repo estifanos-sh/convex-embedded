@@ -5,6 +5,7 @@ use std::ops::Bound;
 
 use crate::frame::{Item, Op};
 use crate::range::{Bounds, Ranges};
+use crate::segment::{past, short};
 
 const NIL: usize = usize::MAX;
 
@@ -104,17 +105,23 @@ impl Tree {
         }
     }
 
-    /// docs/spec/storage/segments.md, Staged
-    fn link(&mut self, bytes: &[u8], at: usize, key: &[u8], (before, after): (usize, usize)) {
-        let rank = priority(at);
+    /// The link toward `key` whose node is the first `further` refuses, and that node.
+    fn descend(&self, bytes: &[u8], key: &[u8], further: impl Fn(usize) -> bool) -> (Link, usize) {
         let (mut link, mut down) = (Link::Root, self.root);
-        while down != NIL && priority(down) > rank {
+        while down != NIL && further(down) {
             (link, down) = if key < self.key(bytes, down) {
                 (Link::Left(down), self.nodes[down].left)
             } else {
                 (Link::Right(down), self.nodes[down].right)
             };
         }
+        (link, down)
+    }
+
+    /// docs/spec/storage/segments.md, Staged
+    fn link(&mut self, bytes: &[u8], at: usize, key: &[u8], (before, after): (usize, usize)) {
+        let rank = priority(at);
+        let (link, down) = self.descend(bytes, key, |down| priority(down) > rank);
         let (left, right) = self.split(bytes, down, key);
         let node = &mut self.nodes[at];
         (node.left, node.right, node.prev, node.next) = (left, right, before, after);
@@ -163,14 +170,7 @@ impl Tree {
     /// docs/spec/storage/segments.md, Staged
     fn unlink(&mut self, bytes: &[u8], at: usize) {
         let key = self.key(bytes, at);
-        let (mut link, mut down) = (Link::Root, self.root);
-        while down != NIL && down != at {
-            (link, down) = if key < self.key(bytes, down) {
-                (Link::Left(down), self.nodes[down].left)
-            } else {
-                (Link::Right(down), self.nodes[down].right)
-            };
-        }
+        let (link, down) = self.descend(bytes, key, |down| down != at);
         if down != at {
             return;
         }
@@ -223,41 +223,28 @@ impl Tree {
     }
 
     /// docs/spec/storage/segments.md, Staged
-    fn first_from(&self, bytes: &[u8], lower: Bound<&[u8]>) -> usize {
-        let (key, open) = match lower {
-            Bound::Unbounded => return self.first,
-            Bound::Included(key) => (key, false),
-            Bound::Excluded(key) => (key, true),
-        };
-        let (mut at, mut found) = (self.root, NIL);
-        while at != NIL {
-            let order = self.key(bytes, at).cmp(key);
-            if order == Ordering::Greater || (order == Ordering::Equal && !open) {
-                found = at;
-                at = self.nodes[at].left;
-            } else {
-                at = self.nodes[at].right;
-            }
+    ///
+    /// Where a walk from `bound` starts: its first node, or its last when `descending`.
+    fn edge(&self, bytes: &[u8], bound: Bound<&[u8]>, descending: bool) -> usize {
+        if matches!(bound, Bound::Unbounded) {
+            return if descending { self.last } else { self.first };
         }
-        found
-    }
-
-    /// docs/spec/storage/segments.md, Staged
-    fn last_to(&self, bytes: &[u8], upper: Bound<&[u8]>) -> usize {
-        let (key, open) = match upper {
-            Bound::Unbounded => return self.last,
-            Bound::Included(key) => (key, false),
-            Bound::Excluded(key) => (key, true),
-        };
         let (mut at, mut found) = (self.root, NIL);
         while at != NIL {
-            let order = self.key(bytes, at).cmp(key);
-            if order == Ordering::Less || (order == Ordering::Equal && !open) {
-                found = at;
-                at = self.nodes[at].right;
+            let key = self.key(bytes, at);
+            let within = !if descending {
+                past(key, bound)
             } else {
-                at = self.nodes[at].left;
+                short(key, bound)
+            };
+            if within {
+                found = at;
             }
+            at = if within == descending {
+                self.nodes[at].right
+            } else {
+                self.nodes[at].left
+            };
         }
         found
     }
@@ -439,7 +426,7 @@ impl Layer {
         if lower >= upper {
             return;
         }
-        let mut at = self.tree.first_from(&self.bytes, Bound::Included(lower));
+        let mut at = self.tree.edge(&self.bytes, Bound::Included(lower), false);
         while at != NIL && self.tree.key(&self.bytes, at) < upper {
             let next = self.tree.nodes[at].next;
             self.tree.unlink(&self.bytes, at);
@@ -587,7 +574,7 @@ impl Layer {
 
     /// docs/spec/storage/lsm.yaml, Buried
     pub(crate) fn staged_from<'a>(&'a self, key: &'a [u8]) -> Option<&'a [u8]> {
-        let at = self.tree.first_from(&self.bytes, Bound::Included(key));
+        let at = self.tree.edge(&self.bytes, Bound::Included(key), false);
         let point = (at != NIL).then(|| self.tree.key(&self.bytes, at));
         match (point, self.ranges.from(key)) {
             (Some(point), Some(range)) => Some(point.min(range)),
@@ -602,15 +589,15 @@ impl Layer {
         upper: Bound<&'a [u8]>,
         descending: bool,
     ) -> Overlay<'a> {
-        let at = if descending {
-            self.tree.last_to(&self.bytes, upper)
+        let (start, end) = if descending {
+            (upper, lower)
         } else {
-            self.tree.first_from(&self.bytes, lower)
+            (lower, upper)
         };
         Overlay {
             layer: self,
-            at,
-            end: if descending { lower } else { upper },
+            at: self.tree.edge(&self.bytes, start, descending),
+            end,
             descending,
         }
     }
@@ -634,14 +621,12 @@ impl<'a> Iterator for Overlay<'a> {
         }
         let layer = self.layer;
         let key = layer.tree.key(&layer.bytes, self.at);
-        let within = match (self.end, self.descending) {
-            (Bound::Unbounded, _) => true,
-            (Bound::Included(end), false) => key <= end,
-            (Bound::Excluded(end), false) => key < end,
-            (Bound::Included(end), true) => key >= end,
-            (Bound::Excluded(end), true) => key > end,
+        let beyond = if self.descending {
+            short(key, self.end)
+        } else {
+            past(key, self.end)
         };
-        if !within {
+        if beyond {
             self.at = NIL;
             return None;
         }
