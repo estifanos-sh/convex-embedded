@@ -1,5 +1,7 @@
 //! docs/spec/storage/lsm.yaml, Counted; docs/spec/storage/maintenance.md, Growth
 
+use std::num::NonZeroU64;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -448,7 +450,7 @@ const HELD_BY: u64 = 1 << 61;
 /// docs/spec/storage/segments.md, Admission
 const BLOCKS: u32 = 32;
 /// docs/spec/storage/segments.md, Admission
-pub(crate) const SCANNED: usize = 2;
+const SCANNED: usize = 2;
 /// docs/spec/storage/segments.md, Admission
 const BEGUN: u64 = 1 << 29;
 
@@ -566,8 +568,18 @@ impl Spans {
     }
 
     /// docs/spec/storage/segments.md, Admission
-    pub(crate) fn hold(&self, (cache, write): (u64, u64), (segment, block): (u64, u64)) {
-        if self.place(cache, segment, Self::held_by(write, block), true) == Some(true) {
+    pub(crate) fn holding(
+        &self,
+        (cache, write): (u64, Option<NonZeroU64>),
+        stepping: impl FnOnce() -> bool,
+        (segment, block): (u64, u64),
+        scanned: usize,
+    ) {
+        if scanned < SCANNED
+            && let Some(write) = write
+            && !stepping()
+            && self.place(cache, segment, Self::held_by(write.get(), block), true) == Some(true)
+        {
             self.held.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -579,9 +591,28 @@ impl Spans {
     }
 
     /// docs/spec/storage/segments.md, Admission
-    pub(crate) fn hold_fetched(&self, (cache, write): (u64, u64), (segment, block): (u64, u64)) {
-        if self.place(cache, segment, Self::held_by(write, block), false) == Some(false) {
-            self.reheld.fetch_add(1, Ordering::Relaxed);
+    ///
+    /// Blocks a read took from the file: a pass counts each it fetches again, and a write each it
+    /// already holds.
+    pub(crate) fn fetched(
+        &self,
+        cache: u64,
+        write: Option<NonZeroU64>,
+        pass: bool,
+        segment: u64,
+        blocks: Range<usize>,
+    ) {
+        for block in blocks {
+            let block = block as u64;
+            if pass {
+                self.fetch(cache, segment, block);
+            }
+            if let Some(write) = write
+                && self.place(cache, segment, Self::held_by(write.get(), block), false)
+                    == Some(false)
+            {
+                self.reheld.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 

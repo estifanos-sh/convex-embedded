@@ -91,15 +91,7 @@ impl Probe {
         #[cfg(feature = "counters")]
         {
             let write = self.write.get().filter(|_| !stepping());
-            for block in blocks {
-                let unit = (segment, block as u64);
-                if pass {
-                    crate::counted::SPANS.fetch(self.cache, unit.0, unit.1);
-                }
-                if let Some(write) = write {
-                    crate::counted::SPANS.hold_fetched((self.cache, write.get()), unit);
-                }
-            }
+            crate::counted::SPANS.fetched(self.cache, write, pass, segment, blocks);
         }
     }
 
@@ -112,12 +104,12 @@ impl Probe {
         scanned: usize,
     ) {
         #[cfg(feature = "counters")]
-        if scanned < crate::counted::SCANNED
-            && let Some(write) = self.write.get()
-            && !stepping()
-        {
-            crate::counted::SPANS.hold((self.cache, write.get()), (segment, block as u64));
-        }
+        crate::counted::SPANS.holding(
+            (self.cache, self.write.get()),
+            stepping,
+            (segment, block as u64),
+            scanned,
+        );
     }
 
     pub(crate) fn held(bytes: usize) {
