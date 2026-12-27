@@ -2670,6 +2670,8 @@ pub(super) struct Rooms {
     binned: usize,
     /// The trashes each page's devices saw return since the last quiet.
     trashed: BTreeMap<usize, usize>,
+    /// Pages whose trash waits unsent in a partition its device has left.
+    unsent_trashes: BTreeSet<usize>,
     /// Those of [`Self::spaces`] made private, which seal a block's text
     /// (docs/spec/fields/sealed.yaml, Audience).
     private: BTreeSet<String>,
@@ -2915,6 +2917,7 @@ impl Rooms {
             stranded: BTreeSet::new(),
             binned: 0,
             trashed: BTreeMap::new(),
+            unsent_trashes: BTreeSet::new(),
             private: BTreeSet::new(),
             left_kept: Vec::new(),
             slowed: [None; DEVICES],
@@ -10830,6 +10833,13 @@ impl Rooms {
         let binned = std::mem::replace(&mut self.binned, decided.len());
         let decided = decided.get(binned..).unwrap_or_default();
         let trashed = std::mem::take(&mut self.trashed);
+        for page in std::mem::take(&mut self.unsent_trashes) {
+            if let Some(made) = self.pages.get_mut(page)
+                && made.bin == Bin::Out
+            {
+                made.bin = Bin::In;
+            }
+        }
         for page in 0..self.pages.len() {
             let Some((id, at)) = self
                 .pages
@@ -10860,7 +10870,20 @@ impl Rooms {
                 let returned = trashed.get(&page).copied().unwrap_or(1);
                 refusals.count() >= returned
             };
-            if bin == Bin::Out
+            // docs/spec/sync/auth/partitions.yaml, Unpushed
+            let waits = || {
+                let row = held.as_ref().and_then(|held| held.get("page")?.get("_id"));
+                (0..DEVICES).any(|of| {
+                    self.departed(of)
+                        && self.queued(of, &|path, args| {
+                            path == "pages:trash"
+                                && matches!(args, Value::Object(args) if args.get("id") == row)
+                        })
+                })
+            };
+            if bin == Bin::Out && waits() {
+                self.unsent_trashes.insert(page);
+            } else if bin == Bin::Out
                 && self.pages.get(page).is_some_and(|made| made.bin == Bin::In)
                 && !refused()
             {
