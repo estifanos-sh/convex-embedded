@@ -365,6 +365,29 @@ impl Client {
         }
     }
 
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn relist(
+        &mut self,
+        now: Time,
+        (store, outbox, watches, broken, sealer): (
+            &EmbeddedStore,
+            &mut Outbox,
+            &mut Watches,
+            &mut Broken,
+            &mut Sealer,
+        ),
+    ) {
+        self.driver.relist(watches.turn(now));
+        for effect in self.driver.effects() {
+            self.release(effect, store, outbox, watches, broken, sealer);
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn paced(&self, liftable: bool) -> (bool, Option<i64>) {
+        self.driver.paced(liftable)
+    }
+
     pub(crate) fn listed(&mut self) -> bool {
         self.driver.listed()
     }

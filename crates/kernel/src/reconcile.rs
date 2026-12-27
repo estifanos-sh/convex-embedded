@@ -364,6 +364,15 @@ impl Open {
                 self.reload(turn, requeued.loading);
                 turn.out.acks.reconciled();
                 self.floored(turn);
+                // docs/spec/storage/outbox.md, Hidden
+                let mut hidden = requeued.replayed;
+                hidden.extend(
+                    requeued
+                        .replays
+                        .iter()
+                        .map(|replay| (replay.id.clone(), replay.tables())),
+                );
+                self.watches.hide(hidden);
                 if requeued.replays.is_empty() {
                     self.unrejoined(turn);
                     Carry::Land

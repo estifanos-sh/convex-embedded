@@ -692,6 +692,9 @@ impl Open {
     /// docs/spec/sync/peers.yaml, Return; docs/spec/storage/outbox.md, Hidden
     fn shared(&mut self, turn: &mut Turn<'_>, settlement: &RemoteMutationSettlement) {
         let rejected = matches!(settlement.outcome, RemoteMutationOutcome::Rejected(_));
+        // docs/spec/storage/outbox.md, Hidden
+        self.watches
+            .replied(&settlement.mutation_id, (rejected, settlement.committed_at));
         if let Some(principal) = settlement.framed {
             self.peers.settled(
                 turn.store,

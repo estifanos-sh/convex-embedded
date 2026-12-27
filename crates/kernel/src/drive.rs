@@ -186,11 +186,14 @@ impl Open {
         self.peers.moved(client.listed());
         // docs/spec/sync/keys.yaml, Held
         let (sealer, sealing) = (&mut self.sealer, &mut self.sealing);
+        let mut answered = false;
         let turned = turn
             .budget
             .broken
             .read(store, &mut turn.budget.slots.turned, |step| {
-                sealer.turn(step, sealing, client.keyring_answers())
+                let answers = client.keyring_answers();
+                answered |= !answers.is_empty();
+                sealer.turn(step, sealing, answers)
             });
         // docs/spec/storage/end.md, Reopen; docs/spec/sync/remote.yaml, Ended
         if store.ended() {
@@ -230,7 +233,39 @@ impl Open {
                 );
             }
         }
+        if answered {
+            self.relisted(turn);
+        }
         self.online_landed(turn, turned == Some(true));
+        self.paced(turn);
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    fn relisted(&mut self, turn: &mut Turn<'_>) {
+        if let ClientState::Active(client) = &mut self.client
+            && self.watches.hiding()
+        {
+            client.relist(
+                turn.now,
+                (
+                    turn.store,
+                    &mut *turn.out,
+                    &mut self.watches,
+                    &mut turn.budget.broken,
+                    &mut self.sealer,
+                ),
+            );
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    fn paced(&mut self, turn: &mut Turn<'_>) {
+        if let ClientState::Active(client) = &self.client
+            && self.watches.hiding()
+        {
+            let liftable = self.sealer.liftable(turn.store);
+            self.watches.paced(client.paced(liftable));
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Turn; docs/spec/sync/keys.yaml, Held

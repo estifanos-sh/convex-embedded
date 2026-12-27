@@ -1,5 +1,6 @@
 //! docs/spec/queries/watches.yaml, Publish, Landed, Holds, Stood, Rebuilt, Unreturned
 
+mod hidden;
 mod intervals;
 mod readers;
 mod records;
@@ -20,6 +21,7 @@ use crate::outbox::Outbox;
 use crate::sealer::{Sealer, Unread};
 use crate::watch::Routed;
 
+use self::hidden::Hidden;
 use self::readers::{Reader, Readers};
 
 /// docs/spec/runtime/kernel.yaml, Watched
@@ -142,6 +144,8 @@ pub(crate) struct Watches {
     directory: Option<Box<str>>,
     /// docs/spec/files/reads.yaml, Uninstalled
     fetching: BTreeSet<Watch>,
+    /// docs/spec/storage/outbox.md, Hidden
+    hidden: Hidden,
     /// docs/spec/runtime/kernel.yaml, Dispatched
     pub(crate) unrouted: Vec<Routed>,
     /// docs/spec/runtime/kernel.yaml, Found
@@ -417,6 +421,7 @@ impl Watches {
             online: false,
             directory: None,
             fetching: BTreeSet::new(),
+            hidden: Hidden::default(),
             unrouted: Vec::new(),
             next_first: 0,
         }
@@ -499,6 +504,7 @@ impl Watches {
         match (stored, query) {
             (Some(copy), _)
                 if self.unreleased.is_empty()
+                    && !self.hidden.any()
                     && !copy.stands
                     && !self.store.keeps_own().unwrap_or(false) =>
             {
@@ -856,7 +862,7 @@ impl Watches {
             } => {
                 // docs/spec/mutations/revisions.yaml, Own
                 let owns = self.store.keeps_own().unwrap_or(false);
-                let runs = *ahead || !self.unreleased.is_empty() || owns;
+                let runs = *ahead || !self.unreleased.is_empty() || owns || self.hidden.any();
                 match basis {
                     Basis::Unrun if runs => self.queued.insert(watch, Over::Copy),
                     Basis::Awaited => self.queued.insert(watch, Over::Copy),
@@ -1116,7 +1122,10 @@ impl Watches {
             return;
         };
         self.queued.remove(&watch);
-        let now = self.unreleased.is_empty() && !ahead && !self.store.keeps_own().unwrap_or(false);
+        let now = self.unreleased.is_empty()
+            && !ahead
+            && !self.hidden.any()
+            && !self.store.keeps_own().unwrap_or(false);
         // docs/spec/queries/watches.yaml, Stood
         let run = match std::mem::replace(&mut entry.state, State::Unanswered) {
             State::Landed { run, .. } if !now => run,
@@ -1316,6 +1325,47 @@ impl Watches {
         at
     }
 
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn hide(&mut self, writes: BTreeMap<String, BTreeSet<String>>) {
+        let shown = self.hidden.replace(writes);
+        self.rerun(&shown);
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn replied(&mut self, mutation: &str, outcome: (bool, Option<i64>)) {
+        let shown = self.hidden.replied(mutation, outcome);
+        self.rerun(&shown);
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn paced(&mut self, paced: (bool, Option<i64>)) {
+        let shown = self.hidden.paced(paced);
+        self.rerun(&shown);
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn hiding(&self) -> bool {
+        self.hidden.any()
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    fn rerun(&mut self, tables: &BTreeSet<String>) {
+        let watches: Vec<Watch> = self
+            .watched
+            .iter()
+            .filter(|(_, entry)| readers::tables(&entry.reads).any(|table| tables.contains(table)))
+            .map(|(watch, _)| *watch)
+            .collect();
+        for watch in watches {
+            if let Some(entry) = self.watched.get_mut(&watch)
+                && let State::Landed { basis, .. } = &mut entry.state
+            {
+                *basis = Basis::Awaited;
+            }
+            self.overlay(watch);
+        }
+    }
+
     /// docs/spec/queries/watches.yaml, Stood
     pub(crate) fn committed(&mut self, commit: CommitSeq) {
         self.unreleased.insert(commit);
@@ -1386,6 +1436,15 @@ impl Watches {
             }
             for (watch, copy, ahead) in restored {
                 self.restore(watch, copy, ahead);
+            }
+            // docs/spec/storage/outbox.md, Hidden
+            let shown = self
+                .watched
+                .values()
+                .flat_map(|entry| readers::tables(&entry.reads));
+            let shown = shown.map(str::to_owned).collect();
+            if self.hidden.any() {
+                self.rerun(&shown);
             }
             return;
         }
@@ -1501,6 +1560,16 @@ impl Watches {
         answer: Option<CoreAnswer>,
         (outbox, broken, sealer): Sinks<'_>,
     ) {
+        // docs/spec/storage/outbox.md, Hidden
+        if answer.is_some()
+            && self.online
+            && self
+                .watched
+                .get(&watch)
+                .is_some_and(|entry| self.hidden.hides(readers::tables(&entry.reads)))
+        {
+            return;
+        }
         self.version += 1;
         let at = i64::try_from(self.version).unwrap_or(i64::MAX);
         outbox.answer(

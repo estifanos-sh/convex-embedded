@@ -819,6 +819,20 @@ impl Sealer {
         Ok(held.into_iter().chain(borne).min())
     }
 
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn liftable(&mut self, store: &EmbeddedStore) -> bool {
+        match self.held.phase() {
+            Some(Unready::Unslotted | Unready::Failed { .. }) => {
+                self.unsent.as_ref().is_some_and(Unsent::sends)
+            }
+            Some(Unready::Unloaded | Unready::Unnamed { .. } | Unready::Unread) => true,
+            None => {
+                self.held.keys().is_some_and(Keys::sends)
+                    || !matches!(self.status(store), Ok(Some(status)) if !status.unlocked)
+            }
+        }
+    }
+
     /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
     pub(crate) fn settled(&mut self, seq: i64) {
         let rows = self.queue.settled(seq, self.held.keys_mut());
