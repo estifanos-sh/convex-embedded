@@ -1165,35 +1165,23 @@ impl Watches {
             || change.rows.iter().any(|row| row.table == "_storage");
         // docs/spec/queries/watches.yaml, Holds
         if beyond {
-            let ids: BTreeSet<&str> = change.rows.iter().map(|row| row.id.as_str()).collect();
-            hit.extend(self.watched.iter().filter_map(|(watch, entry)| {
-                match &entry.state {
+            for (watch, entry) in &mut self.watched {
+                match &mut entry.state {
                     State::Landed {
-                        copy,
+                        ahead,
                         basis: Basis::Unrun,
                         ..
-                    } => copy
-                        .rows
-                        .iter()
-                        .any(|row| {
-                            row.get("_id")
-                                .and_then(Value::as_str)
-                                .is_some_and(|id| ids.contains(id))
-                        })
-                        .then_some(*watch),
+                    } => *ahead = true,
+                    State::Landed { ahead, .. } | State::Uninstalled { ahead, .. }
+                        if hit.contains(watch) =>
+                    {
+                        *ahead = true;
+                    }
                     State::Landed { .. }
                     | State::Uninstalled { .. }
                     | State::Late { .. }
                     | State::Local { .. }
-                    | State::Unanswered => None,
-                }
-            }));
-            for watch in &hit {
-                if let Some(entry) = self.watched.get_mut(watch)
-                    && let State::Landed { ahead, .. } | State::Uninstalled { ahead, .. } =
-                        &mut entry.state
-                {
-                    *ahead = true;
+                    | State::Unanswered => {}
                 }
             }
         }
