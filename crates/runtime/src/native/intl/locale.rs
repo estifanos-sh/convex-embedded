@@ -68,12 +68,12 @@ fn likely<'c>(call: &mut Call<'c>, minimize: bool) -> Result<Held<'c>, Fault> {
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn calendars<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
-    keywords(call, Keywords::Calendars)
+    keywords(call, Keywords::CALENDARS)
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn collations<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
-    keywords(call, Keywords::Collations)
+    keywords(call, Keywords::COLLATIONS)
 }
 
 fn keywords<'c>(call: &mut Call<'c>, kind: Keywords) -> Result<Held<'c>, Fault> {

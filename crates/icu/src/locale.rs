@@ -400,11 +400,37 @@ pub enum Values {
 }
 
 /// docs/spec/runtime/icu.yaml, Locales
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
-pub enum Keywords {
-    Calendars = 0,
-    Collations = 1,
+type Offer =
+    unsafe extern "C" fn(*const c_char, *const c_char, UBool, *mut Status) -> *mut UEnumeration;
+
+/// docs/spec/runtime/icu.yaml, Locales
+#[derive(Clone, Copy)]
+pub struct Keywords {
+    legacy: &'static CStr,
+    key: &'static CStr,
+    offer: Offer,
+}
+
+impl Keywords {
+    pub const CALENDARS: Self = Self {
+        legacy: c"calendar",
+        key: c"ca",
+        offer: ucal_getKeywordValuesForLocale,
+    };
+
+    pub const COLLATIONS: Self = Self {
+        legacy: c"collation",
+        key: c"co",
+        offer: ucol_getKeywordValuesForLocale,
+    };
+
+    /// docs/spec/runtime/icu.yaml, Locales
+    fn offered(self, locale: &CStr, common: UBool) -> Result<Owned<UEnumeration>, Error> {
+        Owned::opened(uenum_close, |status| {
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
+            unsafe { (self.offer)(self.key.as_ptr(), locale.as_ptr(), common, status) }
+        })
+    }
 }
 
 /// docs/spec/runtime/icu.yaml, Locales
@@ -615,35 +641,16 @@ impl Icu {
     #[inline(never)]
     pub fn valid(&self, key: &str, value: &str, base: &str) -> Result<bool, Error> {
         self.reader.with(|| {
-            let (legacy, values) = match key {
+            let (keywords, values) = match key {
                 "nu" => {
                     return !matches!(value, "native" | "traditio" | "finance")
                         && decimal(Chars::of(value).c_str());
                 }
-                "ca" => (
-                    c"calendar",
-                    Owned::opened(uenum_close, |status| {
-                        // SAFETY: docs/spec/runtime/icu.yaml, Called
-                        unsafe {
-                            ucal_getKeywordValuesForLocale(c"ca".as_ptr(), c"".as_ptr(), 0, status)
-                        }
-                    }),
-                ),
+                "ca" => (Keywords::CALENDARS, Keywords::CALENDARS.offered(c"", 0)),
                 "co" if !matches!(value, "standard" | "search") => (
-                    c"collation",
-                    Id::tag(base).and_then(|locale| {
-                        Owned::opened(uenum_close, |status| {
-                            // SAFETY: docs/spec/runtime/icu.yaml, Called
-                            unsafe {
-                                ucol_getKeywordValuesForLocale(
-                                    c"co".as_ptr(),
-                                    locale.ptr(),
-                                    0,
-                                    status,
-                                )
-                            }
-                        })
-                    }),
+                    Keywords::COLLATIONS,
+                    Id::tag(base)
+                        .and_then(|locale| Keywords::COLLATIONS.offered(locale.chars().c_str(), 0)),
                 ),
                 _ => return false,
             };
@@ -651,7 +658,7 @@ impl Icu {
                 return false;
             };
             let mut found = false;
-            types(legacy, &values, &mut |typed| {
+            types(keywords.legacy, &values, &mut |typed| {
                 found = found || typed == value.as_bytes();
             });
             found
@@ -687,29 +694,10 @@ impl Icu {
     pub fn keywords(&self, kind: Keywords, tag: &str) -> Result<Bytes, Error> {
         self.reader.with(|| {
             let locale = Id::tag(tag)?;
-            let (legacy, values) = match kind {
-                Keywords::Calendars => (
-                    c"calendar",
-                    Owned::opened(uenum_close, |status| {
-                        // SAFETY: docs/spec/runtime/icu.yaml, Called
-                        unsafe {
-                            ucal_getKeywordValuesForLocale(c"ca".as_ptr(), locale.ptr(), 1, status)
-                        }
-                    })?,
-                ),
-                Keywords::Collations => (
-                    c"collation",
-                    Owned::opened(uenum_close, |status| {
-                        // SAFETY: docs/spec/runtime/icu.yaml, Called
-                        unsafe {
-                            ucol_getKeywordValuesForLocale(c"co".as_ptr(), locale.ptr(), 1, status)
-                        }
-                    })?,
-                ),
-            };
+            let values = kind.offered(locale.chars().c_str(), 1)?;
             let mut answer = Bytes::default();
             let mut out = answer.writer();
-            types(legacy, &values, &mut |typed| out.text(typed));
+            types(kind.legacy, &values, &mut |typed| out.text(typed));
             Ok(answer)
         })?
     }
@@ -783,20 +771,19 @@ impl Icu {
             let mut sorted = Sorted::default();
             match kind {
                 Values::Calendar => {
-                    let values = Owned::opened(uenum_close, |status| {
-                        // SAFETY: docs/spec/runtime/icu.yaml, Called
-                        unsafe {
-                            ucal_getKeywordValuesForLocale(c"ca".as_ptr(), c"".as_ptr(), 0, status)
-                        }
-                    })?;
-                    types(c"calendar", &values, &mut |typed| sorted.push(typed));
+                    let values = Keywords::CALENDARS.offered(c"", 0)?;
+                    types(Keywords::CALENDARS.legacy, &values, &mut |typed| {
+                        sorted.push(typed);
+                    });
                 }
                 Values::Collation => {
                     let values = Owned::opened(uenum_close, |status| {
                         // SAFETY: docs/spec/runtime/icu.yaml, Called
                         unsafe { ucol_getKeywordValues(c"collation".as_ptr(), status) }
                     })?;
-                    types(c"collation", &values, &mut |typed| sorted.push(typed));
+                    types(Keywords::COLLATIONS.legacy, &values, &mut |typed| {
+                        sorted.push(typed);
+                    });
                 }
                 Values::Currency => {
                     let codes = Owned::opened(uenum_close, |status| {
