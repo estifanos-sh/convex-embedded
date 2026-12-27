@@ -99,7 +99,7 @@
     "packages/embedded/src/runtime/globals/intl/datetime.ts:581-588|packages/embedded/src/runtime/globals/intl/number.ts:263-270",
     "packages/embedded/src/sequence/chunk/slots.ts:91-98|packages/embedded/src/sequence/chunk/values.ts:57-64",
     "demos/notes/convex/pages.ts:422-434|demos/notes/convex/pages.ts:572-581",
-    "packages/embedded/src/component/protocol.ts:19-30|packages/embedded/src/component/protocol.ts:33-44",
+    "packages/embedded/src/component/protocol.ts:21-32|packages/embedded/src/component/protocol.ts:35-46",
     "packages/embedded/src/server/serialized.ts:45-51|packages/embedded/src/server/serialized.ts:55-61",
     "packages/embedded/src/lib/writer.ts:308-313|packages/embedded/src/lib/writer.ts:443-448",
     "packages/embedded/src/component/keyring.ts:1182-1187|packages/embedded/src/component/keyring.ts:588-593",

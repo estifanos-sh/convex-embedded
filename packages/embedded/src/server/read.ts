@@ -15,7 +15,7 @@ import {
   redacted,
   uncaught,
 } from "../lib/error";
-import { Limit } from "../lib/limit";
+import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import type { Read as ReadRequest, ReadAnswer } from "../lib/read";
 import { record } from "../lib/record";
@@ -40,6 +40,13 @@ import type {
 } from "../../../../docs/spec/sync/pages.yaml";
 import type { Replaced } from "../../../../docs/spec/errors/redaction.yaml";
 import type { Results } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+
+/** docs/spec/runtime/limits/transactions.yaml, Query */
+const PAGE_HELD: Partial<Usage> = {
+  documentsRead: LIMITS.pageDocumentsRead,
+  bytesRead: LIMITS.pageBytesRead,
+  databaseQueries: LIMITS.pageIndexRanges,
+};
 
 type Ctx = GenericQueryCtx<GenericDataModel>;
 type Result = Extract<ReadAnswer, { kind: "result" }>;
@@ -118,10 +125,16 @@ export class Read {
         ),
       );
     validateJson(bound, declared.authored, worded.argument, lineages);
+    const meter = new Meter(ctx);
     const app: Ctx = {
       ...ctx,
       db: reader,
       runQuery,
+      meta: {
+        ...ctx.meta,
+        getTransactionMetrics: async () =>
+          Meter.shown(Meter.less(await meter.metrics(), PAGE_HELD)),
+      },
       storage: {
         ...ctx.storage,
         getUrl: async (id: GenericId<"_storage">) => {
@@ -136,7 +149,9 @@ export class Read {
         },
       },
     };
+    const from = await meter.used();
     const value = (await this.query.handler(app, bound)) ?? null;
+    Read.#held(from, await meter.used(), reader.paged);
     const text = Read.#spelled(value);
     const crossed = Limit.crossed(value);
     if (crossed !== undefined) {
@@ -156,6 +171,16 @@ export class Read {
         ...(stand.length === 0 ? {} : { stand }),
       },
     };
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Query, Text */
+  static #held(this: void, from: Usage, to: Usage, paged: Partial<Usage>): void {
+    for (const metric of Limit.METRICS) {
+      const held = PAGE_HELD[metric];
+      if (held === undefined) continue;
+      if (to[metric] - from[metric] - (paged[metric] ?? 0) > Limit.OF[metric] - held)
+        throw inadmissible("limitExceeded", Limit.text(metric));
+    }
   }
 
   /** {@link Replaced} */

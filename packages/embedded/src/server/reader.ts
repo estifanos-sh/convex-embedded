@@ -9,6 +9,8 @@ import type { GenericId, Infer } from "convex/values";
 import { Value } from "../client/value";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
+import type { Usage } from "../lib/limit";
+import { DocumentSize } from "../lib/size";
 import { Rows } from "../lib/rows";
 import { fieldValue } from "../schema/field";
 import { Asked } from "./asked";
@@ -104,6 +106,7 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
   readonly #rows = new Map<string, Noted>();
   readonly #minted = new Map<string, Cursored>();
   #missed: Mark | undefined;
+  #paged: Partial<Usage> = {};
   /** {@link FileRows} */
   readonly asked = new Asked();
 
@@ -196,6 +199,9 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     page: PaginationResult<GenericDocument>,
   ): void {
     if (!this.answering) return;
+    let bytesRead = 0;
+    for (const row of page.page) bytesRead += DocumentSize.value(row);
+    this.#paged = { documentsRead: page.page.length, bytesRead, databaseQueries: 1 };
     const fields = new Reads(this.installation.indexes).fields(table, index, range);
     const rows = page.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : []));
     this.#minted.set(page.continueCursor, { table, fields, rows });
@@ -205,6 +211,11 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
         fields,
         rows: filtered ? [] : rows.slice(0, Math.floor(rows.length / 2) + 1),
       });
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Query */
+  get paged(): Partial<Usage> {
+    return this.#paged;
   }
 
   /** {@link Unreturned} */
