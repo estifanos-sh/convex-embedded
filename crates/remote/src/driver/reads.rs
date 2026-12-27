@@ -847,13 +847,15 @@ impl Reads {
                 answer,
             });
         }
-        let live = |query: QueryKey| self.live(query);
+        let live = |query: QueryKey| self.live(client, query);
+        let refused = |query: QueryKey| self.refused(client, query);
         let switches = |query: QueryKey| self.switched(query) != Some(true);
         let landed = store.pages().land(
             &replies,
             &Answered {
                 through,
                 live: &live,
+                refused: &refused,
                 switches: &switches,
             },
             now,
@@ -980,6 +982,15 @@ impl Reads {
             .map(|held| held.switch == Switch::Landed)
     }
 
+    /// docs/spec/sync/pages.yaml, Applied
+    #[must_use]
+    pub(crate) fn refused(&self, client: &SyncClient, query: QueryKey) -> bool {
+        self.queries
+            .get(&query)
+            .and_then(|held| held.state.wire())
+            .is_some_and(|wire| client.refused_page(wire))
+    }
+
     /// docs/spec/sync/hosted.yaml, Logs
     pub(crate) fn named(&self, wire: QueryId) -> Option<(String, String)> {
         let query = self.by_wire.get(&wire)?;
@@ -1041,11 +1052,11 @@ impl Reads {
             .count()
     }
 
-    /// docs/spec/sync/pages.yaml, Held; docs/spec/mutations/online.yaml, Woken
+    /// docs/spec/sync/pages.yaml, Held, Applied
     #[must_use]
-    pub(crate) fn live(&self, query: QueryKey) -> bool {
-        self.queries
-            .get(&query)
-            .is_some_and(|held| matches!(held.state, Subscription::Open { .. }))
+    pub(crate) fn live(&self, client: &SyncClient, query: QueryKey) -> bool {
+        self.queries.get(&query).is_some_and(|held| {
+            matches!(held.state, Subscription::Open { wire, .. } if !client.refused_page(wire))
+        })
     }
 }

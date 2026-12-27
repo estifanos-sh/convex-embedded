@@ -423,10 +423,12 @@ impl Pushes {
                 return Ok(None);
             }
             let about = About::read(store, &record)?;
-            let live = |query: QueryKey| reads.live(query);
+            let live = |query: QueryKey| reads.live(&session.base, query);
+            let refused = |query: QueryKey| reads.refused(&session.base, query);
             let answered = through.map(|through| Answered {
                 through,
                 live: &live,
+                refused: &refused,
                 switches: &|_| false,
             });
             let (settled, written) = match verdicts.as_mut() {

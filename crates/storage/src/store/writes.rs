@@ -924,7 +924,11 @@ impl Writes<'_, '_> {
                 Copy::Unmade => Some(at),
             };
             if held.is_none_or(|held| held < at) {
-                let copy = if self.listed(doc, session.live)? {
+                // docs/spec/sync/pages.yaml, Applied
+                let keeps = self.listed(doc, session.live)?
+                    || matches!(effect, Effect::Deleted { .. })
+                        && self.listed(doc, session.refused)?;
+                let copy = if keeps {
                     dated(copy, session.through)
                 } else {
                     over(copy, effect, at)

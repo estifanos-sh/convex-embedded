@@ -526,7 +526,10 @@ Applied:
     turn that answer lands, since no later event
     is owed to release the rest (principles.Events); until then the write answers over a held result read before its
     commit, as a pending one does. A page no scope names yet (CatchUp) waits on nothing, and keeps
-    the rows it lists.
+    the rows it lists. A page refused while the deployment's state is reset (sync/reset.md,
+    Unanswered) has not answered: its copy of a row stands over no write, which lands on the row as
+    it releases, save a delete, whose row stays as the page holds it until it answers, a page never
+    listing a row the store lacks.
   from: [Release, CatchUp, principles.Events]
 
 Rejected:

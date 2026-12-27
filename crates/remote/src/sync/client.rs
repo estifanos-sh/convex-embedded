@@ -231,6 +231,8 @@ pub struct SyncClient {
     refused: BTreeMap<SessionRequestSeqNumber, (UdfPath, SerializedArgs)>,
     /// docs/spec/sync/reset.md, Refused
     reset_refused: bool,
+    /// docs/spec/sync/reset.md, Unanswered
+    refused_pages: BTreeSet<QueryId>,
     heard: Vec<Heard>,
     /// docs/spec/sync/pages.yaml, Transport
     read: Vec<(QueryId, Read)>,
@@ -299,8 +301,14 @@ impl SyncClient {
     pub(crate) fn unwatch(&mut self, id: QueryId) {
         if self.queries.remove(&id).is_some() {
             self.older.remove(&Owed::Query(id));
+            self.refused_pages.remove(&id);
             self.modify(QuerySetModification::Remove { query_id: id });
         }
+    }
+
+    /// docs/spec/sync/reset.md, Unanswered
+    pub(crate) fn refused_page(&self, id: QueryId) -> bool {
+        self.refused_pages.contains(&id)
     }
 
     pub(crate) fn take_read(&mut self) -> Vec<(QueryId, Read)> {
@@ -989,7 +997,10 @@ impl SyncClient {
                 log_lines,
                 journal,
             } => match self.answered_query(query_id, log_lines, journal) {
-                Some(Reader::Page) => self.read.push((query_id, Read::Updated(value))),
+                Some(Reader::Page) => {
+                    self.refused_pages.remove(&query_id);
+                    self.read.push((query_id, Read::Updated(value)));
+                }
                 Some(Reader::Subscribers { .. }) => {
                     let value = Returned::read(&value).map_err(|error| error.to_string())?;
                     self.results.write(query_id, FunctionResult::Value(value));
@@ -1021,8 +1032,10 @@ impl SyncClient {
                     }
                     (Reader::Page, Some(error)) if reset_refusal(&error.data) => {
                         self.reset_refused = true;
+                        self.refused_pages.insert(query_id);
                     }
                     (Reader::Page, error) => {
+                        self.refused_pages.remove(&query_id);
                         let data = error.map(|error| error.data);
                         self.read.push((query_id, Read::Failed { message, data }));
                     }
@@ -1030,6 +1043,7 @@ impl SyncClient {
             }
             StateModification::QueryRemoved { query_id } => {
                 self.older.remove(&Owed::Query(query_id));
+                self.refused_pages.remove(&query_id);
             }
         }
         Ok(())
