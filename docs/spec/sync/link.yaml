@@ -179,7 +179,7 @@ Folded:
     every other writer a held record may name. Verdicts are taken in the commit that settles
     their push, so a store that reopens holds each verdict exactly when it no longer queues the
     push.
-  from: [Called, fields/log.Control, fields/log.Unlanded, sync/reclaim.Wait, principles.Events]
+  from: [Called, fields/log.Unlanded, sync/reclaim.Wait, principles.Events]
 
 Framed:
   rule: >-

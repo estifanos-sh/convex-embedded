@@ -28,7 +28,6 @@ import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Looked } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Spent } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
   Epoch,
@@ -40,7 +39,7 @@ const [identity, contract, lookup, status, markers, directory, homes] =
   pullRequestValidator().members;
 
 /**
- * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Spent},
+ * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo},
  * {@link Looked}, {@link Ahead}, {@link Members}, {@link Homes}, {@link Said},
  * {@link Envelope}
  */

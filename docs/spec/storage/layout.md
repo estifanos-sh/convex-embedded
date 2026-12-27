@@ -594,7 +594,7 @@ The device's field logs (`crate::fields`), each under `[identity][table][row][fi
 - rows: `[FieldRows]…[ordinal]` → the landing it was filed at and one row, in arrival order;
 - held: `[FieldPending]…[writer][counter]` → the ordinal of a row the log has not answered;
 - window: `[FieldWindow]…[page][index]` → whether the deployment refused it and one row of a page
-  the field took while its row waits, kept unfiled until the row renders (docs/spec/fields/log.yaml, Unrendered);
+  the field took while its row waits, kept unfiled until the row renders;
 
 and per identity, the replica, `[FieldReplica]`.
 

@@ -295,7 +295,7 @@ impl Containers {
         self.stands
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart
+    /// docs/spec/fields/base.yaml, Restart
     pub fn show(&mut self, stands: Shows) {
         if self.stands == stands {
             return;

@@ -82,7 +82,7 @@ pub struct PushEnvelope {
     pub id_allocations: Vec<String>,
     pub local_schedule_ids: Vec<String>,
     pub inserts: Vec<InsertRef>,
-    /// docs/spec/fields/log.yaml, Dot
+    /// docs/spec/fields/ids.yaml, Counter
     pub counter: u64,
     pub clock: u64,
     pub minted: u64,

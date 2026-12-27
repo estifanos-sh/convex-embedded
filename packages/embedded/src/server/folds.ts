@@ -1,4 +1,4 @@
-/** {@link Deployment}, {@link Hold}, {@link Slice} */
+/** {@link Deployment}, {@link Hold} */
 import {
   type GenericDataModel,
   type GenericDocument,
@@ -11,7 +11,7 @@ import { v } from "convex/values";
 import type { Framed } from "../component/chunked/patched";
 import { DocumentSize } from "../lib/size";
 import { EMBEDDED, Embedded } from "../schema/embedded";
-import type { Hold, Slice } from "../../../../docs/spec/fields/log.yaml";
+import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 import type { Ranged } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";

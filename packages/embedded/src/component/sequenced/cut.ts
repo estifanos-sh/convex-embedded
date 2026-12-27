@@ -4,7 +4,7 @@ import { keyText } from "../../sequence/key";
 import { type Kind } from "../../sequence/schema";
 import { equalValues, valueObject } from "../../sequence/values";
 import { Kept } from "./kept";
-import type { Adopted, Spliced } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted } from "../../../../../docs/spec/fields/log.yaml";
 
 const stepValidator = () => v.union(v.string(), v.number());
 
@@ -70,7 +70,6 @@ const own = (item: Value | undefined): string => {
   return fields === undefined ? keyText(["plain", item ?? null]) : keyText(["object", fields]);
 };
 
-/** {@link Spliced} */
 export function splicedCuts(
   path: readonly (string | number)[],
   before: Value | undefined,

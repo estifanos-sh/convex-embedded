@@ -68,7 +68,7 @@ pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 #[cfg(feature = "counters")]
 pub use view::{LOOKED, WALKED};
 
-/// docs/spec/fields/log.yaml, Unrendered
+/// docs/spec/fields/held.yaml, Unborn
 pub const SHOWN: u32 = u32::MAX;
 
 /// docs/spec/fields/base.yaml, Restart, Trailed
@@ -76,18 +76,18 @@ pub const SHOWN: u32 = u32::MAX;
 pub enum Shows {
     #[default]
     Head,
-    /// docs/spec/fields/log.yaml, Unrendered
+    /// docs/spec/fields/held.yaml, Unborn
     Behind(u64),
     /// docs/spec/fields/base.yaml, Trailed
     Ahead {
         since: u64,
-        /// docs/spec/fields/log.yaml, Unrendered
+        /// docs/spec/fields/held.yaml, Unborn
         fold: Option<u64>,
     },
 }
 
 impl Shows {
-    /// docs/spec/fields/log.yaml, Unrendered
+    /// docs/spec/fields/held.yaml, Unborn
     #[must_use]
     pub const fn at(self) -> Option<u64> {
         match self {
@@ -115,7 +115,7 @@ impl Shows {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered
+    /// docs/spec/fields/held.yaml, Unborn
     #[must_use]
     pub const fn behind(self, at: u64) -> Self {
         match self {
@@ -200,7 +200,7 @@ pub struct Chars {
     pub acks: BTreeMap<u32, u64>,
     /// docs/spec/mutations/revisions.yaml, Shown
     pub arrived: dead::Arrivals,
-    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart
+    /// docs/spec/fields/base.yaml, Restart
     pub stands: Shows,
     /// docs/spec/fields/base.yaml, Restart
     pub token: u64,
@@ -879,7 +879,7 @@ impl Chars {
             .min()
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered
+    /// docs/spec/fields/held.yaml, Unborn
     pub fn show(&mut self, stands: Shows) -> Result<(), StorageError> {
         if self.stands == stands {
             return Ok(());

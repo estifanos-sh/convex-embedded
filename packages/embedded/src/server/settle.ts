@@ -15,14 +15,12 @@ import { Settles } from "./settles";
 import { Remint } from "./remint";
 import type { ModuleOptions } from "./module";
 import type { Nested } from "../../../../docs/spec/runtime/meta.yaml";
-import type { Collected, Control, Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Collected, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Minted } from "../../../../docs/spec/sync/reset.md";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
-/** {@link Settled} */
-/** {@link Settled}, {@link Control} */
 export class Settle {
   readonly rows: Folds["rows"];
 

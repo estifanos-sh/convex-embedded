@@ -1,12 +1,12 @@
 /**
  * Cost is correctness (owner, 12-10): every root operation a history commits is judged as its
  * values are. A transaction whose read a write committed past its snapshot lands in conflicts
- * (docs/spec/fields/log.yaml, Root, Spelled: a fold conflicts with no push, and two writers' pushes
- * never conflict), but a push's read of an application row it rewrites, which two plain patches
- * of one row meet alike, and the component's conflicts of a push's run that met it, which that
- * row orders (owner rulings 12-11; principles.Convex; docs/spec/fields/merge.yaml, Versioned); a push or a settle's step whose application calls the component more than once
- * crosses the boundary too often (one call an operation, 11-09); and one that reads or writes
- * more documents of a table than what it touches allows is over its bound (principles.Cost).
+ * (docs/spec/fields/log.yaml, Snapshot), but a push's read of an application row it rewrites, which
+ * two plain patches of one row meet alike, and the component's conflicts of a push's run that met
+ * it, which that row orders (owner rulings 12-11; principles.Convex; docs/spec/fields/merge.yaml,
+ * Versioned); a push or a settle's step whose application calls the component more than once
+ * crosses the boundary too often (one call an operation, 11-09); and one that reads or writes more
+ * documents of a table than what it touches allows is over its bound (principles.Cost).
  */
 import schema from "../../src/component/schema";
 import { Transport } from "../../src/server/transport";
@@ -47,8 +47,8 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
   keys: { base: 1, record: 0, why: "the deployment's secret (fields/disclosure.yaml)" },
   minted: { base: 0, record: 2, why: "a record's minted ids (fields/lineage.yaml)" },
   mints: { base: 0, record: 2, why: "a record's mints (fields/lineage.yaml)" },
-  rowControls: { base: 0, record: 2, why: "a row's control (fields/log.yaml, Control)" },
-  chunkHeads: { base: 0, record: 2, why: "a held field's head (fields/log.yaml, Root)" },
+  rowControls: { base: 0, record: 2, why: "a row's control" },
+  chunkHeads: { base: 0, record: 2, why: "a held field's head (fields/log.yaml, Hold)" },
   chunkMaps: {
     base: 0,
     record: 4,
@@ -57,7 +57,7 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
   chunkBodies: { base: 0, record: 4, why: "the bodies of those chunks (fields/log.yaml, Paged)" },
   chunkNames: { base: 0, record: 2, why: "a held field's names (fields/log.yaml, Named)" },
   chunkHosted: { base: 0, record: 1, why: "a hosted row a record meets (fields/log.yaml, Hosted)" },
-  slices: { base: 1, record: 0, why: "the row's slice (fields/log.yaml, Slice)" },
+  slices: { base: 1, record: 0, why: "the row's slice" },
   passes: {
     base: 1,
     record: 0,

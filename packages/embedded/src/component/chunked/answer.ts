@@ -1,4 +1,4 @@
-/** {@link Reseeded} {@link Slice} */
+/** {@link Reseeded} {@link Covered} */
 import type { Doc } from "../server";
 import type { Value } from "convex/values";
 
@@ -7,7 +7,7 @@ import type {
   Raw,
   Repointed,
   Reseeded,
-  Slice,
+  Covered,
   Digested,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed, Placed } from "../../../../../docs/spec/sync/peers.yaml";

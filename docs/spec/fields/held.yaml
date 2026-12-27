@@ -122,7 +122,7 @@ Moved:
     was moves nothing to render, a store decides from this and not from a render whether the row
     shows a new view, and only a write of the row clears it. A field whose row may not show its
     view is marked stale, so the next answer says it moved.
-  from: [fields/log.Unrendered]
+  from: [fields/base.Device]
 
 Unborn:
   rule: >-

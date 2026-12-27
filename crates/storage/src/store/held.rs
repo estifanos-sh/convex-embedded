@@ -510,7 +510,7 @@ impl Holds {
         });
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered
+    /// docs/spec/fields/held.yaml, Unborn
     fn showing(&mut self, before: &BTreeMap<String, u64>) -> Result<(), StorageError> {
         for (name, sequence) in before {
             if let Some(field) = self.fields.get_mut(name) {
@@ -964,7 +964,7 @@ fn unheld() -> StorageError {
 }
 
 impl Txn<'_> {
-    /// docs/spec/fields/log.yaml, Unrendered
+    /// docs/spec/fields/held.yaml, Unborn
     pub(crate) fn held_with(
         &self,
         names: &[String],

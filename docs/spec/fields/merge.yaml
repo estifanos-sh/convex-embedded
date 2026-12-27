@@ -100,7 +100,7 @@ Frontier:
     after its writer's last row logged in the field resolves at, and names, that row and the join of
     its own frontier and that row's, whatever its own frontier named of its writer, for an order
     among rows that share a view holds only where each names what the rows it names name, and a
-    writer's next row covering its last is what a floor stands on (fields/log.yaml, Root).
+    writer's next row covering its last is what a floor stands on.
   from: [Row]
 
 Cut:
@@ -111,9 +111,9 @@ Cut:
     earlier ones in every other, and a function reads the row's fields at one state as Convex reads
     a document at one snapshot. Every reader's set is a cut, a meet of two such sets, or one with a
     device's own records on top: a cut is a commit timestamp and a place in it, the deployment's
-    rows of the transaction first, a device's records after them by counter (fields/log.yaml,
-    Cursor); the deployment's rendered set read through one bound a row is a meet; a device's view
-    is its landed set, every field of the row rendered at one bound (fields/log.yaml, Unrendered),
+    rows of the transaction first, a device's records after them by counter; the deployment's
+    rendered set read through one bound a row is a meet; a device's view
+    is its landed set, every field of the row rendered at one bound,
     with its own records, as authored, on top, a push's answer landing nothing
     (Answered) (`lean/Embedded/Snapshot.lean`,
     `closed_one`, `cut_closed`, `landed_cut`, `rendered_cut`, `pending_cut`, `rendered_closed`,
@@ -124,27 +124,8 @@ Cut:
     Hosted) and the record's own last, never adopting the write as an outside one (fields/log.yaml,
     Hold), so the write stands on `S` with every earlier record, as Convex runs a mutation on what
     the last one committed. A row's held fields land at one bound, its settle or inline settle
-    folding them together (fields/log.yaml, Slice, Hold).
-  from: [principles.Convex, principles.Deterministic, Row, Frontier, fields/log.Cursor]
-
-Named:
-  rule: >-
-    A logged row is spelled against its base, its writer's last row logged before it in the field:
-    its writer, its counter, its counter less its base's (0 for a row with no base), its stamp less
-    its base's, then its delta, each entry of its frontier its base does not name as high (its own
-    writer named at its base's counter), in writer order, each by its place among its base's
-    frontier in writer order plus one, or 0 and its 17 bytes, with its counter, then its ops
-    spelled after its frontier's writers in writer order, the same bytes the whole row's ops are. A reader holds each writer's last logged row it read, each apart, a page
-    loading only those of the writers it names, so a page costs its writers' frontiers and never
-    the field's every writer's, and reads the row's
-    frontier as the join of its base's frontier, its base and its delta: the closure (Frontier) is
-    what the bytes mean, not a rewrite of them, and a row whose base the reader does not hold waits
-    as a row not ready does, until the rows before it arrive. The delta stands on a row every
-    reader of the log holds before the row, so it names all its author saw whichever of its
-    writer's rows were refused unlogged; one against its author's previous row would name less where
-    that row was never logged. A push carries its rows whole, and an answer its rows and the rows it
-    carries whole, for neither is read in log order; a counter spent from an answer moves no base.
-  from: [Row, Frontier, Ready, principles.Cost]
+    folding them together (fields/log.yaml, Hold).
+  from: [principles.Convex, principles.Deterministic, Row, Frontier]
 
 Fold:
   rule: >-
@@ -216,8 +197,8 @@ Replaced:
     what it stands on, its rows left where they are. Any other
     answer, or a refusal, drops what the row minted and moves whole rows: its dependents leave in
     reverse of the order they were held, each after what stands on it, the row is swapped or dropped,
-    and they return in that order. A row that cannot return, naming what is gone, returns in its second form
-    (fields/log.yaml, Second), and in its first again once what that names is back. One with none
+    and they return in that order. A row that cannot return, naming what is gone, returns in its
+    second form, and in its first again once what that names is back. One with none
     stays held out of the fold until what it names returns or its answer arrives, and a replacement passes over it,
     so dropping a row costs the rows it takes out, not those already out. Until a row re-resolved beneath it
     is answered, a held row's origins stand on a view its answer corrects, so its seat among the
@@ -251,23 +232,6 @@ Unheld:
     The feed hands a device only rows the deployment showed, and a row flips only before it is
     shown, so the log never refuses a row a device filed settled.
   from: [Refused, Ready, Unsettled]
-
-Positioned:
-  rule: >-
-    An author at a frontier that excludes rows reads through a lens its writer keeps between rows:
-    per container, only where the view parts from the fold, caught up on what folds changed and
-    moved by the rows that enter or leave a new frontier, so consecutive rows cost what their
-    frontiers differ by. The diff that makes its ops reads the same lens, moved to its
-    frontier first, never a view built over every row the frontier excludes. Only the device's
-    diff of an unrendered write also reads the document's value at its frontier (fields/log.yaml,
-    Unrendered): the deployment diffs a field's keyed values against the head document itself and
-    hands the fold only its lists and trees, so its diff reads the lens alone. An author whose
-    frontier names every row held reads the fold, and a lens never changes what an author
-    resolves: its ops are those of the fold of exactly the rows its frontier names (Filter). No fold
-    touches a lens: a field journals the changes a fold makes, and each lens reads the entries past
-    its own when its writer next authors, so the journal holds the changes since the furthest-behind
-    lens, until a purge drops every lens (Purged).
-  from: [Filter, principles.Cost]
 
 Floor:
   rule: >-
@@ -342,10 +306,10 @@ Seed:
     A fold loads from a snapshot at a seed floor: a frontier it takes every row above it as naming,
     its own writer's entry excepted, so what it covers is a strict prefix in stamp order and one
     sentinel row (the floor's), stamped the prefix's highest, stands for all of it. A stamp at or
-    below that is refused, and a fold starts from no seed a row it folds is stamped at or below
-    (fields/log.yaml, Listed); a frontier that
+    below that is refused, and a fold starts from no seed a row it folds is stamped at or below; a
+    frontier that
     does not name the floor is refused, and a fold from a snapshot closes a row's frontier over the
-    floor first, which only a range could tell from what its author saw (fields/log.yaml, Listed);
+    floor first, which only a range could tell from what its author saw;
     a row at or below the floor is held. A settle seeds the longest prefix of its stored rows whose
     stamps lie below those of every row after it that it reads and whose last counters every range
     among them names, its own writer's entry excepted, so the reads are the stored rows and the rows after
@@ -518,8 +482,8 @@ Holds:
     version made finds it. A held field's chunks land only as a page brings them (sync/pages.yaml,
     Brought), in the turn that lands the page's rows, never by a push's answer (fields/log.yaml,
     Hold), and every held field of a row takes up what one transition brought together, so the
-    row's held fields stand at one state. While the row waits at a bound below that transition
-    (fields/log.yaml, Unrendered), what was brought of its held fields stays untaken, the newest of
+    row's held fields stand at one state. While the row waits at a bound below that transition, what
+    was brought of its held fields stays untaken, the newest of
     each kept, so a held field never shows the row past the state its log fields render at;
     the turn that renders the row takes them up. Answers taken at a transition past the one the
     row's log fields last rendered through pin the row's next round there: their views are filed
@@ -533,7 +497,7 @@ Holds:
     write of it, or a page's row overlaid with it, reads that state with the device's own records
     (fields/base.yaml, Device): a write diffs against it, so it authors only the device's change and
     leaves every member the filed transition added, and the document then shows that state with
-    the write, never the filed view (fields/log.yaml, Unrendered). The store keeps that state's
+    the write, never the filed view. The store keeps that state's
     sequence with the field, and every landing past it beside the held rows, so a reopen while the
     view waits reads the same state (fields/base.yaml, Restart): rendering the filed view at the
     reopen instead would show the transition in the held field and not in a log field it also
@@ -545,7 +509,7 @@ Holds:
     again or spelled otherwise), or while it shows none: a landing or a verdict that leaves every
     shown char where it stood writes nothing, so a writer's calls, one a record (sync/push.yaml,
     Batch), render the text once a change, never once a call.
-  from: [Unlogged, fields/base.Device, fields/log.Unrendered, principles.OnePath, principles.Events]
+  from: [Unlogged, fields/base.Device, principles.OnePath, principles.Events]
 
 Born:
   rule: >-
@@ -633,7 +597,6 @@ Assigned:
       Born,
       fields/kinds.Opaque,
       fields/log.Born,
-      fields/log.Seeded,
       fields/log.Reseeded,
       fields/log.Outrun,
       principles.Convex,

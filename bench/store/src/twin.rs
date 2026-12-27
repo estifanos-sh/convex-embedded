@@ -8,7 +8,7 @@
 //! answer, every transition), driven sans-I/O with every timestamp the twin's own count. The
 //! deployment is the stand-in `twin/deployment.rs` names. After every step the reads are held to
 //! the Lean token model (`twin/model.rs`): a device's view after each of its steps is the model at
-//! its last landing with its own unsettled writes applied (docs/spec/fields/log.yaml, Landed),
+//! its last landing with its own unsettled writes applied (docs/spec/fields/base.yaml, Landed),
 //! and the row after a settle is the model.
 
 mod deployment;

@@ -314,7 +314,7 @@ Marked:
 Amended:
   rule: >-
     A fold never writes a receipt or its writer's admission row, which only that writer's calls
-    write, so it conflicts with no push (fields/log.yaml, Spelled): a record a fold refuses whole,
+    write, so it conflicts with no push: a record a fold refuses whole,
     or a field of one it refuses, gets an amend (writer, counter, and the code it flipped to or the
     field), and a resend's answer from the counter's receipt applies its amends in the order they
     were filed (Resend; fields/log.yaml, Flipped), its fields copied once however many amends it

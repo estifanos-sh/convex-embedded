@@ -18,5 +18,4 @@ Lag:
     adopted where it stands (fields/log.yaml, Adopted). The held fields of a row that are not read in
     are noted none: a driver counts every field at its first count, and a settlement's refile names
     them by the row's filing at their first read.
-  from:
-    [fields/log.Control, fields/log.Adopted, fields/log.Hold, fields/log.Settled, sync/push.Settles]
+  from: [fields/log.Adopted, fields/log.Hold, fields/log.Settled, sync/push.Settles]

@@ -8,7 +8,7 @@ and `docs/spec/fields/ids.yaml, Expected`. Today a held field of a row a record 
 inserts is folded by the call's hold into its chunk documents beside the row. Under the design the
 hold writes the fold's render into the row alone and the field keeps no document (it is *bare*);
 its first later write, from any device, a hosted run or the next push after a plain write, starts
-it from the row's value, as an unstarted field starts (`docs/spec/fields/log.yaml, Started`).
+it from the row's value, as an unstarted field starts (`docs/spec/fields/log.yaml, Born`).
 
 A list field is its live items in order, each an id and a value, and the ids of its retracted
 items, which stand by id alone (`St`). Ops name items by id (`Op`, `docs/spec/fields/ids.yaml,

@@ -36,9 +36,9 @@ Concurrency:
     conflict under OCC as two plain Convex writes of the row conflict, and the one that commits
     second folds the other's write already rendered; a hosted run and a pure push meet as a settle
     and a pure push do: a pure row the run's inline settle reads is folded there, a later one by the
-    row's next settle (fields/log.yaml, Hold, Control;
+    row's next settle (fields/log.yaml, Hold;
     sync/push.yaml, Clean).
-  from: [Write, fields/log.Control, fields/log.Hold, sync/push.Clean, principles.Convex]
+  from: [Write, fields/log.Hold, sync/push.Clean, principles.Convex]
 
 Unnamed:
   rule: >-

@@ -13,7 +13,7 @@ Clean:
     writer's own documents and the log rows it inserts and reads what it judges of the fields it names in its transaction (fields/log.yaml, Snapshot, Hold); a mixed push settles its row inline,
     reading and writing the row's control as a settle does, so it conflicts with a settle or another
     mixed push of that row as two plain writes of the row conflict (fields/log.yaml, Hold); the
-    settles of one row are serial (fields/log.yaml, Control); and a writer's admission is written
+    settles of one row are serial; and a writer's admission is written
     only by that writer's calls, one filed at a time (Behind), so only a resend arriving beside its
     call still running, or a carried push beside its author's (mutations/admission.yaml, Carried),
     meets another there, and Convex retries it as it retries two plain writes of one document. A
@@ -339,7 +339,8 @@ Queued:
     the base it was authored at: authored again only over a snapshot it installs, its ids minted
     again only for a `clock` answer or a reclaim. A
     field row names the declared argument its write took as the field's whole value, and its
-    `delta` is what makes its second form of it, or that it has none (fields/log.yaml, Second). `held` names, by its record counter in the held store,
+    `delta` is what makes its second form of it, or that it has none. `held` names, by its record
+    counter in the held store,
     each field of a kind the held store holds that the write wrote: the row its call sends is minted
     at send, so the record carries no keys. An image's `collaborative` names the fields the write
     wrote, and holds none of their values: the field log renders a refused write's after-image at
@@ -354,4 +355,4 @@ Queued:
     `runtimeAt` names by its place, and its strings are empty. Its `mutationId` is empty, the key
     the store holds it under naming it. Every read of a push rebuilds each image whole against its
     base and names its runtime's strings and its mutation id again, and `unset` is empty.
-  from: [mutations/nested.Framed, mutations/revisions.Named, fields/log.Second]
+  from: [mutations/nested.Framed, mutations/revisions.Named]

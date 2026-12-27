@@ -37,7 +37,7 @@ each field is complete through `R`.
 - `normalized_iff`: for frontiers naming only counters that wrote their field, the per-field
   frontiers are one state if and only if each field is complete through their join.
 - `landed_one`: every field landed through one cursor of the log (the deployment's `(ts, seq)`,
-  which one record's rows share in every field, `docs/spec/fields/log.yaml, Cursor`) is one state,
+  which one record's rows share in every field) is one state,
   whatever records wrote which fields, given only that each writer's records stand in counter
   order in the log. The device's landing, the deployment's settle and a tail are all such cuts.
 - `split_torn`: two fields landed through two cursors are not, in general.
@@ -328,7 +328,7 @@ wrote it. The log is in cursor order. -/
 abbrev Landed (log : List Rec) (k : Nat) (f : Field) (r : Rec) : Prop := r ∈ log.take k ∧ r.wrote f
 
 /-- Each writer's records stand in counter order across the cut: every record before it is below
-every record of its writer after it (`docs/spec/fields/log.yaml, Cursor`). -/
+every record of its writer after it. -/
 def Ordered (log : List Rec) (k : Nat) : Prop :=
   ∀ p ∈ log.take k, ∀ q ∈ log.drop k, p.writer = q.writer → p.counter < q.counter
 
@@ -415,7 +415,7 @@ theorem split_prefix :
 /-! ## Closed sets: what any reader holds
 
 A reader's state is a set of records, not always a cursor prefix: the deployment's rendered set
-(rows a settle folded and rows a rendering push flagged, `docs/spec/fields/log.yaml, Shown`), a
+(rows a settle folded and rows a rendering push flagged), a
 device's landed set with its own records on top. Any such set is one state when it is closed per
 writer: each writer's records in it are below each of its records out of it. -/
 
@@ -700,7 +700,7 @@ theorem rendered_closed (log : List Line) (T C w : Nat) (serial : Serial log)
       · exact quiet q hq (hdev ▸ hd) hqT
     exact serial p hp q hq hw (by unfold Line.Before; omega)
 
-/-- What moves a row's rendered set (`docs/spec/fields/log.yaml, Shown`). -/
+/-- What moves a row's rendered set. -/
 inductive Move
   | settle (T K : Nat)
   | render (T C w : Nat)
@@ -996,7 +996,7 @@ reader adopts stand (`logged_adopts`), and the next fold enters the row again (`
 Lane wrowhold's red (history seeds 10, 27, 185) was the oracle's stand-in
 reading no row at the versions its key-by-key folds committed (`bench/oracle/system.ts`), not this.
 
-**The closed cursor** (`docs/spec/fields/log.yaml, Cursor`). A cursor `(T, K)` whose `K` passes
+**The closed cursor.** A cursor `(T, K)` whose `K` passes
 every place of `T` holds the lines after it exactly where `T < ts` (`closed_after`), one index range,
 and is the cut `(T, K)` (`cut_closed` holds of it). A walk may close its cursor only once it read
 every line of `T`: it read past `T`, or every line at or below its bound, which `T` is (`atomic`:
@@ -1112,7 +1112,7 @@ a dropped frame leaves, or the refused row's own frontier of its writer.
   a view without it, and authors `r`'s content again as its own.
 - `kept_readmits`: keeping `R` past `r`, `r` filed again (a dropped frame's record the feed brings)
   reads as shown in the lens while no document shows it; and a write positioned at `R` names `r`,
-  a row the log never holds, so the deployment refuses it (`docs/spec/fields/log.yaml, Stated`).
+  a row the log never holds, so the deployment refuses it.
 - The rule taken: the removal renders at once, in every field it wrote, at `R ⊓ known'`.
   `removal_whole`: `r`, and every other record, shows in every field it wrote or in none;
   `removal_closed`: the documents' set is closed per writer over the log without `r`;
@@ -1563,7 +1563,7 @@ end Reopen
 /-! ## A window of pages
 
 A field's row waits while a tail answer spans pages (`more`) or while another field of the row is
-read on to the round's bound (`docs/spec/fields/log.yaml, Unrendered`). A device's own record `r`
+read on to the round's bound. A device's own record `r`
 is held as it authored it; its answer row in the log replaces that version with the deployment's
 (`docs/spec/fields/merge.yaml, Answered`), here `true`. The document shows the version the row
 last rendered; a write made meanwhile is positioned at the document and names the version's items

@@ -595,7 +595,7 @@ export const reshelve = replicated.mutation({
 
 /** `n` added to `memo`'s `marks`, which only a member of its vault may, or `-n` once the deployment
  * flagged `run`: it then logs the mark's record with other ops than its device framed
- * (docs/spec/fields/log.yaml, Second). */
+ * (docs/spec/fields/log.yaml, Prepared). */
 export const mark = replicated.mutation({
   args: { memo: v.id("memos"), n: v.number(), run: v.string() },
   handler: async (ctx, { memo, n, run }) => {
@@ -610,7 +610,7 @@ export const mark = replicated.mutation({
 
 /** `text` added to `memo`'s `marks` or `lines`, which only a member of its vault may, or, once the
  * deployment flagged `run`, nothing, and refused where `refuses`
- * (docs/spec/fields/log.yaml, Prepared, Spent). */
+ * (docs/spec/fields/log.yaml, Prepared). */
 export const append = replicated.mutation({
   args: {
     memo: v.id("memos"),
@@ -648,7 +648,7 @@ export const remark = replicated.mutation({
 });
 
 /** The numbers of `memo`'s first mark written as its client shows them, under no declared argument,
- * which only a member of its vault may (docs/spec/fields/log.yaml, Stated). */
+ * which only a member of its vault may (docs/spec/fields/log.yaml, Prepared). */
 export const handSub = replicated.mutation({
   args: { memo: v.id("memos"), sub: v.array(v.number()) },
   handler: async (ctx, { memo, sub }) => {

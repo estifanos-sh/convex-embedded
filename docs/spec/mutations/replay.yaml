@@ -98,7 +98,6 @@ Calls:
       fields/log.Prepared,
       fields/log.Adopted,
       fields/log.Settled,
-      fields/log.Control,
       fields/lineage.Unhosted,
       runtime/meta.Stale,
       principles.Cost,

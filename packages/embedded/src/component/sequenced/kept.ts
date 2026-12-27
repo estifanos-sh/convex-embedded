@@ -1,7 +1,5 @@
 import { lis } from "../../sequence/diff";
-import type { Spliced } from "../../../../../docs/spec/fields/log.yaml";
 
-/** {@link Spliced} */
 export class Kept {
   readonly pairs: [number, number][] = [];
   work = 0;

@@ -783,7 +783,7 @@ pub struct Containers {
     /// docs/spec/fields/held.yaml, Stepped
     unsent: i64,
     pub sequence: u64,
-    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart
+    /// docs/spec/fields/base.yaml, Restart
     stands: Shows,
     /// docs/spec/fields/base.yaml, Restart
     token: u64,

@@ -1,4 +1,4 @@
-/** {@link Slice} */
+/** {@link Hold} */
 import type { DocumentByName, WithoutSystemFields } from "convex/server";
 import type { CommitTsPlaceholder } from "convex/values";
 
@@ -7,7 +7,7 @@ import { Receipts } from "../sequenced/receipts";
 import { Pass } from "../pass";
 import { ConvexReads, type Span } from "./reads";
 import type { Address } from "../../sequence/chunk/fold";
-import type { Parted, Slice } from "../../../../../docs/spec/fields/log.yaml";
+import type { Hold, Parted } from "../../../../../docs/spec/fields/log.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
 export type Chunked = "chunkHeads" | "chunkBodies" | "chunkMaps" | "chunkNames" | "admissions";

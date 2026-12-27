@@ -599,7 +599,7 @@ impl Field {
         Ok(self.shown(value, self.keyed()))
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Device
+    /// docs/spec/fields/base.yaml, Device
     pub fn view(&mut self, at: Option<u64>) -> Result<Value, StorageError> {
         let Some(at) = at else {
             return self.read();
@@ -1099,7 +1099,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart, Trailed
+    /// docs/spec/fields/base.yaml, Restart, Trailed
     #[must_use]
     pub const fn stands(&self) -> Shows {
         match self {

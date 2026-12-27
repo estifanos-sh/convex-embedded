@@ -24,8 +24,8 @@ Rotate:
     clocks and the ids it minted (fields/ids.yaml, Prefix), and each row it moves naming the retired writer's
     settled rows that field holds under the retired writer, at most the row a Reclaimed record stood
     on or a later row of its own a receipt answered, which the deployment holds as authored, and the
-    moved rows it saw under their new counters, as the deployment folds it (fields/log.yaml,
-    Stated). The field's known frontier of the retired writer falls to the row the moved row names
+    moved rows it saw under their new counters, as the deployment folds it. The field's known
+    frontier of the retired writer falls to the row the moved row names
     below every Reclaimed record, never below what it filed (Filed). The moved records are a suffix
     of the retired writer's counters, for pushes answer in order, so every row of the retired writer
     a field settled sits below the first moved one; a queued record the store holds no envelope of
@@ -80,7 +80,6 @@ Rotate:
       sync/pages.Stateless,
       sync/push.Batch,
       sync/push.Serial,
-      fields/log.Stated,
       fields/merge.Unsettled,
       fields/merge.Ready,
     ]

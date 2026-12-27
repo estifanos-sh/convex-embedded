@@ -25,9 +25,8 @@ Device:
     is kept, and a whole value replaces exactly what its client was handed, a blind write included:
     every row of its writer is in that, for no client is handed an answer of a turn before the
     core took a call it made (queries/watches.yaml, Taken). A call naming no landing, a value the handler made, or a field with
-    no row filed after `V`, is diffed against the field as its document shows it: the fold's head,
-    or, while rows wait unrendered, the frontier it last rendered with the device's own rows
-    (fields/log.yaml, Unrendered). A base folds again only
+    no row filed after `V`, is diffed against the field as its document shows it. A base folds again
+    only
     its window: each container a landing past `V` changed, or a record a landing past `V` folded
     or the call did not see edits, closed under the records the call saw that edit one, over the
     head with those landings taken back, newest first, a landing that replaced a container whole
@@ -53,22 +52,15 @@ Device:
     The edit of a text field is the deletes of `B`'s cells and an insert placed first in `B`'s gap,
     ahead of keyed chars that landed after `V`; nothing of `B` leaves the device, the edit being
     keyed at send.
-  from:
-    [
-      fields/log.Unrendered,
-      principles.Convex,
-      principles.Deterministic,
-      principles.NoLoss,
-      principles.Cost,
-    ]
+  from: [principles.Convex, principles.Deterministic, principles.NoLoss, principles.Cost]
 
 Trailed:
   rule: >-
     A page, or a push's answer that carries the row, shows a held field before the chunks holding
     what it shows render, so the row stands ahead of its head (no record of the device's pending, a
     head a started answer laid, and the row holding a value not alike that head's render: Device)
-    until it shows the fold again: its chunks render, never their answer alone (fields/log.yaml,
-    Unrendered), a page shows that render, or a write typed into the fold commits. Going ahead takes
+    until it shows the fold again: its chunks render, never their answer alone, a page shows that
+    render, or a write typed into the fold commits. Going ahead takes
     the store's next landing token, which the field keeps while it lasts, across a reopen too, and
     showing the fold again takes another; a page that moves the row while it stands ahead takes
     none. A declared write naming a landing before the row went ahead was typed into the fold its

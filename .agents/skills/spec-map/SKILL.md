@@ -167,7 +167,7 @@ Rules:
 | When does a row, field or file leave the device?                  | `docs/spec/sync/pages.yaml` (Held), `docs/spec/files/hosted.yaml` |
 | What happens to a refused write?                                  | `docs/spec/mutations/revisions.yaml`       |
 | What survives a crash, a closed tab, a power cut?                 | `docs/spec/storage/durability.md`, `docs/spec/storage/end.md`, `docs/spec/runtime/tabs.yaml` |
-| What may the deployment collect, and when?                        | `docs/spec/fields/log.yaml` (Dead, Collected) |
+| What may the deployment collect, and when?                        | `docs/spec/fields/log.yaml` (Collected) |
 | Does this change rotate a contract?                               | `docs/spec/sync/contracts.yaml`, `docs/spec/sync/reset.md` |
 | What may a device bundle, and how are artifacts built?            | `docs/engineering/size.yaml`              |
 | How should this be named?                                         | `docs/engineering/lexicon.yaml`           |

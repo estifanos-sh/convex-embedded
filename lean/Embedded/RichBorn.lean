@@ -42,7 +42,7 @@ def mint (w : Nat) : Nat → List V → List (Id × V)
   | k, c :: cs => (⟨w, k⟩, c) :: mint w (k + 1) cs
 
 /-- The seed of `v`: the deployment's writer's first row (index 0, counter 1) taking the empty
-value to `v` (`docs/spec/fields/log.yaml, Seeded`). -/
+value to `v` (`docs/spec/fields/merge.yaml, Born`). -/
 def seed (v : List V) : St V := ⟨mint 0 1 v, []⟩
 
 /-- Today's insert: the device's own row, under its writer `w` from its clock `c`. -/

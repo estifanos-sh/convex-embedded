@@ -52,22 +52,22 @@ A write's run, admission, replay, settlement, revisions, nested calls, `ctx.sche
 
 Collaborative fields: kinds, the base a write diffs against, merge, conflicts, ids, disclosure and collection.
 
-| File                                             | What it states                                                                   |
-| ------------------------------------------------ | -------------------------------------------------------------------------------- |
-| [fields/kinds.yaml](fields/kinds.yaml)           | what a write authors per kind: the write law                                     |
-| [fields/base.yaml](fields/base.yaml)             | `B`, the field as the mutation found it, which a write is diffed against         |
-| [fields/merge.yaml](fields/merge.yaml)           | how the deployment's run of a record decides what it writes                      |
-| [fields/conflicts.yaml](fields/conflicts.yaml)   | a read returns the merged value alone, never concurrent writes                   |
-| [fields/log.yaml](fields/log.yaml)               | a field as an insert-only log of its writers' rows and an order-independent fold |
-| [fields/sequencer.yaml](fields/sequencer.yaml)   | per-field owners that fold each log into its state and its row                   |
-| [fields/ids.yaml](fields/ids.yaml)               | ids are opaque and scoped to one field                                           |
-| [fields/lineage.yaml](fields/lineage.yaml)       | a row's lineage id, minted offline or hosted                                     |
-| [fields/floor.yaml](fields/floor.yaml)           | what a kept version holds                                                        |
-| [fields/held.yaml](fields/held.yaml)             | how a device keeps a held field's view, its pending records and their rows       |
-| [fields/hosted.yaml](fields/hosted.yaml)         | a mutation no device ran writing a collaborative field                           |
-| [fields/disclosure.yaml](fields/disclosure.yaml) | what a run's reads of fields disclose, and how a device holds it                 |
-| [fields/cost.yaml](fields/cost.yaml)             | what a write of a collaborative field costs                                      |
-| [fields/sealed.yaml](fields/sealed.yaml)         | a field only its audience's devices read, held elsewhere as an envelope          |
+| File                                             | What it states                                                                           |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| [fields/kinds.yaml](fields/kinds.yaml)           | what a write authors per kind: the write law                                             |
+| [fields/base.yaml](fields/base.yaml)             | `B`, the field as the mutation found it, which a write is diffed against                 |
+| [fields/merge.yaml](fields/merge.yaml)           | how the deployment's run of a record decides what it writes                              |
+| [fields/conflicts.yaml](fields/conflicts.yaml)   | a read returns the merged value alone, never concurrent writes                           |
+| [fields/log.yaml](fields/log.yaml)               | a collaborative field's state in the component, its row, and what its device holds of it |
+| [fields/sequencer.yaml](fields/sequencer.yaml)   | per-field owners that fold each log into its state and its row                           |
+| [fields/ids.yaml](fields/ids.yaml)               | ids are opaque and scoped to one field                                                   |
+| [fields/lineage.yaml](fields/lineage.yaml)       | a row's lineage id, minted offline or hosted                                             |
+| [fields/floor.yaml](fields/floor.yaml)           | what a kept version holds                                                                |
+| [fields/held.yaml](fields/held.yaml)             | how a device keeps a held field's view, its pending records and their rows               |
+| [fields/hosted.yaml](fields/hosted.yaml)         | a mutation no device ran writing a collaborative field                                   |
+| [fields/disclosure.yaml](fields/disclosure.yaml) | what a run's reads of fields disclose, and how a device holds it                         |
+| [fields/cost.yaml](fields/cost.yaml)             | what a write of a collaborative field costs                                              |
+| [fields/sealed.yaml](fields/sealed.yaml)         | a field only its audience's devices read, held elsewhere as an envelope                  |
 
 **[search](search)**
 

@@ -1,5 +1,5 @@
 import type { Value } from "convex/values";
-/** {@link Listed} */
+/** {@link Hold} */
 import encoded from "../../dist/wasm/sequence.js";
 
 import {
@@ -14,7 +14,7 @@ import { refuse } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
 import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Assigned, Born, Floor } from "../../../../docs/spec/fields/merge.yaml";
-import type { Listed, Named } from "../../../../docs/spec/fields/log.yaml";
+import type { Hold, Named, Paged } from "../../../../docs/spec/fields/log.yaml";
 import type { Typed } from "../../../../docs/spec/principles.yaml";
 
 const VERB = {
@@ -78,7 +78,7 @@ export class Engine {
     this.#full = () => full();
   }
 
-  /** {@link Listed} */
+  /** {@link Paged} */
   static written(this: void, write: (out: Bytes) => void): Reader {
     return Engine.#stateless("write", write);
   }

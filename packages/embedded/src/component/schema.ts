@@ -20,18 +20,7 @@ import type {
   Retired,
 } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
-import type {
-  Control,
-  Cursor,
-  Hold,
-  Keyed,
-  Listed,
-  Paged,
-  Rendered,
-  Root,
-  Shown,
-  Whole,
-} from "../../../../docs/spec/fields/log.yaml";
+import type { Hold, Paged, Rendered } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type {
   Appended,
@@ -84,7 +73,7 @@ const revisionRefusal = {
   dismissed: v.literal(true).optional(),
 };
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Listed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Hold}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Housed}, {@link Verified}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Sealed}, {@link Validated}, {@link Published}, {@link Requested} */
+/** {@link Protocol}, {@link Paged}, {@link Rendered}, {@link Unwritten}, {@link Hold}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Housed}, {@link Verified}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Sealed}, {@link Validated}, {@link Published}, {@link Requested} */
 const contained = {
   field: v.string(),
   /** docs/spec/fields/log.yaml, Reseeded */
@@ -277,7 +266,7 @@ export default defineSchema({
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"])
     .index("by_table_and_scope_and_createdat_and_revid", ["table", "scope", "createdAt", "revId"]),
-  /** docs/spec/fields/log.yaml, Control */
+  /** docs/spec/fields/log.yaml, Born */
   chunkHeads: defineTable({
     field: v.string(),
     table: v.string(),

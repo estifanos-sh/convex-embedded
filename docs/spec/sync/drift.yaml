@@ -75,8 +75,6 @@ Diverged:
     the epoch (Rotated).
   from:
     [
-      fields/log.Cursor,
-
       fields/log.Collected,
       mutations/admission.Counter,
       mutations/admission.Bound,

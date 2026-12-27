@@ -226,13 +226,6 @@ the device does not hold commits nothing on the device: the deployment runs it, 
 where the device is offline. One reading a field not yet landed commits nothing and runs again once
 it lands while connected; offline it waits for the deployment the same way.
 
-The deployment keeps a field's log above its floor, the frontier every writer's latest row covers.
-A deleted character, item or node below the floor is dead: its text goes, and its position stays so
-the origins naming it hold. A writer that never returns holds the floor where it left it until a
-reset, since no event says a device is gone and elapsed time decides nothing
-(`docs/spec/fields/log.yaml, Dead`): an offline replica costs the deployment the deleted content
-written since it left, never a write.
-
 A held page not watched (offline, reopened, or left by every client that held it) is caught up by
 its watch once watched again, and its fields by their feeds from the stored seq, or a snapshot; the
 device's pending records stay held over it and settle as any record does.

@@ -97,7 +97,7 @@ inductive Step : State → State → Prop
       Step s { s with ahead := some (since, v) }
   /-- The chunks of version `v` render into the row, or a page shows the fold again (`v = s.head`),
   or a call typed into the fold commits over a row that stood ahead (`v = s.head`). An answer taken
-  and not rendered (`fields/log.yaml, Unrendered`) is no step: the row shows what it showed. -/
+  and not rendered is no step: the row shows what it showed. -/
   | folds (s : State) (v : Nat) : Step s (s.folds v)
   /-- Another field's landing. -/
   | other (s : State) : Step s { s with token := s.token + 1 }

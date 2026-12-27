@@ -766,7 +766,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Render
+    /// docs/spec/fields/log.yaml, Rendered
     pub(super) fn commit_rendered(
         &self,
         write: DocWrite<'_>,

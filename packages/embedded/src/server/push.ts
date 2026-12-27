@@ -38,7 +38,6 @@ import { Forwards } from "./forwards";
 import { Loaded } from "../component/loaded";
 import { Meter } from "../component/meter";
 import { Nest } from "./nest";
-import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Barrier } from "../../../../docs/spec/mutations/online.yaml";
@@ -54,7 +53,7 @@ import type {
   Provenance,
 } from "../../../../docs/spec/files/upload.yaml";
 
-/** {@link Seeded}, {@link Begin}, {@link Forward}, {@link Members}, {@link Barrier} */
+/** {@link Begin}, {@link Forward}, {@link Members}, {@link Barrier} */
 const requestValidator = () => pushRequestValidator();
 
 /** {@link Wire} */
