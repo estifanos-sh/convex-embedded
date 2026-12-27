@@ -577,6 +577,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     this.audiences.check(table, id, checks);
     if (lineage !== undefined) this.#lineages.inserted(table, id, lineage);
     const celled = this.#celled(table, id, Object.keys(value), Embedded.decode(null));
+    this.#cell(table, id, celled);
     if (born === undefined) {
       const standing = Embedded.decode(row);
       const cells = this.#cells.get(table, id)?.cells;
@@ -744,6 +745,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
       if (reserved === undefined) delete next[EMBEDDED];
       else next[EMBEDDED] = reserved;
     await put(moved ? { [EMBEDDED]: reserved } : null);
+    this.#cell(table, id, celled);
     this.#left.set(table, id, next);
     this.audiences.check(table, id, checks);
     this.#envelop(table, id, current, next, fields);
@@ -886,15 +888,19 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
 
   /** {@link Joined} */
   #celled(table: string, id: string, fields: readonly string[], stored: Embedded): Celled {
-    const held = this.#cells.get(table, id) ?? { cells: new Set<string>(), stored };
     const named = fields.filter((field) => !field.startsWith("_"));
+    return { fields: named, stored: this.#cells.get(table, id)?.stored ?? stored };
+  }
+
+  /** {@link Joined} */
+  #cell(table: string, id: string, { fields, stored }: Celled): void {
     if (this.recorded !== undefined)
-      for (const field of named) this.#cellsWritten.add(table, id, field);
+      for (const field of fields) this.#cellsWritten.add(table, id, field);
     if (this.installation.roomed(table) || this.#accounted) {
-      for (const field of named) held.cells.add(field);
+      const held = this.#cells.get(table, id) ?? { cells: new Set<string>(), stored };
+      for (const field of fields) held.cells.add(field);
       this.#cells.set(table, id, held);
     }
-    return { fields: named, stored: held.stored };
   }
 
   /** {@link Audience} */
