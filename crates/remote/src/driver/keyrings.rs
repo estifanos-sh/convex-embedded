@@ -163,6 +163,8 @@ pub struct KeyringRefusal {
     pub removed: Option<Value>,
     /// docs/spec/sync/keys.yaml, Declined
     pub sender_refused: bool,
+    /// docs/spec/sync/reset.md, Refused
+    pub reset: bool,
 }
 
 impl KeyringRefusal {
@@ -178,6 +180,7 @@ impl KeyringRefusal {
             message,
             removed: None,
             sender_refused: false,
+            reset: false,
         }
     }
 
@@ -207,6 +210,7 @@ impl KeyringRefusal {
                 message,
                 removed: data.get("removed").cloned(),
                 sender_refused: data.get("sender").and_then(Value::as_str) == Some("refused"),
+                reset: crate::protocol::reset_refusal(data),
             },
             None => Self::plain(message),
         }
@@ -658,6 +662,10 @@ impl Keyrings {
                 continue;
             };
             answered.insert(key.clone());
+            // docs/spec/sync/reset.md, Refused
+            if matches!(&result, Err(refusal) if refusal.reset) {
+                continue;
+            }
             if held.handed.as_ref() == Some(&result) {
                 continue;
             }

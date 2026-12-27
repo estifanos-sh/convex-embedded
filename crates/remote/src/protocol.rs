@@ -5,7 +5,7 @@ use crate::{
     config::RemoteFunction,
     envelope::{Answered, PullRequest},
     json::Json,
-    sync::{ConvexError, SerializedArgs, Value},
+    sync::{SerializedArgs, Value},
 };
 
 /// docs/spec/sync/drift.yaml, Diverged
@@ -93,8 +93,8 @@ fn written(json: &Json<'_>) -> SerializedArgs {
 }
 
 /// docs/spec/sync/reset.md, Refused
-pub(crate) fn reset_refusal(error: &ConvexError) -> bool {
-    let Value::Object(data) = &error.data else {
+pub(crate) fn reset_refusal(data: &Value) -> bool {
+    let Value::Object(data) = data else {
         return false;
     };
     data.get("code") == Some(&Value::String("EMBEDDED_PROTOCOL_MISMATCH".to_owned()))

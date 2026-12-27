@@ -963,7 +963,7 @@ impl SyncClient {
                     ClientMessage::Mutation { udf_path, args, .. },
                 ) = (&result, message)
                     && !self.own.contains(&request_id)
-                    && crate::protocol::reset_refusal(error)
+                    && crate::protocol::reset_refusal(&error.data)
                 {
                     self.reset_refused = true;
                     self.refused.insert(request_id, (udf_path, args));
@@ -1083,7 +1083,7 @@ impl SyncClient {
         self.older_queries.remove(&query_id);
         let page = self.queries.get(&query_id).is_some_and(|query| query.page);
         if page
-            && matches!(&result, FunctionResult::ConvexError(error) if crate::protocol::reset_refusal(error))
+            && matches!(&result, FunctionResult::ConvexError(error) if crate::protocol::reset_refusal(&error.data))
         {
             self.reset_refused = true;
             return Ok(());
