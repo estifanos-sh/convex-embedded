@@ -145,8 +145,11 @@ rest is **review**: only a reader checks it. The skills show each rule in real c
   lifecycle is `open`/`close`; no other module state or side tables.
 - **States, not branches** (review; `docs/engineering/shape.yaml`, Machines): a transition is a pure
   function from state and input to the next state and an effect. A case that seems to need an `if`,
-  a flag or a guard means the state type is wrong: change the type. A rebuild lands with no more
-  loops or decision points than the code it replaces, and reports both counts.
+  a flag or a guard means the state type is wrong: change the type. A rebuild lands with fewer loops
+  and fewer decision points than the code it replaces, and reports both counts; moving one into an
+  iterator chain, a helper or another language removes nothing.
+- **Clean boundaries** (review; `docs/engineering/shape.yaml`, Boundary): a subsystem owns its state
+  alone, and the rest reach it only through its input and effect types.
 - **Decoders, not predicates**: `X.decode(input)` returns the value or `undefined`; no `is*`,
   `normalize*`, `to*`, `from*`. **No casts**: no `any`, `!` or value `as`.
 - **Reuse, never copy** (principle 2; enforced): the per-edit hook reports a copy, and `vp run dupes`
