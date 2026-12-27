@@ -379,11 +379,12 @@ impl Pack for Installed {
             .get(at)
             .zip(self.open.get_mut(at))
             .ok_or_else(missing)?;
-        if slot.is_none() {
+        let dat = if let Some(dat) = slot {
+            dat
+        } else {
             let source = self.place.open(&named.file(), named.size)?;
-            *slot = Some(Dat::open(section, source)?);
-        }
-        let dat = slot.as_mut().ok_or_else(missing)?;
+            slot.insert(Dat::open(section, source)?)
+        };
         dat.read(name)
     }
 }
