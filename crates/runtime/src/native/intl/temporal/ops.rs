@@ -70,15 +70,15 @@ macro_rules! date_field {
 }
 
 macro_rules! time_field {
-    ($ctx:expr, $value:expr, $field:expr) => {
+    ($ctx:expr, $value:expr, $field:expr, $other:ident => $rest:expr) => {
         match $field {
-            Get::Hour => Some(num($ctx, $value.hour())),
-            Get::Minute => Some(num($ctx, $value.minute())),
-            Get::Second => Some(num($ctx, $value.second())),
-            Get::Millisecond => Some(num($ctx, $value.millisecond())),
-            Get::Microsecond => Some(num($ctx, $value.microsecond())),
-            Get::Nanosecond => Some(num($ctx, $value.nanosecond())),
-            _ => None,
+            Get::Hour => num($ctx, $value.hour()),
+            Get::Minute => num($ctx, $value.minute()),
+            Get::Second => num($ctx, $value.second()),
+            Get::Millisecond => num($ctx, $value.millisecond()),
+            Get::Microsecond => num($ctx, $value.microsecond()),
+            Get::Nanosecond => num($ctx, $value.nanosecond()),
+            $other => $rest,
         }
     };
 }
@@ -146,14 +146,6 @@ fn order(ctx: &Context, ordering: Ordering) -> Held<'_> {
     ctx.number(f64::from(ordering as i8))
 }
 
-fn verdict(ctx: &Context, op: Op, ordering: Ordering, equal: bool) -> Held<'_> {
-    if op == Op::Compare {
-        order(ctx, ordering)
-    } else {
-        ctx.boolean(equal)
-    }
-}
-
 /// docs/spec/runtime/globals.yaml, Temporal
 fn ranked<'c, T: Object + PartialEq>(
     ctx: &'c Context,
@@ -163,7 +155,11 @@ fn ranked<'c, T: Object + PartialEq>(
     by: fn(&T, &T) -> Ordering,
 ) -> Result<Held<'c>, Fault> {
     let theirs: &T = peer(other, unsupported)?;
-    Ok(verdict(ctx, op, by(ours, theirs), ours == theirs))
+    Ok(if op == Op::Compare {
+        order(ctx, by(ours, theirs))
+    } else {
+        ctx.boolean(ours == theirs)
+    })
 }
 
 fn text<'c>(ctx: &'c Context, text: &str) -> Result<Held<'c>, Fault> {
@@ -269,13 +265,7 @@ impl Object for Instant {
     fn call<'c>(&self, op: Op, input: &Input<'_, 'c>) -> Result<Held<'c>, Fault> {
         let (ctx, other, record) = (input.ctx, &input.other, input.record);
         match op {
-            Op::Compare | Op::Equals => {
-                let theirs = peer::<Self>(other, unsupported)?
-                    .epoch_nanoseconds()
-                    .as_i128();
-                let ours = self.epoch_nanoseconds().as_i128();
-                Ok(verdict(ctx, op, ours.cmp(&theirs), ours == theirs))
-            }
+            Op::Compare | Op::Equals => ranked(ctx, op, self, other, Self::cmp),
             Op::ToString => text(
                 ctx,
                 &self.to_ixdtf_string_with_provider(
@@ -402,10 +392,7 @@ impl Object for ZonedDateTime {
             Get::HoursInDay => num(ctx, self.hours_in_day_with_provider(provider(ctx)?)?),
             Get::OffsetNanoseconds => wide(ctx, self.offset_nanoseconds()),
             Get::Offset => ctx.string(&self.offset())?,
-            other => match time_field!(ctx, self, other) {
-                Some(out) => out,
-                None => date_field!(ctx, self, other),
-            },
+            other => time_field!(ctx, self, other, rest => date_field!(ctx, self, rest)),
         })
     }
 
@@ -478,7 +465,7 @@ impl Object for PlainTime {
     }
 
     fn get<'c>(&self, field: Get, ctx: &'c Context) -> Result<Held<'c>, Fault> {
-        time_field!(ctx, self, field).ok_or_else(unknown)
+        Ok(time_field!(ctx, self, field, _rest => return Err(unknown())))
     }
 
     fn iso(&self) -> Result<Iso, Fault> {
@@ -525,10 +512,7 @@ impl Object for PlainDateTime {
     }
 
     fn get<'c>(&self, field: Get, ctx: &'c Context) -> Result<Held<'c>, Fault> {
-        Ok(match time_field!(ctx, self, field) {
-            Some(out) => out,
-            None => date_field!(ctx, self, field),
-        })
+        Ok(time_field!(ctx, self, field, rest => date_field!(ctx, self, rest)))
     }
 
     fn iso(&self) -> Result<Iso, Fault> {
