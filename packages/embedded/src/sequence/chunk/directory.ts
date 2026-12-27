@@ -36,8 +36,11 @@ export class Directory<F, N> {
     return (this.shelves[Math.max(lo - 1, 0)] ?? unshelved()).number;
   }
 
-  protected copied(): Shelf<F>[] {
-    return this.shelves.map((shelf) => ({ ...shelf }));
+  clone(): Directory<F, N> {
+    return new Directory(
+      this.edge,
+      this.shelves.map((shelf) => ({ ...shelf })),
+    );
   }
 
   write(out: Bytes): void {
@@ -50,7 +53,7 @@ export class Directory<F, N> {
     }
   }
 
-  static shelved<F>(reader: Reader, edge: Edge<F, unknown>): Shelf<F>[] {
+  static read<F, N>(this: void, reader: Reader, edge: Edge<F, N>): Directory<F, N> {
     const n = reader.count();
     const shelves: Shelf<F>[] = [];
     for (let at = 0; at < n; at++) {
@@ -58,6 +61,6 @@ export class Directory<F, N> {
       const first = edge.read(reader);
       shelves.push({ number, first, version: reader.u32(), entries: reader.u32() });
     }
-    return shelves;
+    return new Directory(edge, shelves);
   }
 }

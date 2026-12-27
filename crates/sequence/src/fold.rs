@@ -368,8 +368,14 @@ fn named(router: &Router, text: &str) -> BTreeMap<Inc, String> {
 impl Shelves {
     /// docs/spec/fields/kinds.yaml, Composed
     fn empty(content: Content, floor: Inc, bound: &Bound) -> Result<Self, Error> {
-        let mut next = floor + 1;
-        let number = next;
+        let mut next = floor;
+        Self::laid(content, &mut next, bound)
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed; docs/spec/fields/merge.yaml, Floor
+    fn laid(content: Content, next: &mut Inc, bound: &Bound) -> Result<Self, Error> {
+        *next += 1;
+        let number = *next;
         let routed = || {
             Router::new(vec![Entry {
                 inc: number,
@@ -384,12 +390,15 @@ impl Shelves {
                 directory: Directory::empty(number),
                 valued: Valued::default(),
             },
-            Content::Marks => Self {
-                router: routed(),
-                index: Index::default(),
-                directory: Directory::default(),
-                valued: Valued::empty(number + 1),
-            },
+            Content::Marks => {
+                *next += 1;
+                Self {
+                    router: routed(),
+                    index: Index::default(),
+                    directory: Directory::default(),
+                    valued: Valued::empty(*next),
+                }
+            }
             Content::Text => Self {
                 router: routed(),
                 index: Index::default(),
@@ -401,7 +410,7 @@ impl Shelves {
                     author: Author::deployment(Who::Index(0)),
                     counter: 0,
                 };
-                let (index, _) = list::index(Vec::new(), bound, &mut next, 0, empty)?;
+                let (index, _) = list::index(Vec::new(), bound, next, 0, empty)?;
                 Self {
                     router: routed(),
                     index,
@@ -509,6 +518,38 @@ impl Shelves {
         }
         out
     }
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
+#[cfg(feature = "component")]
+pub(crate) struct Laid {
+    pub(crate) state: Vec<(DocId, Doc)>,
+    pub(crate) docs: Vec<(DocId, Doc)>,
+}
+
+/// docs/spec/fields/merge.yaml, Born, Floor
+#[cfg(feature = "component")]
+pub(crate) fn laid(
+    kind: &Kind,
+    addresses: &[Vec<String>],
+    next: &mut Inc,
+    bound: &Bound,
+) -> Result<Vec<Laid>, Error> {
+    let mut out = Vec::with_capacity(addresses.len());
+    for address in addresses {
+        let content = Content::of(kind_at(kind, address)?)?;
+        let shelves = Shelves::laid(content, next, bound)?;
+        let docs = shelves
+            .whole(content)
+            .into_iter()
+            .filter_map(|id| shelves.seed(content, id).map(|doc| (id, doc)))
+            .collect();
+        out.push(Laid {
+            state: shelves.state(content),
+            docs,
+        });
+    }
+    Ok(out)
 }
 
 /// docs/spec/principles.yaml, Cost

@@ -14,7 +14,8 @@ import {
   Fold,
 } from "../../sequence/chunk/fold";
 import { Ids } from "../../sequence/chunk/ids";
-import { Index } from "../../sequence/chunk/index";
+import { Directory } from "../../sequence/chunk/directory";
+import { type Index, itemEdge, type Keyed, keyEdge } from "../../sequence/chunk/index";
 import { ItemId } from "../../sequence/chunk/items";
 import { resolveRun, type Inc } from "../../sequence/chunk/key";
 import type { KeyMaps } from "../../sequence/chunk/keymaps";
@@ -25,7 +26,6 @@ import { type Op, readOps, writeOps } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
 import { Tie } from "../../sequence/chunk/tie";
 import { Router } from "../../sequence/chunk/router";
-import { Directory } from "../../sequence/chunk/shelves";
 import { Slots } from "../../sequence/chunk/slots";
 import type { Span } from "../../sequence/chunk/text";
 import { Valued, type Applied } from "../../sequence/chunk/valued";
@@ -97,7 +97,7 @@ interface Residue {
 export interface Folded {
   readonly router: Router;
   readonly index: Index | undefined;
-  readonly directory: Directory | undefined;
+  readonly directory: Keyed | undefined;
   readonly valued: Valued;
   readonly maps: readonly KeyMap[];
   readonly chunks: readonly Chunk[];
@@ -257,7 +257,7 @@ export class Draft {
     readonly maps: KeyMaps,
     private readonly reader: Chunks,
     private readonly index?: Index,
-    readonly directory: Directory = new Directory(),
+    readonly directory: Keyed = new Directory(keyEdge),
     valued: Valued = new Valued(),
   ) {
     this.content = new Fold(kind).content;
@@ -637,8 +637,13 @@ export class Draft {
     const router = Reader.whole(reader.bytes(), Router.read);
     const shelves = reader.bool() ? reader.bytes() : new Uint8Array();
     const listed = this.content === "list" || this.content === "tree";
-    const index = listed ? Reader.whole(shelves, Index.read) : undefined;
-    const directory = this.content === "keyed" ? Reader.whole(shelves, Directory.read) : undefined;
+    const index = listed
+      ? Reader.whole(shelves, (reader) => Directory.read(reader, itemEdge))
+      : undefined;
+    const directory =
+      this.content === "keyed"
+        ? Reader.whole(shelves, (reader) => Directory.read(reader, keyEdge))
+        : undefined;
     const valued =
       this.content === "marks" ? Reader.whole(shelves, Valued.read) : this.#valued.clone();
     const maps = Array.from({ length: reader.count() }, () =>

@@ -13,7 +13,7 @@ import { Writer as Bytes } from "../lib/writer";
 import { refuse } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
 import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
-import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
+import type { Assigned, Born, Floor } from "../../../../docs/spec/fields/merge.yaml";
 import type { Listed, Named } from "../../../../docs/spec/fields/log.yaml";
 import type { Typed } from "../../../../docs/spec/principles.yaml";
 
@@ -22,6 +22,7 @@ const VERB = {
   assign: 13,
   write: 14,
   render: 15,
+  laid: 16,
 } as const;
 
 const STATUS = { answered: 0, invariant: 1, limited: 2, invalid: 3 } as const;
@@ -92,6 +93,11 @@ export class Engine {
     return Engine.#stateless("render", write);
   }
 
+  /** {@link Born} {@link Floor} */
+  static laid(this: void, write: (out: Bytes) => void): Reader {
+    return Engine.#stateless("laid", write);
+  }
+
   /** {@link Assigned} */
   static assigned(this: void, kind: Kind, value: Value): Value {
     return Engine.#stateless("assign", (out) => {
@@ -101,7 +107,7 @@ export class Engine {
   }
 
   static #stateless(
-    verb: "correct" | "write" | "render" | "assign",
+    verb: "correct" | "write" | "render" | "assign" | "laid",
     write: (out: Bytes) => void,
   ): Reader {
     const engine = Engine.#kept ?? new Engine();

@@ -25,6 +25,7 @@ const CORRECT: u8 = 8;
 const ASSIGN: u8 = 13;
 const WRITE: u8 = 14;
 const RENDER: u8 = 15;
+const LAID: u8 = 16;
 
 const WHOLE: u8 = 0;
 const SHOWN: u8 = 2;
@@ -154,6 +155,7 @@ fn answered(input: &[u8]) -> Result<Vec<u8>, Error> {
         CORRECT => corrected(&mut reader, &mut out)?,
         WRITE => write(&mut reader, &mut out)?,
         RENDER => render(&mut reader, &mut out)?,
+        LAID => laid(&mut reader, &mut out)?,
         ASSIGN => {
             let kind = kind(&mut reader)?;
             assign(&kind, &Value::read(&mut reader)?)?.write(&mut out);
@@ -634,6 +636,35 @@ fn unwritten<'f>(kind: &'f Kind, floor: u32, named: Option<&'f str>) -> Field<'f
         parts: Vec::new(),
         ties: &[],
     }
+}
+
+/// docs/spec/fields/merge.yaml, Born, Floor
+fn laid(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
+    let kind = kind(reader)?;
+    let mut next = reader.u32()?;
+    let bound = Bound {
+        bytes: size(reader)?,
+        chars: size(reader)?,
+        runs: size(reader)?,
+    };
+    let count = reader.count()?;
+    let mut addresses = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        addresses.push(spelled_address(reader)?);
+    }
+    let laid = crate::fold::laid(&kind, &addresses, &mut next, &bound)?;
+    out.count(laid.len());
+    for each in &laid {
+        for docs in [&each.state, &each.docs] {
+            out.count(docs.len());
+            for (id, doc) in docs {
+                doc_tag(out, *id);
+                out.bytes(&doc.encoded()?);
+            }
+        }
+    }
+    out.u32(next);
+    Ok(())
 }
 
 /// docs/spec/fields/kinds.yaml, Unwritten

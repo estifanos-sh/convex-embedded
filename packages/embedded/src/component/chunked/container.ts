@@ -14,43 +14,42 @@ import {
   Fold,
   type Next,
 } from "../../sequence/chunk/fold";
-import { ItemId } from "../../sequence/chunk/items";
-import { Index } from "../../sequence/chunk/index";
+import { Directory } from "../../sequence/chunk/directory";
+import { type Index, itemEdge, type Keyed, keyEdge } from "../../sequence/chunk/index";
 import { Ids } from "../../sequence/chunk/ids";
-import { Directory } from "../../sequence/chunk/shelves";
 import { Slots } from "../../sequence/chunk/slots";
 import { type Inc } from "../../sequence/chunk/key";
-import { Author } from "../../sequence/chunk/author";
-import { listIndex } from "../../sequence/chunk/list";
 import { Router } from "../../sequence/chunk/router";
 import { Text } from "../../sequence/chunk/text";
 import { textSeg } from "../../sequence/chunk/seg";
 import { Valued } from "../../sequence/chunk/valued";
 import { Values as MarkValues } from "../../sequence/chunk/values";
 import type { Kind } from "../../sequence/schema";
+import { Engine, writeKind } from "../engine";
 import { Asks, type Asked } from "./asks";
 import { Parts } from "./parts";
 import type { Reads } from "./store";
 import type { Named, Paged, Parted } from "../../../../../docs/spec/fields/log.yaml";
+import type { Born, Floor } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** {@link Paged} */
 export const BOUND: Bound = { bytes: 4096, chars: 4096, runs: Fold.RUNS };
 
 export type Payload = "chunk" | "ids" | "slots";
 
-const [CHUNK, IDS, SLOTS, VALUES] = [4, 5, 6, 7] as const;
+const [ROUTER, CHUNK, IDS, SLOTS, VALUES] = [0, 4, 5, 6, 7] as const;
 
 const listed = (content: Content): boolean => content === "list" || content === "tree";
 
-interface Empty {
-  readonly router: Router;
-  readonly index: Index;
-  readonly directory: Directory;
-  readonly chunk?: Chunk;
-  readonly ids?: Ids;
-  readonly slots?: Slots;
-  readonly valued?: Valued;
-  readonly values?: MarkValues;
+/** {@link Born} {@link Floor} */
+export interface Laid {
+  readonly router: Uint8Array;
+  readonly shelves: Uint8Array | undefined;
+  readonly docs: readonly {
+    readonly inc: Inc;
+    readonly holding: Payload;
+    readonly chunk: Uint8Array;
+  }[];
 }
 
 export class Container {
@@ -70,7 +69,7 @@ export class Container {
     readonly kind: Kind,
     public router: Router,
     public index: Index,
-    public directory: Directory,
+    public directory: Keyed,
     public valued: Valued,
     private readonly field: string,
     private readonly store: Reads,
@@ -98,9 +97,14 @@ export class Container {
     const routed = Router.read(new Reader(router));
     const content = new Fold(kind).content;
     const shelves = directory === undefined ? undefined : new Reader(directory);
-    const index = listed(content) && shelves !== undefined ? Index.read(shelves) : new Index();
+    const index =
+      listed(content) && shelves !== undefined
+        ? Directory.read(shelves, itemEdge)
+        : new Directory(itemEdge);
     const keyed =
-      content === "keyed" && shelves !== undefined ? Directory.read(shelves) : new Directory();
+      content === "keyed" && shelves !== undefined
+        ? Directory.read(shelves, keyEdge)
+        : new Directory(keyEdge);
     const valued =
       content === "marks" && shelves !== undefined ? Valued.read(shelves) : new Valued();
     shelves?.finish();
@@ -124,22 +128,40 @@ export class Container {
     field: string,
     store: Reads,
     housed: Address,
-    floor = 0,
+    laid: Laid,
   ): Container {
-    const empty = Container.empty(kind, { inc: floor });
-    const made = new Container(
-      kind,
-      empty.router,
-      empty.index,
-      empty.directory,
-      empty.valued ?? new Valued(),
-      field,
-      store,
-      undefined,
-      housed,
-    );
-    made.#named = new Map();
-    return made;
+    return Container.read(kind, laid.router, laid.shelves, undefined, field, store, true, housed);
+  }
+
+  /** {@link Born} {@link Floor} */
+  static laid(this: void, kind: Kind, addresses: readonly Address[], next: Next): Laid[] {
+    const reader = Engine.laid((out) => {
+      writeKind(out, kind);
+      out.u32(next.inc);
+      for (const size of [BOUND.bytes, BOUND.chars, BOUND.runs]) out.u32(size);
+      out.count(addresses.length);
+      for (const address of addresses) {
+        out.count(address.length);
+        for (const key of address) out.str(key);
+      }
+    });
+    const laid = Array.from({ length: reader.count() }, (): Laid => {
+      const state = Array.from({ length: reader.count() }, () => {
+        const tag = reader.byte();
+        return { tag, bytes: reader.bytes().slice() };
+      });
+      const router = state.find(({ tag }) => tag === ROUTER)?.bytes;
+      if (router === undefined) throw new EmbeddedInvariantError("chunked: laid with no router");
+      const docs = Array.from({ length: reader.count() }, () => {
+        const tag = reader.byte();
+        const inc = reader.u32();
+        const holding: Payload = tag === CHUNK ? "chunk" : tag === IDS ? "ids" : "slots";
+        return { inc, holding, chunk: reader.bytes().slice() };
+      });
+      return { router, shelves: state.find(({ tag }) => tag !== ROUTER)?.bytes, docs };
+    });
+    next.inc = reader.u32();
+    return laid;
   }
 
   /** docs/spec/fields/kinds.yaml, Composed */
@@ -151,52 +173,11 @@ export class Container {
     return last;
   }
 
-  static empty(this: void, kind: Kind, next: Next): Empty {
-    const content = new Fold(kind).content;
-    next.inc += 1;
-    const number = next.inc;
-    if (content === "keyed")
-      return {
-        router: new Router([]),
-        index: new Index(),
-        directory: Directory.empty(number),
-        slots: new Slots(number),
-      };
-    const router = new Router([{ inc: number, version: 0, chars: 0 }]);
-    if (content === "marks") {
-      next.inc += 1;
-      return {
-        router,
-        index: new Index(),
-        directory: new Directory(),
-        chunk: new Chunk(number, new Text()),
-        valued: Valued.empty(next.inc),
-        values: new MarkValues(next.inc),
-      };
-    }
-    if (!listed(content))
-      return {
-        router,
-        index: new Index(),
-        directory: new Directory(),
-        chunk: new Chunk(number, new Text()),
-      };
-    const [index, made] = listIndex([], BOUND, next, 0, new ItemId(Author.deployment(0), 0));
-    const [ids] = made;
-    return {
-      router,
-      index,
-      directory: new Directory(),
-      chunk: Chunk.list(number, new Text(), []),
-      ...(ids === undefined ? {} : { ids }),
-    };
-  }
-
   static shelved(
     this: void,
     content: Content,
     index: Index,
-    directory: Directory,
+    directory: Keyed,
     valued: Valued,
   ): Uint8Array | undefined {
     if (content === "text") return undefined;
@@ -496,7 +477,7 @@ export class Container {
     slots: readonly Slots[],
     router: Router,
     index: Index,
-    directory: Directory,
+    directory: Keyed,
     encoded: ReadonlyMap<Inc, Uint8Array>,
     values: readonly MarkValues[] = [],
     valued: Valued = this.valued,

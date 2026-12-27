@@ -8,9 +8,8 @@ import { Reader } from "../../lib/reader";
 import { DocumentSize } from "../../lib/size";
 import { Writer as Bytes } from "../../lib/writer";
 import { Chunk } from "../../sequence/chunk/codec";
-import { type Address, type Edited, Fold } from "../../sequence/chunk/fold";
+import { type Address, type Content, type Edited, Fold } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
-import { Valued } from "../../sequence/chunk/valued";
 import { type El, type Inc, OWN, type Run } from "../../sequence/chunk/key";
 import { Author } from "../../sequence/chunk/author";
 import { KeyMap } from "../../sequence/chunk/map";
@@ -29,7 +28,7 @@ import type { Kept, Moved } from "./applied";
 import { Asks, type Asked } from "./asks";
 import { Authors } from "./authors";
 import { Draft, type Folded, type Handed, type Refusal, TAGS, type Write } from "./draft";
-import { BOUND, Container, type Payload } from "./container";
+import { BOUND, Container, type Laid, type Payload } from "./container";
 import { Dictionary } from "./dictionary";
 import type { Id } from "../server";
 import { Engine, writeKind } from "../engine";
@@ -207,6 +206,7 @@ export class Field {
   readonly #maps = new KeyMaps();
   readonly #mapped = new Set<string>();
   readonly #parts = new Map<string, Part>();
+  readonly #empties = new Map<Content, Laid>();
   /** {@link Composed} */
   readonly #named = new Set<string>();
   /** {@link Composed} */
@@ -299,21 +299,27 @@ export class Field {
     if (part !== undefined) return part;
     const item = housed(address);
     if (item === undefined) throw new EmbeddedInvariantError("chunked: an address its field lacks");
+    const kind = new Fold(this.kind).at(item);
     const made = new Part(
       item,
-      Container.item(
-        new Fold(this.kind).at(item),
-        this.field,
-        this.store,
-        item,
-        this.control.floor,
-      ),
+      Container.item(kind, this.field, this.store, item, this.#emptied(kind)),
       new KeyMaps(),
       "unwritten",
     );
     this.#parts.set(named(item), made);
     if (this.#first === undefined) this.#born(made, version);
     return made;
+  }
+
+  /** {@link Floor} */
+  #emptied(kind: Kind): Laid {
+    const content = new Fold(kind).content;
+    const held = this.#empties.get(content);
+    if (held !== undefined) return held;
+    const [laid] = Container.laid(kind, [[]], { inc: this.control.floor ?? 0 });
+    if (laid === undefined) throw new EmbeddedInvariantError("chunked: an item laid unanswered");
+    this.#empties.set(content, laid);
+    return laid;
   }
 
   /** {@link Born} {@link Composed} */
@@ -589,35 +595,26 @@ export class Field {
         }),
       };
     }
+    const addresses = new Fold(kind).addresses;
+    const laid = Container.laid(kind, addresses, next);
     const bodies: Body[] = [];
     const nested: Nested[] = [];
     let root: State | undefined;
-    for (const address of new Fold(kind).addresses) {
-      const at = new Fold(kind).at(address);
-      const empty = Container.empty(at, next);
-      const directory = Container.shelved(
-        new Fold(at).content,
-        empty.index,
-        empty.directory,
-        empty.valued ?? new Valued(),
-      );
-      if (empty.values !== undefined)
-        bodies.push({ inc: empty.values.number, holding: "slots", chunk: empty.values.encode() });
-      if (empty.ids !== undefined)
-        bodies.push({ inc: empty.ids.number, holding: "ids", chunk: empty.ids.encode() });
-      if (empty.slots !== undefined)
-        bodies.push({ inc: empty.slots.number, holding: "slots", chunk: empty.slots.encode() });
-      const router = Field.router(empty.router);
+    for (const [at, address] of addresses.entries()) {
+      const each = laid[at];
+      if (each === undefined)
+        throw new EmbeddedInvariantError("chunked: an address laid unanswered");
+      const chunk = each.docs.find(({ holding }) => holding === "chunk");
+      bodies.push(...each.docs.filter(({ holding }) => holding !== "chunk"));
       if (address.length === 0) {
-        root = new State(router, directory, empty.chunk?.encode(), []);
+        root = new State(each.router, each.shelves, chunk?.chunk, []);
         continue;
       }
-      if (empty.chunk !== undefined)
-        bodies.push({ inc: empty.chunk.inc, holding: "chunk", chunk: empty.chunk.encode() });
+      if (chunk !== undefined) bodies.push(chunk);
       nested.push({
         address: [...address],
-        router,
-        ...(directory === undefined ? {} : { directory }),
+        router: each.router,
+        ...(each.shelves === undefined ? {} : { directory: each.shelves }),
       });
     }
     if (root === undefined) throw new EmbeddedInvariantError("chunked: a field with no root");

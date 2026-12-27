@@ -36,7 +36,8 @@ import { Chunk } from "../../packages/embedded/src/sequence/chunk/codec.ts";
 import { Dropped } from "../../packages/embedded/src/sequence/chunk/dropped.ts";
 import type { Edit } from "../../packages/embedded/src/sequence/chunk/edits.ts";
 import { Ids } from "../../packages/embedded/src/sequence/chunk/ids.ts";
-import { Index } from "../../packages/embedded/src/sequence/chunk/index.ts";
+import { Directory } from "../../packages/embedded/src/sequence/chunk/directory.ts";
+import { itemEdge, keyEdge } from "../../packages/embedded/src/sequence/chunk/index.ts";
 import { ItemId } from "../../packages/embedded/src/sequence/chunk/items.ts";
 import { OWN, type Run } from "../../packages/embedded/src/sequence/chunk/key.ts";
 import { KeyMap } from "../../packages/embedded/src/sequence/chunk/map.ts";
@@ -46,7 +47,6 @@ import type { Op } from "../../packages/embedded/src/sequence/chunk/op.ts";
 import { Rank } from "../../packages/embedded/src/sequence/chunk/rank.ts";
 import { Router } from "../../packages/embedded/src/sequence/chunk/router.ts";
 import { Seg } from "../../packages/embedded/src/sequence/chunk/seg.ts";
-import { Directory } from "../../packages/embedded/src/sequence/chunk/shelves.ts";
 import { Slots } from "../../packages/embedded/src/sequence/chunk/slots.ts";
 import { type Span, Text } from "../../packages/embedded/src/sequence/chunk/text.ts";
 import { Tie } from "../../packages/embedded/src/sequence/chunk/tie.ts";
@@ -178,8 +178,8 @@ class Chunks {
     const shelved = (content: Parameters<typeof Container.shelved>[0]) =>
       Container.shelved(
         content,
-        new Index([{ number: 41, first: Chunks.ID, ...shelf }]),
-        new Directory([{ number: 42, first: run(43, 3), ...shelf }]),
+        new Directory(itemEdge, [{ number: 41, first: Chunks.ID, ...shelf }]),
+        new Directory(keyEdge, [{ number: 42, first: run(43, 3), ...shelf }]),
         new Valued(44, [{ number: 45, first: 46, version: 47 }]),
       );
     const nested = (["list", "keyed", "marks"] as const).map((content) => {

@@ -28,10 +28,6 @@ export class Valued {
     readonly shelves: Shelf[] = [],
   ) {}
 
-  static empty(this: void, number: Inc): Valued {
-    return new Valued(0, [{ number, first: 1, version: 0 }]);
-  }
-
   find(id: number): Inc | undefined {
     const lo = point(this.shelves, (shelf) => shelf.first <= id);
     return this.shelves[Math.max(lo - 1, 0)]?.number;
