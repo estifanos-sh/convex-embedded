@@ -2,7 +2,8 @@
 //! device's action or mutation deletes a file, and returns or throws after: its URL asked later and
 //! the watch of its document answer `null` where the delete applied, and the file is left where it
 //! did not. A file a local function stores or is posted is the device's alone, through an emptying
-//! of the store. One `gate` line a case.
+//! of the store. A replicated mutation's delete of a local table's row is refused
+//! (docs/spec/runtime/dispatch.yaml, Reached). One `gate` line a case.
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use std::cell::RefCell;
@@ -26,6 +27,10 @@ const SHARE: Function = (CallKind::Mutation, "attachments:store");
 const MINT_SHARED: Function = (CallKind::Mutation, "vaults:generateUploadUrl");
 const ATTACH: Function = (CallKind::Mutation, "attachments:attach");
 const LINK: Function = (CallKind::Query, "attachments:link");
+const ROW: Function = (CallKind::Mutation, "local/shapes:insert");
+const POINT: Function = (CallKind::Query, "local/shapes:point");
+const DROPPED: Function = (CallKind::Mutation, "mistakes:dropped");
+const JOB: Function = (CallKind::Query, "mistakes:job");
 
 /// What a gate line found: whether it held, and what it saw.
 type Found = (bool, String);
@@ -377,6 +382,41 @@ fn device_alone(driven: &mut Driven, provider: u32) -> Result<Vec<(&'static str,
     Ok(found)
 }
 
+/// A replicated mutation's delete of a local table's row, called and, on a device that does not
+/// replicate, run as a job it scheduled: what each was answered, and the row after both.
+fn reached(driven: &mut Driven) -> Result<Found, String> {
+    // docs/spec/runtime/dispatch.yaml, Reached; docs/spec/mutations/scheduler.yaml, Unreplicated
+    driven.drive(vec![CoreInput::Jobs { local: false }])?;
+    let run = || ("run", Value::String("reach".into()));
+    let one = [
+        run(),
+        ("from", Value::Float64(0.0)),
+        ("count", Value::Float64(1.0)),
+        ("bytes", Value::Float64(8.0)),
+    ];
+    call(driven, ROW, one)?;
+    let point = |driven: &mut Driven| call(driven, POINT, [run(), ("n", Value::Float64(0.0))]);
+    let row = point(driven)?;
+    let id = row.get("_id").cloned().ok_or("no local row")?;
+    let deleted = call(driven, DROPPED, [("id", id.clone())]);
+    let job = call(
+        driven,
+        DROPPED,
+        [("id", id), ("scheduled", Value::Boolean(true))],
+    )?;
+    let state = call(driven, JOB, [("id", job)])?;
+    let left = point(driven)?;
+    let words = "Replicated functions cannot access non-replicated table shapeLocal.";
+    let called = deleted
+        .as_ref()
+        .is_err_and(|message| message.contains(&format!("EMBEDDED_UNSUPPORTED {words}")));
+    let failed = state.get("kind").and_then(Value::as_str) == Some("failed");
+    Ok((
+        called && failed && left == row,
+        format!("delete {deleted:?}, job {state:?}, row {left:?}"),
+    ))
+}
+
 const DELETES: [(&str, Function, Ends); 6] = [
     (
         "files: an action's delete stays applied where it returns after",
@@ -427,6 +467,12 @@ pub(super) fn run(args: &[String]) -> ExitCode {
                 )
             })
             .collect();
+        // A device of its own, which stops replicating.
+        let (mut jobs, _) = opened(pack, &Path::new(dir).join("reach"))?;
+        found.push((
+            "reach: a replicated mutation's delete of a local table's row is refused",
+            reached(&mut jobs).unwrap_or_else(|error| (false, error)),
+        ));
         // A store of its own, whose uploads are the case's alone.
         let (mut driven, provider) = opened(pack, &Path::new(dir).join("alone"))?;
         found.extend(device_alone(&mut driven, provider)?);

@@ -233,9 +233,7 @@ impl Session<'_, '_> {
             return Err(system_only());
         }
         let def = self.def(&table)?;
-        if matches!(change, Change::Rewrite(..)) {
-            self.view(&def)?;
-        }
+        self.view(&def)?;
         let local = match self.target(&table, &def, aim.row)? {
             Target::Filed(filing) => Ok(filing.into_id()),
             Target::Stray(minted) => Err(mismatch(method, &table, minted)),

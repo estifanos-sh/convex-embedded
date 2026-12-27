@@ -1,3 +1,4 @@
+import { makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/mistakes";
@@ -47,6 +48,24 @@ export const tried = replicated.mutation({
     await ctx.db.insert("reads", { run, n: at, body });
     return body;
   },
+});
+
+const later = makeFunctionReference<"mutation", { id: string }>("mistakes:dropped");
+
+/** The row `id` names deleted, or with `scheduled` a job that deletes it, answering the job's id. */
+export const dropped = replicated.mutation({
+  args: { id: v.string(), scheduled: v.optional(v.boolean()) },
+  handler: async (ctx, { id, scheduled }) => {
+    if (scheduled) return await ctx.scheduler.runAfter(0, later, { id });
+    await call(ctx, "db.delete", id);
+    return null;
+  },
+});
+
+/** The state of the scheduled job `id`. */
+export const job = replicated.query({
+  args: { id: v.id("_scheduled_functions") },
+  handler: async (ctx, { id }) => (await ctx.db.system.get(id))?.state ?? null,
 });
 
 export const experimental_reuseContext = true;
