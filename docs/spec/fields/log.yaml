@@ -135,30 +135,23 @@ Render:
 
 Snapshot:
   rule: >-
-    A push reads what it judges in its own transaction, once: its writer's admission, the contracts
+    A push reads what it judges in its own transaction: its writer's admission, the contracts
     document, and of each field held as chunks the control, its writer's dictionary entry, the folds
     kept past the version the record names and the bodies its ops reach. These reads join its read
     set, so two pushes that fold one field conflict and Convex runs the later again on what the
-    first left, as it runs two plain writes of one row (principles.Convex). It asks for the first two
-    and the heads together, a head only within the read room left (runtime/limits/transactions.yaml,
-    Ranged), and raises what a head's read failed with only once the record's partition or binding,
-    epoch and counter are judged, so a record its admission passed answers from its receipt whatever
-    became of its fields. An application row it
-    works from is the row as the transaction began: what the handler's own read of it found, or,
-    where the handler reads none, one read on the stale snapshot, uncharged, for the push's patch of
-    the row reads it in the transaction as plain Convex's does. Behind a record its push already ran
-    the row is as that record left it: its patch over the row already read, or, once the push wrote,
-    the row read again in the transaction (sync/push.yaml, Refused). A row the transaction wrote since (a
-    nested call's write, a revision's, a delete) is read again. A minted id costs one index read of
-    its `mints` block, never rewritten, so the read conflicts only with a block filed with its last
-    counter in the span the read covered (sync/push.yaml, Chained). A field held as a log is read on
-    the stale snapshot too. Such a read is outside the read set and stands only where that snapshot
-    is the transaction's own (runtime/meta.yaml, Stale); what it reads is read in the transaction
-    otherwise. A stamp or epoch that moved past what the record names rolls the call back whole
-    before its handler, for its device to send again after the reset (sync/reset.md), but for the
-    state's first stamp, whose epoch continues the state before it (sync/reset.md, Adopted).
-  from:
-    [mutations/commit/timestamps.Snapshot, mutations/commit/timestamps.Written, runtime/meta.Stale]
+    first left, as it runs two plain writes of one row (principles.Convex). A head is read only
+    within the read room left (runtime/limits/transactions.yaml, Ranged), after the record's
+    partition or binding, epoch and counter are judged, so a record its admission passed answers
+    from its receipt whatever became of its fields. An application row is read as the transaction
+    has it, so what a held field held before the handler wrote it is what that write read
+    (mutations/revisions.yaml, Displaced), and a row the transaction wrote since (a nested call's
+    write, a revision's, a delete) is read again. A minted id costs one index read of its `mints`
+    block, never rewritten, so the read conflicts only with a block filed with its last counter in
+    the span the read covered (sync/push.yaml, Chained). A stamp or epoch that moved past what the
+    record names rolls the push back whole, for its device to send again after the reset
+    (sync/reset.md), but for the state's first stamp, whose epoch continues the state before it
+    (sync/reset.md, Adopted).
+  from: [mutations/commit/timestamps.Snapshot, mutations/commit/timestamps.Written]
 
 Intervals:
   rule: >-
@@ -465,63 +458,27 @@ Born:
 
 Hold:
   rule: >-
-    A push appends or settles its record of a logged field, and folds its record of a field held as
-    chunks, pure or mixed, into the chunks and the row's value in its own transaction, logging no
-    row of it (Slice). It runs the record's handler in its own transaction
-    (mutations/replay.yaml, Transport): the handler's reads are the deployment's committed state,
-    so a mutation checks access again (principles.Authorization) and conflicts as Convex's run of
-    it would. It crosses into the component once, after the handler, as plain Convex's mutation
-    makes no crossing the application did not write: that crossing checks the record is its
-    writer's next counter in its transaction (sync/push.yaml, Behind), judges what the handler left
-    of each field it holds (Prepared), keeping what a merge would have given where another value
-    stands (mutations/revisions.yaml, Displaced), checks the audiences of its sealed writes
-    (fields/sealed.yaml, Rooted), files its admission, receipt, log rows and wake, and settles a
-    mixed record's rows inline; the component never calls back into the application, and the
-    crossing carries nothing of the run it does not judge: the run's plain writes and the rows it
-    inserted, removed fields of or deleted stay with the push, which writes them once the crossing
-    answers that it filed the run, save that a row it may keep a revision of crosses whole. Before the handler the push reads the caller's session once,
-    which answers every later matching read of that session in the push
-    (sync/auth/partitions.yaml, Principal), the handler's own too, any other call going to the
-    auth component as plain Convex's does, and binds the ids the record names to their lineages
-    and its roots once, and reads each row it hands the crossing (Snapshot), so none holds the run's
-    writes. The push commits a run only with its record filed applied. The crossing judges every
-    other record: `reseal` (sync/keys.yaml, Resealed), refused (its audit's error, an id it
-    may not file (fields/ids.yaml, Prefix), or a limit the crossing met), or what its admission row
-    answers (the record already filed or reclaimed, or its caller not the identity its replica is
-    bound to (mutations/admission.yaml, Bound)). A crossing that wrote nothing answers its
-    judgment as a value, and one that wrote throws it to undo its writes,
-    for Convex runs the next call in the context of one that returned and builds it again after
-    one that threw (convex-backend `crates/isolate/src/environment/udf/mod.rs`). The push then
-    fails the call with that judgment (sync/push.yaml, Refused), crossing no second time. A
-    transaction runs a record's handler once at most. A record
-    is pure when all it writes is ops into the collaborative fields of one row, and mixed otherwise:
-    a plain column, a field of another row, an insert, a delete, a schedule or a file. A pure
-    record's push adds to each logged field it wrote only a log row (its ops keyed on the device's
-    view, its writer, counter and seed, the view's frontier, its growth and any correction,
-    Prepared), and of the component besides only its writer's admission and receipt and its row's
-    wake (Settled); it reads as Snapshot says and renders nothing, so two pure pushes into one field
-    write disjoint documents and meet only where their handlers read a row a settle renders, as
-    plain Convex's writes of it would meet them (sync/push.yaml, Clean). A mixed record's push
-    settles each row it writes inline, after the handler, with the
-    settle's own fold and render, one engine with two callers (Settled): it adopts a write outside
-    the log first, judged against the row as it stood before the handler (Adopted), folds every
-    unfolded row of the row in log order, refusing a pure row there as a settle does, folds its own
-    record last and renders the row. Where its record does not fit the row, a premise of it fails
-    (Prepared), or its own fold passes Convex's limits, its call fails, the handler's writes and
-    the inline settle roll back together, and the record is refused (sync/push.yaml, Refused). No record waits for the row's settle: its push files it,
-    applied or refused, whatever the row's log holds. So no settle meets a mixed record, none of its
-    writes stands without the rest, and a concurrent plain write or a second mixed record meets the
-    row already holding it: the live row never passes Convex's bound. It reads and writes the row's control as a settle does, so it
-    conflicts with a settle or another mixed push of the row as two plain writes of the row
-    conflict. It reads the row as it stood before the handler from the push's snapshot (Snapshot),
-    with the handler's writes, and writes it once after the handler: the run's write of its plain
-    columns, the inline settle's render, versions and units and the handler's seated values are one
-    write, which is its one read of the row. Only a settle or an inline settle (a mixed push's or a
-    hosted run's) writes a field's state or the row's collaborative columns, and a pure push appends
-    its one log row and writes nothing else of the row (`pure_appends`, `field_writers`). So a pure
-    push spends its handler's work and its record's ops, never the rows other writers logged, and a
-    mixed one what plain Convex's write of the row spends and the fold of the rows the row's next
-    settle would fold.
+    A push runs its record's handler in its own transaction (mutations/replay.yaml, Transport), so
+    the handler reads the deployment's committed state, checks access again
+    (principles.Authorization) and conflicts as Convex's run of it would. It crosses into the
+    component once, after the handler: that crossing checks the record is its writer's next counter
+    (sync/push.yaml, Behind), judges what the handler left of each field it holds (Prepared),
+    keeping what a merge would have given where another value stands (mutations/revisions.yaml,
+    Displaced), folds it into the field's chunks, checks the audiences of its sealed writes
+    (fields/sealed.yaml, Rooted) and files its admission and receipt, and never calls back into the
+    application. The push writes the run's plain columns and rows as the handler makes them, and a
+    folded field's value and version from the crossing's answer. It binds the ids its arguments
+    name before the handler and the record's other ids after it, and reads the caller's session
+    once, which answers every later matching read of that session in the push
+    (sync/auth/partitions.yaml, Principal), the handler's own too, any other call going to the auth
+    component as plain Convex's does. It commits a run only with its record filed applied. The
+    crossing judges every other record: `reseal` (sync/keys.yaml, Resealed), `rekey` (Reseeded;
+    sync/keys.yaml, Told), refused (its audit's error, an id it may not file (fields/ids.yaml,
+    Prefix), a field it cannot fold, or a limit it met), or what its admission row answers (the record already filed or reclaimed, or its caller
+    not the identity its replica is bound to (mutations/admission.yaml, Bound)). It throws that
+    judgment, so what it and the handler wrote roll back together, and the push fails the call with
+    it (sync/push.yaml, Refused), crossing no second time. A transaction runs a record's handler
+    once at most.
   from:
     [
       Snapshot,
