@@ -5,8 +5,9 @@ Convex:
     A replay, hosted replicated mutation or replicated query that would cross a Convex limit
     (documents scanned, data read, index ranges read, documents or data written) is refused
     `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text before Convex fails it untyped,
-    whether the handler or the compile and placement after it cross it; a hosted mutation counts
-    its whole transaction, and no other bound binds.
+    whether the handler or the compile and placement after it cross it, but at a mutation's nested
+    call, which ends as Convex ends it (Guarded); a hosted mutation counts its whole transaction,
+    and no other bound binds.
   from: [principles.Convex, errors/codes.Inadmissible]
   source:
     - name: Convex limits
@@ -215,9 +216,9 @@ Replay:
 
 Guarded:
   rule: >-
-    Every nested call of a replicated run, the handler's and the run's own crossings of the
-    component alike (Overhead), its first of a module and each later one, through the one guard
-    its context passes every call through, starts only
+    Every nested call of a replicated query's run, and of a device's run of a record or a page, the
+    handler's and the run's own crossings of the component alike (Overhead), its first of a module
+    and each later one, through the one guard its context passes every call through, starts only
     while the transaction holds back the reads loading its module (runtime/meta.yaml, Nested: 2
     the transaction's first nested call reads, and 1 a module the transaction has not loaded, the
     caller's own loaded, its module named as Convex runs it, a transport's its own, and a module
@@ -228,8 +229,8 @@ Guarded:
     call dispatched or answer learned adds to, read once however many calls start together) and past them the context reads of the module it reaches, as the build
     counted them, or a call's load (`callIndexRanges`) where the build counted none, else it is
     refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, which a handler can catch, since a call
-    crossing a
-    limit as its context's reads apply fails the transaction uncatchably; it holds them back from
+    crossing a limit as its context's reads apply can fail the transaction uncatchably; it holds
+    them back from
     the room the transaction has left past what the calls it started hold that the metrics it read
     do not yet show, checked, held and its module marked loaded in one step, so calls started
     together never each pass against the one room; Convex charges a nested call whole before it
@@ -257,15 +258,16 @@ Guarded:
     module or of the push endpoint, is no pack the device opens.
     A call the handler makes counts the transaction as the handler reads its metrics, each read on
     the snapshot spent as the read it stands for (fields/log.yaml, Snapshot), so where a push read
-    `B` changes no outcome the handler sees, and that check covers the module the call reaches (a
-    replicated mutation's transport); a call the deployment makes of its component counts it
-    as Convex does, at each call, but the one call a handler's check covered. The device checks the
+    `B` changes no outcome the handler sees. The device checks the
     same at each nested call of its run of a record, a dry run's too, and of a page, beside what the
-    replay is predicted to spend, a call handed `transactionLimits` inside them as the deployment
-    checks it, its load spent before them and its context within them (runtime/meta.yaml, Nested), and checks the deployment's own calls it predicts (a lookup, a
+    replay is predicted to spend, a call handed `transactionLimits` inside them as Convex charges
+    it, its load spent before them and its context within them (runtime/meta.yaml, Nested), and checks the deployment's own calls it predicts (a lookup, a
     collection pass) at each; the replay's settle after the handler starts on what the push holds
     back for it (Replay); a run with no record, a job a device that does
-    not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none.
+    not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none. A replicated
+    mutation's run on the deployment checks none either: a nested call near the limit ends as Convex
+    ends it, which a handler cannot count on catching, and a push that fails so goes as any that
+    fails untyped (sync/push.yaml, Resent).
   from: [Convex, Predicted, principles.Deterministic]
   source:
     - name: convex-backend TransactionReadSet::merge
@@ -298,11 +300,11 @@ Overhead:
     each audience row it names, once a run, and each filed value's envelope (fields/sealed.yaml,
     Rooted). It is the cost of the handler's own writes, as an index entry is a
     write's, so a run whose writes cannot commit with it is refused `EMBEDDED_INADMISSIBLE`
-    `limitExceeded` with Convex's text as the crossing that cannot start would start (Guarded),
-    writing nothing. Its backlog, each collection pass's steps and each settle a logged write wakes
-    (fields/log.yaml, Settled), runs after the run in bounded steps of its own and never refuses it
+    `limitExceeded` with Convex's text, writing nothing. Its backlog, each collection pass's steps
+    and each settle a logged write wakes (fields/log.yaml, Settled), runs after the run in bounded
+    steps of its own and never refuses it
     (principles.OnePath). The cost is measured, never a limit of its own (principles.Cost).
-  from: [Convex, Guarded, principles.Cost, principles.OnePath]
+  from: [Convex, principles.Cost, principles.OnePath]
 
 Started:
   rule: >-
@@ -314,10 +316,8 @@ Started:
     and what it reads, an index range and a `mints` block for each id it looks up (32 hosted ids,
     besides two copies of its table's name) (fields/lineage.yaml,
     Shared). The record's call is handed what the transaction has left past the settling cost once
-    the lookup ran, so no later step spends what the lookup took. Every nested call starts only
-    while a call's load is free (Guarded) and a crossing within a handler is refused typed, so no
-    call crosses a limit as its modules load, which fails the transaction uncatchably; a record that
-    cannot start is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` on its receipt and archived
+    the lookup ran, so no later step spends what the lookup took. A record that cannot start is
+    refused `EMBEDDED_INADMISSIBLE` `limitExceeded` on its receipt and archived
     (sync/push.yaml, Refused). A record naming a field of a row whose minted id is not of the
     field's replicated table is refused `EMBEDDED_REJECTED` before any lookup. A device's run of a
     mutation it will push holds no gate of its own: its prediction of a record's fields (Predicted)
@@ -326,7 +326,7 @@ Started:
     call was handed still holds the crossing's load. A limit Embedded's own work meets after a
     handler returned is refused `limitExceeded`, as one the handler meets is, never
     `EMBEDDED_REJECTED` as the handler's own throw.
-  from: [Convex, Guarded, Predicted, sync/push.Batch, principles.NoLoss]
+  from: [Convex, Predicted, sync/push.Batch, principles.NoLoss]
   source:
     - name: convex-backend run_udf
       what: a nested call's error before its handler upgraded to a system error

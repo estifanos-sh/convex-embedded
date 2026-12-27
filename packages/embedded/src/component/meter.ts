@@ -45,14 +45,6 @@ export const readValidator = () =>
   });
 export type Read = Infer<ReturnType<typeof readValidator>>;
 
-/** {@link System} */
-export interface Opened {
-  count: number;
-  state: { kind: "open" } | { kind: "failed"; error: unknown };
-  /** {@link Guarded} */
-  covered?: Set<string>;
-}
-
 /** {@link Line} */
 export const WARNING = 0.8;
 
@@ -344,30 +336,10 @@ export class Meter {
   }
 
   /** {@link Guarded}, {@link Uncharged} */
-  static guard(
-    this: void,
-    ctx: Ctx,
-    loaded: Loaded,
-    opened?: Opened,
-    settles?: readonly unknown[],
-  ): Ctx;
-  static guard(
-    this: void,
-    ctx: Reader,
-    loaded: Loaded,
-    opened?: Opened,
-    settles?: readonly unknown[],
-  ): Reader;
-  static guard(
-    this: void,
-    ctx: Ctx | Reader,
-    loaded: Loaded,
-    opened?: Opened,
-    settles: readonly unknown[] = [],
-  ): Ctx | Reader {
+  static guard(this: void, ctx: Ctx, loaded: Loaded): Ctx;
+  static guard(this: void, ctx: Reader, loaded: Loaded): Reader;
+  static guard(this: void, ctx: Ctx | Reader, loaded: Loaded): Ctx | Reader {
     const meter = new Meter(ctx);
-    const covered = opened === undefined ? new Set<string>() : (opened.covered ??= new Set());
-    const free = new Set(settles.map((reference) => Meter.#path(reference)));
     const runQuery = async <
       Query extends
         | FunctionReference<"query", "public" | "internal">
@@ -379,8 +351,8 @@ export class Meter {
       const held =
         Reflect.get(Object(args[1]), "useStaleSnapshot") === true
           ? undefined
-          : await meter.#call(loaded, covered, free, query);
-      return await meter.#dispatch(held, opened, async () => await ctx.runQuery(query, ...args));
+          : await meter.#call(loaded, query);
+      return await meter.#dispatch(held, async () => await ctx.runQuery(query, ...args));
     };
     if (!("runMutation" in ctx)) return loaded.on({ ...ctx, runQuery });
     const runMutation = async <
@@ -391,34 +363,18 @@ export class Meter {
       mutation: Mutation,
       ...args: ArgsAndOptions<Mutation, { transactionLimits?: TransactionLimits }>
     ): Promise<FunctionReturnType<Mutation>> => {
-      const held = await meter.#call(loaded, covered, free, mutation);
-      return await meter.#dispatch(
-        held,
-        opened,
-        async () => await ctx.runMutation(mutation, ...args),
-      );
+      const held = await meter.#call(loaded, mutation);
+      return await meter.#dispatch(held, async () => await ctx.runMutation(mutation, ...args));
     };
     return loaded.on({ ...ctx, runQuery, runMutation });
   }
 
-  /** {@link System} */
-  static #open(this: void, opened: Opened | undefined): void {
-    if (opened !== undefined) opened.count += 1;
-  }
-
   /** {@link Guarded} */
-  async #call(
-    loaded: Loaded,
-    covered: Set<string>,
-    free: ReadonlySet<string>,
-    called: unknown,
-  ): Promise<Partial<Usage> | undefined> {
-    const checked = !covered.delete(Meter.module(called)) && !free.has(Meter.#path(called));
+  async #call(loaded: Loaded, called: unknown): Promise<Partial<Usage> | undefined> {
     const shown = this.#dispatched.length - 1;
-    const metrics = checked ? await this.ctx.meta.getTransactionMetrics() : undefined;
+    const metrics = await this.ctx.meta.getTransactionMetrics();
     let held: Partial<Usage> | undefined;
     await loaded.admit(called, (reserve) => {
-      if (metrics === undefined) return;
       const unshown = Meter.plus(this.#admitted, Meter.#negated(this.#dispatched[shown] ?? {}));
       Meter.held(Meter.less(metrics, unshown), reserve);
       held = reserve;
@@ -428,12 +384,7 @@ export class Meter {
   }
 
   /** {@link Guarded} */
-  async #dispatch<T>(
-    held: Partial<Usage> | undefined,
-    opened: Opened | undefined,
-    call: () => Promise<T>,
-  ): Promise<T> {
-    Meter.#open(opened);
+  async #dispatch<T>(held: Partial<Usage> | undefined, call: () => Promise<T>): Promise<T> {
     const answer = call();
     if (held !== undefined) this.#dispatched.push(Meter.plus(this.#dispatched.at(-1) ?? {}, held));
     return await answer;
@@ -441,11 +392,6 @@ export class Meter {
 
   static #negated(this: void, usage: Partial<Usage>): Partial<Usage> {
     return Object.fromEntries(Limit.METRICS.map((metric) => [metric, -(usage[metric] ?? 0)]));
-  }
-
-  static #path(this: void, reference: unknown): string {
-    const { name, reference: path, functionHandle } = getFunctionAddress(reference);
-    return (typeof name === "string" ? name : undefined) ?? path ?? functionHandle ?? "";
   }
 
   /** {@link Guarded} */
