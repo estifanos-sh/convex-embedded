@@ -47,7 +47,7 @@ Machines:
 Boundary:
   rule: >-
     A subsystem owns its state alone: its fields are private, and another subsystem hands it an
-    input and receives an effect or a value, never a borrow of its state or a flag to set. A fact is
+    input and receives an effect or a value, never its fields or a flag to set. A fact is
     checked once, where it enters, and its type carries the result, so no inner layer checks it
     again. What only one subsystem uses is not public.
   from: [Machines, Decoders]
