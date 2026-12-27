@@ -12,7 +12,6 @@ use crate::disclosure::Disclosure;
 use crate::native::Natives;
 use crate::port::{Kind, Now, RunId};
 use crate::region;
-use crate::spelling::Speller;
 use crate::value::{Context, Held, Module, Slot, pinned};
 
 /// docs/spec/runtime/engine.yaml, Entered
@@ -119,15 +118,10 @@ pub(super) struct Loaded {
 
 /// docs/spec/runtime/engine.yaml, Warm, Clock, Returned
 pub(super) struct Realm {
-    pub(super) intrinsics: Option<Rc<Intrinsics>>,
+    /// docs/spec/runtime/engine.yaml, Clock
+    pub(super) date: Option<Held<'static>>,
     pub(super) script: Option<Script>,
     pub(super) names: FxHashMap<Box<str>, Held<'static>>,
-}
-
-/// docs/spec/runtime/engine.yaml, Clock, Returned
-pub(super) struct Intrinsics {
-    pub(super) speller: Speller,
-    pub(super) date: Held<'static>,
 }
 
 /// docs/spec/runtime/engine.yaml, Warm
@@ -225,7 +219,7 @@ impl State {
                 pack,
             },
             realm: Realm {
-                intrinsics: None,
+                date: None,
                 script: None,
                 names: FxHashMap::default(),
             },
@@ -472,7 +466,7 @@ impl State {
         segment.meter.ended = None;
         *builder = Builder::default();
         disclosure.close();
-        realm.intrinsics = None;
+        realm.date = None;
         realm.script = None;
         realm.names.clear();
         runs.close();

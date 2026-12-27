@@ -44,10 +44,11 @@ pub(crate) struct Speller {
 }
 
 /// docs/spec/runtime/engine.yaml, Returned
-pub(crate) struct Extracted<'c> {
+pub(crate) struct Read<'c> {
     pub(crate) name: String,
-    pub(crate) message: Held<'c>,
-    pub(crate) text: String,
+    pub(crate) message: String,
+    /// docs/spec/errors/codes.yaml, Rethrown
+    pub(crate) carrier: Held<'c>,
     pub(crate) stack: String,
     pub(crate) data: Held<'c>,
 }
@@ -97,19 +98,37 @@ impl Speller {
     }
 
     /// docs/spec/runtime/engine.yaml, Returned
-    pub(crate) fn extracted<'c>(
+    pub(crate) fn read<'c>(
         &self,
         ctx: &'c Context,
         thrown: &Held<'c>,
         decoded: &Held<'_>,
         built: bool,
-    ) -> Option<Extracted<'c>> {
+    ) -> Read<'c> {
+        self.extracted(ctx, thrown, decoded, built)
+            .unwrap_or_else(|| Read {
+                name: String::new(),
+                message: self.described(ctx, thrown),
+                carrier: ctx.undefined(),
+                stack: String::new(),
+                data: ctx.undefined(),
+            })
+    }
+
+    /// docs/spec/runtime/engine.yaml, Returned
+    fn extracted<'c>(
+        &self,
+        ctx: &'c Context,
+        thrown: &Held<'c>,
+        decoded: &Held<'_>,
+        built: bool,
+    ) -> Option<Read<'c>> {
         if !self.erroneous(thrown) {
             return None;
         }
-        let name = read(&thrown.property(c"name"), "Error");
-        let message = thrown.property(c"message");
-        let text = read(&message, "");
+        let name = texted_or(&thrown.property(c"name"), "Error");
+        let carrier = thrown.property(c"message");
+        let message = texted_or(&carrier, "");
         let stack = thrown.property(c"stack");
         if !stack.is_string() && !built {
             return None;
@@ -145,10 +164,10 @@ impl Speller {
         } else {
             ctx.undefined()
         };
-        Some(Extracted {
+        Some(Read {
             name,
             message,
-            text,
+            carrier,
             stack,
             data,
         })
@@ -158,7 +177,7 @@ impl Speller {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    pub(crate) fn described(&self, ctx: &Context, thrown: &Held<'_>) -> String {
+    fn described(&self, ctx: &Context, thrown: &Held<'_>) -> String {
         let Ok(receiver) = unproxied(thrown) else {
             ctx.swallow();
             return "null".to_owned();
@@ -257,7 +276,7 @@ impl Speller {
 }
 
 /// docs/spec/runtime/engine.yaml, Returned
-fn read(value: &Held<'_>, absent: &str) -> String {
+fn texted_or(value: &Held<'_>, absent: &str) -> String {
     (!value.is_undefined() && !value.is_symbol())
         .then(|| value.text())
         .flatten()

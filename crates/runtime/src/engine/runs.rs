@@ -281,12 +281,12 @@ impl Runs {
         run: RunId,
         thrown: &Held<'_>,
         current: Option<&str>,
-        carrier: Option<&Held<'_>>,
+        carrier: &Held<'_>,
     ) -> Option<Coded> {
         let record = self.records.get_mut(&run)?;
         let at = record.coded.iter().position(|coded| {
             let same = |current: &str| current == &*coded.code;
-            carrier.is_some_and(|carrier| coded.carried_by(carrier)) && current.is_none_or(same)
+            coded.carried_by(carrier) && current.is_none_or(same)
                 || current.is_some_and(same) && coded.error.strict_equals(thrown)
         })?;
         Some(record.coded.swap_remove(at))
@@ -306,11 +306,4 @@ pub(super) enum Verdict {
     Threw(Held<'static>),
     Cut(Failed),
     Stalled,
-}
-
-/// docs/spec/errors/codes.yaml, Forged
-pub(super) enum Origin {
-    Carried(Coded),
-    Forged,
-    Thrown,
 }

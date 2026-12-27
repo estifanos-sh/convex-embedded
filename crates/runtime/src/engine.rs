@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use ::pack::Pack;
 
-use self::runs::{Awaited, Origin, Unsettled, Verdict};
-use self::state::{Intrinsics, Meter, Script, Segment, World};
+use self::runs::{Awaited, Unsettled, Verdict};
+use self::state::{Meter, Script, Segment, World};
 use crate::ScriptError;
 use crate::budget;
 use crate::disclosure::{self, Disclosure};
@@ -29,6 +29,8 @@ const NEVER: &str = "Returned promise will never resolve";
 /// docs/spec/runtime/engine.yaml, Warm, Port, Clock
 pub struct Engine {
     ctx: &'static Context,
+    /// docs/spec/runtime/engine.yaml, Returned, Freed
+    speller: Speller,
     /// docs/spec/runtime/engine.yaml, Freed
     vm: Vm,
     state: Leaked<State>,
@@ -80,6 +82,7 @@ impl Engine {
         };
         let mut engine = Self {
             ctx,
+            speller: Speller::open(ctx, &ctx.global()),
             vm,
             state,
             heap,
@@ -109,7 +112,6 @@ impl Engine {
         // docs/spec/runtime/engine.yaml, Clock
         let random = native::object(ctx, c"math")?.property(c"random");
         global.property(c"Math").set(c"random", random);
-        let speller = Speller::open(ctx, &global);
         let original = global.property(c"Date");
         let frozen = ctx.date_function()?;
         let prototype = original.property(c"prototype");
@@ -120,10 +122,7 @@ impl Engine {
         }
         frozen.define(c"now", native::object(ctx, c"date")?.property(c"now"));
         global.set(c"Date", frozen);
-        ctx.state().realm.intrinsics = Some(Rc::new(Intrinsics {
-            speller,
-            date: original,
-        }));
+        ctx.state().realm.date = Some(original);
         Ok(())
     }
 
@@ -498,39 +497,21 @@ impl Engine {
         // docs/spec/errors/codes.yaml, Forged
         let built = ctx.state().runs.built(run, thrown);
         let decoded = scripted(ctx, |script| &script.decoded);
-        let intrinsics = ctx.state().realm.intrinsics.clone();
-        let extracted = intrinsics
-            .as_deref()
-            .and_then(|own| own.speller.extracted(ctx, thrown, &decoded, built));
-        let described = match (&intrinsics, &extracted) {
-            (Some(own), None) => Some(own.speller.described(ctx, thrown)),
-            _ => None,
-        };
-        let held = extracted
-            .as_ref()
-            .map_or_else(|| ctx.undefined(), |read| read.data.dup());
+        let read = self.speller.read(ctx, thrown, &decoded, built);
         // docs/spec/errors/codes.yaml, Typed
-        let code = held.property(c"code");
+        let code = read.data.property(c"code");
         let text = code.lent_string();
         let current = text.as_ref().map(Text::str);
-        // docs/spec/errors/codes.yaml, Rethrown
-        let carrier = extracted.as_ref().map(|read| &read.message);
         // docs/spec/errors/codes.yaml, Forged
-        let coded = ctx.state().runs.carried(run, thrown, current, carrier);
+        let coded = ctx
+            .state()
+            .runs
+            .carried(run, thrown, current, &read.carrier);
         let forged = current.is_some_and(|current| current.starts_with("EMBEDDED_"));
-        let origin = match (coded, forged) {
-            (Some(coded), _) => Origin::Carried(coded),
-            (None, true) => Origin::Forged,
-            (None, false) => Origin::Thrown,
-        };
-        let (coded, name, kept) = match &origin {
-            Origin::Carried(coded) => (Some(coded), &*coded.name, held.property(c"data")),
-            Origin::Forged => (None, "Error", ctx.undefined()),
-            Origin::Thrown => (
-                None,
-                extracted.as_ref().map_or_default(|read| read.name.as_str()),
-                held.dup(),
-            ),
+        let (coded, name, kept) = match (&coded, forged) {
+            (Some(coded), _) => (Some(coded), &*coded.name, read.data.property(c"data")),
+            (None, true) => (None, "Error", ctx.undefined()),
+            (None, false) => (None, read.name.as_str(), read.data.dup()),
         };
         let data = if kept.is_undefined() {
             None
@@ -543,13 +524,8 @@ impl Engine {
                 code: coded.map(|coded| &*coded.code),
                 refusal: coded.and_then(|coded| coded.refusal.as_deref()),
                 name,
-                message: described
-                    .as_deref()
-                    .or_else(|| extracted.as_ref().map(|read| read.text.as_str()))
-                    .unwrap_or_default(),
-                stack: extracted
-                    .as_ref()
-                    .map_or_default(|read| read.stack.as_str()),
+                message: &read.message,
+                stack: &read.stack,
                 data: data.as_deref(),
             }),
         );
@@ -714,7 +690,7 @@ pub(crate) fn date<'c>(
 ) -> Result<Held<'c>, Thrown> {
     let state = ctx.state();
     let now = ctx.number(state.wall());
-    let Some(original) = state.realm.intrinsics.as_ref().map(|own| own.date.dup()) else {
+    let Some(original) = state.realm.date.as_ref().map(Held::dup) else {
         return Ok(ctx.undefined());
     };
     if new_target.is_undefined() {
