@@ -603,20 +603,38 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     const current = await this.#current(table, id);
     if (current === null) return await this.#db.patch(table, id, value);
     const checks = await this.audiences.checks(table, value, current);
-    this.#collaborate(table, id, value, current, false);
-    const next: GenericDocument = { ...current };
-    for (const [field, held] of Object.entries(value))
-      if (held === undefined) delete next[field];
-      else next[field] = held;
-    const owes =
-      Object.keys(value).some((field) => this.#held.has(table, id, field)) &&
-      !this.#queried.has(table) &&
-      this.#admits(table, value, next);
-    await this.#write(table, id, current, next, Object.keys(value), checks, async (embedded) => {
-      const patch = embedded === null ? value : { ...value, ...embedded };
-      if (owes) this.#owed = { table, id, patch };
-      else await this.#db.patch(table, id, patch);
+    await this.#landing(table, id, async () => {
+      this.#collaborate(table, id, value, current, false);
+      const next: GenericDocument = { ...current };
+      for (const [field, held] of Object.entries(value))
+        if (held === undefined) delete next[field];
+        else next[field] = held;
+      const owes =
+        Object.keys(value).some((field) => this.#held.has(table, id, field)) &&
+        !this.#queried.has(table) &&
+        this.#admits(table, value, next);
+      await this.#write(table, id, current, next, Object.keys(value), checks, async (embedded) => {
+        const patch = embedded === null ? value : { ...value, ...embedded };
+        if (owes) this.#owed = { table, id, patch };
+        else await this.#db.patch(table, id, patch);
+      });
     });
+  }
+
+  /** docs/spec/runtime/limits/fields.yaml, Fits: a refused write lands none of its held edits */
+  async #landing(table: string, id: string, write: () => Promise<void>): Promise<void> {
+    const fields = this.installation.mergeFields.get(table)?.keys() ?? [];
+    const held = Array.from(fields, (field) => [field, this.#held.get(table, id, field)] as const);
+    const typed = this.typed.length;
+    try {
+      await write();
+    } catch (error) {
+      for (const [field, prior] of held)
+        if (prior === undefined) this.#held.delete(table, id, field);
+        else this.#held.set(table, id, field, prior);
+      this.typed.length = typed;
+      throw error;
+    }
   }
 
   /** docs/spec/principles.yaml, Convex; a patch Convex would refuse is made where it throws */
@@ -663,17 +681,19 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     const current = await this.#current(table, id);
     if (current === null) return await this.#db.replace(table, id, value);
     const checks = await this.audiences.checks(table, value, null);
-    this.#collaborate(table, id, value, current, true);
-    const next: GenericDocument = {
-      ...value,
-      _id: current._id,
-      _creationTime: current._creationTime,
-    };
-    if (current[EMBEDDED] !== undefined) next[EMBEDDED] = current[EMBEDDED];
-    this.audiences.undefer(table, id);
-    await this.#write(table, id, current, next, undefined, checks, async (embedded) => {
-      const kept = current[EMBEDDED] === undefined ? {} : { [EMBEDDED]: current[EMBEDDED] };
-      await this.#db.replace(table, id, { ...value, ...kept, ...embedded });
+    await this.#landing(table, id, async () => {
+      this.#collaborate(table, id, value, current, true);
+      const next: GenericDocument = {
+        ...value,
+        _id: current._id,
+        _creationTime: current._creationTime,
+      };
+      if (current[EMBEDDED] !== undefined) next[EMBEDDED] = current[EMBEDDED];
+      await this.#write(table, id, current, next, undefined, checks, async (embedded) => {
+        const kept = current[EMBEDDED] === undefined ? {} : { [EMBEDDED]: current[EMBEDDED] };
+        await this.#db.replace(table, id, { ...value, ...kept, ...embedded });
+        this.audiences.undefer(table, id);
+      });
     });
   }
 
