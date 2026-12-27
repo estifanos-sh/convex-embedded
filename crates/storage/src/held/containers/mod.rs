@@ -1337,9 +1337,9 @@ impl Containers {
             held.address = address;
             self.unsaved_shapes.insert(at);
         }
-        let readdress = |record: &mut Rc<Draft>| {
+        let readdress = |edits: &mut [Edited]| {
             let mut changed = false;
-            for edited in &mut Rc::make_mut(record).edits {
+            for edited in edits {
                 if let Some(address) = readdressed(&edited.address, from, to) {
                     edited.address = address;
                     changed = true;
@@ -1347,13 +1347,18 @@ impl Containers {
             }
             changed
         };
+        for record in self.records.values_mut().chain(self.foreign.values_mut()) {
+            if readdress(&mut record.edits) {
+                self.unsaved_records.push(record.dot());
+            }
+        }
         for record in &mut self.landed {
-            readdress(record);
+            readdress(&mut Rc::make_mut(record).edits);
         }
         for (sequence, landing) in &mut self.retained {
             let mut changed = false;
             for record in &mut landing.folded {
-                changed |= readdress(record);
+                changed |= readdress(&mut Rc::make_mut(record).edits);
             }
             if changed {
                 self.unsaved_landings.insert(*sequence);

@@ -2498,6 +2498,7 @@ fn retired() -> bool {
         && deferred()
         && readmitted()
         && left()
+        && inside()
         && readmissions()
         && reversed()
         && text()
@@ -3148,6 +3149,110 @@ enum Reached {
     Both,
 }
 
+/// The room order of a co-member's first record.
+fn roomed() -> storage::held::Roomed {
+    let rank = sequence::room::Rank {
+        era: sequence::room::Era {
+            successions: 0,
+            removals: 0,
+        },
+        depth: 1,
+        author: sequence::room::Author {
+            account: 2,
+            device: 1,
+        },
+        turn: 1,
+        op: 0,
+    };
+    (sequence::chunk::rank::Rank::roomed(NAME), rank)
+}
+
+/// docs/spec/sync/peers.yaml, Indexed: a field holding a write inside an item a co-member's placed
+/// record made still takes a write once it learns that co-member's index.
+fn inside() -> bool {
+    match written_inside() {
+        Ok(()) => true,
+        Err(error) => {
+            println!("retired inside: RED {error}");
+            false
+        }
+    }
+}
+
+fn written_inside() -> Out<()> {
+    let kind = sequence::Kind::List(Box::new(sequence::Kind::Map(vec![(
+        "cells".to_owned(),
+        sequence::Kind::List(Box::new(sequence::Kind::Value)),
+    )])));
+    let cells = |cells: &[&str]| {
+        Value::Array(
+            cells
+                .iter()
+                .map(|cell| Value::String((*cell).to_owned()))
+                .collect(),
+        )
+    };
+    let writes = |field: &mut Field, value: &Value| -> Out<i64> {
+        let version = field.sequence();
+        field
+            .write(
+                value,
+                (version, false),
+                (0, Mutation::default()),
+                &mut || Ok(true),
+            )
+            .map_err(held)?
+            .ok_or_else(|| "a write made no record".to_owned())
+    };
+    let recelled = |field: &mut Field, to: &[&str]| -> Out<i64> {
+        let Value::Array(mut items) = field.read().map_err(held)? else {
+            return Err("the field reads no list".to_owned());
+        };
+        let Some(Value::Object(item)) = items.first_mut() else {
+            return Err("the field reads no item".to_owned());
+        };
+        item.insert("cells", cells(to));
+        writes(field, &Value::Array(items))
+    };
+    let author = Writer::replica("twin inside author");
+    let empty = Value::Array(Vec::new());
+    let mut theirs = Field::seed(&kind, Some(&empty)).map_err(held)?;
+    theirs.write_as(author).map_err(held)?;
+    let added = Value::Array(vec![Value::Object(value::Object::from([(
+        "cells".to_owned(),
+        cells(&["a"]),
+    )]))]);
+    let counter = writes(&mut theirs, &added)?;
+    let framed = theirs
+        .framed(counter)
+        .map_err(held)?
+        .ok_or("the author's record frames no rows")?;
+    let mut field = Field::seed(&kind, Some(&empty)).map_err(held)?;
+    field
+        .write_as(Writer::replica("twin inside member"))
+        .map_err(held)?;
+    field
+        .place_room(author, counter, roomed(), (&framed, None))
+        .map_err(held)?
+        .ok_or("the author's record was not placed")?;
+    let first = recelled(&mut field, &["b"])?;
+    field
+        .index(storage::held::ROOMED, author, 0)
+        .map_err(held)?;
+    field.framed(first).map_err(held)?;
+    field.room_ranked(&[first], roomed()).map_err(held)?;
+    recelled(&mut field, &["b", "c"])?;
+    match field.read().map_err(held)? {
+        Value::Array(items)
+            if matches!(items.as_slice(), [Value::Object(item)]
+                if item.get("cells") == Some(&cells(&["b", "c"]))) =>
+        {
+            Ok(())
+        }
+        read => Err(format!("the field reads {read:?}")),
+    }
+}
+
 /// A list the store's writer and a co-member each added an item to, the co-member's record placed in
 /// it and told landed at 2: the driver, its field, the writer's own record and the field's page.
 fn beside(current: Writer) -> Out<(Held, Fields, i64, Page)> {
@@ -3185,22 +3290,8 @@ fn beside(current: Writer) -> Out<(Held, Fields, i64, Page)> {
         .framed(counter)
         .map_err(held)?
         .ok_or("the co-member's record frames no rows")?;
-    let rank = sequence::room::Rank {
-        era: sequence::room::Era {
-            successions: 0,
-            removals: 0,
-        },
-        depth: 1,
-        author: sequence::room::Author {
-            account: 2,
-            device: 1,
-        },
-        turn: 1,
-        op: 0,
-    };
-    let principal = sequence::chunk::rank::Rank::roomed(NAME);
     let dot = field
-        .place_room(member, counter, (principal, rank), (&framed, None))
+        .place_room(member, counter, roomed(), (&framed, None))
         .map_err(held)?
         .ok_or("the co-member's record was not placed")?;
     let page = Page {
