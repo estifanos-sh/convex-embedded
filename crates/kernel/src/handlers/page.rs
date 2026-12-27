@@ -131,14 +131,9 @@ impl Session<'_, '_> {
             let stays = answer.continued(None);
             return Ok(page_answer(&Buffer::default(), done, &stays, None, None));
         }
-        let after = match &answer.start {
-            Some(Cursor::At { key, .. }) => Some(self.standing(&head.def, key, &fields)?),
-            _ => None,
-        };
-        let end_key = match &answer.end {
-            Some((_, Cursor::At { key, .. })) => Some(self.standing(&head.def, key, &fields)?),
-            _ => None,
-        };
+        let after = self.stood(&head.def, answer.start.as_ref(), &fields)?;
+        let ending = answer.end.as_ref().map(|(_, end)| end);
+        let end_key = self.stood(&head.def, ending, &fields)?;
         source.paged(head, &mut self.state.reads.tracker);
         let pinned = answer.end.is_some();
         let limit = head.limit.unwrap_or(usize::MAX);
@@ -273,6 +268,19 @@ impl Session<'_, '_> {
             &pins.ends,
         )
         .map_err(|message| invalid(&message))
+    }
+
+    /// docs/spec/sync/pages.yaml, Stand
+    fn stood(
+        &mut self,
+        def: &Arc<TableDef>,
+        cursor: Option<&Cursor>,
+        fields: &[String],
+    ) -> Result<Option<Vec<ColValue>>, Fault> {
+        let Some(Cursor::At { key, .. }) = cursor else {
+            return Ok(None);
+        };
+        self.standing(def, key, fields).map(Some)
     }
 
     /// docs/spec/sync/pages.yaml, Stand

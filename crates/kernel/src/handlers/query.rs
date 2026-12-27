@@ -73,6 +73,14 @@ fn encoded_at<'a, 'p>(
     Ok(None)
 }
 
+/// docs/spec/runtime/dispatch.yaml, Streamed
+pub(super) fn orient<T>(order: Order, (first, last): (T, T)) -> (T, T) {
+    match order {
+        Order::Asc => (first, last),
+        Order::Desc => (last, first),
+    }
+}
+
 /// docs/spec/runtime/dispatch.yaml, Tracked, Ends
 pub(super) type Edge<'a> = Option<(&'a ColValue, bool)>;
 
@@ -120,10 +128,7 @@ impl<'a> Selection<'a> {
     /// docs/spec/runtime/dispatch.yaml, Tracked, Ends
     pub(super) fn ends(&self) -> (Edge<'a>, Edge<'a>) {
         let (lower, upper) = self.bounds().first().map_or((None, None), edges);
-        match self.order {
-            Order::Asc => (lower, upper),
-            Order::Desc => (upper, lower),
-        }
+        orient(self.order, (lower, upper))
     }
 
     /// docs/spec/sync/pages.yaml, Stand
@@ -157,19 +162,13 @@ impl<'a> Selection<'a> {
             End { key, side }
         };
         let (lower, upper) = (edge(range.0, -1), edge(range.1, 1));
-        let side = match self.order {
-            Order::Asc => 1,
-            Order::Desc => -1,
-        };
+        let (side, _) = orient(self.order, (1, -1));
         let start = start.map(|key| End {
             key: key.clone(),
             side,
         });
         let stop = stop.map(|key| End { key, side });
-        let (from, to) = match self.order {
-            Order::Asc => (start, stop),
-            Order::Desc => (stop, start),
-        };
+        let (from, to) = orient(self.order, (start, stop));
         Interval {
             lower: from.unwrap_or(lower),
             upper: to.unwrap_or(upper),
@@ -245,10 +244,9 @@ pub(super) trait Source {
             None => out.push_str("null"),
             Some(index) => storage::json::write_text(&index.name, out),
         }
-        out.push_str(match head.order {
-            Order::Asc => ",\"order\":\"asc\",\"bounds\":[",
-            Order::Desc => ",\"order\":\"desc\",\"bounds\":[",
-        });
+        out.push_str(",\"order\":\"");
+        out.push_str(orient(head.order, ("asc", "desc")).0);
+        out.push_str("\",\"bounds\":[");
         for (at, bound) in selection.bounds().iter().enumerate() {
             if at > 0 {
                 out.push(',');
@@ -312,12 +310,13 @@ struct Walk {
     after: Option<Vec<ColValue>>,
     last: Option<Vec<ColValue>>,
     /// docs/spec/queries/watches.yaml, Rebuilt
-    coverage: Option<Coverage>,
+    coverage: Coverage,
 }
 
 /// docs/spec/queries/watches.yaml, Rebuilt
+#[derive(Default)]
 struct Coverage {
-    proves: Proves,
+    proves: Option<Proves>,
     given: Buffer,
     before: Option<Vec<ColValue>>,
 }
@@ -351,12 +350,8 @@ impl Source for Walk {
         let whole = head.limit.is_none() && head.hint == usize::MAX;
         let limit = head.limit.unwrap_or(usize::MAX);
         let take = head.hint.min(limit - head.emitted).max(1);
-        if self.coverage.is_none() {
-            self.coverage = Some(Coverage {
-                proves: session.meet(&head.def, whole)?,
-                given: Buffer::default(),
-                before: None,
-            });
+        if self.coverage.proves.is_none() {
+            self.coverage.proves = Some(session.meet(&head.def, whole)?);
         }
         let selection = head.selection(self.index.as_ref());
         let plan = session.plan_of(&head.def, &selection, self.after.clone(), take)?;
@@ -387,15 +382,11 @@ impl Source for Walk {
     }
 
     fn resume(&mut self) {
-        if let Some(coverage) = &mut self.coverage {
-            coverage.before.clone_from(&self.last);
-        }
+        self.coverage.before.clone_from(&self.last);
     }
 
     fn give(&mut self, rows: Buffer) {
-        if let Some(coverage) = &mut self.coverage {
-            coverage.given = rows;
-        }
+        self.coverage.given = rows;
     }
 
     fn finish(&self, session: &mut Session<'_, '_>, head: &Head, took: Took) -> Result<(), Fault> {
@@ -421,25 +412,22 @@ impl Source for Walk {
         let Some(interval) = walked(ended) else {
             return Ok(());
         };
-        let (before, given, proves) = self
-            .coverage
-            .as_ref()
-            .map_or((None, None, Proves::Nothing), |met| {
-                (met.before.as_ref(), Some(&met.given), met.proves)
-            });
+        let Coverage {
+            proves,
+            given,
+            before,
+        } = &self.coverage;
+        let proves = proves.unwrap_or(Proves::Nothing);
         let (walk, covers) = match took {
             Took::All => (interval.clone(), Some(interval)),
-            Took::Unsaid => (interval, through(before.cloned())),
+            Took::Unsaid => (interval, through(before.clone())),
             Took::Left(unread) => {
-                let taken = given
-                    .and_then(|given| {
-                        let last = given.len().checked_sub(unread + 1)?;
-                        given.rows().nth(last)
-                    })
+                let taken = (given.len().checked_sub(unread + 1))
+                    .and_then(|last| given.rows().nth(last))
                     .map(|row| key_in(row, &order_fields(selection.fields())))
                     .transpose()
                     .map_err(|refusal| page_fault(&refusal))?;
-                match through(taken.or_else(|| before.cloned())) {
+                match through(taken.or_else(|| before.clone())) {
                     Some(taken) => (taken.clone(), Some(taken)),
                     None => return Ok(()),
                 }
@@ -649,7 +637,7 @@ impl Session<'_, '_> {
                     index,
                     after: None,
                     last: None,
-                    coverage: None,
+                    coverage: Coverage::default(),
                 })
             }
         };

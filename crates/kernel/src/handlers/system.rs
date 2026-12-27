@@ -7,7 +7,7 @@ use storage::{ColValue, FileMetadata, Order, ScheduledJob, ScheduledState};
 use value::{Object, Tag, Value};
 
 use super::convert::at;
-use super::query::{Head, Index, Selection, Source, order_fields};
+use super::query::{Head, Index, Selection, Source, order_fields, orient};
 use super::session::{Fault, Session, authored, invalid, system};
 use super::tracker::Tracker;
 
@@ -498,15 +498,12 @@ fn file_row(file: &FileMetadata) -> Option<Object> {
 
 /// docs/spec/runtime/dispatch.yaml, Cursored
 fn compare_keys(a: &Object, b: &Object, fields: &[String], order: Order) -> Ordering {
-    let ordered = fields
+    let (a, b) = orient(order, (a, b));
+    fields
         .iter()
         .map(|field| ColValue::of(at(a, field)).compare(&ColValue::of(at(b, field))))
         .find(|ordered| ordered.is_ne())
-        .unwrap_or(Ordering::Equal);
-    match order {
-        Order::Asc => ordered,
-        Order::Desc => ordered.reverse(),
-    }
+        .unwrap_or(Ordering::Equal)
 }
 
 const fn state_name(state: ScheduledState) -> &'static str {

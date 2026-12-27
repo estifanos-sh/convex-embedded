@@ -108,17 +108,10 @@ impl Probe<'_> {
 
 impl<'v> Valued<'v> {
     pub(crate) fn of(value: &'v ColValue) -> Self {
-        let bytes = match value {
-            ColValue::Text(text) => return Self::Text(text),
-            ColValue::Undefined => vec![0],
-            ColValue::Null => vec![1],
-            ColValue::Integer(value) => [&[2][..], &value.to_be_bytes()].concat(),
-            ColValue::PendingCommitTs => [&[2][..], &i64::MAX.to_be_bytes()].concat(),
-            ColValue::Real(value) => [&[3][..], &value.to_bits().to_be_bytes()].concat(),
-            ColValue::Bool(value) => vec![4, u8::from(*value)],
-            ColValue::Compound(_) => value.encode_key(),
-        };
-        Self::Value(bytes)
+        match value {
+            ColValue::Text(text) => Self::Text(text),
+            other => Self::Value(other.encode_key()),
+        }
     }
 }
 
