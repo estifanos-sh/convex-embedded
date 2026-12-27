@@ -265,6 +265,48 @@ theorem inserted :
     shown (sent [a] valued) [] [b] valued = ([], 20) ∧
     shown (sent [a] valued) [a] [{ a with value := 30 }] valued = ([], 30) := by decide
 
+/-! A row's revisions (docs/spec/mutations/revisions.yaml, Replicas) are rows under one key. A
+device holds those its pages return and those it alone keeps, `own`, which the deployment lacks. -/
+
+/-- A list that returns every revision it is handed. -/
+def list (key : Nat) : Run := .scan key fun handed => .ret handed 0
+
+/-- A device that holds the revisions a list returns shows every one of the deployment's and every
+one of its own. -/
+theorem listed (rows own : List Row) (holds : Row → Bool) (key : Nat)
+    (all : ∀ row ∈ under rows key, holds row = true) :
+    shown (sent rows (list key)) (rows.filter holds) (rows.filter holds ++ own) (list key) =
+      (under rows key ++ under own key, 0) := by
+  have open_ : hides (sent rows (list key)) (rows.filter holds) (rows.filter holds ++ own)
+      (list key) = false := by
+    simp [hides, sent, list, withheld, answer, scanned, singled, unmatched, missed]
+  have both : under (rows.filter holds ++ own) key = under rows key ++ under own key := by
+    have same := kept all
+    simp only [under] at same ⊢
+    rw [List.filter_append, same]
+  unfold shown
+  rw [open_]
+  simp [list, answer, both]
+
+/-- The deployment's saved revision and a refused one the device keeps. -/
+def saved : Row := ⟨1, 10, 1⟩
+def refused : Row := ⟨2, 10, 2⟩
+
+/-- A page that hands the device no revision and sets no mark drops the deployment's; one that only
+marks the list drops the device's own. A page that hands the revision over shows both. -/
+theorem unsent :
+    shown (sent [saved] (list 10)) [] [refused] (list 10) = ([refused], 0) ∧
+    shown ⟨([saved], 0), true, false⟩ [] [refused] (list 10) = ([saved], 0) ∧
+    shown (sent [saved] (list 10)) [saved] [saved, refused] (list 10) =
+      ([saved, refused], 0) := by decide
+
+/-- A read of one revision that the answer does not return whole marks as a `.unique()` that found a
+row does; unmarked, a device lacking it answers that there is none. -/
+theorem fetched :
+    sent [saved] exists_ = ⟨([], 1), false, true⟩ ∧
+    shown (sent [saved] exists_) [] [] exists_ = ([], 1) ∧
+    shown ⟨([], 1), false, false⟩ [] [] exists_ = ([], 0) := by decide
+
 /-! What a run leaves its watch, and when a client's turn is released
 (docs/spec/queries/watches.yaml, Landed). -/
 
