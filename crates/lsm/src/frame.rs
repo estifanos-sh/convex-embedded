@@ -40,12 +40,7 @@ pub(crate) enum Op<'a> {
 }
 
 /// docs/spec/storage/lsm.yaml, Batched
-#[derive(Clone, Copy)]
-pub(crate) enum Framed<'a> {
-    Write(&'a [u8], &'a [u8]),
-    Delete(&'a [u8]),
-    Range(&'a [u8], &'a [u8]),
-}
+pub(crate) type Framed<'a> = Op<'a>;
 
 /// docs/spec/storage/lsm.yaml, Batched
 pub(crate) const fn width(value: usize) -> usize {

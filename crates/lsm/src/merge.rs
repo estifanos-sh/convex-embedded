@@ -1,11 +1,20 @@
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, BinaryHeap};
 
 use crate::Error;
 use crate::frame::{Item, Source};
 use crate::range::Shadow;
-use crate::segment::{Entries, Taken};
+use crate::segment::Taken;
 use crate::version::Buffers;
+
+/// The pair as a walk meets it, given in ascending order.
+pub(crate) fn walked<T>(descending: bool, (first, second): (T, T)) -> (T, T) {
+    if descending {
+        (second, first)
+    } else {
+        (first, second)
+    }
+}
 
 /// docs/spec/storage/lsm.yaml, Merged
 #[derive(Clone, Copy)]
@@ -17,7 +26,7 @@ enum Heads {
 pub(crate) struct Merge<'a> {
     members: Vec<Member<'a>>,
     /// docs/spec/storage/lsm.yaml, Merged
-    heap: Vec<usize>,
+    heap: BinaryHeap<Headed<'a>>,
     heads: Heads,
     /// docs/spec/storage/lsm.yaml, Merged
     edges: BTreeSet<(&'a [u8], usize)>,
@@ -34,40 +43,63 @@ pub(crate) struct Merge<'a> {
 pub(crate) struct Member<'a> {
     source: Source<'a>,
     shadow: &'a dyn Shadow,
-    head: Head<'a>,
 }
 
 /// docs/spec/storage/segments.md, Partitions
 enum Head<'a> {
-    Out,
     Floor(&'a [u8]),
     Entry(Item<'a>),
 }
 
-impl Head<'_> {
+/// The next head of the member at `index`, ordered so the heap's greatest is the walk's next.
+///
+/// docs/spec/storage/lsm.yaml, Merged
+pub(crate) struct Headed<'a> {
+    head: Head<'a>,
+    index: usize,
+    descending: bool,
+}
+
+impl Headed<'_> {
     fn key(&self) -> &[u8] {
-        match self {
-            Self::Out => &[],
-            Self::Floor(key) => key,
-            Self::Entry(item) => item.key(),
+        match &self.head {
+            Head::Floor(key) => key,
+            Head::Entry(item) => item.key(),
         }
     }
 }
 
+impl Ord for Headed<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let (left, right) = walked(self.descending, (other, self));
+        left.key()
+            .cmp(right.key())
+            .then_with(|| other.index.cmp(&self.index))
+    }
+}
+
+impl PartialOrd for Headed<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Headed<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Headed<'_> {}
+
 impl<'a> Member<'a> {
     pub(crate) const fn new(source: Source<'a>, shadow: &'a dyn Shadow) -> Self {
-        Self {
-            source,
-            shadow,
-            head: Head::Out,
-        }
+        Self { source, shadow }
     }
 
     /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) fn spare(self, spare: &mut Buffers) {
-        let Self { source, head, .. } = self;
-        drop(head);
-        if let Source::Mem(copies) = source {
+        if let Source::Mem(copies) = self.source {
             copies.spare(spare);
         }
     }
@@ -75,7 +107,8 @@ impl<'a> Member<'a> {
 
 impl<'a> Merge<'a> {
     /// docs/spec/storage/lsm.yaml, Merged
-    pub(crate) fn new(members: Vec<Member<'a>>, mut heap: Vec<usize>, descending: bool) -> Self {
+    pub(crate) fn new(members: Vec<Member<'a>>, heap: Vec<Headed<'a>>, descending: bool) -> Self {
+        let mut heap = BinaryHeap::from(heap);
         heap.clear();
         heap.reserve(members.len());
         Self {
@@ -94,77 +127,27 @@ impl<'a> Merge<'a> {
         self.hidden
     }
 
+    /// The members and the heap's heads, to lend their allocations to the next walk.
+    ///
     /// docs/spec/storage/lsm.yaml, Merged
-    pub(crate) fn into_parts(self) -> (Vec<Member<'a>>, Vec<usize>) {
-        (self.members, self.heap)
+    pub(crate) fn into_parts(self) -> (Vec<Member<'a>>, Vec<Headed<'a>>) {
+        (self.members, self.heap.into_vec())
     }
 
-    /// docs/spec/storage/lsm.yaml, Merged
-    fn before(&self, a: usize, b: usize) -> bool {
-        let key = |index: usize| self.members[index].head.key();
-        match key(a).cmp(key(b)) {
-            Ordering::Equal => a < b,
-            Ordering::Less => !self.descending,
-            Ordering::Greater => self.descending,
-        }
+    fn enter(&mut self, head: Head<'a>, index: usize) {
+        self.heap.push(Headed {
+            head,
+            index,
+            descending: self.descending,
+        });
     }
 
     /// docs/spec/storage/lsm.yaml, Merged
     fn advance(&mut self, index: usize) -> Result<(), Error> {
-        let member = &mut self.members[index];
-        member.head = match member.source.next().transpose()? {
-            Some(item) => Head::Entry(item),
-            None => Head::Out,
-        };
-        if let Head::Entry(_) = member.head {
-            self.enter(index);
+        if let Some(item) = self.members[index].source.next().transpose()? {
+            self.enter(Head::Entry(item), index);
         }
         Ok(())
-    }
-
-    fn enter(&mut self, index: usize) {
-        self.heap.push(index);
-        self.up(self.heap.len() - 1);
-    }
-
-    fn up(&mut self, mut at: usize) {
-        while at > 0 {
-            let parent = (at - 1) / 2;
-            if !self.before(self.heap[at], self.heap[parent]) {
-                break;
-            }
-            self.heap.swap(at, parent);
-            at = parent;
-        }
-    }
-
-    fn down(&mut self, mut at: usize) {
-        loop {
-            let (left, right) = (2 * at + 1, 2 * at + 2);
-            let mut first = at;
-            if left < self.heap.len() && self.before(self.heap[left], self.heap[first]) {
-                first = left;
-            }
-            if right < self.heap.len() && self.before(self.heap[right], self.heap[first]) {
-                first = right;
-            }
-            if first == at {
-                return;
-            }
-            self.heap.swap(at, first);
-            at = first;
-        }
-    }
-
-    /// docs/spec/storage/lsm.yaml, Merged
-    fn pop(&mut self) -> Option<usize> {
-        let top = *self.heap.first()?;
-        let last = self.heap.pop()?;
-        if !self.heap.is_empty() {
-            self.heap[0] = last;
-            self.down(0);
-        }
-        Some(top)
     }
 
     /// docs/spec/storage/lsm.yaml, Merged
@@ -181,42 +164,36 @@ impl<'a> Merge<'a> {
         }
     }
 
+    fn nearest(&self) -> Option<&(&'a [u8], usize)> {
+        if self.descending {
+            self.edges.last()
+        } else {
+            self.edges.first()
+        }
+    }
+
+    /// The first member whose ranges hide `winner`'s entry at `key`.
+    ///
     /// docs/spec/storage/lsm.yaml, Merged
-    fn covered(&mut self, key: &[u8], winner: usize) -> bool {
+    fn covering(&mut self, key: &[u8], winner: usize) -> Option<usize> {
         if !self.swept {
             self.swept = true;
             for index in 0..self.members.len() {
                 self.shade(index, key);
             }
         }
-        loop {
-            let next = if self.descending {
-                self.edges.last()
-            } else {
-                self.edges.first()
-            };
-            let Some(&(edge, index)) = next else {
-                break;
-            };
-            let crossed = if self.descending {
-                key < edge
-            } else {
-                key >= edge
-            };
-            if !crossed {
-                break;
-            }
+        // Ascending, an edge at the key is crossed; descending, only one above it is.
+        while let Some(&(edge, index)) = self.nearest()
+            && (key < edge) == self.descending
+        {
             self.edges.remove(&(edge, index));
             self.shade(index, key);
         }
-        self.shaded.first().is_some_and(|&first| first < winner)
+        self.shaded.first().copied().filter(|&first| first < winner)
     }
 
     /// docs/spec/storage/lsm.yaml, Merged
-    fn skip(&mut self, key: &[u8], winner: usize) {
-        let Some(&first) = self.shaded.first() else {
-            return;
-        };
+    fn skip(&mut self, first: usize, key: &[u8], winner: usize) {
         let ranges: &'a dyn Shadow = self.members[first].shadow;
         if let (true, Some(edge)) = ranges.edge(key, self.descending) {
             self.members[winner].source.seek(edge);
@@ -226,59 +203,46 @@ impl<'a> Merge<'a> {
     /// docs/spec/storage/lsm.yaml, Merged, Scanned
     pub(crate) fn walk(&mut self, stop: &mut Vec<u8>, take: &mut Taken<'_>) -> Result<bool, Error> {
         while let Some(item) = self.step()? {
-            if take(item.key(), item.value()).is_break() {
-                return Ok(false);
-            }
-            if let Some((entries, bounded)) = self.serving(stop)
-                && entries.serve(bounded.then_some(stop.as_slice()), take)?
-            {
+            if take(item.key(), item.value()).is_break() || self.serve(stop, take)? {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 
+    /// Lets the segment whose entry was just taken hand over its next ones in place; true once
+    /// `take` broke.
+    ///
     /// docs/spec/storage/lsm.yaml, Scanned
-    fn serving(&mut self, stop: &mut Vec<u8>) -> Option<(&mut Entries<'a>, bool)> {
+    fn serve(&mut self, stop: &mut Vec<u8>, take: &mut Taken<'_>) -> Result<bool, Error> {
         let Heads::Read {
             taken: Some(winner),
         } = self.heads
         else {
-            return None;
+            return Ok(false);
         };
         if self.descending || self.shaded.first().is_some_and(|&first| first < winner) {
-            return None;
+            return Ok(false);
         }
-        stop.clear();
-        let next = self.heap.first().map(|&at| self.members[at].head.key());
-        let edge = self.edges.first().map(|&(edge, _)| edge);
-        let bounded = match (next, edge) {
-            (Some(a), Some(b)) => {
-                stop.extend_from_slice(a.min(b));
-                true
-            }
-            (Some(a), None) | (None, Some(a)) => {
-                stop.extend_from_slice(a);
-                true
-            }
-            (None, None) => false,
+        let Source::Segment(entries) = &mut self.members[winner].source else {
+            return Ok(false);
         };
-        match &mut self.members[winner].source {
-            Source::Segment(entries) => Some((entries, bounded)),
-            _ => None,
-        }
+        let next = self.heap.peek().map(Headed::key);
+        let edge = self.edges.first().map(|&(edge, _)| edge);
+        let bound = [next, edge].into_iter().flatten().min().map(|key| {
+            stop.clear();
+            stop.extend_from_slice(key);
+            stop.as_slice()
+        });
+        entries.serve(bound, take)
     }
 
     fn step(&mut self) -> Result<Option<Item<'a>>, Error> {
         if let Heads::Unread = self.heads {
             self.heads = Heads::Read { taken: None };
             for index in 0..self.members.len() {
-                let member = &mut self.members[index];
-                match member.source.floor() {
-                    Some(floor) => {
-                        member.head = Head::Floor(floor);
-                        self.enter(index);
-                    }
+                match self.members[index].source.floor() {
+                    Some(floor) => self.enter(Head::Floor(floor), index),
                     None => self.advance(index)?,
                 }
             }
@@ -288,34 +252,27 @@ impl<'a> Merge<'a> {
                 self.heads = Heads::Read { taken: None };
                 self.advance(index)?;
             }
-            let Some(winner) = self.pop() else {
+            let Some(Headed { head, index, .. }) = self.heap.pop() else {
                 return Ok(None);
             };
-            let item = match std::mem::replace(&mut self.members[winner].head, Head::Out) {
-                Head::Entry(item) => item,
-                Head::Floor(_) => {
-                    self.advance(winner)?;
-                    continue;
-                }
-                Head::Out => return Ok(None),
-            };
-            self.heads = Heads::Read {
-                taken: Some(winner),
+            self.heads = Heads::Read { taken: Some(index) };
+            let Head::Entry(item) = head else {
+                continue;
             };
             // docs/spec/storage/lsm.yaml, Merged
-            while let Some(&next) = self.heap.first() {
-                let same = self.members[next].head.key() == item.key();
-                if !same {
-                    break;
-                }
-                self.pop();
+            while self
+                .heap
+                .peek()
+                .is_some_and(|next| next.key() == item.key())
+                && let Some(next) = self.heap.pop().map(|next| next.index)
+            {
                 self.advance(next)?;
             }
-            if !self.covered(item.key(), winner) {
+            let Some(first) = self.covering(item.key(), index) else {
                 return Ok(Some(item));
-            }
+            };
             self.hidden += 1;
-            self.skip(item.key(), winner);
+            self.skip(first, item.key(), index);
         }
     }
 }

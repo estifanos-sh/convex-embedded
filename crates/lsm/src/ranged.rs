@@ -1,17 +1,12 @@
 use std::sync::Arc;
 
 use crate::range::{Ranges, Shadow};
-use crate::treap::{self, join, split};
+use crate::treap::{self, Treap, join, split};
 
 /// docs/spec/storage/lsm.yaml, Fragments
 #[derive(Clone, Default)]
-pub(crate) struct Ranged {
-    root: Link,
-    /// docs/spec/storage/lsm.yaml, Fragments
-    seed: u64,
-}
+pub(crate) struct Ranged(Treap<Span>);
 
-type Link = treap::Link<Span>;
 type Node = treap::Node<Span>;
 
 /// docs/spec/storage/lsm.yaml, Fragments
@@ -21,29 +16,8 @@ struct Span {
     stamp: u64,
 }
 
-fn last(link: &Link) -> Option<&Node> {
-    let mut node = link.as_deref()?;
-    while let Some(right) = node.right.as_deref() {
-        node = right;
-    }
-    Some(node)
-}
-
 impl Ranged {
-    pub(crate) const EMPTY: Self = Self {
-        root: None,
-        seed: 0,
-    };
-
-    fn node(&mut self, lower: Arc<[u8]>, upper: Arc<[u8]>, stamp: u64) -> Arc<Node> {
-        Arc::new(Node {
-            key: lower,
-            value: Span { upper, stamp },
-            priority: treap::drawn(&mut self.seed),
-            left: None,
-            right: None,
-        })
-    }
+    pub(crate) const EMPTY: Self = Self(Treap::EMPTY);
 
     /// docs/spec/storage/lsm.yaml, Fragments
     pub(crate) fn paint(&mut self, lower: &[u8], upper: &[u8], stamp: u64) {
@@ -51,58 +25,36 @@ impl Ranged {
             return;
         }
         let (lower, upper): (Arc<[u8]>, Arc<[u8]>) = (lower.into(), upper.into());
-        let (mut left, rest) = split(self.root.take(), &lower);
-        let (covered, right) = split(rest, &upper);
-        let mut tail = last(&covered)
-            .filter(|node| node.value.upper > upper)
+        // The fragments are disjoint, so only one reaches across each bound.
+        let head = self
+            .reaching(&lower)
+            .map(|node| (Arc::clone(&node.key), node.value.stamp));
+        let tail = self
+            .reaching(&upper)
             .map(|node| (Arc::clone(&node.value.upper), node.value.stamp));
-        let straddling = last(&left)
-            .filter(|node| node.value.upper > lower)
-            .map(|node| {
-                (
-                    Arc::clone(&node.key),
-                    Arc::clone(&node.value.upper),
-                    node.value.stamp,
-                )
-            });
-        if let Some((start, end, at)) = straddling {
-            let (kept, _) = split(left, &start);
-            if end > upper {
-                tail = Some((end, at));
-            }
-            let trimmed = self.node(start, Arc::clone(&lower), at);
-            left = join(kept, Some(trimmed));
-        }
-        let painted = Some(self.node(Arc::clone(&lower), Arc::clone(&upper), stamp));
-        let tail = tail.map(|(end, at)| self.node(upper, end, at));
-        self.root = join(join(join(left, painted), tail), right);
+        let from = head.as_ref().map_or(&lower, |(start, _)| start);
+        let (left, rest) = split(self.0.root.take(), from);
+        let (_, right) = split(rest, &upper);
+        let head = head.map(|(start, at)| self.fragment(start, Arc::clone(&lower), at));
+        let painted = Some(self.fragment(lower, Arc::clone(&upper), stamp));
+        let tail = tail.map(|(end, at)| self.fragment(upper, end, at));
+        self.0.root = join(join(join(join(left, head), painted), tail), right);
+    }
+
+    fn fragment(&mut self, lower: Arc<[u8]>, upper: Arc<[u8]>, stamp: u64) -> Arc<Node> {
+        self.0.node(lower, Span { upper, stamp })
+    }
+
+    /// The fragment starting before `key` that ends past it.
+    fn reaching(&self, key: &[u8]) -> Option<&Node> {
+        let (below, _) = self.0.around(|held| held < key);
+        below.filter(|node| *key < *node.value.upper)
     }
 
     /// docs/spec/storage/lsm.yaml, Fragments
     fn holding(&self, key: &[u8]) -> Option<&Node> {
-        self.around(key).0.filter(|node| key < &*node.value.upper)
-    }
-
-    /// The last fragment starting at or before `key`, and the first after it.
-    fn around(&self, key: &[u8]) -> (Option<&Node>, Option<&Node>) {
-        let mut link = &self.root;
-        let (mut below, mut above) = (None, None);
-        while let Some(node) = link {
-            if *node.key <= *key {
-                below = Some(&**node);
-                link = &node.right;
-            } else {
-                above = Some(&**node);
-                link = &node.left;
-            }
-        }
-        (below, above)
-    }
-
-    /// docs/spec/storage/lsm.yaml, Merged
-    pub(crate) fn fragment(&self, key: &[u8]) -> Option<(&[u8], &[u8])> {
-        self.holding(key)
-            .map(|node| (&*node.key, &*node.value.upper))
+        let (below, _) = self.0.around(|held| held <= key);
+        below.filter(|node| key < &*node.value.upper)
     }
 
     /// docs/spec/storage/lsm.yaml, Buried
@@ -117,23 +69,25 @@ impl Ranged {
             .is_some_and(|node| node.value.stamp < stamp)
     }
 
+    /// The bounds of the fragment that hides an entry of `key` stamped `stamp`.
+    ///
     /// docs/spec/storage/lsm.yaml, Fragments
-    pub(crate) fn hides(&self, key: &[u8], stamp: u64) -> bool {
+    pub(crate) fn hiding(&self, key: &[u8], stamp: u64) -> Option<(&[u8], &[u8])> {
         self.holding(key)
-            .is_some_and(|node| node.value.stamp > stamp)
+            .filter(|node| node.value.stamp > stamp)
+            .map(|node| (&*node.key, &*node.value.upper))
+    }
+
+    pub(crate) fn hides(&self, key: &[u8], stamp: u64) -> bool {
+        self.hiding(key, stamp).is_some()
     }
 
     pub(crate) fn touches(&self, lower: &[u8], upper: Option<&[u8]>, stamp: u64) -> bool {
-        fn any(link: &Link, lower: &[u8], upper: Option<&[u8]>, stamp: u64) -> bool {
-            let Some(node) = link.as_deref() else {
-                return false;
-            };
-            let before = upper.is_none_or(|upper| *node.key < *upper);
-            (before && *node.value.upper > *lower && node.value.stamp > stamp)
-                || (*node.key > *lower && any(&node.left, lower, upper, stamp))
-                || (before && any(&node.right, lower, upper, stamp))
-        }
-        any(&self.root, lower, upper, stamp)
+        treap::any(self.0.root.as_deref(), lower, upper, &mut |node| {
+            upper.is_none_or(|upper| *node.key < *upper)
+                && *node.value.upper > *lower
+                && node.value.stamp > stamp
+        })
     }
 
     pub(crate) fn covers(&self, key: &[u8]) -> bool {
@@ -141,42 +95,26 @@ impl Ranged {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.root.is_none()
+        self.0.root.is_none()
     }
 
     /// docs/spec/storage/lsm.yaml, Fragments
     pub(crate) fn fill(&self, ranges: &mut Ranges) {
-        let mut stack: Vec<&Node> = Vec::new();
-        let mut link = self.root.as_deref();
-        loop {
-            while let Some(node) = link {
-                stack.push(node);
-                link = node.left.as_deref();
-            }
-            let Some(node) = stack.pop() else {
-                return;
-            };
+        treap::any(self.0.root.as_deref(), &[], None, &mut |node| {
             ranges.insert((*node.key).into(), (*node.value.upper).into());
-            link = node.right.as_deref();
-        }
+            false
+        });
     }
 }
 
 impl Shadow for Ranged {
-    fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>) {
-        let (below, above) = self.around(key);
-        match below {
-            Some(node) if key < &*node.value.upper => (
-                true,
-                Some(if descending {
-                    &node.key
-                } else {
-                    &node.value.upper
-                }),
-            ),
-            Some(node) if descending => (false, Some(&node.value.upper)),
-            _ if descending => (false, None),
-            _ => (false, above.map(|node| &*node.key)),
-        }
+    fn below(&self, key: &[u8]) -> Option<(&[u8], &[u8])> {
+        let (below, _) = self.0.around(|held| held <= key);
+        below.map(|node| (&*node.key, &*node.value.upper))
+    }
+
+    fn above(&self, key: &[u8]) -> Option<&[u8]> {
+        let (_, above) = self.0.around(|held| held <= key);
+        above.map(|node| &*node.key)
     }
 }

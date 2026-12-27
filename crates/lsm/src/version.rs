@@ -11,7 +11,7 @@ use crate::engine::{Admit, Order, Visit};
 use crate::filter;
 use crate::frame::{Item, Source};
 use crate::memtable::Memtable;
-use crate::merge::{Member, Merge};
+use crate::merge::{Headed, Member, Merge, walked};
 use crate::notes::Notes;
 use crate::probe::Probe;
 use crate::ranged::Ranged;
@@ -20,6 +20,7 @@ use crate::sorted::{Draft, Kept, Sorted};
 use crate::staged::{Layer, Staged};
 
 /// docs/spec/storage/segments.md, Sorted
+#[derive(Clone, Default)]
 pub(crate) struct Mem {
     pub(crate) memtable: Rc<Memtable>,
     /// docs/spec/storage/segments.md, Sorted
@@ -31,51 +32,39 @@ pub(crate) struct Mem {
 }
 
 /// docs/spec/storage/segments.md, Sorted
-pub(crate) enum Sealed {
-    Drafted(Rc<Memtable>, Notes, Box<Draft>),
-    Held(Rc<Memtable>, Notes),
+pub(crate) struct Sealed {
+    memtable: Rc<Memtable>,
+    pierced: Notes,
+    /// The writer's sort of it; a clone, which only reads, holds none.
+    draft: Option<Box<Draft>>,
 }
 
-impl Sealed {
-    pub(crate) fn memtable(&self) -> &Memtable {
-        self.layer().0
-    }
-
-    fn layer(&self) -> (&Memtable, &Notes) {
-        match self {
-            Self::Drafted(memtable, pierced, _) | Self::Held(memtable, pierced) => {
-                (memtable, pierced)
-            }
-        }
-    }
-}
-
-impl Clone for Mem {
+impl Clone for Sealed {
     fn clone(&self) -> Self {
         Self {
             memtable: Rc::clone(&self.memtable),
-            sealed: self.sealed.as_ref().map(|sealed| match sealed {
-                Sealed::Drafted(memtable, pierced, _) | Sealed::Held(memtable, pierced) => {
-                    Sealed::Held(Rc::clone(memtable), pierced.clone())
-                }
-            }),
-            sorted: self.sorted.clone(),
-            ranges: self.ranges.clone(),
             pierced: self.pierced.clone(),
+            draft: None,
         }
     }
 }
 
-impl Default for Mem {
-    fn default() -> Self {
-        Self {
-            memtable: Rc::new(Memtable::default()),
-            sealed: None,
-            sorted: None,
-            ranges: Ranged::default(),
-            pierced: Notes::default(),
+/// Walks the segments newest first, each with what `kept` holds for it, to the first `probe` finds
+/// `key` in or whose range deletions cover it.
+///
+/// docs/spec/storage/lsm.yaml, Point
+fn fall<N>(
+    segments: &[Rc<Segment>],
+    kept: impl IntoIterator<Item = N>,
+    key: &[u8],
+    probe: &mut dyn FnMut(&Segment, N) -> Result<bool, Error>,
+) -> Result<(), Error> {
+    for (segment, kept) in segments.iter().zip(kept) {
+        if probe(segment, kept)? || segment.ranges().covers(key) {
+            break;
         }
     }
+    Ok(())
 }
 
 /// docs/spec/storage/segments.md, Weight
@@ -86,40 +75,16 @@ pub(crate) fn hidden(
     held: &mut [Near],
 ) -> Result<u64, Error> {
     let hash = filter::probe(key, filtered);
-    for (segment, block) in older.iter().zip(held) {
-        if let Some(work) = segment.weigh(key, hash, block)? {
-            return Ok(work);
-        }
-        if segment.ranges().covers(key) {
-            break;
-        }
-    }
-    Ok(0)
+    let mut work = None;
+    fall(older, held, key, &mut |segment, block| {
+        work = segment.weigh(key, hash, block)?;
+        Ok(work.is_some())
+    })?;
+    Ok(work.unwrap_or_default())
 }
 
 /// docs/spec/storage/segments.md, Sorted
 pub(crate) type Nears = Numbered<u64, Near>;
-
-/// docs/spec/storage/segments.md, Sorted
-fn resume(older: &[Rc<Segment>], held: &mut [Near], kept: &mut Nears) {
-    for (segment, near) in older.iter().zip(held) {
-        if let Some(found) = kept.remove(&segment.id) {
-            *near = found;
-        }
-    }
-    kept.clear();
-}
-
-/// docs/spec/storage/segments.md, Sorted
-fn keep(older: &[Rc<Segment>], held: &mut [Near], kept: &mut Nears) {
-    kept.clear();
-    kept.extend(
-        older
-            .iter()
-            .zip(held)
-            .map(|(segment, near)| (segment.id, std::mem::take(near))),
-    );
-}
 
 /// docs/spec/storage/segments.md, Sorted
 pub(crate) struct Below<'a> {
@@ -145,21 +110,31 @@ impl<'a> Below<'a> {
 
     /// docs/spec/storage/segments.md, Sorted
     pub(crate) fn resume(&mut self, kept: &mut Nears) {
-        resume(self.segments, &mut self.held, kept);
+        self.held.clear();
+        self.held.extend(
+            self.segments
+                .iter()
+                .map(|segment| kept.remove(&segment.id).unwrap_or_default()),
+        );
+        kept.clear();
     }
 
     /// docs/spec/storage/segments.md, Sorted
     pub(crate) fn keep(&mut self, kept: &mut Nears) {
-        keep(self.segments, &mut self.held, kept);
+        kept.clear();
+        kept.extend(
+            self.segments
+                .iter()
+                .zip(&mut self.held)
+                .map(|(segment, near)| (segment.id, std::mem::take(near))),
+        );
     }
 
     pub(crate) fn hides(&mut self, key: &[u8]) -> Result<bool, Error> {
-        if let Some(frozen) = self.frozen {
-            match frozen.find(key, u64::MAX)? {
-                Found::Value(_) => return Ok(true),
-                Found::Deleted => return Ok(false),
-                Found::Silent => {}
-            }
+        if let Some(frozen) = self.frozen
+            && let Some(held) = frozen.find(key, u64::MAX)?
+        {
+            return Ok(held.value().is_some());
         }
         Ok(hidden(self.segments, key, self.filtered, &mut self.held)? > 0)
     }
@@ -169,11 +144,14 @@ impl<'a> Below<'a> {
 static UNRANGED: Ranged = Ranged::EMPTY;
 
 /// docs/spec/storage/segments.md, Clear
+#[derive(Default)]
 pub(crate) struct Walk {
     pub(crate) stepped: u64,
     pub(crate) wasted: u64,
+    /// The first and last deleted keys, in the walk's order.
+    ///
     /// docs/spec/storage/segments.md, Clear
-    pub(crate) dead: Option<(Vec<u8>, Vec<u8>)>,
+    pub(crate) dead: Option<[Vec<u8>; 2]>,
     /// docs/spec/storage/lsm.yaml, Buried
     pub(crate) run: bool,
 }
@@ -181,12 +159,9 @@ pub(crate) struct Walk {
 impl Walk {
     /// docs/spec/storage/segments.md, Clear
     pub(crate) fn span(self) -> Option<Span> {
-        let (first, last) = self.dead?;
-        let (lower, mut upper) = if first <= last {
-            (first, last)
-        } else {
-            (last, first)
-        };
+        let mut ends = self.dead?;
+        ends.sort_unstable();
+        let [lower, mut upper] = ends;
         upper.push(0);
         Some((lower.into(), upper.into()))
     }
@@ -194,14 +169,6 @@ impl Walk {
 
 /// docs/spec/storage/segments.md, Clear
 pub(crate) type Span = (Box<[u8]>, Box<[u8]>);
-
-/// docs/spec/storage/lsm.yaml, Point
-enum Found<'a> {
-    /// docs/spec/storage/lsm.yaml, Point
-    Value(&'a [u8]),
-    Deleted,
-    Silent,
-}
 
 impl Mem {
     pub(crate) fn write(&mut self, key: &[u8], value: Option<crate::memtable::Placed>, stamp: u64) {
@@ -226,8 +193,8 @@ impl Mem {
     pub(crate) fn delete_range(&mut self, lower: &[u8], upper: &[u8], stamp: u64) {
         self.ranges.paint(lower, upper, stamp);
         self.pierced.erase(lower, upper);
-        if let Some(Sealed::Drafted(_, pierced, _) | Sealed::Held(_, pierced)) = &mut self.sealed {
-            pierced.erase(lower, upper);
+        if let Some(sealed) = &mut self.sealed {
+            sealed.pierced.erase(lower, upper);
         }
     }
 
@@ -239,7 +206,12 @@ impl Mem {
     }
 
     pub(crate) fn memtables(&self) -> impl Iterator<Item = &Memtable> {
-        std::iter::once(&*self.memtable).chain(self.sealed.as_ref().map(Sealed::memtable))
+        let sealed = self.sealed.as_ref().map(|sealed| &*sealed.memtable);
+        std::iter::once(&*self.memtable).chain(sealed)
+    }
+
+    fn draft(&self) -> Option<&Draft> {
+        self.sealed.as_ref()?.draft.as_deref()
     }
 
     /// docs/spec/storage/segments.md, Sorted
@@ -250,32 +222,48 @@ impl Mem {
         below: &mut Below<'_>,
     ) -> Result<(), Error> {
         let held = self.memtable.held();
-        if let Some(Sealed::Drafted(sealed, _, draft)) = &self.sealed {
+        if let Some(Sealed {
+            memtable: sealed,
+            draft: Some(draft),
+            ..
+        }) = &self.sealed
+        {
             let room = sealed.held().saturating_sub(before) as u64;
             let part = held.saturating_sub(before) as u64;
             let budget = crate::engine::Engine::share(draft.left(), part, room).max(1);
-            if !self.sort(budget, below)? {
-                return Ok(());
-            }
+            self.sort(budget, below)?;
         }
         let sorted = self.sorted.as_deref().map_or_default(Sorted::held);
-        if self.sealed.is_some() || self.memtable.is_empty() || held < sorted {
-            return Ok(());
+        if self.sealed.is_none() && !self.memtable.is_empty() && held >= sorted {
+            let memtable = std::mem::take(&mut self.memtable);
+            let draft = Draft::new(&memtable, self.sorted.as_deref(), stamp);
+            self.sealed = Some(Sealed {
+                memtable,
+                pierced: std::mem::take(&mut self.pierced),
+                draft: Some(Box::new(draft)),
+            });
         }
-        let sealed = std::mem::take(&mut self.memtable);
-        let pierced = std::mem::take(&mut self.pierced);
-        let draft = Draft::new(&sealed, self.sorted.as_deref(), stamp);
-        self.sealed = Some(Sealed::Drafted(sealed, pierced, Box::new(draft)));
         Ok(())
     }
 
     /// docs/spec/storage/segments.md, Sorted
     pub(crate) fn sort(&mut self, budget: u64, below: &mut Below<'_>) -> Result<bool, Error> {
-        let Some(Sealed::Drafted(sealed, _, draft)) = &mut self.sealed else {
+        let Some(Sealed {
+            memtable,
+            draft: Some(draft),
+            ..
+        }) = &mut self.sealed
+        else {
             return Ok(false);
         };
         below.resume(&mut draft.near);
-        let advanced = draft.advance(sealed, self.sorted.as_deref(), &self.ranges, below, budget);
+        let advanced = draft.advance(
+            memtable,
+            self.sorted.as_deref(),
+            &self.ranges,
+            below,
+            budget,
+        );
         below.keep(&mut draft.near);
         let Some(sorted) = advanced? else {
             return Ok(false);
@@ -287,21 +275,14 @@ impl Mem {
 
     /// docs/spec/storage/lsm.yaml, Backlog
     pub(crate) fn slack(&self) -> u64 {
-        let draft = match &self.sealed {
-            Some(Sealed::Drafted(_, _, draft)) => draft.slack(),
-            Some(Sealed::Held(..)) | None => 0,
-        };
         (self.memtables().map(Memtable::slack).sum::<usize>()
             + self.sorted.as_deref().map_or_default(Sorted::slack)
-            + draft) as u64
+            + self.draft().map_or_default(Draft::slack)) as u64
     }
 
     /// docs/spec/storage/maintenance.md, Owed
     pub(crate) fn drafting(&self) -> u64 {
-        match &self.sealed {
-            Some(Sealed::Drafted(_, _, draft)) => draft.left(),
-            Some(Sealed::Held(..)) | None => 0,
-        }
+        self.draft().map_or_default(Draft::left)
     }
 
     /// docs/spec/storage/segments.md, Sorted
@@ -333,32 +314,31 @@ impl Mem {
             + self.sorted.as_deref().map_or_default(Sorted::len)
     }
 
-    fn find(&self, key: &[u8], stamp: u64) -> Result<Found<'_>, Error> {
+    /// What this mem says of `key`; `None` where it says nothing.
+    ///
+    /// docs/spec/storage/lsm.yaml, Point
+    fn find(&self, key: &[u8], stamp: u64) -> Result<Option<Kept<'_>>, Error> {
         for memtable in self.memtables() {
             if let Some(spot) = memtable.get(key, stamp) {
                 let (at, write) = memtable.stamp(spot);
-                if !write || self.ranges.hides(key, at) {
-                    return Ok(Found::Deleted);
-                }
-                return Ok(Found::Value(memtable.value(spot)));
+                let value = write.then(|| memtable.value(spot));
+                return Ok(Some(self.standing(key, at, value)));
             }
         }
         if let Some(sorted) = &self.sorted {
             let _read = Probe::phase("lsm run read");
             if let Some(held) = sorted.get(key)? {
-                return Ok(match held {
-                    Kept::Value(value) if !self.ranges.hides(key, sorted.stamp) => {
-                        Found::Value(value)
-                    }
-                    Kept::Value(_) | Kept::Deleted => Found::Deleted,
-                });
+                return Ok(Some(self.standing(key, sorted.stamp, held.value())));
             }
         }
-        Ok(if self.ranges.covers(key) {
-            Found::Deleted
-        } else {
-            Found::Silent
-        })
+        Ok(self.ranges.covers(key).then_some(Kept::Deleted))
+    }
+
+    /// An entry under a range deletion stamped after it reads as deleted.
+    fn standing<'a>(&self, key: &[u8], at: u64, value: Option<&'a [u8]>) -> Kept<'a> {
+        value
+            .filter(|_| !self.ranges.hides(key, at))
+            .map_or(Kept::Deleted, Kept::Value)
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
@@ -369,43 +349,28 @@ impl Mem {
         stamp: u64,
         (members, spare): (&mut Vec<Member<'a>>, &mut Buffers),
     ) {
-        let sealed = self.sealed.as_ref().map(Sealed::layer);
-        let sorted = self
-            .sorted
-            .as_ref()
-            .map(|sorted| (sorted, spare.walks.pop().unwrap_or_default()));
         let mut copies = |cursor| {
-            Source::Mem(Copies {
+            let copies = Copies {
                 cursor,
                 mem: self,
                 descending,
-                keys: [spare.keys.pop(), spare.keys.pop()],
-            })
-        };
-        let fresh = 1 + usize::from(sealed.is_some());
-        for (at, (memtable, pierced)) in std::iter::once((&*self.memtable, &self.pierced))
-            .chain(sealed)
-            .enumerate()
-        {
-            let ranges = if sorted.is_none() && at + 1 == fresh {
-                &self.ranges
-            } else {
-                &UNRANGED
+                key: spare.keys.pop().unwrap_or_default(),
             };
-            let cursor = Cursor::Fresh(
-                memtable,
-                pierced,
-                memtable.range(lower, upper, descending, stamp),
-            );
-            members.push(Member::new(copies(cursor), ranges));
+            Member::new(Source::Mem(copies), &UNRANGED)
+        };
+        let sealed = self.sealed.as_ref();
+        let sealed = sealed.map(|sealed| (&*sealed.memtable, &sealed.pierced));
+        for (memtable, pierced) in std::iter::once((&*self.memtable, &self.pierced)).chain(sealed) {
+            let entries = memtable.range(lower, upper, descending, stamp);
+            members.push(copies(Cursor::Fresh(memtable, pierced, entries)));
         }
-        if let Some((sorted, walk)) = sorted {
-            let cursor = Cursor::Sorted(
-                sorted.entries((lower, upper), descending, walk),
-                sorted.stamp,
-            );
-            members.push(Member::new(copies(cursor), &self.ranges));
+        if let Some(sorted) = &self.sorted {
+            let walk = spare.walks.pop().unwrap_or_default();
+            let entries = sorted.entries((lower, upper), descending, walk);
+            members.push(copies(Cursor::Sorted(entries, sorted.stamp)));
         }
+        // The range deletions hide only what comes after this mem: its own entries compare stamps.
+        members.push(Member::new(Source::Empty, &self.ranges));
     }
 }
 
@@ -420,7 +385,8 @@ pub(crate) struct Copies<'a> {
     cursor: Cursor<'a>,
     mem: &'a Mem,
     descending: bool,
-    keys: [Option<Arc<Copied>>; 2],
+    /// Reused each step: the merge drops a member's item before it asks for the next.
+    key: Arc<Copied>,
 }
 
 /// docs/spec/storage/lsm.yaml, Scanned
@@ -429,75 +395,60 @@ pub(crate) struct Copied {
     pub(crate) key: Vec<u8>,
 }
 
-impl<'a> Copies<'a> {
-    /// docs/spec/storage/lsm.yaml, Scanned
-    pub(crate) fn spare(self, spare: &mut Buffers) {
-        for held in self.keys.into_iter().flatten() {
-            if Arc::strong_count(&held) == 1 {
-                spare.keys.push(held);
-            }
-        }
-        if let Cursor::Sorted(entries, _) = self.cursor {
-            spare.walks.push(entries.buffers());
-        }
-    }
-
-    /// docs/spec/storage/lsm.yaml, Scanned
-    fn buffer(&mut self) -> Arc<Copied> {
-        for held in &mut self.keys {
-            if let Some(free) = held.take_if(|held| Arc::get_mut(held).is_some()) {
-                return free;
-            }
-        }
-        Arc::default()
-    }
-
-    /// docs/spec/storage/lsm.yaml, Scanned
+impl<'a> Cursor<'a> {
+    /// The next entry's value, its key copied into `key`; an entry a range deletion hides moves
+    /// the cursor past the deletion.
+    ///
+    /// docs/spec/storage/lsm.yaml, Scanned, Fragments
     #[expect(
         clippy::option_option,
         reason = "the walk's end and a deletion are both answers a step gives"
     )]
-    fn read(&mut self, key: &mut Vec<u8>) -> Result<Option<Option<&'a [u8]>>, Error> {
-        let mem: &'a Mem = self.mem;
+    fn read(
+        &mut self,
+        mem: &'a Mem,
+        descending: bool,
+        key: &mut Vec<u8>,
+    ) -> Result<Option<Option<&'a [u8]>>, Error> {
         key.clear();
-        let (held, at) = match &mut self.cursor {
-            Cursor::Fresh(memtable, _, entries) => {
-                let Some(spot) = entries.next_into(key) else {
-                    return Ok(None);
-                };
+        let entry = match self {
+            Self::Fresh(memtable, _, entries) => entries.next_into(key).map(|spot| {
                 let (at, write) = memtable.stamp(spot);
                 (write.then(|| memtable.value(spot)), at)
-            }
-            Cursor::Sorted(entries, stamp) => {
-                let Some(held) = entries.next_into(key)? else {
-                    return Ok(None);
-                };
-                (held.value(), *stamp)
+            }),
+            Self::Sorted(entries, stamp) => {
+                entries.next_into(key)?.map(|held| (held.value(), *stamp))
             }
         };
-        if !mem.ranges.hides(key, at) {
-            return Ok(Some(held));
-        }
-        let Some((lower, upper)) = mem.ranges.fragment(key) else {
-            return Ok(Some(None));
+        let Some((value, at)) = entry else {
+            return Ok(None);
         };
-        let descending = self.descending;
-        let shown = |pierced: &'a Notes| {
-            pierced
-                .after(key, descending)
-                .filter(|&at| if descending { at >= lower } else { at < upper })
-                .map(Bound::Included)
+        let Some((lower, upper)) = mem.ranges.hiding(key, at) else {
+            return Ok(Some(value));
         };
-        let fragment = if descending {
-            Bound::Excluded(lower)
-        } else {
-            Bound::Included(upper)
-        };
-        match &mut self.cursor {
-            Cursor::Fresh(_, pierced, entries) => entries.seek(shown(pierced).unwrap_or(fragment)),
-            Cursor::Sorted(entries, _) => entries.seek(fragment),
+        let edges = (Bound::Included(upper), Bound::Excluded(lower));
+        let (edge, _) = walked(descending, edges);
+        match self {
+            Self::Fresh(_, pierced, entries) => {
+                let pierced: &'a Notes = pierced;
+                let noted = pierced
+                    .after(key, descending)
+                    .filter(|noted| (lower..upper).contains(noted));
+                entries.seek(noted.map_or(edge, Bound::Included));
+            }
+            Self::Sorted(entries, _) => entries.seek(edge),
         }
         Ok(Some(None))
+    }
+}
+
+impl Copies<'_> {
+    /// docs/spec/storage/lsm.yaml, Scanned
+    pub(crate) fn spare(self, spare: &mut Buffers) {
+        spare.keys.push(self.key);
+        if let Cursor::Sorted(entries, _) = self.cursor {
+            spare.walks.push(entries.buffers());
+        }
     }
 }
 
@@ -505,20 +456,16 @@ impl<'a> Iterator for Copies<'a> {
     type Item = Result<Item<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut key = self.buffer();
-        let read = self.read(&mut Arc::make_mut(&mut key).key);
-        let back = Arc::clone(&key);
-        match self.keys.iter_mut().find(|held| held.is_none()) {
-            Some(free) => *free = Some(back),
-            None => self.keys[0] = Some(back),
-        }
-        match read {
-            Ok(Some(value)) => Some(Ok(Item::Copied(key, value))),
-            Ok(None) => None,
-            Err(error) => Some(Err(error)),
-        }
+        let key = &mut Arc::make_mut(&mut self.key).key;
+        let read = self.cursor.read(self.mem, self.descending, key);
+        read.map(|read| read.map(|value| Item::Copied(Arc::clone(&self.key), value)))
+            .transpose()
     }
 }
+
+/// A segment's point read, given what the batch keeps for it, the key's hash and the visit.
+type Read<'a, N> =
+    dyn FnMut(&Segment, N, Option<u64>, &mut dyn FnMut(Option<&[u8]>)) -> Result<bool, Error> + 'a;
 
 /// docs/spec/storage/lsm.yaml, Versioned
 pub(crate) struct Version {
@@ -541,6 +488,37 @@ impl Version {
         std::iter::once(&self.live).chain(self.frozen.as_ref())
     }
 
+    /// The newest answer for `key` below the transaction: the mems', else the first segment's
+    /// that `read` finds it in. True once a live value was visited.
+    ///
+    /// docs/spec/storage/lsm.yaml, Point
+    fn point<N>(
+        &self,
+        key: &[u8],
+        kept: impl IntoIterator<Item = N>,
+        visit: &mut dyn FnMut(&[u8]),
+        read: &mut Read<'_, N>,
+    ) -> Result<bool, Error> {
+        let mut live = false;
+        let mut show = |value: Option<&[u8]>| {
+            if let Some(value) = value {
+                visit(value);
+                live = true;
+            }
+        };
+        for mem in self.mems() {
+            if let Some(held) = mem.find(key, self.stamp)? {
+                show(held.value());
+                return Ok(live);
+            }
+        }
+        let hash = filter::probe(key, self.filtered);
+        fall(&self.segments, kept, key, &mut |segment, kept| {
+            read(segment, kept, hash, &mut show)
+        })?;
+        Ok(live)
+    }
+
     /// docs/spec/storage/lsm.yaml, Point
     pub(crate) fn read_with(
         &self,
@@ -548,33 +526,10 @@ impl Version {
         admit: Admit,
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, Error> {
-        for mem in self.mems() {
-            match mem.find(key, self.stamp)? {
-                Found::Value(value) => {
-                    visit(value);
-                    return Ok(true);
-                }
-                Found::Deleted => return Ok(false),
-                Found::Silent => {}
-            }
-        }
-        let mut live = false;
-        let hash = filter::probe(key, self.filtered);
-        for segment in self.segments.iter() {
-            let held = segment.read(key, hash, admit, &mut |value| {
-                if let Some(value) = value {
-                    visit(value);
-                    live = true;
-                }
-            })?;
-            if held {
-                return Ok(live);
-            }
-            if segment.ranges().covers(key) {
-                return Ok(false);
-            }
-        }
-        Ok(false)
+        let kept = std::iter::repeat(());
+        self.point(key, kept, visit, &mut |segment, (), hash, show| {
+            segment.read(key, hash, admit, show)
+        })
     }
 
     /// docs/spec/storage/lsm.yaml, Point
@@ -588,47 +543,27 @@ impl Version {
         let mut held: Vec<Near> = self.segments.iter().map(|_| Near::default()).collect();
         let last = keys.last().copied().unwrap_or_default();
         let mut seeks = 0;
-        'keys: for (at, &key) in keys.iter().enumerate() {
-            match overlay.get(key) {
-                Some(Staged::Value(value)) => {
-                    visit(at, value);
-                    continue;
-                }
-                Some(Staged::Deleted) => continue,
-                None if overlay.ranges.covers(key) => continue,
-                None => {}
-            }
-            for mem in self.mems() {
-                match mem.find(key, self.stamp)? {
-                    Found::Value(value) => {
-                        visit(at, value);
-                        continue 'keys;
-                    }
-                    Found::Deleted => continue 'keys,
-                    Found::Silent => {}
-                }
-            }
-            let reach = Reach {
-                last,
-                remaining: keys.len() - at,
-            };
-            let hash = filter::probe(key, self.filtered);
-            for (segment, block) in self.segments.iter().zip(&mut held) {
-                let found = segment.read_near(
-                    key,
-                    hash,
-                    block,
-                    reach,
-                    &mut seeks,
-                    admit,
-                    &mut |value| {
-                        if let Some(value) = value {
-                            visit(at, value);
-                        }
-                    },
-                )?;
-                if found || segment.ranges().covers(key) {
-                    break;
+        for (at, &key) in keys.iter().enumerate() {
+            let staged = overlay
+                .get(key)
+                .or_else(|| overlay.ranges.covers(key).then_some(Staged::Deleted));
+            match staged {
+                Some(Staged::Value(value)) => visit(at, value),
+                Some(Staged::Deleted) => {}
+                None => {
+                    let reach = Reach {
+                        last,
+                        remaining: keys.len() - at,
+                    };
+                    let seeks = &mut seeks;
+                    self.point(
+                        key,
+                        &mut held,
+                        &mut |value| visit(at, value),
+                        &mut |segment, block, hash, show| {
+                            segment.read_near(key, hash, block, reach, seeks, admit, show)
+                        },
+                    )?;
                 }
             }
         }
@@ -646,36 +581,28 @@ impl Version {
         visit: &mut Visit<'_>,
     ) -> Result<Walk, Error> {
         if crossed(lower, upper) {
-            return Ok(Walk {
-                stepped: 0,
-                wasted: 0,
-                dead: None,
-                run: false,
-            });
+            return Ok(Walk::default());
         }
         let descending = order == Order::Desc;
+        let ends = walked(descending, (lower, upper));
         let segments = self.segments.len();
         let Scratch {
             lanes,
             members,
             heap,
             buffers,
-            first,
-            last,
+            dead,
             runs,
             stop,
         } = scratch;
+        dead.count = 0;
         runs.begin();
-        for lane in lanes.iter_mut().take(segments) {
-            lane.reset(segments);
-        }
-        while lanes.len() < segments {
-            lanes.push(Lane::new(segments));
-        }
+        lanes.resize_with(lanes.len().max(segments), || Lane::new(segments));
         let mut sources: Vec<Member<'_>> = std::mem::take(members);
-        sources.reserve(1 + 2 * self.mems().count() + segments);
+        // Each mem gives at most four: two memtables, its run and its range deletions.
+        sources.reserve(1 + 4 * self.mems().count() + segments);
         sources.push(Member::new(
-            ordered(overlay, lower, upper, descending),
+            Source::Overlay(overlay.within(lower, upper, descending)),
             &overlay.ranges,
         ));
         for mem in self.mems() {
@@ -687,6 +614,7 @@ impl Version {
             );
         }
         for (segment, lane) in self.segments.iter().zip(lanes.iter_mut()) {
+            lane.reset(segments);
             sources.push(Member::new(
                 segment.range(lower, upper, descending, lane, admit),
                 segment.ranges(),
@@ -695,39 +623,37 @@ impl Version {
         let mut merge = Merge::new(sources, std::mem::take(heap), descending);
         let mut visited = 0;
         let mut stepped = 0;
-        let mut dead = 0;
         let mut take = |key: &[u8], value: Option<&[u8]>| {
             if visited >= limit {
                 return ControlFlow::Break(());
             }
             stepped += 1;
-            if let Some(value) = value {
-                visited += 1;
-                runs.live(key, (lower, upper), descending);
-                if visit(key, value).is_break() || visited >= limit {
-                    return ControlFlow::Break(());
-                }
-            } else {
-                runs.dead(key);
-                if dead == 0 {
-                    first.clear();
-                    first.extend_from_slice(key);
-                }
-                dead += 1;
-                last.clear();
-                last.extend_from_slice(key);
+            let Some(value) = value else {
+                runs.run.add(key);
+                dead.add(key);
+                return ControlFlow::Continue(());
+            };
+            visited += 1;
+            runs.live(key, ends, descending);
+            if visit(key, value).is_break() || visited >= limit {
+                return ControlFlow::Break(());
             }
             ControlFlow::Continue(())
         };
-        let ended = merge.walk(stop, &mut take)?;
-        if ended {
-            runs.end((lower, upper), descending);
+        if merge.walk(stop, &mut take)? {
+            runs.end(ends, descending);
         }
         let fair = visited as u64 + RESTART as u64;
-        let wasted = (dead + merge.hidden()).saturating_sub(fair);
-        let (sources, held) = merge.into_parts();
-        *heap = held;
+        let wasted = (dead.count + merge.hidden()).saturating_sub(fair);
+        let (sources, heads) = merge.into_parts();
         // docs/spec/storage/lsm.yaml, Scanned
+        *heap = heads
+            .into_iter()
+            .filter_map(|head| {
+                drop(head);
+                None::<Headed<'static>>
+            })
+            .collect();
         *members = sources
             .into_iter()
             .filter_map(|member| {
@@ -738,8 +664,8 @@ impl Version {
         Ok(Walk {
             stepped,
             wasted,
-            dead: (dead > 0 && wasted >= fair)
-                .then(|| (std::mem::take(first), std::mem::take(last))),
+            dead: (dead.count > 0 && wasted >= fair)
+                .then(|| [&mut dead.first, &mut dead.last].map(std::mem::take)),
             run: runs.found(),
         })
     }
@@ -757,35 +683,45 @@ fn crossed(lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> bool {
     }
 }
 
-fn ordered<'a>(
-    overlay: &'a Layer,
-    lower: Bound<&'a [u8]>,
-    upper: Bound<&'a [u8]>,
-    descending: bool,
-) -> Source<'a> {
-    Source::Overlay(overlay.within(lower, upper, descending))
-}
-
 /// docs/spec/storage/lsm.yaml, Scanned
 #[derive(Default)]
 pub struct Scratch {
     lanes: Vec<Lane>,
     members: Vec<Member<'static>>,
-    heap: Vec<usize>,
+    heap: Vec<Headed<'static>>,
     buffers: Buffers,
-    first: Vec<u8>,
-    last: Vec<u8>,
+    /// The deleted keys the whole walk passed.
+    dead: Dead,
     runs: Runs,
     /// docs/spec/storage/lsm.yaml, Scanned
     stop: Vec<u8>,
 }
 
+/// The deleted keys a walk passed: how many, and the first and last in its order.
+#[derive(Default)]
+struct Dead {
+    count: u64,
+    first: Vec<u8>,
+    last: Vec<u8>,
+}
+
+impl Dead {
+    fn add(&mut self, key: &[u8]) {
+        if self.count == 0 {
+            self.first.clear();
+            self.first.extend_from_slice(key);
+        }
+        self.count += 1;
+        self.last.clear();
+        self.last.extend_from_slice(key);
+    }
+}
+
 /// docs/spec/storage/lsm.yaml, Buried
 #[derive(Default)]
 struct Runs {
-    from: Vec<u8>,
-    last: Vec<u8>,
-    dead: u64,
+    /// The deleted keys since the last live one.
+    run: Dead,
     start: Start,
     longest: u64,
     lower: Vec<u8>,
@@ -793,83 +729,58 @@ struct Runs {
 }
 
 /// docs/spec/storage/lsm.yaml, Buried
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy)]
 enum Start {
     #[default]
     Bound,
     Live,
 }
 
-/// docs/spec/storage/lsm.yaml, Buried
-#[derive(Clone, Copy)]
-enum End<'a> {
-    Live(&'a [u8]),
-    Bound,
-}
-
 impl Runs {
     fn begin(&mut self) {
-        self.dead = 0;
+        self.run.count = 0;
         self.start = Start::Bound;
         self.longest = 0;
     }
 
-    fn dead(&mut self, key: &[u8]) {
-        if self.dead == 0 {
-            self.from.clear();
-            self.from.extend_from_slice(key);
-        }
-        self.dead += 1;
-        self.last.clear();
-        self.last.extend_from_slice(key);
-    }
-
-    fn live(&mut self, key: &[u8], bounds: (Bound<&[u8]>, Bound<&[u8]>), descending: bool) {
-        self.close(End::Live(key), bounds, descending);
+    /// `near` and `far` are the scan's bounds as the walk meets them.
+    fn live(&mut self, key: &[u8], (near, _): (Bound<&[u8]>, Bound<&[u8]>), descending: bool) {
+        self.close(near, Bound::Excluded(key), descending);
         self.start = Start::Live;
     }
 
-    fn end(&mut self, bounds: (Bound<&[u8]>, Bound<&[u8]>), descending: bool) {
-        self.close(End::Bound, bounds, descending);
+    fn end(&mut self, (near, far): (Bound<&[u8]>, Bound<&[u8]>), descending: bool) {
+        self.close(near, far, descending);
     }
 
+    /// Ends the run at `ahead` and, where it is the longest yet, holds the half-open range it
+    /// proves dead.
+    ///
     /// docs/spec/storage/lsm.yaml, Buried
-    fn close(
-        &mut self,
-        end: End<'_>,
-        (lower, upper): (Bound<&[u8]>, Bound<&[u8]>),
-        descending: bool,
-    ) {
-        let dead = std::mem::take(&mut self.dead);
-        if dead < 2 || dead <= self.longest {
+    fn close(&mut self, near: Bound<&[u8]>, ahead: Bound<&[u8]>, descending: bool) {
+        let dead = std::mem::take(&mut self.run.count);
+        if dead <= self.longest.max(1) {
             return;
         }
         self.longest = dead;
-        let (from, last) = (self.from.as_slice(), self.last.as_slice());
-        let (near, far) = if descending {
-            (upper, lower)
-        } else {
-            (lower, upper)
+        let behind = match self.start {
+            Start::Bound => near,
+            Start::Live => Bound::Included(self.run.first.as_slice()),
         };
-        let started = match (self.start, near) {
-            (Start::Bound, Bound::Included(bound)) => Edge::At(bound),
-            (Start::Bound, Bound::Excluded(bound)) => Edge::Past(bound),
-            (Start::Bound, Bound::Unbounded) if !descending => Edge::At(&[]),
-            _ => Edge::At(from),
+        let (low, high) = walked(descending, (behind, ahead));
+        let (_, highest) = walked(descending, (&self.run.first, &self.run.last));
+        let (key, past) = match low {
+            Bound::Included(key) => (key, false),
+            Bound::Excluded(key) => (key, true),
+            Bound::Unbounded => (&[][..], false),
         };
-        let ended = match (end, far) {
-            (End::Live(key), _) | (End::Bound, Bound::Excluded(key)) => Edge::At(key),
-            (End::Bound, Bound::Included(key)) => Edge::Past(key),
-            (End::Bound, Bound::Unbounded) if descending => Edge::Past(&[]),
-            (End::Bound, Bound::Unbounded) => Edge::Past(last),
+        edge(&mut self.lower, key, past);
+        let (key, past) = match high {
+            Bound::Excluded(key) => (key, false),
+            Bound::Included(key) => (key, true),
+            Bound::Unbounded => (highest.as_slice(), true),
         };
-        let (low, high) = if descending {
-            (ended.flip(), started.flip())
-        } else {
-            (started, ended)
-        };
-        low.write(&mut self.lower);
-        high.write(&mut self.upper);
+        edge(&mut self.upper, key, past);
     }
 
     fn found(&self) -> bool {
@@ -877,31 +788,11 @@ impl Runs {
     }
 }
 
-/// docs/spec/storage/lsm.yaml, Buried
-#[derive(Clone, Copy)]
-enum Edge<'a> {
-    At(&'a [u8]),
-    Past(&'a [u8]),
-}
-
-impl Edge<'_> {
-    const fn flip(self) -> Self {
-        match self {
-            Self::At(key) => Self::Past(key),
-            Self::Past(key) => Self::At(key),
-        }
-    }
-
-    fn write(self, out: &mut Vec<u8>) {
-        out.clear();
-        match self {
-            Self::At(key) => out.extend_from_slice(key),
-            Self::Past(key) => {
-                out.extend_from_slice(key);
-                out.push(0);
-            }
-        }
-    }
+/// Writes `key`, or with `past` the first key after it.
+fn edge(out: &mut Vec<u8>, key: &[u8], past: bool) {
+    out.clear();
+    out.extend_from_slice(key);
+    out.resize(key.len() + usize::from(past), 0);
 }
 
 impl Scratch {

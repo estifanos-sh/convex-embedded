@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
+use crate::merge::walked;
+
 /// docs/spec/storage/lsm.yaml, Merged
 pub(crate) type Bounds = (Box<[u8]>, Box<[u8]>);
 
@@ -23,42 +25,26 @@ impl Ranges {
         if lower >= upper {
             return;
         }
-        let mut start = lower;
-        let mut end = upper;
-        let before = self
-            .0
-            .range::<[u8], _>((Bound::Unbounded, Bound::Included(&*start)))
-            .next_back()
-            .filter(|(_, held)| **held >= start)
-            .map(|(held, _)| held.clone());
-        let touching: Vec<Box<[u8]>> = before
-            .into_iter()
-            .chain(
-                self.0
-                    .range::<[u8], _>((Bound::Included(&*start), Bound::Included(&*end)))
-                    .map(|(held, _)| held.clone()),
-            )
-            .collect();
-        for held in touching {
-            if let Some(held_end) = self.0.remove(&held) {
-                if let Some(joined) = joined.as_deref_mut() {
-                    start = start.min(held.clone());
-                    end = end.max(held_end.clone());
-                    joined.push((held, held_end));
-                } else {
-                    start = start.min(held);
-                    end = end.max(held_end);
-                }
+        let (mut start, mut end) = (lower, upper);
+        // The held ranges neither overlap nor abut, so those `start..end` touches are the run of
+        // them that ends at the last one starting by `end`.
+        while let Some(held) = self
+            .below(&end)
+            .filter(|&(_, held_end)| held_end >= &*start)
+            .map(|(held, _)| Box::<[u8]>::from(held))
+            && let Some((held, held_end)) = self.0.remove_entry(&held)
+        {
+            if let Some(joined) = joined.as_deref_mut() {
+                joined.push((held.clone(), held_end.clone()));
             }
+            start = start.min(held);
+            end = end.max(held_end);
         }
         self.0.insert(start, end);
     }
 
     pub(crate) fn covers(&self, key: &[u8]) -> bool {
-        self.0
-            .range::<[u8], _>((Bound::Unbounded, Bound::Included(key)))
-            .next_back()
-            .is_some_and(|(_, upper)| key < &**upper)
+        self.below(key).is_some_and(|(_, upper)| key < upper)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -103,29 +89,37 @@ impl Ranges {
 
 /// docs/spec/storage/lsm.yaml, Merged
 pub(crate) trait Shadow {
+    /// The range starting last at or before `key`.
+    fn below(&self, key: &[u8]) -> Option<(&[u8], &[u8])>;
+
+    /// The lower bound of the first range starting after `key`.
+    fn above(&self, key: &[u8]) -> Option<&[u8]>;
+
+    /// Whether a range holds `key`, and the next boundary past it in the walk's direction.
+    ///
     /// docs/spec/storage/lsm.yaml, Merged
-    fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>);
+    fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>) {
+        let below = self.below(key);
+        match below.filter(|&(_, upper)| key < upper) {
+            Some((lower, upper)) => (true, Some(walked(descending, (upper, lower)).0)),
+            None if descending => (false, below.map(|(_, upper)| upper)),
+            None => (false, self.above(key)),
+        }
+    }
 }
 
 impl Shadow for Ranges {
-    fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>) {
-        let below = self
-            .0
+    fn below(&self, key: &[u8]) -> Option<(&[u8], &[u8])> {
+        self.0
             .range::<[u8], _>((Bound::Unbounded, Bound::Included(key)))
-            .next_back();
-        match below {
-            Some((lower, upper)) if key < &**upper => {
-                (true, Some(if descending { lower } else { upper }))
-            }
-            Some((_, upper)) if descending => (false, Some(upper)),
-            _ if descending => (false, None),
-            _ => (
-                false,
-                self.0
-                    .range::<[u8], _>((Bound::Excluded(key), Bound::Unbounded))
-                    .next()
-                    .map(|(lower, _)| &**lower),
-            ),
-        }
+            .next_back()
+            .map(|(lower, upper)| (&**lower, &**upper))
+    }
+
+    fn above(&self, key: &[u8]) -> Option<&[u8]> {
+        self.0
+            .range::<[u8], _>((Bound::Excluded(key), Bound::Unbounded))
+            .next()
+            .map(|(lower, _)| &**lower)
     }
 }
