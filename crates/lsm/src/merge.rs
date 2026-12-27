@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::Error;
 use crate::frame::{Item, Source};
@@ -15,25 +15,12 @@ pub(crate) fn walked<T>(descending: bool, (first, second): (T, T)) -> (T, T) {
     }
 }
 
-/// docs/spec/storage/lsm.yaml, Merged
-#[derive(Clone, Copy)]
-enum Heads {
-    Unread,
-    Read { taken: Option<usize> },
-}
-
 pub(crate) struct Merge<'a> {
     members: Vec<Member<'a>>,
     /// docs/spec/storage/lsm.yaml, Merged
     heap: BinaryHeap<Headed<'a>>,
-    heads: Heads,
-    /// docs/spec/storage/lsm.yaml, Merged
-    edges: BTreeSet<(&'a [u8], usize)>,
-    /// docs/spec/storage/lsm.yaml, Merged
-    shaded: BTreeSet<usize>,
-    /// docs/spec/storage/lsm.yaml, Merged
-    swept: bool,
-    descending: bool,
+    taken: Option<usize>,
+    shades: Shades<'a>,
     /// docs/spec/storage/lsm.yaml, Merged
     hidden: u64,
 }
@@ -42,6 +29,15 @@ pub(crate) struct Merge<'a> {
 pub(crate) struct Member<'a> {
     source: Source<'a>,
     shadow: &'a dyn Shadow,
+}
+
+/// docs/spec/storage/lsm.yaml, Merged
+struct Shades<'a> {
+    /// docs/spec/storage/lsm.yaml, Merged
+    edges: BTreeSet<(&'a [u8], usize)>,
+    /// docs/spec/storage/lsm.yaml, Merged
+    over: BTreeMap<usize, &'a [u8]>,
+    descending: bool,
 }
 
 /// docs/spec/storage/segments.md, Partitions
@@ -102,22 +98,74 @@ impl<'a> Member<'a> {
     }
 }
 
+impl<'a> Shades<'a> {
+    /// docs/spec/storage/lsm.yaml, Merged
+    fn cross(&mut self, members: &[Member<'a>], index: usize, key: &[u8]) {
+        let (inside, edge) = members[index].shadow.edge(key, self.descending);
+        match edge.filter(|_| inside) {
+            Some(edge) => self.over.insert(index, edge),
+            None => self.over.remove(&index),
+        };
+        if let Some(edge) = edge {
+            self.edges.insert((edge, index));
+        }
+    }
+
+    fn nearest(&self) -> Option<&(&'a [u8], usize)> {
+        if self.descending {
+            self.edges.last()
+        } else {
+            self.edges.first()
+        }
+    }
+
+    /// docs/spec/storage/lsm.yaml, Merged
+    fn covering(&mut self, members: &[Member<'a>], key: &[u8], winner: usize) -> Option<&'a [u8]> {
+        while let Some(&(edge, index)) = self.nearest()
+            && (key < edge) == self.descending
+        {
+            self.edges.remove(&(edge, index));
+            self.cross(members, index, key);
+        }
+        let (&first, &edge) = self.over.first_key_value()?;
+        (first < winner).then_some(edge)
+    }
+}
+
 impl<'a> Merge<'a> {
     /// docs/spec/storage/lsm.yaml, Merged
-    pub(crate) fn new(members: Vec<Member<'a>>, heap: Vec<Headed<'a>>, descending: bool) -> Self {
+    pub(crate) fn new(
+        members: Vec<Member<'a>>,
+        heap: Vec<Headed<'a>>,
+        descending: bool,
+    ) -> Result<Self, Error> {
         let mut heap = BinaryHeap::from(heap);
         heap.clear();
         heap.reserve(members.len());
-        Self {
+        let mut merge = Self {
             members,
             heap,
-            heads: Heads::Unread,
-            edges: BTreeSet::new(),
-            shaded: BTreeSet::new(),
-            swept: false,
-            descending,
+            taken: None,
+            shades: Shades {
+                edges: BTreeSet::new(),
+                over: BTreeMap::new(),
+                descending,
+            },
             hidden: 0,
+        };
+        for index in 0..merge.members.len() {
+            match merge.members[index].source.floor() {
+                Some(floor) => merge.enter(Head::Floor(floor), index),
+                None => merge.advance(index)?,
+            }
         }
+        // docs/spec/storage/lsm.yaml, Merged
+        if let Some(first) = merge.heap.peek() {
+            for index in 0..merge.members.len() {
+                merge.shades.cross(&merge.members, index, first.key());
+            }
+        }
+        Ok(merge)
     }
 
     pub(crate) const fn hidden(&self) -> u64 {
@@ -133,7 +181,7 @@ impl<'a> Merge<'a> {
         self.heap.push(Headed {
             head,
             index,
-            descending: self.descending,
+            descending: self.shades.descending,
         });
     }
 
@@ -143,53 +191,6 @@ impl<'a> Merge<'a> {
             self.enter(Head::Entry(item), index);
         }
         Ok(())
-    }
-
-    /// docs/spec/storage/lsm.yaml, Merged
-    fn shade(&mut self, index: usize, key: &[u8]) {
-        let ranges: &'a dyn Shadow = self.members[index].shadow;
-        let (inside, edge) = ranges.edge(key, self.descending);
-        if inside {
-            self.shaded.insert(index);
-        } else {
-            self.shaded.remove(&index);
-        }
-        if let Some(edge) = edge {
-            self.edges.insert((edge, index));
-        }
-    }
-
-    fn nearest(&self) -> Option<&(&'a [u8], usize)> {
-        if self.descending {
-            self.edges.last()
-        } else {
-            self.edges.first()
-        }
-    }
-
-    /// docs/spec/storage/lsm.yaml, Merged
-    fn covering(&mut self, key: &[u8], winner: usize) -> Option<usize> {
-        if !self.swept {
-            self.swept = true;
-            for index in 0..self.members.len() {
-                self.shade(index, key);
-            }
-        }
-        while let Some(&(edge, index)) = self.nearest()
-            && (key < edge) == self.descending
-        {
-            self.edges.remove(&(edge, index));
-            self.shade(index, key);
-        }
-        self.shaded.first().copied().filter(|&first| first < winner)
-    }
-
-    /// docs/spec/storage/lsm.yaml, Merged
-    fn skip(&mut self, first: usize, key: &[u8], winner: usize) {
-        let ranges: &'a dyn Shadow = self.members[first].shadow;
-        if let (true, Some(edge)) = ranges.edge(key, self.descending) {
-            self.members[winner].source.seek(edge);
-        }
     }
 
     /// docs/spec/storage/lsm.yaml, Merged, Scanned
@@ -204,20 +205,18 @@ impl<'a> Merge<'a> {
 
     /// docs/spec/storage/lsm.yaml, Scanned
     fn serve(&mut self, stop: &mut Vec<u8>, take: &mut Taken<'_>) -> Result<bool, Error> {
-        let Heads::Read {
-            taken: Some(winner),
-        } = self.heads
-        else {
+        let Some(winner) = self.taken else {
             return Ok(false);
         };
-        if self.descending || self.shaded.first().is_some_and(|&first| first < winner) {
+        let over = self.shades.over.first_key_value();
+        if self.shades.descending || over.is_some_and(|(&first, _)| first < winner) {
             return Ok(false);
         }
         let Source::Segment(entries) = &mut self.members[winner].source else {
             return Ok(false);
         };
         let next = self.heap.peek().map(Headed::key);
-        let edge = self.edges.first().map(|&(edge, _)| edge);
+        let edge = self.shades.edges.first().map(|&(edge, _)| edge);
         let bound = [next, edge].into_iter().flatten().min().map(|key| {
             stop.clear();
             stop.extend_from_slice(key);
@@ -227,24 +226,14 @@ impl<'a> Merge<'a> {
     }
 
     fn step(&mut self) -> Result<Option<Item<'a>>, Error> {
-        if let Heads::Unread = self.heads {
-            self.heads = Heads::Read { taken: None };
-            for index in 0..self.members.len() {
-                match self.members[index].source.floor() {
-                    Some(floor) => self.enter(Head::Floor(floor), index),
-                    None => self.advance(index)?,
-                }
-            }
-        }
         loop {
-            if let Heads::Read { taken: Some(index) } = self.heads {
-                self.heads = Heads::Read { taken: None };
+            if let Some(index) = self.taken.take() {
                 self.advance(index)?;
             }
             let Some(Headed { head, index, .. }) = self.heap.pop() else {
                 return Ok(None);
             };
-            self.heads = Heads::Read { taken: Some(index) };
+            self.taken = Some(index);
             let Head::Entry(item) = head else {
                 continue;
             };
@@ -257,11 +246,11 @@ impl<'a> Merge<'a> {
             {
                 self.advance(next)?;
             }
-            let Some(first) = self.covering(item.key(), index) else {
+            let Some(edge) = self.shades.covering(&self.members, item.key(), index) else {
                 return Ok(Some(item));
             };
             self.hidden += 1;
-            self.skip(first, item.key(), index);
+            self.members[index].source.seek(edge);
         }
     }
 }

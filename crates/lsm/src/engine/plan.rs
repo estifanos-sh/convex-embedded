@@ -354,7 +354,7 @@ impl Engine {
                 segment.ranges(),
             ));
         }
-        let mut merged = Merge::new(sources, Vec::new(), false);
+        let mut merged = Merge::new(sources, Vec::new(), false)?;
         let mut failed = Ok(());
         let ended = merged.walk(&mut Vec::new(), &mut |key, value| {
             self.take((key, value), &mut held, slice)

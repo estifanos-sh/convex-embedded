@@ -598,7 +598,7 @@ impl Version {
                 segment.ranges(),
             ));
         }
-        let mut merge = Merge::new(sources, std::mem::take(heap), descending);
+        let mut merge = Merge::new(sources, std::mem::take(heap), descending)?;
         let mut visited = 0;
         let mut stepped = 0;
         let mut take = |key: &[u8], value: Option<&[u8]>| {
