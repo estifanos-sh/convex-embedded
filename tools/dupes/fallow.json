@@ -144,7 +144,7 @@
     "packages/embedded/src/sequence/chunk/router.ts:63-67|packages/embedded/src/sequence/chunk/valued.ts:56-60",
     "tools/build.ts:1079-1083|tools/build.ts:992-996",
     "demos/notes/convex/blocks.ts:303-307|demos/notes/convex/pages.ts:100-104",
-    "packages/embedded/src/server/transports.ts:130-139|packages/embedded/src/server/write.ts:157-166",
+    "packages/embedded/src/server/transports.ts:131-140|packages/embedded/src/server/write.ts:159-168",
     "demos/notes/native/src/blocks.tsx:1016-1025|demos/notes/native/src/screens.tsx:265-276",
     "demos/notes/web/src/join.tsx:193-204|demos/notes/web/src/keys.tsx:294-303",
     "demos/notes/native/src/history.tsx:295-304|demos/notes/native/src/settings.tsx:400-409",
