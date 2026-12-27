@@ -127,14 +127,14 @@ Carried:
 
 Replay:
   rule: >-
-    A push runs its record's handler in its own transaction, as Convex runs a mutation, and after
-    it crosses the component once to write what the run did (Guarded). The deployment predicts
-    nothing of that and holds nothing back for it: a limit the run or the crossing meets refuses the
-    record (sync/push.yaml, Refused), archived `rejected`, as `limitExceeded` wherever the push
-    catches it, one Embedded's own work meets after the handler returned too, and one the user
-    timeout or memory exhaustion ends fails untyped (sync/push.yaml, Resent). A device holds each
-    run of a record it will push to its own prediction of the push's spend (Predicted;
-    `crates/kernel/src/handlers/meter.rs`, `replays`).
+    A push runs its record's handler in its own transaction, as Convex runs a mutation, and after it
+    crosses the component once to write what the run did (Guarded). The deployment predicts nothing
+    of that and holds nothing back for it: a limit the run, its crossing or any step after the
+    handler returned meets refuses the record `limitExceeded` (sync/push.yaml, Refused), archived
+    `rejected`, save one met as an unguarded component query loads its context (Guarded), which
+    fails it untyped, as the user timeout or memory exhaustion does (sync/push.yaml, Resent). A
+    device holds each run of a record it will push to its own prediction of the push's spend
+    (Predicted; `crates/kernel/src/handlers/meter.rs`, `replays`).
   from: [Convex, principles.NoLoss]
 
 Guarded:

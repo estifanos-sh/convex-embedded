@@ -26,10 +26,9 @@ Clean:
 Batch:
   rule: >-
     A device's `_embedded/write` call carries one record, its writer's next in counter order, as a
-    plain Convex client's call carries one mutation, and a call of more is refused
-    `EMBEDDED_INVALID_ARGUMENT` with none of them filed. The deployment runs the record's handler
-    once, in the call's own transaction, on the transport of the module it names, then crosses into
-    the component once, which judges and folds it (fields/log.yaml, Hold). A handler
+    plain Convex client's call carries one mutation. The deployment runs the record's handler once,
+    in the call's own transaction, on the transport of the module it names, then crosses into the
+    component once, which judges and folds it (fields/log.yaml, Hold). A handler
     that calls a mutation (`ctx.runMutation`) may reach a component and retire its own device: the
     crossing reads the writer's row once, as the run left it, admits its record on that row as it
     first read it, and where its own transaction retired it closes it once, after the record, in

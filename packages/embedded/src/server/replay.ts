@@ -182,93 +182,97 @@ export class Replay {
       }));
     };
     const run = await this.#ran(served, record, pushed, authored, unbound);
-    const { fields, hosted, housed, images, gone } = await this.#fields(run, record);
-    const { ran, taken } = run;
-    const members = ran.inserts.some(({ table }) =>
-      this.mutation.installation.memberships.has(table),
-    );
-    const tells =
-      opened.asked ||
-      members ||
-      ran.schedules.length + ran.uploads.length + ran.revisions.length + ran.senders.length > 0 ||
-      fields.some(({ born }) => born !== undefined);
-    const caller = session !== undefined && !tells ? undefined : { principal: await principal() };
-    const identity = caller?.principal?.key;
-    const effects = {
-      inserts: Taken.encode(taken),
-      schedules: ran.schedules.map((id, ordinal) => ({ ordinal, id })),
-      uploads: ran.uploads.map((url, ordinal) => ({ ordinal, url })),
-      revisions: ran.revisions,
-      ...(gone.length === 0 ? {} : { gone }),
-    };
-    const units = ran.room?.units ?? [];
-    const crossed: PushedRecord = {
-      standing,
-      caller:
-        caller === undefined && session !== undefined
-          ? { kind: "unread", session }
-          : {
-              kind: "read",
-              ...(identity === undefined ? {} : { identity }),
-              ...(session === undefined ? {} : { session }),
-            },
-      epoch: epoch ?? null,
-      counter: record.counter,
-      seed: record.seed,
-      clock: record.clock,
-      minted: record.minted ?? 0,
-      inserts: record.inserts ?? "",
-      effects,
-      filed: [...new Set(taken.map(({ table }) => table))].filter((table) =>
-        this.mutation.installation.named.has(table),
-      ),
-      ...(own === undefined ? { carried: true as const } : {}),
-      ...(own?.replayed === true ? { replayed: true as const } : {}),
-      ...(own?.moved === undefined ? {} : { moved: own.moved }),
-      ...(own?.retired === undefined ? {} : { retired: own.retired }),
-      ...(record.frames === undefined ? {} : { frames: record.frames }),
-      ...(record.claims === undefined ? {} : { claims: record.claims }),
-      units,
-      ...(housed.length === 0 ? {} : { housed }),
-      ...(images.length === 0 ? {} : { images: { time: record.time, rows: images } }),
-      read: ran.room?.read ?? [],
-      plain:
-        taken.length === 0 &&
-        ran.schedules.length === 0 &&
-        ran.uploads.length === 0 &&
-        (record.files ?? []).length === 0 &&
-        fields.length === 0 &&
-        !ran.removed,
-      ...(record.roots === undefined
-        ? {}
-        : await this.#roots(run, record.roots, caller?.principal, served)),
-      ...(members ? { admits: await this.#admits(run, caller?.principal) } : {}),
-      ...(ran.removals.length === 0 ? {} : { removals: await this.#removals(run) }),
-      ...(record.declined === true ? { declined: true as const } : {}),
-      ...(record.resealed === undefined ? {} : { resealed: record.resealed.map(Hex.encode) }),
-      files: ran.files,
-      fields: Paged.encode(fields),
-    };
-    const answered = await this.#cross(record, unbound, {
-      push: crossed,
-      audiences: ran.audiences,
-      held: Paged.encode(hosted),
-      ...(ran.dropped.length === 0 ? {} : { dropped: Dropped.encode(ran.dropped) }),
-      ...(ran.senders.length === 0 ? {} : { senders: ran.senders }),
-      ...(ran.attached.length === 0 ? {} : { attached: ran.attached }),
-      ...(caller?.principal === undefined ? {} : { principal: caller.principal.name }),
-    });
-    await this.#entered(run, answered);
-    await run.writer.flushed();
-    if (own === undefined) return { readyThrough: record.counter };
-    const landed = Paged.decode(answered.landed);
-    return {
-      ...(taken.length === 0 ? {} : { ids: Paged.encode(Taken.decode(effects.inserts)) }),
-      ...answeredLists(effects),
-      stamp: answered.stamp,
-      ...(answered.seat === undefined ? {} : { seat: answered.seat }),
-      ...(landed.length === 0 ? {} : { chunks: answered.landed }),
-    };
+    try {
+      const { fields, hosted, housed, images, gone } = await this.#fields(run, record);
+      const { ran, taken } = run;
+      const members = ran.inserts.some(({ table }) =>
+        this.mutation.installation.memberships.has(table),
+      );
+      const tells =
+        opened.asked ||
+        members ||
+        ran.schedules.length + ran.uploads.length + ran.revisions.length + ran.senders.length > 0 ||
+        fields.some(({ born }) => born !== undefined);
+      const caller = session !== undefined && !tells ? undefined : { principal: await principal() };
+      const identity = caller?.principal?.key;
+      const effects = {
+        inserts: Taken.encode(taken),
+        schedules: ran.schedules.map((id, ordinal) => ({ ordinal, id })),
+        uploads: ran.uploads.map((url, ordinal) => ({ ordinal, url })),
+        revisions: ran.revisions,
+        ...(gone.length === 0 ? {} : { gone }),
+      };
+      const units = ran.room?.units ?? [];
+      const crossed: PushedRecord = {
+        standing,
+        caller:
+          caller === undefined && session !== undefined
+            ? { kind: "unread", session }
+            : {
+                kind: "read",
+                ...(identity === undefined ? {} : { identity }),
+                ...(session === undefined ? {} : { session }),
+              },
+        epoch: epoch ?? null,
+        counter: record.counter,
+        seed: record.seed,
+        clock: record.clock,
+        minted: record.minted ?? 0,
+        inserts: record.inserts ?? "",
+        effects,
+        filed: [...new Set(taken.map(({ table }) => table))].filter((table) =>
+          this.mutation.installation.named.has(table),
+        ),
+        ...(own === undefined ? { carried: true as const } : {}),
+        ...(own?.replayed === true ? { replayed: true as const } : {}),
+        ...(own?.moved === undefined ? {} : { moved: own.moved }),
+        ...(own?.retired === undefined ? {} : { retired: own.retired }),
+        ...(record.frames === undefined ? {} : { frames: record.frames }),
+        ...(record.claims === undefined ? {} : { claims: record.claims }),
+        units,
+        ...(housed.length === 0 ? {} : { housed }),
+        ...(images.length === 0 ? {} : { images: { time: record.time, rows: images } }),
+        read: ran.room?.read ?? [],
+        plain:
+          taken.length === 0 &&
+          ran.schedules.length === 0 &&
+          ran.uploads.length === 0 &&
+          (record.files ?? []).length === 0 &&
+          fields.length === 0 &&
+          !ran.removed,
+        ...(record.roots === undefined
+          ? {}
+          : await this.#roots(run, record.roots, caller?.principal, served)),
+        ...(members ? { admits: await this.#admits(run, caller?.principal) } : {}),
+        ...(ran.removals.length === 0 ? {} : { removals: await this.#removals(run) }),
+        ...(record.declined === true ? { declined: true as const } : {}),
+        ...(record.resealed === undefined ? {} : { resealed: record.resealed.map(Hex.encode) }),
+        files: ran.files,
+        fields: Paged.encode(fields),
+      };
+      const answered = await this.#cross({
+        push: crossed,
+        audiences: ran.audiences,
+        held: Paged.encode(hosted),
+        ...(ran.dropped.length === 0 ? {} : { dropped: Dropped.encode(ran.dropped) }),
+        ...(ran.senders.length === 0 ? {} : { senders: ran.senders }),
+        ...(ran.attached.length === 0 ? {} : { attached: ran.attached }),
+        ...(caller?.principal === undefined ? {} : { principal: caller.principal.name }),
+      });
+      await this.#entered(run, answered);
+      await run.writer.flushed();
+      if (own === undefined) return { readyThrough: record.counter };
+      const landed = Paged.decode(answered.landed);
+      return {
+        ...(taken.length === 0 ? {} : { ids: Paged.encode(Taken.decode(effects.inserts)) }),
+        ...answeredLists(effects),
+        stamp: answered.stamp,
+        ...(answered.seat === undefined ? {} : { seat: answered.seat }),
+        ...(landed.length === 0 ? {} : { chunks: answered.landed }),
+      };
+    } catch (error) {
+      return await this.#stopped(record, unbound, error);
+    }
   }
 
   static #named(this: void, standing: Stated, retired: readonly string[]): void {
@@ -369,9 +373,11 @@ export class Replay {
     const loads = this.mutation.installation.loads;
     const loaded = new Loaded(this.ctx.meta, loads, { kind: "unstarted" });
     let reserve: Partial<Usage> = {};
-    for (const call of calls) reserve = Meter.plus(reserve, await loaded.held(call));
+    for (const call of calls)
+      reserve = Meter.plus(reserve, Meter.plus(Meter.READ, await loaded.held(call)));
     const metrics = await this.ctx.meta.getTransactionMetrics();
-    return Meter.short(metrics, reserve, ["databaseQueries"]) === undefined;
+    const read = ["databaseQueries", "documentsRead", "bytesRead"] as const;
+    return Meter.short(metrics, reserve, read) === undefined;
   }
 
   /** docs/spec/runtime/kernel.yaml, Bounded */
@@ -677,33 +683,33 @@ export class Replay {
   }
 
   /** {@link Hold} */
-  async #cross(
+  async #cross(args: Crossed): Promise<Admitted> {
+    const { installation } = this.mutation;
+    /** {@link Guarded} */
+    const { runMutation } = Meter.guard(
+      this.ctx,
+      new Loaded(this.ctx.meta, installation.loads, { kind: "unstarted" }),
+    );
+    const answered = await runMutation(installation.component.writes.cross, args);
+    if (answered.kind !== "wrote")
+      throw hostedError("EMBEDDED_INVARIANT", `a push crossed to ${answered.kind}`);
+    return answered;
+  }
+
+  /** docs/spec/sync/push.yaml, Refused */
+  async #stopped(
     record: WriteRecord,
     unbound: () => Promise<boolean>,
-    args: Crossed,
-  ): Promise<Admitted> {
-    try {
-      const { installation } = this.mutation;
-      /** {@link Guarded} */
-      const { runMutation } = Meter.guard(
-        this.ctx,
-        new Loaded(this.ctx.meta, installation.loads, { kind: "unstarted" }),
-      );
-      const answered = await runMutation(installation.component.writes.cross, args);
-      if (answered.kind !== "wrote")
-        throw hostedError("EMBEDDED_INVARIANT", `a push crossed to ${answered.kind}`);
-      return answered;
-    } catch (error) {
-      const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
-      /** docs/spec/sync/push.yaml, Refused */
-      if (data?.["kind"] !== undefined) throw error;
-      const limit =
-        data?.["code"] === "EMBEDDED_INADMISSIBLE"
-          ? error
-          : await new Overrun(this.ctx).refuse(error);
-      if (limit === undefined) throw error;
-      return await this.#refused(record, unbound, limit);
-    }
+    error: unknown,
+  ): Promise<never> {
+    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+    if (data?.["kind"] !== undefined) throw error;
+    const limit =
+      data?.["code"] === "EMBEDDED_INADMISSIBLE"
+        ? error
+        : await new Overrun(this.ctx).refuse(error);
+    if (limit === undefined) throw error;
+    return await this.#refused(record, unbound, limit);
   }
 
   /** docs/spec/fields/merge.yaml, Versioned */
