@@ -13600,20 +13600,40 @@ impl Rooms {
         None
     }
 
-    /// Forgets, at device `at`'s first release past an emptying of its store, its first `upto`
-    /// publications out, each block its views listed that the emptying keeps nowhere: the outbox
+    /// Forgets, at device `at`'s releases past an emptying of its store, its first `upto`
+    /// publications out, each block its views listed that the emptying keeps nowhere, until
+    /// every page it views has published since and so shows no answer from before it: the outbox
     /// holds what the device made and its pages bring back what the deployment held, so one from a
     /// co-member's frame alone leaves with the store (docs/spec/storage/outbox.md, Kept).
     fn unkept(&mut self, at: usize, upto: usize) {
         let Some(peer) = self.world.peers.get_mut(at) else {
             return;
         };
+        let published = peer.driven.published.as_deref().unwrap_or_default();
+        let published = published.get(..upto).unwrap_or(published);
+        let watches: Vec<u32> = (self.pages.iter())
+            .filter_map(|made| made.views.get(at)?.as_ref())
+            .flat_map(|view| {
+                view.levels
+                    .iter()
+                    .flat_map(|(_, pages)| pages.iter().copied())
+            })
+            .collect();
+        // The publications out as the oldest answer a view still shows went out.
+        let shown = (watches.iter())
+            .map(|watch| {
+                (published.iter())
+                    .rposition(|publication| publication.subscribers.contains(watch))
+                    .unwrap_or(0)
+            })
+            .min()
+            .unwrap_or(usize::MAX);
         let met = peer
             .emptied
             .iter()
             .take_while(|emptied| emptied.published < upto)
             .count();
-        for super::Emptied { blocks, .. } in peer.emptied.drain(..met) {
+        for super::Emptied { blocks, .. } in peer.emptied.iter().take(met) {
             for block in &mut self.blocks {
                 if let Some(made) = block.made.as_mut().filter(|made| made.by == at) {
                     made.replayed = !blocks.contains(&block.key);
@@ -13631,6 +13651,13 @@ impl Rooms {
                 }
             }
         }
+        let past = peer
+            .emptied
+            .iter()
+            .take(met)
+            .take_while(|emptied| emptied.published <= shown)
+            .count();
+        peer.emptied.drain(..past);
     }
 
     /// The first of the blocks `left` a release dropped that the deployment holds and no
