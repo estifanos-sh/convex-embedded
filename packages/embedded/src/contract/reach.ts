@@ -11,6 +11,7 @@ export const REACH = {
   required: ["A row holds every required collaborative field, and ", " is missing."],
   nulled: ["A collaborative field holds no null, and ", " is null."],
   open: ["ctx.open takes an array of values and a function over them", "."],
+  chained: ["A query can only be chained once and can't be chained after iteration begins", "."],
 } as const;
 
 /** {@link Deployment} */

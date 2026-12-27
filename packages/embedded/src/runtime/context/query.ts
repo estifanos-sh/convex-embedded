@@ -10,6 +10,7 @@ import {
 } from "./expression";
 import type { JSONValue } from "convex/values";
 
+import { reach } from "../../contract/reach";
 import { record } from "../../lib/record";
 import { Op } from "./port";
 import { captured, present } from "./values";
@@ -294,9 +295,7 @@ export class Query implements AsyncIterableIterator<unknown> {
 
   private take_(): Serialized {
     if (this.state.kind !== "planned") {
-      throw new Error(
-        "A query can only be chained once and can't be chained after iteration begins.",
-      );
+      throw new Error(reach("chained", ""));
     }
     const { query } = this.state;
     this.state = { kind: "closed" };

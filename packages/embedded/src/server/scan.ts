@@ -11,6 +11,7 @@ import type {
 import type { JSONValue } from "convex/values";
 
 import { Filter } from "../client/filter";
+import { reach } from "../contract/reach";
 import { mistaken } from "../lib/error";
 import { Forwarded } from "../lib/forwarded";
 import { Expression } from "./expression";
@@ -58,7 +59,7 @@ export class Scan implements QueryInitializer<GenericTableInfo> {
   }
 
   order(order: "asc" | "desc"): OrderedQuery<GenericTableInfo> {
-    if (!("order" in this.inner)) throw mistaken("A query's order is set once.");
+    if (!("order" in this.inner)) throw mistaken(reach("chained", ""));
     return this.#next(this.inner.order(order));
   }
 
@@ -120,7 +121,7 @@ export class Scan implements QueryInitializer<GenericTableInfo> {
   }
 
   get #initial(): QueryInitializer<GenericTableInfo> {
-    if (!("fullTableScan" in this.inner)) throw mistaken("A query's index is chosen once.");
+    if (!("fullTableScan" in this.inner)) throw mistaken(reach("chained", ""));
     return this.inner;
   }
 
