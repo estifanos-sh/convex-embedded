@@ -751,10 +751,12 @@ impl Icu {
                 .and_then(|at| i32::try_from(at).ok())
                 .map_or(first, |at| at + SUNDAY);
             // docs/spec/runtime/icu.yaml, Locales
-            let weekend = |day: i32| match onset.cmp(&cease) {
-                std::cmp::Ordering::Equal => day == onset,
-                std::cmp::Ordering::Less => (onset..=cease).contains(&day),
-                std::cmp::Ordering::Greater => day <= cease || day >= onset,
+            let weekend = |day: i32| {
+                if onset <= cease {
+                    (onset..=cease).contains(&day)
+                } else {
+                    day <= cease || day >= onset
+                }
             };
             let weekday = |day: i32| if day == SUNDAY { 7 } else { day - 1 };
             let mut days = Vec::with_capacity(DAYS.len() + 1);
