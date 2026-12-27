@@ -1,17 +1,29 @@
-//! docs/spec/runtime/dispatch.yaml, Reported
+//! docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/dispatch.yaml, Reported
 
-use super::{
-    Author, BTreeMap, BTreeSet, Hex, PeersPart, PeersPlace, PeersRemoval, PeersRoom, PeersRoute,
-    PeersScope, PeersUser, Room, Rooms, Route, Scope,
+use std::collections::{BTreeMap, BTreeSet};
+
+use binding::{
+    PeersLink, PeersPart, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersScope, PeersUser,
 };
+use remote::link::fingers::Route;
+use remote::link::room::{Author, Room as Order};
+use value::Hex;
+
+use super::held::Room;
+use super::links::{Channel, Link, Side};
+use super::{Rooms, Scope};
 
 /// docs/spec/runtime/dispatch.yaml, Reported; docs/spec/principles.yaml, Cost
 #[derive(Default)]
-pub(super) struct Reported {
+pub(super) struct Observation {
     seen: u64,
-    parts: BTreeMap<Scope, PeersPart>,
-    /// docs/spec/sync/peers.yaml, Observed
     left: BTreeSet<Scope>,
+}
+
+impl Observation {
+    pub(super) fn leave(&mut self, scope: Scope) {
+        self.left.insert(scope);
+    }
 }
 
 /// docs/spec/sync/keys.yaml, Leave; docs/spec/principles.yaml, Cost
@@ -21,32 +33,45 @@ pub(super) struct Convicts {
     rooms: BTreeMap<Scope, BTreeSet<[u8; 32]>>,
 }
 
+impl Convicts {
+    pub(super) fn forget(&mut self, scope: &Scope) {
+        self.rooms.remove(scope);
+    }
+}
+
 impl Rooms {
-    /// docs/spec/runtime/dispatch.yaml, Reported
     pub(crate) fn reported(&mut self) -> (Vec<PeersPart>, Vec<PeersScope>) {
-        let mut reported = std::mem::take(&mut self.reported);
-        let mut moved = Vec::new();
-        let (seen, rooms) = self.held.moved(reported.seen);
-        for (scope, room) in rooms {
-            let part = self.part(scope, room);
-            if reported.parts.get(scope) != Some(&part) {
+        let (seen, rooms) = self.held.moved(self.observation.seen);
+        let parts: Vec<(Scope, PeersPart)> = rooms
+            .filter_map(|(scope, room)| {
+                let part = part(&self.links, scope, room);
+                (room.reported.as_ref() != Some(&part)).then(|| (scope.clone(), part))
+            })
+            .collect();
+        self.observation.seen = seen;
+        let mut moved = Vec::with_capacity(parts.len());
+        for (scope, part) in parts {
+            if let Some(room) = self.held.quiet(&scope) {
                 moved.push(part.clone());
-                reported.parts.insert(scope.clone(), part);
+                room.reported = Some(part);
             }
         }
-        reported.seen = seen;
-        let left = std::mem::take(&mut reported.left);
-        let left = left
+        let left = std::mem::take(&mut self.observation.left)
             .iter()
-            .filter(|scope| !reported.parts.contains_key(scope));
-        let left = left.map(named).collect();
-        self.reported = reported;
+            .filter(|scope| {
+                self.held
+                    .get(scope)
+                    .is_none_or(|room| room.reported.is_none())
+            })
+            .map(named)
+            .collect();
         (moved, left)
     }
 
     /// docs/spec/runtime/kernel.yaml, Reported
     pub(crate) fn unobserved(&mut self) {
-        self.reported = Reported::default();
+        self.observation = Observation::default();
+        self.held.unreport();
     }
 
     /// docs/spec/sync/keys.yaml, Leave; docs/spec/sync/peers.yaml, Scope
@@ -64,115 +89,173 @@ impl Rooms {
         self.convicts.rooms.values().flatten().copied().collect()
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Reported
-    pub(super) fn unreport(&mut self, scope: &Scope) {
-        self.convicts.rooms.remove(scope);
-        if self.reported.parts.remove(scope).is_some() {
-            self.reported.left.insert(scope.clone());
-        }
+    /// docs/spec/sync/peers.yaml, Observed
+    pub(crate) fn refusal(&self) -> Option<&'static str> {
+        self.refusal.map(super::devices::Refusal::code)
     }
 
-    /// docs/spec/sync/peers.yaml, Observed
-    fn part(&self, scope: &Scope, room: &Room) -> PeersPart {
-        let name = room.stream.name();
-        let routes = room.stream.routes();
-        let (reported, removals) = match scope {
-            Scope::Audience { audience } => (
-                Some(self.audience(&audience.1, room, &routes)),
-                room.stream
-                    .removals()
-                    .into_iter()
-                    .map(|(account, holders)| PeersRemoval {
-                        table: audience.0.clone(),
-                        row: audience.1.clone(),
-                        account,
-                        holders,
-                    })
-                    .collect(),
-            ),
-            Scope::Account { .. } => (None, Vec::new()),
-        };
-        PeersPart {
-            scope: named(scope),
-            routes: routes
-                .into_iter()
-                .map(|(author, route)| PeersRoute {
-                    link: route.via,
-                    held: i64::from(route.held),
-                    heard: i64::from(route.heard),
-                    room: name.to_owned(),
-                    member: PeersPlace {
-                        account: author.account,
-                        device: author.device,
-                    },
-                })
-                .collect(),
-            room: reported,
-            removals,
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Observed
-    fn audience(&self, row: &str, room: &Room, routes: &[(Author, Route)]) -> PeersRoom {
-        let routes: BTreeMap<Author, &Route> = routes
-            .iter()
-            .map(|(author, route)| (*author, route))
+    /// docs/spec/sync/peers.yaml, Scope, Observed
+    pub(crate) fn accounted(&self) -> u32 {
+        let links: BTreeSet<u32> = self
+            .held
+            .accounts()
+            .flat_map(|(_, room)| room.carriers.values())
+            .map(|carrier| carrier.link)
             .collect();
-        let through = |handle: u32| {
-            let carried = self.carried.get(&handle)?;
-            let link = self.links.get(&carried.link)?;
-            room.users.get(&room.holder(&link.key)?.root)
-        };
-        let me = room.stream.me();
-        let members = room
-            .members
-            .iter()
-            .filter_map(|member| {
-                let user = room.users.get(&member.root)?;
-                let mut devices = member
-                    .devices
-                    .iter()
-                    .filter(|device| Some(device.author) != me)
-                    .peekable();
-                devices.peek()?;
-                let (mut held, mut heard) = (0_i64, 0_i64);
-                let mut via: Option<&String> = None;
-                for device in devices {
-                    let Some(route) = routes.get(&device.author) else {
-                        continue;
-                    };
-                    held = held.saturating_add(i64::from(route.held));
-                    heard = heard.saturating_add(i64::from(route.heard));
-                    if let Some(carrier) = route.via.and_then(through)
-                        && (via.is_none() || carrier == user)
-                    {
-                        via = Some(carrier);
-                    }
-                }
-                Some(PeersUser {
-                    user: user.clone(),
-                    held,
-                    heard,
-                    via: via.cloned(),
-                })
+        u32::try_from(links.len()).unwrap_or(u32::MAX)
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed
+    pub(crate) fn devices(&self) -> Vec<([u8; 32], Option<String>, Option<PeersLink>)> {
+        let mut linked: BTreeMap<&[u8; 32], (u32, &Link)> = BTreeMap::new();
+        for (at, link) in &self.links {
+            linked.entry(&link.key).or_insert((*at, link));
+        }
+        self.held
+            .accounts()
+            .flat_map(|(_, room)| room.devices())
+            .map(|device| device.key)
+            .filter(|device| self.signer.as_ref().is_none_or(|own| own.me() != device))
+            .map(|device| {
+                let link = linked.get(&device).map(|&(at, link)| lived(at, link));
+                (device, self.devices.home(&device).map(str::to_owned), link)
             })
-            .collect();
-        PeersRoom {
-            audience: row.to_owned(),
-            members,
-            deepest: room
-                .stream
-                .room(super::Order::deepest)
-                .flatten()
-                .and_then(|author| room.device(author)),
-            convicted: room
-                .stream
-                .room(|order| order.convicted().collect::<Vec<_>>())
-                .unwrap_or_default()
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed
+    pub(crate) fn strangers(&self) -> Vec<PeersLink> {
+        self.links
+            .iter()
+            .filter(|(_, link)| !self.seats(&link.key))
+            .map(|(at, link)| lived(*at, link))
+            .collect()
+    }
+}
+
+fn lived(at: u32, link: &Link) -> PeersLink {
+    let carries = link
+        .channels
+        .values()
+        .any(|channel| matches!(channel, Channel::Carried { .. }));
+    PeersLink {
+        link: at,
+        key: link.key.to_vec(),
+        dialed: matches!(link.side, Side::Dialed(_)),
+        state: if carries { "opened" } else { "linked" }.to_owned(),
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Observed
+fn part(links: &BTreeMap<u32, Link>, scope: &Scope, room: &Room) -> PeersPart {
+    let name = room.stream.name();
+    let routes = room.stream.routes();
+    let (reported, removals) = match scope {
+        Scope::Audience { audience } => (
+            Some(audience_part(links, &audience.1, room, &routes)),
+            room.stream
+                .removals()
                 .into_iter()
-                .filter_map(|author| room.device(author))
+                .map(|(account, holders)| PeersRemoval {
+                    table: audience.0.clone(),
+                    row: audience.1.clone(),
+                    account,
+                    holders,
+                })
                 .collect(),
+        ),
+        Scope::Account { .. } => (None, Vec::new()),
+    };
+    PeersPart {
+        scope: named(scope),
+        routes: routes
+            .into_iter()
+            .map(|(author, route)| PeersRoute {
+                link: route.via,
+                held: i64::from(route.held),
+                heard: i64::from(route.heard),
+                room: name.to_owned(),
+                member: PeersPlace {
+                    account: author.account,
+                    device: author.device,
+                },
+            })
+            .collect(),
+        room: reported,
+        removals,
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Observed
+fn audience_part(
+    links: &BTreeMap<u32, Link>,
+    row: &str,
+    room: &Room,
+    routes: &[(Author, Route)],
+) -> PeersRoom {
+    let routes: BTreeMap<Author, &Route> = routes
+        .iter()
+        .map(|(author, route)| (*author, route))
+        .collect();
+    let mut holders = BTreeMap::new();
+    for member in &room.members {
+        for device in &member.devices {
+            holders.entry(device.key).or_insert(member.root);
         }
+    }
+    let through = |handle: u32| {
+        let link = links.get(&room.carriers.get(&handle)?.link)?;
+        room.users.get(holders.get(&link.key)?)
+    };
+    let me = room.stream.me();
+    let members = room
+        .members
+        .iter()
+        .filter_map(|member| {
+            let user = room.users.get(&member.root)?;
+            let mut devices = member
+                .devices
+                .iter()
+                .filter(|device| Some(device.author) != me)
+                .peekable();
+            devices.peek()?;
+            let (mut held, mut heard) = (0_i64, 0_i64);
+            let mut via: Option<&String> = None;
+            for device in devices {
+                let Some(route) = routes.get(&device.author) else {
+                    continue;
+                };
+                held = held.saturating_add(i64::from(route.held));
+                heard = heard.saturating_add(i64::from(route.heard));
+                if let Some(carrier) = route.via.and_then(through)
+                    && (via.is_none() || carrier == user)
+                {
+                    via = Some(carrier);
+                }
+            }
+            Some(PeersUser {
+                user: user.clone(),
+                held,
+                heard,
+                via: via.cloned(),
+            })
+        })
+        .collect();
+    PeersRoom {
+        audience: row.to_owned(),
+        members,
+        deepest: room
+            .stream
+            .room(Order::deepest)
+            .flatten()
+            .and_then(|author| room.named(author)),
+        convicted: room
+            .stream
+            .room(|order| order.convicted().collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|author| room.named(author))
+            .collect(),
     }
 }
 

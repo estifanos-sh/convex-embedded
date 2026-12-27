@@ -1,9 +1,14 @@
 //! docs/spec/sync/peers.yaml, Scope
 
-use super::{BTreeMap, Device, Digest, Era, Member, Scope, Seated};
-use remote::link::room::{Author, Rule, Tables};
+use std::collections::BTreeMap;
 
-/// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved
+use remote::link::room::{Author, Device, Era, Member, Rule, Tables};
+use value::Digest;
+
+use super::Scope;
+use crate::sealer::Seated;
+
+/// docs/spec/sync/keys.yaml, Approved
 pub(crate) enum Approval {
     Awaited,
     Approved(Box<Seated>),
@@ -64,131 +69,5 @@ impl Approval {
             tables,
             rule,
         }))
-    }
-}
-
-impl super::Rooms {
-    /// docs/spec/sync/peers.yaml, Carried
-    pub(crate) fn custody(
-        &mut self,
-        store: &storage::Step<'_>,
-        up: bool,
-        deferred: Option<i64>,
-    ) -> Result<Vec<remote::Carry>, storage::StorageError> {
-        let Some(scope) = self
-            .held
-            .keys()
-            .find(|scope| matches!(scope, Scope::Account { .. }))
-            .cloned()
-        else {
-            self.custodied = None;
-            return Ok(Vec::new());
-        };
-        let Some(room) = self.held.lend(&scope) else {
-            return Ok(Vec::new());
-        };
-        room.stream.lane(up);
-        if room.stream.returned() || up {
-            self.custodied = None;
-        }
-        if !up {
-            let (current, origin) = (store.replica().own()?, store.replica().root()?);
-            // docs/spec/sync/reclaim.yaml, Fresh, Owners
-            let retired = store.replica().retired()?;
-            let outbound = store.writes();
-            let barrier = outbound.barrier()?.into_iter().chain(deferred).min();
-            while let Some((seq, queued)) =
-                outbound.after(self.custodied.map(i64::cast_unsigned))?
-            {
-                let push = queued.push;
-                // docs/spec/runtime/kernel.yaml, Barred
-                if barrier.is_some_and(|barrier| seq.cast_signed() > barrier) {
-                    break;
-                }
-                let writer = retired
-                    .iter()
-                    .find(|(_, through)| seq.cast_signed() <= *through)
-                    .map_or(current, |(replica, _)| *replica);
-                let replica = remote::link::wire::Replica {
-                    id: writer.id,
-                    root: origin,
-                    key: writer.key,
-                };
-                // docs/spec/files/upload.yaml, Order
-                // docs/spec/fields/base.yaml, Restart
-                if queued.replayed.is_some()
-                    || !push.held.is_empty()
-                    || !queued.sealed.is_empty()
-                    || !push.files.is_empty()
-                    || push.uploads > 0
-                    || store.upload().waits(
-                        &push.args,
-                        &push.files,
-                        push.revision_checkpoints
-                            .iter()
-                            .filter_map(|checkpoint| checkpoint.revision.as_ref()),
-                    )?
-                    // docs/spec/sync/keys.yaml, Withheld
-                    || !remote::unfiled(store, &storage::handles(&push.args, &[], &[]))?.is_empty()
-                    || !room.stream.hand(replica, &push)
-                {
-                    break;
-                }
-                self.custodied = Some(seq.cast_signed());
-            }
-        }
-        if room.stream.carries().is_empty() {
-            return Ok(Vec::new());
-        }
-        let scope = scope.clone();
-        let after = store
-            .writes()
-            .last()?
-            .map_or_default(storage::CommitSeq::cast_signed);
-        let Some(room) = self.held.get(&scope) else {
-            return Ok(Vec::new());
-        };
-        let frames = room
-            .stream
-            .carries()
-            .iter()
-            .map(|(replica, push)| self.carried(&replica.writer(), push.counter))
-            .collect::<Result<Vec<_>, _>>()?;
-        let Some(room) = self.held.lend(&scope) else {
-            return Ok(Vec::new());
-        };
-        Ok(room
-            .stream
-            .carrying()
-            .into_iter()
-            .zip(frames)
-            .map(|((replica, push), frames)| remote::Carry {
-                replica,
-                push,
-                frames,
-                after,
-            })
-            .collect())
-    }
-
-    /// docs/spec/sync/peers.yaml, Carried
-    fn carried(
-        &self,
-        replica: &storage::Replica,
-        counter: u64,
-    ) -> Result<Vec<storage::room::Pushed>, storage::StorageError> {
-        let principal = remote::link::room::Principal::replica(replica, counter);
-        self.held
-            .values()
-            .filter_map(|held| {
-                let carried = held.stream.carried(principal).transpose()?;
-                Some(carried.map(|(header, signature)| storage::room::Pushed {
-                    room: held.stream.name().to_owned(),
-                    header,
-                    signature,
-                    claims: Vec::new(),
-                }))
-            })
-            .collect()
     }
 }
