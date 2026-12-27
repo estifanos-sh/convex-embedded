@@ -570,10 +570,29 @@ impl Pushes {
     }
 
     /// docs/spec/sync/push.yaml, Lost, Resent
-    pub(crate) fn reopened(&mut self, session: &mut Session) {
+    pub(crate) fn reopened(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
+        self.severed(session);
+        // docs/spec/sync/auth/switch.yaml, Paused
+        if let Some((request, flown)) = self.alone()
+            && flown.reply.is_none()
+            && session.base.withheld(request)
+        {
+            let suspect = self.suspect;
+            self.forget(session, tick)?;
+            self.suspect = suspect;
+        }
         for request in self.dropped.drain(..) {
             session.base.forget(request);
         }
+        Ok(())
+    }
+
+    /// docs/spec/sync/push.yaml, Lost
+    fn severed(&mut self, session: &mut Session) {
         let Some(reason) = session.crashed.take() else {
             return;
         };
@@ -596,19 +615,30 @@ impl Pushes {
 
     /// docs/spec/sync/push.yaml, Resent
     pub(crate) fn rejoin(&self, session: &mut Session) {
-        let alone = match self.lane {
-            Lane::Sent { seq, .. }
+        if self.alone().is_none() {
+            session.base.rejoin();
+        }
+    }
+
+    /// docs/spec/sync/push.yaml, Resent
+    fn alone(&self) -> Option<(SessionRequestSeqNumber, &Flown)> {
+        match &self.lane {
+            Lane::Sent {
+                seq,
+                request,
+                flown,
+                ..
+            }
             | Lane::Asked {
+                request,
+                flown,
                 why: Why::File(seq) | Why::Receipt(seq),
                 ..
-            } => self.suspect == Some(seq),
+            } => (self.suspect == Some(*seq)).then_some((*request, flown)),
             Lane::Idle
             | Lane::Waits { .. }
             | Lane::Asked { why: Why::Seal, .. }
-            | Lane::Stopped(_) => false,
-        };
-        if !alone {
-            session.base.rejoin();
+            | Lane::Stopped(_) => None,
         }
     }
 

@@ -1349,7 +1349,7 @@ impl RemoteDriver {
             self.session.follow(true)?;
         }
         self.hosted.lost(&mut self.session);
-        self.pushes.reopened(&mut self.session);
+        self.pushes.reopened(&mut self.session, tick)?;
         match self.session.connected(socket, result) {
             Some(true) => self.reconnected(offline, tick),
             Some(false) => {
@@ -1862,9 +1862,7 @@ impl RemoteDriver {
         } = &mut self.session;
         let reads = &mut self.reads;
         let now = *clock;
-        let landed = store.step(Partition, |step| {
-            reads.transition(base, step.embedded(), now)
-        })?;
+        let landed = store.step(Partition, |step| reads.transition(base, step, now))?;
         if let Some((mut landed, brought)) = landed {
             let paged = &mut self.paged;
             paged.take(&std::mem::take(&mut landed.carried))?;
@@ -2039,6 +2037,8 @@ impl RemoteDriver {
             self.continued(*waiter, result.clone(), *at, tick)?;
             held.pop_front();
         }
+        // docs/spec/files/upload.yaml, Partitioned
+        self.uploads.rebind();
         Ok(())
     }
 

@@ -452,6 +452,11 @@ impl SyncClient {
         });
     }
 
+    /// docs/spec/sync/auth/switch.yaml, Paused
+    pub(crate) fn withheld(&self, request: SessionRequestSeqNumber) -> bool {
+        self.withheld.contains_key(&request)
+    }
+
     /// docs/spec/sync/link.yaml, Requests
     pub fn resume(&mut self) {
         for (request, passed) in std::mem::take(&mut self.withheld) {

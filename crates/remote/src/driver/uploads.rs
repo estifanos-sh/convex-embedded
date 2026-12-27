@@ -354,9 +354,10 @@ impl Uploads {
                     self.bind(signed, session, upload.clone(), receipt, pass)?;
                 } else {
                     // docs/spec/sync/auth/switch.yaml, Paused
-                    self.claimed.remove(&upload.local_storage_id);
-                    self.walk = Walk::default();
-                    self.step = Step::Owed;
+                    let id = upload.local_storage_id.clone();
+                    Self::release(session, std::iter::once(&id))?;
+                    self.claimed.remove(&id);
+                    self.end(session, Pass::Owed)?;
                 }
                 return Ok(false);
             }

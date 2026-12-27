@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use storage::Answered;
 use storage::landing::{ReadAnswer, Reply};
 use storage::page::{Answer, Body, Failure, Landed, Paged, Request};
-use storage::{Answered, EmbeddedStore};
 use value::{QueryKey, Time, Version};
 
 use super::held::Brought;
@@ -769,11 +769,13 @@ impl Reads {
     pub(crate) fn transition(
         &mut self,
         client: &mut SyncClient,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         now: Time,
     ) -> RemoteResult<Option<(Landed, Vec<Brought>)>> {
         let read = client.take_read();
-        if read.is_empty() && self.held.is_empty() {
+        // docs/spec/sync/pages.yaml, Applied
+        let through = Version::new(client.version().ts.nanos());
+        if read.is_empty() && self.held.is_empty() && !store.writes().releasable(through)? {
             return Ok(None);
         }
         self.held.extend(read);
@@ -833,7 +835,6 @@ impl Reads {
                 answer,
             });
         }
-        let through = Version::new(client.version().ts.nanos());
         let live = |query: QueryKey| self.live(query);
         let landed = store.pages().land(
             &replies,

@@ -894,6 +894,10 @@ impl Writes<'_, '_> {
         })
     }
 
+    pub(crate) fn releasable(&self, through: value::Version) -> Result<bool, StorageError> {
+        Ok(self.front()?.is_some_and(|(_, at, _)| at <= through))
+    }
+
     fn front(&self) -> Result<Option<Front>, StorageError> {
         self.keys(&mut |keys, partition| {
             let mut front = None;

@@ -48,6 +48,11 @@ impl Writes<'_> {
             .read(|txn| txn.writes().unsettled_through(counter))
     }
 
+    /// docs/spec/sync/pages.yaml, Applied
+    pub fn releasable(self, through: value::Version) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.writes().releasable(through))
+    }
+
     /// docs/spec/sync/push.yaml, Serial
     pub fn next(self) -> Result<Option<(CommitSeq, Unreleased)>, StorageError> {
         self.store.read(|txn| txn.writes().next())
