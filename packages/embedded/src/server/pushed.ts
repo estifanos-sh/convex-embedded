@@ -13,6 +13,8 @@ import type { Recorded } from "./writer";
 import type { Drawn } from "../../../../docs/spec/runtime/globals.yaml";
 import type { Framed, Random } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Carried } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Members } from "../../../../docs/spec/runtime/meta.yaml";
 
 /** {@link Drawn}, {@link Framed} */
 export const pushedRunValidator = () =>
@@ -31,6 +33,8 @@ export const pushedRunValidator = () =>
     files: v.array(filedValidator()),
 
     stored: v.number(),
+    /** docs/spec/mutations/admission.yaml, Carried */
+    carried: v.optional(v.literal(true)),
   });
 export type PushedRun = Infer<ReturnType<typeof pushedRunValidator>>;
 
@@ -55,6 +59,26 @@ export class Pushed {
     this.stored = new Stored(ctx, run.files);
     this.stored.hold(run.stored);
     this.#checkpoints = new Checkpoints(run.checkpoints);
+  }
+
+  /** {@link Carried}, {@link Members} */
+  static carried<Ctx extends Pick<GenericMutationCtx<GenericDataModel>, "meta">>(
+    this: void,
+    ctx: Ctx,
+  ): Ctx {
+    const { meta } = ctx;
+    return {
+      ...ctx,
+      meta: {
+        ...meta,
+        getRequestMetadata: async () => ({
+          ...(await meta.getRequestMetadata()),
+          authToken: null,
+          ip: null,
+          userAgent: null,
+        }),
+      },
+    };
   }
 
   get recorded(): Recorded {

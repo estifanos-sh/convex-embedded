@@ -45,13 +45,9 @@ import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 import type { Restart } from "../../../../docs/spec/fields/base.yaml";
 import type { Refused } from "../../../../docs/spec/sync/push.yaml";
 import type { Borne, Invited } from "../../../../docs/spec/sync/keys.yaml";
-import type {
-  Session as SessionLaw,
-  Carried,
-} from "../../../../docs/spec/mutations/admission.yaml";
+import type { Session as SessionLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Allocated } from "../../../../docs/spec/mutations/scheduler.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
-import type { Members } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Argued } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -134,7 +130,9 @@ export class Replay {
         ? { session, answer: await this.ctx.runQuery(GET_SESSION, { sessionId: session }) }
         : undefined;
     const opened = new Session(read);
-    const served = this.#served(opened.served(this.ctx));
+    const carried = this.sent.push.kind === "carried";
+    const bound = opened.served(this.ctx);
+    const served = carried ? Pushed.carried(bound) : bound;
     const pushed = new Pushed(served, {
       seed: record.seed,
       time: record.time,
@@ -150,6 +148,7 @@ export class Replay {
         file: { claimed: storageId },
       })),
       stored: 0,
+      ...(carried ? { carried } : {}),
     });
     const principal = async (): Promise<Principal | undefined> => {
       if (token === null) return undefined;
@@ -291,24 +290,6 @@ export class Replay {
         "A record with room frames states its replica or its held writer.",
       );
     return named ?? "";
-  }
-
-  /** {@link Carried}, {@link Members} */
-  #served(ctx: Ctx): Ctx {
-    if (this.sent.push.kind !== "carried") return ctx;
-    const { meta } = ctx;
-    return {
-      ...ctx,
-      meta: {
-        ...meta,
-        getRequestMetadata: async () => ({
-          ...(await meta.getRequestMetadata()),
-          authToken: null,
-          ip: null,
-          userAgent: null,
-        }),
-      },
-    };
   }
 
   /** {@link Hold}, {@link Refused} */

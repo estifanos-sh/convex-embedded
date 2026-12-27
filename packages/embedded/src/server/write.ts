@@ -212,7 +212,8 @@ export class Write {
     );
     const args = this.declaration.argued(authored);
     validateJson(args, this.args, worded.argument, writer);
-    const value = (await this.#unsealed(ctx, writer, args, pushed)) ?? null;
+    const served = run?.carried === true ? Pushed.carried(ctx) : ctx;
+    const value = (await this.#unsealed(served, writer, args, pushed)) ?? null;
     const { returns } = this.declaration;
     if (returns !== undefined) validateJson(value, returns, worded.returned, writer);
     writer.effects.files.push(...(pushed?.stored.claims ?? []));
