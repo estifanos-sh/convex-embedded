@@ -1914,10 +1914,12 @@ export class Replay {
     return { answered: queued.length, unstarted };
   }
 
-  /** The application's calls of the component so far. */
+  /** The application's calls of the component so far, save `writes:bound`, the query that reads
+   * whether a push about to be refused is its seat's and carries nothing across. */
   get #crossings(): number {
     let sum = 0;
-    for (const calls of this.#registry.entered.values()) sum += calls;
+    for (const [called, calls] of this.#registry.entered)
+      if (called !== "writes:bound") sum += calls;
     return sum;
   }
 
