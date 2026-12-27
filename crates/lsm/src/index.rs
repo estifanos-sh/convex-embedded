@@ -10,6 +10,7 @@ use crate::block::{bisect, common};
 use crate::frame::length;
 use crate::pages::Pages;
 use crate::range::Ranges;
+use crate::segment::short;
 
 /// docs/spec/storage/lsm.yaml, Firsts
 pub(crate) const PART: usize = 4 * 1024;
@@ -146,8 +147,7 @@ impl<P> Closed<P> {
         let prefix = self.prefix();
         let count = self.len();
         out.extend_from_slice(&length(count).to_le_bytes());
-        out.extend_from_slice(&length(prefix.len()).to_le_bytes());
-        out.extend_from_slice(prefix);
+        field(out, prefix);
         let suffix = |number: usize| &self.first(number)[prefix.len()..];
         column(out, count, &mut |number| word(suffix(number)).to_le_bytes());
         let mut heap = 0;
@@ -159,6 +159,12 @@ impl<P> Closed<P> {
             out.extend_from_slice(suffix);
         }
     }
+}
+
+/// docs/spec/storage/lsm.yaml, Format
+fn field(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&length(bytes.len()).to_le_bytes());
+    out.extend_from_slice(bytes);
 }
 
 /// One fixed-width column of a table or partition: a field of each of its entries.
@@ -256,22 +262,29 @@ impl<'a> Cursor<'a> {
         strict: bool,
     ) -> Result<usize, Error> {
         let (place, words) = self.take(count.saturating_mul(N))?;
-        let mut before = None;
-        for word in words.as_chunks::<N>().0 {
+        let words = words.as_chunks::<N>().0;
+        let value = |word: &[u8; N]| {
             let mut wide = [0; 8];
             wide[..N].copy_from_slice(word);
-            let value = u64::from_le_bytes(wide);
-            let ordered = match before {
-                Some(before) if strict => value > before,
-                Some(before) => value >= before,
-                None => value >= floor,
-            };
-            if !ordered {
-                return Err(malformed("out of order"));
-            }
-            before = Some(value);
+            u64::from_le_bytes(wide)
+        };
+        let ordered = words.first().is_none_or(|first| value(first) >= floor)
+            && words.is_sorted_by(|before, after| {
+                let (before, after) = (value(before), value(after));
+                before < after || (!strict && before == after)
+            });
+        if !ordered {
+            return Err(malformed("out of order"));
         }
         Ok(place.start)
+    }
+
+    /// Refuses a unit holding bytes past what was decoded.
+    fn end(&self, detail: &str) -> Result<(), Error> {
+        if self.at != self.bytes.len() {
+            return Err(malformed(detail));
+        }
+        Ok(())
     }
 }
 
@@ -320,21 +333,18 @@ impl Firsts {
     fn order(&self, bytes: &[u8], number: usize, key: &[u8]) -> Ordering {
         let prefix = self.prefix(bytes);
         let lead = key.get(..prefix.len()).unwrap_or(key);
-        match prefix[..lead.len()].cmp(lead) {
-            Ordering::Equal if lead.len() < prefix.len() => Ordering::Greater,
-            Ordering::Equal => self.suffix(bytes, number).cmp(&key[prefix.len()..]),
-            other => other,
-        }
+        prefix
+            .cmp(lead)
+            .then_with(|| self.suffix(bytes, number).cmp(&key[prefix.len()..]))
     }
 
     /// docs/spec/storage/lsm.yaml, Firsts
     fn bound(&self, bytes: &[u8], key: &[u8], inclusive: bool) -> usize {
         let prefix = self.prefix(bytes);
         let lead = key.get(..prefix.len()).unwrap_or(key);
-        match lead.cmp(&prefix[..lead.len()]) {
-            Ordering::Less => return 0,
-            Ordering::Greater => return self.count,
-            Ordering::Equal if lead.len() < prefix.len() => return 0,
+        match prefix.cmp(lead) {
+            Ordering::Greater => return 0,
+            Ordering::Less => return self.count,
             Ordering::Equal => {}
         }
         let rest = &key[prefix.len()..];
@@ -352,25 +362,10 @@ impl Firsts {
 
     /// docs/spec/storage/lsm.yaml, Firsts
     fn rank(&self, bytes: &[u8], word: u64) -> usize {
-        let words = bytes[self.words..self.words + self.count * 8]
+        bytes[self.words..self.words + self.count * 8]
             .as_chunks::<8>()
-            .0;
-        let mut size = words.len();
-        if size == 0 {
-            return 0;
-        }
-        let mut base = 0;
-        while size > 1 {
-            let half = size / 2;
-            let middle = base + half;
-            base = if u64::from_le_bytes(words[middle]) < word {
-                middle
-            } else {
-                base
-            };
-            size -= half;
-        }
-        base + usize::from(u64::from_le_bytes(words[base]) < word)
+            .0
+            .partition_point(|held| u64::from_le_bytes(*held) < word)
     }
 }
 
@@ -441,9 +436,7 @@ impl Part {
         }
         let ends = cursor.ascending::<8>(firsts.count, start.saturating_add(1), true)?;
         let works = cursor.ascending::<8>(firsts.count, before, false)?;
-        if cursor.at != bytes.len() {
-            return Err(malformed("bytes past its works"));
-        }
+        cursor.end("bytes past its works")?;
         Ok(Self {
             bytes,
             segment,
@@ -549,18 +542,13 @@ impl Table {
             parts.place(at).number.to_le_bytes()
         });
         out.extend_from_slice(&length(blocks).to_le_bytes());
-        out.extend_from_slice(&length(last.len()).to_le_bytes());
-        out.extend_from_slice(last);
+        field(out, last);
         out.extend_from_slice(&length(ranges.iter().count()).to_le_bytes());
         for (lower, upper) in ranges.iter() {
-            for bound in [lower, upper] {
-                out.extend_from_slice(&length(bound.len()).to_le_bytes());
-                out.extend_from_slice(bound);
-            }
+            field(out, lower);
+            field(out, upper);
         }
-        for count in counts {
-            out.extend_from_slice(&count.to_le_bytes());
-        }
+        out.extend_from_slice(counts.map(u64::to_le_bytes).as_flattened());
     }
 
     /// docs/spec/storage/lsm.yaml, Format
@@ -603,9 +591,7 @@ impl Table {
         let values = cursor.u64()?;
         let hidden = cursor.u64()?;
         let id = cursor.u64()?;
-        if cursor.at != bytes.len() {
-            return Err(malformed("bytes past its id"));
-        }
+        cursor.end("bytes past its id")?;
         let first = if count == 0 {
             Box::default()
         } else {
@@ -707,9 +693,10 @@ impl Table {
         lower: Bound<&[u8]>,
         upper: Bound<&[u8]>,
     ) -> Option<(usize, usize)> {
+        if short(self.last(), lower) {
+            return None;
+        }
         let first = match lower {
-            Bound::Included(key) if key > self.last() => return None,
-            Bound::Excluded(key) if key >= self.last() => return None,
             Bound::Included(key) | Bound::Excluded(key) => self.containing(key).unwrap_or(0),
             Bound::Unbounded => 0,
         };
