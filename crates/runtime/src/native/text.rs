@@ -200,26 +200,12 @@ fn run(decoder: &mut Decoder, fatal: bool, bytes: &[u8], last: bool) -> Result<S
 /// docs/spec/runtime/engine.yaml, Texts, Natives
 fn string(call: &Call<'_>, at: usize) -> Result<String, Fault> {
     let text = call.string_arg(at)?.try_text()?;
-    let mut rest = text.bytes();
-    let mut out = String::with_capacity(rest.len());
-    loop {
-        match std::str::from_utf8(rest) {
-            Ok(valid) => {
-                out.push_str(valid);
-                break;
-            }
-            Err(error) => {
-                let (valid, invalid) = rest.split_at(error.valid_up_to());
-                out.push_str(std::str::from_utf8(valid).unwrap_or_default());
-                out.push('\u{fffd}');
-                let surrogate = matches!(invalid, [0xed, 0xa0..=0xbf, 0x80..=0xbf, ..]);
-                let skip = if surrogate {
-                    3
-                } else {
-                    error.error_len().unwrap_or(invalid.len())
-                };
-                rest = invalid.get(skip..).unwrap_or_default();
-            }
+    let mut out = String::with_capacity(text.bytes().len());
+    for chunk in text.bytes().utf8_chunks() {
+        out.push_str(chunk.valid());
+        // docs/spec/runtime/engine.yaml, Texts
+        if chunk.invalid().first() == Some(&0xed) {
+            out.push(char::REPLACEMENT_CHARACTER);
         }
     }
     Ok(out)
