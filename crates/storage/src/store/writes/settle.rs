@@ -396,10 +396,35 @@ impl Writes<'_, '_> {
                 Ok(())
             })?;
         }
+        if record.docs.is_empty() {
+            self.unreplayed(&record.push, now_ms, moved)?;
+        }
         self.keys(&mut |keys, partition| {
             keys.remove::<PendingWrites>(&(partition, seq));
             Ok(())
         })
+    }
+
+    /// docs/spec/storage/outbox.md, Validator; docs/spec/sync/peers.yaml, Overlaid
+    fn unreplayed(&self, push: &Push, now_ms: i64, moved: &mut Moved) -> Result<(), StorageError> {
+        for insert in &push.inserts {
+            if !self.replicated(&insert.table) {
+                continue;
+            }
+            let doc = self.doc(&insert.table, &insert.local_id)?;
+            if !self.effects(doc)?.is_empty() || self.copy(doc)?.is_some() {
+                continue;
+            }
+            if self.framed(doc)? {
+                self.keys(&mut |keys, partition| {
+                    keys.put::<Copies>(&(partition, doc), &Copy::Unmade);
+                    Ok(())
+                })?;
+            } else {
+                self.show(doc, None, now_ms, moved)?;
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/mutations/revisions.yaml, Unwritten
