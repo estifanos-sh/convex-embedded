@@ -742,7 +742,7 @@ impl Driver {
     /// docs/spec/sync/peers.yaml, Answered; docs/spec/mutations/online.yaml, Woken
     #[must_use]
     pub fn covers(&self, query: value::QueryKey) -> bool {
-        self.reads.live(query)
+        self.reads.switched(query) == Some(true)
     }
 
     /// docs/spec/sync/remote.yaml, Turn; docs/spec/sync/frames.yaml, Credit
@@ -948,7 +948,7 @@ impl Driver {
                 .session
                 .identity(call, false)
                 .map(|()| Some(Next::Turn)),
-            Next::Transition => self.landed().map(|()| Some(self.transition())),
+            Next::Transition => self.landed(tick).map(|()| Some(self.transition())),
             Next::Subscriber(subscriber, waiter, parked) => {
                 self.subscriber(subscriber, waiter, parked, tick).map(Some)
             }
@@ -1315,6 +1315,7 @@ impl Driver {
         self.pushes.rebind();
         self.uploads.rebind();
         self.hosted.rebind(&mut self.session);
+        self.reads.reconnected();
         if offline {
             self.retry();
         }

@@ -9,6 +9,7 @@ use super::{
     ops::Waiter,
     reset::Stands,
 };
+use crate::TickEvent;
 use crate::{
     RemoteError, RemoteResult, RemoteTick,
     store::Access::Partition,
@@ -152,7 +153,7 @@ impl Driver {
 
     /// docs/spec/sync/remote.yaml, Tabled
     /// docs/spec/sync/pages.yaml, Watch; docs/spec/queries/watches.yaml, Landed
-    pub(super) fn landed(&mut self) -> RemoteResult<()> {
+    pub(super) fn landed(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         // docs/spec/sync/auth/switch.yaml, Paused
         if !matches!(self.identity, Identity::Accepted) {
             return Ok(());
@@ -172,6 +173,12 @@ impl Driver {
             paged.take(&std::mem::take(&mut landed.carried))?;
             paged.brought.extend(brought);
             paged.moved.extend(std::mem::take(&mut landed.named));
+            // docs/spec/sync/peers.yaml, Switched
+            tick.events.extend(
+                std::mem::take(&mut landed.switched)
+                    .into_iter()
+                    .map(TickEvent::Paged),
+            );
             out.push(Output::Landed(landed));
             // docs/spec/sync/remote.yaml, Keyless
             self.pushes.keyable();

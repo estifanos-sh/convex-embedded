@@ -720,7 +720,7 @@ impl Open {
         }
         let unseated = self.slot.unseats(turn.store);
         self.peers
-            .landed(turn.store, (&row.table, &row.id), unseated);
+            .landed(turn.store, (&row.table, &row.id), (true, unseated));
     }
 
     /// docs/spec/sync/peers.yaml, Switched
@@ -734,10 +734,13 @@ impl Open {
     }
 
     /// docs/spec/sync/peers.yaml, Switched, Frame
-    fn roomed(&mut self, turn: &Turn<'_>, row: &storage::RowKey) {
+    fn roomed(&mut self, turn: &Turn<'_>, row: &storage::RowKey, released: bool) {
         let unseated = self.slot.unseats(turn.store);
-        self.peers
-            .landed(turn.store, (&row.table, &row.document_id), unseated);
+        self.peers.landed(
+            turn.store,
+            (&row.table, &row.document_id),
+            (released, unseated),
+        );
     }
 
     #[expect(clippy::too_many_lines, reason = "one report, one block a field")]
@@ -780,7 +783,8 @@ impl Open {
                         self.calls.landed();
                     }
                     // docs/spec/sync/pages.yaml, Applied
-                    TickEvent::Kept(row) | TickEvent::Landed(row) => self.roomed(turn, row),
+                    TickEvent::Kept(row) | TickEvent::Landed(row) => self.roomed(turn, row, true),
+                    TickEvent::Paged(row) => self.roomed(turn, row, false),
                     TickEvent::Settlement(settlement) => {
                         self.shared(turn, settlement);
                         self.sealer.settled(settlement.commit_seq);

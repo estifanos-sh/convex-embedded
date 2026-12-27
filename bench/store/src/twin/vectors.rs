@@ -452,6 +452,7 @@ fn landed(store: &EmbeddedStore, rows: &[(usize, Row)], through: i64) -> Result<
         &Answered {
             through: Version::new(through),
             live: &|_| true,
+            switches: &|_| false,
         },
         Time::ZERO,
     )?;

@@ -1304,7 +1304,9 @@ impl Watches {
                     &changed.id,
                     (!changed.fields.is_empty()).then(|| changed.fields.clone()),
                 ),
-                remote::TickEvent::Kept(kept) | remote::TickEvent::Landed(kept) => {
+                remote::TickEvent::Kept(kept)
+                | remote::TickEvent::Landed(kept)
+                | remote::TickEvent::Paged(kept) => {
                     row(&kept.table, &kept.document_id, None);
                 }
                 remote::TickEvent::Revision(revision, _) => {

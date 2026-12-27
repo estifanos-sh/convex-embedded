@@ -80,7 +80,8 @@ impl TickEvent {
         Some(match event {
             remote::TickEvent::Row(_)
             | remote::TickEvent::Kept(_)
-            | remote::TickEvent::Landed(_) => return None,
+            | remote::TickEvent::Landed(_)
+            | remote::TickEvent::Paged(_) => return None,
             remote::TickEvent::Revision(revision, cause) => Self::Revision {
                 reroot: revision,
                 cause: cause.as_str().to_owned(),

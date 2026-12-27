@@ -427,6 +427,7 @@ impl Pushes {
             let answered = through.map(|through| Answered {
                 through,
                 live: &live,
+                switches: &|_| false,
             });
             let (settled, written) = match verdicts.as_mut() {
                 Some(verdicts) => writes.answer(seq, outcome, verdicts, answered.as_ref(), now)?,

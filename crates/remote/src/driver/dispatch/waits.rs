@@ -63,7 +63,7 @@ impl Shown {
     fn owed(&mut self, reads: &Reads) -> bool {
         for _ in 0..2 {
             while let Some(page) = self.pages.pop() {
-                match reads.open(page) {
+                match reads.switched(page) {
                     Some(false) => {
                         self.pages.push(page);
                         return true;

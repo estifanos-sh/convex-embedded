@@ -233,6 +233,7 @@ impl Rooms {
         &mut self,
         store: &storage::Step<'_>,
         rows: &[(String, String)],
+        release: bool,
     ) -> Result<Moved, StorageError> {
         if self.held.is_empty() {
             return Ok(Moved::default());
@@ -253,13 +254,14 @@ impl Rooms {
                 continue;
             };
             // docs/spec/sync/pages.yaml, Applied
-            let released = match RowId::decode(row) {
-                Some(at) => match store.id().resolve(table, at)?.hosted() {
-                    Some(_) => !store.writes().applied(table, row)?,
+            let released = release
+                && match RowId::decode(row) {
+                    Some(at) => match store.id().resolve(table, at)?.hosted() {
+                        Some(_) => !store.writes().applied(table, row)?,
+                        None => false,
+                    },
                     None => false,
-                },
-                None => false,
-            };
+                };
             // docs/spec/sync/peers.yaml, Departed
             let image = stored(store, table, row)?;
             let rowing = store.rooms().rowing(table, &id)?;

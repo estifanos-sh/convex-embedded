@@ -275,6 +275,8 @@ struct Written {
     carried: Vec<Carried>,
     /// docs/spec/sync/remote.yaml, Transited
     named: Vec<String>,
+    /// docs/spec/sync/peers.yaml, Switched
+    switched: Vec<crate::RowKey>,
 }
 
 impl Written {
@@ -285,6 +287,7 @@ impl Written {
         self.units.extend(other.units);
         self.carried.extend(other.carried);
         self.named.extend(other.named);
+        self.switched.extend(other.switched);
     }
 }
 
@@ -336,6 +339,7 @@ impl Pages<'_> {
                         carried: written.carried,
                         named: written.named,
                         late: Box::default(),
+                        switched: written.switched,
                     },
                     written.committed,
                 ))
@@ -1065,7 +1069,8 @@ impl Txn<'_> {
         session: &Answered<'_>,
         written: &mut Written,
     ) -> Result<(), StorageError> {
-        let exited = self.paged(&mut |keys, partition| {
+        let switches = (session.switches)(query);
+        let (exited, shown) = self.paged(&mut |keys, partition| {
             let at = (partition, query);
             let held = keys.get::<Records>(&at)?;
             let before: BTreeSet<DocId> = held
@@ -1084,8 +1089,19 @@ impl Txn<'_> {
             if held.is_none_or(|held| held.request != page.request || held.body != page.body) {
                 keys.put::<Records>(&at, page);
             }
-            Ok(exited)
+            // docs/spec/sync/peers.yaml, Switched
+            let shown = before
+                .union(&after)
+                .filter(|doc| switches || !before.contains(*doc))
+                .map(|&doc| spelled(keys, doc))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((exited, shown))
         })?;
+        for (table, document_id) in shown {
+            if self.room_stands(&table, &document_id)? {
+                written.switched.push(crate::RowKey { table, document_id });
+            }
+        }
         self.page_rows_drop(&exited, session, written)
     }
 

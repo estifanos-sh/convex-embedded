@@ -91,6 +91,8 @@ pub struct Landed {
     pub named: Vec<String>,
     /// docs/spec/queries/watches.yaml, Late
     pub late: Box<[QueryKey]>,
+    /// docs/spec/sync/peers.yaml, Switched
+    pub switched: Vec<crate::RowKey>,
 }
 
 /// docs/spec/sync/pages.yaml, Abreast

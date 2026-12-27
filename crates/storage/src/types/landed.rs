@@ -52,6 +52,8 @@ pub type CommitSeq = u64;
 pub struct Answered<'a> {
     pub through: value::Version,
     pub live: &'a dyn Fn(value::QueryKey) -> bool,
+    /// docs/spec/sync/peers.yaml, Switched
+    pub switches: &'a dyn Fn(value::QueryKey) -> bool,
 }
 
 #[derive(Debug, Clone, Default)]

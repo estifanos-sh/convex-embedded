@@ -113,7 +113,11 @@ pub(crate) struct Peers {
 enum RoomWork {
     Down,
     Land(storage::room::LandedUnits),
-    Landed(Vec<(String, String)>),
+    Landed {
+        rows: Vec<(String, String)>,
+        /// docs/spec/sync/peers.yaml, Frame
+        released: bool,
+    },
     Settled {
         principal: Principal,
         mutation: String,
@@ -138,7 +142,7 @@ impl RoomWork {
         match self {
             Self::Down => rooms.down(store),
             Self::Land(units) => rooms.land(store, units),
-            Self::Landed(rows) => rooms.landed(store, rows),
+            Self::Landed { rows, released } => rooms.landed(store, rows, *released),
             Self::Settled {
                 principal,
                 mutation,
@@ -366,12 +370,18 @@ impl Peers {
         &mut self,
         store: &EmbeddedStore,
         (table, row): (&str, &str),
-        unseated: bool,
+        (released, unseated): (bool, bool),
     ) {
         let row = (table.to_owned(), row.to_owned());
         let key = store.standing().key();
         match self.work.back_mut() {
-            Some((at, Owed::Fresh(RoomWork::Landed(rows)))) if *at == key && !unseated => {
+            Some((
+                at,
+                Owed::Fresh(RoomWork::Landed {
+                    rows,
+                    released: as_released,
+                }),
+            )) if *at == key && *as_released == released && !unseated => {
                 rows.push(row);
             }
             Some((at, Owed::Fresh(RoomWork::Unseated(rows)))) if *at == key && unseated => {
@@ -381,7 +391,10 @@ impl Peers {
                 let work = if unseated {
                     RoomWork::Unseated(vec![row])
                 } else {
-                    RoomWork::Landed(vec![row])
+                    RoomWork::Landed {
+                        rows: vec![row],
+                        released,
+                    }
                 };
                 self.work.push_back((key, Owed::Fresh(work)));
             }
