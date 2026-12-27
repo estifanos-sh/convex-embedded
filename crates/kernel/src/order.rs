@@ -202,7 +202,7 @@ impl Open {
                 let receipt = request.replay.as_ref().map(crate::hosted::kept);
                 let name = request.name.clone();
                 let (args, author) = self
-                    .unsealed(turn, durable, laid, account.as_ref())
+                    .unsealed(turn, (&name, durable, laid), account.as_ref())
                     .map_or_else(
                         || (laid.clone(), None),
                         |(args, author)| (args, Some(author)),
@@ -242,8 +242,7 @@ impl Open {
     pub(crate) fn unsealed(
         &self,
         turn: &Turn<'_>,
-        durable: &str,
-        laid: &Value,
+        (name, durable, laid): (&str, &str, &Value),
         account: Option<&(String, String)>,
     ) -> Option<(Value, Author)> {
         let Value::Object(object) = laid else {
@@ -253,6 +252,10 @@ impl Open {
         if storage::marks(object)
             .iter()
             .all(|(_, mark)| *mark != Value::Null)
+            || !self
+                .handlers
+                .as_ref()
+                .is_some_and(|handlers| handlers.covers(&self.sealer, name, object))
         {
             return None;
         }

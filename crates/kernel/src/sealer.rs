@@ -2047,6 +2047,19 @@ impl Sealer {
         Ok(())
     }
 
+    /// docs/spec/fields/sealed.yaml, Relaid
+    pub(crate) fn covers(
+        &self,
+        sealed: &[crate::handlers::SealedArg],
+        laid: &value::Object,
+    ) -> bool {
+        storage::marks(laid).iter().all(|(name, _)| {
+            sealed
+                .iter()
+                .any(|arg| arg.name == *name && !self.veiled(arg).is_ok_and(|(_, _, _, file)| file))
+        })
+    }
+
     /// docs/spec/fields/sealed.yaml, Laid
     pub(crate) fn marked(args: &[u8]) -> bool {
         let Ok(Value::Object(object)) = Value::decode(args) else {

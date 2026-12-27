@@ -1011,6 +1011,19 @@ impl Handlers {
         sealer.keyless_arguments(step, &declared.sealed, args)
     }
 
+    /// docs/spec/fields/sealed.yaml, Relaid
+    pub(crate) fn covers(
+        &self,
+        sealer: &crate::sealer::Sealer,
+        name: &str,
+        laid: &value::Object,
+    ) -> bool {
+        self.registry
+            .get(canonical(name))
+            .and_then(|function| self.registry.declared(function).ok())
+            .is_some_and(|declared| sealer.covers(&declared.sealed, laid))
+    }
+
     /// docs/spec/fields/sealed.yaml, Laid; docs/spec/storage/outbox.md, Parked
     pub(crate) fn seal_laid(
         &self,

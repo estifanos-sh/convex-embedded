@@ -504,7 +504,8 @@ Relaid:
     the laid call (its gate, its partition or the account it names) changes only its outcome and
     keeps the arguments as laid, never the plaintext the device was called with, but a rewrite that
     finds a read has named the call's account, while the process that was called lives, lays a call
-    holding a stand-in again whole, as Laid states.
+    holding a stand-in again whole, as Laid states, where the installed pack still seals every argument
+    it marked.
   from: [Laid, principles.OnePath, principles.Authorization]
 
 Looked:
