@@ -367,12 +367,11 @@ export class Push {
   /** {@link Carried} */
   #told(told: Answered): Answered {
     if (this.record.carried !== true) return told;
-    const { outcome, readyThrough, at, clock, error } = told;
+    const { outcome, readyThrough, at, error } = told;
     return {
       outcome,
       readyThrough,
       ...(at === undefined ? {} : { at }),
-      ...(clock === undefined ? {} : { clock }),
       ...(error === undefined ? {} : { error: Push.#coded(error) }),
     };
   }
@@ -417,7 +416,7 @@ export class Push {
       await this.#refuse(
         hostedError("EMBEDDED_UNHELD", "this device can order no Remove of a removed member"),
       );
-    throw unwound({ kind: "rekey", removals });
+    throw unwound({ kind: "rekey", ...(this.record.carried === true ? {} : { removals }) });
   }
 
   /** {@link Audience}; docs/spec/sync/keys.yaml, Withheld */
@@ -443,7 +442,7 @@ export class Push {
       case "reseal":
         throw unwound({
           kind: "reseal",
-          reseal: Paged.encode(decided.reseal),
+          reseal: Paged.encode(this.record.carried === true ? [] : decided.reseal),
           readyThrough: this.record.counter - 1,
         });
     }
