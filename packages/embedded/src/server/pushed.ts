@@ -112,9 +112,10 @@ export class Pushed {
 
   /** {@link Framed}, {@link Random} */
   nested(name: string, entropy: number): PushedRun {
-    const index = this.#counted.get(name) ?? 0;
-    this.#counted.set(name, index + 1);
-    const key = Frames.key(Frames.function(name), index);
+    const callee = Frames.function(name);
+    const index = this.#counted.get(callee) ?? 0;
+    this.#counted.set(callee, index + 1);
+    const key = Frames.key(callee, index);
     return {
       ...this.run,
       entropy,
