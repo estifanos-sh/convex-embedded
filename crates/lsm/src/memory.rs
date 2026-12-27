@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{Error, File, Io};
@@ -11,22 +12,25 @@ const PAGE: usize = 64 * 1024;
 /// docs/spec/storage/lsm.yaml, Filed
 #[derive(Default)]
 struct Bytes {
-    pages: Vec<Box<[u8]>>,
+    pages: Vec<Vec<u8>>,
     len: usize,
+}
+
+/// Each page's piece of the `count` bytes at `at`: the page, its range there and among the bytes.
+fn spans(at: usize, count: usize) -> impl Iterator<Item = (usize, Range<usize>, Range<usize>)> {
+    (at / PAGE..(at + count).div_ceil(PAGE)).map(move |page| {
+        let start = page * PAGE;
+        let (low, high) = (at.max(start), (at + count).min(start + PAGE));
+        (page, low - start..high - start, low - at..high - at)
+    })
 }
 
 impl Bytes {
     fn read(&self, at: usize, buffer: &mut [u8]) -> usize {
-        if at >= self.len {
-            return 0;
-        }
-        let count = buffer.len().min(self.len - at);
-        let mut done = 0;
-        while done < count {
-            let (page, from) = ((at + done) / PAGE, (at + done) % PAGE);
-            let step = (PAGE - from).min(count - done);
-            buffer[done..done + step].copy_from_slice(&self.pages[page][from..from + step]);
-            done += step;
+        let from = at.min(self.len);
+        let count = buffer.len().min(self.len - from);
+        for (page, held, out) in spans(from, count) {
+            buffer[out].copy_from_slice(&self.pages[page][held]);
         }
         count
     }
@@ -34,46 +38,30 @@ impl Bytes {
     fn write(&mut self, at: usize, written: &[u8]) {
         let end = at.saturating_add(written.len());
         self.reach(end);
-        let mut done = 0;
-        while done < written.len() {
-            let (page, from) = ((at + done) / PAGE, (at + done) % PAGE);
-            let step = (PAGE - from).min(written.len() - done);
-            self.pages[page][from..from + step].copy_from_slice(&written[done..done + step]);
-            done += step;
+        for (page, held, from) in spans(at, written.len()) {
+            self.pages[page][held].copy_from_slice(&written[from]);
         }
         self.len = self.len.max(end);
     }
 
     /// docs/spec/storage/lsm.yaml, Filed
     fn reach(&mut self, end: usize) {
-        let first = end.min(PAGE);
-        match self.pages.first_mut() {
-            Some(page) if page.len() < first => {
-                let mut grown = vec![0; first.next_power_of_two().min(PAGE)].into_boxed_slice();
-                grown[..page.len()].copy_from_slice(page);
-                *page = grown;
-            }
-            None if end > 0 => self
-                .pages
-                .push(vec![0; first.next_power_of_two().min(PAGE)].into_boxed_slice()),
-            _ => {}
+        // Past one page this is a whole page, so every page added after the first is whole.
+        let size = end.min(PAGE).next_power_of_two();
+        if let Some(first) = self.pages.first_mut() {
+            first.resize(first.len().max(size), 0);
         }
-        while self.pages.len() * PAGE < end {
-            self.pages.push(vec![0; PAGE].into_boxed_slice());
-        }
+        let pages = self.pages.len().max(end.div_ceil(PAGE));
+        self.pages.resize_with(pages, || vec![0; size]);
     }
 
     fn truncate(&mut self, size: usize) {
-        if size < self.len {
-            self.pages.truncate(size.div_ceil(PAGE));
-            if let Some(page) = self.pages.last_mut() {
-                let from = size % PAGE;
-                if from > 0 {
-                    page[from..].fill(0);
-                }
-            }
-        } else {
-            self.reach(size);
+        self.reach(size);
+        self.pages.truncate(size.div_ceil(PAGE));
+        let before = self.pages.len().saturating_sub(1) * PAGE;
+        // Bytes past the end stay zero, so a later extension reads zeros.
+        if let Some(last) = self.pages.last_mut() {
+            last[size - before..].fill(0);
         }
         self.len = size;
     }
