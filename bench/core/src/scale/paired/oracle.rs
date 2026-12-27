@@ -3558,9 +3558,21 @@ impl Rooms {
         self.replayed
             .extend(core.replays().into_iter().map(|mutation| (at, mutation)));
         let met = self.emptied.entry(at).or_default();
-        met.count += empties.saturating_sub(met.read);
+        // docs/spec/storage/outbox.md, Crossed: an emptying crosses every call the store still
+        // carries, those made since the deployment reset among them.
+        let fresh = empties.saturating_sub(met.read);
+        met.count += fresh;
         met.read = empties;
         let count = met.count;
+        if fresh > 0 {
+            for made in self
+                .blocks
+                .iter_mut()
+                .filter_map(|block| block.made.as_mut())
+            {
+                made.emptied |= made.by == at;
+            }
+        }
         for (made, durable) in replaced {
             if let Some(made) = made {
                 self.replaced.entry(at).or_default().insert(made);
@@ -11722,7 +11734,8 @@ impl Rooms {
                             .is_some_and(|from| from.made.is_none())
                             || self.removed(from)
                                 && matches!(self.making(from, &records, &lists)?, Maker::Unkept));
-                    let landed = if proven && !held {
+                    // A store emptied since the split ran keeps the image it had of the source.
+                    let landed = if proven && !held && !emptied {
                         Landed::Never
                     } else {
                         Landed::Maybe
