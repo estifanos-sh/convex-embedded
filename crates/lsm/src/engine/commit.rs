@@ -10,8 +10,7 @@ use std::rc::Rc;
 
 use super::state::{Life, Pay};
 use super::{
-    Admit, Batch, Clear, Engine, Fold, Opened, PACE, Progress, REPLAYED, STEP, Step, Stored,
-    Transaction,
+    Admit, Batch, Clear, Engine, Fold, Opened, PACE, REPLAYED, STEP, Step, Stored, Transaction,
 };
 
 impl Engine {
@@ -87,7 +86,8 @@ impl Engine {
                 if running.fold.generation() != generation {
                     return Ok(done);
                 }
-                Ok(done + self.fold_step(Phase::Open, running, usize::MAX)?.0)
+                let folded = self.fold_step(Phase::Open, running, usize::MAX)?;
+                Ok(done + folded.unwrap_or_default())
             }
         }
     }
@@ -259,11 +259,10 @@ impl Engine {
         running: &mut Opened,
         budget: usize,
     ) -> Result<usize, Error> {
-        let (done, progress) = self.fold_step(phase, running, budget)?;
-        if progress == Progress::Unfolded || done > 0 {
-            return Ok(done);
-        }
-        self.advance(phase, running, budget)
+        let Some(done) = self.fold_step(phase, running, budget)? else {
+            return self.advance(phase, running, budget);
+        };
+        Ok(done)
     }
 
     /// docs/spec/storage/maintenance.md, Owed

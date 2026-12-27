@@ -169,17 +169,6 @@ impl Stored {
     }
 }
 
-/// docs/spec/storage/lsm.yaml, Planned
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Progress {
-    /// docs/spec/storage/lsm.yaml, Planned
-    Done,
-    /// docs/spec/storage/lsm.yaml, Planned
-    Unfolded,
-    /// docs/spec/storage/lsm.yaml, Bounded
-    Held,
-}
-
 /// docs/spec/storage/lsm.yaml, Opened
 struct Replayed {
     live: Mem,

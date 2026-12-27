@@ -8,7 +8,7 @@ use crate::version::Mem;
 use std::rc::Rc;
 
 use super::state::{Claim, Job, Life, Purpose, Target, Unnamed};
-use super::{Clear, Engine, Fold, Frozen, Hide, Journaled, Opened, Options, Progress};
+use super::{Clear, Engine, Fold, Frozen, Hide, Journaled, Opened, Options};
 
 impl Engine {
     /// docs/spec/storage/lsm.yaml, Journaled; docs/spec/storage/durability.md, Fence
@@ -86,13 +86,13 @@ impl Engine {
         }
     }
 
-    /// docs/spec/storage/segments.md, Fold; docs/spec/storage/lsm.yaml, Planned
+    /// docs/spec/storage/segments.md, Fold; docs/spec/storage/lsm.yaml, Planned, Bounded
     pub(super) fn fold_step(
         &self,
         phase: Phase,
         running: &mut Opened,
         budget: usize,
-    ) -> Result<(usize, Progress), Error> {
+    ) -> Result<Option<usize>, Error> {
         let clearing = self.clear_begin(phase, running);
         if matches!(running.fold, Fold::Rest) && (self.folds(phase, running) || clearing) {
             if phase == Phase::Open {
@@ -103,7 +103,7 @@ impl Engine {
                     self.freeze(running, segments, &mut Unnamed(Claim::Kept))?;
                     self.publish(running);
                 }
-                return Ok((0, Progress::Unfolded));
+                return Ok(Some(0));
             }
             let mut mem = std::mem::take(&mut running.live);
             mem.hold();
@@ -117,9 +117,7 @@ impl Engine {
         let unwritten = running.fold.unwrite();
         let mut job = match (unwritten, &running.fold) {
             (Some(job), _) => job,
-            (None, Fold::Rest) => return Ok((0, Progress::Done)),
-            (None, _) if self.held(phase, running) => return Ok((0, Progress::Held)),
-            (None, Fold::Frozen(frozen) | Fold::Planned(frozen, _)) => {
+            (None, Fold::Frozen(frozen)) if !self.held(phase, running) => {
                 let own = frozen.mem.work();
                 let mem = frozen.mem.clone();
                 let writes = Self::levels(running) as u64 + 1;
@@ -128,6 +126,7 @@ impl Engine {
                 let members = free[..taken].to_vec();
                 Box::new(self.job(&mut running.files, Purpose::Fold(mem), members)?)
             }
+            (None, _) => return Ok(None),
         };
         let (done, ranges) = self.slice_job(
             &mut job,
@@ -137,7 +136,7 @@ impl Engine {
         )?;
         let Some(ranges) = ranges else {
             running.fold.write(job);
-            return Ok((done, Progress::Unfolded));
+            return Ok(Some(done));
         };
         let Job {
             members,
@@ -155,7 +154,7 @@ impl Engine {
         let taken = members.len();
         drop(members);
         self.fold_publish(phase, running, (segment, &mut file), taken)?;
-        Ok((done + sealed, Progress::Done))
+        Ok(Some(done + sealed))
     }
 
     /// docs/spec/storage/segments.md, Fold
