@@ -310,11 +310,17 @@ fn ended(copy: &Answer) -> Option<Box<str>> {
         return None;
     };
     // docs/spec/queries/pagination.yaml, Provisional
-    if matches!(shape.get("isDone"), Some(Value::Boolean(true))) {
+    if done(copy) {
         return None;
     }
     let ended = shape.get("continueCursor")?.as_str()?;
     Some(device("continueCursor", ended).map_or_else(|| ended.into(), Into::into))
+}
+
+/// docs/spec/queries/pagination.yaml, Pin
+fn done(copy: &Answer) -> bool {
+    matches!(&copy.page.body, Body::Result { shape, .. }
+        if matches!(shape.get("isDone"), Some(Value::Boolean(true))))
 }
 
 /// docs/spec/queries/pagination.yaml, Split
@@ -859,17 +865,21 @@ impl Watches {
         let entry = self.watched.get_mut(&watch)?;
         entry.run = entry.run.wrapping_add(1);
         // docs/spec/queries/pagination.yaml, Pin, Short, Provisional; docs/spec/runtime/dispatch.yaml, Pinned
-        let pinned = match (&entry.end, &entry.state) {
-            (Some(end), State::Landed { .. }) => Some(end),
-            (Some(end), State::Local { .. }) if entry.read.paged.is_some() => {
-                Some(end).filter(|end| Cursor::decode(end).is_some_and(|at| !at.is_end()))
+        let ends = match (&entry.end, &entry.state) {
+            (Some(end), State::Landed { .. }) => Ends::Copied(Arc::from(&**end)),
+            (None, State::Landed { copy, .. }) if done(copy) => Ends::Range,
+            (Some(end), State::Local { .. })
+                if entry.read.paged.is_some()
+                    && Cursor::decode(end).is_some_and(|at| !at.is_end()) =>
+            {
+                Ends::Copied(Arc::from(&**end))
             }
-            (Some(_) | None, _) => None,
+            (Some(_) | None, _) => Ends::Unpinned,
         };
-        let mut pins = pinned.map_or_else(Pins::default, |end| Pins {
-            ends: Ends::Copied(Arc::from(&**end)),
+        let mut pins = Pins {
+            ends,
             ..Pins::default()
-        });
+        };
         // docs/spec/queries/pagination.yaml, Split
         if let State::Landed { copy, .. } = &entry.state {
             pins.split = landed_split(copy);

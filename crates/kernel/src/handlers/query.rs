@@ -386,10 +386,13 @@ struct Pinned<'a> {
 }
 
 impl Journal for Pinned<'_> {
-    fn pinned(&self, _: &str) -> Option<String> {
+    fn pinned(&self, key: &str) -> Option<String> {
         match &self.pins.ends {
             super::state::Ends::Unpinned => None,
             super::state::Ends::Copied(end) => Some((**end).to_owned()),
+            super::state::Ends::Range => key
+                .split_once('\0')
+                .map(|(scope, _)| Cursor::end(scope, None).encode()),
         }
     }
 

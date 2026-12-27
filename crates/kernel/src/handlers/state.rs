@@ -332,6 +332,8 @@ pub(crate) enum Ends {
     #[default]
     Unpinned,
     Copied(Arc<str>),
+    /// docs/spec/queries/pagination.yaml, Pin
+    Range,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Pinned
