@@ -156,15 +156,15 @@ export class Read {
     const value = (await this.query.handler(app, bound)) ?? null;
     Read.#held(from, await meter.used(), reader.paged);
     const text = Read.#spelled(value);
-    const crossed = Limit.crossed(value);
+    /** docs/spec/fields/disclosure.yaml, Returned */
+    const copy = Value.convex(Value.parse(text));
+    const crossed = Limit.crossed(copy);
     if (crossed !== undefined) {
       const { name } = await ctx.meta.getFunctionMetadata();
       throw inadmissible("limitExceeded", Limit.returned(name, crossed));
     }
     if (declared.returns !== undefined)
-      validateJson(value, declared.returns, worded.returned, lineages);
-    /** docs/spec/fields/disclosure.yaml, Returned */
-    const copy = Value.convex(Value.parse(text));
+      validateJson(copy, declared.returns, worded.returned, lineages);
     const { rows, withheld, held, stand } = reader.returned(copy);
     return {
       disclosed: reader.asked.disclosed(copy),

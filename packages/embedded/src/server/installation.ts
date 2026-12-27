@@ -6,7 +6,6 @@ import type { EmbeddedSchemaPlacements, StoreTables } from "../schema/define";
 import type { SealedFieldDef, TableDef } from "../storage/types";
 import type { ValidatorJSON } from "convex/values";
 import type { Reserved } from "../../../../docs/spec/runtime/schema.yaml";
-import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { EmbeddedComponent, MergeFields } from "./define";
 import { Lookup } from "./lookup";
 import type { Placements } from "./query";
@@ -227,17 +226,6 @@ export class Installation {
       worded.document(table)(
         `Object contains extra field \`${EMBEDDED}\` that is not in the validator.\n\nObject: ${valueText({ ...kept, ...value })}\nValidator: ${document === undefined ? "v.object({})" : validatorText(document)}`,
       ),
-    );
-  }
-
-  /** {@link Write} */
-  plain(table: string): boolean {
-    return (
-      (this.mergeFields.get(table)?.size ?? 0) === 0 &&
-      (this.sealed.get(table)?.size ?? 0) === 0 &&
-      this.walks.get(table) === undefined &&
-      !this.memberships.has(table) &&
-      !this.roomed(table)
     );
   }
 

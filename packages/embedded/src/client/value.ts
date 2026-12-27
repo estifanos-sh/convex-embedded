@@ -142,9 +142,8 @@ export class Value {
       Value.unsupportedRoot(value);
     }
     const out: Record<string, JSONValue> = {};
-    const keys = Object.keys(fields).sort(compare);
-    for (const key of keys) {
-      const entry = fields[key];
+    /** docs/spec/fields/disclosure.yaml, Returned */
+    for (const [key, entry] of Object.entries(fields).sort(([a], [b]) => compare(a, b))) {
       if (entry !== undefined) {
         const refusal = fieldRefusal(key);
         if (refusal !== undefined) throw new EmbeddedInvalidArgumentError(refusal, true);
@@ -236,7 +235,8 @@ export class Value {
     // docs/spec/runtime/client.yaml, Copied
     const out: Record<string, unknown> = { ...fields };
     for (const key of Object.getOwnPropertySymbols(out)) Reflect.deleteProperty(out, key);
-    for (const key in out) {
+    /** docs/spec/fields/disclosure.yaml, Returned */
+    for (const key of Object.keys(out).sort(compare)) {
       const entry = out[key];
       if (entry === undefined) Reflect.deleteProperty(out, key);
       else if (typeof entry === "object" && entry !== null) Value.put(out, key, Value.clone(entry));

@@ -276,7 +276,8 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
   override async get(
     ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
   ): Promise<GenericDocument | null> {
-    await this.#issue();
+    /** docs/spec/mutations/nested.yaml, Serial */
+    void this.#issue();
     if (address.length === 2) {
       const [table, id] = address;
       return this.#hosted(table) ? await this.#db.get(table, id) : await super.get(table, id);
@@ -317,8 +318,6 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
   async patch(...address: Address<PatchValue<GenericDocument>>): Promise<void> {
     await this.#addressed("patch", address, async (table, id, value, claimed) => {
       if (claimed !== undefined) await this.#refuseReserved(table, id, claimed, true);
-      if (this.installation.plain(table) && !this.#accounted)
-        return await this.#db.patch(table, id, value);
       await this.#patch(table, id, value);
     });
   }
@@ -859,33 +858,29 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
   /** {@link Gone} */
   async #delete(table: string, id: GenericId<string>): Promise<void> {
     ensureReplicatedTable(this.installation.replicated, table);
-    if (this.installation.plain(table)) {
-      await this.#db.delete(table, id);
-    } else {
-      const audience = this.installation.audienced.has(table)
-        ? await this.#lineages.lineage(table, id)
-        : undefined;
-      const fields = this.installation.kinds.get(table);
-      /** docs/spec/mutations/revisions.yaml, Displaced */
-      const row =
-        this.recorded === undefined || fields === undefined
-          ? null
-          : await this.#opened(table, id, fields.keys());
-      const readers = this.installation.memberships.get(table);
-      const member = readers === undefined ? null : await this.#current(table, id);
-      await this.#db.delete(table, id);
-      if (fields !== undefined || audience === id)
-        this.#nested.dropped.push({
-          table,
-          rowId: id,
-          fields: [...(fields?.keys() ?? [])].map((field) => Lineage.ref(table, id, field)),
-          ...(row === null ? {} : { row }),
-        });
-      if (audience !== undefined && audience !== id)
-        this.#nested.dropped.push({ table, rowId: audience, fields: [] });
-      if (readers !== undefined) this.#moved.add(table, id, "");
-      if (readers !== undefined && member !== null) this.#removal(table, id, readers, member);
-    }
+    const audience = this.installation.audienced.has(table)
+      ? await this.#lineages.lineage(table, id)
+      : undefined;
+    const fields = this.installation.kinds.get(table);
+    /** docs/spec/mutations/revisions.yaml, Displaced */
+    const row =
+      this.recorded === undefined || fields === undefined
+        ? null
+        : await this.#opened(table, id, fields.keys());
+    const readers = this.installation.memberships.get(table);
+    const member = readers === undefined ? null : await this.#current(table, id);
+    await this.#db.delete(table, id);
+    if (fields !== undefined || audience === id)
+      this.#nested.dropped.push({
+        table,
+        rowId: id,
+        fields: [...(fields?.keys() ?? [])].map((field) => Lineage.ref(table, id, field)),
+        ...(row === null ? {} : { row }),
+      });
+    if (audience !== undefined && audience !== id)
+      this.#nested.dropped.push({ table, rowId: audience, fields: [] });
+    if (readers !== undefined) this.#moved.add(table, id, "");
+    if (readers !== undefined && member !== null) this.#removal(table, id, readers, member);
     this.effects.removed = true;
     this.#forget(table, id);
     this.#lineages.deleted(table, id);

@@ -1,5 +1,5 @@
 import { caught, hostedError } from "../lib/error";
-import { paged } from "../runtime/context/values";
+import { argued, copied, paged } from "../runtime/context/values";
 import type { Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Convex } from "../../../../docs/spec/errors/names.yaml";
 
@@ -13,11 +13,16 @@ const CALLS: ReadonlySet<PropertyKey> = new Set([
   "paginate",
   "next",
   "return",
+  "getUrl",
+  "getMetadata",
   "insert",
   "patch",
   "replace",
   "delete",
 ]);
+
+/** {@link Serial} */
+const WRITES: ReadonlySet<PropertyKey> = new Set(["insert", "patch", "replace", "delete"]);
 
 /** {@link Serial} */
 export class Turn {
@@ -61,10 +66,16 @@ export class Turn {
           return this.through(held);
         if (typeof held !== "function") return held;
         return (...args: unknown[]) => {
-          const taken = key === "paginate" ? args.map(paged) : args;
+          let taken: unknown[];
+          try {
+            if (key === "paginate") taken = args.map(paged);
+            else taken = tracked.has(key) || this.#queued > 0 ? Turn.#taken(key, args) : args;
+          } catch (error) {
+            return Promise.reject(caught(error));
+          }
           const made = async () => await Reflect.apply(held, target, taken);
           if (tracked.has(key)) return this.queue(made);
-          if (CALLS.has(key)) return this.act(made);
+          if (CALLS.has(key)) return this.act(made, WRITES.has(key));
           const next: unknown = Reflect.apply(held, target, taken);
           return typeof next === "object" && next !== null ? this.through(next) : next;
         };
@@ -72,14 +83,30 @@ export class Turn {
     });
   }
 
+  /** {@link Serial} */
+  static #taken(this: void, key: PropertyKey, args: readonly unknown[]): unknown[] {
+    const taken = [...args];
+    if (key === "runAfter" || key === "runAt") {
+      const [time] = args;
+      const when = key === "runAt" && time instanceof Date ? time.valueOf() : time;
+      taken[0] = when;
+      const accepted =
+        typeof when === "number" && (key === "runAt" || (Number.isFinite(when) && when >= 0));
+      if (accepted && args.length > 2) taken[2] = argued(args[2]);
+    }
+    const at = args.length - 1;
+    if (WRITES.has(key) && at > 0 && args[at] !== undefined)
+      taken[at] = copied(args[at], key === "patch" ? "kept" : "dropped", "hosted");
+    return taken;
+  }
+
   /** {@link Serial}, {@link Convex} */
-  act<T>(work: () => Promise<T>): Promise<T> {
+  act<T>(work: () => Promise<T>, write = false): Promise<T> {
     if (this.#settled || this.#queued > 0) return this.queue(work);
+    if (write) this.#queued += 1;
     const made = work();
-    const done = made.then(
-      () => undefined,
-      () => undefined,
-    );
+    const ended = write ? this.#done : () => undefined;
+    const done = made.then(ended, ended);
     this.#last = Promise.all([this.#last, done]).then(() => undefined);
     return made.catch((error: unknown) => {
       throw caught(error);

@@ -198,7 +198,8 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
             Meter.guard(ctx, new Loaded(ctx.meta, run.installation.loads, { kind: "unstarted" })),
             visibility,
           );
-          const value = (await run.called(guarded, authored, watched)) ?? null;
+          /** docs/spec/fields/disclosure.yaml, Returned */
+          const value = Value.clone((await run.called(guarded, authored, watched)) ?? null);
           const { name } = await guarded.meta.getFunctionMetadata();
           /** {@link Bounded} */
           const crossed = Limit.crossed(value);

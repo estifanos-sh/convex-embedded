@@ -322,7 +322,8 @@ export class Write {
       clones?.close();
     }
     writer.effects.revisions.push(...revisions.named());
-    return result;
+    /** docs/spec/fields/disclosure.yaml, Returned */
+    return Value.clone(result);
   }
 
   #context(
