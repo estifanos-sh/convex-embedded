@@ -33,6 +33,7 @@ mod ranged;
 mod segment;
 mod sorted;
 #[cfg(feature = "counters")]
+#[path = "../../../bench/lsm/spool.rs"]
 mod spool;
 mod staged;
 mod treap;
