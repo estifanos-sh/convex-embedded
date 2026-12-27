@@ -1,5 +1,6 @@
 import { caught, hostedError } from "../lib/error";
-import { argued, copied, paged } from "../runtime/context/values";
+import { pinned } from "../runtime/context/scheduler";
+import { argsOf, argued, copied, paged } from "../runtime/context/values";
 import type { Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Convex } from "../../../../docs/spec/errors/names.yaml";
 
@@ -87,12 +88,16 @@ export class Turn {
   static #taken(this: void, key: PropertyKey, args: readonly unknown[]): unknown[] {
     const taken = [...args];
     if (key === "runAfter" || key === "runAt") {
-      const [time] = args;
+      const [time, reference, given] = args;
       const when = key === "runAt" && time instanceof Date ? time.valueOf() : time;
       taken[0] = when;
       const accepted =
         typeof when === "number" && (key === "runAt" || (Number.isFinite(when) && when >= 0));
-      if (accepted && args.length > 2) taken[2] = argued(args[2]);
+      if (accepted) {
+        if (key === "runAfter") argsOf(given);
+        taken[1] = pinned(reference);
+        taken[2] = argued(given);
+      }
     }
     const at = args.length - 1;
     if (WRITES.has(key) && at > 0 && args[at] !== undefined)

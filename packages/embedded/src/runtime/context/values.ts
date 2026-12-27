@@ -483,7 +483,9 @@ export function paged(options: unknown): unknown;
 export function paged(options: unknown): unknown {
   const fields = record(options);
   if (fields === undefined) return options;
-  const { numItems, cursor, endCursor, maximumRowsRead, maximumBytesRead } = fields;
+  const { numItems } = fields;
+  if (typeof numItems !== "number" || numItems < 0) return { numItems };
+  const { cursor, endCursor, maximumRowsRead, maximumBytesRead } = fields;
   return { numItems, cursor, endCursor, maximumRowsRead, maximumBytesRead };
 }
 
