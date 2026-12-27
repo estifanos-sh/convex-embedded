@@ -16,7 +16,7 @@ const OBJECT = 0x15;
 const TERMINATOR = 0x00;
 const ESCAPE = 0xff;
 const DIGITS = new TextEncoder().encode("0123456789abcdef");
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 interface Out {
   bytes: Uint8Array;

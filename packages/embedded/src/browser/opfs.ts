@@ -455,5 +455,5 @@ function getString(memory: { buffer: ArrayBufferLike }, ptr: number, len: number
   const shared = getBytes(memory, ptr, len);
   const copy = new Uint8Array(shared.length);
   copy.set(shared);
-  return new TextDecoder("utf-8").decode(copy);
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(copy);
 }

@@ -124,7 +124,7 @@ export class Program {
       return undefined;
     const view = new DataView(section);
     const size = view.getUint32(32, true);
-    const decoder = new TextDecoder();
+    const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
     let offset = Program.COLD_SECTION_BYTES;
     const label = (): string | undefined => {
       if (offset >= view.byteLength) return undefined;

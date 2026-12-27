@@ -14,7 +14,7 @@ import type {
 } from "../../../../docs/spec/runtime/value.yaml";
 import type { Protocol } from "../../../../docs/spec/runtime/calls.yaml";
 
-const decoder = new TextDecoder("utf-8", { fatal: true });
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const TWO_POW_32 = 2 ** 32;
 const TWO_POW_35 = 2 ** 35;
 /** {@link Integers} */
