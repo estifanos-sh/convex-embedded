@@ -66,7 +66,7 @@ export const WRITE_DECLARATION = {
       variants: {
         partition: { partition: "str", replica: "str", root: "str?" },
         // docs/spec/files/storage.yaml, Replayed
-        seat: { seat: "id", acked: "u64", replica: "str?" },
+        seat: { seat: "id", acked: "u64", replica: "str" },
       },
     },
     // docs/spec/mutations/admission.yaml, Carried

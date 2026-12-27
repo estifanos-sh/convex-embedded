@@ -453,17 +453,14 @@ export class Push {
     const { files, standing } = this.record;
     if (files.length === 0) return;
     await new Stamp(this.ctx.db).ensure();
-    const bound =
-      standing.replica === undefined
-        ? []
-        : await Uploads.carried(
-            this.ctx.db,
-            {
-              ...(identity === undefined ? {} : { identity }),
-              replicaId: ReplicaName.held(standing.replica).id,
-            },
-            files.map(({ storageId }) => storageId),
-          );
+    const bound = await Uploads.carried(
+      this.ctx.db,
+      {
+        ...(identity === undefined ? {} : { identity }),
+        replicaId: ReplicaName.held(standing.replica).id,
+      },
+      files.map(({ storageId }) => storageId),
+    );
     for (const [at, { ordinal, sha256, size }] of files.entries())
       if (bound[at]?.sha256 !== sha256 || bound[at]?.size !== size)
         await this.#refuse(

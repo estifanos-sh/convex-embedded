@@ -54,9 +54,8 @@ export class Writers {
     { contract, epoch, standing, asked, retired, refused, roots }: Ask,
   ): Promise<Asked> {
     wireContractId(contract);
-    const { replica } = standing;
     if (
-      (replica !== undefined && ReplicaName.decode(replica) === undefined) ||
+      ReplicaName.decode(standing.replica) === undefined ||
       (standing.kind === "partition" &&
         ReplicaId.decode(standing.root ?? standing.replica) === undefined) ||
       (retired ?? []).some((writer) => ReplicaName.decode(writer) === undefined)

@@ -87,11 +87,7 @@ export class Admission {
     const id = db.normalizeId("admissions", standing.seat);
     const row = id === null ? null : await db.get("admissions", id);
     if (row === null || row.root === undefined) return undefined;
-    if (
-      standing.replica !== undefined &&
-      ReplicaName.held(standing.replica).writer.hex !== row.writer
-    )
-      return undefined;
+    if (ReplicaName.held(standing.replica).writer.hex !== row.writer) return undefined;
     const bytes = Hex.decode(row.writer);
     if (bytes === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "an admission row names no writer");

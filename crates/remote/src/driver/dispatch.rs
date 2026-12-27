@@ -2041,7 +2041,7 @@ fn standing<'a>(
         Some((seat, acked)) => Stance::Seat {
             seat,
             acked,
-            replica: Some(replica),
+            replica,
         },
         None => Stance::Partition {
             partition,

@@ -690,7 +690,7 @@ pub(crate) enum Stance<'a> {
     Seat {
         seat: &'a str,
         acked: u64,
-        replica: Option<&'a ReplicaId>,
+        replica: &'a ReplicaId,
     },
 }
 
@@ -710,17 +710,12 @@ impl<'a> Stance<'a> {
                 seat,
                 acked,
                 replica,
-            } => {
-                let mut entry = vec![
-                    ("kind", Json::Text("seat")),
-                    ("seat", Json::Text(seat)),
-                    ("acked", Json::Owned(count(acked))),
-                ];
-                if let Some(replica) = replica {
-                    entry.push(("replica", Json::Text(replica.as_str())));
-                }
-                Json::Object(entry)
-            }
+            } => Json::Object(vec![
+                ("kind", Json::Text("seat")),
+                ("seat", Json::Text(seat)),
+                ("acked", Json::Owned(count(acked))),
+                ("replica", Json::Text(replica.as_str())),
+            ]),
         }
     }
 }

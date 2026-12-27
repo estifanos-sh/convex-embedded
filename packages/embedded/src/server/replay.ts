@@ -116,7 +116,7 @@ export class Replay {
     const own = push.kind === "own" ? push : undefined;
     Replay.#named(standing, own?.retired ?? []);
     const record: WriteRecord = push.record;
-    const writer = Replay.#writer(standing, own?.held?.writer, record);
+    const writer = Replay.#writer(standing, own?.held?.writer);
     const token = await this.ctx.auth.getUserIdentity();
     const session = token === null ? undefined : Session.decode(token);
     /** docs/spec/mutations/admission.yaml, Session */
@@ -263,9 +263,8 @@ export class Replay {
   }
 
   static #named(this: void, standing: Stated, retired: readonly string[]): void {
-    const { replica } = standing;
     if (
-      (replica !== undefined && ReplicaName.decode(replica) === undefined) ||
+      ReplicaName.decode(standing.replica) === undefined ||
       (standing.kind === "partition" &&
         ReplicaId.decode(standing.root ?? standing.replica) === undefined) ||
       retired.some((writer) => ReplicaName.decode(writer) === undefined)
@@ -274,22 +273,11 @@ export class Replay {
   }
 
   /** docs/spec/mutations/admission.yaml, Writer */
-  static #writer(
-    this: void,
-    { replica }: Stated,
-    held: string | undefined,
-    { frames }: WriteRecord,
-  ): string {
-    const writer = replica === undefined ? undefined : ReplicaName.held(replica).writer.hex;
-    if (writer !== undefined && held !== undefined && held !== writer)
+  static #writer(this: void, { replica }: Stated, held: string | undefined): string {
+    const writer = ReplicaName.held(replica).writer.hex;
+    if (held !== undefined && held !== writer)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held writer is not its replica's");
-    const named = writer ?? held;
-    if (frames !== undefined && named === undefined)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "A record with room frames states its replica or its held writer.",
-      );
-    return named ?? "";
+    return writer;
   }
 
   /** {@link Hold}, {@link Refused} */

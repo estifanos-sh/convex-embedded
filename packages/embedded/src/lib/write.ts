@@ -13,12 +13,7 @@ export const statedValidator = () =>
       replica: v.string(),
       root: v.optional(v.string()),
     }),
-    v.object({
-      kind: v.literal("seat"),
-      seat: v.string(),
-      acked: v.number(),
-      replica: v.optional(v.string()),
-    }),
+    v.object({ kind: v.literal("seat"), seat: v.string(), acked: v.number(), replica: v.string() }),
   );
 export type Stated = Infer<ReturnType<typeof statedValidator>>;
 

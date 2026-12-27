@@ -1146,7 +1146,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replica: string;
                 root?: string;
               }
-            | { acked: number; kind: "seat"; replica?: string; seat: string };
+            | { acked: number; kind: "seat"; replica: string; seat: string };
           stood?: Array<{
             born: Array<string>;
             keyless: boolean;
@@ -1270,7 +1270,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replica: string;
                 root?: string;
               }
-            | { acked: number; kind: "seat"; replica?: string; seat: string };
+            | { acked: number; kind: "seat"; replica: string; seat: string };
         },
         boolean,
         Name
@@ -1476,7 +1476,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   replica: string;
                   root?: string;
                 }
-              | { acked: number; kind: "seat"; replica?: string; seat: string };
+              | { acked: number; kind: "seat"; replica: string; seat: string };
             stood?: Array<{
               born: Array<string>;
               keyless: boolean;
