@@ -931,7 +931,8 @@ export class System {
     for (const intent of resolved) this.#model.apply(intent);
     const after = await this.#read(this.#store.now);
     await this.#commit(this.#quiet);
-    if (after.entry !== undefined && !equalValues(after.entry, before.entry ?? null))
+    // docs/spec/fields/log.yaml, Adopted
+    if (!equalValues(after.value, before.value))
       this.#model.base(Tokens.observe(this.history.kind, after.value));
     this.#say(`hosted ${JSON.stringify(intents)}`);
   }
