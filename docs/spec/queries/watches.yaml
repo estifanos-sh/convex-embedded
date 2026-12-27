@@ -551,6 +551,18 @@ Landed:
     waits, and every settlement held for a run, leaves at once, unled (storage/close.md, Drained).
   from: [Publish, Transition, principles.Deterministic]
 
+Learned:
+  rule: >-
+    A held watch shown the deployment's copy with no run of it (its copy landing or read from the
+    store as it opens, its files installed, its run's write released) then runs once over the store,
+    publishing nothing, only to learn what it reads, so on an idle device no watch is left to run on
+    every write (Rerun). A write, placement, release, admission or re-read before that run queues the
+    run that publishes in its place. A run that is still loading, that the copy forbids (Unreturned,
+    Upgraded) or that read a refused write's revision files what it read and runs over the copy again
+    once that is reached. A watch whose stand the device does not serve learns nothing and stays
+    reached by every write.
+  from: [Rebuilt, Rerun, principles.Cost, principles.Deterministic]
+
 Late:
   rule: >-
     A held page that already landed whose transition answer waits on its watch replacement, re-run,

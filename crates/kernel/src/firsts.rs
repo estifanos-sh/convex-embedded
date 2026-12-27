@@ -8,6 +8,7 @@ use crate::fan::FIRST;
 use crate::handlers::{Done, Ran, Reads, Runner};
 use crate::open::Open;
 use crate::turn::Turn;
+use crate::watches::Over;
 
 impl Open {
     /// docs/spec/runtime/kernel.yaml, Found; docs/spec/queries/watches.yaml, Call
@@ -74,13 +75,15 @@ impl Open {
                     (due.pins.clone(), None),
                     due.args.clone(),
                 );
-                advanced.settled.pop().map(|settled| {
+                advanced.settled.pop().and_then(|settled| {
                     let Ran {
                         done, reads, value, ..
                     } = settled.ran;
-                    (done, value, reads.unwrap_or_else(Reads::empty))
+                    // docs/spec/queries/watches.yaml, Learned
+                    let reads = reads.or_else(|| (due.over != Over::Learn).then(Reads::empty))?;
+                    Some((done, value, reads))
                 })
-            } else if self.calls.refuses(&due.request.stand) {
+            } else if due.over != Over::Learn && self.calls.refuses(&due.request.stand) {
                 let refused = Box::new(crate::calls::unadmitted());
                 Some((Done::Failed(refused), None, Reads::empty()))
             } else {

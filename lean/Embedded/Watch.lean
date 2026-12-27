@@ -10,7 +10,8 @@ co-member's placed frame or by leaving `Late` offline), `Late` (its rows landed 
 a text they show) or `uninstalled` (`docs/spec/files/reads.yaml`, Uninstalled: `show` met a stored
 file the copy names whose bytes are pending, `installed` here). `shown` is what the application was last handed: each `publish` replaces it.
 `queued` is the run the watch owes (`Watches::queued`, one `Over` a watch, a later insert
-replacing it); `ran` is `next` and `ran`, the run's outcome its input. Rows are not modelled: a
+replacing it, save the `learn` run `show` queues, which replaces none); `ran` is `next` and `ran`, the
+run's outcome its input. Rows are not modelled: a
 run's walked intervals are `Walked`, and those only this device's rows can hold are its `own`
 (`alone`). An event is one call of `Watches`: `committed`, `moved` (`placed` when `beyond`),
 `released`, `landed` (its release, its answer, its late pages, then `changed`), `unshown`,
@@ -30,17 +31,22 @@ Proved, in every state reachable from an opened watch by runs each served or ref
 - a `Late` watch keeps what it showed until its page lands again or the device goes offline
   (`late_keeps`).
 
-A landing that answers a watch with nothing unreleased, its files installed and no frame standing
-on its copy publishes its copy and queues nothing, whatever run the watch owed
-(`landing_queues_nothing`, `landing_drops_queued`). Online, a `Loading` or `Local` watch runs
+A landing that answers a watch with nothing unreleased, its files installed and no frame standing on
+its copy publishes its copy and queues only the run that learns its reads, whatever run the watch
+owed (`landing_learns`, `landing_drops_queued`), and that run publishes nothing
+(`learn_publishes_nothing`). So an idle device has no landed watch with reads unknown
+(`idle_learned`), and a write then runs only the watches it reaches (`write_runs_only_reached`).
+`show` replaces no owed run (`show_keeps_owed`), and a write before the learn run queues the run
+that publishes in its place (`write_before_learn`). Online, a `Loading` or `Local` watch runs
 nothing until the deployment answers (`changed_waits_online`). A placed frame makes ahead only a
-watch whose rows it reaches (`placed_skips_unreached`); one whose copy it stands on runs
-(`stands_runs`). A `uninstalled` watch shows its copy once its bytes are installed with no handler run
-(`fetched_shows`) and keeps `ahead` meanwhile (`uninstalled_keeps_ahead`).
+learned watch whose rows it reaches (`placed_skips_unreached`, `placed_marks_unlearned`); one whose
+copy it stands on runs (`stands_runs`). A `uninstalled` watch shows its copy once its bytes are
+installed before any handler run (`fetched_shows`) and keeps `ahead` meanwhile
+(`uninstalled_keeps_ahead`).
 
-Runs neither served nor refused (an identity awaiting admission) are excluded: such a run pops the
-watch's owed run and changes nothing, so a watch can keep a run over an older copy after its writes
-are released (`unadmitted_keeps_run`).
+Runs neither served nor refused (an identity awaiting admission; a refused learn run, which the
+core drops) are excluded: such a run pops the watch's owed run and changes nothing, so a watch can
+keep a run over an older copy after its writes are released (`unadmitted_keeps_run`).
 -/
 
 namespace Embedded.Watch
@@ -62,6 +68,8 @@ inductive Basis where
   | reads (walked : Walked)
   /-- The run met a row the device does not hold, or the copy's mark forbids it. -/
   | barred
+  /-- The reads are filed; a run over the copy is owed once they are reached. -/
+  | awaited
   deriving DecidableEq, Repr
 
 /-- What the application was last handed. -/
@@ -84,10 +92,12 @@ inductive State where
   | uninstalled (copy : Nat) (ahead : Bool)
   deriving DecidableEq, Repr
 
-/-- `Over::Copy` learns the basis; `Over::Store` runs over the store as it stands. -/
+/-- `Over::Copy` learns the basis and answers; `Over::Store` runs over the store as it stands;
+`Over::Learn` learns the reads of a shown copy and publishes nothing. -/
 inductive Over where
   | copy
   | store
+  | learn
   deriving DecidableEq, Repr
 
 structure Watch where
@@ -145,10 +155,18 @@ def through (u : List Nat) : Nat := u.foldl max 0
 
 def publish (w : Watch) (s : Shown) : Watch := { w with shown := s }
 
-/-- `show`: the copy, or `uninstalled` while a file it names is pending, keeping `ahead` and dropping
+/-- `Basis::Unrun`: the watch's reads are unknown. -/
+def unrun : State → Bool
+  | .landed _ .unrun _ _ => true
+  | _ => false
+
+/-- `show`: the copy, then the learn run unless one is owed; or `uninstalled` while a file it names is pending, keeping `ahead` and dropping
 the run it owes. -/
 def «show» (w : Watch) (k : Nat) : Watch :=
-  if w.installed then publish w (.copy k) else
+  if w.installed then
+    { publish w (.copy k) with
+      queued := if unrun w.state then w.queued.or (some .learn) else w.queued }
+  else
   let a := match w.state with
     | .landed _ _ _ a | .uninstalled _ a => a
     | _ => w.standing.contains k
@@ -166,6 +184,7 @@ def overlay (w : Watch) : Watch :=
         match r with
         | some x => if !a && passed w.unreleased x then { w with state := .landed k b none a } else w
         | none => w
+    | .awaited => { w with queued := some .copy }
     | .barred =>
       match r with
       | some x => if !a && passed w.unreleased x then { w with state := .landed k b none a } else w
@@ -185,7 +204,7 @@ def fetched (w : Watch) : Watch :=
   | _ => w
 
 def ranWith (w : Watch) (over : Over) (o : Outcome) : Watch :=
-  if o.waiting then { w with state := .unanswered } else
+  if o.waiting && over != .learn then { w with state := .unanswered } else
   let u := w.unreleased
   match w.state, over with
   | .late _, _ | .uninstalled .., _ => w
@@ -202,6 +221,10 @@ def ranWith (w : Watch) (over : Over) (o : Outcome) : Watch :=
       publish { w with state := .landed k (.reads W) (some x) a } (.run w.runs)
     else «show» { w with state := .landed k (.reads W) none a } k
   | .landed .., .store => w
+  | .landed k .unrun r a, .learn =>
+    let b := if o.waiting || o.upgraded || o.forbids then Basis.awaited else .reads o.walked
+    { w with state := .landed k b r a }
+  | .landed .., .learn => w
   | .unanswered, _ | .«local» .., _ =>
     if o.upgraded then { w with state := .unanswered }
     else publish { w with state := .«local» w.runs o.returned } (.result w.runs)
@@ -232,16 +255,14 @@ def mark (w : Watch) (ahead : Bool) : Watch :=
   | .uninstalled k _ => { w with state := .uninstalled k true }
   | _ => w
 
-/-- `reached`: an `Unrun` landed watch is hit whatever moved, and a `uninstalled` one is fetched by a
+/-- `reached`: an `Unrun` landed watch is hit, and marked by a placed frame, whatever moved, and a `uninstalled` one is fetched by a
 `_storage` change. -/
 def moved (w : Watch) (reaches beyond : Bool) (stored : Bool := false) : Watch :=
-  let w := mark w (beyond && reaches)
+  let w := mark w (beyond && (reaches || unrun w.state))
   match w.state with
   | .uninstalled .. => if stored then fetched w else w
   | _ =>
-    let hit := reaches || match w.state with
-      | .landed _ .unrun _ _ => true
-      | _ => false
+    let hit := reaches || unrun w.state
     if hit then overlay w else w
 
 def answer (w : Watch) (k : Nat) (stalled : Bool) : Watch :=
@@ -370,13 +391,16 @@ def Ok (w : Watch) : Prop :=
     (¬a → w.unreleased = [] → r = none ∧
       (w.shown = .copy k ∨ w.queued = some .copy ∨ (w.queued = some .store ∧ ∃ W, b = .reads W))) ∧
     (b = .barred → w.shown = .copy k ∧ r = none) ∧
-    (b = .unrun → r = none ∧ (w.shown = .copy k ∨ w.queued = some .copy)) ∧
+    (b = .unrun → r = none ∧ (w.shown = .copy k ∨ w.queued = some .copy) ∧
+      (w.queued = some .learn ∨ w.queued = some .copy)) ∧
+    (b = .awaited → r = none ∧ (w.shown = .copy k ∨ w.queued = some .copy)) ∧
     (∀ W, b = .reads W → r = none → w.shown = .copy k ∨ w.queued = some .store) ∧
-    (w.queued = some .copy → b = .unrun) ∧
+    (w.queued = some .copy → b = .unrun ∨ b = .awaited) ∧
+    (w.queued = some .learn → b = .unrun ∧ w.shown = .copy k) ∧
     (∀ x, r = some x → (∃ W, b = .reads W ∧ within x.walked W = true) ∧
       w.shown = .run x.id ∧ (a = true ∨ passed w.unreleased x = false))
   | .late _ => w.queued = none
-  | _ => True
+  | _ => w.queued ≠ some .learn
 
 theorem within_filter' {walked own W : Walked} (h : ∀ i ∈ walked, i ∈ W ∨ i ∈ own) :
     within (walked.filter (fun i => !decide (i ∈ own))) W = true :=
@@ -391,7 +415,7 @@ theorem ok_ran {w : Watch} (h : Ok w) (o : Option Outcome) (hs : Served (.ran o)
   rcases st with _ | ⟨i, ret⟩ | ⟨k, _ | ⟨W⟩ | _, _ | ⟨x⟩, _ | _⟩ | k | ⟨k, fa⟩ <;>
     rcases q with _ | _ | _ <;>
     simp only [Ok] at h <;> simp only [ran, ranWith, publish, «show»] <;> (repeat' split) <;>
-    simp_all [Ok, through_unpassed] <;> exact within_filter' (by simp_all)
+    simp_all [Ok, unrun, through_unpassed] <;> exact within_filter' (by simp_all)
 
 theorem ok_release {w : Watch} (h : Ok w) (cs : List Nat) : Ok (release w cs) := by
   rcases w with ⟨st, q, sh, u, on, rs, ins, sd⟩
@@ -401,7 +425,7 @@ theorem ok_release {w : Watch} (h : Ok w) (cs : List Nat) : Ok (release w cs) :=
   simp only [e]
   rcases st with _ | ⟨i, ret⟩ | ⟨k, _ | ⟨W⟩ | _, _ | ⟨x⟩, _ | _⟩ | k | ⟨k, fa⟩ <;>
     simp only [Ok] at h <;> simp only [publish, «show»] <;> (repeat' split) <;>
-    simp_all [Ok] <;>
+    simp_all [Ok, unrun] <;>
     obtain ⟨c, m, _⟩ := unpassed_holds ‹passed (List.filter _ u) _ = false› <;>
     exact ⟨c, by simpa using m⟩
 
@@ -413,7 +437,7 @@ theorem ok_overlay {w : Watch} (h : Ok w) : Ok (overlay w) := by
 
 theorem ok_landCopy (w : Watch) (k : Nat) (a : Bool) : Ok (landCopy w k a) := by
   rcases w with ⟨st, q, sh, u, on, rs, ins, sd⟩
-  cases a <;> cases u <;> cases ins <;> simp [landCopy, overlay, Ok, publish, «show»]
+  cases a <;> cases u <;> cases ins <;> simp [landCopy, overlay, Ok, unrun, publish, «show»]
 
 theorem ok_fetched {w : Watch} (h : Ok w) : Ok (fetched w) := by
   unfold fetched
@@ -429,15 +453,16 @@ theorem ok_mark {w : Watch} (h : Ok w) (b : Bool) : Ok (mark w b) := by
     simp only [mark, Ok, Bool.not_true, Bool.false_eq_true, ↓reduceIte] <;> try trivial
   all_goals first
     | exact h
-    | (obtain ⟨_, h2, h3, h4, h5, h6⟩ := h
-       exact ⟨by simp, h2, h3, h4, h5, fun x hx => ⟨(h6 x hx).1, (h6 x hx).2.1, Or.inl trivial⟩⟩)
+    | (obtain ⟨_, h2, h3, h4, h5, h6, h7, h8⟩ := h
+       exact ⟨by simp, h2, h3, h4, h5, h6, h7,
+         fun x hx => ⟨(h8 x hx).1, (h8 x hx).2.1, Or.inl trivial⟩⟩)
 
 theorem ok_moved {w : Watch} (h : Ok w) (reaches beyond stored : Bool) :
     Ok (moved w reaches beyond stored) := by
-  have hm := ok_mark h (beyond && reaches)
+  have hm := ok_mark h (beyond && (reaches || unrun w.state))
   unfold moved
   dsimp only
-  generalize mark w (beyond && reaches) = w1 at hm
+  generalize mark w (beyond && (reaches || unrun w.state)) = w1 at hm
   split
   · split
     · exact ok_fetched hm
@@ -489,10 +514,10 @@ theorem ok_step {w : Watch} (h : Ok w) (e : Event) (hs : Served e) : Ok (step w 
     · trivial
     · simp only [Ok] at h ⊢; simp_all
     · simp only [Ok] at h ⊢
-      obtain ⟨_, h2, h3, h4, h5, h6⟩ := h
-      refine ⟨by simp, h2, h3, h4, h5, fun y hy => ?_⟩
+      obtain ⟨_, h2, h3, h4, h5, h6, h7, h8⟩ := h
+      refine ⟨by simp, h2, h3, h4, h5, h6, h7, fun y hy => ?_⟩
       cases hy
-      obtain ⟨a1, a2, a3⟩ := h6 x rfl
+      obtain ⟨a1, a2, a3⟩ := h8 x rfl
       exact ⟨a1, a2, a3.elim Or.inl (fun e => Or.inr (passed_cons c u x e))⟩
     · simpa [Ok] using h
     · trivial
@@ -509,7 +534,7 @@ theorem ok_opened (online : Bool) (stored : Option Nat) (u standing : List Nat) 
     Ok (opened online stored u standing) := by
   cases online <;> cases stored with
   | none => simp [opened, Ok]
-  | some k => by_cases hc : k ∈ standing <;> cases u <;> simp [opened, Ok, overlay, publish, «show», hc]
+  | some k => by_cases hc : k ∈ standing <;> cases u <;> simp [opened, Ok, unrun, overlay, publish, «show», hc]
 
 theorem ok_after {w : Watch} (h : Ok w) (es : List Event) (hs : ∀ e ∈ es, Served e) :
     Ok (after w es) := by
@@ -538,7 +563,7 @@ theorem run_within {w : Watch} (h : Ok w) {k : Nat} {b : Basis} {x : Run} {a : B
     (hs : w.state = .landed k b (some x) a) :
     (∃ W, b = .reads W ∧ within x.walked W = true) ∧ w.shown = .run x.id := by
   simp only [Ok, hs] at h
-  exact ⟨(h.2.2.2.2.2 x rfl).1, (h.2.2.2.2.2 x rfl).2.1⟩
+  exact ⟨(h.2.2.2.2.2.2.2 x rfl).1, (h.2.2.2.2.2.2.2 x rfl).2.1⟩
 
 /-- **A `Barred` watch never shows a device run**: it shows its copy. -/
 theorem barred_shows_copy {w : Watch} (h : Ok w) {k : Nat} {r : Option Run} {a : Bool}
@@ -551,7 +576,7 @@ theorem released_drops {w : Watch} (h : Ok w) {k : Nat} {b : Basis} {x : Run} {a
     (hs : w.state = .landed k b (some x) a) :
     a = true ∨ ∃ c ∈ w.unreleased, c ≤ x.through := by
   simp only [Ok, hs] at h
-  exact (h.2.2.2.2.2 x rfl).2.2.imp id unpassed_holds
+  exact (h.2.2.2.2.2.2.2 x rfl).2.2.imp id unpassed_holds
 
 /-- **Releasing writes past a run's `through` drops it** unless the watch is ahead: a run that is
 not ahead left after a release has a write at or below its `through` still unreleased. -/
@@ -595,12 +620,13 @@ theorem release_standing (w : Watch) (cs : List Nat) :
 
 /-- A landing that answers a watch, with nothing unreleased once it releases, its files installed and
 no placed frame standing on its rows, and does not name its page late, publishes the copy and
-queues nothing, whatever run the watch owed and whatever rows it changed. -/
-theorem landing_queues_nothing (w : Watch) (k : Nat) (late : Bool) (cs : List Nat)
+queues only the learn run, whatever run the watch owed and whatever rows it changed. -/
+theorem landing_learns (w : Watch) (k : Nat) (late : Bool) (cs : List Nat)
     (ch : Option Bool) (hu : (release w cs).unreleased = [])
     (hl : (w.online && late) = false) (hi : w.installed = true)
     (hk : w.standing.contains k = false) :
-    (land w (some k) late cs ch).queued = none ∧ (land w (some k) late cs ch).shown = .copy k := by
+    (land w (some k) late cs ch).queued = some .learn ∧
+      (land w (some k) late cs ch).shown = .copy k := by
   have hi' := release_installed w cs
   have hk' := release_standing w cs
   unfold land
@@ -610,9 +636,49 @@ theorem landing_queues_nothing (w : Watch) (k : Nat) (late : Bool) (cs : List Na
   simp only at hu hi' hk'
   subst hu hi' hk'
   cases ch <;>
-    simp_all [changed, answer, landCopy, publish, «show», moved, mark, overlay, Bool.false_eq_true]
+    simp_all [changed, answer, landCopy, publish, «show», moved, mark, overlay, unrun,
+      Bool.false_eq_true]
+
+/-- **An idle watch has no unlearned landed copy**: owing no run, its reads are not unknown. -/
+theorem idle_learned {w : Watch} (h : Ok w) (hq : w.queued = none) : unrun w.state = false := by
+  rcases w with ⟨st, q, sh, u, on, rs, ins, sd⟩
+  rcases st with _ | ⟨i, ret⟩ | ⟨k, _ | ⟨W⟩ | _ | _, r, a⟩ | k | ⟨k, fa⟩ <;> try rfl
+  simp_all [Ok]
+
+/-- **A write runs only the watches it reaches**: an idle watch it does not reach is left as it
+was, owing nothing, a placed frame included. -/
+theorem write_runs_only_reached {w : Watch} (h : Ok w) (hq : w.queued = none) (beyond : Bool) :
+    moved w false beyond = w := by
+  have hu := idle_learned h hq
+  rcases w with ⟨st, q, sh, u, on, rs, ins, sd⟩
+  simp only at hu
+  rcases st <;> simp [moved, mark, hu]
+
+/-- The learn run publishes nothing. -/
+theorem learn_publishes_nothing {w : Watch} (h : Ok w) (hq : w.queued = some .learn)
+    (o : Option Outcome) : (ran w o).shown = w.shown := by
+  rcases w with ⟨st, q, sh, u, on, rs, ins, sd⟩
+  simp only at hq
+  subst hq
+  cases o with
+  | none => rfl
+  | some o =>
+    rcases st with _ | ⟨i, ret⟩ | ⟨k, _ | ⟨W⟩ | _ | _, r, a⟩ | k | ⟨k, fa⟩ <;> simp [Ok] at h <;>
+      simp [ran, ranWith]
+
+/-- `show` replaces no run the watch owes. -/
+theorem show_keeps_owed (w : Watch) (k : Nat) (hi : w.installed = true) {o : Over}
+    (hq : w.queued = some o) : («show» w k).queued = some o := by
+  simp [«show», publish, hi, hq]
 
 /-! ## Traces -/
+
+/-- A write before the learn run queues the run over the copy in its place. -/
+theorem write_before_learn :
+    after (opened true none []) [.land (some 1) false [] none, .committed 7, .moved true false] =
+      { state := .landed 1 .unrun none false, queued := some .copy, shown := .copy 1,
+        unreleased := [7] } := by
+  decide
 
 /-- A placed frame reaches a landed watch, making it ahead and queuing its run; a landing answers it
 before the run, in the same turn. -/
@@ -620,12 +686,12 @@ def placedThenLanded : List Event :=
   [.land (some 1) false [] none, .moved true true, .land (some 2) false [] none]
 
 /-- The landing drops the run queued before it: with nothing unreleased and no frame standing on
-copy 2, the watch shows it and runs nothing. -/
+copy 2, the watch shows it and runs only to learn. -/
 theorem landing_drops_queued :
     after (opened true none []) placedThenLanded =
-        { state := .landed 2 .unrun none false, shown := .copy 2 } ∧
+        { state := .landed 2 .unrun none false, queued := some .learn, shown := .copy 2 } ∧
       after (opened true none []) (placedThenLanded ++ [.ran (some {})]) =
-        { state := .landed 2 .unrun none false, shown := .copy 2 } := by
+        { state := .landed 2 (.reads []) none false, shown := .copy 2, runs := 1 } := by
   decide
 
 /-- Offline with no stored page, the watch runs and shows an error; the device comes online, so it
@@ -639,14 +705,20 @@ theorem changed_waits_online :
       { state := .unanswered, shown := .result 1, runs := 1 } := by
   decide
 
-/-- A placed frame whose rows reach no read of a landed watch. -/
+/-- A placed frame whose rows reach no read of a learned watch. -/
 def placedUnreached : List Event :=
-  [.land (some 1) false [] none, .moved false true, .ran (some { walked := [0] })]
+  [.land (some 1) false [] none, .ran (some { walked := [0] }), .moved false true]
 
-/-- The frame leaves the `Unrun` watch not ahead: it runs nothing and shows its copy. -/
+/-- The frame leaves the learned watch not ahead: it runs nothing and shows its copy. -/
 theorem placed_skips_unreached :
     after (opened true none []) placedUnreached =
-      { state := .landed 1 .unrun none false, shown := .copy 1 } := by
+      { state := .landed 1 (.reads [0]) none false, shown := .copy 1, runs := 1 } := by
+  decide
+
+/-- Before the learn run the reads are unknown: the frame makes the watch ahead and runs it. -/
+theorem placed_marks_unlearned :
+    after (opened true none []) [.land (some 1) false [] none, .moved false true] =
+      { state := .landed 1 .unrun none true, queued := some .copy, shown := .copy 1 } := by
   decide
 
 /-- A write shows by its run over copy 1; copy 2 lands without releasing it, and its release comes
@@ -671,12 +743,12 @@ theorem stands_runs :
 /-- A copy lands naming a file whose bytes are pending; they are installed. -/
 def fetchedCopy : List Event := [.uninstall, .land (some 1) false [] none, .stored]
 
-/-- The copy shows once its bytes are installed, with no handler run. -/
+/-- The copy shows once its bytes are installed, before any handler run. -/
 theorem fetched_shows :
     after (opened true none []) (fetchedCopy.take 2) =
         { state := .uninstalled 1 false, installed := false } ∧
       after (opened true none []) fetchedCopy =
-        { state := .landed 1 .unrun none false, shown := .copy 1 } := by
+        { state := .landed 1 .unrun none false, queued := some .learn, shown := .copy 1 } := by
   decide
 
 /-- A placed frame reaches the watch; its run over the store walks outside the basis, so it shows

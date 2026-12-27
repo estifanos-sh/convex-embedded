@@ -14,6 +14,7 @@ use storage::{Changed, CommitSeq, EmbeddedStore, Released};
 use value::{QueryKey, Value};
 
 use crate::broken::Broken;
+use crate::fan::FIRST;
 use crate::handlers::cursor::{self, Cursor, Place};
 use crate::handlers::meter::Walked;
 use crate::handlers::{Done, Ends, Pins, ReadSet, Reads, Split, device_url, gone};
@@ -74,7 +75,7 @@ enum Basis {
     Reads(Arc<Walked>),
     /// docs/spec/queries/watches.yaml, Unreturned
     Barred,
-    /// docs/spec/queries/watches.yaml, Landed
+    /// docs/spec/queries/watches.yaml, Landed, Learned
     Awaited,
 }
 
@@ -94,6 +95,8 @@ pub(crate) enum Over {
     /// docs/spec/queries/watches.yaml, Unreturned
     Copy,
     Store,
+    /// docs/spec/queries/watches.yaml, Learned
+    Learn,
 }
 
 struct Watched {
@@ -943,6 +946,10 @@ impl Watches {
     }
 
     /// docs/spec/queries/watches.yaml, Holds, Rebuilt, Stood, Unreturned
+    #[expect(
+        clippy::too_many_lines,
+        reason = "docs/spec/queries/watches.yaml, Holds"
+    )]
     pub(crate) fn ran(
         &mut self,
         due: &Due,
@@ -964,7 +971,7 @@ impl Watches {
         let mut set = reads.set.clone();
         self.readers.rerun(due.watch, &entry.reads, &mut set, false);
         entry.reads = set;
-        if reads.waiting {
+        if reads.waiting && due.over != Over::Learn {
             self.unfinished(due.watch, (outbox, broken, sealer));
             return;
         }
@@ -1036,6 +1043,15 @@ impl Watches {
                 }
                 Basis::Unrun | Basis::Barred | Basis::Awaited => None,
             },
+            // docs/spec/queries/watches.yaml, Learned
+            (State::Landed { basis, copy, .. }, Over::Learn) => {
+                *basis = if reads.waiting || own || upgraded || forbids(copy, &reads) {
+                    Basis::Awaited
+                } else {
+                    Basis::Reads(Arc::new(reads.walked))
+                };
+                None
+            }
             (State::Local { .. } | State::Unanswered, _) if upgraded => {
                 entry.state = State::Unanswered;
                 None
@@ -1550,6 +1566,19 @@ impl Watches {
         match urls {
             Some(urls) => {
                 self.publish(watch, Some(answered(copy, &urls)), (outbox, broken, sealer));
+                // docs/spec/queries/watches.yaml, Learned
+                let unrun = self.watched.get(&watch).is_some_and(|entry| {
+                    matches!(
+                        entry.state,
+                        State::Landed {
+                            basis: Basis::Unrun,
+                            ..
+                        }
+                    )
+                });
+                if unrun && watch & FIRST == 0 {
+                    self.queued.entry(watch).or_insert(Over::Learn);
+                }
             }
             None => {
                 if let Some(entry) = self.watched.get_mut(&watch) {
