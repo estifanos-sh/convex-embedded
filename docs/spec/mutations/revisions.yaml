@@ -32,9 +32,11 @@ Displaced:
     nothing either saw is lost. Where the merge cannot hold what the writer did, an op editing an
     item the head no longer shows (fields/conflicts.yaml, Tombstone) or the record queued before its
     writer saw a correction (fields/merge.yaml, Turn), a second revision holds the argument the
-    record sent, unless the field stands as that argument. A delete of an item or character already
-    removed is no such edit: it has nothing to act on and keeps nothing, so one another write typed
-    again stays shown, to be deleted again. A field whose seed moved from under the record
+    record sent, unless the field stands as that argument. Where the deployment writes a register
+    again over a value its writer's view did not hold (fields/conflicts.yaml, Framed), a further
+    revision holds the row with what it wrote over. A delete of an item or character already removed
+    is no such edit: it has nothing to act on and keeps nothing, so one another write typed again
+    stays shown, to be deleted again. A field whose seed moved from under the record
     (fields/log.yaml, Resolved) has no merge and takes the argument, or without one the value that
     stood. Where the run deleted the row, the revision holds it as the run read it. It is listed and
     restored as any revision, through the application's revision functions, whose access checks
