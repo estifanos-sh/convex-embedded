@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::{
     AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DocWrite, FxHashMap, FxHashSet,
     RevKey, RevState, RowKey, StorageError, Txn, WriteBatch,
@@ -378,6 +380,7 @@ impl Txn<'_> {
         let def = self.store().def(REVISIONS)?;
         let mut doc_writes = Vec::with_capacity(retained.len());
         let mut places = Places::new();
+        let mut moved = BTreeSet::new();
         let data = archive.refused.and_then(Refused::data);
         // docs/spec/mutations/revisions.yaml, Called
         let mut called = called.zip(
@@ -420,6 +423,14 @@ impl Txn<'_> {
                 }
             }
             let id = self.rev_local_id(rev_id)?;
+            // docs/spec/mutations/revisions.yaml, Refused
+            if let Some(mut held) = self.doc_before(REVISIONS, &id)?
+                && let Some(value::Value::String(was)) = held.remove("place")
+                && row.get("place").and_then(value::Value::as_str) != Some(was.as_str())
+            {
+                places.entry(was).or_default();
+                moved.insert(id.clone());
+            }
             doc_writes.push(DocWrite::encoded(
                 &def,
                 &id,
@@ -427,7 +438,7 @@ impl Txn<'_> {
                 now_ms,
             )?);
         }
-        let mut batch = self.rev_carded(places, now_ms)?;
+        let mut batch = self.rev_carded(places, &moved, now_ms)?;
         batch.doc_writes.append(&mut doc_writes);
         self.commit(
             &mut batch,
@@ -486,6 +497,7 @@ impl Txn<'_> {
         let id = self.rev_local_id(&rev_id)?;
         let mut batch = self.rev_carded(
             Places::from([(rev_id.clone(), Some((created, rev_id)))]),
+            &BTreeSet::new(),
             now_ms,
         )?;
         batch.doc_writes.push(DocWrite::encoded(
@@ -704,6 +716,7 @@ impl Txn<'_> {
     pub(super) fn rev_carded(
         &self,
         places: Places,
+        moved: &BTreeSet<String>,
         now_ms: i64,
     ) -> Result<WriteBatch<'static>, StorageError> {
         let def = self.store().def(REVISIONS)?;
@@ -719,12 +732,16 @@ impl Txn<'_> {
                 &[equal("rejected"), equal(&place)],
                 true,
             )?;
-            let hits =
-                super::documents::doc_scan_run(self, &runtime, scan, 1, 0, &mut |_, _, _| {
-                    Ok(true)
-                })?;
+            let hits = super::documents::doc_scan_run(
+                self,
+                &runtime,
+                scan,
+                moved.len() + 1,
+                0,
+                &mut |_, _, _| Ok(true),
+            )?;
             let mut named = arrived.clone();
-            if let Some(hit) = hits.hits.first()
+            if let Some(hit) = (hits.hits.iter()).find(|hit| !moved.contains(hits.id(hit)))
                 && let Some(mut first) = self.doc_before(REVISIONS, hits.id(hit))?
                 && let (Some(value::Value::Float64(at)), Some(value::Value::String(rev_id))) =
                     (first.get("createdAt"), first.get("revId"))
@@ -779,7 +796,7 @@ impl Txn<'_> {
         now_ms: i64,
     ) -> Result<Option<CommitResult>, StorageError> {
         let places = places.into_iter().map(|place| (place, None)).collect();
-        let mut batch = self.rev_carded(places, now_ms)?;
+        let mut batch = self.rev_carded(places, &BTreeSet::new(), now_ms)?;
         if batch.doc_writes.is_empty() && batch.deletes.is_empty() {
             return Ok(None);
         }
