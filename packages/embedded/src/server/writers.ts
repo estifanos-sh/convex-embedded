@@ -9,6 +9,7 @@ import type { Inquired } from "../component/inquiry";
 import { ReplicaId } from "../component/replicaid";
 import { ReplicaName } from "../component/replicaname";
 import { wireContractId } from "../contract/wire";
+import { Denial } from "../lib/denial";
 import { hostedError, replicaRefused, unmade } from "../lib/error";
 import { Reader as Bytes } from "../lib/reader";
 import { readEntry } from "../lib/sealed";
@@ -75,7 +76,14 @@ export class Writers {
       epoch: epoch ?? null,
       asked,
       ...(retired === undefined ? {} : { retired }),
-      ...(refused === undefined ? {} : { refused }),
+      ...(refused === undefined
+        ? {}
+        : {
+            refused: refused.map(({ error, ...record }) => ({
+              ...record,
+              error: Denial.encode(error),
+            })),
+          }),
       ...(replayed === undefined ? {} : { replayed }),
       ...carried,
     };

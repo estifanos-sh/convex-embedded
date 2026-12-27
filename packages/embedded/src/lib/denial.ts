@@ -28,6 +28,11 @@ export class Denial {
     };
   }
 
+  /** {@link Refused} */
+  static encode(this: void, { reason, ...refusal }: Refusal): Refusal {
+    return reason === undefined ? refusal : { ...refusal, reason: Denial.#bounded(reason) };
+  }
+
   static #bounded(this: void, reason: string): string {
     return Array.from(reason).slice(0, WIRE_REASON_CHARS).join("");
   }
