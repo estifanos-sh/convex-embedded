@@ -1,6 +1,7 @@
 // Lands reviewed commits on main (`lanes-and-landing`): refuses a batch that breaks a landing rule,
-// stacks it on main, regenerates, runs the checks once and, when all are green, moves main,
-// pushes it to origin and mirrors it to GitHub.
+// stacks it on main, regenerates, runs the checks and, when all are green, moves main,
+// pushes it to origin and mirrors it to GitHub. Where main moved meanwhile, it restacks and pushes
+// again, checking again only where the commits that arrived share an area with the batch.
 //
 //   node tools/land.ts <commits, oldest first>
 //
@@ -65,6 +66,13 @@ const RUST: Step[] = [
     command: ["cargo", "check", "-p", "lsm", "-p", "value", "--target", "aarch64-linux-android"],
   },
 ];
+/** Paths the generator reads nothing of: guidance and the docs outside the spec. */
+const PROSE = /^(\.agents\/|\.claude\/|docs\/(?!spec\/)|[^/]+\.md$)/;
+/** The crate or package a path is in. */
+const AREA =
+  /^(crates\/[^/]+|packages\/platforms\/[^/]+|(packages|demos|bench)\/[^/]+|tools|lean)\//;
+/** A file at the root that every crate or package builds with. */
+const SHARED = /^[^/]+\.(json|toml|ya?ml|lock|ts)$/;
 const LEAN: Step = { name: "lean", command: ["vp", "run", "lean"] };
 /** Each runs beside the others, and only where the batch changed a file it reads. */
 const READERS: (Step & { reads: RegExp })[] = [
@@ -379,6 +387,61 @@ const refuse = (changes: string[], refusals: string[]): void => {
   process.exitCode = 1;
 };
 
+/** Whether what arrived on main could change what the batch's checks answered. */
+const shares = (arrived: string[], ours: string[]): boolean => {
+  const areas = new Set(ours.map((path) => AREA.exec(path)?.[1]));
+  areas.delete(undefined);
+  return arrived.some((path) => SHARED.test(path) || areas.has(AREA.exec(path)?.[1]));
+};
+
+/** Regenerate and check the stack on `base`; answer whether it may land. */
+const check = async (base: string, changes: string[]): Promise<boolean> => {
+  const tip = changes[changes.length - 1];
+  const failing = (names: string[]): false => {
+    report(base, tip, names);
+    return false;
+  };
+  rmSync(logs, { recursive: true, force: true });
+  mkdirSync(logs, { recursive: true });
+  jj("new", tip);
+  if (changed(base, commitId(tip)).some((path) => !PROSE.test(path)) && !(await generate()))
+    return failing(["gen"]);
+  run("cargo", ["fmt"]);
+  if (!(await step({ name: "baseline", command: ["node", "tools/dupes.ts", "--baseline"] })))
+    return failing(["baseline"]);
+  jj("squash", "--use-destination-message", "--into", tip);
+
+  const ids = changes.map(commitId);
+  const refused = await unmodelled(base, ids, ids[ids.length - 1]);
+  if (refused.length > 0) {
+    refuse(changes, refused);
+    return false;
+  }
+  const gated = commitId(tip);
+  jj("new", gated);
+  const failed: string[] = [];
+  const paths = changed(base, gated);
+  // Every reader reads its own command (`vite.config.ts`) and cargo's configuration.
+  const readers = READERS.filter(({ reads }) =>
+    paths.some(
+      (path) => /^(vite\.config\.ts|\.cargo\/config\.toml)$/.test(path) || reads.test(path),
+    ),
+  );
+  await Promise.all(
+    [...CHECKS, ...readers.map((reader) => [reader])].map(async (chain) => {
+      for (const each of chain) if (!(await step(each))) failed.push(each.name);
+    }),
+  );
+  // The checks ran over the working copy, so a file one of them wrote is in no commit main would
+  // hold.
+  const written = lines(jj("diff", "--name-only", "-r", "@"));
+  if (written.length > 0) {
+    writeFileSync(join(logs, "written.log"), `${written.join("\n")}\n`);
+    failed.push("written");
+  }
+  return failed.length === 0 || failing(failed);
+};
+
 /** Stack, check and land `commits`; a refusal or a red check leaves main where it was. */
 const land = async (revisions: string[], changes: string[]): Promise<void> => {
   jj("git", "fetch", "--remote", "origin");
@@ -405,52 +468,30 @@ const land = async (revisions: string[], changes: string[]): Promise<void> => {
   });
   if (broken.length > 0) return refuse(changes, broken);
   const tip = changes[changes.length - 1];
-  rmSync(logs, { recursive: true, force: true });
-  mkdirSync(logs, { recursive: true });
-  jj("new", tip);
-  if (!(await generate())) return report(base, tip, ["gen"]);
-  run("cargo", ["fmt"]);
-  if (!(await step({ name: "baseline", command: ["node", "tools/dupes.ts", "--baseline"] })))
-    return report(base, tip, ["baseline"]);
-  jj("squash", "--use-destination-message", "--into", tip);
-
-  const ids = changes.map(commitId);
-  const refused = await unmodelled(base, ids, ids[ids.length - 1]);
-  if (refused.length > 0) return refuse(changes, refused);
-
-  const gated = commitId(tip);
-  jj("new", gated);
-  const failed: string[] = [];
-  const paths = changed(base, gated);
-  // Every reader reads its own command (`vite.config.ts`) and cargo's configuration.
-  const readers = READERS.filter(({ reads }) =>
-    paths.some(
-      (path) => /^(vite\.config\.ts|\.cargo\/config\.toml)$/.test(path) || reads.test(path),
-    ),
-  );
-  await Promise.all(
-    [...CHECKS, ...readers.map((reader) => [reader])].map(async (chain) => {
-      for (const each of chain) if (!(await step(each))) failed.push(each.name);
-    }),
-  );
-  // The checks ran over the working copy, so a file one of them wrote is in no commit main would
-  // hold.
-  const written = lines(jj("diff", "--name-only", "-r", "@"));
-  if (written.length > 0) {
-    writeFileSync(join(logs, "written.log"), `${written.join("\n")}\n`);
-    failed.push("written");
+  let on = base;
+  let checked = false;
+  for (;;) {
+    if (!checked && !(await check(on, changes))) return;
+    const gated = commitId(tip);
+    jj("bookmark", "set", "main", "-r", gated);
+    try {
+      jj("git", "push", "--remote", "origin", "-b", "main");
+      break;
+    } catch (error) {
+      jj("bookmark", "set", "main", "-r", on, "--allow-backwards");
+      jj("git", "fetch", "--remote", "origin");
+      const moved = commitId("main@origin");
+      if (moved === on) throw error;
+      process.stdout.write(`main moved to ${moved.slice(0, 12)}; restacking\n`);
+      jj("rebase", "-s", changes[0], "-d", moved);
+      if (logged(`${changes[0]}::${tip} & conflicts()`, "commit_id").length > 0)
+        return refuse(changes, ["it conflicts with what reached main while it was checked"]);
+      checked = !shares(changed(on, moved), changed(moved, commitId(tip)));
+      on = moved;
+    }
   }
-  if (failed.length > 0) return report(base, tip, failed);
-
-  jj("bookmark", "set", "main", "-r", gated);
-  try {
-    jj("git", "push", "--remote", "origin", "-b", "main");
-  } catch (error) {
-    jj("bookmark", "set", "main", "-r", base, "--allow-backwards");
-    throw error;
-  }
-  process.stdout.write(`LANDED ${gated.slice(0, 12)}\n`);
-  report(base, tip, []);
+  process.stdout.write(`LANDED ${commitId(tip).slice(0, 12)}\n`);
+  report(on, tip, []);
   for (const dir of existsSync(target) ? readdirSync(target) : [])
     rmSync(join(target, dir, "incremental"), { recursive: true, force: true });
   mirror();
