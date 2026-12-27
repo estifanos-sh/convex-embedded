@@ -18,7 +18,6 @@ import { Lineage } from "../component/sequenced/lineage";
 import { Cells } from "../lib/cells";
 import { hostedError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
-import { DocumentSize } from "../lib/size";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import { Rows } from "../lib/rows";
@@ -622,7 +621,12 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
 
   /** docs/spec/principles.yaml, Convex; a patch Convex would refuse is made where it throws */
   #admits(table: string, value: PatchValue<GenericDocument>, next: GenericDocument): boolean {
-    if (DocumentSize.value(next) > LIMITS.documentBytes) return false;
+    try {
+      const { own, nesting } = Value.measure(next);
+      if (own > LIMITS.documentBytes || Value.nested(nesting) !== undefined) return false;
+    } catch {
+      return false;
+    }
     const document = this.installation.document(table);
     if (document === undefined) return true;
     const { _id, _creationTime, [EMBEDDED]: _reserved, ...fields } = next;

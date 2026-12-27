@@ -12,6 +12,10 @@ const NESTED = /in a single function execution \(limit: \d+(\.\d)?( bytes| [KMG]
 /** {@link Worded} */
 const SIZED = /(Arguments for .+ are|return value is) too large \(actual: /;
 
+/** docs/spec/runtime/limits/documents.yaml, Document */
+const LIMITED =
+  /^(?:Invalid argument `value` for `db\.(?:insert|patch|replace)`: )?(?:Value is too large|Object has too many fields|Document is too nested|Value is too nested|Array length is too long) \(/;
+
 /** {@link Worded}, {@link Priced} */
 export class Overrun {
   constructor(private readonly ctx: { meta: Pick<QueryMeta, "getTransactionMetrics"> }) {}
@@ -31,6 +35,8 @@ export class Overrun {
     if (crossed !== undefined) {
       const { used, remaining } = metrics[crossed];
       message = Limit.text(crossed, used + remaining);
+    } else if (LIMITED.test(error.message)) {
+      message = error.message;
     } else if (
       error.message.includes("This is a Convex limit") ||
       error.message.includes("ran out of memory") ||
