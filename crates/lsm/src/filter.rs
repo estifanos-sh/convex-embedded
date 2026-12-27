@@ -86,10 +86,7 @@ impl Filter {
         }
     }
 
-    pub(crate) fn may_hold(&self, hash: Option<u64>) -> bool {
-        let Some(hash) = hash else {
-            return true;
-        };
+    pub(crate) fn may_hold(&self, hash: u64) -> bool {
         let words = self.bytes.as_chunks::<8>().0;
         let lines = (self.bytes.len() / LINE) as u64;
         Self::probes(hash, lines).all(|(word, mask)| {
