@@ -11400,10 +11400,19 @@ impl Rooms {
         let mut landing = 0;
         for at in 0..DEVICES {
             self.hand(at)?;
+            // A create its device still holds while a second tab's account holds the store waits
+            // for its own account's provider (docs/spec/runtime/kernel.yaml, Gated).
+            let waits = |mutation: &str| {
+                self.ousted(at)
+                    && self.world.peer(at).is_ok_and(|peer| {
+                        matches!(peer.driven.core.outbox_call(mutation), Ok(Some(call)) if !call.answered)
+                    })
+            };
             let orphans: Vec<_> = self
                 .orphaned
                 .iter()
                 .filter(|(of, own, ..)| *of == at && *own && self.own(at))
+                .filter(|(_, _, mutation, _)| !mutation.as_deref().is_some_and(waits))
                 .map(|(_, _, mutation, unread)| (mutation.as_deref(), *unread))
                 .collect();
             if orphans.is_empty() {
