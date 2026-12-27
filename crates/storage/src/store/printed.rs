@@ -13,7 +13,7 @@ pub(super) struct Printed {
 
 #[derive(Default)]
 struct Kept {
-    prints: Vec<(QueryKey, Digest)>,
+    prints: FxHashMap<QueryKey, Digest>,
     ids: FxHashSet<Box<str>>,
 }
 
@@ -35,11 +35,9 @@ impl Printed {
         shown: Arc<Object>,
     ) {
         let kept = self.docs.entry(doc).or_default();
-        if let Some(at) = kept.prints.iter().position(|(held, _)| *held == query) {
-            let replaced = kept.prints.swap_remove(at);
-            self.rows.remove(&replaced);
+        if let Some(replaced) = kept.prints.insert(query, print) {
+            self.rows.remove(&(query, replaced));
         }
-        kept.prints.push((query, print));
         for (name, value) in shown.iter() {
             ids(name, value, &mut |id| {
                 if !kept.ids.contains(id) {

@@ -115,6 +115,8 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     removals: [],
     typed: [],
   };
+  /** docs/spec/principles.yaml, Cost */
+  readonly #removed = new Rows<Ran["dropped"][number]>();
   readonly #pending = new Set<Promise<unknown>>();
   /** docs/spec/fields/log.yaml, Issued; a held row's patch the crossing's version joins */
   #owed:
@@ -355,8 +357,13 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
 
   /** docs/spec/mutations/revisions.yaml, Displaced */
   removed(table: string, id: string): GenericDocument | null {
-    const dropped = this.#nested.dropped.find((each) => each.table === table && each.rowId === id);
-    return dropped?.row ?? null;
+    return this.#removed.get(table, id)?.row ?? null;
+  }
+
+  #drop(dropped: Ran["dropped"][number]): void {
+    this.#nested.dropped.push(dropped);
+    if (!this.#removed.has(dropped.table, dropped.rowId))
+      this.#removed.set(dropped.table, dropped.rowId, dropped);
   }
 
   /** {@link Nested} */
@@ -383,7 +390,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
       }
     }
     for (const { table, rowId, fields, row } of ran.dropped) {
-      this.#nested.dropped.push({ table, rowId, fields, ...(row === undefined ? {} : { row }) });
+      this.#drop({ table, rowId, fields, ...(row === undefined ? {} : { row }) });
       this.#forget(table, rowId);
     }
     this.#nested.typed.push(...typed);
@@ -897,14 +904,14 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     const member = readers === undefined ? null : await this.#current(table, id);
     await this.#db.delete(table, id);
     if (fields !== undefined || audience === id)
-      this.#nested.dropped.push({
+      this.#drop({
         table,
         rowId: id,
         fields: [...(fields?.keys() ?? [])].map((field) => Lineage.ref(table, id, field)),
         ...(row === null ? {} : { row }),
       });
     if (audience !== undefined && audience !== id)
-      this.#nested.dropped.push({ table, rowId: audience, fields: [] });
+      this.#drop({ table, rowId: audience, fields: [] });
     if (readers !== undefined) this.#moved.add(table, id, "");
     if (readers !== undefined && member !== null) this.#removal(table, id, readers, member);
     this.effects.removed = true;
