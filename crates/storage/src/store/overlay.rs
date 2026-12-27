@@ -338,7 +338,8 @@ impl Txn<'_> {
         let mut bound = BoundIds::default();
         let rendered = match base {
             Base::Landed((mut fields, created)) | Base::Inserted((mut fields, created)) => {
-                collaborative(
+                self.room_collaborative(
+                    (table, id),
                     &mut fields,
                     &runtime,
                     held.as_ref().map(|(now, _)| now),
@@ -388,6 +389,50 @@ impl Txn<'_> {
             moved,
             rowed: standing.rowed.is_some(),
         })
+    }
+
+    /// docs/spec/mutations/admission.yaml, Empty; docs/spec/fields/base.yaml, Device, Unwritten
+    fn room_collaborative(
+        &self,
+        (table, id): (&str, &str),
+        fields: &mut Object,
+        runtime: &super::documents::TableRuntime,
+        held: Option<&Object>,
+        inserted: bool,
+    ) -> Result<(), StorageError> {
+        let kinds = &runtime.def.merge_fields;
+        match held {
+            Some(now) => {
+                for def in kinds {
+                    let shown = now.get(&def.field);
+                    // docs/spec/fields/sealed.yaml, Unindexed
+                    if super::run::veiled(shown.or_else(|| fields.get(&def.field))) {
+                        continue;
+                    }
+                    let name = super::reference(table, id, &def.field);
+                    if inserted
+                        || (self.held_places(std::slice::from_ref(&name))?.iter())
+                            .any(Option::is_some)
+                    {
+                        put(fields, &def.field, shown.cloned());
+                    } else {
+                        self.held_view((table, id, &def.field), fields.get(&def.field), held)?;
+                    }
+                }
+            }
+            None if inserted => {
+                for (def, kind) in kinds.iter().zip(&runtime.kinds) {
+                    if !def.optional && !fields.contains_key(&def.field) {
+                        fields.insert(
+                            def.field.as_str(),
+                            crate::held::Field::seed(kind, None)?.read()?,
+                        );
+                    }
+                }
+            }
+            None => {}
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Overlaid; docs/spec/storage/ids.md, Reached
@@ -613,39 +658,6 @@ impl Txn<'_> {
         }
         Ok(unswitched)
     }
-}
-
-/// docs/spec/mutations/admission.yaml, Empty
-fn collaborative(
-    fields: &mut Object,
-    runtime: &super::documents::TableRuntime,
-    held: Option<&Object>,
-    inserted: bool,
-) -> Result<(), StorageError> {
-    let kinds = &runtime.def.merge_fields;
-    match held {
-        Some(now) => {
-            for def in kinds {
-                let shown = now.get(&def.field);
-                // docs/spec/fields/sealed.yaml, Unindexed
-                if !super::run::veiled(shown.or_else(|| fields.get(&def.field))) {
-                    put(fields, &def.field, shown.cloned());
-                }
-            }
-        }
-        None if inserted => {
-            for (def, kind) in kinds.iter().zip(&runtime.kinds) {
-                if !def.optional && !fields.contains_key(&def.field) {
-                    fields.insert(
-                        def.field.as_str(),
-                        crate::held::Field::seed(kind, None)?.read()?,
-                    );
-                }
-            }
-        }
-        None => {}
-    }
-    Ok(())
 }
 
 /// docs/spec/sync/peers.yaml, Overlaid

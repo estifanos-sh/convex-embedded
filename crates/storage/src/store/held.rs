@@ -1319,7 +1319,10 @@ impl Txn<'_> {
         Ok(holds.places.is_empty() && holds.fields.is_empty())
     }
 
-    fn held_places(&self, names: &[String]) -> Result<Vec<Option<HeldPlace>>, StorageError> {
+    pub(super) fn held_places(
+        &self,
+        names: &[String],
+    ) -> Result<Vec<Option<HeldPlace>>, StorageError> {
         let holds = self.holds()?;
         Ok(names
             .iter()

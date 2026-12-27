@@ -568,7 +568,10 @@ Overlaid:
     from the row as it stood before the first, and which every landing of the row replaces; and the
     writes standing at its cells, each from its frame, whoever wrote it, this end's own records and
     its own account's other devices' among them. Each plain field shows the value of the write
-    standing at its cell, else the landed copy's; the row is present where the landed copy holds it,
+    standing at its cell, else the landed copy's, and a collaborative field shows the state the
+    store holds of it, else, where the row has a landed copy, that copy's (fields/base.yaml,
+    Device), so what a frame's image showed never outlasts the deployment's answer; the row is
+    present where the landed copy holds it,
     or a standing insert brought it whole from the image its frame carries, until its hosted id
     lands (an answer's unit naming the insert's frame as a source decides that frame at the row its
     minted id named too, so the row never shows twice), and no delete of it stands and no departure
@@ -585,7 +588,7 @@ Unseated:
     (runtime/kernel.yaml, Slotted), seats no room, so at the failure, and at each later landing that
     names it, a row under a room's render leaves it: its
     plain fields show the landed copy under this device's queued writes, and a collaborative field
-    keeps what the store holds; a withheld row, and a row with no landed copy under a queued patch,
+    shows what Overlaid gives it; a withheld row, and a row with no landed copy under a queued patch,
     stay under it, and the room's stored state stays for the next seating.
   from: [Overlaid, principles.NoLoss]
   lean:
