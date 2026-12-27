@@ -225,7 +225,7 @@ const settle = (base: string, change: string): void => {
   jj("new", change);
   const listed = spawnSync("jj", ["resolve", "--list"], { cwd: root, encoding: "utf8" });
   for (const line of lines(listed.stdout)) {
-    const path = line.replace(/\s{2,}.*$/, "");
+    const path = line.replace(/\s+\S+-sided conflict.*$/, "");
     if (generated(base, path)) jj("restore", "--from", base, `root-file:"${path}"`);
     else unite(join(root, path));
   }
