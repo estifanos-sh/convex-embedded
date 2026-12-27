@@ -3,197 +3,82 @@ use crate::FRAME;
 use crate::{Encoded, Message, Mode, Reader, Refusal, Reply, Value, Writer};
 use std::borrow::Cow;
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Scalar {
-    Null,
-    Undefined,
-    Text { value: String },
-    Real { value: f64 },
-    Int { value: i64 },
-    Bool { value: bool },
-    CommitTs,
-    Compound { value: Value },
-}
-
-impl Scalar {
-    pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Null => out.u64(0),
-            Self::Undefined => out.u64(1),
-            Self::Text { .. } => self.encode_text(out),
-            Self::Real { .. } => self.encode_real(out),
-            Self::Int { .. } => self.encode_int(out),
-            Self::Bool { .. } => self.encode_bool(out),
-            Self::CommitTs => out.u64(6),
-            Self::Compound { .. } => self.encode_compound(out),
+pub fn encode_scalar(value: &storage::ColValue, out: &mut Writer) {
+    match value {
+        storage::ColValue::Null => {
+            out.u64(0);
+        }
+        storage::ColValue::Undefined => {
+            out.u64(1);
+        }
+        storage::ColValue::Text(value) => {
+            out.u64(2);
+            out.str(value);
+        }
+        storage::ColValue::Real(value) => {
+            out.u64(3);
+            out.f64(*value);
+        }
+        storage::ColValue::Integer(value) => {
+            out.u64(4);
+            out.i64(*value);
+        }
+        storage::ColValue::Bool(value) => {
+            out.u64(5);
+            out.bool(*value);
+        }
+        storage::ColValue::PendingCommitTs => {
+            out.u64(6);
+        }
+        storage::ColValue::Compound(value) => {
+            out.u64(7);
+            Value::write(value, out);
         }
     }
-
-    #[inline(never)]
-    fn encode_text(&self, out: &mut Writer) {
-        let Self::Text { value } = self else {
-            return;
-        };
-        out.u64(2);
-        out.str(value);
-    }
-
-    #[inline(never)]
-    fn encode_real(&self, out: &mut Writer) {
-        let Self::Real { value } = self else {
-            return;
-        };
-        out.u64(3);
-        out.f64(*value);
-    }
-
-    #[inline(never)]
-    fn encode_int(&self, out: &mut Writer) {
-        let Self::Int { value } = self else {
-            return;
-        };
-        out.u64(4);
-        out.i64(*value);
-    }
-
-    #[inline(never)]
-    fn encode_bool(&self, out: &mut Writer) {
-        let Self::Bool { value } = self else {
-            return;
-        };
-        out.u64(5);
-        out.bool(*value);
-    }
-
-    #[inline(never)]
-    fn encode_compound(&self, out: &mut Writer) {
-        let Self::Compound { value } = self else {
-            return;
-        };
-        out.u64(7);
-        Value::write(value, out);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(8)? {
-            0 => Self::Null,
-            1 => Self::Undefined,
-            2 => Self::decode_text(input)?,
-            3 => Self::decode_real(input)?,
-            4 => Self::decode_int(input)?,
-            5 => Self::decode_bool(input)?,
-            6 => Self::CommitTs,
-            _ => Self::decode_compound(input)?,
-        })
-    }
-
-    #[inline(never)]
-    fn decode_text(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Text {
-            value: input.str()?,
-        })
-    }
-
-    #[inline(never)]
-    fn decode_real(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Real {
-            value: input.f64()?,
-        })
-    }
-
-    #[inline(never)]
-    fn decode_int(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Int {
-            value: input.i64()?,
-        })
-    }
-
-    #[inline(never)]
-    fn decode_bool(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Bool {
-            value: input.bool()?,
-        })
-    }
-
-    #[inline(never)]
-    fn decode_compound(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Compound {
-            value: Value::read(input)?,
-        })
-    }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Bound {
-    Eq {
-        value: Scalar,
-    },
-    Range {
-        lower: Option<Scalar>,
-        lower_inclusive: bool,
-        upper: Option<Scalar>,
-        upper_inclusive: bool,
-    },
+pub fn decode_scalar(input: &mut Reader<'_>) -> Result<storage::ColValue, Refusal> {
+    Ok(match input.tag(8)? {
+        0 => storage::ColValue::Null,
+        1 => storage::ColValue::Undefined,
+        2 => storage::ColValue::Text(input.str()?),
+        3 => storage::ColValue::Real(input.f64()?),
+        4 => storage::ColValue::Integer(input.i64()?),
+        5 => storage::ColValue::Bool(input.bool()?),
+        6 => storage::ColValue::PendingCommitTs,
+        _ => storage::ColValue::of(Some(&Value::read(input)?)),
+    })
 }
 
-impl Bound {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::decode_eq(input)?,
-            _ => Self::decode_range(input)?,
-        })
-    }
-
-    #[inline(never)]
-    fn decode_eq(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Eq {
-            value: Scalar::decode(input)?,
-        })
-    }
-
-    #[inline(never)]
-    fn decode_range(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Range {
-            lower: input.option(&mut |input| Scalar::decode(input))?,
+pub fn decode_bound(input: &mut Reader<'_>) -> Result<storage::Bound, Refusal> {
+    Ok(match input.tag(2)? {
+        0 => storage::Bound::Eq {
+            value: decode_scalar(input)?,
+        },
+        _ => storage::Bound::Range {
+            lower: input.option(&mut |input| decode_scalar(input))?,
             lower_inclusive: input.bool()?,
-            upper: input.option(&mut |input| Scalar::decode(input))?,
+            upper: input.option(&mut |input| decode_scalar(input))?,
             upper_inclusive: input.bool()?,
-        })
-    }
+        },
+    })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Order {
-    Asc,
-    Desc,
-}
-
-impl Order {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::Asc,
-            _ => Self::Desc,
-        })
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Asc => "asc",
-            Self::Desc => "desc",
-        }
-    }
+pub fn decode_order(input: &mut Reader<'_>) -> Result<storage::Order, Refusal> {
+    Ok(match input.tag(2)? {
+        0 => storage::Order::Asc,
+        _ => storage::Order::Desc,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReadSpec {
     pub table: String,
     pub index: Option<String>,
-    pub bounds: Option<Vec<Bound>>,
-    pub order: Order,
+    pub bounds: Option<Vec<storage::Bound>>,
+    pub order: storage::Order,
     pub page_size: Option<u32>,
-    pub resume_after_key: Option<Vec<Scalar>>,
+    pub resume_after_key: Option<Vec<storage::ColValue>>,
 }
 
 impl ReadSpec {
@@ -201,11 +86,11 @@ impl ReadSpec {
         Ok(Self {
             table: input.str()?,
             index: input.option(&mut |input| input.str())?,
-            bounds: input.option(&mut |input| input.list(&mut |input| Bound::decode(input)))?,
-            order: Order::decode(input)?,
+            bounds: input.option(&mut |input| input.list(&mut |input| decode_bound(input)))?,
+            order: decode_order(input)?,
             page_size: input.option(&mut |input| input.u32())?,
             resume_after_key: input
-                .option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
+                .option(&mut |input| input.list(&mut |input| decode_scalar(input)))?,
         })
     }
 }
@@ -260,28 +145,11 @@ impl IdMap {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FunctionKind {
-    Mutation,
-    Action,
-}
-
-impl FunctionKind {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Mutation => 0,
-            Self::Action => 1,
-        });
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Mutation => "mutation",
-            Self::Action => "action",
-        }
-    }
+pub fn encode_function_kind(value: &storage::ScheduledFunctionKind, out: &mut Writer) {
+    out.u64(match value {
+        storage::ScheduledFunctionKind::Mutation => 0,
+        storage::ScheduledFunctionKind::Action => 1,
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,7 +188,7 @@ impl ScheduledState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScheduledJob {
     pub job_id: String,
-    pub kind: FunctionKind,
+    pub kind: storage::ScheduledFunctionKind,
     pub name: String,
     pub args: Value,
     pub due_time: i64,
@@ -333,7 +201,7 @@ pub struct ScheduledJob {
 impl ScheduledJob {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.job_id);
-        self.kind.encode(out);
+        encode_function_kind(&self.kind, out);
         out.str(&self.name);
         Value::write(&self.args, out);
         out.i64(self.due_time);
@@ -349,7 +217,7 @@ impl ScheduledJob {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Walk {
     pub created: bool,
-    pub order: Order,
+    pub order: storage::Order,
     pub time: Option<i64>,
     pub id: Option<String>,
     pub limit: u32,
@@ -359,7 +227,7 @@ impl Walk {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             created: input.bool()?,
-            order: Order::decode(input)?,
+            order: decode_order(input)?,
             time: input.option(&mut |input| input.i64())?,
             id: input.option(&mut |input| input.str())?,
             limit: input.u32()?,
@@ -457,7 +325,7 @@ impl ReadCounts {
 pub enum ReadAnswer {
     Page {
         docs: Encoded,
-        next: Option<Vec<Scalar>>,
+        next: Option<Vec<storage::ColValue>>,
     },
     Value {
         value: Option<Value>,
@@ -511,7 +379,7 @@ impl ReadAnswer {
         Encoded::write(docs, out);
         out.option(next.as_ref(), &mut |out, v0| {
             out.list(v0, &mut |out, v1| {
-                v1.encode(out);
+                encode_scalar(v1, out);
             });
         });
     }
@@ -606,19 +474,11 @@ impl ReadAnswer {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct IndexDef {
-    pub name: String,
-    pub fields: Vec<String>,
-}
-
-impl IndexDef {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            name: input.str()?,
-            fields: input.list(&mut |input| input.str())?,
-        })
-    }
+pub fn decode_index_def(input: &mut Reader<'_>) -> Result<storage::IndexDef, Refusal> {
+    Ok(storage::IndexDef {
+        name: input.str()?,
+        fields: input.list(&mut |input| input.str())?,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -642,28 +502,11 @@ impl VectorIndexDef {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Placement {
-    Replicated,
-    Device,
-}
-
-impl Placement {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::Replicated,
-            _ => Self::Device,
-        })
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Replicated => "replicated",
-            Self::Device => "device",
-        }
-    }
+pub fn decode_placement(input: &mut Reader<'_>) -> Result<storage::TablePlacement, Refusal> {
+    Ok(match input.tag(2)? {
+        0 => storage::TablePlacement::Replicated,
+        _ => storage::TablePlacement::Device,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -855,7 +698,7 @@ impl KeyedDef {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableDef {
     pub name: String,
-    pub placement: Placement,
+    pub placement: storage::TablePlacement,
     pub merge_fields: Option<Vec<MergeFieldDef>>,
     pub sealed_fields: Option<Vec<SealedFieldDef>>,
     pub readers: Option<ReadersDef>,
@@ -863,7 +706,7 @@ pub struct TableDef {
     pub audience: Option<AudienceDef>,
     pub scope: Option<String>,
     pub document: Option<String>,
-    pub indexes: Vec<IndexDef>,
+    pub indexes: Vec<storage::IndexDef>,
     pub search_indexes: Option<Vec<String>>,
     pub vector_indexes: Option<Vec<VectorIndexDef>>,
 }
@@ -872,7 +715,7 @@ impl TableDef {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             name: input.str()?,
-            placement: Placement::decode(input)?,
+            placement: decode_placement(input)?,
             merge_fields: input
                 .option(&mut |input| input.list(&mut |input| MergeFieldDef::decode(input)))?,
             sealed_fields: input
@@ -882,7 +725,7 @@ impl TableDef {
             audience: input.option(&mut |input| AudienceDef::decode(input))?,
             scope: input.option(&mut |input| input.str())?,
             document: input.option(&mut |input| input.str())?,
-            indexes: input.list(&mut |input| IndexDef::decode(input))?,
+            indexes: input.list(&mut |input| decode_index_def(input))?,
             search_indexes: input.option(&mut |input| input.list(&mut |input| input.str()))?,
             vector_indexes: input
                 .option(&mut |input| input.list(&mut |input| VectorIndexDef::decode(input)))?,
@@ -956,37 +799,26 @@ impl FileMetadata {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct FileStoreInput {
-    pub storage_id: String,
-    pub content_type: Option<String>,
-    pub sha256: Option<String>,
-    pub created_time: i64,
-    pub updated_time: i64,
+pub fn encode_file_store_input(value: &storage::FileStoreInput, out: &mut Writer) {
+    out.str(&value.storage_id);
+    out.option(value.content_type.as_ref(), &mut |out, v0| {
+        out.str(v0);
+    });
+    out.option(value.sha256.as_ref(), &mut |out, v0| {
+        out.str(v0);
+    });
+    out.i64(value.created_time);
+    out.i64(value.updated_time);
 }
 
-impl FileStoreInput {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.storage_id);
-        out.option(self.content_type.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.option(self.sha256.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.i64(self.created_time);
-        out.i64(self.updated_time);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            storage_id: input.str()?,
-            content_type: input.option(&mut |input| input.str())?,
-            sha256: input.option(&mut |input| input.str())?,
-            created_time: input.i64()?,
-            updated_time: input.i64()?,
-        })
-    }
+pub fn decode_file_store_input(input: &mut Reader<'_>) -> Result<storage::FileStoreInput, Refusal> {
+    Ok(storage::FileStoreInput {
+        storage_id: input.str()?,
+        content_type: input.option(&mut |input| input.str())?,
+        sha256: input.option(&mut |input| input.str())?,
+        created_time: input.i64()?,
+        updated_time: input.i64()?,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1108,27 +940,18 @@ impl RemoteOptions {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Reroot {
-    pub table: String,
-    pub id: String,
-    pub rev_id: String,
+pub fn encode_reroot(value: &storage::RetainedRevision, out: &mut Writer) {
+    out.str(&value.table);
+    out.str(&value.local_document_id);
+    out.str(&value.archived_rev_id);
 }
 
-impl Reroot {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.id);
-        out.str(&self.rev_id);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            id: input.str()?,
-            rev_id: input.str()?,
-        })
-    }
+pub fn decode_reroot(input: &mut Reader<'_>) -> Result<storage::RetainedRevision, Refusal> {
+    Ok(storage::RetainedRevision {
+        table: input.str()?,
+        local_document_id: input.str()?,
+        archived_rev_id: input.str()?,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1526,26 +1349,18 @@ impl Stand {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Cause {
-    pub code: Option<String>,
-    pub message: String,
+pub fn encode_cause(value: &remote::RemoteMutationCause, out: &mut Writer) {
+    out.option(value.code.as_ref(), &mut |out, v0| {
+        out.str(v0);
+    });
+    out.str(&value.message);
 }
 
-impl Cause {
-    pub fn encode(&self, out: &mut Writer) {
-        out.option(self.code.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.str(&self.message);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            code: input.option(&mut |input| input.str())?,
-            message: input.str()?,
-        })
-    }
+pub fn decode_cause(input: &mut Reader<'_>) -> Result<remote::RemoteMutationCause, Refusal> {
+    Ok(remote::RemoteMutationCause {
+        code: input.option(&mut |input| input.str())?,
+        message: input.str()?,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1586,8 +1401,8 @@ pub struct Settlement {
     pub outcome: Outcome,
     pub code: Option<String>,
     pub refusal: Option<String>,
-    pub cause: Option<Cause>,
-    pub retained_revisions: Vec<Reroot>,
+    pub cause: Option<remote::RemoteMutationCause>,
+    pub retained_revisions: Vec<storage::RetainedRevision>,
     pub hosted_ms: f64,
     pub rows: u32,
 }
@@ -1604,10 +1419,10 @@ impl Settlement {
             out.str(v0);
         });
         out.option(self.cause.as_ref(), &mut |out, v0| {
-            v0.encode(out);
+            encode_cause(v0, out);
         });
         out.list(&self.retained_revisions, &mut |out, v0| {
-            v0.encode(out);
+            encode_reroot(v0, out);
         });
         out.f64(self.hosted_ms);
         out.u32(self.rows);
@@ -1620,8 +1435,8 @@ impl Settlement {
             outcome: Outcome::decode(input)?,
             code: input.option(&mut |input| input.str())?,
             refusal: input.option(&mut |input| input.str())?,
-            cause: input.option(&mut |input| Cause::decode(input))?,
-            retained_revisions: input.list(&mut |input| Reroot::decode(input))?,
+            cause: input.option(&mut |input| decode_cause(input))?,
+            retained_revisions: input.list(&mut |input| decode_reroot(input))?,
             hosted_ms: input.f64()?,
             rows: input.u32()?,
         })
@@ -1636,7 +1451,7 @@ pub struct Backlog {
     pub scope: u32,
     pub settlements: u32,
     pub uploads: u32,
-    pub paused: Option<Paused>,
+    pub paused: Option<remote::Paused>,
 }
 
 impl Backlog {
@@ -1648,7 +1463,7 @@ impl Backlog {
         out.u32(self.settlements);
         out.u32(self.uploads);
         out.option(self.paused.as_ref(), &mut |out, v0| {
-            v0.encode(out);
+            encode_paused(v0, out);
         });
     }
 
@@ -1660,110 +1475,78 @@ impl Backlog {
             scope: input.u32()?,
             settlements: input.u32()?,
             uploads: input.u32()?,
-            paused: input.option(&mut |input| Paused::decode(input))?,
+            paused: input.option(&mut |input| decode_paused(input))?,
         })
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Paused {
-    Token,
-    Identity,
+pub fn encode_paused(value: &remote::Paused, out: &mut Writer) {
+    out.u64(match value {
+        remote::Paused::Token => 0,
+        remote::Paused::Identity => 1,
+    });
 }
 
-impl Paused {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Token => 0,
-            Self::Identity => 1,
-        });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::Token,
-            _ => Self::Identity,
-        })
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Token => "token",
-            Self::Identity => "identity",
-        }
-    }
+pub fn decode_paused(input: &mut Reader<'_>) -> Result<remote::Paused, Refusal> {
+    Ok(match input.tag(2)? {
+        0 => remote::Paused::Token,
+        _ => remote::Paused::Identity,
+    })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LogFunction {
-    Query,
-    Mutation,
-    Action,
+pub fn encode_log_function(value: &remote::sync::Function, out: &mut Writer) {
+    out.u64(match value {
+        remote::sync::Function::Query => 0,
+        remote::sync::Function::Mutation => 1,
+        remote::sync::Function::Action => 2,
+    });
 }
 
-impl LogFunction {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Query => 0,
-            Self::Mutation => 1,
-            Self::Action => 2,
-        });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(3)? {
-            0 => Self::Query,
-            1 => Self::Mutation,
-            _ => Self::Action,
-        })
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Query => "query",
-            Self::Mutation => "mutation",
-            Self::Action => "action",
-        }
-    }
+pub fn decode_log_function(input: &mut Reader<'_>) -> Result<remote::sync::Function, Refusal> {
+    Ok(match input.tag(3)? {
+        0 => remote::sync::Function::Query,
+        1 => remote::sync::Function::Mutation,
+        _ => remote::sync::Function::Action,
+    })
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Logged {
-    pub function: LogFunction,
-    pub path: String,
-    pub lines: Vec<String>,
+pub fn encode_logged(value: &remote::sync::Logged, out: &mut Writer) {
+    encode_log_function(&value.function, out);
+    out.str(&value.path);
+    out.list(&value.lines, &mut |out, v0| {
+        out.str(v0);
+    });
 }
 
-impl Logged {
-    pub fn encode(&self, out: &mut Writer) {
-        self.function.encode(out);
-        out.str(&self.path);
-        out.list(&self.lines, &mut |out, v0| {
-            out.str(v0);
-        });
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            function: LogFunction::decode(input)?,
-            path: input.str()?,
-            lines: input.list(&mut |input| input.str())?,
-        })
-    }
+pub fn decode_logged(input: &mut Reader<'_>) -> Result<remote::sync::Logged, Refusal> {
+    Ok(remote::sync::Logged {
+        function: decode_log_function(input)?,
+        path: input.str()?,
+        lines: input.list(&mut |input| input.str())?,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TickEvent {
-    Result { key: String },
-    Refusal { refusal: QueryRefusal },
-    Revision { reroot: Reroot, cause: String },
-    Settlement { settlement: Settlement },
-    Diagnostic { cause: Cause },
-    PushError { cause: String },
+    Result {
+        key: String,
+    },
+    Refusal {
+        refusal: QueryRefusal,
+    },
+    Revision {
+        reroot: storage::RetainedRevision,
+        cause: String,
+    },
+    Settlement {
+        settlement: Settlement,
+    },
+    Diagnostic {
+        cause: remote::RemoteMutationCause,
+    },
+    PushError {
+        cause: String,
+    },
 }
 
 impl TickEvent {
@@ -1802,7 +1585,7 @@ impl TickEvent {
             return;
         };
         out.u64(2);
-        reroot.encode(out);
+        encode_reroot(reroot, out);
         out.str(cause);
     }
 
@@ -1821,7 +1604,7 @@ impl TickEvent {
             return;
         };
         out.u64(4);
-        cause.encode(out);
+        encode_cause(cause, out);
     }
 
     #[inline(never)]
@@ -1859,7 +1642,7 @@ impl TickEvent {
     #[inline(never)]
     fn decode_revision(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Revision {
-            reroot: Reroot::decode(input)?,
+            reroot: decode_reroot(input)?,
             cause: input.str()?,
         })
     }
@@ -1874,7 +1657,7 @@ impl TickEvent {
     #[inline(never)]
     fn decode_diagnostic(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Diagnostic {
-            cause: Cause::decode(input)?,
+            cause: decode_cause(input)?,
         })
     }
 
@@ -2883,7 +2666,7 @@ pub struct Status {
     pub inflight_actions: u32,
     pub upgrade: Upgrade,
     pub ended: Option<Failure>,
-    pub paused: Option<Paused>,
+    pub paused: Option<remote::Paused>,
 }
 
 impl Status {
@@ -2911,7 +2694,7 @@ impl Status {
             v0.encode(out);
         });
         out.option(self.paused.as_ref(), &mut |out, v0| {
-            v0.encode(out);
+            encode_paused(v0, out);
         });
     }
 
@@ -2930,7 +2713,7 @@ impl Status {
             inflight_actions: input.u32()?,
             upgrade: Upgrade::decode(input)?,
             ended: input.option(&mut |input| Failure::decode(input))?,
-            paused: input.option(&mut |input| Paused::decode(input))?,
+            paused: input.option(&mut |input| decode_paused(input))?,
         })
     }
 }
@@ -2960,24 +2743,18 @@ impl Upload {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct UploadReply {
-    pub status: u32,
-    pub body: String,
+pub fn encode_upload_reply(value: &remote::upload::RemoteUploadReply, out: &mut Writer) {
+    out.u32(value.status);
+    out.str(&value.body);
 }
 
-impl UploadReply {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u32(self.status);
-        out.str(&self.body);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            status: input.u32()?,
-            body: input.str()?,
-        })
-    }
+pub fn decode_upload_reply(
+    input: &mut Reader<'_>,
+) -> Result<remote::upload::RemoteUploadReply, Refusal> {
+    Ok(remote::upload::RemoteUploadReply {
+        status: input.u32()?,
+        body: input.str()?,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3497,7 +3274,7 @@ pub enum CoreInput<'a> {
     Write {
         call: u32,
         op: u32,
-        input: FileStoreInput,
+        input: storage::FileStoreInput,
     },
     Open {
         call: u32,
@@ -3526,7 +3303,7 @@ pub enum CoreInput<'a> {
     },
     Uploaded {
         op: u32,
-        reply: Option<UploadReply>,
+        reply: Option<remote::upload::RemoteUploadReply>,
         failure: Option<HostFailure>,
     },
     Downloaded {
@@ -3885,7 +3662,7 @@ impl<'a> CoreInput<'a> {
         Ok(Self::Write {
             call: input.u32()?,
             op: input.u32()?,
-            input: FileStoreInput::decode(input)?,
+            input: decode_file_store_input(input)?,
         })
     }
 
@@ -3940,7 +3717,7 @@ impl<'a> CoreInput<'a> {
     fn decode_uploaded(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self::Uploaded {
             op: input.u32()?,
-            reply: input.option(&mut |input| UploadReply::decode(input))?,
+            reply: input.option(&mut |input| decode_upload_reply(input))?,
             failure: input.option(&mut |input| HostFailure::decode(input))?,
         })
     }
@@ -4577,7 +4354,7 @@ pub enum CoreEffect {
     },
     Log {
         provider: Option<u32>,
-        logged: Logged,
+        logged: remote::sync::Logged,
     },
     Tick {
         tick: Tick,
@@ -4961,7 +4738,7 @@ impl CoreEffect {
         out.option(provider.as_ref(), &mut |out, v0| {
             out.u32(*v0);
         });
-        logged.encode(out);
+        encode_logged(logged, out);
     }
 
     #[inline(never)]
@@ -5418,7 +5195,7 @@ impl CoreEffect {
     fn decode_log(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Log {
             provider: input.option(&mut |input| input.u32())?,
-            logged: Logged::decode(input)?,
+            logged: decode_logged(input)?,
         })
     }
 
@@ -5714,7 +5491,7 @@ impl CoreEffect {
                 if input.bool()? {
                     input.u32()?;
                 }
-                Logged::skip(input)?;
+                skip_logged(input)?;
                 Err(Unread::Passed)
             }
             21 => {
@@ -5835,13 +5612,11 @@ impl Transfer {
     }
 }
 
-impl Reroot {
-    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        input.slice()?;
-        input.slice()?;
-        input.slice()?;
-        Ok(())
-    }
+pub fn skip_reroot(input: &mut Reader<'_>) -> Result<(), Refusal> {
+    input.slice()?;
+    input.slice()?;
+    input.slice()?;
+    Ok(())
 }
 
 impl WatchEdit {
@@ -5914,14 +5689,12 @@ impl QueryRefusal {
     }
 }
 
-impl Cause {
-    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        if input.bool()? {
-            input.slice()?;
-        }
+pub fn skip_cause(input: &mut Reader<'_>) -> Result<(), Refusal> {
+    if input.bool()? {
         input.slice()?;
-        Ok(())
     }
+    input.slice()?;
+    Ok(())
 }
 
 impl Outcome {
@@ -5943,10 +5716,10 @@ impl Settlement {
             input.slice()?;
         }
         if input.bool()? {
-            Cause::skip(input)?;
+            skip_cause(input)?;
         }
         for _ in 0..input.count()? {
-            Reroot::skip(input)?;
+            skip_reroot(input)?;
         }
         input.f64()?;
         input.u32()?;
@@ -5963,35 +5736,29 @@ impl Backlog {
         input.u32()?;
         input.u32()?;
         if input.bool()? {
-            Paused::skip(input)?;
+            skip_paused(input)?;
         }
         Ok(())
     }
 }
 
-impl Paused {
-    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        input.tag(2)?;
-        Ok(())
-    }
+pub fn skip_paused(input: &mut Reader<'_>) -> Result<(), Refusal> {
+    input.tag(2)?;
+    Ok(())
 }
 
-impl LogFunction {
-    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        input.tag(3)?;
-        Ok(())
-    }
+pub fn skip_log_function(input: &mut Reader<'_>) -> Result<(), Refusal> {
+    input.tag(3)?;
+    Ok(())
 }
 
-impl Logged {
-    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        LogFunction::skip(input)?;
+pub fn skip_logged(input: &mut Reader<'_>) -> Result<(), Refusal> {
+    skip_log_function(input)?;
+    input.slice()?;
+    for _ in 0..input.count()? {
         input.slice()?;
-        for _ in 0..input.count()? {
-            input.slice()?;
-        }
-        Ok(())
     }
+    Ok(())
 }
 
 impl TickEvent {
@@ -6001,14 +5768,14 @@ impl TickEvent {
                 QueryRefusal::skip(input)?;
             }
             2 => {
-                Reroot::skip(input)?;
+                skip_reroot(input)?;
                 input.slice()?;
             }
             3 => {
                 Settlement::skip(input)?;
             }
             4 => {
-                Cause::skip(input)?;
+                skip_cause(input)?;
             }
             _ => {
                 input.slice()?;
@@ -6390,7 +6157,7 @@ impl Status {
             Failure::skip(input)?;
         }
         if input.bool()? {
-            Paused::skip(input)?;
+            skip_paused(input)?;
         }
         Ok(())
     }

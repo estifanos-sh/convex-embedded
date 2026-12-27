@@ -3,6 +3,7 @@
 // call and answers it through the `Handler` trait; and `CoreCall`, which the core answers itself.
 import { type Exchange, Expression, type Fields, type Operation, type Shape } from "./model.ts";
 import { constant } from "./digests.ts";
+import type { Held } from "./declaration.ts";
 
 const KEYWORDS = new Set([
   "type",
@@ -172,8 +173,10 @@ export class Rust {
   readonly header: string;
   readonly #recursive: Set<string>;
   readonly #lent: Set<string>;
+  readonly #held: Record<string, Held>;
 
-  constructor(binding: Exchange, header: string) {
+  constructor(binding: Exchange, header: string, held: Record<string, Held> = {}) {
+    this.#held = held;
     this.binding = binding;
     this.header = header;
     this.#recursive = binding.recursive;
@@ -283,7 +286,9 @@ export class Rust {
       case "scalar":
         return TYPES[expression.name];
       case "named":
-        return `${expression.name}${this.lifetime(expression.name)}`;
+        return (
+          this.#held[expression.name]?.path ?? `${expression.name}${this.lifetime(expression.name)}`
+        );
       case "list":
         return `Vec<${this.type(expression.wrapped)}>`;
       case "map":
@@ -301,7 +306,9 @@ export class Rust {
       case "scalar":
         return WRITE[expression.name].replace("{0}", value).replaceAll("*&", "");
       case "named":
-        return `${place}.encode(out)`;
+        return this.#held[expression.name] === undefined
+          ? `${place}.encode(out)`
+          : `encode_${Rust.helper(expression.name)}(${value}, out)`;
       case "list":
       case "map": {
         const inner = this.write(expression.wrapped, item, depth + 1);
@@ -340,7 +347,9 @@ export class Rust {
         if (level !== undefined && this.#recursive.has(expression.name)) {
           return `${expression.name}::nested(input, ${depth(level)})`;
         }
-        return `${expression.name}::decode(input)`;
+        return this.#held[expression.name] === undefined
+          ? `${expression.name}::decode(input)`
+          : `decode_${Rust.helper(expression.name)}(input)`;
       default: {
         const inner =
           level === undefined ? undefined : level + (expression.kind !== "option" ? 1 : 0);
@@ -378,7 +387,9 @@ export class Rust {
       case "scalar":
         return SKIP[expression.name];
       case "named":
-        return `${expression.name}::skip(input)?;`;
+        return this.#held[expression.name] === undefined
+          ? `${expression.name}::skip(input)?;`
+          : `skip_${Rust.helper(expression.name)}(input)?;`;
       case "list":
         return `for _ in 0..input.count()? { ${this.skip(expression.wrapped)} }`;
       case "map":
@@ -606,7 +617,67 @@ export class Rust {
     );
   }
 
+  /** A held type's name in the functions that encode, decode and skip it. */
+  static helper(name: string): string {
+    return snake(camel(name));
+  }
+
+  /** A held type's codec: functions over the type, which the binding cannot give methods. */
+  held(shape: Shape, held: Held, writes: boolean, reads: boolean): string {
+    const { path, names = {}, tuple = false, made = {} } = held;
+    const name = Rust.helper(shape.name);
+    const item = (declared: string): string => `${path}::${names[declared] ?? pascal(declared)}`;
+    const field = (declared: string): string => names[declared] ?? this.field(declared);
+    let encode: string;
+    let decode: string;
+    if (shape.kind === "enum") {
+      const tags = shape.values.map((value, at) => `            ${item(value)} => ${at},\n`);
+      encode = `    out.u64(match value {\n${tags.join("")}    });\n`;
+      const arms = shape.values.map(
+        (value, at) => `        ${at === shape.values.length - 1 ? "_" : at} => ${item(value)},\n`,
+      );
+      decode = `match input.tag(${shape.values.length})? {\n${arms.join("")}    }`;
+    } else if (shape.kind === "struct") {
+      encode = shape.fields
+        .map(([f, e]) => `    ${this.write(e, `&value.${field(f)}`)};\n`)
+        .join("");
+      const read = shape.fields.map(([f, e]) => `${field(f)}: ${this.read(e)}`).join(", ");
+      decode = `${path} { ${read} }`;
+    } else {
+      const shaped = (fields: Fields, parts: string[]): string => {
+        if (fields.length === 0) return "";
+        return tuple ? `(${parts.join(", ")})` : ` { ${parts.join(", ")} }`;
+      };
+      const writers = shape.variants.map(([variant, fields], at) => {
+        const bound = shaped(
+          fields,
+          fields.map(([f]) => this.field(f)),
+        );
+        const body = fields.map(([f, e]) => `            ${this.write(e, this.field(f))};\n`);
+        return `        ${item(variant)}${bound} => {\n            out.u64(${at});\n${body.join("")}        }\n`;
+      });
+      encode = `    match value {\n${writers.join("")}    }\n`;
+      const arms = shape.variants.map(([variant, fields], at) => {
+        const read = fields.map(([f, e]) =>
+          tuple ? this.read(e) : `${this.field(f)}: ${this.read(e)}`,
+        );
+        const built =
+          made[variant]?.replace("{0}", read.join(", ")) ?? item(variant) + shaped(fields, read);
+        return `        ${at === shape.variants.length - 1 ? "_" : at} => ${built},\n`;
+      });
+      decode = `match input.tag(${shape.variants.length})? {\n${arms.join("")}    }`;
+    }
+    return Rust.codec(
+      `pub fn encode_${name}(value: &${path}, out: &mut Writer) {\n${encode}}\n`,
+      `pub fn decode_${name}(input: &mut Reader<'_>) -> Result<${path}, Refusal> {\n    Ok(${decode})\n}\n`,
+      writes,
+      reads,
+    );
+  }
+
   shape(shape: Shape, writes: boolean, reads: boolean): string {
+    const held = this.#held[shape.name];
+    if (held !== undefined) return this.held(shape, held, writes, reads);
     switch (shape.kind) {
       case "struct":
         return this.struct(shape, writes, reads);
@@ -1222,6 +1293,10 @@ export class Rust {
       }
     } else {
       body = `        input.tag(${shape.values.length})?;\n`;
+    }
+    if (this.#held[shape.name] !== undefined) {
+      const name = Rust.helper(shape.name);
+      return `pub fn skip_${name}(input: &mut Reader<'_>) -> Result<(), Refusal> {\n${body}    Ok(())\n}\n`;
     }
     return `impl ${shape.name} {\n${signature}${body}        Ok(())\n    }\n}\n`;
   }

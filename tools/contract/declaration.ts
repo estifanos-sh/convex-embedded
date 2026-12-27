@@ -25,6 +25,43 @@ export const WRITTEN = new Set(["push", "seal"]);
 /** The records a reader reads in place, by the type whose view it reads. */
 export const VIEWED: Record<string, string> = { push: "Push" };
 
+/**
+ * A declared type the binding does not declare again: the store's or replication's own, by its
+ * path. `names` holds the variants and fields it spells otherwise, `tuple` marks variants that hold
+ * their value unnamed, and `made` how a variant is built from the value read.
+ */
+export interface Held {
+  readonly path: string;
+  readonly names?: Record<string, string>;
+  readonly tuple?: boolean;
+  readonly made?: Record<string, string>;
+}
+
+export const HELD: Record<string, Held> = {
+  // docs/spec/storage/layout.md, SortKey: a scalar sent as a compound is filed as its own kind.
+  Scalar: {
+    path: "storage::ColValue",
+    names: { int: "Integer", commitTs: "PendingCommitTs" },
+    tuple: true,
+    made: { compound: "storage::ColValue::of(Some(&{0}))" },
+  },
+  Bound: { path: "storage::Bound" },
+  Order: { path: "storage::Order" },
+  IndexDef: { path: "storage::IndexDef" },
+  Placement: { path: "storage::TablePlacement" },
+  FunctionKind: { path: "storage::ScheduledFunctionKind" },
+  FileStoreInput: { path: "storage::FileStoreInput" },
+  Reroot: {
+    path: "storage::RetainedRevision",
+    names: { id: "local_document_id", revId: "archived_rev_id" },
+  },
+  Cause: { path: "remote::RemoteMutationCause" },
+  Paused: { path: "remote::Paused" },
+  LogFunction: { path: "remote::sync::Function" },
+  Logged: { path: "remote::sync::Logged" },
+  UploadReply: { path: "remote::upload::RemoteUploadReply" },
+};
+
 const bound = (value: unknown): boolean =>
   Number.isInteger(value) && Number(value) > 0 && Number(value) <= MAX_SAFE;
 

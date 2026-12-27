@@ -363,7 +363,7 @@ impl Trace<'_> {
                     &settlement
                         .retained_revisions
                         .iter()
-                        .map(|reroot| reroot.rev_id.clone())
+                        .map(|reroot| reroot.archived_rev_id.clone())
                         .collect::<Vec<_>>(),
                 ),
             ],
@@ -391,8 +391,8 @@ impl Trace<'_> {
                     "retained",
                     vec![
                         text("table", &reroot.table),
-                        text("id", &reroot.id),
-                        text("rev", &reroot.rev_id),
+                        text("id", &reroot.local_document_id),
+                        text("rev", &reroot.archived_rev_id),
                         text("cause", cause),
                     ],
                 )),
@@ -447,8 +447,8 @@ impl Trace<'_> {
             ]);
             if let Some(paused) = pending.paused {
                 let paused = match paused {
-                    binding::Paused::Token => "token",
-                    binding::Paused::Identity => "identity",
+                    remote::Paused::Token => "token",
+                    remote::Paused::Identity => "identity",
                 };
                 attributes.push(text("queued.paused", paused));
             }
@@ -713,7 +713,7 @@ impl Trace<'_> {
 }
 
 /// docs/spec/sync/link.yaml, Failed
-fn stated(cause: &binding::Cause) -> String {
+fn stated(cause: &remote::RemoteMutationCause) -> String {
     match &cause.code {
         Some(code) if *code != cause.message => format!("{code}: {}", cause.message),
         _ => cause.message.clone(),

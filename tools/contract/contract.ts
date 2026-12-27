@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 
-import { Declaration, RECORDS, VIEWED, WRITTEN } from "./declaration.ts";
+import { Declaration, HELD, RECORDS, VIEWED, WRITTEN } from "./declaration.ts";
 import { Digests, canonical, constant, mask } from "./digests.ts";
 import { Kotlin } from "./kotlin.ts";
 import { Rust } from "./rust.ts";
@@ -98,7 +98,7 @@ const formatted = (root: string, written: string[]): void => {
 const format = (declaration: Declaration): Record<string, string> => {
   const { envelopes } = declaration;
   const sources: Record<string, string> = {
-    [FILES["call.rs"]]: new Rust(declaration.binding, HEADER).source(),
+    [FILES["call.rs"]]: new Rust(declaration.binding, HEADER, HELD).source(),
     [FILES["envelope.rs"]]: new Rust(envelopes.exchange, HEADER).envelopes(
       envelopes.requests,
       envelopes.answers,

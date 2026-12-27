@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use binding::{
-    CoreAnswer, CoreEffect, CoreInput, Failure, HostFailure, RemoteOptions, Upload, UploadReply,
-};
+use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, HostFailure, RemoteOptions, Upload};
 use remote::push::RejectionCode;
 use remote::{
     AcceptedIdentity, Answered, Command, Driver, Effect, Input, Operations, Output, RemoteConfig,
@@ -1318,14 +1316,11 @@ impl Client {
 
 /// docs/spec/runtime/kernel.yaml, Driven
 pub(crate) fn uploaded(
-    reply: Option<UploadReply>,
+    reply: Option<remote::upload::RemoteUploadReply>,
     failure: Option<HostFailure>,
 ) -> Result<remote::upload::RemoteUploadReply, String> {
     match (reply, failure) {
-        (Some(reply), None) => Ok(remote::upload::RemoteUploadReply {
-            status: reply.status,
-            body: reply.body,
-        }),
+        (Some(reply), None) => Ok(reply),
         (_, failure) => Err(failure.map_or_default(|failure| failure.message)),
     }
 }

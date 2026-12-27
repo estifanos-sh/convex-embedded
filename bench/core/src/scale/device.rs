@@ -963,7 +963,7 @@ impl Driven {
         self.drive(vec![CoreInput::Write {
             call,
             op,
-            input: binding::FileStoreInput {
+            input: storage::FileStoreInput {
                 storage_id: storage_id.clone(),
                 content_type: Some(content_type.to_owned()),
                 sha256: None,

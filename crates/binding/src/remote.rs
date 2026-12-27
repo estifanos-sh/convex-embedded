@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use remote::{RemoteConfig, RemoteError, RemoteTick};
 
-use crate::{Backlog, Cause, Failure, RemoteOptions, Reroot, Settlement, Tick, TickEvent};
+use crate::{Backlog, Failure, RemoteOptions, Settlement, Tick, TickEvent};
 
 impl From<RemoteError> for Failure {
     #[cold]
@@ -52,30 +52,6 @@ fn ms(value: u64) -> f64 {
     f64::from(u32::try_from(value).unwrap_or(u32::MAX))
 }
 
-impl From<storage::RetainedRevision> for Reroot {
-    fn from(reroot: storage::RetainedRevision) -> Self {
-        Self {
-            table: reroot.table,
-            id: reroot.local_document_id,
-            rev_id: reroot.archived_rev_id,
-        }
-    }
-}
-
-impl From<remote::sync::Logged> for crate::Logged {
-    fn from(logged: remote::sync::Logged) -> Self {
-        Self {
-            function: match logged.function {
-                remote::sync::Function::Query => crate::LogFunction::Query,
-                remote::sync::Function::Mutation => crate::LogFunction::Mutation,
-                remote::sync::Function::Action => crate::LogFunction::Action,
-            },
-            path: logged.path,
-            lines: logged.lines,
-        }
-    }
-}
-
 impl From<remote::RemoteMutationSettlement> for Settlement {
     fn from(settlement: remote::RemoteMutationSettlement) -> Self {
         Self {
@@ -90,15 +66,8 @@ impl From<remote::RemoteMutationSettlement> for Settlement {
                 .outcome
                 .refusal()
                 .map(|refusal| refusal.code().to_owned()),
-            cause: settlement.cause.map(|cause| crate::Cause {
-                code: cause.code,
-                message: cause.message,
-            }),
-            retained_revisions: settlement
-                .retained_revisions
-                .into_iter()
-                .map(Into::into)
-                .collect(),
+            cause: settlement.cause,
+            retained_revisions: settlement.retained_revisions,
             hosted_ms: ms(settlement.hosted_ms),
             rows: count(settlement.rows),
         }
@@ -113,18 +82,13 @@ impl TickEvent {
             | remote::TickEvent::Kept(_)
             | remote::TickEvent::Landed(_) => return None,
             remote::TickEvent::Revision(revision, cause) => Self::Revision {
-                reroot: revision.into(),
+                reroot: revision,
                 cause: cause.as_str().to_owned(),
             },
             remote::TickEvent::Settlement(settlement) => Self::Settlement {
                 settlement: (*settlement).into(),
             },
-            remote::TickEvent::Diagnostic(cause) => Self::Diagnostic {
-                cause: Cause {
-                    code: cause.code,
-                    message: cause.message,
-                },
-            },
+            remote::TickEvent::Diagnostic(cause) => Self::Diagnostic { cause },
             remote::TickEvent::PushError(cause) => Self::PushError { cause },
         })
     }
@@ -177,18 +141,8 @@ impl From<RemoteTick> for Tick {
                 scope: count(pending.scope),
                 settlements: count(pending.settlements),
                 uploads: count(pending.uploads),
-                paused: pending.paused.map(crate::Paused::from),
+                paused: pending.paused,
             }),
-        }
-    }
-}
-
-/// docs/spec/sync/status.yaml, Paused
-impl From<remote::Paused> for crate::Paused {
-    fn from(paused: remote::Paused) -> Self {
-        match paused {
-            remote::Paused::Token => Self::Token,
-            remote::Paused::Identity => Self::Identity,
         }
     }
 }

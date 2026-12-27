@@ -547,7 +547,7 @@ fn posted(
     let reply = match read {
         Ok(bytes) => {
             let storage_id = socket.upload(upload.content_type.as_deref(), &bytes)?;
-            Ok(binding::UploadReply {
+            Ok(remote::upload::RemoteUploadReply {
                 status: 200,
                 body: serde_json::json!({ "storageId": storage_id }).to_string(),
             })

@@ -277,8 +277,8 @@ impl Replication {
     }
 
     /// docs/spec/sync/status.yaml, Paused
-    fn paused(&self) -> Option<binding::Paused> {
-        self.pending.as_ref()?.paused.map(binding::Paused::from)
+    fn paused(&self) -> Option<remote::Paused> {
+        self.pending.as_ref()?.paused
     }
 
     /// docs/spec/runtime/kernel.yaml, Counted; docs/spec/sync/status.yaml, Failed
@@ -682,7 +682,7 @@ impl Open {
                     .collect(),
             };
             for provider in providers {
-                let logged = binding::Logged::from(logged.clone());
+                let logged = logged.clone();
                 turn.out
                     .effect(&binding::CoreEffect::Log { provider, logged });
             }

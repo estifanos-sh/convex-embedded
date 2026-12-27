@@ -203,7 +203,7 @@ impl Open {
         &mut self,
         turn: &mut Turn<'_>,
         op: u32,
-        input: binding::FileStoreInput,
+        input: storage::FileStoreInput,
     ) -> Result<CoreAnswer, Failure> {
         if self.client.operations().stage(op).is_none() {
             return Err(unheld());
@@ -211,7 +211,7 @@ impl Open {
         let Some(Lent::Stage(stage)) = self.client.operations_mut().release(op) else {
             return Err(unheld());
         };
-        let mut input = Some(storage::FileStoreInput::from(input));
+        let mut input = Some(input);
         // docs/spec/runtime/kernel.yaml, Lent; docs/spec/fields/sealed.yaml, Attached
         let unnamed = self.sealer.filing();
         let file = turn.stored(&mut |store| {

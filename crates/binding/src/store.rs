@@ -3,8 +3,8 @@
 use storage::StorageError;
 
 use crate::{
-    Bound, Encoded, Failure, FileMetadata, FileStoreInput, Handler, IdMap, IdentityState,
-    PendingUpload, ReadAnswer, ReadSpec, Scalar, ScheduledJob, Schema, Walk,
+    Encoded, Failure, FileMetadata, Handler, IdMap, IdentityState, PendingUpload, ReadAnswer,
+    ReadSpec, ScheduledJob, Schema, Walk,
 };
 
 impl From<StorageError> for Failure {
@@ -28,65 +28,6 @@ fn invalid(what: &str) -> Failure {
     StorageError::InvalidArgument(format!("invalid {what}")).into()
 }
 
-impl From<Scalar> for storage::ColValue {
-    fn from(scalar: Scalar) -> Self {
-        match scalar {
-            Scalar::Null => Self::Null,
-            Scalar::Undefined => Self::Undefined,
-            Scalar::Text { value } => Self::Text(value),
-            Scalar::Real { value } => Self::Real(value),
-            Scalar::Int { value } => Self::Integer(value),
-            Scalar::Bool { value } => Self::Bool(value),
-            Scalar::CommitTs => Self::PendingCommitTs,
-            Scalar::Compound { value } => Self::of(Some(&value)),
-        }
-    }
-}
-
-impl From<Bound> for storage::Bound {
-    fn from(bound: Bound) -> Self {
-        match bound {
-            Bound::Eq { value } => Self::Eq {
-                value: value.into(),
-            },
-            Bound::Range {
-                lower,
-                lower_inclusive,
-                upper,
-                upper_inclusive,
-            } => Self::Range {
-                lower: lower.map(Into::into),
-                lower_inclusive,
-                upper: upper.map(Into::into),
-                upper_inclusive,
-            },
-        }
-    }
-}
-
-impl From<storage::ColValue> for Scalar {
-    fn from(value: storage::ColValue) -> Self {
-        match value {
-            storage::ColValue::Null => Self::Null,
-            storage::ColValue::Undefined => Self::Undefined,
-            storage::ColValue::Text(value) => Self::Text { value },
-            storage::ColValue::Real(value) => Self::Real { value },
-            storage::ColValue::Integer(value) => Self::Int { value },
-            storage::ColValue::Bool(value) => Self::Bool { value },
-            storage::ColValue::PendingCommitTs => Self::CommitTs,
-            storage::ColValue::Compound(value) => Self::Compound { value },
-        }
-    }
-}
-
-fn scalars(key: Vec<storage::ColValue>) -> Vec<Scalar> {
-    key.into_iter().map(Into::into).collect()
-}
-
-fn bounds(bounds: Vec<Bound>) -> Vec<storage::Bound> {
-    bounds.into_iter().map(Into::into).collect()
-}
-
 impl TryFrom<ReadSpec> for storage::ReadSpec {
     type Error = Failure;
 
@@ -94,18 +35,13 @@ impl TryFrom<ReadSpec> for storage::ReadSpec {
         Ok(Self {
             table: spec.table,
             index: spec.index,
-            bounds: spec.bounds.map(bounds),
-            order: match spec.order {
-                crate::Order::Asc => storage::Order::Asc,
-                crate::Order::Desc => storage::Order::Desc,
-            },
+            bounds: spec.bounds,
+            order: spec.order,
             page_size: spec
                 .page_size
                 .map(|size| usize::try_from(size).map_err(|_| invalid("page size")))
                 .transpose()?,
-            resume_after_key: spec
-                .resume_after_key
-                .map(|key| key.into_iter().map(Into::into).collect()),
+            resume_after_key: spec.resume_after_key,
         })
     }
 }
@@ -156,8 +92,7 @@ impl TryFrom<ScheduledJob> for storage::ScheduledJob {
         Ok(Self {
             state: storage::ScheduledState::decode(job.state.text())
                 .ok_or_else(|| invalid(&format!("scheduled job state: {}", job.state.text())))?,
-            kind: storage::ScheduledFunctionKind::decode(job.kind.text())
-                .ok_or_else(|| invalid(&format!("scheduled function kind: {}", job.kind.text())))?,
+            kind: job.kind,
             job_id: job.job_id,
             name: job.name,
             args: job.args,
@@ -176,10 +111,7 @@ impl Walk {
     pub fn storage(&self) -> storage::Walk<'_> {
         storage::Walk {
             created: self.created,
-            order: match self.order {
-                crate::Order::Asc => storage::Order::Asc,
-                crate::Order::Desc => storage::Order::Desc,
-            },
+            order: self.order,
             time: self.time,
             id: self.id.as_deref(),
             inclusive: false,
@@ -192,10 +124,6 @@ impl TryFrom<storage::ScheduledJob> for ScheduledJob {
     type Error = Failure;
 
     fn try_from(job: storage::ScheduledJob) -> Result<Self, Failure> {
-        let kind = match job.kind {
-            storage::ScheduledFunctionKind::Mutation => crate::FunctionKind::Mutation,
-            storage::ScheduledFunctionKind::Action => crate::FunctionKind::Action,
-        };
         let state = match job.state.as_str() {
             "pending" => crate::ScheduledState::Pending,
             "inProgress" => crate::ScheduledState::InProgress,
@@ -205,7 +133,7 @@ impl TryFrom<storage::ScheduledJob> for ScheduledJob {
         };
         Ok(Self {
             job_id: job.job_id,
-            kind,
+            kind: job.kind,
             name: job.name,
             args: job.args,
             due_time: job.due_time,
@@ -227,10 +155,6 @@ impl TryFrom<Schema> for storage::StoreSchema {
             let mut indexes = Vec::with_capacity(table.indexes.len());
             let mut search_indexes = Vec::new();
             for index in table.indexes {
-                let index = storage::IndexDef {
-                    name: index.name,
-                    fields: index.fields,
-                };
                 if searched.contains(&index.name) {
                     search_indexes.push(index);
                 } else {
@@ -264,10 +188,7 @@ impl TryFrom<Schema> for storage::StoreSchema {
                 staged_vectors,
                 scope: table.scope,
                 name: table.name,
-                placement: match table.placement {
-                    crate::Placement::Replicated => storage::TablePlacement::Replicated,
-                    crate::Placement::Device => storage::TablePlacement::Device,
-                },
+                placement: table.placement,
                 merge_fields,
                 document: table.document,
                 indexes,
@@ -380,18 +301,6 @@ impl From<storage::FileMetadata> for FileMetadata {
     }
 }
 
-impl From<FileStoreInput> for storage::FileStoreInput {
-    fn from(input: FileStoreInput) -> Self {
-        Self {
-            storage_id: input.storage_id,
-            content_type: input.content_type,
-            sha256: input.sha256,
-            created_time: input.created_time,
-            updated_time: input.updated_time,
-        }
-    }
-}
-
 impl Handler for storage::Step<'_> {
     fn identity_read(&self) -> Result<IdentityState, Failure> {
         let (identity_key, identity) = self.identity().read()?;
@@ -457,7 +366,7 @@ impl TryFrom<(storage::Objects, Option<Vec<storage::ColValue>>)> for ReadAnswer 
     ) -> Result<Self, Failure> {
         Ok(Self::Page {
             docs: Encoded::decode(&rows.array())?,
-            next: next.map(scalars),
+            next,
         })
     }
 }
