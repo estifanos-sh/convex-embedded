@@ -2117,12 +2117,15 @@ struct Cleared {
     beneath: BTreeSet<String>,
 }
 
-/// One device's refusals read once: its Not saved list's first page as the app's watch asks it and
-/// every card it shows; each refusal the app lists at a place a card gave it (`rev:refused`), its
-/// rows by table and id and the revisions that keep a call; and every `rejected` revision its
-/// partition keeps, reached or not (docs/spec/mutations/revisions.yaml, Refused, Kept).
+/// One device's refusals read once: its Not saved list's first page as the app's watch asks it,
+/// with what that watch showed as the read returned, since a later read may file an id mapping
+/// that renames a listed row; every card it shows; each refusal the app lists at a place a card
+/// gave it (`rev:refused`), its rows by table and id and the revisions that keep a call; and every
+/// `rejected` revision its partition keeps, reached or not (docs/spec/mutations/revisions.yaml,
+/// Refused, Kept).
 struct Unsaved {
     first: Value,
+    open: Option<Value>,
     cards: Vec<Value>,
     listed: Vec<Value>,
     rows: BTreeSet<(String, String)>,
@@ -5254,6 +5257,7 @@ impl Rooms {
         for at in 0..DEVICES {
             let mut list = Unsaved {
                 first: Value::Null,
+                open: None,
                 cards: Vec::new(),
                 listed: Vec::new(),
                 rows: BTreeSet::new(),
@@ -5280,7 +5284,7 @@ impl Rooms {
                     _ => None,
                 };
                 if list.first == Value::Null {
-                    list.first = page;
+                    (list.first, list.open) = (page, self.unsaved_open(at));
                 }
                 match next {
                     Some(next) => cursor = next,
@@ -5634,6 +5638,14 @@ impl Rooms {
             return Ok(None);
         };
         Ok(Some((row, rev, mutation)))
+    }
+
+    /// The first page device `at`'s open Not saved list shows now: `None` while it shows no answer.
+    fn unsaved_open(&self, at: usize) -> Option<Value> {
+        match self.answer(at, self.unsaved[at]) {
+            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+            _ => None,
+        }
     }
 
     /// The refusals device `at`'s "Not saved" list shows now, each its revision's id and its place:
@@ -9108,13 +9120,9 @@ impl Rooms {
 
     /// Device `at`'s open Not saved list shows what its fresh read `listed` shows
     /// (**called**).
-    fn unsaved(&mut self, at: usize, listed: &Value) {
+    fn unsaved(&mut self, at: usize, (shown, listed): (Option<&Value>, &Value)) {
         // docs/spec/mutations/revisions.yaml, Called; docs/spec/runtime/kernel.yaml, Watched
-        let shown = match self.answer(at, self.unsaved[at]) {
-            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
-            _ => None,
-        };
-        if shown.as_ref().and_then(|shown| shown.get("page")) != listed.get("page") {
+        if shown.and_then(|shown| shown.get("page")) != listed.get("page") {
             let calls = |listed: Option<&Value>| match listed.and_then(|at| at.get("page")) {
                 Some(Value::Array(revisions)) => revisions.len(),
                 _ => 0,
@@ -9123,7 +9131,7 @@ impl Rooms {
                 "called",
                 format!(
                     "device {at}'s open Not saved list shows {} calls where a fresh read shows {}",
-                    calls(shown.as_ref()),
+                    calls(shown),
                     calls(Some(listed))
                 ),
             ));
@@ -9342,7 +9350,7 @@ impl Rooms {
                     .push(("called", format!("device {at}'s refused revisions load")));
                 continue;
             };
-            self.unsaved(at, &listed.first);
+            self.unsaved(at, (listed.open.as_ref(), &listed.first));
             self.noticed(at, &listed);
             let signed_out = self.admissions[at].stands() == Stands::SignedOut;
             let (mut kept, mut left) = (BTreeSet::<String>::new(), self.left.clone());
@@ -10056,22 +10064,20 @@ impl Rooms {
             }
             let (page, row, key) = (made.page, made.row.clone(), made.key.clone());
             // docs/spec/mutations/revisions.yaml, Archive, Called
-            let mut kept = match self.answer(at, self.unsaved[at]) {
-                Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
-                _ => None,
-            }
-            .is_some_and(|listed| match listed.get("page") {
-                Some(Value::Array(revisions)) => revisions.iter().any(|revision| {
-                    call_of(revision).is_some_and(|(path, args)| {
-                        path == "blocks:edit"
-                            && args
-                                .and_then(|args| args.get("block"))
-                                .and_then(Value::as_str)
-                                == Some(&key)
-                    })
-                }),
-                _ => false,
-            });
+            let mut kept = self
+                .unsaved_open(at)
+                .is_some_and(|listed| match listed.get("page") {
+                    Some(Value::Array(revisions)) => revisions.iter().any(|revision| {
+                        call_of(revision).is_some_and(|(path, args)| {
+                            path == "blocks:edit"
+                                && args
+                                    .and_then(|args| args.get("block"))
+                                    .and_then(Value::as_str)
+                                    == Some(&key)
+                        })
+                    }),
+                    _ => false,
+                });
             if let (false, Some(id), Some(row)) = (kept, self.named(at, page), row) {
                 self.block_revisions((at, None), &id, &row, &mut |revision| {
                     kept = rejected(revision).is_some();
@@ -10991,22 +10997,20 @@ impl Rooms {
             };
             // A keystroke its device refused with no caller left is kept as a revision of its
             // call, its Not saved list (docs/spec/mutations/revisions.yaml, Called).
-            let called = match self.answer(at, self.unsaved[at]) {
-                Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
-                _ => None,
-            }
-            .is_some_and(|listed| match listed.get("page") {
-                Some(Value::Array(revisions)) => revisions.iter().any(|revision| {
-                    call_of(revision).is_some_and(|(path, args)| {
-                        path == "blocks:type"
-                            && args
-                                .and_then(|args| args.get("block"))
-                                .and_then(Value::as_str)
-                                == Some(&key)
-                    })
-                }),
-                _ => false,
-            });
+            let called = self
+                .unsaved_open(at)
+                .is_some_and(|listed| match listed.get("page") {
+                    Some(Value::Array(revisions)) => revisions.iter().any(|revision| {
+                        call_of(revision).is_some_and(|(path, args)| {
+                            path == "blocks:type"
+                                && args
+                                    .and_then(|args| args.get("block"))
+                                    .and_then(Value::as_str)
+                                    == Some(&key)
+                        })
+                    }),
+                    _ => false,
+                });
             // The answer above holds one card a place, its newest; the list under a card holds
             // every refusal there.
             let listed = lists.get(at).and_then(Option::as_ref).is_some_and(|list| {
