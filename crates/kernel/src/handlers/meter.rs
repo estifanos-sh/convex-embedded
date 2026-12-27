@@ -1286,7 +1286,6 @@ impl Meter {
         let file_documents = Limits::REPLAY_DOCUMENTS_READ + Limits::SETTLE_DOCUMENTS_READ + 1;
         let file_bytes =
             Limits::REPLAY_BYTES_READ + Limits::SETTLE_BYTES_READ + Limits::DOCUMENT_BYTES;
-        let file_ranges = reserved(fields) + admit + Limits::SETTLE_INDEX_RANGES + 1;
         add(
             &mut self.tally.predicted,
             &[
@@ -1307,8 +1306,7 @@ impl Meter {
                     push + Limits::LOAD_INDEX_RANGES
                         + admit.max(reserved(fields))
                         + context
-                        + (filed + 2) * Limits::SETTLE_INDEX_RANGES
-                        + file_ranges,
+                        + (filed + 2) * Limits::SETTLE_INDEX_RANGES,
                 ),
                 (
                     Metric::DocumentsWritten,
