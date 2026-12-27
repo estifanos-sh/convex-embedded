@@ -362,7 +362,6 @@ pub(crate) struct State {
     pub(crate) partition: String,
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) mutation: bool,
-    /// docs/spec/queries/watches.yaml, Rebuilt
     /// docs/spec/fields/disclosure.yaml, Withheld
     pub(crate) forwarded: bool,
     /// docs/spec/sync/keys.yaml, Added
