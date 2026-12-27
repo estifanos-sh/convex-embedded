@@ -529,8 +529,7 @@ impl Containers {
         Ok(false)
     }
 
-    /// docs/spec/fields/conflicts.yaml, Framed: a pending record ranked above a strip that wrote
-    /// under its prefix unframed, or summed there, left no floor the strip meets.
+    /// docs/spec/fields/conflicts.yaml, Framed
     fn stripped(
         &self,
         at: usize,
