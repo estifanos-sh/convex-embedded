@@ -58,7 +58,7 @@ impl Fields<'_> {
         clippy::redundant_closure_for_method_calls,
         reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
     )]
-    pub fn minting(&self) -> Result<([u8; 8], u64), StorageError> {
+    pub fn minting(&self) -> Result<[u8; 8], StorageError> {
         self.store.read(|txn| txn.fields_minting())
     }
 

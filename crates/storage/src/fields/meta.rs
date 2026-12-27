@@ -24,8 +24,6 @@ pub(crate) struct Replica {
     pub(crate) gone: u64,
     pub(crate) draw: u64,
     pub(crate) drawn: u64,
-    /// docs/spec/fields/ids.yaml, Prefix
-    pub(crate) rows: u64,
 }
 
 impl Replica {
@@ -63,7 +61,6 @@ impl Replica {
         out.u64(self.gone);
         out.u64(self.draw);
         out.u64(self.drawn);
-        out.u64(self.rows);
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
@@ -84,7 +81,6 @@ impl Replica {
         let gone = reader.u64()?;
         let draw = reader.u64()?;
         let drawn = reader.u64()?;
-        let rows = reader.u64()?;
         reader.finish()?;
         Ok(Self {
             writer,
@@ -97,7 +93,6 @@ impl Replica {
             gone,
             draw,
             drawn,
-            rows,
         })
     }
 }

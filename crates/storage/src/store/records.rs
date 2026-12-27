@@ -1761,7 +1761,6 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                 gone: 6,
                 draw: 1,
                 drawn: 1,
-                rows: 1,
             },
         )?;
     }

@@ -78,8 +78,10 @@ Prefix:
     a prefix holds it for the deployment's life. A later writer whose hash meets it is admitted
     holding none: its records that insert are refused so, unless the holder is of its own root and
     identity, and kept on its device, and its other records run
-    (`lean/Embedded/Skipped.lean`, `owner_kept`, `shared_files_nothing`). A replica's ids count from its writer's committed row counter, which each commit
-    writing a row it minted advances past that row's counter, so no restart mints one twice. A reclaim's
+    (`lean/Embedded/Skipped.lean`, `owner_kept`, `shared_files_nothing`). Each store open counts its ids from a counter it draws from the device's entropy,
+    below 2^52 of the 2^53 a deployment reads, and saves none: two copies of one store share a writer
+    and whatever it saved, so only their draws keep their ids apart, meeting by chance alone
+    (`lean/Embedded/Drawn.lean`, `apart_distinct`, `filed_own`, `floored_meets`). A reclaim's
     fresh writer mints under its own prefix and its moved records keep the ids they were minted
     under, as their frames keep the writer that signed them (sync/reclaim.yaml, Rotate;
     sync/peers.yaml, Moved), and two signed-out replicas never share a writer or prefix. An id so names the replica that minted it, which a held query's rows and a

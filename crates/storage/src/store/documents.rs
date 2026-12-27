@@ -675,7 +675,7 @@ impl Txn<'_> {
     ) -> Result<CommitResult, StorageError> {
         #[cfg(feature = "counters")]
         let _commit = crate::Phase::enter("commit");
-        let minted = self.fields_minted(batch)?;
+        let minted = self.fields_writer()?;
         let requires_commit_ts = options.commit_ts
             || options.mutation_result_commit_ts
             || options

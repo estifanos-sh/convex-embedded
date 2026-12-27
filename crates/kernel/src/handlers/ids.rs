@@ -2,24 +2,35 @@
 
 use rustc_hash::FxHashMap;
 use storage::StorageError;
-use value::{Minted, Value};
+use value::{Entropy, Minted, Value};
 
 /// docs/spec/runtime/dispatch.yaml, Prefixed; docs/spec/fields/ids.yaml, Prefix
-#[derive(Default)]
 pub(crate) struct Ids {
-    minted: Option<([u8; 8], u64)>,
+    /// docs/spec/fields/ids.yaml, Prefix
+    next: u64,
     /// docs/spec/runtime/dispatch.yaml, Harness
     #[cfg(feature = "counters")]
     pub(crate) forged: Option<[u8; 8]>,
 }
 
 impl Ids {
+    /// docs/spec/fields/ids.yaml, Prefix
+    pub(crate) fn drawn(entropy: &mut Entropy) -> Self {
+        let mut start = [0u8; 8];
+        start.copy_from_slice(&entropy.read()[..8]);
+        Self {
+            next: u64::from_le_bytes(start) >> 12,
+            #[cfg(feature = "counters")]
+            forged: None,
+        }
+    }
+
     pub(crate) fn fresh(
         &mut self,
         store: &storage::Step<'_>,
         table: &str,
     ) -> Result<String, StorageError> {
-        let (prefix, rows) = store.fields().minting()?;
+        let prefix = store.fields().minting()?;
         #[cfg(feature = "counters")]
         if let Some(forged) = self.forged.take() {
             let mut bits = [0u8; 16];
@@ -27,11 +38,8 @@ impl Ids {
             bits[8..].copy_from_slice(&(1u64 << 40).to_be_bytes());
             return Ok(Minted { table, bits }.text());
         }
-        let counter = match self.minted {
-            Some((held, next)) if held == prefix => next.max(rows),
-            _ => rows,
-        };
-        self.minted = Some((prefix, counter.saturating_add(1)));
+        let counter = self.next;
+        self.next = counter.saturating_add(1);
         let mut bits = [0u8; 16];
         bits[..8].copy_from_slice(&prefix);
         bits[8..].copy_from_slice(&counter.to_be_bytes());

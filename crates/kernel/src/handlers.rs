@@ -904,7 +904,7 @@ impl Handlers {
         let draw = entropy.read();
         let mut seed = [0u8; 16];
         seed.copy_from_slice(&draw[..16]);
-        let ids = Ids::default();
+        let ids = Ids::drawn(entropy);
         let own = Entropy::new(entropy.read());
         Ok(Self {
             script: Script::Placed {
