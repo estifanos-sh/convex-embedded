@@ -71,12 +71,14 @@ Clock:
   rule: >-
     One block cache serves every segment of an engine: blocks, index partitions and filters as
     they lie unpacked, keyed by segment and then number (a partition and its filter past every
-    block number), bounded together by the bytes they hold. Its entries are linked in two lists in
-    the order they joined them, each join taking the next ticket: a cold list of entries no read
+    block number), bounded together by the bytes they hold. Each is one entry, kept while it is
+    cached or a step's or a write's or close's set names it (storage/segments.md, Admission). The
+    cached entries are linked in two lists in the order they joined them, each join taking the next
+    stamp: a cold list of entries no read
     has hit since they last aged, and a warm list of entries a read hit or a merge carried. A hit
     moves a cold or carried entry to the warm list's back and a warm one nowhere, its place CLOCK's
     reference bit, so a hit costs one lookup. Making room evicts the cold list's front, first aging
-    the warm list's front to the cold list's back when its ticket is older, as CLOCK's hand would
+    the warm list's front to the cold list's back when its stamp is older, as CLOCK's hand would
     have passed it first; one eviction ages at most one entry, so admitting a block costs the
     entries its bytes displace, never a pass over the cache. A block a long scan read enters at the
     cold list's front, so a scan evicts only what it read itself. A block a merge carried is marked
