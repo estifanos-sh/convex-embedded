@@ -167,11 +167,15 @@ Restart:
     lost update. A crossed call's declared write of a held field is
     refused by its device where the store holds the row and by the deployment where its forward or
     its replayed push (storage/outbox.md, Reconcile) names the call crossed, save one it already ran, whose receipt answers (storage/outbox.md,
-    Twice); a crossed call that writes no held field, or writes one a value it made, runs as any
-    call does. Neither refuses a count: its write is the difference from what the run read, and a
-    first increment equals the argument it was built from. A write equal to an argument is refused
-    where it leaves the field as its row holds it too, or the refusal would answer whether a guess
-    is the field's value (principles.Authorization). A version is
+    Twice). The deployment also refuses one that writes a rich text, set, map or list equal to any
+    argument of the call, declared or not, or a text equal to the argument of the text's own name
+    where the text is no declared copy, for writing either whole would take out what other writers
+    added (principles.NoLoss). A text written from a plain argument of another name replaces the
+    field, as Convex's patch does. A crossed call that writes no held field, or writes one a value
+    it made, runs as any call does. Neither refuses a count: its write is the difference from what
+    the run read, and a first increment equals the argument it was built from. A write equal to an
+    argument is refused where it leaves the field as its row holds it too, or the refusal would
+    answer whether a guess is the field's value (principles.Authorization). A version is
     read from a token, or from the field in the transaction that uses it, and no caller keeps one
     across a reopen. One fact of a held field's view survives it too: while the view waits filed
     unrendered, the sequence its document shows, kept beside the field's state in an entry of its

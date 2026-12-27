@@ -290,15 +290,24 @@ export class Write {
 
   /** docs/spec/fields/base.yaml, Declared, Restart */
   restarted(writer: Writer, authored: unknown): void {
-    const sent = Object.entries(record(authored) ?? {});
-    const declared = sent.filter(([name]) => Object.hasOwn(this.declaration.kinds, name));
-    const args = new Set(declared.map(([, value]) => digest(value)));
-    for (const { table, field, digest: written } of writer.typed())
-      if (args.has(written))
+    const sent = new Map(
+      Object.entries(record(authored) ?? {}).map(([name, value]) => [name, digest(value)]),
+    );
+    const every = new Set(sent.values());
+    const declared = [...sent].filter(([name]) => Object.hasOwn(this.declaration.kinds, name));
+    const texts = new Set(declared.map(([, value]) => value));
+    for (const { table, field, digest: written } of writer.typed()) {
+      const column = this.installation.mergeFields.get(table)?.get(field);
+      const whole =
+        column?.kind === "text"
+          ? texts.has(written) || (column.of === undefined && sent.get(field) === written)
+          : every.has(written);
+      if (whole)
         throw hostedError(
           "EMBEDDED_REJECTED",
           `${table}.${field} was written from a state its device no longer holds.`,
         );
+    }
   }
 
   async #unsealed(ctx: Ctx, writer: Writer, authored: unknown, pushed?: Pushed): Promise<unknown> {
