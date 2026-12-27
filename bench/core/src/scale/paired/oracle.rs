@@ -10935,6 +10935,23 @@ impl Rooms {
                 }),
                 _ => false,
             });
+            // The answer above holds one card a place, its newest; the list under a card holds
+            // every refusal there.
+            let listed = lists.get(at).and_then(Option::as_ref).is_some_and(|list| {
+                list.listed.iter().any(|revision| {
+                    rejected(revision).is_some()
+                        && call_of(revision).is_some_and(|(path, args)| {
+                            path == "blocks:type"
+                                && args.is_some_and(|args| {
+                                    args.get("block").and_then(Value::as_str) == Some(&key)
+                                        && args
+                                            .get("text")
+                                            .and_then(Value::as_str)
+                                            .is_some_and(|text| Ledger::edit(text) == typed)
+                                })
+                        })
+                })
+            });
             let savepoint = self.saves.get(&page).copied().unwrap_or(0) > saved
                 && shown.as_ref().is_some_and(|shown| {
                     matches!(
@@ -10960,7 +10977,7 @@ impl Rooms {
                             .and_then(Value::as_str)
                             == Some(key.as_str()))
             });
-            if !called && !savepoint && !refused {
+            if !called && !listed && !savepoint && !refused {
                 // A refusal the device keeps and its page does not show is no lost keystroke
                 // (docs/spec/mutations/revisions.yaml, Archive, Listed). An outbox replay's
                 // revision holds what was typed in its call alone, its images carrying no
