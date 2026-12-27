@@ -5,6 +5,7 @@ import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
   CallRequest,
+  Cause,
   CoreAnswer,
   Failure,
   FileMetadata,
@@ -13,8 +14,10 @@ import type {
   Logged,
   PackFile,
   PendingUpload,
+  QueryRefusal,
   ReadCounts,
   Reported,
+  Reroot,
   ScheduledJob,
   SealedFieldDef,
   Sourced,
@@ -371,13 +374,13 @@ export interface RemoteTransportIngress {
   frame(socket: number, message: string): Promise<string | undefined>;
 }
 
-/** {@link Ticks} */
+/** {@link Ticks} {@link Thrown} {@link RefusalCodes} */
 export type RemoteTickEvent =
   | { kind: "result"; key: string }
-  | { kind: "refusal"; refusal: RemoteQueryRefusal }
-  | { kind: "revision"; reroot: RemoteReroot; cause: string }
+  | { kind: "refusal"; refusal: QueryRefusal }
+  | { kind: "revision"; reroot: Reroot; cause: string }
   | { kind: "settlement"; settlement: RemoteMutationSettlement }
-  | { kind: "diagnostic"; cause: RemoteMutationCause }
+  | { kind: "diagnostic"; cause: Cause }
   | { kind: "pushError"; cause: string };
 
 /** {@link Ticks} */
@@ -419,33 +422,12 @@ export interface RemoteWork {
   paused: "token" | "identity" | null;
 }
 
-export interface RemoteQueryRefusal {
-  resultCacheKey: string;
-  message?: string;
-  /** {@link Thrown} {@link RefusalCodes} */
-  code?: string;
-  refusal?: string;
-  /** {@link Thrown} {@link RefusalCodes} */
-  data?: ConvexValue;
-}
-
-export interface RemoteReroot {
-  table: string;
-  id: string;
-  revId: string;
-}
-
-export interface RemoteMutationCause {
-  code?: string;
-  message: string;
-}
-
 export type RemoteMutationSettlement =
   | {
       mutationId: string;
       functionName: string;
       outcome: "applied";
-      retainedRevisions: RemoteReroot[];
+      retainedRevisions: Reroot[];
       /** {@link Ticks} */
       hostedMs?: number;
       /** {@link Ticks} */
@@ -456,8 +438,8 @@ export type RemoteMutationSettlement =
       functionName: string;
       outcome: "rejected";
       code: "EMBEDDED_REJECTED" | "EMBEDDED_REPLAY_RECLAIMED";
-      cause?: RemoteMutationCause;
-      retainedRevisions: RemoteReroot[];
+      cause?: Cause;
+      retainedRevisions: Reroot[];
       /** {@link Ticks} */
       hostedMs?: number;
       /** {@link Ticks} */
@@ -470,8 +452,8 @@ export type RemoteMutationSettlement =
       /** {@link Ticks} */
       code: "EMBEDDED_INADMISSIBLE";
       refusal: AdmissionCode;
-      cause?: RemoteMutationCause;
-      retainedRevisions: RemoteReroot[];
+      cause?: Cause;
+      retainedRevisions: Reroot[];
       /** {@link Ticks} */
       hostedMs?: number;
       /** {@link Ticks} */
