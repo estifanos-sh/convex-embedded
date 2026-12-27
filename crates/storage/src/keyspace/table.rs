@@ -58,7 +58,6 @@ pub(crate) enum Table {
     Lineages = 93,
     Refs = 94,
     RefsByHolder = 109,
-    DirtyHeadsByCommit = 111,
     FieldHeld = 113,
     FieldHeldDocs = 114,
     FieldHeldRecords = 115,
@@ -91,13 +90,12 @@ impl Table {
         Self::FileHolds,
     ];
 
-    pub(crate) const GENERATION: [Self; 48] = [
+    pub(crate) const GENERATION: [Self; 47] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
         Self::DirtyHeads,
         Self::DirtyRevisionsBySeq,
-        Self::DirtyHeadsByCommit,
         Self::Replicas,
         Self::Files,
         Self::IdMappings,
@@ -143,7 +141,7 @@ impl Table {
     ];
 
     /// docs/spec/storage/migration.md, Carried
-    pub(crate) const CARRIED: [Self; 40] = [
+    pub(crate) const CARRIED: [Self; 39] = [
         Self::Uncommitted,
         Self::PendingWrites,
         Self::PendingByDoc,
@@ -183,7 +181,6 @@ impl Table {
         Self::Restores,
         Self::DirtyHeads,
         Self::DirtyRevisionsBySeq,
-        Self::DirtyHeadsByCommit,
     ];
 
     /// docs/spec/storage/layout.md, Identity

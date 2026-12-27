@@ -326,11 +326,7 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let rowed = matches!(
             table,
-            Table::DirtyHeads
-                | Table::DirtyHeadsByCommit
-                | Table::PendingByDoc
-                | Table::Copies
-                | Table::Uncarried
+            Table::DirtyHeads | Table::PendingByDoc | Table::Copies | Table::Uncarried
         );
         let held = matches!(
             table,
@@ -349,9 +345,6 @@ impl Txn<'_> {
         let (name, field) = self.driver.keys(&mut |keys| {
             let mut fields = Fields::new(rest, 0);
             fields.ordinal()?;
-            if table == Table::DirtyHeadsByCommit {
-                fields.int()?;
-            }
             let name = keys.table_of(&mut fields)?;
             if !held {
                 return Ok((name, None));
@@ -363,9 +356,7 @@ impl Txn<'_> {
         Ok(match field {
             Some(field) => schema.held.contains(&(name, field)),
             None => {
-                schema.replicated.contains(&name)
-                    || name == REVISIONS
-                        && matches!(table, Table::DirtyHeads | Table::DirtyHeadsByCommit)
+                schema.replicated.contains(&name) || name == REVISIONS && table == Table::DirtyHeads
             }
         })
     }

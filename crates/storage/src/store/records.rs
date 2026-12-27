@@ -1325,7 +1325,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     op,
                     7,
                     3,
-                    full.then_some(5),
                     full.then(|| Base {
                         server_document_id: Some("hosted".to_owned()),
                         projection_hash: Some("projection".to_owned()),
@@ -1342,7 +1341,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 RowChangeOp::Write,
                 7,
                 3,
-                None,
                 None,
             )?;
         }
@@ -1551,7 +1549,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::FileHoldersByFile
         | Table::DocumentCounts
-        | Table::DirtyHeadsByCommit
         | Table::DirtyRevisionsBySeq
         | Table::RefsByHolder
         | Table::IdMappingsDeletedByConvex

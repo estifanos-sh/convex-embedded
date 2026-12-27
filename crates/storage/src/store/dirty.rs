@@ -89,9 +89,8 @@ impl Txn<'_> {
                 .and_then(|mapping| mapping.convex_id().map(str::to_owned)),
             projection_hash: None,
         };
-        self.driver.keys(&mut |keys| {
-            keys.dirty_write(&identity, row, op, commit_seq, now_ms, None, Some(&base))
-        })
+        self.driver
+            .keys(&mut |keys| keys.dirty_write(&identity, row, op, commit_seq, now_ms, Some(&base)))
     }
 
     pub(super) fn materialize_dirty_head_state(
