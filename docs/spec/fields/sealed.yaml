@@ -147,13 +147,13 @@ Served:
     `get`, `getMetadata` and `db.system.get("_storage", id)` of a sealed file answer its envelope,
     `application/octet-stream` under the envelope's sha256 and size, on the device as on the
     deployment, so a handler decides as the deployment's run does (Blind). `getUrl` answers the
-    device-local URL (files/reads.yaml, Local), which serves the opened bytes under the content type
-    `last` holds once the file has landed, and until then loads (files/reads.yaml, Uninstalled). The
-    device opens it by the sender its header names and no other, looked up in one audience: of a file
-    it stored itself, the one its own sender stands in, and of any other the one the answer that
-    disclosed it names (Named), though the header names a sender this reader knows elsewhere, his own
-    among them. The deployment reads no header, so an uploader may reserve a file under a handle its
-    header does not name, and it stays shut. The device tries it once
+    device-local URL (files/reads.yaml, Local), which serves the opened bytes under the content type `last` holds
+    once the file has landed, and until then loads (files/reads.yaml, Uninstalled). The device opens it by the
+    sender its header names and no other, looked up in one audience: of a file whose bytes it stored itself and
+    still holds, the one its own sender stands in, and of any other, one it downloads again after those bytes left
+    among them (files/hosted.yaml, Leaves), the one the answer that disclosed it names (Named), though the header
+    names a sender this reader knows elsewhere, his own among them. The deployment reads no header, so an uploader
+    may reserve a file under a handle its header does not name, and it stays shut. The device tries it once
     for each file field sealed for that audience's table, and once a step of the run
     (storage/lifecycle.yaml, Stepped) however often the step reads its URL: nothing lands
     within a step, which holds the store and the keys the outcome is read from, and an action reads
