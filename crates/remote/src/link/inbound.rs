@@ -30,9 +30,9 @@ impl Inbound {
         self.read
     }
 
-    pub(crate) fn consume(&mut self, read: usize, copied: &mut u64) {
+    pub(crate) fn consume(&mut self, read: usize) {
         self.read = read;
-        self.settle(copied);
+        self.settle();
     }
 
     pub(crate) fn peek(&self, at: usize, bound: usize) -> (Next<'_>, usize) {
@@ -65,12 +65,11 @@ impl Inbound {
     }
 
     /// docs/spec/sync/link.yaml, Framed
-    pub(crate) fn settle(&mut self, copied: &mut u64) {
+    pub(crate) fn settle(&mut self) {
         if self.read == self.buffer.len() {
             self.buffer.clear();
             self.read = 0;
         } else if self.read * 2 >= self.buffer.len() {
-            *copied += (self.buffer.len() - self.read) as u64;
             self.buffer.drain(..self.read);
             self.read = 0;
         }

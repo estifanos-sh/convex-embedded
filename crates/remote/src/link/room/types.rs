@@ -1,13 +1,15 @@
 //! docs/spec/sync/peers.yaml, Room
 
-use super::wired::{ROOM_REJECTED, author_decode, author_encode};
-use super::{
-    Author, Digest, Domain, Hasher, Head, Header, Key, Proof, Reader, Records, Refusal, Tip, Writer,
-};
+use sequence::room::Header;
+use value::{Digest, Domain, Hasher, Reader, Refusal, Writer};
+
+use super::{Author, Place, Verdict, digest};
+use crate::link::tree::Key;
+
+/// docs/spec/sync/peers.yaml, Verdict
+const ROOM_REJECTED: u8 = 3;
 
 pub use storage::room::Motion;
-
-pub use storage::room::{Named, Verdict};
 
 /// docs/spec/sync/peers.yaml, Ranked, Superseded
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,17 +34,13 @@ impl Principal {
     /// docs/spec/sync/peers.yaml, Headed
     #[must_use]
     pub fn framed(room: &str, header: &[u8]) -> Option<Self> {
-        Header::decode(header, super::digest(room, header))
+        Header::decode(header, digest(room, header))
             .ok()
-            .map(|header| Self::of(&header))
-    }
-
-    pub(super) const fn of(header: &Header) -> Self {
-        Self {
-            writer: header.writer,
-            commit: header.commit,
-            counter: header.counter,
-        }
+            .map(|header| Self {
+                writer: header.writer,
+                commit: header.commit,
+                counter: header.counter,
+            })
     }
 }
 
@@ -54,9 +52,6 @@ pub struct Claim {
     pub signature: [u8; 64],
     pub cells: Vec<Place>,
 }
-
-/// docs/spec/sync/peers.yaml, Superseded
-pub use storage::room::Place;
 
 /// docs/spec/sync/peers.yaml, Room
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +76,19 @@ pub struct Deletion {
     pub at: u32,
     pub remover: Author,
     pub signature: [u8; 64],
+}
+
+/// docs/spec/sync/link.yaml, Framed
+pub(super) fn author_encode(out: &mut Writer, author: Author) {
+    out.u32(author.account);
+    out.u32(author.device);
+}
+
+pub(super) fn author_decode(input: &mut Reader<'_>) -> Result<Author, Refusal> {
+    Ok(Author {
+        account: input.u32()?,
+        device: input.u32()?,
+    })
 }
 
 impl Deletion {
@@ -113,67 +121,6 @@ impl Deletion {
             signature: input.array::<64>()?,
         })
     }
-}
-
-/// docs/spec/sync/peers.yaml, Link
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::large_enum_variant,
-        reason = "a message is built to be sent or read once, and travels boxed in `Out::Send`; a frame is most of what a stream carries"
-    )
-)]
-pub enum Message {
-    /// docs/spec/sync/peers.yaml, Forked, Room
-    Hello {
-        vector: Vec<(Author, u32, [u8; 32])>,
-        log: (u32, u32),
-        first: u32,
-    },
-    /// docs/spec/sync/keys.yaml, Learned
-    Delete { deletion: Deletion },
-    /// docs/spec/sync/peers.yaml, Projected, Forked
-    Frame {
-        header: Header,
-        signature: [u8; 64],
-        writes: Option<Vec<Named>>,
-    },
-    /// docs/spec/sync/peers.yaml, Fingers
-    Heads { heads: Vec<Head> },
-    /// docs/spec/sync/peers.yaml, Fingers
-    Acked,
-    /// docs/spec/sync/peers.yaml, Link
-    Take { author: Author, from: u32 },
-    /// docs/spec/sync/peers.yaml, Forked
-    Proof { proof: Box<Proof> },
-    /// docs/spec/sync/peers.yaml, Forked
-    Chain { headers: Vec<(Header, [u8; 64])> },
-    /// docs/spec/sync/peers.yaml, Room, Keyrings
-    Tips { tips: Vec<Tip>, reply: bool },
-    /// docs/spec/sync/peers.yaml, Room, Keyrings
-    Keys { records: Vec<Records> },
-    /// docs/spec/sync/peers.yaml, Sent
-    Undecided { records: Vec<(Author, u32)> },
-    /// docs/spec/sync/peers.yaml, Verdict, Signed
-    Rejected {
-        author: Author,
-        turn: u32,
-        verdict: Verdict,
-    },
-    /// docs/spec/sync/peers.yaml, Kept
-    Holds {
-        author: Author,
-        turn: u32,
-        units: Vec<u32>,
-    },
-    /// docs/spec/sync/peers.yaml, Carried
-    Lane { up: bool },
-    /// docs/spec/sync/peers.yaml, Carried
-    Carried {
-        replica: crate::link::wire::Replica,
-        push: Box<storage::push::Push>,
-    },
 }
 
 /// docs/spec/sync/peers.yaml, Listed

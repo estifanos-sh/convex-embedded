@@ -1,11 +1,22 @@
 //! docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Learned
 
+use storage::StorageError;
 use storage::room::{DELETED, Departed, Fact, Keep, Order, Room};
+use value::{Digest, Writer};
 
-use super::reading::{Draft, Effect as Change};
-use super::types::{Deletion, Message};
-use super::wired::Wired;
-use super::{Deleted, Digest, Key, Moved, Out, Stream, Writer};
+use super::draft::Draft;
+use super::message::Message;
+use super::peer::Heads;
+use super::types::Deletion;
+use super::{Moved, Stream};
+use crate::link::tree::Key;
+
+/// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Learned
+enum Held {
+    Refused,
+    Already,
+    New([u8; 32]),
+}
 
 impl Stream {
     /// docs/spec/sync/keys.yaml, Learned
@@ -14,105 +25,120 @@ impl Stream {
         root: &Key,
         at: u32,
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
-    ) -> Result<Moved, storage::StorageError> {
+    ) -> Result<Moved, StorageError> {
         Ok(self
-            .lend(|stream, order| {
-                let held = stream.members.seated(root).is_some_and(|account| {
+            .lend(|draft, order| {
+                let held = draft.members.seated(root).is_some_and(|account| {
                     order.room.deletes().any(|(_, held, _)| held == account)
                 });
                 if held {
                     return;
                 }
                 let me = order.room.me();
-                let statement = Deletion::statement(&stream.name, root, at, me);
+                let statement = Deletion::statement(draft.name(), root, at, me);
                 let deletion = Deletion {
                     root: *root,
                     at,
                     remover: me,
                     signature: sign(&statement),
                 };
-                stream.deleting(order, &deletion);
+                draft.deleting(order, &deletion);
             })?
             .1)
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub fn delete(&mut self, deletion: &Deletion) -> Result<bool, storage::StorageError> {
-        Ok(self
-            .lend(|stream, order| stream.deleting(order, deletion))?
-            .0)
-    }
-}
-
-impl Draft<'_> {
-    /// docs/spec/sync/peers.yaml, Room
-    pub(super) fn deleting(&mut self, order: &mut Order<'_, '_>, deletion: &Deletion) -> bool {
-        let statement = match self.held(order.room, deletion) {
-            Deleted::Refused => return false,
-            Deleted::Held => return true,
-            Deleted::New(statement) => statement,
-        };
-        Self::delete_kept(order, statement);
-        let links: Vec<u32> = self
-            .links
-            .iter()
-            .filter(|(_, far)| !self.withholds(order.room, far.author.account))
-            .map(|(link, _)| *link)
-            .collect();
-        for link in links {
-            self.out.push(Out::Send {
-                link,
-                message: Box::new(Message::Delete {
-                    deletion: deletion.clone(),
-                }),
-            });
+    pub fn withhold(&mut self, withheld: &[u32]) {
+        for account in self.members.withhold(withheld) {
+            self.silence_links(account);
         }
-        true
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub(super) fn held(&mut self, room: &mut Room, deletion: &Deletion) -> Deleted {
-        let statement =
-            Deletion::statement(&self.name, &deletion.root, deletion.at, deletion.remover);
-        let Some(account) = self.members.seated(&deletion.root) else {
-            return Deleted::Refused;
+    pub fn removed_root(&mut self, root: &Key) -> Result<Option<Moved>, StorageError> {
+        let Some(account) = self.members.placed(root) else {
+            return Ok(None);
         };
-        let signed = self
-            .members
-            .key(deletion.remover)
-            .is_some_and(|key| seal::roomed_by(key, &statement, &deletion.signature));
-        if !signed {
-            self.counts.forged += 1;
-            return Deleted::Refused;
-        }
-        if room.deletes().any(|(_, held, _)| held == account) {
-            return Deleted::Held;
-        }
-        let mut out = Writer::new();
-        Wired::Message(Message::Delete {
-            deletion: deletion.clone(),
-        })
-        .body(&mut out);
-        room.delete(statement, account, out.finish());
-        self.out.edit(Change::Silence(account));
-        Deleted::New(statement)
+        let moved = self
+            .lend(|_, order| {
+                order.room.remove(Departed::Account(account));
+                for statement in order.room.undelete(account) {
+                    Draft::delete_kept(order, statement);
+                }
+            })?
+            .1;
+        self.silence_links(account);
+        Ok(Some(moved))
     }
-}
 
-impl Stream {
     /// docs/spec/sync/peers.yaml, Room, Fingers
-    pub(super) fn silence(&mut self, account: u32) {
-        for (link, far) in &self.links {
-            if far.author.account == account {
-                self.heads.closed(*link);
+    fn silence_links(&mut self, account: u32) {
+        for peer in self.links.values_mut() {
+            if peer.author.account == account {
+                peer.heads = Heads::Idle;
             }
         }
     }
 }
 
 impl Draft<'_> {
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn deleting(&mut self, order: &mut Order<'_, '_>, deletion: &Deletion) {
+        let Held::New(statement) = self.hold(order.room, deletion) else {
+            return;
+        };
+        Self::delete_kept(order, statement);
+        self.broadcast(
+            order.room,
+            None,
+            &Message::Delete {
+                deletion: deletion.clone(),
+            },
+        );
+    }
+
+    fn hold(&mut self, room: &mut Room, deletion: &Deletion) -> Held {
+        let statement =
+            Deletion::statement(self.name(), &deletion.root, deletion.at, deletion.remover);
+        let Some(account) = self.members.seated(&deletion.root) else {
+            return Held::Refused;
+        };
+        if !self
+            .members
+            .key(deletion.remover)
+            .is_some_and(|key| seal::roomed_by(key, &statement, &deletion.signature))
+        {
+            return Held::Refused;
+        }
+        if room.deletes().any(|(_, held, _)| held == account) {
+            return Held::Already;
+        }
+        let mut entry = Writer::new();
+        Message::Delete {
+            deletion: deletion.clone(),
+        }
+        .body(&mut entry);
+        room.delete(statement, account, entry.finish());
+        self.silence(account);
+        Held::New(statement)
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn rehold(&mut self, order: &mut Order<'_, '_>, deletion: &Deletion) {
+        if matches!(
+            self.hold(order.room, deletion),
+            Held::Refused | Held::Already
+        ) {
+            let statement =
+                Deletion::statement(self.name(), &deletion.root, deletion.at, deletion.remover);
+            if !order.room.deletes().any(|(held, ..)| *held == statement) {
+                Self::delete_kept(order, statement);
+            }
+        }
+    }
+
     /// docs/spec/storage/durability.md, Marker
-    pub(super) fn delete_kept(order: &Order<'_, '_>, statement: [u8; 32]) {
+    fn delete_kept(order: &Order<'_, '_>, statement: [u8; 32]) {
         let entry = order
             .room
             .deletes()
@@ -137,43 +163,22 @@ impl Draft<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn reaches(&self, room: &Room, link: u32) -> bool {
+        self.connected(link)
+            && self
+                .stream
+                .links
+                .get(&link)
+                .is_some_and(|peer| !self.withholds(room, peer.author.account))
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
     pub(super) fn deletions(&self, room: &Room) -> Vec<Deletion> {
         room.deletes()
-            .filter_map(|(.., entry)| match Wired::decode(entry, &self.name) {
-                Ok(Wired::Message(Message::Delete { deletion })) => Some(deletion),
+            .filter_map(|(.., entry)| match Message::decode(entry, self.name()) {
+                Ok(Message::Delete { deletion }) => Some(deletion),
                 _ => None,
             })
             .collect()
-    }
-}
-
-impl Stream {
-    /// docs/spec/sync/peers.yaml, Room
-    pub fn withhold(&mut self, withheld: &[u32]) {
-        for account in self.members.withhold(withheld) {
-            self.silence(account);
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Room
-    pub fn removed(&mut self, account: u32) -> Result<Moved, storage::StorageError> {
-        let moved = self
-            .lend(|_, order| {
-                order.room.remove(Departed::Account(account));
-                for statement in order.room.undelete(account) {
-                    Draft::delete_kept(order, statement);
-                }
-            })?
-            .1;
-        self.silence(account);
-        Ok(moved)
-    }
-
-    /// docs/spec/sync/peers.yaml, Room
-    pub fn removed_root(&mut self, root: &Key) -> Result<Option<Moved>, storage::StorageError> {
-        self.members
-            .placed(root)
-            .map(|account| self.removed(account))
-            .transpose()
     }
 }

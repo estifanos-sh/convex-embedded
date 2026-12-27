@@ -7,9 +7,6 @@ use value::{Domain, Hasher};
 use super::tree::{Forest, Key};
 
 /// docs/spec/sync/peers.yaml, Fingers
-pub const HEAD: usize = 12;
-
-/// docs/spec/sync/peers.yaml, Fingers
 const BITS: usize = 256;
 
 /// docs/spec/sync/peers.yaml, Fingers
@@ -224,11 +221,6 @@ impl Overlay {
         overlay
     }
 
-    #[must_use]
-    pub const fn ring(&self) -> &Ring {
-        &self.ring
-    }
-
     /// docs/spec/sync/peers.yaml, Fingers
     pub fn seat(&mut self, seats: &[Seat]) {
         let named: BTreeMap<&Key, &Seat> = seats.iter().map(|seat| (&seat.root, seat)).collect();
@@ -346,53 +338,6 @@ pub struct Head {
     pub turn: u32,
 }
 
-#[derive(Default)]
-struct Queue {
-    unacked: bool,
-    queued: BTreeMap<u64, u32>,
-}
-
-/// docs/spec/sync/peers.yaml, Fingers
-#[derive(Default)]
-pub struct Heads {
-    links: BTreeMap<u32, Queue>,
-}
-
-impl Heads {
-    /// docs/spec/sync/peers.yaml, Fingers
-    pub fn durable(&mut self, link: u32, head: Head) -> Option<Vec<Head>> {
-        let queue = self.links.entry(link).or_default();
-        let turn = queue.queued.entry(head.author).or_insert(head.turn);
-        *turn = (*turn).max(head.turn);
-        if queue.unacked {
-            return None;
-        }
-        queue.unacked = true;
-        Some(Self::drain(queue))
-    }
-
-    /// docs/spec/sync/peers.yaml, Fingers
-    pub fn acked(&mut self, link: u32) -> Option<Vec<Head>> {
-        let queue = self.links.get_mut(&link)?;
-        if queue.queued.is_empty() {
-            queue.unacked = false;
-            return None;
-        }
-        Some(Self::drain(queue))
-    }
-
-    pub fn closed(&mut self, link: u32) {
-        self.links.remove(&link);
-    }
-
-    fn drain(queue: &mut Queue) -> Vec<Head> {
-        std::mem::take(&mut queue.queued)
-            .into_iter()
-            .map(|(author, turn)| Head { author, turn })
-            .collect()
-    }
-}
-
 /// docs/spec/sync/peers.yaml, Observed
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Route {
@@ -401,116 +346,22 @@ pub struct Route {
     pub via: Option<u32>,
 }
 
-/// docs/spec/sync/peers.yaml, Fingers
-#[derive(Default)]
-pub struct Routes {
-    authors: BTreeMap<u64, Route>,
+impl Route {
     /// docs/spec/sync/peers.yaml, Fingers
-    ignored: BTreeSet<u32>,
-}
-
-/// docs/spec/sync/peers.yaml, Fingers
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Move {
-    pub author: u64,
-    pub link: u32,
-    pub from: u32,
-}
-
-impl Routes {
-    /// docs/spec/sync/peers.yaml, Fingers
-    pub fn chose(&mut self, author: u64, link: Option<u32>) {
-        self.authors.entry(author).or_default().via = link;
-    }
-
-    /// docs/spec/sync/peers.yaml, Fingers
-    pub fn placed(&mut self, author: u64, turn: u32) {
-        let route = self.authors.entry(author).or_default();
+    pub fn placed(&mut self, turn: u32, via: Option<u32>) {
+        self.via = self.via.or(via);
         let next = turn.saturating_add(1);
-        route.held = route.held.max(next);
-        route.heard = route.heard.max(next);
+        self.held = self.held.max(next);
+        self.heard = self.heard.max(next);
     }
 
     /// docs/spec/sync/peers.yaml, Fingers
-    pub fn heard(&mut self, link: u32, head: Head) -> Option<Move> {
-        if self.ignored.contains(&link) {
+    pub fn heard(&mut self, link: u32, turn: u32) -> Option<u32> {
+        self.heard = self.heard.max(turn.saturating_add(1));
+        if turn < self.held || self.via == Some(link) {
             return None;
         }
-        let route = self.authors.entry(head.author).or_default();
-        route.heard = route.heard.max(head.turn.saturating_add(1));
-        if head.turn < route.held || route.via == Some(link) {
-            return None;
-        }
-        route.via = Some(link);
-        Some(Move {
-            author: head.author,
-            link,
-            from: route.held,
-        })
-    }
-
-    #[must_use]
-    pub fn route(&self, author: u64) -> Option<Route> {
-        self.authors.get(&author).copied()
-    }
-}
-
-/// docs/spec/sync/peers.yaml, Fingers
-pub struct Witness {
-    order: Vec<Key>,
-    cursor: usize,
-    step: Step,
-}
-
-/// docs/spec/sync/peers.yaml, Fingers
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
-    Idle,
-    Dial { root: Key },
-}
-
-impl Witness {
-    #[must_use]
-    pub fn new(secret: &Key, accounts: &[Key]) -> Self {
-        let mut keyed: Vec<(Key, Key)> = accounts
-            .iter()
-            .map(|root| {
-                let mut hasher = Hasher::new(Domain::ROOM_WITNESS);
-                hasher.fixed(secret).fixed(root);
-                (hasher.finish(), *root)
-            })
-            .collect();
-        keyed.sort_unstable();
-        Self {
-            order: keyed.into_iter().map(|(_, root)| root).collect(),
-            cursor: 0,
-            step: Step::Idle,
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Fingers
-    pub fn event(&mut self) -> Option<Key> {
-        if self.step != Step::Idle || self.order.is_empty() {
-            return None;
-        }
-        let root = *self.order.get(self.cursor % self.order.len())?;
-        self.cursor = (self.cursor + 1) % self.order.len();
-        self.step = Step::Dial { root };
-        Some(root)
-    }
-
-    #[must_use]
-    pub const fn stepped(&self) -> Option<Key> {
-        match self.step {
-            Step::Idle => None,
-            Step::Dial { root } => Some(root),
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Fingers
-    pub fn ended(&mut self, root: &Key) {
-        if self.step == (Step::Dial { root: *root }) {
-            self.step = Step::Idle;
-        }
+        self.via = Some(link);
+        Some(self.held)
     }
 }
