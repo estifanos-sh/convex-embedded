@@ -11815,9 +11815,13 @@ impl Rooms {
             }
             // docs/spec/mutations/revisions.yaml, Refused: a patch of a row whose own refused
             // insert took it back carries no scope, so its place is its row, listed by the Not
-            // saved list alone.
+            // saved list alone; a source the deployment holds no more has no history either.
             if let Some(list) = lists.get(at).and_then(Option::as_ref) {
-                for revision in list.listed.iter().filter(|kept| place_of(kept) == *row) {
+                let gone = !lineages.contains_key(key.as_str());
+                for revision in list.listed.iter().filter(|kept| {
+                    place_of(kept) == *row
+                        || gone && kept.get("rowId").and_then(Value::as_str) == Some(row.as_str())
+                }) {
                     if let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
                         && let Some((landed, _)) = wanted.get(mutation)
                         && patched(&decoded(revision), row, (key, *landed))
@@ -12228,7 +12232,14 @@ impl Rooms {
             return Ok(Maker::Kept);
         }
         if self.lock(at) != Lock::Open {
-            return Ok(Maker::Unkept);
+            // docs/spec/mutations/revisions.yaml, Refused: a locked device's Not saved list still
+            // names what it keeps.
+            let listed = lists.get(at).and_then(Option::as_ref).is_some_and(|list| {
+                list.listed
+                    .iter()
+                    .any(|kept| kept.get("rowId").and_then(Value::as_str) == row.as_str())
+            });
+            return Ok(if listed { Maker::Kept } else { Maker::Unkept });
         }
         let Some(id) = self.named(at, page) else {
             return Ok(Maker::Unkept);
