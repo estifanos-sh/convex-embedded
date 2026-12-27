@@ -536,19 +536,26 @@ fn posted(
     op: u32,
     upload: &binding::Upload,
 ) -> Result<CoreInput<'static>, String> {
-    let reply = if peer.online && !peer.refused {
-        let size = usize::try_from(upload.size).map_err(|error| error.to_string())?;
-        let bytes = peer.driven.posted(op, size)?;
-        let storage_id = socket.upload(upload.content_type.as_deref(), &bytes)?;
-        Ok(binding::UploadReply {
-            status: 200,
-            body: serde_json::json!({ "storageId": storage_id }).to_string(),
-        })
+    let size = usize::try_from(upload.size).map_err(|error| error.to_string())?;
+    // docs/spec/runtime/host.yaml, Chunked: a host fails the POST of an upload whose bytes it
+    // can no longer read.
+    let read = if peer.online && !peer.refused {
+        peer.driven.posted(op, size)
     } else {
-        Err(binding::HostFailure {
+        Err("the network is down".to_owned())
+    };
+    let reply = match read {
+        Ok(bytes) => {
+            let storage_id = socket.upload(upload.content_type.as_deref(), &bytes)?;
+            Ok(binding::UploadReply {
+                status: 200,
+                body: serde_json::json!({ "storageId": storage_id }).to_string(),
+            })
+        }
+        Err(message) => Err(binding::HostFailure {
             kind: binding::HostFailureKind::Network,
-            message: "the network is down".to_owned(),
-        })
+            message,
+        }),
     };
     Ok(CoreInput::Uploaded {
         op,
