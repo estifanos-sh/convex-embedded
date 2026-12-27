@@ -288,9 +288,11 @@ export class Write {
     }
   }
 
-  /** docs/spec/fields/base.yaml, Restart */
+  /** docs/spec/fields/base.yaml, Declared, Restart */
   restarted(writer: Writer, authored: unknown): void {
-    const args = new Set(Object.values(record(authored) ?? {}).map(digest));
+    const sent = Object.entries(record(authored) ?? {});
+    const declared = sent.filter(([name]) => Object.hasOwn(this.declaration.kinds, name));
+    const args = new Set(declared.map(([, value]) => digest(value)));
     for (const { table, field, digest: written } of writer.typed())
       if (args.has(written))
         throw hostedError(
