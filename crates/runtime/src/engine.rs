@@ -279,9 +279,9 @@ impl Engine {
             drop((settle, value));
             let drained = self.drain();
             let state = ctx.state();
-            if state.ended() {
+            if let Some(how) = state.cut() {
                 drop(state.runs.take_pending(run));
-                self.exceeded(run);
+                self.deliver(run, Verdict::Cut(how));
             } else {
                 let spent = state.segment.spent();
                 if let Some(held) = state.runs.pending(run) {
@@ -371,9 +371,9 @@ impl Engine {
             Ok(result) => self.observe(result),
             Err(Thrown) => Ok(Verdict::Threw(ctx.exception())),
         };
-        if ctx.state().ended() {
+        if let Some(how) = ctx.state().cut() {
             drop(settled);
-            self.exceeded(run);
+            self.deliver(run, Verdict::Cut(how));
             return;
         }
         match settled {
@@ -467,12 +467,6 @@ impl Engine {
         if let Some(port) = state.port.port() {
             port.finish(run, outcome);
         }
-    }
-
-    /// docs/spec/runtime/engine.yaml, Ended
-    fn exceeded(&mut self, run: RunId) {
-        let how = self.ctx.state().cut();
-        self.deliver(run, Verdict::Cut(how));
     }
 
     /// docs/spec/runtime/engine.yaml, Returned

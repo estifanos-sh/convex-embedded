@@ -291,16 +291,12 @@ impl State {
         self.segment.meter.ended.get_or_insert(how);
     }
 
-    /// docs/spec/runtime/engine.yaml, Ended
-    pub(super) fn cut(&mut self) -> Failed {
+    /// docs/spec/runtime/engine.yaml, Ended, Memory
+    pub(super) fn cut(&mut self) -> Option<Failed> {
+        self.refusal();
         match self.segment.meter.ended {
-            Some(Failed::Exceeded(message)) => Failed::Exceeded(message),
-            _ => self
-                .segment
-                .meter
-                .ended
-                .take()
-                .unwrap_or(Failed::Exceeded(budget::MESSAGE)),
+            Some(Failed::Exceeded(message)) => Some(Failed::Exceeded(message)),
+            _ => self.segment.meter.ended.take(),
         }
     }
 
