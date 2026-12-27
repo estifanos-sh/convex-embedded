@@ -292,6 +292,7 @@ impl Writes<'_, '_> {
                 });
             }
         }
+        self.txn.store().printed.lock().rewritten(doc);
         self.keys(&mut |keys, partition| {
             if let Some(copy) = &kept {
                 keys.put::<Copies>(&(partition, doc), copy);
@@ -781,6 +782,21 @@ impl Writes<'_, '_> {
     /// docs/spec/sync/pages.yaml, Applied
     pub(crate) fn applied_only(&self, doc: DocId) -> Result<bool, StorageError> {
         Ok(!self.unapplied(doc)? && !self.framed(doc)?)
+    }
+
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub(super) fn rewritten<'r>(
+        &self,
+        rows: impl Iterator<Item = (&'r str, &'r str)>,
+    ) -> Result<(), StorageError> {
+        if self.txn.store().printed.lock().is_empty() {
+            return Ok(());
+        }
+        for (table, id) in rows {
+            let doc = self.doc(table, id)?;
+            self.txn.store().printed.lock().rewritten(doc);
+        }
+        Ok(())
     }
 
     // docs/spec/sync/pages.yaml, Release

@@ -215,28 +215,6 @@ Per-identity high marks the store raises on commit, each `[MARKS][mark][identity
 varint, the identity by its ordinal: a one-field commit carries its mark in a few bytes rather
 than a text bootstrap row.
 
-## Memberships
-
-Which rows each subscription holds: `[Memberships][identity][page][table][hosted id]` → whether
-the row was rewritten since its page's last answer (docs/spec/sync/pages.yaml, Rewritten) and
-the 8-byte fingerprint that answer gave it (docs/spec/sync/pages.yaml, Fingerprint), so a held
-row always has its print, and a change writes only the rows whose print it changes; and
-`[MembershipsByRow][identity][table][hosted id][page]` → empty, so a row finds the subscriptions
-holding it, and a rewrite the prints it marks. A hosted id is a packed field (`Key::packed`);
-`page` is the subscription's ordinal, which the subscription's page record (`super::remote`)
-holds while the subscription holds a row, one past the highest held, and
-`[Subscriptions][identity][page]` → the subscription, packed, names back: a subscription is a
-32-byte digest, which every membership would otherwise repeat. A schema change carries the names
-back and not the page records, so the candidate writes a record holding the ordinal alone for
-each (`Keys::subscription_carried`). A page's part of its query's result holds no copy of these:
-its members are its page's membership. A row a page read and does not return is held nowhere,
-for no answer names it (docs/spec/sync/pages.yaml, Unreturned).
-
-A row a subscription holds has an id mapping for as long as it is held: a page's write refuses one
-without (docs/spec/sync/pages.yaml, Adopt), and no write deletes a hosted id's mapping without
-filing another for it. So no subscription holds a row with no mapping, and a page landing such a
-row asks for no print to mark.
-
 ## Keyspaces
 
 The store's typed keyspaces over the log-structured engine: each subsystem keeps its records

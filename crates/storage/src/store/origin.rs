@@ -286,6 +286,8 @@ impl Txn<'_> {
         projection: Option<&RoomRow>,
         standing: Residue,
     ) -> Result<(), StorageError> {
+        self.writes()
+            .rewritten(std::iter::once((table, local_id)))?;
         let before = projection.map_or_else(Residue::default, |projection| projection.standing);
         if before == standing {
             return Ok(());

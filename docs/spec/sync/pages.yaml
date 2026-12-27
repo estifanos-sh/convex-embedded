@@ -77,28 +77,13 @@ Watch:
 
 Rewritten:
   rule: >-
-    A row the store rewrites by anything but a page's own answer, or for which it loses what an
-    answer handed beside the row (the room units of a room left) or shows a room cell the next
-    answer must switch, plain or
-    collaborative (sync/peers.yaml, Switched), marks its fingerprint rewritten in each page listing
-    it, in the store and the page the driver holds alike, and a marked one skips nothing and is
-    named by no read, so the page's next answer, whole at its snapshot (Watch), writes the
-    deployment's row over the store's copy (CatchUp) and lands in the row's rooms, even where that
-    copy already equals it. A settled write released (Applied) marks it in each page no scope
-    written this session names, since every page a scope names has answered at or after the write.
-    The store finds a row's fingerprints by the row (storage/layout.md, Memberships), so a rewrite
-    costs the pages listing the row, a logarithmic factor each.
-  from:
-    [
-      Watch,
-      Fingerprint,
-      CatchUp,
-      Applied,
-
-      sync/peers.Switched,
-      principles.Deterministic,
-      principles.Cost,
-    ]
+    Whatever writes a row but a page's landing of it drops what is kept of it for every page: a
+    commit, a write beginning to stand over it, a room frame standing over it, and a page leaving
+    it; a mapping that names a row otherwise than by its hosted id, a rollback and an identity
+    switch drop every row kept. A row a write stands over is never kept, for its landing is what
+    releases an applied write (Applied; `lean/Embedded/Unchanged.lean`,
+    `standing_unmarked_never_releases`, `unmarked_keeps_another`).
+  from: [Applied, sync/peers.Switched, principles.Deterministic]
 
 Caller:
   rule: >-
@@ -190,17 +175,11 @@ Stand:
 
 Fingerprint:
   rule: >-
-    A row's fingerprint is the first 8 bytes of the `member` digest of its table, id, body's plain
-    hash (its held fields' versions among it), its room units and its `lineage` and `refs`
-    (fields/lineage.yaml, Inline), so a unit or a pair that changes changes its row, a write that pairs a reference its
-    field already held among them, and so does every fold that moves a held field, which writes
-    the field's version into the row (fields/merge.yaml, Versioned); an answer carries units
-    exactly with their row, and lists the files it discloses beside its rows, whole, the
-    device's digest of the answer covering that list as it was sent (files/hosted.yaml, Rows;
-    `lean/Embedded/ReadFiles.lean`, `listed_whole`). A row's fingerprint covers none of them, for a
-    digest there would confirm a guess at a file the answer left out (`print_confirms`). A withheld row has none, for no
-    answer names it (Unreturned).
-  from: [Watch, fields/lineage.Inline, principles.Deterministic, principles.Cost]
+    A row's fingerprint is the `member` digest of everything an answer says of it: its table, hosted
+    id and body, each of its places' manifests and `lineage`, and its `refs` (fields/lineage.yaml,
+    Inline). A row with room units, and a revision's, has none, for landing one does more than write
+    the row.
+  from: [Watch, fields/lineage.Inline, principles.Deterministic]
 
 Lean:
   rule: >-
@@ -273,25 +252,13 @@ Unreturned:
 
 Unchanged:
   rule: >-
-    An answer whose fingerprints and part the store already holds writes nothing, so a reopened
-    store's first run costs the pages that changed while it was closed, never every page it holds.
-    The store holds a page's fingerprints as its membership, one key a row, and the result hash
-    names their order, so an answer is matched in any order and a page's write names, puts and
-    deletes only the fingerprints it changes, never the page's. The device stages of an answer the
-    rows whose fingerprint its page does not hold, whatever the run stamps beside a row, since what
-    the device lost of an earlier answer marked the fingerprint (Rewritten); so a row
-    whose own write is still pending costs the settle of another nothing. The store lets go of the
-    members its page's membership holds that the answer no longer lists, finding them as the page's
-    previous fingerprints, marked (Rewritten) or not, that the answer does not list, so an answer
-    costs the members it moves and never a walk of the membership; and it skips a part whose stored
-    digest matches the answer's and whose rows' held state the write leaves as it was, so it neither
-    replaces nor releases a row, a row's held state being its stored part's unless the write's
-    membership moves it, and a row the answer lists as one of its page's members being held. So a
-    watch whose one row changed reads and writes that row, whatever its page holds. A whole row
-    whose plain hash the store holds is kept as held unless its `refs`, or their absence, bind a
-    reference otherwise than the row the deployment last answered names it as the store holds it,
-    never as an unsent edit shows it (fields/lineage.yaml, Inline), which the store then writes.
-  from: [Watch, Rewritten, fields/lineage.Inline, principles.Cost]
+    A landing runs only the rows of an answer that moved. Of each row it ran for a held page the
+    store keeps, while it is open, the fingerprint and the row it showed, and an answer repeating
+    that fingerprint hands the same row on, reading and writing nothing of it, so a landing where
+    one row changed costs that row, whatever its page holds. A reopened store keeps none, and runs
+    each row of a page's first answer once, writing those that differ
+    (`lean/Embedded/Unchanged.lean`, `skips`, `settles`).
+  from: [Watch, Rewritten, principles.Cost]
 
 Untaken:
   rule: >-

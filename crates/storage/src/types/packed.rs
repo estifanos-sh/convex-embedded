@@ -1,4 +1,4 @@
-use value::{Minted, Reader, Refusal, Writer};
+use value::{Hasher, Minted, Reader, Refusal, Writer};
 
 use crate::keyspace::hosted::Hosted;
 
@@ -47,6 +47,18 @@ impl Packed {
         }
         input.finish()?;
         Ok(Self(blocks.into()))
+    }
+
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    pub(crate) fn print(&self, print: &mut Hasher) {
+        for block in &self.0 {
+            print
+                .bytes(block.table.as_bytes())
+                .fixed(&block.entries.len().to_be_bytes());
+            for [own, bits] in &block.entries {
+                print.fixed(own).fixed(bits);
+            }
+        }
     }
 
     /// docs/spec/fields/lineage.yaml, Packed

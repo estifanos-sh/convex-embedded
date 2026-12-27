@@ -152,6 +152,7 @@ impl EmbeddedStore {
                 lease: Guarded::new(entropy.uuid()),
                 session: Guarded::new((entropy.uuid(), 0)),
                 rowed: Guarded::new(None),
+                printed: Guarded::new(super::printed::Printed::default()),
                 entropy: Guarded::new(entropy),
                 driver,
                 identity_key: Guarded::new(identity_key.into()),
@@ -797,6 +798,7 @@ impl Txn<'_> {
     pub(super) fn rolled_back(&self) {
         self.filed.take();
         self.store().rowed.write(None);
+        self.store().printed.lock().clear();
         self.store().held.lock().undo(None);
         self.store().rooms.lock().undo(0);
     }
@@ -813,6 +815,7 @@ impl Txn<'_> {
             keys.documents_drop_generation(generation);
             Ok(())
         })?;
+        self.store().printed.lock().clear();
         self.write_meta(SCHEMA_SIGNATURE_KEY, schema.hash.as_bytes())?;
         self.write_meta(SCHEMA_MANIFEST_KEY, &schema.encode())?;
         self.write_bootstrap(

@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
+use crate::json::Raw;
 use rustc_hash::FxHashSet;
-use value::{DocId, Object, QueryKey, Shared, TableId, Time, Value};
+use value::{Digest, DocId, Domain, Hasher, Object, QueryKey, Shared, TableId, Time, Value};
 
 use super::EmbeddedStore;
 use super::remote::{Ids, Resolved, adopt_batch};
@@ -305,6 +306,33 @@ struct Row<'r, 'a> {
     stands: bool,
 }
 
+/// docs/spec/sync/pages.yaml, Fingerprint
+impl Row<'_, '_> {
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    fn print(&self) -> Option<Digest> {
+        if self.record.table == REVISIONS || self.places.iter().any(|at| at.units.is_some()) {
+            return None;
+        }
+        let mut print = Hasher::new(Domain::MEMBER);
+        print
+            .bytes(self.record.table.as_bytes())
+            .bytes(self.record.server_document_id.as_bytes())
+            .bytes(self.record.row.as_ref()?.bytes());
+        for at in &self.places {
+            for said in [at.embedded.map(Raw::get), at.lineage] {
+                match said {
+                    Some(said) => print.fixed(&[1]).bytes(said.as_bytes()),
+                    None => print.fixed(&[0]),
+                };
+            }
+            if let Some(refs) = &at.refs {
+                refs.print(&mut print);
+            }
+        }
+        Some(print.finish())
+    }
+}
+
 impl Pages<'_> {
     /// docs/spec/sync/pages.yaml, Held; docs/spec/storage/durability.md, Savepoint; docs/spec/queries/watches.yaml, Shown
     pub fn land(
@@ -578,7 +606,7 @@ impl Txn<'_> {
         let places = placed(&mut shape, rows)?;
         let (mut held, order) = self.page_members(places, session, now)?;
         let mut written = Written::default();
-        self.page_rows_land(&mut held, session, now, &mut written)?;
+        self.page_rows_land(reply.query, &mut held, session, now, &mut written)?;
         let carried = self.page_carried(&held, &mut written.named)?;
         written.carried.push(Carried {
             query: reply.query,
@@ -688,6 +716,7 @@ impl Txn<'_> {
     /// docs/spec/sync/pages.yaml, Echo, Adopt; docs/spec/storage/ids.md, First
     fn page_rows_land(
         &self,
+        query: QueryKey,
         rows: &mut [Row<'_, '_>],
         session: &Answered<'_>,
         now: i64,
@@ -700,9 +729,24 @@ impl Txn<'_> {
         self.hosted_numbers_note(
             (rows.iter().map(|row| &row.record)).filter(|record| record.table != REVISIONS),
         )?;
-        let mut fresh = Vec::with_capacity(rows.len());
+        // docs/spec/sync/pages.yaml, Unchanged
+        let mut prints = Vec::with_capacity(rows.len());
+        let mut run: Vec<&mut Row<'_, '_>> = Vec::new();
+        {
+            let printed = self.store().printed.lock();
+            for row in rows.iter_mut() {
+                let print = row.print();
+                if let Some((doc, shown)) = print.and_then(|print| printed.row(query, print)) {
+                    (row.doc, row.shown) = (Some(doc), Some(shown));
+                } else {
+                    prints.push(print);
+                    run.push(row);
+                }
+            }
+        }
+        let mut fresh = Vec::with_capacity(run.len());
         let mut deleted: BTreeMap<&str, bool> = BTreeMap::new();
-        for row in rows.iter() {
+        for row in &run {
             let table = row.record.table.as_str();
             let held = match deleted.entry(table) {
                 Entry::Occupied(held) => *held.get(),
@@ -717,7 +761,7 @@ impl Txn<'_> {
         let mut units: LandedUnits = Vec::new();
         let mut batch = WriteBatch::default();
         let outstanding = self.writes().outstanding()?;
-        for (row, found) in rows.iter_mut().zip(found) {
+        for (row, found) in run.iter_mut().zip(found) {
             self.page_row_land(
                 row,
                 &found,
@@ -751,6 +795,14 @@ impl Txn<'_> {
         }
         self.origin_units_land(&units, &ids)?;
         written.units.extend(units);
+        let mut printed = self.store().printed.lock();
+        for (row, print) in run.iter().zip(prints) {
+            if let (Some(print), Some(doc), Some(shown), false) =
+                (print, row.doc, &row.shown, row.stands)
+            {
+                printed.keep((query, print), doc, Arc::clone(shown));
+            }
+        }
         Ok(())
     }
 
@@ -1113,6 +1165,7 @@ impl Txn<'_> {
         written: &mut Written,
     ) -> Result<(), StorageError> {
         for &doc in docs {
+            self.store().printed.lock().rewritten(doc);
             let named = self.paged(&mut |keys, partition| {
                 let mut listed = false;
                 keys.each::<PagesByDoc, QueryKey>(

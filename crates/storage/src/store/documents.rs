@@ -787,6 +787,11 @@ impl Txn<'_> {
         let _rows = crate::Phase::enter("rows");
         self.store().validate_batch_placement(batch, options)?;
         self.held_fell(&batch.deletes)?;
+        self.writes().rewritten(
+            (batch.doc_writes.iter())
+                .map(|write| (&*write.table, &*write.id))
+                .chain((batch.deletes.iter()).map(|delete| (&*delete.table, &*delete.id))),
+        )?;
         for mapping in &batch.id_mappings {
             Ident::decode(&mapping.table)?;
         }

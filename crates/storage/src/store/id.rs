@@ -33,6 +33,10 @@ impl Txn<'_> {
 
     /// docs/spec/storage/ids.md, Unnamed
     pub(super) fn id_rewrite(&self, mapping: &IdMap) -> Result<(), StorageError> {
+        // docs/spec/sync/pages.yaml, Rewritten
+        if mapping.mapping.hosted() != Some(mapping.local_id.as_str()) {
+            self.store().printed.lock().clear();
+        }
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))

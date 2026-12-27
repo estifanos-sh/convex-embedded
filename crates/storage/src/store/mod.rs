@@ -45,6 +45,7 @@ mod origin;
 mod overlay;
 pub(crate) mod pages;
 mod plan;
+mod printed;
 #[cfg(feature = "counters")]
 mod records;
 mod refs;
@@ -169,6 +170,8 @@ pub struct EmbeddedStore {
     session: Guarded<([u8; 16], u32)>,
     /// docs/spec/sync/peers.yaml, Walked
     rowed: Guarded<Option<bool>>,
+    /// docs/spec/sync/pages.yaml, Unchanged
+    printed: Guarded<printed::Printed>,
     driver: Driver,
     identity_key: Guarded<std::sync::Arc<str>>,
     selector_key: String,

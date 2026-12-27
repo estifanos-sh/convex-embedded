@@ -147,6 +147,7 @@ impl<'a> Txn<'a> {
         self.unnamed.borrow_mut().truncate(*unnamed);
         self.filed.borrow_mut().undo(*filed);
         self.store().rowed.write(None);
+        self.store().printed.lock().clear();
         self.store().replica_id.write(*replica_id);
         if let Some(held) = held {
             self.store().held.lock().undo(Some(*held));
