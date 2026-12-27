@@ -5,6 +5,7 @@ import type { EmbeddedComponent } from "./define";
 import type { Ran } from "./ran";
 import type { Stored } from "./stored";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "storage" | "runMutation">;
 type Storage = GenericMutationCtx<GenericDataModel>["storage"];
@@ -38,7 +39,8 @@ export class Uploaded implements Storage {
 
   readonly delete = async (id: GenericId<"_storage">) => {
     this.effects.removed = true;
-    await this.ctx.storage.delete(id);
+    /** {@link Guarded} */
     await this.ctx.runMutation(this.component.protocol.forget, { storageId: id });
+    await this.ctx.storage.delete(id);
   };
 }

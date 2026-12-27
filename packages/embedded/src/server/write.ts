@@ -8,7 +8,7 @@ import {
   mutationGeneric,
   type RegisteredMutation,
 } from "convex/server";
-import { asObjectValidator, type Infer, v } from "convex/values";
+import { asObjectValidator, ConvexError, type Infer, v } from "convex/values";
 import type {
   GenericValidator,
   PropertyValidators,
@@ -118,7 +118,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
     get returns() {
       return declared.returned;
     },
-    handler: async (ctx: Ctx, authored: unknown) => await write.hosted(ctx, authored),
+    handler: async (ctx: Ctx, authored: unknown) =>
+      await write.hosted(write.guarded(ctx), authored),
   });
   const described = Object.assign(registered, {
     __embeddedHandler: definition.handler,
@@ -147,6 +148,11 @@ export class Write {
     return this.declaration.kinds;
   }
 
+  /** {@link Guarded} */
+  guarded(ctx: Ctx): Ctx {
+    return Meter.guard(ctx, new Loaded(ctx.meta, this.installation.loads, { kind: "unstarted" }));
+  }
+
   /** docs/spec/sync/push.yaml, Batch */
   push(spelled: string): RegisteredMutation<"public", Record<string, unknown>, Promise<Wrote>> {
     return mutationGeneric({
@@ -162,7 +168,10 @@ export class Write {
           [Transport.WRITE]: sent,
           [Transport.ARGS]: authored,
         }: { [Transport.WRITE]: Sent; [Transport.ARGS]: unknown },
-      ) => await new Replay(this, Transport.ctx(ctx, "public", spelled), sent).run(authored),
+      ) =>
+        await new Replay(this, this.guarded(Transport.ctx(ctx, "public", spelled)), sent).run(
+          authored,
+        ),
     });
   }
 
@@ -205,10 +214,12 @@ export class Write {
           [Transport.ARGS]: unknown;
           [Transport.FIELD]: NestedWrite | { forward: ForwardedCall };
         },
-      ): Promise<unknown> =>
-        "forward" in at
-          ? await this.#forwarded(Transport.ctx(ctx, visibility), authored, at.forward)
-          : await this.#nested(Transport.ctx(ctx, visibility), authored, at),
+      ): Promise<unknown> => {
+        const run = this.guarded(Transport.ctx(ctx, visibility));
+        return "forward" in at
+          ? await this.#forwarded(run, authored, at.forward)
+          : await this.#nested(run, authored, at);
+      },
     });
   }
 
@@ -416,15 +427,20 @@ export class Write {
     };
   }
 
-  /** {@link Rooted} */
+  /** {@link Rooted}, {@link Guarded} */
   async rooted(ctx: Ctx, writer: Writer): Promise<Error | undefined> {
     const audiences = writer.cross();
     if (audiences.length === 0) return;
-    const answered = await ctx.runMutation(this.installation.component.writes.cross, {
-      audiences,
-      held: [],
-    });
-    return answered.kind === "refused" ? Write.#refused(audiences, answered.at) : undefined;
+    try {
+      const answered = await ctx.runMutation(this.installation.component.writes.cross, {
+        audiences,
+        held: [],
+      });
+      return answered.kind === "refused" ? Write.#refused(audiences, answered.at) : undefined;
+    } catch (error) {
+      if (error instanceof ConvexError && record(error.data)?.refusal === "limitExceeded") return;
+      throw error;
+    }
   }
 
   /** {@link Hosted}, {@link Issued} */
@@ -442,15 +458,10 @@ export class Write {
       ...(attached.length === 0 ? {} : { attached }),
     };
     const { cross } = this.installation.component.writes;
-    /** {@link Guarded} */
-    const guarded = Meter.guard(
-      ctx,
-      new Loaded(ctx.meta, this.installation.loads, { kind: "unstarted" }),
-    );
-    let answered = await guarded.runMutation(cross, crossing);
+    let answered = await ctx.runMutation(cross, crossing);
     /** docs/spec/sync/reset.md, Minted */
     if (answered.kind === "unstamped")
-      answered = await guarded.runMutation(cross, {
+      answered = await ctx.runMutation(cross, {
         ...crossing,
         handles: await new Settles(ctx).handles(),
       });

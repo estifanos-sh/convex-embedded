@@ -685,12 +685,7 @@ export class Replay {
   /** {@link Hold} */
   async #cross(args: Crossed): Promise<Admitted> {
     const { installation } = this.mutation;
-    /** {@link Guarded} */
-    const { runMutation } = Meter.guard(
-      this.ctx,
-      new Loaded(this.ctx.meta, installation.loads, { kind: "unstarted" }),
-    );
-    const answered = await runMutation(installation.component.writes.cross, args);
+    const answered = await this.ctx.runMutation(installation.component.writes.cross, args);
     if (answered.kind !== "wrote")
       throw hostedError("EMBEDDED_INVARIANT", `a push crossed to ${answered.kind}`);
     return answered;

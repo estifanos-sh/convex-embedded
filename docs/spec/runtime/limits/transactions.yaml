@@ -5,8 +5,8 @@ Convex:
     A replay, hosted replicated mutation or replicated query that would cross a Convex limit
     (documents scanned, data read, index ranges read, documents or data written) is refused
     `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text before Convex fails it untyped,
-    whether the handler or the compile and placement after it cross it, but at a mutation's nested
-    call, which ends as Convex ends it (Guarded); a hosted mutation counts its whole transaction,
+    whether the handler or the compile and placement after it cross it; a hosted mutation counts its
+    whole transaction,
     and no other bound binds.
   from: [principles.Convex, errors/codes.Inadmissible]
   source:
@@ -131,19 +131,17 @@ Replay:
     crosses the component once to write what the run did (Guarded). The deployment predicts nothing
     of that and holds nothing back for it: a limit the run, its crossing or any step after the
     handler returned meets refuses the record `limitExceeded` (sync/push.yaml, Refused), archived
-    `rejected`, save one met as an unguarded component query loads its context (Guarded), which
-    fails it untyped, as the user timeout or memory exhaustion does (sync/push.yaml, Resent). A
+    `rejected`; the user timeout or memory exhaustion fails it untyped (sync/push.yaml, Resent). A
     device holds each run of a record it will push to its own prediction of the push's spend
     (Predicted; `crates/kernel/src/handlers/meter.rs`, `replays`).
   from: [Convex, principles.NoLoss]
 
 Guarded:
   rule: >-
-    Every nested call of a replicated query's run, and of a device's run of a record or a page, the
-    handler's and the run's own crossings of the component alike (Overhead), its first of a module
-    and each later one, through the one guard its context passes every call through, and on the
-    deployment a replicated mutation's own crossing of the component that writes what its run did
-    (Overhead), with the one that files its refusal, starts only
+    Every nested call of a replicated query's or mutation's run, and of a device's run of a record
+    or a page, the handler's and the run's own crossings of the component alike (Overhead), its
+    first of a module and each later one, through the one guard its context passes every call
+    through, starts only
     while the transaction holds back the reads loading its module (runtime/meta.yaml, Nested: 2
     the transaction's first nested call reads, and 1 a module the transaction has not loaded, the
     caller's own loaded, its module named as Convex runs it, a transport's its own, and a module
@@ -184,10 +182,7 @@ Guarded:
     replay is predicted to spend, a call handed `transactionLimits` inside them as Convex charges
     it, its load spent before them and its context within them (runtime/meta.yaml, Nested), and checks the deployment's own calls it predicts (a lookup, a
     collection pass) at each; a run with no record, a job a device that does
-    not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none. A nested call a
-    replicated mutation's handler makes on the deployment is checked by none either: near the limit
-    it ends as Convex ends it, which a handler cannot count on catching, and a push that fails so
-    goes as any that fails untyped (sync/push.yaml, Resent).
+    not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none.
   from: [Convex, Predicted, principles.Deterministic]
   source:
     - name: convex-backend TransactionReadSet::merge

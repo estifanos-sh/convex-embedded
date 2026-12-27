@@ -382,7 +382,8 @@ Rooted:
     wrote to the field, a collaborative field's before its write is logged; a run, hosted or a
     record's (fields/log.yaml, Hold), reads a stored row's roots, named by its lineage, once for all
     of its checks in its one component call as it ends, before that call writes, and is refused whole
-    there, or in that same call before its own error when it throws first, the roots standing still
+    there, or in that same call before its own error when it throws first, and keeps its own where
+    that call cannot start (runtime/limits/transactions.yaml, Guarded), the roots standing still
     through it since a run roots nothing before that call, so no handler is handed a root or reads
     one. A nested call reads no root: it hands its checks to the run it joined, as it hands its
     writes, so they are read where the parent's own are, and a nested call that
