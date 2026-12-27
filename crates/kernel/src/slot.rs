@@ -1,12 +1,13 @@
 //! docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot, Recovery
 
+use std::convert::Infallible;
+
 use binding::{CoreEffect, Failure, HostFailure, Writer};
 use seal::{CODE, Code, Device, Entropy, Seed};
 use storage::{EmbeddedStore, Owed};
 use value::{Digest, Domain, Hasher, Hex};
 use zeroize::Zeroize as _;
 
-use crate::broken::Broken;
 use crate::outbox::Outbox;
 
 /// docs/spec/runtime/kernel.yaml, Slotted
@@ -22,6 +23,11 @@ struct Owner {
     store: String,
     /// docs/spec/storage/durability.md, Marker
     count: u32,
+}
+
+/// docs/spec/runtime/kernel.yaml, Slotted
+struct Slotted {
+    owner: Owner,
     /// docs/spec/sync/keys.yaml, Slot; docs/spec/storage/durability.md, Marker
     marked: bool,
 }
@@ -48,69 +54,69 @@ impl Owner {
 }
 
 /// docs/spec/runtime/kernel.yaml, Slotted
+trait Kind {
+    type Asked;
+    type Cleared;
+    type Named;
+    type Written;
+    type Held;
+    /// docs/spec/sync/sealer.yaml, Stood
+    type Why;
+    /// docs/spec/sync/keys.yaml, Leave
+    type Left;
+}
+
+/// docs/spec/runtime/kernel.yaml, Slotted
 #[derive(Default)]
-enum Secret<O, V, H, L> {
+enum Secret<K: Kind> {
     #[default]
     Unread,
     Asked {
         op: u32,
-        of: O,
+        of: K::Asked,
     },
     Cleared {
         op: u32,
-        of: O,
+        of: K::Cleared,
     },
     Owed {
         op: u32,
-        of: O,
-        value: V,
+        of: K::Named,
+        value: K::Written,
     },
     Filled {
         op: u32,
-        of: O,
-        value: V,
+        of: K::Named,
+        value: K::Written,
     },
     Held {
-        of: O,
-        value: H,
+        of: K::Named,
+        value: K::Held,
     },
     /// docs/spec/sync/reclaim.yaml, Fresh
     Absent {
-        of: O,
+        of: K::Named,
     },
     /// docs/spec/sync/keys.yaml, Resealed; docs/spec/errors/codes.yaml, Invariant
     Failed {
-        of: O,
-        seedless: Option<Failure>,
+        of: K::Named,
+        why: K::Why,
     },
     /// docs/spec/sync/keys.yaml, Leave
     Left {
         op: u32,
-        of: L,
+        of: K::Left,
         failed: Option<String>,
     },
 }
 
-impl<O, V, H, L> Secret<O, V, H, L> {
-    fn of(&self) -> Option<&O> {
-        match self {
-            Self::Unread | Self::Left { .. } => None,
-            Self::Asked { of, .. }
-            | Self::Cleared { of, .. }
-            | Self::Owed { of, .. }
-            | Self::Filled { of, .. }
-            | Self::Held { of, .. }
-            | Self::Absent { of }
-            | Self::Failed { of, .. } => Some(of),
-        }
-    }
-
+impl<K: Kind> Secret<K> {
     /// docs/spec/runtime/kernel.yaml, Slotted
     fn fill(
         &mut self,
         out: &mut Writer<'_>,
         synced: bool,
-        secret: impl FnOnce(&O, &V) -> (String, Vec<u8>, Option<u32>),
+        secret: impl FnOnce(&K::Named, &K::Written) -> (String, Vec<u8>, Option<u32>),
     ) -> bool {
         match std::mem::take(self) {
             Self::Owed { op, of, value } => {
@@ -136,7 +142,7 @@ impl<O, V, H, L> Secret<O, V, H, L> {
         }
     }
 
-    fn filled(&mut self, op: u32) -> Option<(O, V)> {
+    fn filled(&mut self, op: u32) -> Option<(K::Named, K::Written)> {
         match std::mem::take(self) {
             Self::Filled {
                 op: asked,
@@ -150,16 +156,16 @@ impl<O, V, H, L> Secret<O, V, H, L> {
         }
     }
 
-    fn gone(&mut self, op: u32, held: &mut Option<String>) -> bool {
-        match self {
+    #[expect(clippy::option_option, reason = "docs/spec/sync/keys.yaml, Leave")]
+    fn gone(&mut self, op: u32) -> Option<Option<String>> {
+        match std::mem::take(self) {
             Self::Left {
                 op: asked, failed, ..
-            } if *asked == op => {
-                *held = failed.take();
-                *self = Self::Unread;
-                true
+            } if asked == op => Some(failed),
+            other => {
+                *self = other;
+                None
             }
-            _ => false,
         }
     }
 
@@ -189,8 +195,55 @@ struct Sought {
     mint: bool,
 }
 
-type State = Secret<Owner, Seed, Seated, Owner>;
-type Recovery = Secret<Sought, Code, Code, ()>;
+/// docs/spec/sync/sealer.yaml, Stood
+enum Broken {
+    Refused,
+    Seedless(Failure),
+}
+
+/// docs/spec/runtime/kernel.yaml, Slotted
+enum DeviceKind {}
+
+impl Kind for DeviceKind {
+    type Asked = Owner;
+    type Cleared = Infallible;
+    type Named = Slotted;
+    type Written = Seed;
+    type Held = Seated;
+    type Why = Broken;
+    type Left = Owner;
+}
+
+/// docs/spec/sync/keys.yaml, Recovery
+enum RecoveryKind {}
+
+impl Kind for RecoveryKind {
+    type Asked = Sought;
+    type Cleared = Sought;
+    type Named = Sought;
+    type Written = Code;
+    type Held = Code;
+    type Why = ();
+    type Left = ();
+}
+
+type State = Secret<DeviceKind>;
+type Recovery = Secret<RecoveryKind>;
+
+impl Recovery {
+    fn sought(&self) -> Option<&Sought> {
+        match self {
+            Self::Unread | Self::Left { .. } => None,
+            Self::Asked { of, .. }
+            | Self::Cleared { of, .. }
+            | Self::Owed { of, .. }
+            | Self::Filled { of, .. }
+            | Self::Held { of, .. }
+            | Self::Absent { of }
+            | Self::Failed { of, .. } => Some(of),
+        }
+    }
+}
 
 /// docs/spec/runtime/kernel.yaml, Slotted
 pub(crate) enum Emptied {
@@ -236,8 +289,14 @@ impl Slot {
 
     fn owner(&self) -> Option<&Owner> {
         match &self.state {
-            State::Left { of, .. } => Some(of),
-            state => state.of(),
+            State::Unread => None,
+            State::Asked { of, .. } | State::Left { of, .. } => Some(of),
+            State::Cleared { of, .. } => match *of {},
+            State::Owed { of, .. }
+            | State::Filled { of, .. }
+            | State::Held { of, .. }
+            | State::Absent { of }
+            | State::Failed { of, .. } => Some(&of.owner),
         }
     }
 
@@ -252,7 +311,7 @@ impl Slot {
     pub(crate) fn stand(
         &mut self,
         store: &EmbeddedStore,
-        (broken, budget): (&mut Broken, &mut Owed<()>),
+        (broken, budget): (&mut crate::broken::Broken, &mut Owed<()>),
         sealing: &mut Entropy,
         outbox: &mut Outbox,
     ) {
@@ -263,15 +322,14 @@ impl Slot {
             )
             && !self.owner().is_some_and(|owner| self.stands(owner, store))
         {
+            let Some(count) = broken.read(store, budget, |step| step.replica().sends()) else {
+                return;
+            };
             let owner = Owner {
                 deployment: deployment.clone(),
                 key: store.standing().key(),
                 store: self.store.clone(),
-                count: 0,
-                marked: false,
-            };
-            let Some(count) = broken.read(store, budget, |step| step.replica().sends()) else {
-                return;
+                count,
             };
             self.recovery = Recovery::Unread;
             self.op = self.op.wrapping_add(1);
@@ -283,7 +341,7 @@ impl Slot {
             });
             self.state = State::Asked {
                 op: self.op,
-                of: Owner { count, ..owner },
+                of: owner,
             };
         }
         // docs/spec/sync/reclaim.yaml, Fresh, Copies
@@ -324,7 +382,7 @@ impl Slot {
             }
         }
         let held = match &self.state {
-            State::Held { of, value } if self.stands(of, store) => Some(value.public),
+            State::Held { of, value } if self.stands(&of.owner, store) => Some(value.public),
             _ => None,
         };
         if held != self.told {
@@ -355,9 +413,9 @@ impl Slot {
                 return;
             }
         };
-        let owner = Owner {
+        let owner = Slotted {
+            owner,
             marked: marker,
-            ..owner
         };
         match (secret, failure) {
             (secret, Some(failure)) => {
@@ -385,7 +443,7 @@ impl Slot {
                 Some(failure) => {
                     drop(code);
                     trace(Failure::coded(SLOT, failure.message), outbox);
-                    Recovery::Failed { of, seedless: None }
+                    Recovery::Failed { of, why: () }
                 }
             };
         } else if let Some((owner, seed)) = self.state.filled(op) {
@@ -402,7 +460,7 @@ impl Slot {
     /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn owed(&self) -> usize {
         let device = match &self.state {
-            State::Owed { of, .. } => 22 + of.device().len() + 32,
+            State::Owed { of, .. } => 22 + of.owner.device().len() + 32,
             _ => 0,
         };
         let recovery = match &self.recovery {
@@ -421,13 +479,17 @@ impl Slot {
         sealing: &mut Entropy,
         outbox: &mut Outbox,
     ) -> Option<&Code> {
-        let State::Held { of: owner, .. } = &self.state else {
+        let State::Held {
+            of: Slotted { owner, .. },
+            ..
+        } = &self.state
+        else {
             return None;
         };
         if !self.stands(owner, store) {
             return None;
         }
-        if self.recovery.of().map(|of| &of.root) != Some(root) {
+        if self.recovery.sought().map(|of| &of.root) != Some(root) {
             let name = owner.recovery();
             self.op = self.op.wrapping_add(1);
             outbox.effect(&CoreEffect::Slot {
@@ -488,7 +550,7 @@ impl Slot {
             return;
         }
         let owner = match std::mem::take(&mut self.state) {
-            State::Held { of, .. } => of,
+            State::Held { of, .. } => of.owner,
             state => {
                 self.state = state;
                 return;
@@ -534,7 +596,7 @@ impl Slot {
         self.recovery = match (secret.as_deref(), failure) {
             (_, Some(failure)) => {
                 trace(Failure::coded(SLOT, failure.message), outbox);
-                Recovery::Failed { of, seedless: None }
+                Recovery::Failed { of, why: () }
             }
             (Some(held), None)
                 if held.len() == 32 && held.get(CODE..) == of.root.get(..32 - CODE) =>
@@ -580,8 +642,7 @@ impl Slot {
         outbox: &mut Outbox,
     ) -> Emptied {
         let failure = failure.map(|failure| failure.message);
-        let mut held = None;
-        if self.state.gone(op, &mut held) || self.recovery.gone(op, &mut held) {
+        if let Some(held) = self.state.gone(op).or_else(|| self.recovery.gone(op)) {
             return self.left(held, failure, outbox);
         }
         match std::mem::take(&mut self.recovery) {
@@ -591,7 +652,7 @@ impl Slot {
                     None => Recovery::Absent { of },
                     Some(failure) => {
                         trace(Failure::coded(SLOT, failure), outbox);
-                        Recovery::Failed { of, seedless: None }
+                        Recovery::Failed { of, why: () }
                     }
                 };
             }
@@ -615,9 +676,7 @@ impl Slot {
             None => held,
         };
         if let Some(other) = self.state.leaving().or_else(|| self.recovery.leaving()) {
-            if other.is_none() {
-                *other = failed;
-            }
+            *other = other.take().or(failed);
             return Emptied::Nothing;
         }
         Emptied::Left(failed.map_or(Ok(()), Err))
@@ -632,7 +691,11 @@ impl Slot {
             (of.name.clone(), secret, None)
         });
         let device = self.state.fill(out, false, |of, seed| {
-            (of.device(), seed.bytes().to_vec(), Some(of.count))
+            (
+                of.owner.device(),
+                seed.bytes().to_vec(),
+                Some(of.owner.count),
+            )
         });
         self.sealed |= recovery || device;
     }
@@ -640,7 +703,7 @@ impl Slot {
     /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn seed(&self, store: &EmbeddedStore) -> Option<&Seed> {
         match &self.state {
-            State::Held { of, value } if self.stands(of, store) => Some(&value.seed),
+            State::Held { of, value } if self.stands(&of.owner, store) => Some(&value.seed),
             _ => None,
         }
     }
@@ -648,7 +711,9 @@ impl Slot {
     /// docs/spec/storage/durability.md, Marker; docs/spec/sync/keys.yaml, Slot
     pub(crate) fn marker(&self, store: &EmbeddedStore) -> Option<String> {
         match &self.state {
-            State::Held { of, .. } if of.marked && self.stands(of, store) => Some(of.device()),
+            State::Held { of, .. } if of.marked && self.stands(&of.owner, store) => {
+                Some(of.owner.device())
+            }
             _ => None,
         }
     }
@@ -657,23 +722,21 @@ impl Slot {
     pub(crate) fn unanswered(&self, store: &EmbeddedStore) -> bool {
         self.deployment.is_some()
             && match &self.state {
-                State::Unread
-                | State::Asked { .. }
-                | State::Cleared { .. }
-                | State::Absent { .. } => true,
+                State::Unread | State::Asked { .. } | State::Absent { .. } => true,
                 State::Owed { .. } | State::Filled { .. } | State::Left { .. } => false,
-                State::Held { of, .. } | State::Failed { of, .. } => !self.stands(of, store),
+                State::Held { of, .. } | State::Failed { of, .. } => !self.stands(&of.owner, store),
+                State::Cleared { of, .. } => match *of {},
             }
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn refused(&self, store: &EmbeddedStore) -> bool {
-        matches!(&self.state, State::Failed { of, seedless: None } if self.stands(of, store))
+        matches!(&self.state, State::Failed { of, why: Broken::Refused } if self.stands(&of.owner, store))
     }
 
     /// docs/spec/sync/peers.yaml, Unseated
     pub(crate) fn unseats(&self, store: &EmbeddedStore) -> bool {
-        matches!(&self.state, State::Failed { of, .. } if self.stands(of, store))
+        matches!(&self.state, State::Failed { of, .. } if self.stands(&of.owner, store))
     }
 
     /// docs/spec/sync/sealer.yaml, Stood
@@ -681,8 +744,8 @@ impl Slot {
         match &self.state {
             State::Failed {
                 of,
-                seedless: Some(failure),
-            } if self.stands(of, store) => Some(failure),
+                why: Broken::Seedless(failure),
+            } if self.stands(&of.owner, store) => Some(failure),
             _ => None,
         }
     }
@@ -694,7 +757,7 @@ impl Slot {
             && !matches!(self.state, State::Failed { .. })
     }
 
-    fn hold(&mut self, owner: Owner, seed: Seed, outbox: &mut Outbox) {
+    fn hold(&mut self, owner: Slotted, seed: Seed, outbox: &mut Outbox) {
         let published = match Device::new(seed.bytes()) {
             Ok(device) => {
                 let mut out = value::Writer::new();
@@ -710,14 +773,14 @@ impl Slot {
             }
         };
         let public = seed.key();
-        let proof = Box::new(seed.listed(&owner.key));
+        let proof = Box::new(seed.listed(&owner.owner.key));
         self.state = State::Held {
             value: Seated {
                 seed,
                 public,
                 proof,
                 published,
-                unmarked: Some(owner.count),
+                unmarked: Some(owner.owner.count),
             },
             of: owner,
         };
@@ -727,26 +790,26 @@ impl Slot {
     pub(crate) fn listed(&self) -> Option<Listed<'_>> {
         match &self.state {
             State::Held { of, value } if self.told == Some(value.public) => {
-                Some((&of.key, &value.public, &value.proof, &value.published))
+                Some((&of.owner.key, &value.public, &value.proof, &value.published))
             }
             _ => None,
         }
     }
 
-    fn fail(&mut self, owner: Owner, failure: Failure, outbox: &mut Outbox) {
+    fn fail(&mut self, owner: Slotted, failure: Failure, outbox: &mut Outbox) {
         trace(failure, outbox);
         self.state = State::Failed {
             of: owner,
-            seedless: None,
+            why: Broken::Refused,
         };
     }
 
     /// docs/spec/sync/sealer.yaml, Stood
-    fn barren(&mut self, owner: Owner, failure: Failure, outbox: &mut Outbox) {
+    fn barren(&mut self, owner: Slotted, failure: Failure, outbox: &mut Outbox) {
         trace(failure.clone(), outbox);
         self.state = State::Failed {
             of: owner,
-            seedless: Some(failure),
+            why: Broken::Seedless(failure),
         };
     }
 }
