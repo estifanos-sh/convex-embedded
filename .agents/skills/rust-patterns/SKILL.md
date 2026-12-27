@@ -214,6 +214,39 @@ first-class cost.
   stands over safe code (**enforced**: `undocumented_unsafe_blocks`, `unnecessary_safety_comment`,
   `unnecessary_safety_doc`).
 
+## 9. Rebuild a section from its types
+
+A rebuilt section is written fresh from three types, its state, its input and its effect
+(`docs/engineering/shape.yaml`, Machines and Boundary), before any function body. What an old
+branch or loop was for decides what replaces it:
+
+| Old code                                         | Write                                                          |
+| ------------------------------------------------ | -------------------------------------------------------------- |
+| An `if` on a flag or an `Option` beside a state  | A variant that holds the data, so the other case has no value  |
+| The same check in two layers                     | One decoder at the entry, returning a type only it can build   |
+| A guard before a call that is valid in one state | A method on the value only that state holds                    |
+| An `if` ladder over kinds                        | One `match` at the entry, or data in a table the kinds index   |
+| `if let` and an early return around an absence   | `let .. else` once, or `?` on an `Option` or `Result`          |
+| A loop copying one layer's items into another's  | One owner of the items; the other layer borrows them           |
+| A loop finding an item by its key                | The map, or the sorted slice's `binary_search_by`, that has it |
+| A loop inside a loop over two collections        | One pass over both in the same order, or one index             |
+| A loop that folds, sums or searches              | `try_fold`, `sum`, `any`, `position`, `extend`, `chunk_by`     |
+
+The last row reads better but does the same work, so it is not a branch or loop removed. Prefer the
+rows above it. Where an article below encodes states as type parameters, use an `enum` (Defaults).
+
+Read these before writing the types, and name in the report the ones the design used:
+
+- [Rust API Guidelines, checklist](https://rust-lang.github.io/api-guidelines/checklist.html): what
+  is public, and how it is named and typed.
+- [Pretty State Machine Patterns in Rust](https://hoverbear.org/2016/10/12/rust-state-machine-pattern/)
+  and [Compile-Time Invariants in Rust](https://corrode.dev/blog/compile-time-invariants/).
+- [Make Illegal States Unrepresentable](https://corrode.dev/blog/illegal-state/) and
+  [Parse, don't validate](https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/).
+- The [idiomatic Rust list](https://github.com/mre/idiomatic-rust), for anything else.
+- The Book, the Reference and the standard library, offline: `rustup component add rust-docs`, then
+  `rustup doc --path`. Look for a standard method before writing a helper.
+
 ## Review checklist
 
 1. Does a new view reach the store only through `Txn`, composed as `noun().noun().verb()`?
@@ -230,3 +263,5 @@ first-class cost.
 7. Any `#[allow]`, or an `#[expect]` without a `reason`?
 8. Does the change move behaviour `docs/spec` states, and does the TypeScript port
    (`packages/embedded/src/sequence`) change with `crates/sequence`?
+9. In a rebuilt section, are state, input and effect three types, is each fact checked once, and are
+   loops and decision points both fewer than in the code it replaces?
