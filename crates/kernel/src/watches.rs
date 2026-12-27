@@ -647,9 +647,13 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched, Reopened
-    pub(crate) fn follow(&mut self, ended: &Self) {
+    pub(crate) fn follow(&mut self, ended: &mut Self, emptied: bool) {
         self.version = ended.version;
         self.directory.clone_from(&ended.directory);
+        if !emptied {
+            self.unreleased = std::mem::take(&mut ended.unreleased);
+            self.parked = std::mem::take(&mut ended.parked);
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted

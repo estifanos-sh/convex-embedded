@@ -43,7 +43,7 @@ impl Core {
         fresh.sealer.unload();
         self.host.out.refenced(fresh.store.fences());
         fresh.peers.follow(&mut ended.peers, &mut self.host.out);
-        fresh.watches.follow(&ended.watches);
+        fresh.watches.follow(&mut ended.watches, emptied);
         fresh.replication.follow(&ended.replication);
         std::mem::swap(&mut fresh.client, &mut ended.client);
         fresh.store.session().follow(ended.store.session().open());
