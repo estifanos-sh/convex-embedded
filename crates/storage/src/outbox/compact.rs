@@ -1,6 +1,7 @@
 //! docs/spec/storage/outbox.md, Compact
 
 use super::Behind;
+use super::Count;
 use super::Durability;
 use super::FRAMES;
 use super::Looked;
@@ -127,8 +128,7 @@ pub(crate) struct Region {
     next: Next,
     pace: Pace,
     /// docs/spec/storage/outbox.md, Compact
-    #[cfg(feature = "counters")]
-    late: u64,
+    late: Count,
 }
 
 /// docs/spec/storage/outbox.md, Compact
@@ -236,7 +236,6 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Compact
     pub(super) fn region_begin(&mut self) -> Result<(), StorageError> {
-        #[cfg(feature = "counters")]
         let read = self
             .index
             .rows
@@ -312,19 +311,16 @@ impl Outbox {
             zeroed: 0,
             next: Next::Store,
             pace,
-            #[cfg(feature = "counters")]
-            late: 0,
+            late: Count::default(),
         });
         self.index.rows.hold();
-        #[cfg(feature = "counters")]
-        {
-            self.tally.begun += self
-                .index
+        self.probe.begun(
+            self.index
                 .rows
                 .rows()
                 .map_or_default(|rows| rows.read.get())
-                - read;
-        }
+                - read,
+        );
         let file = Arc::clone(&self.files[1 - self.current]);
         if let Err(error) = file.truncate(0) {
             return Err(self.unlaid(&region, io(error)));
@@ -553,10 +549,7 @@ impl Outbox {
                 spent += self.region_base(region, writer, held, here, base)?;
             }
         }
-        #[cfg(feature = "counters")]
-        {
-            region.late += u64::from(call.spot.at >= region.from);
-        }
+        region.late.add(u64::from(call.spot.at >= region.from));
         let body = Self::call_body(here, self.index.bound(&call.identity), call)?;
         let spot = writer.record(CODED, &body)?;
         region
@@ -691,10 +684,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Compact
     fn switch(&mut self, region: Region, (length, sum): (u64, u32)) {
-        #[cfg(feature = "counters")]
-        {
-            self.tally.late += region.late;
-        }
+        self.probe.late(region.late.get());
         let Region {
             mut index,
             moved,

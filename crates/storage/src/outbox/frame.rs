@@ -153,46 +153,6 @@ impl Frame {
     }
 
     /// docs/spec/storage/outbox.md, Coded
-    #[cfg(feature = "counters")]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a call's record is its parts, laid once"
-    )]
-    pub fn call(
-        id: String,
-        identity: String,
-        path: &str,
-        args: &Value,
-        inserts: &[(String, String)],
-        images: &[Image],
-        receipt: Option<&Receipt>,
-        claim: Claim,
-    ) -> Self {
-        let outcome = match receipt {
-            Some(receipt) => Outcome::Answered(receipt.clone(), claim),
-            None => Outcome::Run(claim),
-        };
-        let images: Vec<Cow<'_, Image>> = images.iter().map(Cow::Borrowed).collect();
-        let inserts: Vec<(&str, &str)> = inserts
-            .iter()
-            .map(|(table, row)| (table.as_str(), row.as_str()))
-            .collect();
-        Self::patched(
-            id,
-            identity,
-            path,
-            args,
-            &inserts,
-            &images,
-            &[],
-            &[],
-            &Allocated::default(),
-            &Seals::default(),
-            &outcome,
-        )
-    }
-
-    /// docs/spec/storage/outbox.md, Coded
     #[expect(
         clippy::too_many_arguments,
         reason = "a call's record is its parts, laid once"

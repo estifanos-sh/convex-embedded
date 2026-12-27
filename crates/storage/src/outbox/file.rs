@@ -5,6 +5,7 @@ use super::VERSION;
 use super::frame::Frame;
 use super::io;
 use super::oversized;
+use super::probe;
 use super::record::Kept;
 use super::record::Plain;
 use super::record::RECORD;
@@ -31,10 +32,6 @@ pub const HEAD: usize = 4 + NONCE;
 /// docs/spec/storage/outbox.md, Frame
 pub const AROUND: usize = HEAD + TAG;
 /// docs/spec/storage/maintenance.md, Growth
-#[cfg_attr(
-    not(feature = "counters"),
-    expect(unreachable_pub, reason = "the bench alone reads it")
-)]
 pub const RESERVE: usize = 64 * 1024;
 /// docs/spec/storage/outbox.md, Append
 pub(super) const PIECE: usize = 64 * 1024;
@@ -316,16 +313,6 @@ pub enum Held {
     Second,
 }
 
-#[cfg(feature = "counters")]
-impl Headed {
-    pub fn header(self) -> Option<Header> {
-        match self {
-            Self::Holds(header, _) => Some(header),
-            Self::Absent | Self::Unread | Self::Other => None,
-        }
-    }
-}
-
 pub struct Reader {
     pub(super) file: Arc<dyn lsm::File>,
     pub(super) form: Seal,
@@ -549,11 +536,7 @@ impl<'f> Pieces<'f> {
         while !bytes.is_empty() {
             let (take, rest) = bytes.split_at((PIECE - self.buffer.len()).min(bytes.len()));
             let from = self.buffer.len();
-            #[cfg(feature = "counters")]
-            {
-                let _growth = crate::Phase::enter("outbox piece buffer growth");
-                self.buffer.reserve(take.len());
-            }
+            probe::grown(&mut self.buffer, take.len());
             self.buffer.extend_from_slice(take);
             work(&mut self.buffer[from..]);
             bytes = rest;

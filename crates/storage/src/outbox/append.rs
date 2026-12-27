@@ -2,22 +2,14 @@
 
 use super::Carry;
 use super::Durability;
-#[cfg(feature = "counters")]
-use super::Fault;
 use super::Handoff;
 use super::Other;
 use super::Outbox;
+use super::Probe;
 use super::Renew;
 use super::Shelf;
-#[cfg(feature = "counters")]
-use super::Tear;
-#[cfg(feature = "counters")]
-use super::anatomy::Journal;
 use super::base::UNNAMED;
-use super::base::naming;
 use super::file::Batched;
-#[cfg(feature = "counters")]
-use super::file::HEAD;
 use super::file::Lay;
 use super::file::Piece;
 use super::file::Place;
@@ -33,6 +25,7 @@ use super::io;
 use super::item::ItemRecord;
 use super::lost;
 use super::oversized;
+use super::probe;
 use super::record::BASED;
 use super::record::BATCH;
 use super::record::BOUND;
@@ -244,13 +237,10 @@ impl Outbox {
         } else if naming.is_none() {
             self.tidy()?;
         }
-        #[cfg(feature = "counters")]
-        if self.fault == Fault::Unstaged {
-            self.fault = Fault::Sound;
+        if self.probe.unstaged() {
             return Err(indeterminate());
         }
-        #[cfg(feature = "counters")]
-        let stage = crate::Phase::enter("outbox stage");
+        let stage = probe::Phase::enter("outbox stage");
         let mut staged = Self::staging(
             naming.as_ref(),
             frames,
@@ -269,7 +259,6 @@ impl Outbox {
             staged.piece(Piece::Fixed(marks));
             staged.piece(Piece::Bytes(batch.packed));
         }
-        #[cfg(feature = "counters")]
         drop(stage);
         let file = Arc::clone(&self.files[self.current]);
         let mut writer = Writer::new(
@@ -279,28 +268,22 @@ impl Outbox {
         );
         writer.pieces.buffer = std::mem::take(&mut self.piece);
         let first = writer.end();
-        #[cfg(feature = "counters")]
-        let lay = crate::Phase::enter("outbox lay");
+        let lay = probe::Phase::enter("outbox lay");
         let laid = match staged.lay(&mut writer) {
             Ok(laid) => laid,
             Err(error) => return Err(self.withdraw(writer.end(), error)),
         };
-        #[cfg(feature = "counters")]
         drop(lay);
-        #[cfg(feature = "counters")]
-        let flush = crate::Phase::enter("outbox flush");
+        let flush = probe::Phase::enter("outbox flush");
         let laid = match writer.flush().map(|()| laid) {
             Ok(laid) => laid,
             Err(error) => return Err(self.withdraw(writer.end(), error)),
         };
-        #[cfg(feature = "counters")]
-        if matches!(self.fault, Fault::Uncut(_)) {
+        if self.probe.uncut() {
             return Err(self.withdraw(writer.end(), indeterminate()));
         }
-        #[cfg(feature = "counters")]
         drop(flush);
-        #[cfg(feature = "counters")]
-        let _index = crate::Phase::enter("outbox index");
+        let _index = probe::Phase::enter("outbox index");
         let end = writer.end();
         self.piece = std::mem::take(&mut writer.pieces.buffer);
         lsm::keep(&mut self.piece);
@@ -324,10 +307,7 @@ impl Outbox {
     fn take_laid(&mut self, laid: &Lay<'_>) -> Result<(), StorageError> {
         for &(from, size, taken) in &laid.records {
             self.index.taken(taken, laid.spot((from, size)))?;
-            #[cfg(feature = "counters")]
-            if let Journal::On(changed) = &mut self.journal {
-                changed.take(taken);
-            }
+            self.probe.taken(taken);
         }
         Ok(())
     }
@@ -341,7 +321,6 @@ impl Outbox {
 
     pub(super) fn named(&mut self) {
         self.naming = None;
-        self.named = 0;
         self.copied = self.copied.laid(&self.index.kept);
         for shelf in &mut self.retire {
             if *shelf == Shelf::Unnamed || !self.index.kept.any() {
@@ -360,19 +339,7 @@ impl Outbox {
     pub(super) fn withdraw(&mut self, to: u64, error: StorageError) -> StorageError {
         let zeros = to.min(self.held).saturating_sub(self.end);
         let file = self.files[self.current].as_ref();
-        #[cfg(feature = "counters")]
-        if let Fault::Uncut(tear) = std::mem::take(&mut self.fault) {
-            match tear {
-                Tear::Whole => {}
-                Tear::Lost => drop(zero(file, self.end, to.saturating_sub(self.end))),
-                Tear::Rots => {
-                    let at = self.end + HEAD as u64;
-                    let mut byte = [0];
-                    if at < to && file.read(at, &mut byte).is_ok() {
-                        drop(file.write(at, &[!byte[0]]));
-                    }
-                }
-            }
+        if self.probe.tear(file, self.end, to) {
             return self.unsured(self.end, to);
         }
         let cut = file
@@ -390,10 +357,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Order
     pub(crate) fn retract(&mut self, from: u64) -> Result<(), StorageError> {
-        #[cfg(feature = "counters")]
-        {
-            self.journal = Journal::Off;
-        }
+        self.probe.unwatch();
         let file = self.files[self.current].as_ref();
         zero(file, from, self.end.saturating_sub(from))
             .and_then(|()| file.sync())
@@ -433,7 +397,7 @@ impl Outbox {
                         .get(call)
                         .is_some_and(|frame| call < at || !matches!(frame, Frame::Call { .. }))
                     {
-                        naming();
+                        Probe::naming();
                         call += 1;
                     }
                     let next = match frames.get(call) {

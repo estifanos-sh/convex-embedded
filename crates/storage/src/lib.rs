@@ -23,8 +23,14 @@ mod objects;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
 #[cfg(feature = "counters")]
+#[expect(
+    clippy::must_use_candidate,
+    clippy::should_implement_trait,
+    reason = "docs/engineering/shape.yaml, Types"
+)]
 pub mod outbox;
 #[cfg(not(feature = "counters"))]
+#[expect(unreachable_pub, reason = "docs/engineering/shape.yaml, Types")]
 mod outbox;
 mod owed;
 pub mod query;
@@ -60,10 +66,6 @@ pub use outbox::{
 };
 pub use owed::Owed;
 pub use store::keyrings::{handles, stored};
-/// docs/spec/storage/outbox.md, Restored
-#[cfg(feature = "counters")]
-pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Walked
 #[cfg(feature = "counters")]
 pub static PAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

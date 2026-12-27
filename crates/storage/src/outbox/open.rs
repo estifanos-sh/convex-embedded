@@ -5,20 +5,15 @@ use super::Carry;
 use super::Copied;
 use super::Durability;
 use super::FRAMES;
-#[cfg(feature = "counters")]
-use super::Fault;
 use super::Handoff;
 use super::Other;
 use super::Outbox;
+use super::Probe;
 use super::Reach;
 use super::Renew;
 use super::Shelf;
 use super::Stash;
-#[cfg(feature = "counters")]
-use super::Tally;
 use super::aborted;
-#[cfg(feature = "counters")]
-use super::anatomy::Journal;
 use super::compact::Compaction;
 use super::compact::Pace;
 use super::compact::Reread;
@@ -214,7 +209,6 @@ impl Outbox {
             filled,
             stash: Stash::Idle,
             naming: None,
-            named: 0,
             retire: [Shelf::Live; 2],
             behind: Behind::Gone,
             compaction: Compaction::Idle,
@@ -226,8 +220,6 @@ impl Outbox {
             still: Weak::new(),
             carry: Carry::Idle,
             other: Other::Plain,
-            #[cfg(feature = "counters")]
-            journal: Journal::Off,
             renew: Renew::Nothing,
             floor,
             region: (0, lsm::Accumulator::new().finish()),
@@ -238,12 +230,7 @@ impl Outbox {
             records: Vec::new(),
             scanned: Reach::default(),
             unsure: None,
-            #[cfg(feature = "counters")]
-            fault: Fault::Sound,
-            #[cfg(feature = "counters")]
-            sought: std::cell::Cell::new(0),
-            #[cfg(feature = "counters")]
-            tally: Tally::default(),
+            probe: Probe::default(),
         }
     }
 
@@ -493,8 +480,7 @@ impl Outbox {
         self.index
             .passed
             .binary_search_by_key(&at, |&(rot, _)| {
-                #[cfg(feature = "counters")]
-                self.sought.set(self.sought.get() + 1);
+                self.probe.sought();
                 rot
             })
             .is_ok()

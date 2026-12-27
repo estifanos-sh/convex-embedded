@@ -40,11 +40,6 @@ impl Outbox {
         self.naming.is_some()
     }
 
-    #[cfg(feature = "counters")]
-    pub(crate) const fn naming_restored(&self) -> usize {
-        self.named
-    }
-
     /// docs/spec/storage/outbox.md, Damaged
     pub(super) fn rewritten(
         mut items: Items,
@@ -364,7 +359,6 @@ impl Outbox {
                 runs.push(run);
             }
         }
-        self.named += restored.len();
         self.naming = Some(Kept {
             file: kept.file,
             runs,

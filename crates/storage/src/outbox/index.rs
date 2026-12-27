@@ -1,5 +1,6 @@
 //! docs/spec/storage/outbox.md, Index
 
+use super::Count;
 use super::Looked;
 use super::base::Based;
 use super::file::RESERVE;
@@ -70,8 +71,7 @@ pub struct Rows {
     /// docs/spec/storage/outbox.md, Compact
     pub(super) saved: Option<Saved>,
     /// docs/spec/storage/outbox.md, Compact
-    #[cfg(feature = "counters")]
-    pub(super) read: std::cell::Cell<u64>,
+    pub(super) read: Count,
 }
 
 /// docs/spec/storage/outbox.md, Compact
@@ -112,8 +112,7 @@ impl Rows {
 
     /// docs/spec/storage/outbox.md, Compact
     pub(super) fn began(&self, base: usize) -> Option<Began> {
-        #[cfg(feature = "counters")]
-        self.read.set(self.read.get() + 1);
+        self.read.add(1);
         let saved = self.saved.as_ref().filter(|saved| base < saved.stood)?;
         saved
             .bases

@@ -1,22 +1,5 @@
 //! docs/spec/storage/outbox.md, Frozen, Key, Batch, Version
 //! docs/spec/sync/upgrade.yaml, Carried
-#![cfg_attr(
-    not(feature = "counters"),
-    expect(
-        unreachable_pub,
-        reason = "the bench's probes reach these through `counters`"
-    )
-)]
-#![cfg_attr(
-    feature = "counters",
-    expect(
-        clippy::must_use_candidate,
-        clippy::should_implement_trait,
-        reason = "the probes' hooks, public only with `counters`"
-    )
-)]
-
-mod anatomy;
 mod append;
 mod base;
 mod calls;
@@ -28,6 +11,11 @@ mod item;
 mod items;
 mod kept;
 mod open;
+#[cfg(feature = "counters")]
+mod probe;
+#[cfg(not(feature = "counters"))]
+#[path = "shipped.rs"]
+mod probe;
 mod read;
 mod record;
 mod rejoin;
@@ -39,47 +27,15 @@ pub use crate::types::Claim;
 pub use crate::types::SealEntry;
 pub use crate::types::Seals;
 pub use crate::types::Secret;
-#[cfg(feature = "counters")]
-pub use anatomy::Anatomy;
-#[cfg(feature = "counters")]
-pub use anatomy::Changed;
-#[cfg(feature = "counters")]
-use anatomy::Journal;
-#[cfg(feature = "counters")]
-pub use anatomy::Queued;
-#[cfg(feature = "counters")]
-pub use base::NAMING;
 pub use calls::LAID;
 pub use calls::marks;
 pub use calls::names;
 pub use calls::typed;
 pub(crate) use compact::Compaction;
-#[cfg(feature = "counters")]
-pub use file::AROUND;
 pub use file::COPY;
-#[cfg(feature = "counters")]
-pub use file::HEAD;
-#[cfg(feature = "counters")]
-pub use file::HEADER;
-#[cfg(feature = "counters")]
-pub use file::Headed;
-#[cfg(feature = "counters")]
-pub use file::Header;
-#[cfg(feature = "counters")]
-pub use file::Held;
-#[cfg(feature = "counters")]
-pub use file::Laid;
 use file::Piece;
-#[cfg(feature = "counters")]
-pub use file::Place;
 pub use file::RESERVE;
-#[cfg(feature = "counters")]
-pub use file::Reader;
-#[cfg(feature = "counters")]
-pub use file::SEALED_HEADER;
 use file::SHUT_HEADER;
-#[cfg(feature = "counters")]
-pub use file::Seal;
 use file::Shut;
 use file::Taken;
 pub use frame::Allocated;
@@ -103,10 +59,15 @@ pub(crate) use item::kept_rooms;
 pub(crate) use items::At;
 pub use items::Items;
 pub use kept::Restored;
+use probe::Count;
+use probe::Probe;
+#[cfg(feature = "counters")]
+pub use probe::*;
 pub use record::Kept;
 pub use record::Receipt;
 pub use record::Run;
 use rejoin::Rejoin;
+pub(crate) use sync::HandedBack;
 
 use crate::error::StorageError;
 use lsm::Cipher;
@@ -117,10 +78,6 @@ use std::sync::Weak;
 const VERSION: u8 = 31;
 pub(crate) const MAGIC: &[u8; 8] = b"CEOUTBOX";
 /// docs/spec/storage/outbox.md, Version
-#[cfg_attr(
-    not(feature = "counters"),
-    expect(unreachable_pub, reason = "the bench alone reads it")
-)]
 pub const FRAMES: usize = COPY + SHUT_HEADER;
 
 #[cold]
@@ -232,24 +189,23 @@ fn aborted(error: StorageError) -> StorageError {
 
 /// docs/spec/storage/outbox.md, Files
 pub struct Outbox {
-    pub files: [Arc<dyn lsm::File>; 2],
-    pub shelves: [Arc<dyn lsm::File>; 2],
-    pub cipher: Arc<Cipher>,
+    files: [Arc<dyn lsm::File>; 2],
+    shelves: [Arc<dyn lsm::File>; 2],
+    cipher: Arc<Cipher>,
     /// docs/spec/storage/outbox.md, Version
     id: [u8; 16],
-    pub current: usize,
-    pub epoch: u64,
-    pub end: u64,
+    current: usize,
+    epoch: u64,
+    end: u64,
     /// docs/spec/storage/lifecycle.yaml, Shut
     shut: Shut,
     /// docs/spec/storage/outbox.md, Reserve
-    pub held: u64,
-    pub index: Index,
-    pub filled: [u64; 2],
+    held: u64,
+    index: Index,
+    filled: [u64; 2],
     /// docs/spec/storage/outbox.md, Kept
     stash: Stash,
-    pub naming: Option<Kept>,
-    named: usize,
+    naming: Option<Kept>,
     /// docs/spec/storage/outbox.md, Compact
     retire: [Shelf; 2],
     /// docs/spec/storage/outbox.md, Compact
@@ -259,12 +215,9 @@ pub struct Outbox {
     /// docs/spec/storage/outbox.md, Synced
     durability: Durability,
     /// docs/spec/storage/durability.md, Asked
-    pub fencing: Handoff,
+    fencing: Handoff,
     /// docs/spec/storage/maintenance.md, Ordered
     started: u64,
-    /// docs/spec/storage/outbox.md, Live
-    #[cfg(feature = "counters")]
-    journal: Journal,
     /// docs/spec/storage/end.md, Sync
     synced: u64,
     /// docs/spec/storage/outbox.md, Compact
@@ -290,23 +243,8 @@ pub struct Outbox {
     scanned: Reach,
     /// docs/spec/storage/end.md, Sync
     unsure: Option<Unsure>,
-    /// docs/spec/storage/end.md, Sync
-    #[cfg(feature = "counters")]
-    fault: Fault,
-    /// docs/spec/storage/outbox.md, Rot
-    #[cfg(feature = "counters")]
-    sought: std::cell::Cell<u64>,
-    /// docs/spec/storage/outbox.md, Compact
-    #[cfg(feature = "counters")]
-    tally: Tally,
-}
-
-/// docs/spec/storage/outbox.md, Compact
-#[cfg(feature = "counters")]
-#[derive(Clone, Copy, Default)]
-pub struct Tally {
-    pub begun: u64,
-    pub late: u64,
+    /// docs/spec/storage/end.md, Sync; docs/spec/storage/outbox.md, Live
+    probe: Probe,
 }
 
 /// docs/spec/storage/end.md, Sync
@@ -331,36 +269,6 @@ pub enum Survived {
     Whole,
     Lost,
     Mixed,
-}
-
-/// docs/spec/storage/end.md, Sync
-#[cfg(feature = "counters")]
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub enum Fault {
-    #[default]
-    Sound,
-    Fails,
-    Loses,
-    Keeps,
-    /// docs/spec/storage/outbox.md, Rot
-    Rots,
-    Met {
-        kept: bool,
-        lost: bool,
-    },
-    /// docs/spec/storage/outbox.md, Withdrawn
-    Uncut(Tear),
-    /// docs/spec/storage/outbox.md, Withdrawn
-    Unstaged,
-}
-
-/// docs/spec/storage/outbox.md, Withdrawn, Rot
-#[cfg(feature = "counters")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Tear {
-    Whole,
-    Lost,
-    Rots,
 }
 
 /// docs/spec/storage/outbox.md, Restored
@@ -596,7 +504,7 @@ impl Durability {
 }
 
 /// docs/spec/storage/durability.md, Asked
-pub enum Handoff {
+enum Handoff {
     Idle,
     Asked,
     Handed {

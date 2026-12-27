@@ -37,19 +37,6 @@ pub(super) fn partition<'a>(
 pub(super) const UNNAMED: [u8; 1] = [0];
 
 /// docs/spec/storage/outbox.md, Base
-#[cfg(feature = "counters")]
-pub static NAMING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// docs/spec/storage/outbox.md, Base
-#[cfg(feature = "counters")]
-pub(super) fn naming() {
-    NAMING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[cfg(not(feature = "counters"))]
-pub(super) const fn naming() {}
-
-/// docs/spec/storage/outbox.md, Base
 pub(super) struct Based {
     identity: String,
     table: String,

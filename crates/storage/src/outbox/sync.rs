@@ -3,10 +3,6 @@
 use super::Behind;
 use super::Copied;
 use super::Durability;
-#[cfg(feature = "counters")]
-use super::FRAMES;
-#[cfg(feature = "counters")]
-use super::Fault;
 use super::Handoff;
 use super::Other;
 use super::Outbox;
@@ -14,96 +10,88 @@ use super::Reach;
 use super::Shelf;
 use super::Stash;
 use super::Survived;
-#[cfg(feature = "counters")]
-use super::Tally;
 use super::Unsure;
-#[cfg(feature = "counters")]
-use super::anatomy::Anatomy;
-#[cfg(feature = "counters")]
-use super::anatomy::Changed;
-#[cfg(feature = "counters")]
-use super::anatomy::Journal;
 use super::compact::Compaction;
-#[cfg(feature = "counters")]
-use super::file::AROUND;
-#[cfg(feature = "counters")]
-use super::file::HEAD;
 use super::file::Place;
-#[cfg(feature = "counters")]
-use super::file::Reader;
 use super::file::Seal;
-#[cfg(feature = "counters")]
-use super::file::zero;
 use super::frame::Frame;
-#[cfg(feature = "counters")]
-use super::frame::uncoded;
 use super::indeterminate;
-#[cfg(feature = "counters")]
-use super::io;
 use super::item::ItemRecord;
-#[cfg(feature = "counters")]
-use super::record::CODED;
 use super::record::Kept;
-#[cfg(feature = "counters")]
-use super::record::RECORD;
-#[cfg(feature = "counters")]
-use super::unreadable;
 use crate::error::StorageError;
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+
+type Done = Arc<OnceLock<Result<(), lsm::Error>>>;
+
+/// docs/spec/storage/durability.md, Asked
+pub(crate) struct HandedBack {
+    pub(crate) number: u64,
+    pub(crate) epoch: u64,
+    pub(crate) end: u64,
+    pub(crate) synced: Result<(), lsm::Error>,
+    pub(crate) again: bool,
+}
 
 impl Outbox {
-    /// docs/spec/storage/end.md, Sync
-    #[cfg(feature = "counters")]
-    pub const fn fail(&mut self, fault: Fault) {
-        self.fault = fault;
+    /// docs/spec/storage/durability.md, Asked
+    pub(crate) const fn asked(&self) -> bool {
+        matches!(self.fencing, Handoff::Asked)
     }
 
-    /// docs/spec/storage/end.md, Sync
-    #[cfg(feature = "counters")]
-    pub(crate) const fn fault(&self) -> Fault {
-        self.fault
+    /// docs/spec/storage/durability.md, Asked
+    pub(crate) fn ask(&mut self) {
+        match &mut self.fencing {
+            Handoff::Idle => self.fencing = Handoff::Asked,
+            Handoff::Handed { again, .. } => *again = true,
+            Handoff::Asked => {}
+        }
     }
 
-    #[cfg(feature = "counters")]
-    fn faulted(&mut self) -> Result<(), StorageError> {
-        if !matches!(
-            self.fault,
-            Fault::Fails | Fault::Loses | Fault::Keeps | Fault::Rots
-        ) {
-            return Ok(());
+    /// docs/spec/storage/durability.md, Asked
+    pub(crate) fn hand(&mut self, begun: &AtomicU64) -> Option<(Arc<dyn lsm::File>, Done)> {
+        if !self.asked() {
+            return None;
         }
-        let file = self.files[self.current].as_ref();
-        let mut frames = Vec::new();
-        let mut at = self.synced;
-        while at < self.end {
-            frames.push(at);
-            let mut head = [0; 4];
-            file.read(at, &mut head).map_err(io)?;
-            at += u64::from(u32::from_be_bytes(head)) + AROUND as u64;
-        }
-        let wipe = |at: u64| drop(zero(file, at, self.end.saturating_sub(at)));
-        let some = !frames.is_empty();
-        let (kept, lost) = match self.fault {
-            Fault::Loses => {
-                wipe(self.synced);
-                (false, some)
-            }
-            Fault::Keeps => {
-                wipe(frames.get(1).copied().unwrap_or(self.end));
-                (some, frames.len() > 1)
-            }
-            Fault::Rots => {
-                if let Some(&first) = frames.first() {
-                    let mut byte = [0];
-                    file.read(first + HEAD as u64, &mut byte).map_err(io)?;
-                    drop(file.write(first + HEAD as u64, &[byte[0] ^ 0x40]));
-                }
-                (frames.len() > 1, some)
-            }
-            _ => (some, false),
+        let (file, epoch, end) = self.log();
+        let done = Done::default();
+        self.fencing = Handoff::Handed {
+            number: begun.fetch_add(1, Ordering::AcqRel) + 1,
+            epoch,
+            end,
+            done: Arc::clone(&done),
+            again: false,
         };
-        self.fault = Fault::Met { kept, lost };
-        Err(indeterminate())
+        Some((file, done))
+    }
+
+    /// docs/spec/storage/durability.md, Asked
+    pub(crate) fn handed_back(&mut self) -> Option<HandedBack> {
+        let Handoff::Handed {
+            number,
+            epoch,
+            end,
+            done,
+            again,
+        } = &self.fencing
+        else {
+            return None;
+        };
+        let back = HandedBack {
+            number: *number,
+            epoch: *epoch,
+            end: *end,
+            synced: done.get()?.clone(),
+            again: *again,
+        };
+        self.fencing = if back.again {
+            Handoff::Asked
+        } else {
+            Handoff::Idle
+        };
+        Some(back)
     }
 
     /// docs/spec/storage/end.md, Sync
@@ -203,110 +191,11 @@ impl Outbox {
         Ok(frames)
     }
 
-    #[cfg(feature = "counters")]
-    pub fn due(&self) -> bool {
-        self.end > 0 && self.compacting()
-    }
-
-    #[cfg(feature = "counters")]
-    pub fn probe(&mut self, frames: &[Frame]) -> Result<u64, StorageError> {
-        self.append(frames)
-    }
-
-    /// docs/spec/storage/outbox.md, Rot
-    #[cfg(feature = "counters")]
-    pub(crate) fn rot_base(&mut self) -> Result<bool, StorageError> {
-        self.sync()?;
-        let Some(at) = self.rows()?.stood.iter().map(|stood| stood.spot.at).min() else {
-            return Ok(false);
-        };
-        let file = &self.files[self.current];
-        let at = at + HEAD as u64 + 8;
-        let mut byte = [0; 1];
-        file.read(at, &mut byte).map_err(io)?;
-        byte[0] ^= 0x40;
-        file.write(at, &byte).map_err(io)?;
-        file.sync().map_err(io)?;
-        Ok(true)
-    }
-
-    /// docs/spec/storage/outbox.md, Compact
-    #[cfg(feature = "counters")]
-    pub const fn tally(&self) -> Tally {
-        self.tally
-    }
-
-    /// docs/spec/storage/outbox.md, Live
-    #[cfg(feature = "counters")]
-    pub fn counted(&mut self) -> Result<usize, StorageError> {
-        Ok(self
-            .rows()?
-            .stood
-            .iter()
-            .filter(|stood| stood.counted)
-            .count())
-    }
-
-    /// docs/spec/storage/outbox.md, Frame, Records, Coded
-    #[cfg(feature = "counters")]
-    pub(crate) fn anatomy(&mut self) -> Result<Anatomy, StorageError> {
-        self.sync()?;
-        let mut anatomy = Anatomy {
-            file: self.end,
-            live: self.index.live(),
-            dead: self.index.dead,
-            ..Anatomy::default()
-        };
-        let (file, form) = self.here();
-        let mut reader = Reader::new(file, form, FRAMES as u64, self.end);
-        while reader.at() < self.end {
-            let Some(frame) = reader.frame()? else {
-                return Err(unreadable("a frame does not read back"));
-            };
-            let payload = frame.payload();
-            anatomy.frames += 1;
-            anatomy.sealing += frame.length() - payload.len() as u64;
-            let mut at = 0;
-            while let Some(&[kind, a, b, c, d]) = payload.get(at..at + RECORD) {
-                let size = u32::from_be_bytes([a, b, c, d]) as usize;
-                let body = payload
-                    .get(at + RECORD..at + RECORD + size)
-                    .ok_or_else(|| unreadable("a record is cut short"))?;
-                at += RECORD + size;
-                anatomy.heads += RECORD as u64;
-                *anatomy.kinds.entry(kind).or_default() += size as u64;
-                if kind == CODED {
-                    anatomy.calls += 1;
-                    anatomy.coded(body).map_err(|_| uncoded())?;
-                }
-            }
-        }
-        Ok(anatomy)
-    }
-
-    /// docs/spec/storage/outbox.md, Live
-    #[cfg(feature = "counters")]
-    pub(crate) fn watch(&mut self) {
-        self.journal = Journal::On(Changed::default());
-    }
-
-    /// docs/spec/storage/outbox.md, Live
-    #[cfg(feature = "counters")]
-    pub(crate) fn drained(&mut self) -> Option<Changed> {
-        match &mut self.journal {
-            Journal::Off => None,
-            Journal::On(changed) => Some(std::mem::take(changed)),
-        }
-    }
-
     /// docs/spec/storage/outbox.md, Order, Compact
     pub fn sync(&mut self) -> Result<(), StorageError> {
         if self.durability.owes() {
-            let faulted = cfg_select! {
-                feature = "counters" => self.faulted().is_err(),
-                _ => false,
-            };
-            if faulted || self.files[self.current].sync().is_err() {
+            let file = &self.files[self.current];
+            if self.probe.faulted(file.as_ref(), self.synced, self.end) || file.sync().is_err() {
                 return Err(self.unsured(self.synced, self.end));
             }
             (self.started, self.synced) = (self.end, self.end);

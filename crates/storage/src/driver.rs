@@ -22,7 +22,7 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::Keys;
 use crate::keyspace::names::Names;
-use crate::outbox::{Frame, Handoff, Items, Latest, Outbox, Pinned, RESERVE};
+use crate::outbox::{Frame, HandedBack, Items, Latest, Outbox, Pinned, RESERVE};
 
 #[cold]
 #[optimize(size)]
@@ -204,8 +204,6 @@ pub struct Driver {
     due: AtomicU64,
     /// docs/spec/storage/outbox.md, Batch
     pub outbox: Arc<Guarded<Outbox>>,
-    #[cfg(feature = "counters")]
-    unsynced: AtomicBool,
     /// docs/spec/storage/durability.md, Asked
     begun: AtomicU64,
     /// docs/spec/storage/durability.md, Asked
@@ -568,8 +566,6 @@ impl Driver {
             full: AtomicBool::new(false),
             due: AtomicU64::new(0),
             outbox,
-            #[cfg(feature = "counters")]
-            unsynced: AtomicBool::new(false),
             begun: AtomicU64::new(0),
             fences: AtomicU64::new(0),
         })
@@ -686,10 +682,7 @@ impl Driver {
             .read()
             .map_err(|error| self.failed(error))?
             .extent;
-        Ok(extent > 0
-            || self.owed() > 0
-            || self.called()?
-            || matches!(self.outbox.lock().fencing, Handoff::Asked))
+        Ok(extent > 0 || self.owed() > 0 || self.called()? || self.outbox.lock().asked())
     }
 
     /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/maintenance.md, Called, Ordered
@@ -748,8 +741,6 @@ impl Driver {
         self.engine
             .flush(ordered)
             .map_err(|error| self.failed(error))?;
-        #[cfg(feature = "counters")]
-        self.unsynced.store(false, Ordering::Release);
         self.fences.fetch_max(number, Ordering::AcqRel);
         Ok(())
     }
@@ -767,34 +758,14 @@ impl Driver {
     /// docs/spec/storage/durability.md, Asked
     pub fn fence_ask(&self) -> Result<(), StorageError> {
         self.live()?;
-        let mut outbox = self.outbox.lock();
-        match &mut outbox.fencing {
-            Handoff::Idle => outbox.fencing = Handoff::Asked,
-            Handoff::Handed { again, .. } => *again = true,
-            Handoff::Asked => {}
-        }
+        self.outbox.lock().ask();
         Ok(())
     }
 
     /// docs/spec/storage/durability.md, Asked
     pub fn fence_hand(&self) -> Option<Fence> {
-        let mut outbox = self.outbox.lock();
-        if !matches!(outbox.fencing, Handoff::Asked) {
-            return None;
-        }
-        let (file, epoch, end) = outbox.log();
-        let fence = Fence {
-            file,
-            done: Arc::new(OnceLock::new()),
-        };
-        outbox.fencing = Handoff::Handed {
-            number: self.begun.fetch_add(1, Ordering::AcqRel) + 1,
-            epoch,
-            end,
-            done: Arc::clone(&fence.done),
-            again: false,
-        };
-        Some(fence)
+        let (file, done) = self.outbox.lock().hand(&self.begun)?;
+        Some(Fence { file, done })
     }
 
     /// docs/spec/storage/maintenance.md, Fenced
@@ -804,23 +775,16 @@ impl Driver {
 
     /// docs/spec/storage/durability.md, Asked; docs/spec/storage/maintenance.md, Called
     pub fn fence_take(&self) -> Result<bool, StorageError> {
-        let mut outbox = self.outbox.lock();
-        let Handoff::Handed {
+        let Some(HandedBack {
             number,
             epoch,
             end,
-            done,
+            synced,
             again,
-        } = &outbox.fencing
+        }) = self.outbox.lock().handed_back()
         else {
             return Ok(false);
         };
-        let Some(synced) = done.get() else {
-            return Ok(false);
-        };
-        let (number, epoch, end, synced, again) = (*number, *epoch, *end, synced.clone(), *again);
-        outbox.fencing = if again { Handoff::Asked } else { Handoff::Idle };
-        drop(outbox);
         synced.map_err(|error| self.failed(error))?;
         let mut outbox = self.outbox.lock();
         outbox.fence_kept(epoch, end);
@@ -1139,10 +1103,6 @@ impl Driver {
             .commit(self.engine.version().ok(), recorded);
         drop(vectors);
         self.set_up(true);
-        #[cfg(feature = "counters")]
-        if wrote && !self.durable() {
-            self.unsynced.store(true, Ordering::Release);
-        }
         if wrote {
             self.owe();
         }
@@ -1343,8 +1303,6 @@ impl Driver {
     }
 
     fn outbox_write(&self, frames: &[Frame]) -> Result<u64, StorageError> {
-        #[cfg(feature = "counters")]
-        self.ahead();
         let mut outbox = self.outbox.lock();
         let naming = outbox.naming();
         let at = outbox
@@ -1357,14 +1315,6 @@ impl Driver {
             .sync()
             .map(|()| at)
             .map_err(|error| self.outbox_failed(outbox.retract(at).err().unwrap_or(error)))
-    }
-
-    #[cfg(feature = "counters")]
-    fn ahead(&self) {
-        if self.unsynced.load(Ordering::Acquire) {
-            let named = self.outbox.lock().naming_restored();
-            crate::AHEAD.fetch_add(named as u64, Ordering::Relaxed);
-        }
     }
 
     #[cold]

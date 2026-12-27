@@ -1,7 +1,7 @@
 //! docs/spec/storage/outbox.md, Records
 
+use super::Probe;
 use super::base::Based;
-use super::base::naming;
 use super::base::unbased;
 use super::file::AROUND;
 use super::file::HEAD;
@@ -92,7 +92,7 @@ pub(super) fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>,
                 let (id, identity) = Called::head(body)?;
                 // docs/spec/storage/outbox.md, Base
                 for base in std::mem::take(&mut unnamed) {
-                    naming();
+                    Probe::naming();
                     if let Some((
                         Record::Based {
                             identity: named, ..
