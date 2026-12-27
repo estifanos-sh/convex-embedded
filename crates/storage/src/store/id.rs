@@ -6,6 +6,7 @@ use crate::types::{KeptIds, LocalDocumentId, Locus};
 
 use std::collections::hash_map::Entry;
 
+use super::refs::STORAGE;
 use super::remote::{Ids, Resolved};
 
 use super::{
@@ -34,8 +35,18 @@ impl Txn<'_> {
 
     /// docs/spec/sync/pages.yaml, Rewritten
     fn id_renames(&self, mapping: &IdMap) {
-        if (mapping.mapping.hosted()).is_some_and(|hosted| hosted != mapping.local_id) {
-            self.store().printed.lock().clear();
+        let Some(hosted) = mapping.mapping.hosted() else {
+            return;
+        };
+        if hosted == mapping.local_id {
+            return;
+        }
+        let mut printed = self.store().printed.lock();
+        if mapping.table == STORAGE {
+            printed.clear();
+        } else {
+            printed.renamed(hosted);
+            printed.renamed(&mapping.local_id);
         }
     }
 

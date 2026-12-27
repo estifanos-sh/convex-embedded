@@ -13,7 +13,7 @@ use super::{
 use crate::keyspace::documents::Doc;
 use crate::types::{BoundIds, DocWrite, FileMetadata, IdMap, RemoteIdMap, RowKey};
 
-const STORAGE: &str = "_storage";
+pub(super) const STORAGE: &str = "_storage";
 
 pub(super) struct Settled<'a> {
     pub(super) table: &'a str,

@@ -87,7 +87,7 @@ impl Txn<'_> {
             let identity = self.identity_key.read();
             self.driver
                 .keys(&mut |keys| keys.id_mapping_delete(&identity, table, stale_document_id))?;
-            self.store().printed.lock().clear();
+            self.store().printed.lock().renamed(stale_document_id);
         }
         // docs/spec/storage/ids.md, Settled
         let own = if value::Minted::decode(&local_id).is_some() {
