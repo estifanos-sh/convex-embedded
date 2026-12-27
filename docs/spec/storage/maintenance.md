@@ -23,10 +23,9 @@ steps pay it.
 
 ## Locks
 
-Steps run one at a time under the engine's work lock, never the store's, taking the state lock only
-to read what they slice and publish (a freeze past the backlog, a segment a
-synced manifest names, the pinned version), so a commit or a wake waits on a publish at most and a
-read on neither.
+The engine takes no lock: a commit, a wake, a step and a read run one at a time on the store's one
+thread (storage/segments.md, Arc), a step publishing a freeze past the backlog or a segment a synced
+manifest names between them.
 
 ## Backpressure
 

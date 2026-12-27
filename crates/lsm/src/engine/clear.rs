@@ -4,8 +4,7 @@ use crate::Error;
 use crate::maintenance::Stage;
 use crate::segment::Segment;
 use crate::version::Walk;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::rc::Rc;
 
 use super::{Clear, Engine, Frozen, STEP, State, Target, Work};
 
@@ -53,8 +52,8 @@ impl Engine {
             } else {
                 Target::Spans(marked, work)
             });
-            self.clears.fetch_add(1, Ordering::Relaxed);
-            self.marked.fetch_add(u64::from(!whole), Ordering::Relaxed);
+            self.clears.set(self.clears.get() + 1);
+            self.marked.set(self.marked.get() + u64::from(!whole));
         }
         let freezes = Self::clear_freezes(state);
         if freezes && let Clear::Frozen(target) = std::mem::replace(&mut state.clear, Clear::Idle) {
@@ -186,7 +185,7 @@ impl Engine {
     }
 
     /// docs/spec/storage/lsm.yaml, Planned
-    pub(super) fn free(state: &State) -> &[Arc<Segment>] {
+    pub(super) fn free(state: &State) -> &[Rc<Segment>] {
         let start = state.frozen.as_ref().map_or_default(Frozen::taken);
         let end = state
             .merges

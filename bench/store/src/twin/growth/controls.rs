@@ -2,6 +2,7 @@
 //! before a sweep, so a judge that passes one is itself a red.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use lsm::counted::{Counted, SLOTS, SPANS, Slot, Slots, Spans, UNITS};
@@ -200,7 +201,7 @@ fn placed() -> (u64, u64, u64) {
 fn doubled() -> Result<bool, Error> {
     let counted: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), &storage::FILES));
     let io: Arc<dyn Io> = Arc::new(Twice(counted));
-    let reopen = || Engine::open(Arc::clone(&io), CONTROL).map(Arc::new);
+    let reopen = || Engine::open(Arc::clone(&io), CONTROL).map(Rc::new);
     let engine = reopen()?;
     let mut txn = engine.transaction();
     txn.write(b"k", [7; 64]);

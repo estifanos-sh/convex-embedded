@@ -8,8 +8,7 @@ use crate::range::Ranges;
 use crate::segment::{Builder, Lane, Near, Segment};
 use crate::version::{Buffers, Mem, Version};
 use std::ops::{Bound, ControlFlow};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
+use std::rc::Rc;
 
 use super::{Admit, Carried, Clear, Engine, Job, Resume, Run, Slice, State, Target, Work};
 
@@ -74,9 +73,9 @@ impl Engine {
             },
         );
         if let Some(target) = target {
-            self.planned.fetch_add(1, Ordering::Relaxed);
+            self.planned.set(self.planned.get() + 1);
             self.beside
-                .fetch_add(u64::from(state.merges.len() > 1), Ordering::Relaxed);
+                .set(self.beside.get() + u64::from(state.merges.len() > 1));
             state.clear = Clear::Merged(id, target);
         }
         drop(state);
@@ -100,7 +99,7 @@ impl Engine {
     pub(super) fn job(
         &self,
         mem: Option<Mem>,
-        members: Vec<Arc<Segment>>,
+        members: Vec<Rc<Segment>>,
         oldest: bool,
         id: u64,
     ) -> Result<Job, Error> {
@@ -115,8 +114,7 @@ impl Engine {
         }
         let total = mem.as_ref().map_or_default(Mem::work)
             + members.iter().map(|segment| segment.work).sum::<u64>();
-        let scratch =
-            std::mem::take(&mut *self.built.lock().unwrap_or_else(PoisonError::into_inner));
+        let scratch = std::mem::take(&mut *self.built.borrow_mut());
         let builder = match Builder::open(
             self.io.as_ref(),
             &self.name,
@@ -178,7 +176,7 @@ impl Engine {
             state.merges.remove(0);
             if matches!(state.clear, Clear::Merged(merging, _) if merging == id) {
                 state.clear = Clear::Idle;
-                self.published.fetch_add(1, Ordering::Relaxed);
+                self.published.set(self.published.get() + 1);
             }
             self.publish(&mut state);
             Ok(written)
@@ -199,7 +197,7 @@ impl Engine {
     /// docs/spec/storage/maintenance.md, Ordered; docs/spec/storage/segments.md, Clear
     pub(super) fn splice(
         state: &mut State,
-        members: &[Arc<Segment>],
+        members: &[Rc<Segment>],
         segment: Segment,
         cipher: &Cipher,
         spans: bool,
@@ -222,7 +220,7 @@ impl Engine {
         let mut segments = state.segments.to_vec();
         state
             .retired
-            .extend(segments.splice(run, std::iter::once(Arc::new(segment))));
+            .extend(segments.splice(run, std::iter::once(Rc::new(segment))));
         state.segments = segments.into();
         Ok(())
     }
@@ -292,7 +290,7 @@ impl Engine {
                     }
                 }
                 self.deletions
-                    .fetch_add(kept.iter().count() as u64, Ordering::Relaxed);
+                    .set(self.deletions.get() + kept.iter().count() as u64);
                 job.ranges = kept;
             }
             exhausted
@@ -319,7 +317,7 @@ impl Engine {
     }
 
     /// docs/spec/storage/lsm.yaml, Planned
-    pub(super) fn seal(&self, job: Job) -> Result<(usize, Segment, Vec<Arc<Segment>>), Error> {
+    pub(super) fn seal(&self, job: Job) -> Result<(usize, Segment, Vec<Rc<Segment>>), Error> {
         let Job {
             members,
             ranges,
@@ -332,7 +330,7 @@ impl Engine {
             self.carry((builder, &mut carried), &run)
         })?;
         let (segment, scratch) = sealed.finish();
-        *self.built.lock().unwrap_or_else(PoisonError::into_inner) = scratch;
+        *self.built.borrow_mut() = scratch;
         drop(run);
         self.wrote()?;
         Ok((written, segment, members))
@@ -343,7 +341,7 @@ impl Engine {
         &self,
         job: &mut Job,
         members: &[&Segment],
-        older: &[Arc<Segment>],
+        older: &[Rc<Segment>],
         (lower, upper): (Bound<&[u8]>, Bound<&[u8]>),
         slice: &mut Slice,
     ) -> Result<bool, Error> {
@@ -394,7 +392,7 @@ impl Engine {
                 return ControlFlow::Break(());
             }
             if let Some(hidden @ 1..) = hidden {
-                self.deletions.fetch_add(1, Ordering::Relaxed);
+                self.deletions.set(self.deletions.get() + 1);
                 job.builder.hide(hidden);
             }
             slice.written += cost;
@@ -412,8 +410,8 @@ impl Engine {
     /// docs/spec/storage/segments.md, Weight
     pub(super) fn older<'v>(
         version: &'v Version,
-        members: &[Arc<Segment>],
-    ) -> Result<&'v [Arc<Segment>], Error> {
+        members: &[Rc<Segment>],
+    ) -> Result<&'v [Rc<Segment>], Error> {
         let segments = &version.segments[..];
         match members.last() {
             None => Ok(segments),

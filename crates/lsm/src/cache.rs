@@ -1,7 +1,9 @@
+use std::cell::{Cell, RefCell, RefMut};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+#[cfg(feature = "counters")]
+use std::sync::atomic::Ordering;
 
 use crate::engine::Admit;
 use crate::filter::Filter;
@@ -16,26 +18,25 @@ const FILTER: usize = 1 << (usize::BITS - 2);
 /// docs/spec/storage/fields/cost.md, Blocks
 pub(crate) struct Cache {
     budget: usize,
-    state: Mutex<Held>,
+    state: RefCell<Held>,
     /// docs/spec/storage/segments.md, Admission
-    step: Mutex<Option<Step>>,
+    step: RefCell<Option<Step>>,
     /// docs/spec/storage/segments.md, Admission
-    used: Mutex<Use>,
-    hits: AtomicU64,
-    misses: AtomicU64,
+    used: RefCell<Use>,
+    hits: Cell<u64>,
+    misses: Cell<u64>,
     /// docs/spec/storage/reads.md, Counts
-    decoded: AtomicU64,
+    decoded: Cell<u64>,
     /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) reach: u64,
     /// docs/spec/storage/segments.md, Admission
     #[cfg(feature = "counters")]
-    write: AtomicU64,
+    write: Cell<u64>,
 }
 
 /// docs/spec/storage/segments.md, Admission
 struct Step {
-    owner: std::thread::ThreadId,
     units: HashMap<(u64, usize), Unit>,
     bytes: usize,
 }
@@ -271,40 +272,36 @@ impl Cache {
     pub(crate) fn new(budget: usize) -> Self {
         Self {
             budget,
-            state: Mutex::default(),
-            step: Mutex::new(None),
-            used: Mutex::default(),
-            hits: AtomicU64::new(0),
-            misses: AtomicU64::new(0),
-            decoded: AtomicU64::new(0),
+            state: RefCell::default(),
+            step: RefCell::new(None),
+            used: RefCell::default(),
+            hits: Cell::new(0),
+            misses: Cell::new(0),
+            decoded: Cell::new(0),
             #[cfg(feature = "counters")]
             reach: crate::counted::SPANS.cache(),
             #[cfg(feature = "counters")]
-            write: AtomicU64::new(0),
+            write: Cell::new(0),
         }
     }
 
     /// docs/spec/storage/segments.md, Admission
     #[cfg(feature = "counters")]
     pub(crate) fn begun(&self) {
-        self.write
-            .store(crate::counted::SPANS.write(), Ordering::Relaxed);
+        self.write.set(crate::counted::SPANS.write());
     }
 
     /// docs/spec/storage/segments.md, Admission
     #[cfg(feature = "counters")]
     pub(crate) fn ended(&self) {
-        self.write.store(0, Ordering::Relaxed);
+        self.write.set(0);
     }
 
     /// docs/spec/storage/segments.md, Admission
     #[cfg(feature = "counters")]
     fn open_write(&self) -> Option<(u64, u64)> {
-        let write = self.write.load(Ordering::Relaxed);
-        let stepping = self
-            .slot()
-            .as_ref()
-            .is_some_and(|step| step.owner == std::thread::current().id());
+        let write = self.write.get();
+        let stepping = self.slot().is_some();
         (write > 0 && !stepping).then_some((self.reach, write))
     }
 
@@ -333,7 +330,7 @@ impl Cache {
         let Unit::Block(block) = self.find((segment, block), touch)? else {
             return None;
         };
-        self.hits.fetch_add(1, Ordering::Relaxed);
+        self.hits.set(self.hits.get() + 1);
         Some(block)
     }
 
@@ -348,7 +345,7 @@ impl Cache {
             return None;
         };
         if touch {
-            self.hits.fetch_add(1, Ordering::Relaxed);
+            self.hits.set(self.hits.get() + 1);
         }
         Some(part)
     }
@@ -358,13 +355,13 @@ impl Cache {
             return None;
         };
         if touch {
-            self.hits.fetch_add(1, Ordering::Relaxed);
+            self.hits.set(self.hits.get() + 1);
         }
         Some(filter)
     }
 
     fn find(&self, key: (u64, usize), touch: bool) -> Option<Unit> {
-        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.state.borrow_mut();
         let entry = held.entry(key)?;
         let warm = entry.mark == Mark::Hit;
         let unit = entry.unit.share();
@@ -377,41 +374,34 @@ impl Cache {
 
     /// docs/spec/storage/reads.md, Counts
     pub(crate) fn missed(&self) {
-        self.misses.fetch_add(1, Ordering::Relaxed);
+        self.misses.set(self.misses.get() + 1);
     }
 
     /// docs/spec/storage/reads.md, Counts
     pub(crate) fn decoded(&self, entries: usize) {
-        self.decoded.fetch_add(entries as u64, Ordering::Relaxed);
+        self.decoded.set(self.decoded.get() + entries as u64);
     }
 
     /// docs/spec/storage/reads.md, Counts
     pub(crate) fn counts(&self) -> (u64, u64, u64) {
-        (
-            self.hits.load(Ordering::Relaxed),
-            self.misses.load(Ordering::Relaxed),
-            self.decoded.load(Ordering::Relaxed),
-        )
+        (self.hits.get(), self.misses.get(), self.decoded.get())
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
     #[cfg(feature = "counters")]
     pub(crate) fn bytes(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .bytes
+        self.state.borrow_mut().bytes
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn holds(&self, segment: u64) -> bool {
-        let held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.state.borrow_mut();
         held.blocks.contains_key(&segment)
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn hot(&self, segment: u64, block: usize) -> Option<usize> {
-        let held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.state.borrow_mut();
         held.blocks
             .get(&segment)
             .and_then(|blocks| blocks.get(&block))
@@ -459,7 +449,7 @@ impl Cache {
     }
 
     fn insert(&self, key: (u64, usize), unit: Unit, cold: bool, mark: Mark) {
-        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.state.borrow_mut();
         if let Some(entry) = held.entry(key) {
             if mark > entry.mark {
                 held.mark(key, mark);
@@ -503,33 +493,27 @@ impl Cache {
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn hold(&self) -> Hold<'_> {
         *self.slot() = Some(Step {
-            owner: std::thread::current().id(),
             units: HashMap::default(),
             bytes: 0,
         });
         Hold(self)
     }
 
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Step>> {
-        self.step.lock().unwrap_or_else(PoisonError::into_inner)
+    fn slot(&self) -> RefMut<'_, Option<Step>> {
+        self.step.borrow_mut()
     }
 
     /// docs/spec/storage/segments.md, Admission
     fn held(&self, key: (u64, usize)) -> Option<Unit> {
         let step = self.slot();
-        let step = step
-            .as_ref()
-            .filter(|step| step.owner == std::thread::current().id())?;
+        let step = step.as_ref()?;
         step.units.get(&key).map(Unit::share)
     }
 
     /// docs/spec/storage/segments.md, Admission
     fn keep(&self, key: (u64, usize), unit: Unit) {
         let mut step = self.slot();
-        if let Some(step) = step
-            .as_mut()
-            .filter(|step| step.owner == std::thread::current().id())
-        {
+        if let Some(step) = step.as_mut() {
             step.bytes += unit.size();
             #[cfg(feature = "counters")]
             crate::counted::HELD.fetch_max(step.bytes as u64, Ordering::Relaxed);
@@ -575,7 +559,6 @@ impl Cache {
         }
         let step = self.slot();
         step.as_ref()
-            .filter(|step| step.owner == std::thread::current().id())
             .is_some_and(|step| step.units.contains_key(&(segment, block)))
             || self
                 .used()
@@ -583,8 +566,8 @@ impl Cache {
                 .is_some_and(|held| held.contains_key(&(segment, block)))
     }
 
-    fn used(&self) -> std::sync::MutexGuard<'_, Use> {
-        self.used.lock().unwrap_or_else(PoisonError::into_inner)
+    fn used(&self) -> RefMut<'_, Use> {
+        self.used.borrow_mut()
     }
 
     /// docs/spec/storage/segments.md, Admission
@@ -678,12 +661,12 @@ impl Cache {
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn clear(&self) {
-        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = Held::default();
+        *self.state.borrow_mut() = Held::default();
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn delete(&self, segment: u64) {
-        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.state.borrow_mut();
         let numbers: Vec<usize> = held
             .blocks
             .get(&segment)

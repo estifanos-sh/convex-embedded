@@ -1,6 +1,7 @@
 //! docs/spec/storage/lsm.yaml, Versioned
 
 use std::ops::{Bound, ControlFlow};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::Error;
@@ -18,7 +19,7 @@ use crate::staged::{Layer, Staged};
 
 /// docs/spec/storage/segments.md, Sorted
 pub(crate) struct Mem {
-    pub(crate) memtable: Arc<Memtable>,
+    pub(crate) memtable: Rc<Memtable>,
     /// docs/spec/storage/segments.md, Sorted
     pub(crate) sealed: Option<Sealed>,
     pub(crate) sorted: Option<Arc<Sorted>>,
@@ -29,8 +30,8 @@ pub(crate) struct Mem {
 
 /// docs/spec/storage/segments.md, Sorted
 pub(crate) enum Sealed {
-    Drafted(Arc<Memtable>, Notes, Box<Draft>),
-    Held(Arc<Memtable>, Notes),
+    Drafted(Rc<Memtable>, Notes, Box<Draft>),
+    Held(Rc<Memtable>, Notes),
 }
 
 impl Sealed {
@@ -50,10 +51,10 @@ impl Sealed {
 impl Clone for Mem {
     fn clone(&self) -> Self {
         Self {
-            memtable: Arc::clone(&self.memtable),
+            memtable: Rc::clone(&self.memtable),
             sealed: self.sealed.as_ref().map(|sealed| match sealed {
                 Sealed::Drafted(memtable, pierced, _) | Sealed::Held(memtable, pierced) => {
-                    Sealed::Held(Arc::clone(memtable), pierced.clone())
+                    Sealed::Held(Rc::clone(memtable), pierced.clone())
                 }
             }),
             sorted: self.sorted.clone(),
@@ -66,7 +67,7 @@ impl Clone for Mem {
 impl Default for Mem {
     fn default() -> Self {
         Self {
-            memtable: Arc::new(Memtable::default()),
+            memtable: Rc::new(Memtable::default()),
             sealed: None,
             sorted: None,
             ranges: Ranged::default(),
@@ -77,7 +78,7 @@ impl Default for Mem {
 
 /// docs/spec/storage/segments.md, Weight
 pub(crate) fn hidden(
-    older: &[Arc<Segment>],
+    older: &[Rc<Segment>],
     key: &[u8],
     filtered: fn(&[u8]) -> bool,
     held: &mut [Near],
@@ -98,7 +99,7 @@ pub(crate) fn hidden(
 pub(crate) type Nears = Numbered<u64, Near>;
 
 /// docs/spec/storage/segments.md, Sorted
-fn resume(older: &[Arc<Segment>], held: &mut [Near], kept: &mut Nears) {
+fn resume(older: &[Rc<Segment>], held: &mut [Near], kept: &mut Nears) {
     for (segment, near) in older.iter().zip(held) {
         if let Some(found) = kept.remove(&segment.id) {
             *near = found;
@@ -108,7 +109,7 @@ fn resume(older: &[Arc<Segment>], held: &mut [Near], kept: &mut Nears) {
 }
 
 /// docs/spec/storage/segments.md, Sorted
-fn keep(older: &[Arc<Segment>], held: &mut [Near], kept: &mut Nears) {
+fn keep(older: &[Rc<Segment>], held: &mut [Near], kept: &mut Nears) {
     kept.clear();
     kept.extend(
         older
@@ -121,7 +122,7 @@ fn keep(older: &[Arc<Segment>], held: &mut [Near], kept: &mut Nears) {
 /// docs/spec/storage/segments.md, Sorted
 pub(crate) struct Below<'a> {
     frozen: Option<&'a Mem>,
-    segments: &'a [Arc<Segment>],
+    segments: &'a [Rc<Segment>],
     filtered: fn(&[u8]) -> bool,
     held: Vec<Near>,
 }
@@ -129,7 +130,7 @@ pub(crate) struct Below<'a> {
 impl<'a> Below<'a> {
     pub(crate) fn new(
         frozen: Option<&'a Mem>,
-        segments: &'a [Arc<Segment>],
+        segments: &'a [Rc<Segment>],
         filtered: fn(&[u8]) -> bool,
     ) -> Self {
         Self {
@@ -523,7 +524,7 @@ pub(crate) struct Version {
     pub(crate) live: Mem,
     pub(crate) frozen: Option<Mem>,
     /// docs/spec/storage/lsm.yaml, Versioned
-    pub(crate) segments: Arc<[Arc<Segment>]>,
+    pub(crate) segments: Rc<[Rc<Segment>]>,
     /// docs/spec/storage/lsm.yaml, Versioned
     pub(crate) stamp: u64,
     /// docs/spec/storage/lsm.yaml, Versioned

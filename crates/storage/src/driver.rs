@@ -14,6 +14,7 @@
 )]
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -186,7 +187,7 @@ pub(crate) enum Scope {
 }
 
 pub struct Driver {
-    engine: Arc<lsm::Engine>,
+    engine: Rc<lsm::Engine>,
     arenas: Arenas,
     pub open: Guarded<Open>,
     // docs/spec/storage/lifecycle.yaml, Stepped
@@ -552,7 +553,7 @@ impl Driver {
             .map_err(engine)?;
         let arenas = Arenas::open(io.as_ref(), name, opened.cipher()).map_err(engine)?;
         Ok(Self {
-            engine: Arc::new(opened),
+            engine: Rc::new(opened),
             arenas,
             open: Guarded::new(Open::Idle { frames: Vec::new() }),
             stepped: RefCell::new(Stepped::Idle),

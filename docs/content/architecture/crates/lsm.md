@@ -24,16 +24,15 @@ common embedded engine.
 
 What `crates/lsm` keeps from that lineage, and where it says so:
 
-- **The [memtable contract](https://github.com/google/leveldb/blob/main/db/skiplist.h) and [version pinning](https://github.com/google/leveldb/blob/main/doc/impl.md) of LevelDB.** One writer, readers on any thread
-  holding a lock only to clone one `Arc`; a read pins an immutable version (memtables plus segment list) by cloning one
-  `Arc`, as LevelDB pins its version (`memtable.rs`; `docs/spec/storage/segments.md`, Pin). The memtable is
+- **The [memtable contract](https://github.com/google/leveldb/blob/main/db/skiplist.h) and [version pinning](https://github.com/google/leveldb/blob/main/doc/impl.md) of LevelDB.** The engine runs on the store's one
+  thread and takes no lock; a read pins an immutable version (memtables plus segment list) by cloning one
+  reference count, as LevelDB pins its version (`memtable.rs`; `docs/spec/storage/segments.md`, Pin). The memtable is
   a [skip list](https://doi.org/10.1145/78973.78977), Pugh's structure, in an arena of chunks that never move, written without `unsafe`.
 - **Compaction outside the commit lock.** As [LevelDB's `DoCompactionWork`](https://github.com/google/leveldb/blob/main/db/db_impl.cc)
   and [RocksDB's `BackgroundCompaction`](https://github.com/facebook/rocksdb/blob/main/db/db_impl/db_impl_compaction_flush.cc)
-  release the database mutex while they compact and retake it only to install the result, a
-  maintenance step writes holding only its own work lock and takes the commit lock to read its
-  inputs and to publish. A commit waits on a publish at most, unless it is paying back-pressure
-  past its backlog, and a read waits on neither lock.
+  compact beside commits under a mutex; here a maintenance step is a bounded unit of work that runs
+  between commits on the store's thread and publishes its result as a new version, so a commit waits
+  on one step at most, and pays more only as back-pressure past its backlog.
 - **[TigerBeetle's](https://github.com/tigerbeetle/tigerbeetle/blob/main/src/lsm/compaction.zig) compaction pacing.** Each commit accrues the share of owed work that its bytes
   take of the room left before the log reaches its backlog, recalculated at every commit as
   TigerBeetle's `src/lsm/compaction.zig` paces compaction (values remaining over beats remaining).
@@ -130,7 +129,7 @@ manifest that names it; the manifest slot is ordered before the files it replace
 the journal is told to retire every batch below the first log frame the manifest names.
 
 **Reads.** A reader pins a `Version` (the live memtable and its run, the frozen run and the segment list) and
-reads without the engine's state or work locks (pinning clones one `Arc` under a mutex). Replaced segments wait until no pinned version reads them.
+reads without the engine's state or work locks (pinning clones one `Rc`). Replaced segments wait until no pinned version reads them.
 
 **Recovery.** `open_with` deletes every file the newest manifest does not name, opens the segments
 it names, and replays the journal's batches from the frozen log's first (the live log's when no

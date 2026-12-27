@@ -5,8 +5,7 @@ use crate::maintenance::{Maintenance, Stage};
 use crate::manifest::Manifest;
 use crate::segment::Segment;
 use crate::version::Mem;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
+use std::rc::Rc;
 
 #[cfg(feature = "counters")]
 use super::STEP;
@@ -78,7 +77,7 @@ impl Engine {
         let segments = state.manifest.segments.clone();
         self.freeze(state, segments)?;
         self.publish(state);
-        self.idled.fetch_add(1, Ordering::Relaxed);
+        self.idled.set(self.idled.get() + 1);
         Ok(true)
     }
 
@@ -206,7 +205,7 @@ impl Engine {
     }
 
     /// docs/spec/storage/segments.md, Fold
-    pub(super) fn fold_plan(state: &mut State) -> Option<(Mem, Vec<Arc<Segment>>, bool, u64)> {
+    pub(super) fn fold_plan(state: &mut State) -> Option<(Mem, Vec<Rc<Segment>>, bool, u64)> {
         let writes = Self::levels(state) as u64 + 1;
         let free = Self::free(state);
         let frozen = state.frozen.as_ref()?;
@@ -279,14 +278,14 @@ impl Engine {
         let mut segments = state.segments.to_vec();
         state
             .retired
-            .extend(segments.splice(..taken, std::iter::once(Arc::new(segment))));
+            .extend(segments.splice(..taken, std::iter::once(Rc::new(segment))));
         state.segments = segments.into();
         self.publish(state);
         Ok(retired)
     }
 
     /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/segments.md, Tier
-    pub(super) fn tier(weight: u64, older: &[Arc<Segment>], most: u64) -> usize {
+    pub(super) fn tier(weight: u64, older: &[Rc<Segment>], most: u64) -> usize {
         let mut total = weight;
         older
             .iter()
@@ -302,7 +301,7 @@ impl Engine {
     }
 
     /// docs/spec/storage/segments.md, Tier, Rest
-    pub(super) fn planned(free: &[Arc<Segment>]) -> Option<usize> {
+    pub(super) fn planned(free: &[Rc<Segment>]) -> Option<usize> {
         let mut newer: u64 = 0;
         let mut end = None;
         for (at, segment) in free.iter().enumerate() {
@@ -341,14 +340,14 @@ impl Engine {
 
     /// docs/spec/storage/lsm.yaml, Opened
     pub fn discard(&self) -> Result<(), Error> {
-        let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut work = self.work.borrow_mut();
         let mut state = self.state()?;
         self.abandon(&mut work, &mut state);
         work.fold = None;
         state.stage = Stage::Closed;
         state.live = Mem::default();
         state.frozen = None;
-        state.segments = Arc::new([]);
+        state.segments = Rc::new([]);
         state.retired = Vec::new();
         self.publish(&mut state);
         self.cache.clear();

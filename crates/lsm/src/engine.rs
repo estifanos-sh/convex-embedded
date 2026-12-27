@@ -1,6 +1,7 @@
+use std::cell::{Cell, RefCell, RefMut};
 use std::ops::{Bound, ControlFlow};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::cache::Cache;
 use crate::cipher::{Cipher, Key};
@@ -105,30 +106,30 @@ pub struct Engine {
     io: Arc<dyn Io>,
     name: String,
     options: Options,
-    cache: Arc<Cache>,
+    cache: Rc<Cache>,
     /// docs/spec/storage/lsm.yaml, Sealed
     cipher: Arc<Cipher>,
-    state: Mutex<State>,
+    state: RefCell<State>,
     /// docs/spec/storage/maintenance.md, Locks
-    work: Mutex<Work>,
+    work: RefCell<Work>,
     /// docs/spec/storage/segments.md, Staged
-    staging: Mutex<Layer>,
+    staging: RefCell<Layer>,
     /// docs/spec/storage/segments.md, Arc
-    current: Mutex<Arc<Version>>,
+    current: RefCell<Rc<Version>>,
     /// docs/spec/storage/reads.md, Counts
-    steps: AtomicU64,
+    steps: Cell<u64>,
     /// docs/spec/storage/reads.md, Counts
-    operations: AtomicU64,
+    operations: Cell<u64>,
     /// docs/spec/storage/reads.md, Counts
-    deletions: AtomicU64,
-    clears: AtomicU64,
-    marked: AtomicU64,
-    planned: AtomicU64,
-    beside: AtomicU64,
-    published: AtomicU64,
+    deletions: Cell<u64>,
+    clears: Cell<u64>,
+    marked: Cell<u64>,
+    planned: Cell<u64>,
+    beside: Cell<u64>,
+    published: Cell<u64>,
     /// docs/spec/storage/lsm.yaml, Built
-    built: Mutex<segment::Scratch>,
-    idled: AtomicU64,
+    built: RefCell<segment::Scratch>,
+    idled: Cell<u64>,
 }
 
 /// docs/spec/storage/reads.md, Counts
@@ -167,7 +168,7 @@ struct Job {
     /// docs/spec/storage/segments.md, Fold
     mem: Option<Mem>,
     /// docs/spec/storage/lsm.yaml, Planned
-    members: Vec<Arc<Segment>>,
+    members: Vec<Rc<Segment>>,
     /// docs/spec/storage/lsm.yaml, Planned
     oldest: bool,
     /// docs/spec/storage/segments.md, Clear
@@ -301,9 +302,9 @@ pub(crate) struct State {
     live: Mem,
     frozen: Option<Frozen>,
     /// docs/spec/storage/lsm.yaml, Versioned
-    segments: Arc<[Arc<Segment>]>,
+    segments: Rc<[Rc<Segment>]>,
     /// docs/spec/storage/segments.md, Retired
-    retired: Vec<Arc<Segment>>,
+    retired: Vec<Rc<Segment>>,
     /// docs/spec/storage/lsm.yaml, Versioned
     stamp: u64,
     pub(crate) log: Log,
@@ -424,12 +425,12 @@ impl Engine {
         journal: &Arc<dyn Journal>,
     ) -> Result<Self, Error> {
         let (slots, manifest, cipher, fresh) = Self::keyed(io.as_ref(), name, key)?;
-        let cache = Arc::new(Cache::new(options.cache));
+        let cache = Rc::new(Cache::new(options.cache));
         let segments = manifest
             .segments
             .iter()
-            .map(|id| Segment::open(io.as_ref(), name, *id, &cache, &cipher).map(Arc::new))
-            .collect::<Result<Arc<[_]>, _>>()?;
+            .map(|id| Segment::open(io.as_ref(), name, *id, &cache, &cipher).map(Rc::new))
+            .collect::<Result<Rc<[_]>, _>>()?;
         let mut stamp = 0;
         let Journaled {
             frozen,
@@ -464,26 +465,26 @@ impl Engine {
             commits: 0,
             hide: Hide::Unasked,
         };
-        let current = Mutex::new(Arc::new(Self::captured(&state, options.filtered)));
+        let current = RefCell::new(Rc::new(Self::captured(&state, options.filtered)));
         Ok(Self {
             name: name.to_owned(),
             options,
             cache,
             cipher,
-            state: Mutex::new(state),
-            work: Mutex::new(Work::default()),
-            staging: Mutex::default(),
+            state: RefCell::new(state),
+            work: RefCell::new(Work::default()),
+            staging: RefCell::default(),
             current,
-            steps: AtomicU64::new(0),
-            deletions: AtomicU64::new(0),
-            clears: AtomicU64::new(0),
-            marked: AtomicU64::new(0),
-            planned: AtomicU64::new(0),
-            beside: AtomicU64::new(0),
-            published: AtomicU64::new(0),
-            built: Mutex::new(segment::Scratch::default()),
-            idled: AtomicU64::new(0),
-            operations: AtomicU64::new(0),
+            steps: Cell::new(0),
+            deletions: Cell::new(0),
+            clears: Cell::new(0),
+            marked: Cell::new(0),
+            planned: Cell::new(0),
+            beside: Cell::new(0),
+            published: Cell::new(0),
+            built: RefCell::new(segment::Scratch::default()),
+            idled: Cell::new(0),
+            operations: Cell::new(0),
             io,
         })
     }
@@ -492,7 +493,7 @@ impl Engine {
     fn journaled(
         journal: &Arc<dyn Journal>,
         manifest: &Manifest,
-        segments: &[Arc<Segment>],
+        segments: &[Rc<Segment>],
         options: &Options,
         fresh: bool,
         stamp: &mut u64,
@@ -594,7 +595,7 @@ impl Engine {
             filtered,
             live: state.live.clone(),
             frozen: state.frozen.as_ref().map(|frozen| frozen.mem.clone()),
-            segments: Arc::clone(&state.segments),
+            segments: Rc::clone(&state.segments),
             stamp: state.stamp,
             commits: state.commits,
             stage: state.stage,
@@ -605,13 +606,13 @@ impl Engine {
     fn publish(&self, state: &mut State) {
         let mut version = Self::captured(state, self.options.filtered);
         // docs/spec/storage/lsm.yaml, Versioned
-        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(held) = Arc::get_mut(&mut current) {
+        let mut current = self.current.borrow_mut();
+        if let Some(held) = Rc::get_mut(&mut current) {
             std::mem::swap(held, &mut version);
             drop(current);
             drop(version);
         } else {
-            let replaced = std::mem::replace(&mut *current, Arc::new(version));
+            let replaced = std::mem::replace(&mut *current, Rc::new(version));
             drop(current);
             drop(replaced);
         }
@@ -629,7 +630,7 @@ impl Engine {
         let cache = &self.cache;
         let name = &self.name;
         state.retired.retain(|segment| {
-            if Arc::strong_count(segment) > 1 {
+            if Rc::strong_count(segment) > 1 {
                 return true;
             }
             io.retire(&Segment::name(name, segment.id)).ok();
@@ -646,8 +647,8 @@ impl Engine {
     }
 
     /// docs/spec/storage/segments.md, Pin
-    pub(crate) fn pin(&self) -> Result<Arc<Version>, Error> {
-        let version = Arc::clone(&self.current.lock().unwrap_or_else(PoisonError::into_inner));
+    pub(crate) fn pin(&self) -> Result<Rc<Version>, Error> {
+        let version = Rc::clone(&self.current.borrow_mut());
         match version.stage {
             Stage::Ended => Err(Error::Ended),
             Stage::Closed => Err(Error::Fenced),
@@ -677,11 +678,8 @@ impl Engine {
         }
     }
 
-    pub(crate) fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
-        #[cfg(feature = "counters")]
-        let state = crate::counted::locked(&self.state, "lsm state wait");
-        #[cfg(not(feature = "counters"))]
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+    pub(crate) fn state(&self) -> Result<RefMut<'_, State>, Error> {
+        let state = self.state.borrow_mut();
         if state.stage == Stage::Ended {
             return Err(Error::Ended);
         }
@@ -706,18 +704,18 @@ impl Engine {
     pub fn counters(&self) -> Counters {
         let (hits, misses, decoded) = self.cache.counts();
         Counters {
-            operations: self.operations.load(Ordering::Relaxed),
+            operations: self.operations.get(),
             steps: self.steps(),
             hits,
             misses,
             decoded,
-            deletions: self.deletions.load(Ordering::Relaxed),
-            clears: self.clears.load(Ordering::Relaxed),
-            marked: self.marked.load(Ordering::Relaxed),
-            planned: self.planned.load(Ordering::Relaxed),
-            beside: self.beside.load(Ordering::Relaxed),
-            published: self.published.load(Ordering::Relaxed),
-            idled: self.idled.load(Ordering::Relaxed),
+            deletions: self.deletions.get(),
+            clears: self.clears.get(),
+            marked: self.marked.get(),
+            planned: self.planned.get(),
+            beside: self.beside.get(),
+            published: self.published.get(),
+            idled: self.idled.get(),
         }
     }
 
@@ -837,7 +835,7 @@ impl Engine {
 
     /// docs/spec/storage/reads.md, Counts
     pub fn steps(&self) -> u64 {
-        self.steps.load(Ordering::Relaxed)
+        self.steps.get()
     }
 }
 
@@ -893,12 +891,12 @@ enum Progress {
 
 /// docs/spec/storage/lsm.yaml, Transacted
 pub struct Transaction {
-    engine: Arc<Engine>,
+    engine: Rc<Engine>,
     overlay: Layer,
     /// docs/spec/storage/lsm.yaml, Transacted
-    pinned: Option<Arc<Version>>,
+    pinned: Option<Rc<Version>>,
     /// docs/spec/storage/lsm.yaml, Scanned
-    scratch: std::cell::Cell<Option<Box<Scratch>>>,
+    scratch: Cell<Option<Box<Scratch>>>,
     /// docs/spec/storage/segments.md, Admission
     admit: Admit,
 }
@@ -913,15 +911,15 @@ impl Transaction {
         }
     }
 
-    fn version(&self) -> Result<Arc<Version>, Error> {
+    fn version(&self) -> Result<Rc<Version>, Error> {
         match &self.pinned {
-            Some(version) => Ok(Arc::clone(version)),
+            Some(version) => Ok(Rc::clone(version)),
             None => self.engine.pin(),
         }
     }
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        self.engine.operations.fetch_add(1, Ordering::Relaxed);
+        self.engine.operations.set(self.engine.operations.get() + 1);
         #[cfg(feature = "counters")]
         crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
         match self.overlay.get(key) {
@@ -939,7 +937,7 @@ impl Transaction {
         admit: Admit,
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, Error> {
-        self.engine.operations.fetch_add(1, Ordering::Relaxed);
+        self.engine.operations.set(self.engine.operations.get() + 1);
         #[cfg(feature = "counters")]
         crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
         match self.overlay.get(key) {
@@ -961,7 +959,7 @@ impl Transaction {
     ) -> Result<usize, Error> {
         self.engine
             .operations
-            .fetch_add(keys.len() as u64, Ordering::Relaxed);
+            .set(self.engine.operations.get() + keys.len() as u64);
         #[cfg(feature = "counters")]
         for key in keys {
             crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
@@ -1007,7 +1005,7 @@ impl Transaction {
         admit: Admit,
         visit: &mut Visit<'_>,
     ) -> Result<(), Error> {
-        self.engine.operations.fetch_add(1, Ordering::Relaxed);
+        self.engine.operations.set(self.engine.operations.get() + 1);
         #[cfg(feature = "counters")]
         crate::counted::TOUCHED.touch(
             crate::counted::Touch::Scan,
@@ -1048,7 +1046,9 @@ impl Transaction {
         });
         self.scratch.set(Some(scratch));
         let walk = walk?;
-        self.engine.steps.fetch_add(walk.stepped, Ordering::Relaxed);
+        self.engine
+            .steps
+            .set(self.engine.steps.get() + walk.stepped);
         self.engine.mark(walk)
     }
 

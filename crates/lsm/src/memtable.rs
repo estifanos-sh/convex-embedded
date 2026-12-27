@@ -1,9 +1,8 @@
 //! docs/spec/storage/lsm.yaml, Listed; docs/spec/storage/segments.md, Memtable
 
+use std::cell::{Cell, OnceCell, RefCell, RefMut};
 use std::cmp::Ordering as Order;
 use std::ops::Bound;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::Error;
 
@@ -11,7 +10,7 @@ use crate::Error;
 const OFFSET: u32 = 14;
 const MASK: usize = (1 << OFFSET) - 1;
 /// docs/spec/storage/segments.md, Memtable
-const CHUNK: usize = 7 * 1024 / size_of::<AtomicU32>();
+const CHUNK: usize = 7 * 1024 / size_of::<Cell<u32>>();
 /// docs/spec/storage/lsm.yaml, Listed
 const RACKS: usize = 32;
 /// docs/spec/storage/lsm.yaml, Listed
@@ -39,7 +38,7 @@ const WRITE: u32 = 1 << 31;
 pub(crate) type Newest<'a> =
     dyn FnMut(&[u8], u64, Option<&[u8]>) -> Result<std::ops::ControlFlow<()>, Error> + 'a;
 /// docs/spec/storage/segments.md, Memtable
-type Slot = OnceLock<Box<[u8]>>;
+type Slot = OnceCell<Box<[u8]>>;
 
 /// docs/spec/storage/segments.md, Memtable
 #[derive(Clone, Copy)]
@@ -84,7 +83,7 @@ pub(crate) fn packed<'a>(values: impl Iterator<Item = &'a [u8]> + Clone) -> Box<
 
 /// docs/spec/storage/segments.md, Memtable
 struct Racks<T> {
-    racks: [OnceLock<Box<[OnceLock<T>]>>; RACKS],
+    racks: [OnceCell<Box<[OnceCell<T>]>>; RACKS],
 }
 
 /// docs/spec/storage/segments.md, Memtable
@@ -107,21 +106,21 @@ const fn made(taken: usize) -> usize {
 impl<T> Racks<T> {
     fn new() -> Self {
         Self {
-            racks: std::array::from_fn(|_| OnceLock::new()),
+            racks: std::array::from_fn(|_| OnceCell::new()),
         }
     }
 
-    fn get(&self, at: usize) -> Option<&OnceLock<T>> {
+    fn get(&self, at: usize) -> Option<&OnceCell<T>> {
         let (rack, index) = place(at)?;
         self.racks.get(rack)?.get()?.get(index)
     }
 
     /// docs/spec/storage/segments.md, Memtable
-    fn take(&self, at: usize) -> Option<&OnceLock<T>> {
+    fn take(&self, at: usize) -> Option<&OnceCell<T>> {
         let (rack, index) = place(at)?;
         self.racks
             .get(rack)?
-            .get_or_init(|| (0..1usize << rack).map(|_| OnceLock::new()).collect())
+            .get_or_init(|| (0..1usize << rack).map(|_| OnceCell::new()).collect())
             .get(index)
     }
 }
@@ -157,20 +156,20 @@ struct Marks {
 }
 
 pub(crate) struct Memtable {
-    chunks: Racks<Box<[AtomicU32]>>,
+    chunks: Racks<Box<[Cell<u32>]>>,
     /// docs/spec/storage/lsm.yaml, Listed
     values: Racks<Box<[u8]>>,
     /// docs/spec/storage/lsm.yaml, Listed
-    top: AtomicUsize,
+    top: Cell<usize>,
     /// docs/spec/storage/lsm.yaml, Listed
-    len: AtomicUsize,
+    len: Cell<usize>,
     /// docs/spec/storage/lsm.yaml, Listed
-    work: AtomicU64,
+    work: Cell<u64>,
     /// docs/spec/storage/lsm.yaml, Listed
-    deleted: AtomicU64,
+    deleted: Cell<u64>,
     /// docs/spec/storage/lsm.yaml, Listed
-    deleted_work: AtomicU64,
-    cursor: Mutex<Cursor>,
+    deleted_work: Cell<u64>,
+    cursor: RefCell<Cursor>,
 }
 
 impl Default for Memtable {
@@ -178,12 +177,12 @@ impl Default for Memtable {
         let memtable = Self {
             chunks: Racks::new(),
             values: Racks::new(),
-            top: AtomicUsize::new(1),
-            len: AtomicUsize::new(0),
-            work: AtomicU64::new(0),
-            deleted: AtomicU64::new(0),
-            deleted_work: AtomicU64::new(0),
-            cursor: Mutex::new(Cursor {
+            top: Cell::new(1),
+            len: Cell::new(0),
+            work: Cell::new(0),
+            deleted: Cell::new(0),
+            deleted_work: Cell::new(0),
+            cursor: RefCell::new(Cursor {
                 marks: Marks::default(),
                 chunk: 0,
                 used: 0,
@@ -212,16 +211,16 @@ impl Default for Memtable {
 pub(crate) struct Spot(u32);
 
 impl Memtable {
-    fn writer(&self) -> MutexGuard<'_, Cursor> {
-        self.cursor.lock().unwrap_or_else(PoisonError::into_inner)
+    fn writer(&self) -> RefMut<'_, Cursor> {
+        self.cursor.borrow_mut()
     }
 
-    fn chunk(&self, chunk: usize) -> Option<&[AtomicU32]> {
+    fn chunk(&self, chunk: usize) -> Option<&[Cell<u32>]> {
         Some(self.chunks.get(chunk)?.get()?)
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
-    fn record(&self, address: u32) -> &[AtomicU32] {
+    fn record(&self, address: u32) -> &[Cell<u32>] {
         let chunk = usize::try_from(address >> OFFSET).unwrap_or(usize::MAX);
         let word = usize::try_from(address).unwrap_or(usize::MAX) & MASK;
         self.chunk(chunk)
@@ -230,13 +229,12 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
-    fn word(&self, address: u32, at: usize) -> Option<&AtomicU32> {
+    fn word(&self, address: u32, at: usize) -> Option<&Cell<u32>> {
         self.record(address).get(at)
     }
 
     fn load(&self, address: u32, at: usize) -> u32 {
-        self.word(address, at)
-            .map_or_default(|word| word.load(Ordering::Relaxed))
+        self.word(address, at).map_or_default(Cell::get)
     }
 
     /// docs/spec/storage/segments.md, Memtable
@@ -291,7 +289,7 @@ impl Memtable {
     fn grow(&self, cursor: &mut Cursor, room: usize, used: usize) -> usize {
         let made = cursor.chunks;
         if let Some(slot) = self.chunks.take(made) {
-            slot.get_or_init(|| (0..room).map(|_| AtomicU32::new(0)).collect());
+            slot.get_or_init(|| (0..room).map(|_| Cell::new(0)).collect());
         }
         cursor.chunks += 1;
         cursor.words += room;
@@ -305,9 +303,9 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
-    fn fill(record: &[AtomicU32], at: usize, words: impl Iterator<Item = u32>) {
+    fn fill(record: &[Cell<u32>], at: usize, words: impl Iterator<Item = u32>) {
         for (word, value) in record.get(at..).unwrap_or_default().iter().zip(words) {
-            word.store(value, Ordering::Relaxed);
+            word.set(value);
         }
     }
 
@@ -377,25 +375,23 @@ impl Memtable {
     }
 
     fn next(&self, node: u32, level: usize) -> u32 {
-        self.word(node, NODE_LINKS + level)
-            .map_or(NIL, |link| link.load(Ordering::Acquire))
+        self.word(node, NODE_LINKS + level).map_or(NIL, Cell::get)
     }
 
     fn link(&self, node: u32, level: usize, to: u32) {
         if let Some(link) = self.word(node, NODE_LINKS + level) {
-            link.store(to, Ordering::Release);
+            link.set(to);
         }
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
     fn back(&self, node: u32) -> u32 {
-        self.word(node, NODE_BACK)
-            .map_or(NIL, |back| back.load(Ordering::Acquire))
+        self.word(node, NODE_BACK).map_or(NIL, Cell::get)
     }
 
     fn link_back(&self, node: u32, to: u32) {
         if let Some(back) = self.word(node, NODE_BACK) {
-            back.store(to, Ordering::Release);
+            back.set(to);
         }
     }
 
@@ -413,10 +409,8 @@ impl Memtable {
 
     /// docs/spec/storage/lsm.yaml, Listed
     #[inline]
-    fn spelled(record: &[AtomicU32]) -> (usize, &[AtomicU32]) {
-        let shape = record
-            .get(NODE_SHAPE)
-            .map_or_default(|word| word.load(Ordering::Relaxed));
+    fn spelled(record: &[Cell<u32>]) -> (usize, &[Cell<u32>]) {
+        let shape = record.get(NODE_SHAPE).map_or_default(Cell::get);
         let len = usize::try_from(shape >> 8).unwrap_or(0);
         let height = usize::try_from(shape & 0xff).unwrap_or(0);
         let words = record
@@ -426,13 +420,9 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
-    fn against(record: &[AtomicU32], key: &[u8]) -> Order {
+    fn against(record: &[Cell<u32>], key: &[u8]) -> Order {
         let (len, words) = Self::spelled(record);
-        let half = |at: usize| {
-            words
-                .get(at)
-                .map_or_default(|word| u64::from(word.load(Ordering::Relaxed)))
-        };
+        let half = |at: usize| words.get(at).map_or_default(|word| u64::from(word.get()));
         let (whole, rest) = key.as_chunks::<8>();
         let pieces = whole
             .iter()
@@ -452,11 +442,9 @@ impl Memtable {
         let mut node = HEAD;
         let mut links = self.record(HEAD);
         let mut after = NIL;
-        for level in (0..self.top.load(Ordering::Relaxed)).rev() {
+        for level in (0..self.top.get()).rev() {
             loop {
-                after = links
-                    .get(NODE_LINKS + level)
-                    .map_or(NIL, |link| link.load(Ordering::Acquire));
+                after = links.get(NODE_LINKS + level).map_or(NIL, Cell::get);
                 if after == NIL {
                     break;
                 }
@@ -479,7 +467,7 @@ impl Memtable {
     /// docs/spec/storage/lsm.yaml, Listed
     fn seek(&self, key: &[u8], cursor: &mut Cursor, preds: &mut [u32; LEVELS]) -> (u32, bool) {
         let before = |node: u32| node == HEAD || self.compare(node, key) == Order::Less;
-        let top = self.top.load(Ordering::Relaxed);
+        let top = self.top.get();
         *preds = cursor.finger;
         let ahead = before(preds[0]);
         let next = self.next(preds[0], 0);
@@ -543,26 +531,26 @@ impl Memtable {
         let writes = value.is_some();
         if after != NIL && self.compare(after, key) == Order::Equal {
             let older = self.load(after, NODE_CHAIN);
-            self.work.fetch_add(written, Ordering::Relaxed);
+            self.work.set(self.work.get() + written);
             if older != NIL {
                 self.work
-                    .fetch_sub(self.value_len(Spot(older)) as u64, Ordering::Relaxed);
+                    .set(self.work.get() - (self.value_len(Spot(older)) as u64));
             }
             let own = key.len() as u64 + 9;
             match (writes, older == NIL || self.stamp(Spot(older)).1) {
                 (true, false) => {
-                    self.deleted.fetch_sub(1, Ordering::Relaxed);
-                    self.deleted_work.fetch_sub(own, Ordering::Relaxed);
+                    self.deleted.set(self.deleted.get() - 1);
+                    self.deleted_work.set(self.deleted_work.get() - own);
                 }
                 (false, true) => {
-                    self.deleted.fetch_add(1, Ordering::Relaxed);
-                    self.deleted_work.fetch_add(own, Ordering::Relaxed);
+                    self.deleted.set(self.deleted.get() + 1);
+                    self.deleted_work.set(self.deleted_work.get() + own);
                 }
                 _ => {}
             }
             let version = self.version(&mut cursor, value, stamp, older);
             if let Some(chain) = self.word(after, NODE_CHAIN) {
-                chain.store(version, Ordering::Release);
+                chain.set(version);
             }
             if jumped {
                 cursor.marks.next.push(preds);
@@ -573,8 +561,8 @@ impl Memtable {
         let version = self.version(&mut cursor, value, stamp, NIL);
         let height = Self::height(&mut cursor);
         let node = self.node(&mut cursor, key, height, version, CHUNK);
-        if height > self.top.load(Ordering::Relaxed) {
-            self.top.store(height, Ordering::Relaxed);
+        if height > self.top.get() {
+            self.top.set(height);
         }
         self.link_back(node, preds[0]);
         for (level, pred) in preds.iter_mut().enumerate().take(height) {
@@ -596,21 +584,19 @@ impl Memtable {
             cursor.marks.next.push(preds);
         }
         cursor.finger = preds;
-        self.len.fetch_add(1, Ordering::Relaxed);
+        self.len.set(self.len.get() + 1);
         if !writes {
-            self.deleted.fetch_add(1, Ordering::Relaxed);
+            self.deleted.set(self.deleted.get() + 1);
             self.deleted_work
-                .fetch_add(key.len() as u64 + 9, Ordering::Relaxed);
+                .set(self.deleted_work.get() + (key.len() as u64 + 9));
         }
         self.work
-            .fetch_add(key.len() as u64 + written + 9, Ordering::Relaxed);
+            .set(self.work.get() + (key.len() as u64 + written + 9));
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
     fn at(&self, node: u32, stamp: u64) -> Option<Spot> {
-        let mut version = self
-            .word(node, NODE_CHAIN)
-            .map_or(NIL, |chain| chain.load(Ordering::Acquire));
+        let mut version = self.word(node, NODE_CHAIN).map_or(NIL, Cell::get);
         while version != NIL {
             if self.stamped(version) <= stamp {
                 return Some(Spot(version));
@@ -646,7 +632,7 @@ impl Memtable {
     pub(crate) fn value(&self, spot: Spot) -> &[u8] {
         let at = usize::try_from(self.load(spot.0, VERSION_AT)).unwrap_or(usize::MAX);
         self.slot(self.load(spot.0, VERSION_VALUE))
-            .and_then(OnceLock::get)
+            .and_then(OnceCell::get)
             .and_then(|shelf| shelf.get(at..at.saturating_add(self.value_len(spot))))
             .unwrap_or_default()
     }
@@ -661,15 +647,15 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
-    fn spell(record: &[AtomicU32], out: &mut Vec<u8>) {
+    fn spell(record: &[Cell<u32>], out: &mut Vec<u8>) {
         let (len, words) = Self::spelled(record);
         out.reserve(len);
         let whole = len / 4;
         for word in words.get(..whole).unwrap_or_default() {
-            out.extend_from_slice(&word.load(Ordering::Relaxed).to_be_bytes());
+            out.extend_from_slice(&word.get().to_be_bytes());
         }
         if let Some(word) = words.get(whole) {
-            out.extend_from_slice(&word.load(Ordering::Relaxed).to_be_bytes()[..len % 4]);
+            out.extend_from_slice(&word.get().to_be_bytes()[..len % 4]);
         }
     }
 
@@ -680,20 +666,14 @@ impl Memtable {
 
     /// docs/spec/storage/segments.md, Sorted
     pub(crate) fn newest(&self, from: u32, visit: &mut Newest<'_>) -> Result<Option<u32>, Error> {
-        let load = |record: &[AtomicU32], at: usize| {
-            record
-                .get(at)
-                .map_or_default(|word| word.load(Ordering::Relaxed))
-        };
+        let load = |record: &[Cell<u32>], at: usize| record.get(at).map_or_default(Cell::get);
         let mut key = Vec::new();
         let mut node = from;
         while node != NIL {
             let record = self.record(node);
             key.clear();
             Self::spell(record, &mut key);
-            let chain = record
-                .get(NODE_CHAIN)
-                .map_or(NIL, |chain| chain.load(Ordering::Acquire));
+            let chain = record.get(NODE_CHAIN).map_or(NIL, Cell::get);
             if chain != NIL {
                 let version = self.record(chain);
                 let stamp = (u64::from(load(version, VERSION_STAMP)) << 32)
@@ -703,7 +683,7 @@ impl Memtable {
                     let at = usize::try_from(load(version, VERSION_AT)).unwrap_or(usize::MAX);
                     let len = usize::try_from(shape & !WRITE).unwrap_or(0);
                     self.slot(load(version, VERSION_VALUE))
-                        .and_then(OnceLock::get)
+                        .and_then(OnceCell::get)
                         .and_then(|shelf| shelf.get(at..at.saturating_add(len)))
                         .unwrap_or_default()
                 });
@@ -711,9 +691,7 @@ impl Memtable {
                     return Ok(Some(node));
                 }
             }
-            node = record
-                .get(NODE_LINKS)
-                .map_or(NIL, |link| link.load(Ordering::Acquire));
+            node = record.get(NODE_LINKS).map_or(NIL, Cell::get);
         }
         Ok(None)
     }
@@ -721,7 +699,7 @@ impl Memtable {
     /// docs/spec/storage/lsm.yaml, Listed
     fn last(&self) -> u32 {
         let mut node = HEAD;
-        for level in (0..self.top.load(Ordering::Relaxed)).rev() {
+        for level in (0..self.top.get()).rev() {
             loop {
                 let next = self.next(node, level);
                 if next == NIL {
@@ -766,20 +744,20 @@ impl Memtable {
 
     /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn work(&self) -> u64 {
-        self.work.load(Ordering::Relaxed)
+        self.work.get()
     }
 
     pub(crate) fn deleted(&self) -> u64 {
-        self.deleted.load(Ordering::Relaxed)
+        self.deleted.get()
     }
 
     pub(crate) fn deleted_work(&self) -> u64 {
-        self.deleted_work.load(Ordering::Relaxed)
+        self.deleted_work.get()
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn len(&self) -> usize {
-        self.len.load(Ordering::Relaxed)
+        self.len.get()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -789,7 +767,7 @@ impl Memtable {
     /// docs/spec/storage/lsm.yaml, Counted, Backlog
     pub(crate) fn held(&self) -> usize {
         let cursor = self.writer();
-        cursor.words * size_of::<AtomicU32>()
+        cursor.words * size_of::<Cell<u32>>()
             + made(cursor.slots) * size_of::<Slot>()
             + cursor.shelved
             + cursor.slack
@@ -808,7 +786,7 @@ impl Memtable {
         let shelves = made(cursor.slots);
         let filled = cursor.words - (cursor.room - cursor.used);
         [(cursor.words, shelves), (filled, cursor.slots)].map(|(words, slots)| {
-            (words * size_of::<AtomicU32>() + slots * size_of::<Slot>()) as u64 + values
+            (words * size_of::<Cell<u32>>() + slots * size_of::<Slot>()) as u64 + values
         })
     }
 

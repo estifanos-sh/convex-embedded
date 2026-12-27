@@ -5,7 +5,7 @@ use crate::frame;
 use crate::log::Log;
 use crate::maintenance::Stage;
 use crate::staged::Layer;
-use std::sync::{Arc, PoisonError};
+use std::rc::Rc;
 
 use super::{
     Admit, Batch, Clear, Engine, PACE, Progress, REPLAYED, STEP, State, Step, Stored, Transaction,
@@ -15,12 +15,10 @@ use super::{
 impl Engine {
     /// docs/spec/storage/lsm.yaml, Transacted
     #[must_use]
-    pub fn transaction(self: &Arc<Self>) -> Transaction {
+    pub fn transaction(self: &Rc<Self>) -> Transaction {
         Transaction {
-            engine: Arc::clone(self),
-            overlay: std::mem::take(
-                &mut *self.staging.lock().unwrap_or_else(PoisonError::into_inner),
-            ),
+            engine: Rc::clone(self),
+            overlay: std::mem::take(&mut *self.staging.borrow_mut()),
             pinned: None,
             scratch: std::cell::Cell::default(),
             admit: Admit::Cache,
@@ -30,12 +28,12 @@ impl Engine {
     /// docs/spec/storage/segments.md, Staged
     pub(super) fn restage(&self, mut layer: Layer) {
         layer.empty();
-        *self.staging.lock().unwrap_or_else(PoisonError::into_inner) = layer;
+        *self.staging.borrow_mut() = layer;
     }
 
     /// docs/spec/storage/segments.md, Admission
     #[must_use]
-    pub fn writing(self: &Arc<Self>) -> Transaction {
+    pub fn writing(self: &Rc<Self>) -> Transaction {
         let mut transaction = self.transaction();
         transaction.admit = Admit::Index;
         #[cfg(feature = "counters")]
@@ -45,9 +43,9 @@ impl Engine {
     }
 
     /// docs/spec/storage/lsm.yaml, Transacted; docs/spec/storage/segments.md, Pin
-    pub fn snapshot(self: &Arc<Self>) -> Result<Transaction, Error> {
+    pub fn snapshot(self: &Rc<Self>) -> Result<Transaction, Error> {
         Ok(Transaction {
-            engine: Arc::clone(self),
+            engine: Rc::clone(self),
             overlay: Layer::default(),
             pinned: Some(self.pin()?),
             scratch: std::cell::Cell::default(),
@@ -62,10 +60,7 @@ impl Engine {
         let Some(pay) = appended? else {
             return Ok(());
         };
-        #[cfg(feature = "counters")]
-        let mut work = crate::counted::locked(&self.work, "lsm work wait");
-        #[cfg(not(feature = "counters"))]
-        let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut work = self.work.borrow_mut();
         #[cfg(feature = "counters")]
         let backpressure = crate::counted::Phase::enter("lsm backpressure");
         let paid = match pay {
@@ -191,7 +186,7 @@ impl Engine {
 
     /// docs/spec/storage/maintenance.md, Bounded, Locks, Zeros
     pub(crate) fn step(&self, budget: usize) -> Result<Step, Error> {
-        let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut work = self.work.borrow_mut();
         let _held = self.cache.hold();
         let (phase, budget) = {
             let mut state = self.state()?;
@@ -222,7 +217,7 @@ impl Engine {
                 {
                     self.abandon(&mut work, &mut state);
                     state.stage = Stage::Closed;
-                    state.segments = Arc::new([]);
+                    state.segments = Rc::new([]);
                     self.publish(&mut state);
                     self.cache.clear();
                     self.cache.closed();

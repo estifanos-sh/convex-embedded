@@ -83,7 +83,7 @@ Clock:
     carried, not hot, until a read hits it (storage/segments.md, Hot). A deleted segment's entries
     leave by its own map, touching none of another segment's, and its keys, which the engine
     assigns, hash by one multiply.
-    Its mutex is never held over I/O (storage/segments.md, Arc).
+    It is never borrowed across I/O (storage/segments.md, Arc).
   from: [storage/segments.Admission, storage/segments.Hot, storage/segments.Arc]
   source:
     - name: CLOCK
@@ -385,9 +385,8 @@ Listed:
     stamped by its operation's place in commit order, so a reader at a stamp takes a key's first
     version stamped at or before it, and a key just written costs a search and one step. Nodes,
     versions and keys lie in chunks of 32-bit atomic words (14 bits a word's place in its chunk)
-    that never move; the one writer fills a record with relaxed stores and publishes it by a release
-    store of the link or chain head reaching it, which a reader's acquire load sees whole, so no
-    code is `unsafe`. A node reaches each level above its first one time in four, sixteen levels at
+    that never move; a record is filled before the link or chain head reaching it is set, and a
+    reader on the same thread (storage/segments.md, Arc) sees it whole, so no code is `unsafe`. A node reaches each level above its first one time in four, sixteen levels at
     most; a write searches from the finger its last write left, so a sorted commit's next key costs
     the distance from the last, and links a new node at each level after that level's last key
     below its own, never after a finger's that trails it, so every level stays in key order;
@@ -426,7 +425,7 @@ Versioned:
     since they last changed. A version counts the commits attempted, counted before the append, so
     two reads under one count read one state; a fold or merge moves no value and leaves the count.
     A swap's replaced version, which may hold a folded memtable's last reference, drops after the
-    pin's lock is released, and a replaced segment's file goes once no version reads it
+    swap, and a replaced segment's file goes once no version reads it
     (storage/segments.md, Retired).
   from: [storage/segments.Pin, storage/segments.Arc, storage/segments.Retired]
 

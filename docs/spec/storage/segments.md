@@ -120,13 +120,15 @@ nor the work lock.
 
 ## Arc
 
-The version's mutex is held only to clone or swap its `Arc`, the replaced one dropped after
-(`Engine::publish`); the block cache's mutex is held with no IO under it.
+The engine, its versions, segments, memtables and block cache belong to the store's one thread and
+take no lock; only a file and the journal cross threads (runtime/host.yaml, Synced). A version is
+shared by reference count, and a publish swaps the current one, the replaced one dropped after
+(`Engine::publish`).
 
 ## Memtable
 
-The memtable has one writer and readers on any thread (LevelDB's contract) and holds its values, so
-no read touches the log. A commit's values are copied once, one after another, into one shelf set in
+The memtable is read and written on the store's one thread and holds its values, so no read touches
+the log. A commit's values are copied once, one after another, into one shelf set in
 its slot before any of its versions is published, and each version names its shelf and offset: a
 point read hands the value to its reader borrowed. The memtable's values are then one block a
 commit, freed with it, never one small block a value left among the commit's transient allocations,

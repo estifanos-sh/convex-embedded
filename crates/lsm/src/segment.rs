@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::ops::{Bound, ControlFlow};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::block;
@@ -50,7 +51,7 @@ pub(crate) struct Segment {
     /// docs/spec/storage/lsm.yaml, Sealed; docs/spec/storage/cipher.md, Nonce
     salt: [u8; NONCE],
     table: Table,
-    cache: Arc<Cache>,
+    cache: Rc<Cache>,
     /// docs/spec/storage/lsm.yaml, Format
     pub(crate) work: u64,
     /// docs/spec/storage/lsm.yaml, Format
@@ -117,7 +118,7 @@ pub(crate) struct Builder {
     /// docs/spec/storage/lsm.yaml, Built
     salt: [u8; NONCE],
     /// docs/spec/storage/segments.md, Admission
-    cache: Arc<Cache>,
+    cache: Rc<Cache>,
 }
 
 /// docs/spec/storage/lsm.yaml, Built
@@ -130,7 +131,7 @@ impl Builder {
         base: &str,
         id: u64,
         filtered: fn(&[u8]) -> bool,
-        (cipher, cache): (&Arc<Cipher>, &Arc<Cache>),
+        (cipher, cache): (&Arc<Cipher>, &Rc<Cache>),
         scratch: Scratch,
         writes: u64,
     ) -> Result<Self, Error> {
@@ -183,7 +184,7 @@ impl Builder {
             packer: packer.unwrap_or_default(),
             salt: cipher.salt(),
             cipher: Arc::clone(cipher),
-            cache: Arc::clone(cache),
+            cache: Rc::clone(cache),
         })
     }
 
@@ -1518,7 +1519,7 @@ impl Segment {
         io: &dyn Io,
         base: &str,
         id: u64,
-        cache: &Arc<Cache>,
+        cache: &Rc<Cache>,
         cipher: &Arc<Cipher>,
     ) -> Result<Self, Error> {
         let name = Self::name(base, id);
@@ -1562,7 +1563,7 @@ impl Segment {
             cipher: Arc::clone(cipher),
             salt,
             table,
-            cache: Arc::clone(cache),
+            cache: Rc::clone(cache),
         })
     }
 
