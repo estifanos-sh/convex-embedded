@@ -393,6 +393,7 @@ export class Keyrings {
       if (Hex.encode(entry.body.prev) !== tip)
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
       const { op } = entry.body;
+      if (op.op === "root" && tip !== ZERO) throw refused("a root after another entry");
       if (op.op === "key" && audience) {
         rooted ??= rooting ? first.entry : await this.#opened(head);
         if (Keyrings.#keyless(rooted)) throw refused(`a \`Key\` in keyless audience ${head.root}`);
