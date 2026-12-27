@@ -36,12 +36,14 @@ the hosted write renders (`hosted_and_replaced_render_alike`).
 ## A declared copy
 
 A schema may declare one field the plain form of another, and a handler writes both from one value.
-Where the push stores the source as other than the run wrote it, a merge of what landed since the
-device's view, the copy is written from the stored source (`mirrored_follows_the_source`), so the
-two never disagree. Judged alone, the copy would take the run's value and lose the merge
-(`a_copy_judged_alone_loses_the_merge`). Where nothing merged, the copy is the run's
-(`mirrored_without_a_merge`). The copy takes no op of the record and compares nothing the client
-sent, so nothing forged reaches it and the answer is the push's (`mirrored_answers_as_the_push`).
+Wherever a push's run writes the source, the copy is written from the source as the push stored it
+(`mirrored_follows_the_source`), so the two never disagree, merged or not, and where nothing merged
+that is the run's own write (`mirrored_without_a_merge`). Judged alone, the copy would take the
+run's value and lose the merge (`a_copy_judged_alone_loses_the_merge`). A run that leaves the source
+unwritten keeps its write of the copy (`mirrored_keeps_a_copy_written_alone`). The copy takes no op
+of the record and compares nothing the client sent, so nothing forged reaches it and the answer is
+the push's (`mirrored_answers_as_the_push`). A sealed source is not one the deployment renders, so
+its copy is judged alone.
 -/
 
 namespace Embedded.Sent
@@ -198,43 +200,43 @@ theorem first_writers_both_land :
     let two := push counted one.2 ⟨(0, [2]), [2]⟩ stores
     one.1 = .admitted ∧ two.1 = .admitted ∧ two.2.row = [1, 2] := by decide
 
-/-- A push of a source field and its declared copy, the plain form `plain` of the source: where the
-stored source renders other than the run wrote it, the copy is written from the stored source;
-otherwise the run's write of the copy stands. A run that threw commits nothing. -/
-def mirrored {T P Q : Type} [DecidableEq P] (e : Engine S V O) (d : Engine T P Q) (plain : V → P)
+/-- A push of a source field and its declared copy, the plain form `plain` of the source: a run
+that wrote the source writes the copy from the stored source, and one that left it unwritten keeps
+its write `written` of the copy. A run that threw commits nothing. -/
+def mirrored {T P Q : Type} (e : Engine S V O) (d : Engine T P Q) (plain : V → P)
     (f : Field S V) (r : Record V O) (handler : Handler V) (copy : T) (written : P) :
     Answer × Field S V × T :=
   match handler r.sent f.row with
   | .threw => (.refused, f, copy)
-  | .unwritten => (.admitted, f, copy)
-  | .wrote value =>
+  | .unwritten => (.admitted, f, hosted d copy written)
+  | .wrote _ =>
     let stored := (push e f r handler).2
-    (.admitted, stored, hosted d copy (if stored.row = value then written else plain stored.row))
+    (.admitted, stored, hosted d copy (plain stored.row))
 
-/-- Whatever merged, a copy whose run wrote the plain form of the source it wrote renders the plain
-form of the stored source. -/
-theorem mirrored_follows_the_source {T P Q : Type} [DecidableEq P] (e : Engine S V O)
-    (d : Engine T P Q) (plain : V → P) (f : Field S V) (r : Record V O) (handler : Handler V)
-    (copy : T) (written : P) (value : V) (h : handler r.sent f.row = .wrote value)
-    (copied : written = plain value) :
+theorem mirrored_follows_the_source {T P Q : Type} (e : Engine S V O) (d : Engine T P Q)
+    (plain : V → P) (f : Field S V) (r : Record V O) (handler : Handler V) (copy : T)
+    (written : P) (value : V) (h : handler r.sent f.row = .wrote value) :
     d.render (mirrored e d plain f r handler copy written).2.2
       = plain (mirrored e d plain f r handler copy written).2.1.row := by
   simp only [mirrored, h]
-  rw [hosted_renders_written]
-  split
-  · next same => rw [copied, same]
-  · rfl
+  exact hosted_renders_written _ _ _
 
-theorem mirrored_without_a_merge {T P Q : Type} [DecidableEq P] (e : Engine S V O)
-    (d : Engine T P Q) (plain : V → P) (f : Field S V) (r : Record V O) (handler : Handler V)
-    (copy : T) (written : P) (value : V) (h : handler r.sent f.row = .wrote value)
-    (same : (push e f r handler).2.row = value) :
+theorem mirrored_without_a_merge {T P Q : Type} (e : Engine S V O) (d : Engine T P Q)
+    (plain : V → P) (f : Field S V) (r : Record V O) (handler : Handler V) (copy : T)
+    (written : P) (value : V) (h : handler r.sent f.row = .wrote value)
+    (same : (push e f r handler).2.row = value) (copied : written = plain value) :
     (mirrored e d plain f r handler copy written).2.2 = hosted d copy written := by
-  simp [mirrored, h, same]
+  simp [mirrored, h, same, copied]
 
-theorem mirrored_answers_as_the_push {T P Q : Type} [DecidableEq P] (e : Engine S V O)
-    (d : Engine T P Q) (plain : V → P) (f : Field S V) (r : Record V O) (handler : Handler V)
-    (copy : T) (written : P) :
+theorem mirrored_keeps_a_copy_written_alone {T P Q : Type} (e : Engine S V O) (d : Engine T P Q)
+    (plain : V → P) (f : Field S V) (r : Record V O) (handler : Handler V) (copy : T)
+    (written : P) (h : handler r.sent f.row = .unwritten) :
+    (mirrored e d plain f r handler copy written).2.2 = hosted d copy written := by
+  simp [mirrored, h]
+
+theorem mirrored_answers_as_the_push {T P Q : Type} (e : Engine S V O) (d : Engine T P Q)
+    (plain : V → P) (f : Field S V) (r : Record V O) (handler : Handler V) (copy : T)
+    (written : P) :
     (mirrored e d plain f r handler copy written).1 = (push e f r handler).1 := by
   cases h : handler r.sent f.row <;> simp [mirrored, push, h]
 
