@@ -160,9 +160,11 @@ export class Read {
     }
     if (declared.returns !== undefined)
       validateJson(value, declared.returns, worded.returned, lineages);
-    const { rows, withheld, held, stand } = reader.returned(value);
+    /** docs/spec/fields/disclosure.yaml, Returned */
+    const copy = Value.convex(Value.parse(text));
+    const { rows, withheld, held, stand } = reader.returned(copy);
     return {
-      disclosed: reader.asked.disclosed(value),
+      disclosed: reader.asked.disclosed(copy),
       text,
       withheld,
       held,

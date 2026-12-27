@@ -7,6 +7,7 @@ import type {
 import type { GenericId, Infer } from "convex/values";
 
 import { Value } from "../client/value";
+import { Cells } from "../lib/cells";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import type { Usage } from "../lib/limit";
@@ -107,6 +108,8 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
   readonly #minted = new Map<string, Cursored>();
   #missed: Mark | undefined;
   #paged: Partial<Usage> = {};
+  /** docs/spec/fields/disclosure.yaml, Returned */
+  readonly #read = new Cells();
   /** {@link FileRows} */
   readonly asked = new Asked();
 
@@ -177,7 +180,7 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
       const { [EMBEDDED]: _kept, ...rest } = held;
       row = rest;
     }
-    if (this.answering && typeof row._id === "string")
+    if (this.answering && typeof row._id === "string") {
       this.#rows.set(row._id, {
         table,
         keys: Object.keys(row).sort(),
@@ -185,11 +188,44 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
         held,
         mark: joined(this.#rows.get(row._id)?.mark, found),
       });
+      row = this.#lent(table, row._id, row);
+    }
     const { watched } = this;
     if (watched === undefined || typeof row._id !== "string") return row;
     if (!watched.every && !this.installation.roomed(table)) return row;
     for (const field of met?.() ?? []) watched.field(table, row._id, root(field));
     return watched.row(table, row._id, row);
+  }
+
+  /** docs/spec/fields/disclosure.yaml, Returned */
+  #lent(table: string, id: string, row: GenericDocument): GenericDocument {
+    const tops = [...this.#collaborative(table)].filter((top) => Object.hasOwn(row, top));
+    if (tops.length === 0) return row;
+    const lent: GenericDocument = { ...row };
+    for (const top of tops) {
+      const value = lent[top];
+      Object.defineProperty(lent, top, {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          this.#read.add(table, id, top);
+          return value;
+        },
+        set: (next: unknown) => {
+          Object.defineProperty(lent, top, {
+            value: next,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          });
+        },
+      });
+    }
+    return lent;
+  }
+
+  #collaborative(table: string): ReadonlySet<string> {
+    return new Set([...(this.installation.mergeFields.get(table)?.keys() ?? [])].map(root));
   }
 
   /** {@link StandLaw} */
@@ -290,8 +326,12 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     const id = fields._id;
     const noted = typeof id === "string" ? this.#rows.get(id) : undefined;
     if (typeof id === "string" && noted !== undefined) {
+      const collaborative = this.#collaborative(noted.table);
       const kept = noted.keys.filter(
-        (key) => Object.hasOwn(fields, key) && Value.equal(fields[key], noted.row[key]),
+        (key) =>
+          Object.hasOwn(fields, key) &&
+          Value.equal(fields[key], noted.row[key]) &&
+          (!collaborative.has(key) || this.#read.has(noted.table, id, key)),
       );
       const complete = kept.length === noted.keys.length;
       if (complete) whole.add(id);
