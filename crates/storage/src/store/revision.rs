@@ -454,8 +454,20 @@ impl Txn<'_> {
         row.insert("status".to_owned(), text("retained"));
         row.insert("createdAt".to_owned(), value::Value::Float64(created));
         row.insert("code".to_owned(), text(code));
-        let mut data =
-            value::Object::from([("args", delivered(args)), ("failure", failure.clone())]);
+        // docs/spec/mutations/revisions.yaml, Called
+        let fits = |held: &value::Value| {
+            let nested = value::Value::Array(vec![value::Value::Array(vec![held.clone()])]);
+            value::Value::decode(&nested.encode()).is_ok()
+        };
+        let args = Some(delivered(args))
+            .filter(fits)
+            .unwrap_or(value::Value::Null);
+        let failure = if fits(failure) {
+            failure.clone()
+        } else {
+            value::Value::Object(value::Object::from([("message", text(code))]))
+        };
+        let mut data = value::Object::from([("args", args), ("failure", failure)]);
         // docs/spec/mutations/revisions.yaml, Called
         if unread {
             data.insert("unread", value::Value::Boolean(true));

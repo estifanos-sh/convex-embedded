@@ -12,6 +12,7 @@ use crate::keyspace::writes::{Copies, Copy, Effect, PendingByDoc, PendingWrites,
 use crate::outbox::Frame;
 use crate::push::{Image, Push};
 use crate::store::id::Alias;
+use crate::store::outbox::Quotes;
 use crate::store::refs::Settled as Named;
 use crate::store::revision::{ARCHIVE, Archive, DISMISSED, Images, Left, Refused, Written};
 use crate::types::write::{Failure, Receipt, Record, Settled, Unreleased, WriteOutcome};
@@ -57,6 +58,9 @@ impl Writes<'_, '_> {
                 return Ok(Settled::default());
             }
             WriteOutcome::Refused(failure) => {
+                // docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Quoted
+                let called = (record.push.function_name.clone(), record.push.args.clone());
+                let quotes = record.replayed.unwrap_or(Quotes::Coded);
                 self.refuse(
                     seq,
                     *record,
@@ -64,6 +68,15 @@ impl Writes<'_, '_> {
                     (now_ms, &mut moved),
                     &mut settled,
                 )?;
+                if settled.kept.is_empty() {
+                    let refused = Refused::of(failure.rejection, failure.data.as_ref());
+                    settled.released.committed.push(self.txn.rev_called(
+                        &mutation_id,
+                        (&called.0, called.1),
+                        (refused.code(), &refused.failure(quotes)),
+                        false,
+                    )?);
+                }
             }
             WriteOutcome::Applied { at, receipt } => {
                 unmade = Some(self.unmade(&record, &receipt)?);
