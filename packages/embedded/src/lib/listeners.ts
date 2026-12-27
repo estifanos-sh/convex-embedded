@@ -1,3 +1,4 @@
+// docs/engineering/shape.yaml, Signal
 export class Listeners<Heard extends unknown[]> {
   private readonly heard = new Set<(...heard: Heard) => void>();
 

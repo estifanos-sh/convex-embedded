@@ -67,7 +67,8 @@ Signal:
     equal to the value held is that value, and the reference held stays; any other object is equal
     only to itself. A deferred signal delivers once a microtask, and only a value that differs from
     the one its listeners last saw. An event written to a signal is a value of its own (a count of
-    wakes, a numbered frame), never one equal to the last.
+    wakes, a numbered frame), never one equal to the last. Events that hold no value and may repeat
+    go to `Listeners`, which tells every listener each one and lets its throw reach the teller.
   from: [principles.OnePath]
 
 Lifecycle:
