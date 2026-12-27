@@ -378,10 +378,8 @@ impl Engine {
             return Ok(ControlFlow::Break(()));
         }
         let hidden = match value {
-            None if !slice.older.is_empty() => {
-                crate::version::hidden(slice.older, key, self.options.filtered, held)?
-            }
-            _ => 0,
+            None => crate::version::hidden(slice.older, key, self.options.filtered, held)?,
+            Some(_) => 0,
         };
         if value.is_some() || hidden > 0 {
             slice.builder.push(key, value)?;
