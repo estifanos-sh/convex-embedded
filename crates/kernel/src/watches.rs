@@ -1387,15 +1387,17 @@ impl Watches {
         let mut dropped = Vec::new();
         for (watch, entry) in &mut self.watched {
             if let State::Landed {
-                copy,
-                run,
-                ahead: false,
-                ..
+                copy, run, ahead, ..
             } = &mut entry.state
                 && run
                     .as_ref()
                     .is_some_and(|run| !run.own && first.is_none_or(|first| run.through < first))
             {
+                // docs/spec/queries/watches.yaml, Stood
+                if *ahead {
+                    self.queued.insert(*watch, Over::Copy);
+                    continue;
+                }
                 *run = None;
                 if entry.query.is_none_or(|query| !replaced.contains(&query)) {
                     dropped.push((*watch, Arc::clone(copy)));
