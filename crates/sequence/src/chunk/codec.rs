@@ -11,6 +11,7 @@ use super::marks::Marks;
 use super::pages::Weighed;
 use super::router::Router;
 use super::text::{Chars, Seg, Span, Text, count};
+use crate::SAFE;
 
 fn element(out: &mut Bytes, element: &El, names: &mut Names) -> Result<(), crate::Error> {
     match element.part() {
@@ -72,6 +73,16 @@ pub(super) fn read_slot(reader: &mut Reader<'_>, names: &Names) -> Result<Author
         Minter::Device
     };
     Ok(Author::new(who, minter))
+}
+
+/// docs/spec/runtime/limits/fields.yaml, Counter
+pub(super) fn read_safe(reader: &mut Reader<'_>) -> Result<i64, Refusal> {
+    let at = reader.at();
+    let read = reader.i64()?;
+    if read.unsigned_abs() > SAFE {
+        return Err(reader.refusal_at(at, "an integer within 2^53 - 1"));
+    }
+    Ok(read)
 }
 
 /// docs/spec/fields/ids.yaml, Named
@@ -217,7 +228,7 @@ fn read_element(reader: &mut Reader<'_>, index: usize, names: &mut Names) -> Res
         return Ok(El::inc(reader.u32()?));
     }
     if index % 2 == 1 {
-        return Ok(El::off(reader.i64()?));
+        return Ok(El::off(read_safe(reader)?));
     }
     let at = reader.at();
     match reader.u32()? {
@@ -373,7 +384,7 @@ pub fn read_span(
     let (run, _) = read_run(reader, prev.map(|prev| &prev.run), &[], names)?;
     Ok(Span {
         run,
-        off: reader.i64()?,
+        off: read_safe(reader)?,
         len: usize::try_from(reader.u32()?).unwrap_or(usize::MAX),
     })
 }

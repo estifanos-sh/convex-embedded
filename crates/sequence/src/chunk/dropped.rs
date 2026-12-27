@@ -2,8 +2,9 @@
 
 use value::{Limits, Reader, Refusal, Writer as Bytes};
 
-use super::codec::{Names, read_slot, slot};
+use super::codec::{Names, read_safe, read_slot, slot};
 use super::items::ItemId;
+use crate::SAFE;
 use crate::error::Error;
 
 /// docs/spec/fields/kinds.yaml, Diff
@@ -75,14 +76,16 @@ impl Dropped {
             let run = Counted {
                 first: ItemId {
                     author: read_slot(reader, names)?,
-                    counter: reader.i64()?,
+                    counter: read_safe(reader)?,
                 },
                 len: reader.u32()?,
             };
             let within = usize::try_from(run.len)
                 .ok()
                 .and_then(|len| left.checked_sub(len));
-            let (Some(rest), Some(_)) = (within, run.len.checked_sub(1).and_then(|at| run.id(at)))
+            let last = run.len.checked_sub(1).and_then(|at| run.id(at));
+            let (Some(rest), Some(_)) =
+                (within, last.filter(|id| id.counter.unsigned_abs() <= SAFE))
             else {
                 return Err(reader.refusal_at(at, "a drop's runs of an array's items"));
             };

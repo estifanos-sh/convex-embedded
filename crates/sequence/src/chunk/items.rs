@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use super::codec::{Names, read_run, read_slot, run, slot};
+use super::codec::{Names, read_run, read_safe, read_slot, run, slot};
 use super::directory::{Directory, Edge, Shelf as Chunk};
 use super::key::{Author, Inc, Key, Minter, Run, Who};
 use super::keyed::Slots;
@@ -87,7 +87,7 @@ impl ItemId {
     pub(super) fn read(reader: &mut Reader<'_>, names: &Names) -> Result<Self, Refusal> {
         Ok(Self {
             author: read_slot(reader, names)?,
-            counter: reader.i64()?,
+            counter: read_safe(reader)?,
         })
     }
 }
