@@ -1,17 +1,20 @@
 //! docs/engineering/shape.yaml, Engines
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use value::{Reader, Value, Writer as Bytes};
 
+use crate::chunk::codec::Chunk;
 use crate::chunk::fold::kept::Residue;
 use crate::chunk::fold::{Content, assign, kind_at};
 use crate::chunk::key::{Author, Minter, Who};
 use crate::chunk::op::Row;
+use crate::chunk::router::Router;
 use crate::fold::{
-    By, Counter, Field, Finish, Finished, Housed, Part, Ran, Recorded, Seek, Settled, Stop,
+    Before, By, Counter, Field, Finish, Finished, Housed, Part, Ran, Recorded, Seek, Settled,
+    Splice, Stop,
 };
 use crate::{
     Address, Applied, Bound, Doc, DocId, Docs, Edited, Error, Fold, Found, Judged, Kind, Rank,
@@ -22,6 +25,9 @@ const CORRECT: u8 = 8;
 const ASSIGN: u8 = 13;
 const WRITE: u8 = 14;
 const RENDER: u8 = 15;
+
+const WHOLE: u8 = 0;
+const SHOWN: u8 = 2;
 
 const FOLDED: u8 = 0;
 const UNLENT: u8 = 1;
@@ -105,7 +111,10 @@ pub extern "C" fn call() -> *const u8 {
         let input = std::mem::take(&mut instance.buffer);
         let mut answer = match answered(&input) {
             Ok(answer) => answer,
-            Err(error) => failed(&error, matches!(input.first(), Some(&(CORRECT | ASSIGN)))),
+            Err(error) => failed(
+                &error,
+                matches!(input.first(), Some(&(CORRECT | RENDER | ASSIGN))),
+            ),
         };
         let length = u32::try_from(answer.len()).unwrap_or(u32::MAX);
         answer.splice(0..0, length.to_le_bytes());
@@ -595,15 +604,77 @@ fn unwritten<'f>(kind: &'f Kind, floor: u32, named: Option<&'f str>) -> Field<'f
 /// docs/spec/fields/kinds.yaml, Unwritten
 fn render(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
     let (kind, named, floor) = field(reader)?;
+    let mode = reader.byte()?;
+    let opened = (mode != WHOLE).then(|| Value::read(reader)).transpose()?;
+    let whole = mode == SHOWN && reader.bool()?;
+    let before = if mode == WHOLE {
+        None
+    } else {
+        Some(before(reader)?)
+    };
     let mut handed = Handed::read(&kind, reader)?;
-    match Fold::new(unwritten(&kind, floor, named.as_deref()), &mut handed).render() {
-        Ok(value) => {
+    let mut fold = Fold::new(unwritten(&kind, floor, named.as_deref()), &mut handed);
+    let rendered = match (&opened, &before) {
+        (Some(opened), Some(before)) => {
+            let splice = if mode == SHOWN {
+                Splice::Shown { opened, whole }
+            } else {
+                Splice::Spliced(opened)
+            };
+            fold.spliced(splice, before)
+        }
+        _ => fold.render().map(|value| vec![value]),
+    };
+    match rendered {
+        Ok(values) => {
             out.byte(FOLDED);
-            value.write(out);
+            if mode == SHOWN {
+                out.count(values.len());
+            }
+            for value in values {
+                value.write(out);
+            }
             Ok(())
         }
         Err(stop) => stopped(stop, out),
     }
+}
+
+/// docs/spec/fields/log.yaml, Named
+fn before(reader: &mut Reader<'_>) -> Result<Before, Error> {
+    let mut touched = BTreeSet::new();
+    for _ in 0..reader.count()? {
+        let at = spelled_address(reader)?;
+        for depth in 1..=at.len() {
+            touched.insert(at[..depth].to_vec());
+        }
+    }
+    let mut routers = BTreeMap::new();
+    for _ in 0..reader.count()? {
+        let at = spelled_address(reader)?;
+        routers.insert(at, Reader::whole(reader.slice()?, Router::read)?);
+    }
+    let mut stored: BTreeMap<Vec<String>, BTreeMap<u32, Chunk>> = BTreeMap::new();
+    for _ in 0..reader.count()? {
+        let at = spelled_address(reader)?;
+        let inc = reader.u32()?;
+        let chunk = Chunk::decode_list(reader.slice()?, inc)?;
+        stored.entry(at).or_default().insert(inc, chunk);
+    }
+    Ok(Before {
+        routers,
+        stored,
+        touched,
+    })
+}
+
+fn spelled_address(reader: &mut Reader<'_>) -> Result<Vec<String>, Error> {
+    let count = reader.count()?;
+    let mut spelled = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        spelled.push(reader.str()?);
+    }
+    Ok(spelled)
 }
 
 /// docs/spec/fields/kinds.yaml, Diff; docs/spec/fields/merge.yaml, Born
@@ -626,12 +697,7 @@ fn corrected(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
     let born = reader.bool()?;
     let mode = reader.byte()?;
     let address = if mode == 2 {
-        let count = reader.count()?;
-        let mut spelled = Vec::with_capacity(count.min(64));
-        for _ in 0..count {
-            spelled.push(reader.str()?);
-        }
-        spelled
+        spelled_address(reader)?
     } else {
         Vec::new()
     };

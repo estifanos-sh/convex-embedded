@@ -114,7 +114,7 @@ fn born(kind: &Kind, address: Vec<String>, written: &Value, floor: Inc) -> Resul
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
-fn composed(kind: &Kind) -> Result<bool, Error> {
+pub(super) fn composed(kind: &Kind) -> Result<bool, Error> {
     for address in chunked::addresses(kind) {
         if let Kind::List(item) | Kind::Tree(item) = kind_at(kind, &address)?
             && !chunked::contained(item).is_empty()
@@ -131,7 +131,7 @@ enum Lent {
     Unmoved(Vec<String>),
 }
 
-fn id_of(value: &Value) -> Option<&str> {
+pub(super) fn id_of(value: &Value) -> Option<&str> {
     match value.get("_id") {
         Some(Value::String(id)) => Some(id),
         _ => None,
@@ -773,7 +773,7 @@ fn styled(text: &str, marks: &[Mark<'_>]) -> Vec<Styled> {
     out
 }
 
-fn shown(value: &Value) -> Result<(&str, Vec<Mark<'_>>), Error> {
+pub(super) fn shown(value: &Value) -> Result<(&str, Vec<Mark<'_>>), Error> {
     let (text, marks) = marks::written(value)?;
     let chars = text.chars().count();
     let marks = marks
@@ -985,16 +985,18 @@ fn unkeyed(what: &str) -> Error {
 /// docs/spec/fields/kinds.yaml, Composed; docs/spec/fields/conflicts.yaml, Keyed
 fn held(kind: &Kind, value: &Value) -> Result<Slots, Error> {
     let mut out = Vec::new();
-    entries(kind, &mut Vec::new(), value, &mut out)?;
+    entries(kind, &mut Vec::new(), value, &mut out, true)?;
     out.sort_by(|a: &Slot, b: &Slot| a.name.cmp(&b.name));
     Ok(Slots::new(0, out))
 }
 
-fn entries(
+/// docs/spec/fields/kinds.yaml, Composed
+pub(super) fn entries(
     kind: &Kind,
     path: &mut Vec<String>,
     value: &Value,
     out: &mut Vec<Slot>,
+    heads: bool,
 ) -> Result<(), Error> {
     let name = |path: &[String]| -> Arc<[u8]> { named(path, None) };
     match kind {
@@ -1010,9 +1012,11 @@ fn entries(
                 match kind.field(key) {
                     None => out.push(Slot::plain(name(path), held.clone())),
                     Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_)) => {
-                        out.push(Slot::plain(name(path), Value::Null));
+                        if heads {
+                            out.push(Slot::plain(name(path), Value::Null));
+                        }
                     }
-                    Some(inner) => entries(inner, path, held, out)?,
+                    Some(inner) => entries(inner, path, held, out, heads)?,
                 }
                 path.pop();
             }

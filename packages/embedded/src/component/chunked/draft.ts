@@ -12,7 +12,6 @@ import {
   type Chunks,
   type Content,
   Fold,
-  type View,
 } from "../../sequence/chunk/fold";
 import { Ids } from "../../sequence/chunk/ids";
 import { Index } from "../../sequence/chunk/index";
@@ -41,7 +40,6 @@ import type {
   Paged,
   Valued as Held,
 } from "../../../../../docs/spec/fields/log.yaml";
-import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Cost } from "../../../../../docs/spec/principles.yaml";
 
 const DOCS = ["chunk", "ids", "slots", "values"] as const;
@@ -310,22 +308,6 @@ export class Draft {
         "sequence: an item's key that is not one key of the standing incarnations",
       );
     return { key, node: entry.node };
-  }
-
-  /** {@link Depth} */
-  view(): View {
-    const chunks = this.router.entries.map(({ inc }) => this.reader.read(inc));
-    const listed = this.content === "list" || this.content === "tree";
-    const ids = (listed ? this.#indexed.shelves : []).map(({ number }) => this.#ids(number));
-    const slots = (this.content === "keyed" ? this.directory.shelves : []).map(({ number }) => {
-      const held = this.reader.slots?.(number);
-      if (held === undefined) throw new EmbeddedInvariantError("chunked: a field with no slots");
-      return held;
-    });
-    const values = (this.content === "marks" ? this.#valued.shelves : []).map(({ number }) =>
-      this.#values(number),
-    );
-    return { router: this.router, maps: this.maps, chunks, ids, slots, values };
   }
 
   /** {@link Held} */

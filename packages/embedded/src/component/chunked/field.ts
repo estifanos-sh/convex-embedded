@@ -8,9 +8,8 @@ import { Reader } from "../../lib/reader";
 import { DocumentSize } from "../../lib/size";
 import { Writer as Bytes } from "../../lib/writer";
 import { Chunk } from "../../sequence/chunk/codec";
-import { type Address, type Edited, Fold, type Views } from "../../sequence/chunk/fold";
+import { type Address, type Edited, Fold } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
-import { Keyeds } from "../../sequence/chunk/keyed";
 import { Valued } from "../../sequence/chunk/valued";
 import { type El, type Inc, OWN, type Run } from "../../sequence/chunk/key";
 import { Author } from "../../sequence/chunk/author";
@@ -49,7 +48,6 @@ import type {
   Carried,
   Keeps,
   Hold,
-  Hosted,
   Intervals,
   Named,
   Parted,
@@ -101,9 +99,18 @@ interface Lacked {
   readonly number: Inc | undefined;
 }
 
-type Corrected =
-  | { readonly kind: "folded"; readonly next: number; readonly edits: Edited[] }
+/** {@link Cost} */
+type Lent<T> =
+  | { readonly kind: "folded"; readonly value: T }
   | { readonly kind: "unlent"; readonly lacked: readonly Lacked[] };
+
+/** {@link Named} */
+type Splice =
+  | { readonly kind: "whole" }
+  | { readonly kind: "spliced"; readonly opened: Value }
+  | { readonly kind: "shown"; readonly opened: Value; readonly whole: boolean };
+
+const SPLICE = { whole: 0, spliced: 1, shown: 2 } as const;
 
 const PLACING: ReadonlySet<Op["kind"]> = new Set(["insert", "put", "nest", "move", "hang"]);
 
@@ -326,7 +333,7 @@ export class Field {
     );
     if (answer.kind !== "folded")
       throw new EmbeddedInvariantError("chunked: a born container's correction read documents");
-    const ops = answer.edits.flatMap((edited) => edited.ops);
+    const ops = answer.value.edits.flatMap((edited) => edited.ops);
     if (ops.length === 0) return;
     const outcome = Draft.write({
       kind: this.kind,
@@ -636,15 +643,6 @@ export class Field {
     }
   }
 
-  /** {@link Hosted} {@link Reseeded} */
-  static fresh(this: void, field: string, kind: Kind, value: Value): Value {
-    const reads = new Snapshot(Snapshot.born(field, 0n));
-    const place = { field, table: "", rowId: "", name: "" };
-    const opened = Field.seeded(reads, Field.first(place, kind, value), kind, value);
-    new Asks(opened.#adopting(value)).held();
-    return new Asks(opened.#splicing(value)).held();
-  }
-
   /** {@link Assigned} */
   static *#naming(this: void, kind: Kind, value: Value, adopted?: number): Asked<Value> {
     if (!unnamedValue(kind, value)) return value;
@@ -882,20 +880,81 @@ export class Field {
         for (const entry of ids.entries) yield* this.#mapping(part, incOf(entry.run));
   }
 
-  /** {@link Composed} */
-  get #views(): Views {
-    return {
-      view: (address) => this.#part(address).view,
-    };
-  }
-
   async render(): Promise<Value> {
     return await new Asks(this.#rendering()).answered();
   }
 
   *#rendering(): Asked<Value> {
     yield* this.#whole();
-    return new Fold(this.kind).render(this.#views);
+    return Field.#one(yield* this.#rendered({ kind: "whole" }));
+  }
+
+  /** {@link Named} {@link Cost} */
+  *#rendered(splice: Splice): Asked<Value[]> {
+    const parts = [...this.#parts.values()];
+    const handed = [...this.#stated(parts), ...parts.flatMap((part) => this.#held(part))];
+    const lend = (lacked: readonly Lacked[]): Handed[] => [
+      ...this.#answered(lacked),
+      ...lacked.flatMap(({ address, tag }) =>
+        tag === ROUTER ? this.#held(this.#part(address)) : [],
+      ),
+    ];
+    return yield* this.#lending(handed, lend, (each) =>
+      Field.#outcome(
+        Engine.rendered((out) => {
+          writeKind(out, this.kind);
+          out.bool(false);
+          out.u32(this.control.floor ?? 0);
+          out.byte(SPLICE[splice.kind]);
+          if (splice.kind !== "whole") {
+            out.value(splice.opened);
+            if (splice.kind === "shown") out.bool(splice.whole);
+            Field.#before(out, parts);
+          }
+          Draft.hand(out, each, false);
+        }),
+        (reader) =>
+          splice.kind === "shown"
+            ? Array.from({ length: reader.count() }, () => reader.value())
+            : [reader.value()],
+      ),
+    );
+  }
+
+  /** {@link Named} {@link Composed} */
+  static #before(this: void, out: Bytes, parts: readonly Part[]): void {
+    const address = (at: Address): void => {
+      out.count(at.length);
+      for (const key of at) out.str(key);
+    };
+    const loaded = parts.filter((part) => part.container.loaded);
+    out.count(loaded.length);
+    for (const part of loaded) address(part.address);
+    out.count(parts.length);
+    for (const part of parts) {
+      address(part.address);
+      out.bytes(Field.router(part.before));
+    }
+    const stored = parts.flatMap(({ address, container, draft }) =>
+      container.content === "tree"
+        ? draft.router.entries
+            .filter((entry) => draft.holds(entry.inc))
+            .map((entry) => ({ address, inc: entry.inc, bytes: container.bytes(entry.inc) }))
+        : [],
+    );
+    out.count(stored.length);
+    for (const each of stored) {
+      address(each.address);
+      out.u32(each.inc);
+      out.bytes(each.bytes);
+    }
+  }
+
+  static #one(this: void, values: readonly Value[]): Value {
+    const [value] = values;
+    if (value === undefined)
+      throw new EmbeddedInvariantError("chunked: the engine rendered no value");
+    return value;
   }
 
   async spliced(opened: Value): Promise<Value> {
@@ -904,82 +963,9 @@ export class Field {
 
   *#splicing(opened: Value): Asked<Value> {
     if (this.#raw) return opened;
-    if (this.#adopted) return yield* this.#loading(() => new Fold(this.kind).render(this.#views));
+    if (this.#adopted) return Field.#one(yield* this.#rendered({ kind: "whole" }));
     const value = yield* Field.#naming(this.kind, opened, this.control.adopted);
-    yield* this.#loading(() => this.#presence());
-    const touched = this.#touched;
-    const each = new Map<string, Value>();
-    for (const address of new Fold(this.kind).addresses) {
-      const part = this.#part(address);
-      const empty = emptyValue(part.container.kind) ?? null;
-      const old = Fold.reached(value, address) ?? empty;
-      each.set(named(address), yield* this.#replaced(part, old, touched));
-    }
-    return new Fold(this.kind).placed((address) => each.get(named(address)) ?? null);
-  }
-
-  /** {@link Composed} */
-  get #touched(): ReadonlySet<string> {
-    const out = new Set<string>();
-    for (const { address, container } of this.#parts.values())
-      if (container.loaded)
-        for (let depth = 1; depth <= address.length; depth++)
-          out.add(named(address.slice(0, depth)));
-    return out;
-  }
-
-  /** {@link Composed} */
-  *#replaced(part: Part, old: Value | undefined, touched: ReadonlySet<string>): Asked<Value> {
-    const { kind } = part.container;
-    if (old === undefined) yield* this.#filling(part);
-    const shown = yield* this.#loading(() =>
-      old === undefined ? new Fold(kind).value(part.view) : part.spliced(old),
-    );
-    if (kind.kind !== "list" && kind.kind !== "tree") return shown;
-    const item = new Fold(kind.item);
-    const contained = item.contained;
-    if (contained.length === 0 || !Array.isArray(shown)) return shown;
-    const held = new Map(
-      Array.isArray(old) ? old.map((each) => [valueField(each, "_id"), each]) : [],
-    );
-    const out: Value[] = [];
-    for (const each of shown) {
-      const id = valueField(each, "_id");
-      if (typeof id !== "string")
-        throw new EmbeddedInvariantError("chunked: an object item without its _id");
-      const address = [...part.address, `$${id}`];
-      const was = held.get(id);
-      if (was === each && !touched.has(named(address))) {
-        out.push(each);
-        continue;
-      }
-      let next = each;
-      for (const path of contained) {
-        const at = [...address, ...path];
-        const inner = was === undefined ? undefined : Fold.reached(was, path);
-        const value =
-          inner !== undefined && !touched.has(named(at))
-            ? inner
-            : yield* this.#replaced(this.#part(at), inner, touched);
-        next = Fold.lodged(next, path, value, true);
-      }
-      out.push(next);
-    }
-    return out;
-  }
-
-  #presence(): void {
-    const root = this.#root;
-    if (root.container.content !== "keyed") return;
-    for (const address of new Fold(this.kind).contained)
-      for (let depth = 1; depth <= address.length; depth++) {
-        const number = root.draft.directory.find(Keyeds.name(address.slice(0, depth)));
-        if (!root.container.holds(number, "slots")) root.container.reader.slots(number);
-      }
-  }
-
-  async present(): Promise<void> {
-    await this.#loaded(() => this.#presence());
+    return Field.#one(yield* this.#rendered({ kind: "spliced", opened: value }));
   }
 
   /** {@link Born} */
@@ -1017,28 +1003,39 @@ export class Field {
   }
 
   /** {@link Diff} {@link Cost} */
-  #corrected(seek: Seek, by: By, counter: number, handed: readonly Handed[]): Corrected {
+  #corrected(
+    seek: Seek,
+    by: By,
+    counter: number,
+    handed: readonly Handed[],
+  ): Lent<{ readonly next: number; readonly edits: Edited[] }> {
     const reader = Engine.correct((out) => {
       this.#seek(out, seek, by, counter);
       Draft.hand(out, handed, false);
     });
+    return Field.#outcome(reader, () => {
+      const next = Number(reader.u64());
+      const edits = Array.from({ length: reader.count() }, () => {
+        const address = Array.from({ length: reader.count() }, () => reader.str());
+        return { address, ops: [...Ops.decode(reader.bytes(), Ops.OWN, by.tie).ops] };
+      });
+      return { next, edits };
+    });
+  }
+
+  /** {@link Cost} */
+  static #outcome<T>(this: void, reader: Reader, folded: (reader: Reader) => T): Lent<T> {
     const outcome = reader.byte();
     if (outcome === OUTCOME.unnamed) throw Container.UNNAMED();
-    if (outcome === OUTCOME.unlent)
-      return {
-        kind: "unlent",
-        lacked: Array.from({ length: reader.count() }, () => {
-          const address = Array.from({ length: reader.count() }, () => reader.str());
-          const tag = reader.byte();
-          return { address, tag, number: tag < NUMBERED ? undefined : reader.u32() };
-        }),
-      };
-    const next = Number(reader.u64());
-    const edits = Array.from({ length: reader.count() }, () => {
-      const address = Array.from({ length: reader.count() }, () => reader.str());
-      return { address, ops: [...Ops.decode(reader.bytes(), Ops.OWN, by.tie).ops] };
-    });
-    return { kind: "folded", next, edits };
+    if (outcome === OUTCOME.folded) return { kind: "folded", value: folded(reader) };
+    return {
+      kind: "unlent",
+      lacked: Array.from({ length: reader.count() }, () => {
+        const address = Array.from({ length: reader.count() }, () => reader.str());
+        const tag = reader.byte();
+        return { address, tag, number: tag < NUMBERED ? undefined : reader.u32() };
+      }),
+    };
   }
 
   /** {@link Diff} {@link Cost} */
@@ -1046,15 +1043,26 @@ export class Field {
     const handed = this.#stated(
       new Fold(this.kind).addresses.map((address) => this.#part(address)),
     );
+    const lend = (lacked: readonly Lacked[]): Handed[] => this.#answered(lacked);
+    const { next, edits } = yield* this.#lending(handed, lend, (each) =>
+      this.#corrected(seek, by, counter.next, each),
+    );
+    counter.next = next;
+    return edits;
+  }
+
+  /** {@link Cost} */
+  *#lending<T>(
+    handed: Handed[],
+    lend: (lacked: readonly Lacked[]) => Handed[],
+    call: (handed: readonly Handed[]) => Lent<T>,
+  ): Asked<T> {
     for (;;) {
-      const answer = this.#corrected(seek, by, counter.next, handed);
-      if (answer.kind === "folded") {
-        counter.next = answer.next;
-        return answer.edits;
-      }
+      const answer = call(handed);
+      if (answer.kind === "folded") return answer.value;
       for (const { address, tag, number } of answer.lacked)
         if (tag === MAP && number !== undefined) yield* this.#mapping(this.#part(address), number);
-      handed.push(...(yield* this.#loading(() => this.#answered(answer.lacked))));
+      handed.push(...(yield* this.#loading(() => lend(answer.lacked))));
     }
   }
 
@@ -1071,6 +1079,16 @@ export class Field {
             bytes: draft.document(TAGS.chunk, inc),
           });
     return out;
+  }
+
+  /** {@link Named} {@link Cost} */
+  #held({ address, container, draft }: Part): Handed[] {
+    return container.holding
+      .filter(
+        ([tag, number]) =>
+          tag !== TAGS.chunk || container.reader.stored(number, "chunk") !== undefined,
+      )
+      .map(([tag, number]) => ({ address, tag, number, bytes: draft.document(tag, number) }));
   }
 
   /** {@link Cost} */
@@ -1532,29 +1550,13 @@ export class Field {
     const composed = this.#composed;
     const stale = composed && (this.#adopted || this.#raw);
     if (stale) await this.all();
-    const shown: Value[] = [];
-    for (const address of new Fold(this.kind).addresses) {
-      const part = this.#part(address);
-      const empty = emptyValue(part.container.kind) ?? null;
-      const row = address.length === 0 ? value : (Fold.reached(value, address) ?? empty);
-      shown.push(await this.#shown(part, row, composed, stale));
-    }
+    const whole = stale || this.#adopted;
+    const shown = await new Asks(
+      this.#rendered({ kind: "shown", opened: value, whole }),
+    ).answered();
     const seek = { kind: "windowed", written, shown } as const;
     const by = { author, tie, born: false };
     return await new Asks(this.#correcting(seek, by, counter)).answered();
-  }
-
-  /** {@link Diff} */
-  async #shown(part: Part, row: Value, composed: boolean, stale: boolean): Promise<Value> {
-    const { kind, content } = part.container;
-    const old =
-      stale || this.#adopted || (composed && content === "keyed")
-        ? await this.#loaded(() =>
-            new Fold(kind).value(part.view, composed ? [part.address, this.#views] : undefined),
-          )
-        : await new Asks(this.#replaced(part, row, this.#touched)).answered();
-    if (old === undefined) throw new EmbeddedInvariantError("chunked: a container unspliced");
-    return old;
   }
 
   get adopting(): boolean {

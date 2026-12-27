@@ -26,8 +26,12 @@ use crate::schema::Kind;
 
 pub use crate::chunk::fold::{Bound, Edited};
 #[cfg(feature = "component")]
+pub(crate) use splice::{Before, Splice};
+#[cfg(feature = "component")]
 pub(crate) use window::{By, Seek};
 
+#[cfg(feature = "component")]
+mod splice;
 #[cfg(feature = "component")]
 mod window;
 

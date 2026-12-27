@@ -1,7 +1,6 @@
 /** {@link Diff} */
 import { CommitTsPlaceholder, type Value } from "convex/values";
 
-import { put } from "../lib/reader";
 import { utf8Bytes, valueEntries } from "./values";
 import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
 
@@ -19,26 +18,10 @@ const ESCAPE = 0xff;
 const DIGITS = new TextEncoder().encode("0123456789abcdef");
 const decoder = new TextDecoder();
 
-interface In {
-  readonly bytes: Uint8Array;
-  at: number;
-}
-
 interface Out {
   bytes: Uint8Array;
   view: DataView;
   at: number;
-}
-
-export function encodeKey(value: Value): Uint8Array {
-  const { bytes, at } = writtenKey(value);
-  return bytes.slice(0, at);
-}
-
-export function decodeKey(key: Uint8Array): Value | undefined {
-  const read = { bytes: key, at: 0 };
-  const value = readKey(read);
-  return value !== undefined && read.at === key.length ? value : undefined;
 }
 
 export function keyText(value: Value): string {
@@ -107,106 +90,10 @@ function writeKey(value: Value, out: Out): void {
   pushByte(out, TERMINATOR);
 }
 
-function readKey(from: In): Value | undefined {
-  const { bytes } = from;
-  const tag = bytes[from.at];
-  if (tag === undefined) return undefined;
-  from.at += 1;
-  switch (tag) {
-    case NULL:
-      return null;
-    case FALSE:
-      return false;
-    case TRUE:
-      return true;
-    case ZERO:
-      return 0n;
-    case FLOAT: {
-      const body = bytes.slice(from.at, from.at + 8);
-      if (body.length < 8) return undefined;
-      from.at += 8;
-      if ((body[0] ?? 0) >= 0x80) body[0] = (body[0] ?? 0) & 0x7f;
-      else for (let i = 0; i < 8; i += 1) body[i] = ~(body[i] ?? 0);
-      return new DataView(body.buffer).getFloat64(0);
-    }
-    case STRING: {
-      const text = readEscaped(from);
-      return text === undefined ? undefined : utf8Text(text);
-    }
-    case BYTES: {
-      const raw = readEscaped(from);
-      return raw?.buffer;
-    }
-    case ARRAY: {
-      const items: Value[] = [];
-      while (bytes[from.at] !== TERMINATOR) {
-        const item = readKey(from);
-        if (item === undefined) return undefined;
-        items.push(item);
-      }
-      from.at += 1;
-      return items;
-    }
-    case OBJECT: {
-      const fields: Record<string, Value> = {};
-      for (;;) {
-        let name: string | undefined = "";
-        if (bytes[from.at] === TERMINATOR) {
-          if (bytes[from.at + 1] !== ESCAPE) break;
-          from.at += 2;
-        } else {
-          const raw = readEscaped(from);
-          name = raw === undefined || raw.includes(0) ? undefined : utf8Text(raw);
-        }
-        const field = name === undefined ? undefined : readKey(from);
-        if (name === undefined || field === undefined) return undefined;
-        put(fields, name, field);
-      }
-      from.at += 1;
-      return fields;
-    }
-  }
-  const steps = tag > ZERO ? tag - ZERO : ZERO - tag;
-  if (steps < 1 || steps > 4 || tag < ZERO - 4 || tag > ZERO + 4) return undefined;
-  const width = 1 << (steps - 1);
-  if (from.at + width > bytes.length) return undefined;
-  let bits = 0n;
-  for (let at = 0; at < width; at += 1) bits = (bits << 8n) | BigInt(bytes[from.at + at] ?? 0);
-  from.at += width;
-  const integer = BigInt.asIntN(8 * width, bits);
-  return integer !== 0n && integerSteps(integer) === steps && integer < 0n === tag < ZERO
-    ? integer
-    : undefined;
-}
-
 function integerSteps(integer: bigint): number {
   const fits = (bits: bigint): boolean =>
     integer >= -(1n << (bits - 1n)) && integer < 1n << (bits - 1n);
   return fits(8n) ? 1 : fits(16n) ? 2 : fits(32n) ? 3 : 4;
-}
-
-function utf8Text(bytes: Uint8Array): string | undefined {
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return undefined;
-  }
-}
-
-function readEscaped(from: In): Uint8Array<ArrayBuffer> | undefined {
-  const out: number[] = [];
-  for (;;) {
-    const byte = from.bytes[from.at];
-    if (byte === undefined) return undefined;
-    from.at += 1;
-    if (byte !== TERMINATOR) {
-      out.push(byte);
-      continue;
-    }
-    if (from.bytes[from.at] !== ESCAPE) return new Uint8Array(out);
-    from.at += 1;
-    out.push(0);
-  }
 }
 
 function makeRoom(out: Out, more: number): void {

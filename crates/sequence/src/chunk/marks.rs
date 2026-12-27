@@ -57,7 +57,7 @@ fn keys(frame: &Frame, view: &Text, from: usize, to: usize) -> Vec<Span> {
     out
 }
 
-type Stretches = Vec<(usize, usize, Value)>;
+pub(crate) type Stretches = Vec<(usize, usize, Value)>;
 
 fn position_f(n: usize) -> f64 {
     f64::from(position(n))
@@ -105,8 +105,14 @@ pub fn shown(chunks: &[&Chunk], values: &[&Values]) -> Result<Vec<Shown>, Error>
         }
         base += chunk.text.chars();
     }
+    Ok(merged(keyed))
+}
+
+/// docs/spec/fields/kinds.yaml, Rich
+pub(crate) fn merged<K: AsRef<str>>(keyed: BTreeMap<K, Stretches>) -> Vec<Shown> {
     let mut out = Vec::new();
     for (key, mut held) in keyed {
+        let key = key.as_ref();
         held.sort_by_key(|stretch| stretch.0);
         let mut last: Option<(usize, usize, Value)> = None;
         for (from, to, value) in held {
@@ -137,7 +143,7 @@ pub fn shown(chunks: &[&Chunk], values: &[&Values]) -> Result<Vec<Shown>, Error>
         }
     }
     out.sort_by(|a, b| a.from.cmp(&b.from).then_with(|| a.key.cmp(&b.key)));
-    Ok(out)
+    out
 }
 
 /// docs/spec/fields/kinds.yaml, Rich

@@ -1157,7 +1157,12 @@ pub(crate) fn kind_at<'a>(kind: &'a Kind, address: &[String]) -> Result<&'a Kind
         .ok_or_else(|| Error::mismatch("an address its kind lacks"))
 }
 
-fn lodge(at: &mut Value, path: &[String], value: Value, shown: bool) -> Result<(), Error> {
+pub(crate) fn lodge(
+    at: &mut Value,
+    path: &[String],
+    value: Value,
+    shown: bool,
+) -> Result<(), Error> {
     let Value::Object(fields) = at else {
         return Err(Error::mismatch(
             "a nested container under a value not a map",
@@ -1189,7 +1194,7 @@ pub(crate) fn reached<'a>(written: &'a Value, path: &[String]) -> Option<&'a Val
 }
 
 /// docs/spec/fields/kinds.yaml, Opaque
-fn value_of(kind: &Kind, address: &[String], views: &dyn Views) -> Result<Value, Error> {
+pub(crate) fn value_of(kind: &Kind, address: &[String], views: &dyn Views) -> Result<Value, Error> {
     let view = &views.view(address)?;
     match kind {
         Kind::Text => Ok(Value::String(joined(view).render())),

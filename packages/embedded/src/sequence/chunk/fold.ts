@@ -2,30 +2,17 @@
 import type { Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
-import { type Kind, emptyValue, fieldKind } from "../schema";
-import { equalValues, valueField, valueObject } from "../values";
-import { Chunk } from "./codec";
-import { type Item, ItemId } from "./items";
+import { type Kind, fieldKind } from "../schema";
+import { valueField } from "../values";
+import type { Chunk } from "./codec";
+import { ItemId } from "./items";
 import type { Ids } from "./ids";
 import { DICTIONARY, type Inc } from "./key";
-import { Keyeds } from "./keyed";
-import { KeyMaps } from "./keymaps";
-import { type Identity, renderList } from "./list";
-import { Marks } from "./marks";
 import type { Op } from "./op";
-import { Router } from "./router";
 import type { Slots } from "./slots";
-import { Text } from "./text";
-import { renderTree } from "./tree";
 import type { Values as MarkValues } from "./values";
 import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
-import type {
-  Composed,
-  Omitted,
-  Opaque,
-  Unwritten,
-  Values as Plain,
-} from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
 
 export type Content = "text" | "marks" | "list" | "tree" | "keyed";
@@ -34,23 +21,7 @@ export type Content = "text" | "marks" | "list" | "tree" | "keyed";
 const CONTAINED = new Set<Kind["kind"]>(["text", "rich", "list", "tree"]);
 
 /** {@link Composed} */
-const FIRST = 1;
-
-/** {@link Composed} */
 export type Address = readonly string[];
-
-export interface View {
-  readonly router: Router;
-  readonly maps: KeyMaps;
-  readonly chunks: readonly Chunk[];
-  readonly ids: readonly Ids[];
-  readonly slots: readonly Slots[];
-  readonly values: readonly MarkValues[];
-}
-
-export interface Views {
-  view(address: Address): View;
-}
 
 export interface Edited {
   readonly address: Address;
@@ -111,21 +82,6 @@ export class Fold {
     return out;
   }
 
-  /** {@link Composed} */
-  static empty(this: void, kind: Kind, floor = 0): View {
-    const listed = kind.kind === "list" || kind.kind === "tree";
-    return {
-      router: new Router([{ inc: floor + FIRST, version: 0, chars: 0 }]),
-      maps: new KeyMaps(),
-      chunks: [
-        listed ? Chunk.list(floor + FIRST, new Text(), []) : new Chunk(floor + FIRST, new Text()),
-      ],
-      ids: [],
-      slots: [],
-      values: [],
-    };
-  }
-
   static #nested(kind: Kind, path: string[], out: Address[]): void {
     if (kind.kind !== "map") return;
     for (const [key, inner] of kind.fields) {
@@ -156,38 +112,6 @@ export class Fold {
     }
   }
 
-  /** {@link Unwritten} {@link Omitted} */
-  render(views: Views): Value {
-    return this.placed((address, inner) =>
-      new Fold(inner).value(views.view(address), [address, views]),
-    );
-  }
-
-  placed(value: (address: Address, kind: Kind) => Value): Value {
-    let root = value([], this.kind);
-    for (const address of this.contained) {
-      const inner = this.at(address);
-      const held = value(address, inner);
-      const shown = !equalValues(held, emptyValue(inner));
-      root = Fold.#lodged(root, address, 0, held, shown) ?? root;
-    }
-    return root;
-  }
-
-  listed(chunks: readonly Chunk[]): Value[] {
-    const { kind } = this;
-    if (kind.kind !== "list")
-      throw new EmbeddedInvariantError("sequence: a list's items of no list");
-    const identity = Fold.#identity(kind.item);
-    return renderList(chunks).map((item) =>
-      identity === "value" ? item.value : Fold.#shown(item, undefined, kind.item),
-    );
-  }
-
-  node(item: Item, parent: ItemId | undefined): Value {
-    return Fold.#shown(item, parent, this.kind);
-  }
-
   at(address: Address): Kind {
     let at: Kind | undefined = this.kind;
     for (const key of address)
@@ -199,105 +123,6 @@ export class Fold {
             : fieldKind(at, key);
     if (at === undefined) throw new EmbeddedInvariantError("sequence: an address its kind lacks");
     return at;
-  }
-
-  static #lodged(
-    at: Value | undefined,
-    path: Address,
-    depth: number,
-    value: Value,
-    shown: boolean,
-  ): Value | undefined {
-    const key = path[depth] ?? "";
-    const fields = valueObject(at);
-    if (at !== undefined && fields === undefined)
-      throw new EmbeddedInvariantError("sequence: a nested container under a value not a map");
-    const held = fields?.[key];
-    if (depth + 1 === path.length)
-      return held !== undefined || shown ? { ...fields, [key]: value } : at;
-    const child = Fold.#lodged(held, path, depth + 1, value, shown);
-    return child === undefined || child === held ? at : { ...fields, [key]: child };
-  }
-
-  static reached(this: void, written: Value, path: Address): Value | undefined {
-    let at: Value | undefined = written;
-    for (const key of path) at = valueField(at, key);
-    return at;
-  }
-
-  /** {@link Opaque} */
-  value(view: View, at?: readonly [Address, Views]): Value {
-    const { kind } = this;
-    switch (kind.kind) {
-      case "text": {
-        let out = "";
-        for (const chunk of view.chunks) out += chunk.text.render();
-        return out;
-      }
-      case "rich": {
-        let text = "";
-        for (const chunk of view.chunks) text += chunk.text.render();
-        const marks = Marks.shown(view.chunks, view.values).map(({ from, key, to, value }) => ({
-          from,
-          key,
-          to,
-          value,
-        }));
-        return { marks, text };
-      }
-      case "list": {
-        if (at === undefined) return this.listed(view.chunks);
-        const identity = Fold.#identity(kind.item);
-        const inner = new Inner(kind.item, at[0]);
-        return renderList(view.chunks).map((item) =>
-          identity === "value" ? item.value : inner.shown(item, undefined, at[1]),
-        );
-      }
-      case "tree": {
-        Fold.#identity(kind.item);
-        const inner = at === undefined ? undefined : new Inner(kind.item, at[0]);
-        return renderTree(view.chunks, view.ids).map((node) =>
-          inner === undefined || at === undefined
-            ? Fold.#shown(node.item, node.parent, kind.item)
-            : inner.shown(node.item, node.parent, at[1]),
-        );
-      }
-      case "map":
-      case "set":
-      case "count":
-      case "cell":
-        return new Keyeds(kind).render(view.slots);
-      case "value":
-        throw new EmbeddedInvariantError("sequence: a plain value is no container");
-    }
-  }
-
-  /** {@link Plain} */
-  static #identity(item: Kind): Identity {
-    if (item.kind === "value") return "value";
-    if (item.kind === "map") return "id";
-    throw new EmbeddedInvariantError(
-      "sequence: a list item or tree node that is neither a plain value nor an object",
-    );
-  }
-
-  static lodged(this: void, at: Value, path: Address, value: Value, shown: boolean): Value {
-    return Fold.#lodged(at, path, 0, value, shown) ?? at;
-  }
-
-  static #shown(item: Item, parent: ItemId | undefined, declared: Kind): Value {
-    const fields = valueObject(item.value);
-    if (fields === undefined)
-      throw new EmbeddedInvariantError("sequence: an object list's item that is not an object");
-    const out: Record<string, Value> = {};
-    for (const [key, value] of Object.entries(fields)) if (value !== undefined) out[key] = value;
-    const nested =
-      item.keyed === undefined ? undefined : valueObject(new Keyeds(declared).render([item.keyed]));
-    for (const [key, value] of Object.entries(nested ?? {}))
-      if (value !== undefined) out[key] = value;
-    out._id = item.id.text;
-    if (parent !== undefined) out.parent = parent.text;
-    return out;
   }
 
   /** {@link Born} */
@@ -320,34 +145,5 @@ export class Fold {
         index = Math.max(index, Fold.#reserve(kind.item, item));
       }
     return index;
-  }
-}
-
-/** {@link Composed} */
-class Inner {
-  readonly #contained: Address[];
-
-  constructor(
-    readonly declared: Kind,
-    readonly address: Address,
-  ) {
-    this.#contained = new Fold(declared).contained;
-  }
-
-  at(id: ItemId, path: Address): Address {
-    return [...this.address, Fold.segment(id), ...path];
-  }
-
-  /** {@link Composed} */
-  shown(item: Item, parent: ItemId | undefined, views: Views): Value {
-    const declared = new Fold(this.declared);
-    let out = declared.node(item, parent);
-    for (const path of this.#contained) {
-      const inner = declared.at(path);
-      const address = this.at(item.id, path);
-      const value = new Fold(inner).value(views.view(address), [address, views]);
-      out = Fold.lodged(out, path, value, true);
-    }
-    return out;
   }
 }

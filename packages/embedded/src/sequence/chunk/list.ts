@@ -1,41 +1,12 @@
 /** {@link Diff} */
 
 import { Writer as Bytes } from "../../lib/writer";
-import type { Chunk } from "./codec";
 import type { Bound, Next } from "./fold";
-import { type Item, ItemId, type Placed } from "./items";
+import { ItemId, type Placed } from "./items";
 import { Index, type Shelf } from "./index";
 import { Ids } from "./ids";
-import { type Kind } from "../schema";
 import { Names } from "./names";
-import type { Span } from "./text";
-import type { Values, Diff } from "../../../../../docs/spec/fields/kinds.yaml";
-
-/** {@link Values} */
-export type Identity = "id" | "value";
-
-export const PLAIN: Kind = { kind: "map", fields: [] };
-
-export function keyedSpans(chunks: readonly Chunk[]): [Span, Item][] {
-  const out: [Span, Item][] = [];
-  for (const chunk of chunks) {
-    const items = chunk.items;
-    if (items === undefined) continue;
-    let next = 0;
-    for (const seg of chunk.text.segs)
-      for (let at = 0; at < seg.len; at++) {
-        const item = items[next++];
-        if (item !== undefined) out.push([{ run: seg.run, off: seg.off + at, len: 1 }, item]);
-      }
-  }
-  return out;
-}
-
-export function renderList(chunks: readonly Chunk[]): Item[] {
-  const out: Item[] = [];
-  for (const chunk of chunks) for (const item of chunk.items ?? []) out.push(item);
-  return out;
-}
+import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 
 export function listIndex(
   entries: readonly Placed[],

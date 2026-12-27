@@ -38,6 +38,8 @@ export const BOUND: Bound = { bytes: 4096, chars: 4096, runs: Fold.RUNS };
 
 export type Payload = "chunk" | "ids" | "slots";
 
+const [CHUNK, IDS, SLOTS, VALUES] = [4, 5, 6, 7] as const;
+
 const listed = (content: Content): boolean => content === "list" || content === "tree";
 
 interface Empty {
@@ -232,6 +234,16 @@ export class Container {
     if (held !== undefined) return held;
     this.missing.set(number, part);
     throw new EmbeddedInvariantError(`chunked: ${part} ${number} read before it was loaded`);
+  }
+
+  /** docs/spec/principles.yaml, Cost */
+  get holding(): (readonly [tag: number, number: Inc])[] {
+    return [
+      ...[...this.#chunks.keys()].map((number) => [CHUNK, number] as const),
+      ...[...this.#ids.keys()].map((number) => [IDS, number] as const),
+      ...[...this.#slots.keys()].map((number) => [SLOTS, number] as const),
+      ...[...this.#values.keys()].map((number) => [VALUES, number] as const),
+    ];
   }
 
   get loaded(): boolean {

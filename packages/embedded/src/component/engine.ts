@@ -14,13 +14,14 @@ import { refuse } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
 import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
-import type { Listed } from "../../../../docs/spec/fields/log.yaml";
+import type { Listed, Named } from "../../../../docs/spec/fields/log.yaml";
 import type { Typed } from "../../../../docs/spec/principles.yaml";
 
 const VERB = {
   correct: 8,
   assign: 13,
   write: 14,
+  render: 15,
 } as const;
 
 const STATUS = { answered: 0, invariant: 1, limited: 2, invalid: 3 } as const;
@@ -86,6 +87,11 @@ export class Engine {
     return Engine.#stateless("correct", write);
   }
 
+  /** {@link Named} */
+  static rendered(this: void, write: (out: Bytes) => void): Reader {
+    return Engine.#stateless("render", write);
+  }
+
   /** {@link Assigned} */
   static assigned(this: void, kind: Kind, value: Value): Value {
     return Engine.#stateless("assign", (out) => {
@@ -94,7 +100,10 @@ export class Engine {
     }).value();
   }
 
-  static #stateless(verb: "correct" | "write" | "assign", write: (out: Bytes) => void): Reader {
+  static #stateless(
+    verb: "correct" | "write" | "render" | "assign",
+    write: (out: Bytes) => void,
+  ): Reader {
     const engine = Engine.#kept ?? new Engine();
     Engine.#kept = undefined;
     const answered = engine.call(verb, write);
