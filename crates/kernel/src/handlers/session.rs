@@ -1037,9 +1037,14 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn function_metadata(&self) -> Value {
-        let name = self.state.top().map_or_default(|frame| frame.name.as_str());
+        let frame = self.state.top().map_or_default(|frame| frame.name.as_str());
+        let mut name = canonical(frame).to_owned();
+        // docs/spec/sync/pages.yaml, Transport
+        if !name.contains(':') {
+            name.push_str(":default");
+        }
         let mut out = Object::new();
-        out.insert("name", Value::String(canonical(name).to_owned()));
+        out.insert("name", Value::String(name));
         out.insert("componentPath", Value::String(String::new()));
         Value::Object(out)
     }

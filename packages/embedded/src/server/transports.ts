@@ -92,7 +92,8 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
     return Object.entries(this.app).flatMap(([name, value]) => {
       const held = Transports.#held(value);
       if (!(held instanceof kind) || Transport.visibility(value) !== "public") return [];
-      const spelled = name === "default" ? this.module : `${this.module}:${name}`;
+      /** docs/spec/sync/pages.yaml, Transport */
+      const spelled = new Transport(`${this.module}:${name}`).spelled;
       return [[name, held, spelled] as const];
     });
   }
