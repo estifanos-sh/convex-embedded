@@ -23,7 +23,10 @@ import { Meter } from "../component/meter";
 import { reach } from "../contract/reach";
 import { Rows as Dropped } from "../component/sequenced/dropped";
 import { EmbeddedDefinitionError, hostedError, uncaught } from "../lib/error";
+import { Limit } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
 import { record } from "../lib/record";
+import { DocumentSize } from "../lib/size";
 import { Rows } from "../lib/rows";
 import { wroteValidator, writeValidator, type Write as Sent, type Wrote } from "../lib/write";
 import { sealedAudiences } from "../schema/meta";
@@ -224,6 +227,7 @@ export class Write {
       ran: PagedRan.encode(ran),
       typed: Paged.encode(writer.typed()),
       ...(pushed === undefined ? {} : { stored: pushed.stored.count, taken: pushed.taken }),
+      ...(writer.oversized === undefined ? {} : { oversized: writer.oversized }),
     };
   }
 
@@ -360,14 +364,23 @@ export class Write {
           await writer.flushed();
           const places = [...writer.places].map(([table, count]) => ({ table, count }));
           const target = new Transport(name).reference<"mutation">();
-          const { value, ran, typed, stored, taken } = await ctx.runMutation(
+          const carried = {
+            [Transport.ARGS]: args,
+            [Transport.FIELD]: { places, ...(nested === undefined ? {} : { run: nested }) },
+          };
+          /** docs/spec/runtime/limits/transactions.yaml, Carried */
+          if (nested !== undefined) {
+            const size = DocumentSize.value([carried]);
+            const limit = LIMITS.functionArgumentBytes;
+            if (size > limit && DocumentSize.value([args]) <= limit)
+              writer.oversized ??= Limit.arguments(name, size);
+          }
+          const { value, ran, typed, stored, taken, oversized } = await ctx.runMutation(
             target,
-            {
-              [Transport.ARGS]: args,
-              [Transport.FIELD]: { places, ...(nested === undefined ? {} : { run: nested }) },
-            },
+            carried,
             options,
           );
+          writer.oversized ??= oversized;
           await writer.absorb(PagedRan.decode(ran), Paged.decode(typed));
           if (stored !== undefined) pushed?.absorb({ stored, taken: taken ?? [] });
           return value;

@@ -299,6 +299,8 @@ export class Replay {
         async () => (await this.mutation.handle(ctx, writer, args, { opens, pushed })) ?? null,
       );
       await this.#returned(value, writer);
+      /** docs/spec/runtime/limits/transactions.yaml, Carried */
+      if (writer.oversized !== undefined) throw inadmissible("limitExceeded", writer.oversized);
       /** {@link Restart} */
       if (record.crossed === true) this.mutation.restarted(writer, authored);
       await new Swaps(writer).apply(record.sealed ?? [], opens);

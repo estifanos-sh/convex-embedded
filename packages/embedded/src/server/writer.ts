@@ -93,6 +93,8 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     readonly field: string;
     readonly value: ConvexValue;
   }[] = [];
+  /** docs/spec/runtime/limits/transactions.yaml, Carried */
+  oversized: string | undefined;
   readonly #restoring = new Cells();
   readonly #nested: {
     readonly roots: Deferral["root"][];
