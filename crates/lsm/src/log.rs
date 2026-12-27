@@ -90,9 +90,8 @@ impl Log {
     pub(crate) fn append(&mut self, ops: &Layer, size: usize, durable: bool) -> Result<(), Error> {
         let mut encode = |out: &mut Vec<u8>| {
             for op in ops.ops() {
-                if let Some(second) = frame::head(out, op) {
-                    out.extend_from_slice(second);
-                }
+                let second = frame::head(out, op);
+                out.extend_from_slice(second.unwrap_or_default());
             }
         };
         self.journal
