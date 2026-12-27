@@ -526,15 +526,24 @@ export class Replay {
       ),
       ...hosted,
     ];
+    const places = <W extends { table: string; rowId: string }>(
+      writes: readonly W[],
+      named: (write: W) => string,
+    ) => {
+      const at = new Rows<Map<string, number>>();
+      for (const [index, write] of writes.entries()) {
+        const row = at.get(write.table, write.rowId) ?? new Map<string, number>();
+        at.set(write.table, write.rowId, row.set(named(write), index));
+      }
+      return at;
+    };
+    const sentAt = places(fields, ({ name }) => name);
+    const runAt = places(hosted, ({ field }) => field);
     for (const { table, rowId, field } of sources) {
       for (const [name, declared] of this.mutation.installation.mergeFields.get(table) ?? []) {
         if (declared.kind !== "text" || declared.of !== field) continue;
-        const sent = fields.findIndex(
-          (write) => write.table === table && write.rowId === rowId && write.name === name,
-        );
-        const run = hosted.findIndex(
-          (write) => write.table === table && write.rowId === rowId && write.field === name,
-        );
+        const sent = sentAt.get(table, rowId)?.get(name) ?? -1;
+        const run = runAt.get(table, rowId)?.get(name) ?? -1;
         const named = fields[sent];
         const wrote = hosted[run];
         if (named !== undefined) fields[sent] = { ...named, of: field };
@@ -544,6 +553,7 @@ export class Replay {
           const value: unknown = row?.[name];
           if (row === null || typeof value !== "string") continue;
           const entry = entryOf(row, name);
+          runAt.set(table, rowId, (runAt.get(table, rowId) ?? new Map()).set(name, hosted.length));
           hosted.push({
             table,
             rowId,

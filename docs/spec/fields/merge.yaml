@@ -52,12 +52,12 @@ Head:
 
 Mirrored:
   rule: >-
-    A push whose run writes a rich field writes each text declared its copy (`e.text({ of })`) as
-    the plain text of what the push then stores there, whatever the run wrote of the copy and
-    whatever ops the record holds on it. A run that writes the copy alone keeps its write, and a
-    sealed source's copy is judged as any field (`lean/Embedded/Sent.lean`,
-    `mirrored_follows_the_source`, `mirrored_keeps_a_copy_written_alone`,
-    `mirrored_answers_as_the_push`).
+    A push whose run writes a rich field of a row its record did not insert writes each text
+    declared its copy (`e.text({ of })`) as the plain text of what the push then stores there,
+    whatever the run wrote of the copy and whatever ops the record holds on it. A run that writes
+    the copy alone keeps its write, and a sealed source's copy is judged as any field
+    (`lean/Embedded/Sent.lean`, `mirrored_follows_the_source`,
+    `mirrored_keeps_a_copy_written_alone`, `mirrored_answers_as_the_push`).
   from: [Head, principles.Convex, principles.NoLoss]
 
 None:
