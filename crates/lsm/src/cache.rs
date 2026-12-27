@@ -1,5 +1,7 @@
+use std::any::Any;
 use std::cell::{Cell, RefCell, RefMut};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry::Occupied;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
@@ -26,51 +28,45 @@ pub(crate) struct Cache {
 }
 
 /// docs/spec/storage/lsm.yaml, Clock
-enum Unit {
-    Block(Arc<Block>),
-    Part(Arc<Part>),
-    Filter(Arc<Filter>),
+trait Unit: Any + Send + Sync {
+    fn size(&self) -> usize;
 }
 
-impl Unit {
-    fn share(&self) -> Self {
-        match self {
-            Self::Block(block) => Self::Block(Arc::clone(block)),
-            Self::Part(part) => Self::Part(Arc::clone(part)),
-            Self::Filter(filter) => Self::Filter(Arc::clone(filter)),
-        }
-    }
-
+impl Unit for Block {
     fn size(&self) -> usize {
-        match self {
-            Self::Block(block) => block.size(),
-            Self::Part(part) => part.held(),
-            Self::Filter(filter) => filter.held(),
-        }
+        Block::size(self)
     }
+}
+
+impl Unit for Part {
+    fn size(&self) -> usize {
+        self.held()
+    }
+}
+
+impl Unit for Filter {
+    fn size(&self) -> usize {
+        self.held()
+    }
+}
+
+fn typed<T: Unit>(unit: Arc<dyn Unit>) -> Option<Arc<T>> {
+    let unit: Arc<dyn Any + Send + Sync> = unit;
+    unit.downcast().ok()
 }
 
 type Key = (u64, usize);
 
-struct Entry {
-    unit: Unit,
-    cached: Option<Cached>,
-}
+/// An end of a list, and the side of an entry that faces it.
+const FRONT: usize = 0;
+const BACK: usize = 1;
 
-/// docs/spec/storage/lsm.yaml, Clock
-#[derive(Clone, Copy)]
-struct Cached {
+struct Entry {
+    unit: Arc<dyn Unit>,
     mark: Mark,
     stamp: u64,
-    before: Option<Key>,
-    after: Option<Key>,
-}
-
-/// docs/spec/storage/lsm.yaml, Clock
-#[derive(Default, Clone, Copy)]
-struct Ends {
-    front: Option<Key>,
-    back: Option<Key>,
+    /// The entries toward the list's front and back.
+    near: [Option<Key>; 2],
 }
 
 /// docs/spec/storage/lsm.yaml, Clock
@@ -114,66 +110,52 @@ impl Hasher for Numbers {
 
 pub(crate) type Numbered<K, V> = HashMap<K, V, BuildHasherDefault<Numbers>>;
 
-type Keys = HashSet<Key, BuildHasherDefault<Numbers>>;
-
-/// docs/spec/storage/segments.md, Admission
-struct Step {
-    keys: Keys,
-    bytes: usize,
-}
+type Units = Numbered<Key, Arc<dyn Unit>>;
 
 /// docs/spec/storage/segments.md, Admission
 #[derive(Default)]
-enum Use {
+struct Step {
+    units: Units,
+    bytes: usize,
+}
+
+/// docs/spec/storage/segments.md, Admission
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Until {
     #[default]
-    Idle,
-    Write(Keys),
-    Close(Keys),
+    Wrote,
+    Closed,
 }
 
-impl Use {
-    const fn keys(&mut self) -> Option<&mut Keys> {
-        match self {
-            Self::Write(keys) | Self::Close(keys) => Some(keys),
-            Self::Idle => None,
-        }
-    }
-
-    fn holds(&self, key: Key) -> bool {
-        match self {
-            Self::Write(keys) | Self::Close(keys) => keys.contains(&key),
-            Self::Idle => false,
-        }
-    }
+/// The units a write, or a close, holds until it ends.
+#[derive(Default)]
+struct Used {
+    until: Until,
+    units: Units,
 }
 
-struct Held {
-    /// docs/spec/storage/lsm.yaml, Clock
+/// docs/spec/storage/lsm.yaml, Clock
+struct Clock {
     segments: Numbered<u64, Numbered<usize, Entry>>,
-    /// docs/spec/storage/lsm.yaml, Clock
-    lists: [Ends; 2],
+    /// The cold list's ends, then the warm list's.
+    lists: [[Option<Key>; 2]; 2],
+    /// The last stamp taken at each end.
     stamps: [u64; 2],
     bytes: usize,
-    /// docs/spec/storage/segments.md, Admission
-    step: Option<Step>,
-    /// docs/spec/storage/segments.md, Admission
-    used: Use,
 }
 
-impl Default for Held {
+impl Default for Clock {
     fn default() -> Self {
         Self {
             segments: Numbered::default(),
-            lists: [Ends::default(); 2],
+            lists: [[None; 2]; 2],
             stamps: [u64::MAX / 2, u64::MAX / 2 + 1],
             bytes: 0,
-            step: None,
-            used: Use::Idle,
         }
     }
 }
 
-impl Held {
+impl Clock {
     fn entry(&self, (segment, block): Key) -> Option<&Entry> {
         self.segments.get(&segment)?.get(&block)
     }
@@ -182,180 +164,140 @@ impl Held {
         self.segments.get_mut(&segment)?.get_mut(&block)
     }
 
-    fn cached(&mut self, key: Key) -> Option<&mut Cached> {
-        self.entry_mut(key)?.cached.as_mut()
+    /// The pointer that names what lies past `near` toward `side`: the neighbor's own, or, with no
+    /// neighbor, the list's other end.
+    fn pointer(&mut self, list: usize, near: Option<Key>, side: usize) -> &mut Option<Key> {
+        match near.and_then(|(segment, block)| self.segments.get_mut(&segment)?.get_mut(&block)) {
+            Some(entry) => &mut entry.near[side],
+            None => &mut self.lists[list][1 - side],
+        }
     }
 
-    fn stamp(&self, key: Key) -> Option<u64> {
-        Some(self.entry(key)?.cached?.stamp)
+    /// docs/spec/storage/lsm.yaml, Clock
+    fn unlink(&mut self, list: usize, [before, after]: [Option<Key>; 2]) {
+        *self.pointer(list, before, BACK) = after;
+        *self.pointer(list, after, FRONT) = before;
     }
 
-    fn stepped(&self, key: Key) -> bool {
-        self.step
-            .as_ref()
-            .is_some_and(|step| step.keys.contains(&key))
+    /// docs/spec/storage/lsm.yaml, Clock
+    fn link(&mut self, key: Key, mark: Mark, end: usize) {
+        let list = mark.list();
+        let near = self.lists[list][end].replace(key);
+        *self.pointer(list, near, end) = Some(key);
+        let stamp = self.stamps[end].wrapping_add_signed([-1, 1][end]);
+        self.stamps[end] = stamp;
+        if let Some(entry) = self.entry_mut(key) {
+            entry.mark = mark;
+            entry.stamp = stamp;
+            entry.near = [near; 2];
+            entry.near[end] = None;
+        }
     }
 
-    fn unit(&self, key: Key) -> Option<Unit> {
-        self.entry(key).map(|entry| entry.unit.share())
-    }
-
-    fn stepped_unit(&self, key: Key) -> Option<Unit> {
-        self.stepped(key).then(|| self.unit(key)).flatten()
-    }
-
-    fn lent_unit(&self, key: Key) -> Option<Unit> {
-        self.used.holds(key).then(|| self.unit(key)).flatten()
-    }
-
-    fn add(&mut self, (segment, block): Key, unit: Unit) -> &mut Entry {
+    fn add(&mut self, key @ (segment, block): Key, unit: Arc<dyn Unit>, mark: Mark, end: usize) {
+        self.bytes += unit.size();
+        let entry = Entry {
+            unit,
+            mark,
+            stamp: 0,
+            near: [None; 2],
+        };
         self.segments
             .entry(segment)
             .or_default()
-            .entry(block)
-            .or_insert_with(|| Entry { unit, cached: None })
+            .insert(block, entry);
+        self.link(key, mark, end);
     }
 
-    fn unlend(&mut self, key: Key) {
-        if let Some(keys) = self.used.keys() {
-            keys.remove(&key);
-        }
-        self.forget(key);
-    }
-
-    fn release(&mut self, keys: Keys) {
-        for key in keys {
-            self.forget(key);
-        }
-    }
-
-    fn forget(&mut self, key @ (segment, block): Key) {
-        if self.stepped(key) || self.used.holds(key) {
-            return;
-        }
-        let Some(units) = self.segments.get_mut(&segment) else {
+    /// docs/spec/storage/lsm.yaml, Clock
+    fn place(&mut self, key: Key, mark: Mark, end: usize) {
+        let Some(entry) = self.entry(key) else {
             return;
         };
-        if units
-            .get(&block)
-            .is_some_and(|entry| entry.cached.is_none())
+        let (old, near) = (entry.mark, entry.near);
+        self.unlink(old.list(), near);
+        self.link(key, mark, end);
+    }
+
+    fn evict(&mut self, (segment, block): Key) {
+        let Occupied(mut units) = self.segments.entry(segment) else {
+            return;
+        };
+        let Some(entry) = units.get_mut().remove(&block) else {
+            return;
+        };
+        if units.get().is_empty() {
+            units.remove();
+        }
+        self.bytes -= entry.unit.size();
+        self.unlink(entry.mark.list(), entry.near);
+    }
+
+    /// docs/spec/storage/lsm.yaml, Clock
+    fn age(&mut self) {
+        let [cold, warm] = self.lists.map(|ends| ends[FRONT]);
+        let stamp = |key: Option<Key>| Some(self.entry(key?)?.stamp);
+        let cold = stamp(cold).unwrap_or(u64::MAX);
+        if let Some(warm) = warm
+            && stamp(Some(warm)) < Some(cold)
         {
-            units.remove(&block);
-            if units.is_empty() {
-                self.segments.remove(&segment);
-            }
+            self.place(warm, Mark::Cold, BACK);
         }
-    }
-
-    /// docs/spec/storage/lsm.yaml, Clock
-    fn unlink(&mut self, list: usize, old: Cached) {
-        match old.before.and_then(|before| self.cached(before)) {
-            Some(before) => before.after = old.after,
-            None => self.lists[list].front = old.after,
-        }
-        match old.after.and_then(|after| self.cached(after)) {
-            Some(after) => after.before = old.before,
-            None => self.lists[list].back = old.before,
-        }
-    }
-
-    /// docs/spec/storage/lsm.yaml, Clock
-    fn link(&mut self, list: usize, key: Key, first: bool) -> (Option<Key>, Option<Key>) {
-        let ends = &mut self.lists[list];
-        let near = if first {
-            ends.front.replace(key)
-        } else {
-            ends.back.replace(key)
-        };
-        match near.and_then(|near| self.cached(near)) {
-            Some(near) if first => near.before = Some(key),
-            Some(near) => near.after = Some(key),
-            None if first => self.lists[list].back = Some(key),
-            None => self.lists[list].front = Some(key),
-        }
-        if first { (None, near) } else { (near, None) }
-    }
-
-    /// docs/spec/storage/lsm.yaml, Clock
-    fn place(&mut self, key: Key, mark: Mark, first: bool) {
-        let Some(entry) = self.entry_mut(key) else {
-            return;
-        };
-        let size = entry.unit.size();
-        match entry.cached.take() {
-            Some(old) => self.unlink(old.mark.list(), old),
-            None => self.bytes += size,
-        }
-        let stamp = if first {
-            self.stamps[0] -= 1;
-            self.stamps[0]
-        } else {
-            self.stamps[1] += 1;
-            self.stamps[1]
-        };
-        let (before, after) = self.link(mark.list(), key, first);
-        if let Some(entry) = self.entry_mut(key) {
-            entry.cached = Some(Cached {
-                mark,
-                stamp,
-                before,
-                after,
-            });
-        }
-    }
-
-    fn evict(&mut self, key: Key) {
-        let Some(entry) = self.entry_mut(key) else {
-            return;
-        };
-        if let Some(old) = entry.cached.take() {
-            let size = entry.unit.size();
-            self.bytes -= size;
-            self.unlink(old.mark.list(), old);
-        }
-        self.forget(key);
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
     fn room(&mut self, budget: usize) {
         while self.bytes > budget {
-            if let Some(oldest) = self.lists[1].front {
-                let cold = self.lists[0].front.and_then(|cold| self.stamp(cold));
-                if self.stamp(oldest) < Some(cold.unwrap_or(u64::MAX)) {
-                    self.place(oldest, Mark::Cold, false);
-                }
-            }
-            let Some(oldest) = self.lists[0].front else {
+            self.age();
+            let Some(oldest) = self.lists[0][FRONT] else {
                 break;
             };
             self.evict(oldest);
         }
     }
+}
+
+#[derive(Default)]
+struct Held {
+    clock: Clock,
+    /// docs/spec/storage/segments.md, Admission
+    step: Option<Step>,
+    /// docs/spec/storage/segments.md, Admission
+    used: Option<Used>,
+}
+
+impl Held {
+    fn stepped(&self, key: Key) -> Option<Arc<dyn Unit>> {
+        self.step.as_ref()?.units.get(&key).map(Arc::clone)
+    }
+
+    fn lent(&self, key: Key) -> Option<Arc<dyn Unit>> {
+        self.used.as_ref()?.units.get(&key).map(Arc::clone)
+    }
 
     /// docs/spec/storage/segments.md, Admission
-    fn keep(&mut self, key: Key, unit: Unit) {
+    ///
+    /// A pass takes a unit a close holds into its step.
+    fn passed(&mut self, key: Key) -> Option<Arc<dyn Unit>> {
+        let used = self.used.as_mut()?;
+        match used.until {
+            Until::Wrote => used.units.get(&key).map(Arc::clone),
+            Until::Closed => {
+                let unit = used.units.remove(&key)?;
+                self.keep(key, Arc::clone(&unit));
+                Some(unit)
+            }
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    fn keep(&mut self, key: Key, unit: Arc<dyn Unit>) {
         let Some(step) = &mut self.step else {
             return;
         };
         step.bytes += unit.size();
         Probe::held(step.bytes);
-        step.keys.insert(key);
-        self.add(key, unit);
-    }
-
-    /// docs/spec/storage/segments.md, Admission
-    fn lend(&mut self, key: Key, unit: Unit) {
-        let Some(keys) = self.used.keys() else {
-            return;
-        };
-        keys.insert(key);
-        self.add(key, unit);
-    }
-
-    fn unstep(&mut self) {
-        if let Some(step) = self.step.take() {
-            self.release(step.keys);
-        }
+        step.units.insert(key, unit);
     }
 }
 
@@ -364,7 +306,7 @@ pub(crate) struct Hold<'c>(&'c Cache);
 
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
-        self.0.held().unstep();
+        self.0.held().step = None;
     }
 }
 
@@ -401,9 +343,7 @@ impl Cache {
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn read(&self, segment: u64, block: usize, touch: bool) -> Option<Arc<Block>> {
-        let Unit::Block(block) = self.find((segment, block), touch)? else {
-            return None;
-        };
+        let block = typed(self.find((segment, block), touch)?)?;
         self.hits.set(self.hits.get() + 1);
         Some(block)
     }
@@ -415,33 +355,27 @@ impl Cache {
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn part(&self, segment: u64, part: usize, touch: bool) -> Option<Arc<Part>> {
-        let Unit::Part(part) = self.find((segment, PART | part), touch)? else {
-            return None;
-        };
-        if touch {
-            self.hits.set(self.hits.get() + 1);
-        }
-        Some(part)
+        self.looked((segment, PART | part), touch)
     }
 
     pub(crate) fn filter(&self, segment: u64, part: usize, touch: bool) -> Option<Arc<Filter>> {
-        let Unit::Filter(filter) = self.find((segment, FILTER | part), touch)? else {
-            return None;
-        };
-        if touch {
-            self.hits.set(self.hits.get() + 1);
-        }
-        Some(filter)
+        self.looked((segment, FILTER | part), touch)
     }
 
-    fn find(&self, key: Key, touch: bool) -> Option<Unit> {
+    /// A partition or filter counts as a hit only where the read touches it.
+    fn looked<T: Unit>(&self, key: Key, touch: bool) -> Option<Arc<T>> {
+        let unit = typed(self.find(key, touch)?)?;
+        self.hits.set(self.hits.get() + u64::from(touch));
+        Some(unit)
+    }
+
+    fn find(&self, key: Key, touch: bool) -> Option<Arc<dyn Unit>> {
         let mut held = self.held();
-        let entry = held.entry(key)?;
-        let warm = entry.cached?.mark == Mark::Hit;
-        let unit = entry.unit.share();
+        let entry = held.clock.entry(key)?;
+        let (unit, mark) = (Arc::clone(&entry.unit), entry.mark);
         // docs/spec/storage/lsm.yaml, Clock
-        if touch && !warm {
-            held.place(key, Mark::Hit, false);
+        if touch && mark < Mark::Hit {
+            held.clock.place(key, Mark::Hit, BACK);
         }
         Some(unit)
     }
@@ -464,84 +398,64 @@ impl Cache {
     /// docs/spec/storage/lsm.yaml, Clock
     #[cfg(feature = "counters")]
     pub(crate) fn bytes(&self) -> usize {
-        self.held().bytes
+        self.held().clock.bytes
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn holds(&self, segment: u64) -> bool {
-        self.held()
-            .segments
-            .get(&segment)
-            .is_some_and(|units| units.values().any(|entry| entry.cached.is_some()))
+        self.held().clock.segments.contains_key(&segment)
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn hot(&self, segment: u64, block: usize) -> Option<usize> {
         self.held()
+            .clock
             .entry((segment, block))
-            .filter(|entry| entry.cached.is_some_and(|cached| cached.mark == Mark::Hit))
+            .filter(|entry| entry.mark == Mark::Hit)
             .map(|entry| entry.unit.size())
     }
 
     /// docs/spec/storage/segments.md, Hot
     pub(crate) fn warm(&self, segment: u64, block: usize, decoded: &Arc<Block>) {
-        self.insert(
-            (segment, block),
-            Unit::Block(Arc::clone(decoded)),
-            false,
-            Mark::Carried,
-        );
+        let unit = Arc::clone(decoded);
+        self.insert((segment, block), unit, Mark::Carried, BACK);
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn write(&self, segment: u64, block: usize, decoded: &Arc<Block>, cold: bool) {
-        self.insert(
-            (segment, block),
-            Unit::Block(Arc::clone(decoded)),
-            cold,
-            Mark::Cold,
-        );
+        let unit = Arc::clone(decoded);
+        let end = if cold { FRONT } else { BACK };
+        self.insert((segment, block), unit, Mark::Cold, end);
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn write_part(&self, segment: u64, part: usize, decoded: &Arc<Part>) {
-        self.insert(
-            (segment, PART | part),
-            Unit::Part(Arc::clone(decoded)),
-            false,
-            Mark::Cold,
-        );
+        let unit = Arc::clone(decoded);
+        self.insert((segment, PART | part), unit, Mark::Cold, BACK);
     }
 
     pub(crate) fn write_filter(&self, segment: u64, part: usize, decoded: &Arc<Filter>) {
-        self.insert(
-            (segment, FILTER | part),
-            Unit::Filter(Arc::clone(decoded)),
-            false,
-            Mark::Cold,
-        );
+        let unit = Arc::clone(decoded);
+        self.insert((segment, FILTER | part), unit, Mark::Cold, BACK);
     }
 
-    fn insert(&self, key: Key, unit: Unit, cold: bool, mark: Mark) {
+    fn insert(&self, key: Key, unit: Arc<dyn Unit>, mark: Mark, end: usize) {
         let mut held = self.held();
-        if let Some(cached) = held.add(key, unit).cached {
-            if mark > cached.mark {
-                held.place(key, mark, false);
-            }
+        let Some(old) = held.clock.entry(key).map(|entry| entry.mark) else {
+            // A unit a write holds is shared, not held twice.
+            let unit = held.lent(key).unwrap_or(unit);
+            held.clock.add(key, unit, mark, end);
+            held.clock.room(self.budget);
             return;
+        };
+        if old < mark {
+            held.clock.place(key, mark, BACK);
         }
-        held.place(key, mark, cold);
-        held.room(self.budget);
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn hold(&self) -> Hold<'_> {
-        let mut held = self.held();
-        held.unstep();
-        held.step = Some(Step {
-            keys: Keys::default(),
-            bytes: 0,
-        });
+        self.held().step = Some(Step::default());
         Hold(self)
     }
 
@@ -556,24 +470,10 @@ impl Cache {
         let mut held = self.held();
         let unit = match admit {
             Admit::Cache => return None,
-            Admit::Index => held.lent_unit(key)?,
-            Admit::Pass => {
-                if let Some(unit) = held.stepped_unit(key) {
-                    unit
-                } else {
-                    let unit = held.lent_unit(key)?;
-                    if matches!(held.used, Use::Close(_)) {
-                        held.keep(key, unit.share());
-                        held.unlend(key);
-                    }
-                    unit
-                }
-            }
+            Admit::Index => held.lent(key),
+            Admit::Pass => held.stepped(key).or_else(|| held.passed(key)),
         };
-        match unit {
-            Unit::Block(block) => Some(block),
-            Unit::Part(_) | Unit::Filter(_) => None,
-        }
+        typed(unit?)
     }
 
     /// docs/spec/storage/segments.md, Admission
@@ -582,131 +482,107 @@ impl Cache {
         let held = self.held();
         match admit {
             Admit::Cache => false,
-            Admit::Index => held.used.holds(key),
-            Admit::Pass => held.stepped(key) || held.used.holds(key),
+            Admit::Index => held.lent(key).is_some(),
+            Admit::Pass => held.stepped(key).or_else(|| held.lent(key)).is_some(),
         }
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn writing(&self) {
-        let mut held = self.held();
-        if matches!(held.used, Use::Idle) {
-            held.used = Use::Write(Keys::default());
-        }
+        self.held().used.get_or_insert_with(Used::default);
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn wrote(&self) {
-        let mut held = self.held();
-        match std::mem::take(&mut held.used) {
-            Use::Write(keys) => held.release(keys),
-            used @ (Use::Idle | Use::Close(_)) => held.used = used,
-        }
+        self.held().used.take_if(|used| used.until == Until::Wrote);
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn closing(&self) {
-        let mut held = self.held();
-        held.used = Use::Close(match std::mem::take(&mut held.used) {
-            Use::Idle => Keys::default(),
-            Use::Write(keys) | Use::Close(keys) => keys,
-        });
+        self.held().used.get_or_insert_with(Used::default).until = Until::Closed;
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn closed(&self) {
-        let mut held = self.held();
-        if let Use::Write(keys) | Use::Close(keys) = std::mem::take(&mut held.used) {
-            held.release(keys);
-        }
+        self.held().used = None;
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn hit(&self, segment: u64, block: usize, admit: Admit, decoded: &Arc<Block>) {
+        let key = (segment, block);
         let mut held = self.held();
-        if !matches!(held.used, Use::Close(_)) {
+        let Some(Used {
+            until: Until::Closed,
+            units,
+        }) = &mut held.used
+        else {
             return;
-        }
+        };
         match admit {
-            Admit::Index => held.lend((segment, block), Unit::Block(Arc::clone(decoded))),
-            Admit::Pass => held.unlend((segment, block)),
+            Admit::Index => {
+                let unit = Arc::clone(decoded);
+                units.insert(key, unit);
+            }
+            Admit::Pass => {
+                units.remove(&key);
+            }
             Admit::Cache => {}
         }
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn keep_used(&self, segment: u64, block: usize, decoded: &Arc<Block>, long: bool) {
-        let mut held = self.held();
-        if long && matches!(held.used, Use::Write(_)) {
-            return;
+        if let Some(used) = &mut self.held().used
+            && !(long && used.until == Until::Wrote)
+        {
+            let unit = Arc::clone(decoded);
+            used.units.insert((segment, block), unit);
         }
-        held.lend((segment, block), Unit::Block(Arc::clone(decoded)));
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn held_part(&self, segment: u64, part: usize) -> Option<Arc<Part>> {
-        match self.held().stepped_unit((segment, PART | part))? {
-            Unit::Part(part) => Some(part),
-            Unit::Block(_) | Unit::Filter(_) => None,
-        }
+        typed(self.held().stepped((segment, PART | part))?)
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn held_filter(&self, segment: u64, part: usize) -> Option<Arc<Filter>> {
-        match self.held().stepped_unit((segment, FILTER | part))? {
-            Unit::Filter(filter) => Some(filter),
-            Unit::Block(_) | Unit::Part(_) => None,
-        }
+        typed(self.held().stepped((segment, FILTER | part))?)
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn keep_block(&self, segment: u64, block: usize, decoded: &Arc<Block>) {
-        self.held()
-            .keep((segment, block), Unit::Block(Arc::clone(decoded)));
+        let unit = Arc::clone(decoded);
+        self.held().keep((segment, block), unit);
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn keep_part(&self, segment: u64, part: usize, decoded: &Arc<Part>) {
-        self.held()
-            .keep((segment, PART | part), Unit::Part(Arc::clone(decoded)));
+        let unit = Arc::clone(decoded);
+        self.held().keep((segment, PART | part), unit);
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn keep_filter(&self, segment: u64, part: usize, decoded: &Arc<Filter>) {
-        self.held()
-            .keep((segment, FILTER | part), Unit::Filter(Arc::clone(decoded)));
+        let unit = Arc::clone(decoded);
+        self.held().keep((segment, FILTER | part), unit);
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn clear(&self) {
-        let mut held = self.held();
-        let Held {
-            segments,
-            step,
-            used,
-            ..
-        } = &mut *held;
-        segments.retain(|&segment, units| {
-            units.retain(|&block, entry| {
-                entry.cached = None;
-                let key = (segment, block);
-                step.as_ref().is_some_and(|step| step.keys.contains(&key)) || used.holds(key)
-            });
-            !units.is_empty()
-        });
-        held.lists = [Ends::default(); 2];
-        held.bytes = 0;
+        self.held().clock = Clock::default();
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn delete(&self, segment: u64) {
         let mut held = self.held();
         let numbers: Vec<usize> = held
+            .clock
             .segments
             .get(&segment)
             .map_or_default(|units| units.keys().copied().collect());
         for number in numbers {
-            held.evict((segment, number));
+            held.clock.evict((segment, number));
         }
     }
 }
