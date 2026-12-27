@@ -7498,6 +7498,16 @@ impl Rooms {
                 if same {
                     self.resaved.insert((key.clone(), base.clone()));
                 }
+                // docs/spec/mutations/online.yaml, Woken: an edit still waiting on the deployment is
+                // not on screen, and a whole value made meanwhile replaces it, as Convex's would.
+                for pending in self.pending.iter_mut().filter(|pending| pending.at == at) {
+                    if let Then::Edited { block: of, letter } = &mut pending.then
+                        && *of == block
+                        && letter.is_some_and(|letter| !base.contains(letter))
+                    {
+                        *letter = None;
+                    }
+                }
                 let excused = self.away(block);
                 self.call(
                     at,
