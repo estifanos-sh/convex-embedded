@@ -411,16 +411,27 @@ impl Writes<'_, '_> {
             if !self.replicated(&insert.table) {
                 continue;
             }
-            let doc = self.doc(&insert.table, &insert.local_id)?;
-            if !self.effects(doc)?.is_empty() || self.copy(doc)?.is_some() {
+            let held = self.txn.id_read(&insert.table, &insert.local_id)?;
+            if held.is_some_and(|held| held.mapping.convex_id().is_some()) {
                 continue;
             }
-            if self.framed(doc)? {
+            let doc = self.doc(&insert.table, &insert.local_id)?;
+            if matches!(
+                self.copy(doc)?,
+                Some(Copy::Row { at: Some(_), .. } | Copy::Gone { .. })
+            ) {
+                continue;
+            }
+            if !self.effects(doc)?.is_empty() || self.framed(doc)? {
                 self.keys(&mut |keys, partition| {
                     keys.put::<Copies>(&(partition, doc), &Copy::Unmade);
                     Ok(())
                 })?;
             } else {
+                self.keys(&mut |keys, partition| {
+                    keys.remove::<Copies>(&(partition, doc));
+                    Ok(())
+                })?;
                 self.show(doc, None, now_ms, moved)?;
             }
         }
