@@ -2714,6 +2714,9 @@ pub(super) struct Rooms {
     /// What only each device's store holds, read at the last quiet: the `rejected` revisions of
     /// each page, and each page whose pin it toggled, whether its answer left it pinned (**kept**).
     kept: [BTreeMap<usize, Kept>; DEVICES],
+    /// Each page a device kept a `rejected` revision of in a partition it then left, with that
+    /// device and partition: it lists the revision again only once back in it.
+    refused_left: BTreeSet<(usize, usize, String)>,
     /// Beside each pin, the id its toggle named the page by, its `_id` on that device: a store
     /// emptied unreadable loses the pair that reaches it by the deployment's id
     /// (docs/spec/storage/outbox.md, Kept; docs/spec/storage/ids.md, Reached).
@@ -2935,6 +2938,7 @@ impl Rooms {
             forgers: Vec::new(),
             archived: Vec::new(),
             kept: Default::default(),
+            refused_left: BTreeSet::new(),
             pins: Default::default(),
             savepoints: Vec::new(),
             removals: Vec::new(),
@@ -7858,6 +7862,9 @@ impl Rooms {
                     }
                 }
                 let stood = self.signing[at].map_or_else(|| self.account(at), |signing| signing.1);
+                if moved {
+                    self.leave_refused(at)?;
+                }
                 let peer = self.world.peer_mut(at)?;
                 peer.token = token;
                 let before = peer.driven.identified();
@@ -8893,6 +8900,37 @@ impl Rooms {
         }
     }
 
+    /// Notes the pages device `at` keeps a `rejected` revision of, before it leaves the partition
+    /// that lists them.
+    fn leave_refused(&mut self, at: usize) -> Result<(), String> {
+        let core = &self.world.peer(at)?.driven.core;
+        let partition = core.store_partition();
+        let kept: Vec<Value> = (core.refused_all())
+            .map_err(|error| format!("device {at}'s refusals do not read: {error}"))?
+            .iter()
+            .map(decoded)
+            .filter(|revision| {
+                rejected(revision).is_some()
+                    && revision.get("table").and_then(Value::as_str) == Some("pages")
+            })
+            .collect();
+        // A revision's `rowId` is the device's own name for the page, its call's `id` the one its
+        // editor named it by.
+        let mut left: BTreeSet<(usize, usize, String)> = (0..self.pages.len())
+            .filter(|&page| {
+                let named = [self.named(at, page), Some(self.pages[page].id.clone())];
+                (kept.iter()).any(|revision| {
+                    let asked = call_of(revision).and_then(|(_, args)| args?.get("id"));
+                    (named.iter().flatten())
+                        .any(|name| revision.get("rowId") == Some(name) || asked == Some(name))
+                })
+            })
+            .map(|page| (page, at, partition.clone()))
+            .collect();
+        self.refused_left.append(&mut left);
+        Ok(())
+    }
+
     /// Each device, quiet, still holds what only its store held at the last quiet: every
     /// `rejected` revision of a page it reaches and every pin it made, whatever emptied its store
     /// between (**kept**, docs/spec/storage/outbox.md, Kept; Principle 5); then what it holds now
@@ -8900,9 +8938,10 @@ impl Rooms {
     /// it again, since an unheld page answers with the deployment's copy (Principle 4).
     /// Once quiet, each page's title, a collaborative text each keystroke appends one character to,
     /// holds every keystroke its devices' calls settled, a lost call's replay among them, unless a
-    /// device keeps a `rejected` revision of the page (docs/spec/storage/outbox.md, Claim, Replay),
-    /// or a device expelled from its space, whose app lists it none, keeps one holding every
-    /// keystroke (docs/spec/mutations/revisions.yaml, Archive).
+    /// device keeps a `rejected` revision of the page, in the partition it stands in or one it is
+    /// away from (docs/spec/storage/outbox.md, Claim, Replay), or a device expelled from its space,
+    /// whose app lists it none, keeps one holding every keystroke
+    /// (docs/spec/mutations/revisions.yaml, Archive).
     fn titles(&mut self, credits: &mut Outboxes) -> Result<(), String> {
         for page in 0..self.pages.len() {
             let Some((id, at, titled)) = self
@@ -8910,10 +8949,14 @@ impl Rooms {
                 .get(page)
                 .filter(|made| made.bin == Bin::Out)
                 .filter(|_| {
-                    !self
-                        .kept
-                        .iter()
-                        .any(|kept| kept.get(&page).is_some_and(|kept| !kept.rows.is_empty()))
+                    let away = self.refused_left.iter().any(|(of, at, left)| {
+                        *of == page
+                            && (self.world.peer(*at))
+                                .is_ok_and(|peer| peer.driven.core.store_partition() != *left)
+                    });
+                    !away
+                        && !(self.kept.iter())
+                            .any(|kept| kept.get(&page).is_some_and(|kept| !kept.rows.is_empty()))
                 })
                 .and_then(|made| Some((made.id.clone(), made.alone.unwrap_or(0), made.titled?)))
                 .filter(|(.., titled)| *titled > 0)
