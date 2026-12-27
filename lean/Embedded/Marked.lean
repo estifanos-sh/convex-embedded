@@ -307,6 +307,65 @@ theorem fetched :
     shown (sent [saved] exists_) [] [] exists_ = ([], 1) ∧
     shown ⟨([], 1), false, false⟩ [] [] exists_ = ([], 0) := by decide
 
+/-! Which revisions are the device's own (docs/spec/mutations/revisions.yaml, Own). Its store
+writes `replaced` revisions, and so does the deployment (Displaced), so the origin names no writer;
+a savepoint its store writes, the deployment takes. A device keeps what is its own (Kept) and what a
+page returns. A marked answer shows the copy (`stays`), which lacks its own refusals (Listed). -/
+
+inductive Origin where
+  | rejected
+  | replaced
+  | unseen
+  | savepoint
+  | displaced
+  | delete
+  deriving DecidableEq, Repr
+
+structure Revision where
+  row : Row
+  origin : Origin
+  /-- Its device's store wrote it. -/
+  wrote : Bool
+  deriving DecidableEq, Repr
+
+/-- The origins the deployment never takes from a device. -/
+def byName (revision : Revision) : Bool :=
+  revision.origin == .rejected || revision.origin == .replaced || revision.origin == .unseen
+
+/-- A device's own: what its store wrote and the deployment never takes. -/
+def mine (revision : Revision) : Bool := revision.wrote && byName revision
+
+/-- What the device holds once its pages return `listed`: those, and its own. -/
+def stored (own : Revision → Bool) (store : List Revision) (listed : List Row) : List Revision :=
+  store.filter fun revision => own revision || listed.contains revision.row
+
+/-- A device's own revision stays, whatever a page lists, and every other it holds is one a page
+lists. -/
+theorem owned (store : List Revision) (listed : List Row) :
+    (∀ revision ∈ store, mine revision = true → revision ∈ stored mine store listed) ∧
+    (∀ revision ∈ stored mine store listed, mine revision = false → revision.row ∈ listed) := by
+  constructor
+  · intro revision at_ own
+    exact List.mem_filter.mpr ⟨at_, by simp [own]⟩
+  · intro revision at_ other
+    simpa [other] using (List.mem_filter.mp at_).2
+
+/-- A device that holds none of its own shows the deployment's list once its page answers, and
+nothing the deployment dropped. -/
+theorem followed (rows : List Row) (store : List Revision) (key : Nat)
+    (none : ∀ revision ∈ store, mine revision = false) :
+    ∀ revision ∈ stored mine store (under rows key), revision.row ∈ under rows key :=
+  fun revision at_ => (owned store _).2 revision at_ (none revision (List.mem_filter.mp at_).1)
+
+/-- Once the deployment drops them: owned by name, a `replaced` revision a page brought stays; owned
+by writer, a savepoint the device wrote stays. A device's own leaves neither, and keeps the
+`replaced` one its store wrote. -/
+theorem counted :
+    stored byName [⟨saved, .replaced, false⟩] [] = [⟨saved, .replaced, false⟩] ∧
+    stored (·.wrote) [⟨saved, .savepoint, true⟩] [] = [⟨saved, .savepoint, true⟩] ∧
+    stored mine [⟨saved, .replaced, false⟩, ⟨saved, .savepoint, true⟩] [] = [] ∧
+    stored mine [⟨saved, .replaced, true⟩] [] = [⟨saved, .replaced, true⟩] := by decide
+
 /-! What a run leaves its watch, and when a client's turn is released
 (docs/spec/queries/watches.yaml, Landed). -/
 
