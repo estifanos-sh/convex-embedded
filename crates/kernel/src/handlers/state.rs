@@ -33,6 +33,7 @@ pub(crate) struct State {
     pub(crate) job: Option<String>,
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) frames: Vec<Frame>,
+    pub(crate) log: Log,
     pub(crate) meter: Meter,
     pub(crate) reads: ReadState,
     /// docs/spec/fields/sealed.yaml, Opened, Image
@@ -67,7 +68,6 @@ pub(crate) struct Mutation {
     pub(crate) members: bool,
     /// docs/spec/sync/keys.yaml, Generation
     pub(crate) removable: FxHashSet<(String, String)>,
-    pub(crate) staged: Staged,
 }
 
 /// docs/spec/fields/disclosure.yaml, Withheld
@@ -76,21 +76,17 @@ pub(crate) enum Decision {
     Forwarded,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Nested
-#[derive(Default)]
-pub(crate) struct Staged {
-    pub(crate) effects: Effects,
-    /// docs/spec/sync/peers.yaml, Departed
-    pub(crate) audienced: Vec<(String, String, Value, bool)>,
-}
-
 /// docs/spec/runtime/dispatch.yaml, Revised
 pub(crate) struct Replay {
     pub(crate) created_at: f64,
     pub(crate) mutation_id: String,
-    pub(crate) checkpoints: Vec<Checkpoint>,
-    /// docs/spec/runtime/dispatch.yaml, Run, Fetched
-    pub(crate) files: Vec<File>,
+}
+
+/// docs/spec/mutations/nested.yaml, Staged; docs/spec/runtime/meta.yaml, Stale
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    Reader,
+    Writer,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Run
@@ -100,7 +96,11 @@ pub(crate) struct Frame {
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) calls: FxHashMap<String, u32>,
     pub(crate) mode: Mode,
-    pub(crate) limits: Option<[u64; COUNT]>,
+    pub(crate) access: Access,
+    /// docs/spec/runtime/meta.yaml, Nested
+    pub(crate) limits: [u64; COUNT],
+    /// docs/spec/runtime/meta.yaml, Stale
+    pub(crate) outer: Option<Box<Meter>>,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Run
@@ -109,13 +109,12 @@ pub(crate) struct Frame {
     reason = "docs/spec/runtime/dispatch.yaml, Nested"
 )]
 pub(crate) enum Mode {
+    /// docs/spec/queries/pagination.yaml, Single
     Query {
-        /// docs/spec/queries/pagination.yaml, Single
         paged: bool,
-        /// docs/spec/runtime/meta.yaml, Stale
-        stale: Option<Box<Meter>>,
     },
     Mutation(Entry),
+    Action,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Nested
@@ -126,26 +125,17 @@ pub(crate) enum Mode {
 pub(crate) enum Entry {
     Root,
     Nested {
-        undo: Undo,
+        undo: Savepoint,
         /// docs/spec/mutations/nested.yaml, Framed
         call: Option<(storage::push::Call, usize)>,
     },
 }
 
-/// docs/spec/runtime/dispatch.yaml, Nested
-pub(crate) struct Undo {
+/// docs/spec/mutations/nested.yaml, Rollback
+pub(crate) struct Savepoint {
     pub(crate) writes: u32,
     pub(crate) meter: Mark,
-    pub(crate) effects: EffectsMark,
-    pub(crate) lengths: Lengths,
-}
-
-/// docs/spec/runtime/dispatch.yaml, Nested, Revised
-#[derive(Clone, Copy)]
-pub(crate) struct Lengths {
-    pub(crate) audienced: usize,
-    pub(crate) checkpoints: usize,
-    pub(crate) files: usize,
+    pub(crate) log: LogMark,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Run
@@ -163,19 +153,24 @@ pub(crate) struct ReadState {
     pub(crate) hosted: FxHashMap<String, usize>,
     /// docs/spec/runtime/dispatch.yaml, Systems
     pub(crate) snapshot: Option<i64>,
-    /// docs/spec/files/storage.yaml, Delete
-    pub(crate) unstored: FxHashSet<String>,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Run
 #[derive(Default)]
-pub(crate) struct Effects {
+pub(crate) struct Log {
     pub(crate) schedules: Keyed<ScheduledJob>,
     pub(crate) cancels: Keyed<JobCompletion>,
+    /// docs/spec/files/storage.yaml, Delete
     pub(crate) deletes: Keyed<String>,
     pub(crate) uploads: u32,
     /// docs/spec/runtime/dispatch.yaml, Run, Fetched
     pub(crate) files: Keyed<(FileMetadata, Vec<u8>)>,
+    /// docs/spec/sync/peers.yaml, Departed
+    pub(crate) audienced: Vec<(String, String, Value, bool)>,
+    /// docs/spec/runtime/dispatch.yaml, Revised
+    pub(crate) checkpoints: Vec<Checkpoint>,
+    /// docs/spec/runtime/dispatch.yaml, Run, Fetched
+    pub(crate) stored: Vec<File>,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Run
@@ -186,12 +181,15 @@ pub(crate) struct Keyed<T> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct EffectsMark {
+pub(crate) struct LogMark {
     pub(super) schedules: usize,
     pub(super) cancels: usize,
     pub(super) deletes: usize,
     pub(super) uploads: u32,
     pub(super) files: usize,
+    pub(super) audienced: usize,
+    pub(super) checkpoints: usize,
+    pub(super) stored: usize,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Handed

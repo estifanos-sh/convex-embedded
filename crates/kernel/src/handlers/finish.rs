@@ -13,7 +13,7 @@ use super::effect::{After, Commit, Done, Ran, Wrote};
 use super::meter::{Bounds, Meter};
 use super::registry::path;
 use super::session::{Fault, authored, fault};
-use super::state::{Call, Decision, Ended, Mutation, Staged, State};
+use super::state::{Call, Decision, Ended, Log, Mutation, State};
 use super::tracker::Tracker;
 use super::{Context, Handlers, Reads, Unready};
 use crate::sealer::{Kept, Unsealed};
@@ -23,6 +23,7 @@ struct Closed {
     name: String,
     meter: Meter,
     tracker: Tracker,
+    log: Log,
 }
 
 impl Ran {
@@ -178,12 +179,14 @@ impl Handlers {
             needs,
             ended,
             job,
+            log,
             ..
         } = state;
         let ending = Closed {
             name: frames.into_iter().next().map_or_default(|root| root.name),
             meter,
             tracker: reads.tracker,
+            log,
         };
         let ended = ended.unwrap_or_else(|| {
             Err(Done::Failed(fault(
@@ -408,14 +411,10 @@ impl Handlers {
         (bytes, value, job): (Vec<u8>, Value, Option<String>),
     ) -> Result<Ready, Ran> {
         let Mutation {
-            replay,
-            members,
-            staged: Staged {
-                mut effects,
-                audienced,
-            },
-            ..
+            replay, members, ..
         } = mutation;
+        let mut log = std::mem::take(&mut ending.log);
+        let audienced = std::mem::take(&mut log.audienced);
         let replay = match replay {
             Some(replay) => {
                 let (sealed, args) = Self::sealed(cx, &mut kept, audienced)
@@ -447,20 +446,20 @@ impl Handlers {
         let now_ms = cx.now.now_ms();
         // docs/spec/runtime/dispatch.yaml, Run, Fetched
         let (pushed, carried): (Option<String>, Option<Box<RunPushed>>) = replay
-            .map(|(replay, sealed, args)| replay.pushed(&effects.deletes, sealed, args))
+            .map(|(replay, sealed, args)| replay.pushed(&mut log, sealed, args))
             .unzip();
-        let (files, file_deletes) = effects.files_kept();
+        let (files, file_deletes) = log.files_kept();
         Ok(Ready {
             bytes,
             value,
             pushed,
             effects: RunEffects {
-                schedules: effects.schedules.take(),
-                cancels: effects.cancels.take(),
+                schedules: log.schedules.take(),
+                cancels: log.cancels.take(),
                 file_deletes,
                 files,
                 completes: job.map(|job_id| JobCompletion { job_id, now_ms }),
-                uploads: effects.uploads,
+                uploads: log.uploads,
                 pushed: carried,
                 read: ending.tracker.rows(),
             },

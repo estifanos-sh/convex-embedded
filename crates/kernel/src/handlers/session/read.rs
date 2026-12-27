@@ -169,10 +169,10 @@ impl Session<'_, '_> {
         let null = || Located::Answered(vec![Tag::NULL]);
         let Some(table) = self.tabled(&aim)?.filter(|table| !table.is_empty()) else {
             // docs/spec/storage/ids.md, Unlanded
-            if !self.writing() {
-                self.state.reads.tracker.unnamed(vec![aim.id.to_owned()]);
-                self.state.reads.tracker.paired(aim.id);
-            }
+            self.observe(|tracker| {
+                tracker.unnamed(vec![aim.id.to_owned()]);
+                tracker.paired(aim.id);
+            });
             if matches!(aim.row, value::RowId::Hosted { .. }) {
                 self.withhold("hosted", aim.id)?;
             }
@@ -191,10 +191,10 @@ impl Session<'_, '_> {
             Target::Stray(minted) => Err(mismatch("get", &table, minted)),
             Target::Unmapped => {
                 self.foreign("get", aim.given, aim.row)?;
-                if !self.writing() {
-                    self.state.reads.tracker.doc(&def.name, aim.id);
-                    self.state.reads.tracker.paired(aim.id);
-                }
+                self.observe(|tracker| {
+                    tracker.doc(&def.name, aim.id);
+                    tracker.paired(aim.id);
+                });
                 // docs/spec/mutations/online.yaml, Crossed
                 self.state.reads.tracker.unvouched |= def.placement == TablePlacement::Replicated;
                 self.withhold(&def.name, aim.id)?;
@@ -382,12 +382,8 @@ impl Session<'_, '_> {
     fn minted_here(&self, table: &str, id: &str) -> bool {
         self.writing()
             && match table {
-                "_storage" => self
-                    .effects()
-                    .is_some_and(|effects| effects.files.contains(id)),
-                "_scheduled_functions" => self
-                    .effects()
-                    .is_some_and(|effects| effects.schedules.contains(id)),
+                "_storage" => self.state.log.files.contains(id),
+                "_scheduled_functions" => self.state.log.schedules.contains(id),
                 _ => self.env.store.writes().run().minted(table, id),
             }
     }

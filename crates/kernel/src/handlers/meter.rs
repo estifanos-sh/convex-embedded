@@ -1596,8 +1596,8 @@ impl Meter {
         mutation: bool,
         context: usize,
         turned: bool,
-        budget: Option<&[(Metric, u64)]>,
-    ) -> Result<Option<[u64; COUNT]>, StorageError> {
+        budget: &[(Metric, u64)],
+    ) -> Result<[u64; COUNT], StorageError> {
         if !matches!(self.mode, Mode::Plain) {
             self.tally.guarded(context)?;
             let load = self.tally.load(name).saturating_sub(usize::from(turned));
@@ -1617,7 +1617,7 @@ impl Meter {
                 Mode::Replay(_) | Mode::Plain | Mode::Page(_) => {}
             }
         }
-        Ok(budget.map(|budget| self.within(budget)))
+        Ok(self.within(budget))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
@@ -1627,8 +1627,9 @@ impl Meter {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
-    pub(crate) fn ended(&mut self, name: &str) {
+    /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen; docs/spec/runtime/meta.yaml, Nested
+    pub(crate) fn close(&mut self, name: &str, handed: [u64; COUNT]) {
+        self.tally.handed = handed;
         if let Mode::Replay(replay) = &mut self.mode
             && !name.starts_with(COMPONENT)
             && let Some(caller) = replay.callers.pop()
@@ -1707,17 +1708,13 @@ impl Meter {
     }
 
     /// docs/spec/runtime/meta.yaml, Nested
-    pub(crate) fn within(&mut self, budget: &[(Metric, u64)]) -> [u64; COUNT] {
+    fn within(&mut self, budget: &[(Metric, u64)]) -> [u64; COUNT] {
         let held = self.tally.handed;
         for &(metric, amount) in budget {
             let narrowed = self.tally.used[metric.at()].saturating_add(amount);
             self.tally.handed[metric.at()] = narrowed.min(held[metric.at()]);
         }
         held
-    }
-
-    pub(crate) fn restore(&mut self, handed: [u64; COUNT]) {
-        self.tally.handed = handed;
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered

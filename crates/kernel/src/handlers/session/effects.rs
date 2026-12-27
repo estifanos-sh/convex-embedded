@@ -3,15 +3,14 @@
 use std::fmt::Write as _;
 
 use storage::{
-    FileMetadata, FileState, JobCompletion, Locus, ScheduledFunctionKind, ScheduledJob,
-    StorageError,
+    FileMetadata, FileState, JobCompletion, ScheduledFunctionKind, ScheduledJob, StorageError,
 };
 use value::{Object, Value};
 
 use super::{Fault, Session, authored, fault, invalid, text, unsupported};
+use crate::handlers::ids::filing;
 use crate::handlers::meter::{FILES, JOBS};
 use crate::handlers::registry::{Placement, canonical};
-use crate::handlers::state::Call;
 use crate::sealer::Unread;
 
 /// docs/spec/mutations/nested.yaml, Staged
@@ -113,9 +112,7 @@ impl Session<'_, '_> {
             .schedule(caller, canonical(name), &job.job_id, &job.args)
             .map_err(authored)?;
         let id = job.job_id.clone();
-        if let Some(effects) = self.effects_mut() {
-            effects.schedules.push(&id, job);
-        }
+        self.state.log.schedules.push(&id, job);
         Ok(Value::String(id))
     }
 
@@ -133,50 +130,27 @@ impl Session<'_, '_> {
             job_id: aim.id.to_owned(),
             now_ms: self.env.now.now_ms(),
         };
-        if let Some(effects) = self.effects_mut() {
-            effects.cancels.push(aim.id, completion);
-        }
+        self.state.log.cancels.push(aim.id, completion);
         Ok(Value::Null)
     }
 
     fn stored(&self, storage_id: &str) -> Option<&(FileMetadata, Vec<u8>)> {
-        self.effects()?.files.get(storage_id)
+        self.state.log.files.get(storage_id)
     }
 
     /// docs/spec/files/storage.yaml, Delete
     pub(crate) fn deleted(&self, storage_id: &str) -> bool {
-        match &self.state.call {
-            Call::Mutation(mutation) => mutation.staged.effects.deletes.contains(storage_id),
-            Call::Query(_) | Call::Action => self.state.reads.unstored.contains(storage_id),
-        }
+        self.state.log.deletes.contains(storage_id)
     }
 
     fn unstore(&mut self, storage_id: &str) {
-        match &mut self.state.call {
-            Call::Mutation(mutation) => mutation
-                .staged
-                .effects
-                .deletes
-                .push(storage_id, storage_id.to_owned()),
-            Call::Query(_) | Call::Action => {
-                self.state.reads.unstored.insert(storage_id.to_owned());
-            }
-        }
+        let deletes = &mut self.state.log.deletes;
+        deletes.push(storage_id, storage_id.to_owned());
     }
 
     /// docs/spec/runtime/dispatch.yaml, Located, Fetched
     fn local_file(&self, storage_id: &str) -> Result<String, Fault> {
-        Ok(match value::RowId::decode(storage_id) {
-            Some(id) => {
-                let store = self.env.store;
-                store
-                    .ids()
-                    .resolve("_storage", id)
-                    .map_err(authored)
-                    .map(Locus::into_id)?
-            }
-            None => storage_id.to_owned(),
-        })
+        filing(self.env.store, storage_id).map_err(authored)
     }
 
     fn file_metadata_of(&mut self, storage_id: &str) -> Result<Option<FileMetadata>, Fault> {
@@ -189,12 +163,12 @@ impl Session<'_, '_> {
         }
         let local = self.local_file(storage_id)?;
         self.state.meter.point(FILES, &local).map_err(authored)?;
-        if !self.writing() {
-            self.state.reads.tracker.doc("_storage", &local);
+        self.observe(|tracker| {
+            tracker.doc("_storage", &local);
             if local != storage_id {
-                self.state.reads.tracker.doc("_storage", storage_id);
+                tracker.doc("_storage", storage_id);
             }
-        }
+        });
         if self.deleted(&local) {
             return Ok(None);
         }
@@ -350,19 +324,16 @@ impl Session<'_, '_> {
                 seal: storage::FileSeal::Plain,
             },
         };
-        let stored = self.effects().map_or_default(|effects| effects.files.len());
+        let stored = self.state.log.files.len();
         let ordinal = u32::try_from(stored).unwrap_or(u32::MAX);
         let frame = self.state.frame();
-        if let Some(replay) = self.state.replay_mut() {
-            replay.files.push(storage::push::File {
-                ordinal,
-                storage_id: storage_id.clone(),
-                frame,
-            });
-        }
-        if let Some(effects) = self.effects_mut() {
-            effects.files.push(&storage_id, (metadata, bytes.clone()));
-        }
+        self.state.log.stored.push(storage::push::File {
+            ordinal,
+            storage_id: storage_id.clone(),
+            frame,
+        });
+        let files = &mut self.state.log.files;
+        files.push(&storage_id, (metadata, bytes.clone()));
         Ok(Value::String(storage_id))
     }
 
@@ -412,9 +383,7 @@ impl Session<'_, '_> {
             self.env
                 .urls
                 .token(self.env.entropy, &self.state.caller.partition, self.env.now);
-        if let Some(effects) = self.effects_mut() {
-            effects.uploads += 1;
-        }
+        self.state.log.uploads += 1;
         Value::String(format!(
             "http://convex-embedded.local/__convex_embedded/upload/{token}"
         ))

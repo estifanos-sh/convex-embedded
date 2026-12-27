@@ -178,16 +178,14 @@ impl Session<'_, '_> {
         revision: Option<Value>,
     ) {
         let frame = self.state.frame();
-        if let Some(replay) = self.state.replay_mut() {
-            replay.checkpoints.push(Checkpoint {
-                frame,
-                operation: operation.to_owned(),
-                table,
-                row_id,
-                rev_id,
-                revision,
-            });
-        }
+        self.state.log.checkpoints.push(Checkpoint {
+            frame,
+            operation: operation.to_owned(),
+            table,
+            row_id,
+            rev_id,
+            revision,
+        });
     }
 
     /// docs/spec/runtime/dispatch.yaml, Revised

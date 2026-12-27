@@ -57,7 +57,7 @@ use self::session::NOT_LOCAL;
 use self::session::{Env, Fault, Requested, Session, authored, fault, text, thrown_name};
 pub(crate) use self::session::{device_url, gone};
 use self::sleepers::Sleepers;
-use self::state::{Ended, Entry, Frame, Mode, ReadState, Replay, State};
+use self::state::{Access, Ended, Entry, Frame, Log, Mode, ReadState, Replay, State};
 pub(crate) use self::tracker::ReadSet;
 
 pub(crate) use self::effect::{
@@ -963,12 +963,10 @@ impl Handlers {
     /// docs/spec/runtime/dispatch.yaml, Run
     fn begin(&mut self, request: Request<'_>, admitted: &Admitted) -> State {
         self.next += 1;
-        let mode = match request.call {
-            Call::Mutation(_) => Mode::Mutation(Entry::Root),
-            Call::Query(_) | Call::Action => Mode::Query {
-                paged: false,
-                stale: None,
-            },
+        let (mode, access) = match request.call {
+            Call::Mutation(_) => (Mode::Mutation(Entry::Root), Access::Writer),
+            Call::Query(_) => (Mode::Query { paged: false }, Access::Reader),
+            Call::Action => (Mode::Action, Access::Reader),
         };
         State {
             run: RunId(self.next),
@@ -982,8 +980,11 @@ impl Handlers {
                 scope: scope_of(&admitted.name),
                 calls: FxHashMap::default(),
                 mode,
-                limits: None,
+                access,
+                limits: [u64::MAX; meter::COUNT],
+                outer: None,
             }],
+            log: Log::default(),
             meter: meter::Meter::new(admitted.placement.bounds()),
             reads: ReadState::default(),
             kept: crate::sealer::Kept::default(),
@@ -1136,8 +1137,6 @@ impl Handlers {
             mutation.replay = Some(Box::new(Replay {
                 created_at: started.time,
                 mutation_id: mutation_id.id().to_owned(),
-                checkpoints: Vec::new(),
-                files: Vec::new(),
             }));
         }
         Ok(started.time)
@@ -1783,15 +1782,7 @@ impl Handlers {
         argument: &Value,
     ) -> Result<Option<storage::FileMetadata>, Fault> {
         let named = text(argument, "storageId").unwrap_or("");
-        let local = match value::RowId::decode(named) {
-            Some(id) => cx
-                .store
-                .ids()
-                .resolve("_storage", id)
-                .map_err(authored)?
-                .into_id(),
-            None => named.to_owned(),
-        };
+        let local = ids::filing(cx.store, named).map_err(authored)?;
         let metadata = cx.store.files().read(&local).map_err(authored)?;
         if metadata.as_ref().is_some_and(storage::FileMetadata::held) {
             return Ok(metadata);

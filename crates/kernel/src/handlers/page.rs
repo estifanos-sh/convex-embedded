@@ -74,12 +74,7 @@ impl Session<'_, '_> {
                 "maximumRowsRead and maximumBytesRead must be greater than 0",
             ));
         }
-        if self.state.spent() {
-            return Err(invalid(
-                "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
-            ));
-        }
-        self.state.spend();
+        self.state.paginate()?;
         let asked = Asked {
             cursor: given(argument, "cursor").and_then(Value::as_str),
             end_cursor: given(argument, "endCursor").and_then(Value::as_str),

@@ -9,13 +9,7 @@ use value::{Object, Tag, Value};
 use super::convert::at;
 use super::query::{Head, Index, Selection, Source, order_fields};
 use super::session::{Fault, Session, authored, invalid, system};
-use super::state::{Effects, State};
 use super::tracker::Tracker;
-
-/// docs/spec/runtime/dispatch.yaml, Run
-fn staged_effects(state: &State) -> Option<&Effects> {
-    state.mutation().map(|mutation| &mutation.staged.effects)
-}
 
 /// docs/spec/runtime/dispatch.yaml, Systems
 type Page<'s> = Box<dyn Iterator<Item = (Option<(i64, String)>, Option<Object>)> + 's>;
@@ -76,8 +70,7 @@ impl SystemTable for Files {
     }
 
     fn staged(&self, session: &Session<'_, '_>) -> Vec<Object> {
-        (staged_effects(session.state).into_iter())
-            .flat_map(|effects| effects.files.iter())
+        (session.state.log.files.iter())
             .filter(|(file, _)| !session.deleted(&file.storage_id))
             .filter_map(|(file, _)| file_row(file))
             .collect()
@@ -104,8 +97,7 @@ impl SystemTable for Files {
         if session.deleted(local) {
             return Ok(None);
         }
-        let effects = staged_effects(session.state);
-        Ok(match effects.and_then(|effects| effects.files.get(local)) {
+        Ok(match session.state.log.files.get(local) {
             Some((file, _)) => file_row(file),
             None => (session.env.store.files().read(local).map_err(authored)?)
                 .as_ref()
@@ -119,9 +111,7 @@ impl SystemTable for Files {
     }
 
     fn uninstalled(&self, session: &mut Session<'_, '_>, id: &str) -> Result<(), Fault> {
-        if !session.writing() {
-            session.state.reads.tracker.doc(self.key(), id);
-        }
+        session.observe(|tracker| tracker.doc(self.key(), id));
         self.missed(session, id, id)
     }
 }
@@ -132,8 +122,7 @@ impl SystemTable for Jobs {
     }
 
     fn staged(&self, session: &Session<'_, '_>) -> Vec<Object> {
-        (staged_effects(session.state).into_iter())
-            .flat_map(|effects| effects.schedules.iter())
+        (session.state.log.schedules.iter())
             .map(|job| session.job_row(job))
             .collect()
     }
@@ -151,19 +140,16 @@ impl SystemTable for Jobs {
     }
 
     fn row(&self, session: &Session<'_, '_>, local: &str) -> Result<Option<Object>, Fault> {
-        let effects = staged_effects(session.state);
-        Ok(
-            match effects.and_then(|effects| effects.schedules.get(local)) {
-                Some(job) => Some(session.job_row(job)),
-                None => (session
-                    .env
-                    .store
-                    .schedules()
-                    .read(local)
-                    .map_err(authored)?)
-                .map(|job| session.job_row(&job)),
-            },
-        )
+        Ok(match session.state.log.schedules.get(local) {
+            Some(job) => Some(session.job_row(job)),
+            None => (session
+                .env
+                .store
+                .schedules()
+                .read(local)
+                .map_err(authored)?)
+            .map(|job| session.job_row(&job)),
+        })
     }
 
     fn found(&self, session: &mut Session<'_, '_>, local: &str) -> Result<(), Fault> {
@@ -449,9 +435,7 @@ impl Session<'_, '_> {
                 }
                 None => continue,
             };
-            if !self.writing() {
-                self.state.reads.tracker.doc(table.key(), &local);
-            }
+            self.observe(|tracker| tracker.doc(table.key(), &local));
             self.state
                 .meter
                 .point(candidate, &local)
@@ -467,8 +451,7 @@ impl Session<'_, '_> {
 
     /// docs/spec/runtime/dispatch.yaml, Systems
     fn job_row(&self, job: &ScheduledJob) -> Object {
-        let canceled =
-            staged_effects(self.state).and_then(|effects| effects.cancels.get(&job.job_id));
+        let canceled = self.state.log.cancels.get(&job.job_id);
         let (state, updated) = match canceled {
             Some(cancel) if job.state == ScheduledState::Pending => ("canceled", cancel.now_ms),
             _ => (state_name(job.state), job.updated_time),

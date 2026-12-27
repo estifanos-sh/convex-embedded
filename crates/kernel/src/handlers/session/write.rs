@@ -51,22 +51,16 @@ impl Rewrite {
     }
 
     /// docs/spec/sync/keys.yaml, Moved
-    fn drops(&self, name: &String) -> bool {
+    fn drops(&self, name: &str) -> bool {
         match self {
-            Self::Patch { unset } => unset.contains(name),
+            Self::Patch { unset } => unset.iter().any(|field| field == name),
             Self::Replace => true,
         }
     }
 
     /// docs/spec/sync/peers.yaml, Departed
     fn touches(&self, fields: &Document<'_>, name: &str) -> bool {
-        match self {
-            Self::Patch { unset } => {
-                fields.fields.iter().any(|(field, _)| *field == name)
-                    || unset.iter().any(|field| field == name)
-            }
-            Self::Replace => true,
-        }
+        fields.fields.iter().any(|(field, _)| *field == name) || self.drops(name)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
@@ -165,8 +159,11 @@ fn nonexistent(verb: &str, id: &str) -> Fault {
 
 impl Session<'_, '_> {
     /// docs/spec/runtime/dispatch.yaml, Reached
-    fn device_refused(&self, def: &TableDef) -> bool {
-        self.state.device() && def.placement == TablePlacement::Replicated
+    fn writable(&self, def: &TableDef, refused: impl FnOnce() -> Fault) -> Result<(), Fault> {
+        if self.state.device() && def.placement == TablePlacement::Replicated {
+            return Err(refused());
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -179,11 +176,11 @@ impl Session<'_, '_> {
         let mut fields = Document::object("insert", &document)?;
         let def = self.def(table)?;
         self.view(&def)?;
-        if self.device_refused(&def) {
-            return Err(unsupported(&format!(
+        self.writable(&def, || {
+            unsupported(&format!(
                 "Local functions cannot insert replicated table {table}."
-            )));
-        }
+            ))
+        })?;
         if self.env.sealer.membership(&def.name) {
             self.owing(table, "an insert into", true)?;
         }
@@ -266,9 +263,7 @@ impl Session<'_, '_> {
         let document = self.reached(table, value)?;
         let mut fields = Document::object(rewrite.words().0, &document)?;
         Self::own(&mut fields, id)?;
-        if self.device_refused(def) {
-            return Err(rewrite.refused(def, table, &fields));
-        }
+        self.writable(def, || rewrite.refused(def, table, &fields))?;
         self.state.meter.point(&def.name, id).map_err(authored)?;
         self.moving(def, id, &fields, &rewrite)?;
         self.audienced(def, id, &fields, &rewrite)?;
@@ -297,11 +292,11 @@ impl Session<'_, '_> {
         table: &str,
         local: Result<String, Fault>,
     ) -> Result<(), Fault> {
-        if self.device_refused(def) {
-            return Err(unsupported(&format!(
+        self.writable(def, || {
+            unsupported(&format!(
                 "Local functions cannot delete replicated table {table}."
-            )));
-        }
+            ))
+        })?;
         let id = local?;
         self.state.meter.point(&def.name, &id).map_err(authored)?;
         if self.env.sealer.membership(&def.name) {
@@ -422,13 +417,12 @@ impl Session<'_, '_> {
         fields: &Document<'_>,
         rewrite: &Rewrite,
     ) -> Result<(), Fault> {
-        if self.writer().is_none_or(|mutation| {
-            mutation
-                .staged
-                .audienced
+        let held = &self.state.log.audienced;
+        if !self.writing()
+            || held
                 .iter()
-                .any(|(table, row, _, _)| *table == def.name && row == id)
-        }) {
+                .any(|(table, row, ..)| *table == def.name && row == id)
+        {
             return Ok(());
         }
         let Some(audience) = self.env.sealer.audienced(&def.name) else {
@@ -449,12 +443,8 @@ impl Session<'_, '_> {
         };
         let before = Value::decode(&read.row).map_err(|refusal| page_fault(&refusal))?;
         let root = self.root();
-        if let Some(mutation) = self.writer() {
-            mutation
-                .staged
-                .audienced
-                .push((def.name.clone(), id.to_owned(), before, root));
-        }
+        let audienced = &mut self.state.log.audienced;
+        audienced.push((def.name.clone(), id.to_owned(), before, root));
         Ok(())
     }
 

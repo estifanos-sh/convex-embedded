@@ -3,7 +3,7 @@
 use runtime::Kind;
 use rustc_hash::FxHashMap;
 use storage::StorageError;
-use storage::push::Call;
+use storage::push;
 use value::{Object, Value};
 
 use super::finish::unread;
@@ -11,7 +11,7 @@ use super::meter::{COUNT, METRICS, Meter, Metric, carried, filed};
 use super::registry::{Placement, canonical, component, scope_of};
 use super::revision::RESTORE;
 use super::session::{Fault, Session, authored, count, fault, invalid, text, unsupported};
-use super::state::{Entry, Frame, Lengths, Mode, Undo};
+use super::state::{Access, Call, Entry, Frame, Mode, Savepoint};
 
 /// docs/spec/runtime/dispatch.yaml, Nested
 const LIST: &str = "_component/embedded/rev:list";
@@ -53,9 +53,9 @@ fn named(argument: &Value) -> Result<String, Fault> {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Nested
-fn budget(argument: &Value) -> Result<Option<Vec<(Metric, u64)>>, Fault> {
+fn budget(argument: &Value) -> Result<Vec<(Metric, u64)>, Fault> {
     let Some(budget) = argument.get("transactionLimits") else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let Value::Object(_) = budget else {
         return Err(invalid("transactionLimits must be an object"));
@@ -72,8 +72,7 @@ fn budget(argument: &Value) -> Result<Option<Vec<(Metric, u64)>>, Fault> {
                 metric.name()
             ))),
         })
-        .collect::<Result<_, _>>()
-        .map(Some)
+        .collect()
 }
 
 impl Session<'_, '_> {
@@ -172,52 +171,40 @@ impl Session<'_, '_> {
         let turned = self.turned(&name, snapshot)?;
         // docs/spec/runtime/meta.yaml, Uncharged
         let stale = snapshot && kind == Kind::Query;
-        let outer = stale.then(|| self.enter());
-        let limits = match self.metered(
+        let (limits, outer) = self.metered(
             &name,
             kind == Kind::Mutation,
             function.context,
             turned,
-            budget.as_deref(),
+            &budget,
             stale.then_some(function.load),
-        ) {
-            Ok(limits) => limits,
-            Err(error) => {
-                self.leave(outer);
-                return Err(error);
-            }
+        )?;
+        let access = if stale {
+            Access::Reader
+        } else {
+            let caller = self.state.frames.last();
+            caller.map_or(Access::Reader, |frame| frame.access)
         };
-        let before = self.lengths();
-        let undo = match self.entered(&name, kind, &mut args) {
-            Ok(undo) => undo,
-            Err(error) => {
-                // docs/spec/runtime/dispatch.yaml, Nested
-                self.state.meter.ended(&name);
-                self.forget(&before);
-                if let Some(limits) = limits {
-                    self.state.meter.restore(limits);
-                }
-                self.leave(outer);
-                return Err(error);
-            }
-        };
-        let mode = match undo {
-            Some(undo) => Mode::Mutation(Entry::Nested {
-                undo,
-                call: call.map(|call| (call, arguments)),
-            }),
-            None => Mode::Query {
-                paged: false,
-                stale: outer,
-            },
-        };
-        self.state.frames.push(Frame {
+        let mut frame = Frame {
             name: name.clone(),
             scope: scope_of(&name),
             calls: FxHashMap::default(),
-            mode,
+            mode: Mode::Query { paged: false },
+            access,
             limits,
-        });
+            outer,
+        };
+        let before = self.state.log.mark();
+        match self.entered(&name, kind, call.map(|call| (call, arguments)), &mut args) {
+            Ok(mode) => frame.mode = mode,
+            Err(error) => {
+                // docs/spec/runtime/dispatch.yaml, Nested
+                self.state.log.rewind(before);
+                self.close(&mut frame);
+                return Err(error);
+            }
+        }
+        self.state.frames.push(frame);
         let mut out = Object::new();
         if name == RESTORE {
             out.insert("restore", Value::Boolean(true));
@@ -228,19 +215,23 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested, Revised
-    fn entered(&mut self, name: &str, kind: Kind, args: &mut Value) -> Result<Option<Undo>, Fault> {
+    fn entered(
+        &mut self,
+        name: &str,
+        kind: Kind,
+        call: Option<(push::Call, usize)>,
+        args: &mut Value,
+    ) -> Result<Mode, Fault> {
         self.revision_args(name, args)?;
-        let (Kind::Mutation, Some(mutation)) = (kind, self.state.mutation()) else {
-            return Ok(None);
+        let (Kind::Mutation, Call::Mutation(_)) = (kind, &self.state.call) else {
+            return Ok(Mode::Query { paged: false });
         };
-        let effects = mutation.staged.effects.mark();
-        let lengths = self.lengths();
-        Ok(Some(Undo {
+        let undo = Savepoint {
             writes: self.env.store.writes().run().mark().map_err(authored)?,
             meter: self.state.meter.mark(),
-            effects,
-            lengths,
-        }))
+            log: self.state.log.mark(),
+        };
+        Ok(Mode::Mutation(Entry::Nested { undo, call }))
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Principal
@@ -248,7 +239,7 @@ impl Session<'_, '_> {
         let empty = Value::Object(Object::new());
         let args = argument.get("args").unwrap_or(&empty);
         // docs/spec/runtime/dispatch.yaml, Foreseen
-        self.metered(SESSION_NAME, false, 0, false, None, None)?;
+        self.metered(SESSION_NAME, false, 0, false, &[], None)?;
         // docs/spec/sync/auth/partitions.yaml, Principal
         let shape = Value::parse(SESSION_ARGS)
             .map_err(|_| fault("EMBEDDED_INVARIANT", "Convex Auth's getSession validator"))?;
@@ -345,21 +336,25 @@ impl Session<'_, '_> {
         mutation: bool,
         context: usize,
         turned: bool,
-        budget: Option<&[(Metric, u64)]>,
+        budget: &[(Metric, u64)],
         stale: Option<usize>,
-    ) -> Result<Option<[u64; COUNT]>, Fault> {
-        let meter = &mut self.state.meter;
-        let limits = meter
+    ) -> Result<([u64; COUNT], Option<Box<Meter>>), Fault> {
+        let Some(load) = stale else {
+            let meter = &mut self.state.meter;
+            let limits = meter.called(name, mutation, context, turned, budget);
+            return Ok((limits.map_err(authored)?, None));
+        };
+        let mut narrowed = Box::new(self.state.meter.stale());
+        let limits = narrowed
             .called(name, mutation, context, turned, budget)
             .map_err(authored)?;
-        if let Some(load) = stale {
-            meter.apart(name, load).map_err(authored)?;
-        }
-        Ok(limits)
+        narrowed.apart(name, load).map_err(authored)?;
+        std::mem::swap(&mut self.state.meter, &mut narrowed);
+        Ok((limits, Some(narrowed)))
     }
 
     /// docs/spec/mutations/nested.yaml, Framed
-    fn counted(&mut self, argument: &Value) -> Option<Call> {
+    fn counted(&mut self, argument: &Value) -> Option<push::Call> {
         let function = canonical(text(argument, "name")?).to_owned();
         let index = self
             .state
@@ -368,7 +363,7 @@ impl Session<'_, '_> {
             .calls
             .entry(function.clone())
             .or_default();
-        let call = Call {
+        let call = push::Call {
             function,
             index: *index,
         };
@@ -376,38 +371,14 @@ impl Session<'_, '_> {
         Some(call)
     }
 
-    fn lengths(&self) -> Lengths {
-        let replay = self.state.replay();
-        Lengths {
-            audienced: self
-                .state
-                .mutation()
-                .map_or_default(|mutation| mutation.staged.audienced.len()),
-            checkpoints: replay.map_or_default(|replay| replay.checkpoints.len()),
-            files: replay.map_or_default(|replay| replay.files.len()),
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Nested
-    fn forget(&mut self, kept: &Lengths) {
-        let Some(mutation) = self.state.mutation_mut() else {
-            return;
-        };
-        mutation.staged.audienced.truncate(kept.audienced);
-        if let Some(replay) = &mut mutation.replay {
-            replay.checkpoints.truncate(kept.checkpoints);
-            replay.files.truncate(kept.files);
-        }
-    }
-
     /// docs/spec/runtime/limits/transactions.yaml, Carried
     fn carried(
         &mut self,
         name: &str,
-        call: Option<&(Call, usize)>,
-        undo: &Undo,
+        call: Option<&(push::Call, usize)>,
+        undo: &Savepoint,
     ) -> Result<(), Fault> {
-        let (Some((_, arguments)), Some(replay)) = (call, self.state.replay()) else {
+        let (Some((_, arguments)), Some(_)) = (call, self.state.replay()) else {
             return Ok(());
         };
         let depth = 1 + self
@@ -421,8 +392,8 @@ impl Session<'_, '_> {
                 )
             })
             .count();
-        let checkpoints = replay.checkpoints.get(undo.lengths.checkpoints..);
-        let files = replay.files.get(undo.lengths.files..);
+        let checkpoints = self.state.log.checkpoints.get(undo.log.checkpoints..);
+        let files = self.state.log.stored.get(undo.log.stored..);
         let bytes = arguments
             + checkpoints
                 .into_iter()
@@ -442,14 +413,9 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested
-    fn enter(&mut self) -> Box<Meter> {
-        let narrowed = self.state.meter.stale();
-        Box::new(std::mem::replace(&mut self.state.meter, narrowed))
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Nested
-    fn leave(&mut self, outer: Option<Box<Meter>>) {
-        if let Some(outer) = outer {
+    fn close(&mut self, frame: &mut Frame) {
+        self.state.meter.close(&frame.name, frame.limits);
+        if let Some(outer) = frame.outer.take() {
             self.state.meter = *outer;
         }
     }
@@ -457,16 +423,7 @@ impl Session<'_, '_> {
     /// docs/spec/runtime/dispatch.yaml, Nested
     fn left(&mut self) -> Option<Frame> {
         let mut frame = self.state.frames.pop()?;
-        if let Some(limits) = frame.limits.take() {
-            self.state.meter.restore(limits);
-        }
-        self.state.meter.ended(&frame.name);
-        if let Mode::Query {
-            stale: Some(outer), ..
-        } = &mut frame.mode
-        {
-            std::mem::swap(&mut self.state.meter, outer);
-        }
+        self.close(&mut frame);
         Some(frame)
     }
 
@@ -487,7 +444,7 @@ impl Session<'_, '_> {
                 }
                 self.release(undo.writes)?;
             }
-            Mode::Mutation(Entry::Root) | Mode::Query { .. } => bounds?,
+            Mode::Mutation(Entry::Root) | Mode::Query { .. } | Mode::Action => bounds?,
         }
         // docs/spec/mutations/nested.yaml, Rollback
         if let Some(function) = self.env.registry.get(&frame.name) {
@@ -497,13 +454,8 @@ impl Session<'_, '_> {
                 self.validated(Some(returns), &result, value::Mismatch::returned)?;
             }
         }
-        if let Mode::Query { paged: true, .. } = frame.mode {
-            if self.state.spent() {
-                return Err(invalid(
-                    "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
-                ));
-            }
-            self.state.spend();
+        if let Mode::Query { paged: true } = frame.mode {
+            self.state.paginate()?;
         }
         Ok(())
     }
@@ -521,7 +473,7 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/mutations/nested.yaml, Rollback
-    fn rolled(&mut self, undo: &Undo) -> Result<(), Fault> {
+    fn rolled(&mut self, undo: &Savepoint) -> Result<(), Fault> {
         self.env
             .store
             .writes()
@@ -530,10 +482,7 @@ impl Session<'_, '_> {
             .map_err(authored)?;
         self.release(undo.writes)?;
         self.state.meter.rewind(undo.meter);
-        if let Some(mutation) = self.state.mutation_mut() {
-            mutation.staged.effects.rewind(undo.effects);
-        }
-        self.forget(&undo.lengths);
+        self.state.log.rewind(undo.log);
         Ok(())
     }
 

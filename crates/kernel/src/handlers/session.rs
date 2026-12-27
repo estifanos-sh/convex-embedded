@@ -17,7 +17,8 @@ use crate::files::Urls;
 use super::Done;
 use super::ids::Ids;
 use super::registry::{EMBEDDED_PREFIX, Registry, Scope, canonical};
-use super::state::{Call, Decision, Effects, Mode, Mutation, State};
+use super::state::{Access, Call, Decision, Mode, Mutation, State};
+use super::tracker::Tracker;
 
 pub(crate) use self::effects::{
     NOT_LOCAL, chunk_index, device_url, file_blob, file_chunk, gone, pending_file,
@@ -222,38 +223,25 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// docs/spec/runtime/meta.yaml, Stale
     pub(super) fn writing(&self) -> bool {
-        self.state.writing(self.frame)
+        let frames = &self.state.frames;
+        let frame = frames.get(self.frame).or_else(|| frames.last());
+        frame.is_some_and(|frame| frame.access == Access::Writer)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Tracked
+    pub(super) fn observe(&mut self, record: impl FnOnce(&mut Tracker)) {
+        if !self.writing() {
+            record(&mut self.state.reads.tracker);
+        }
+    }
+
+    fn mode(&self) -> Option<&Mode> {
+        self.state.frames.get(self.frame).map(|frame| &frame.mode)
     }
 
     fn writer(&mut self) -> Option<&mut Mutation> {
         let writing = self.writing();
         self.state.mutation_mut().filter(|_| writing)
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Run
-    fn effects(&self) -> Option<&Effects> {
-        self.state
-            .mutation()
-            .map(|mutation| &mutation.staged.effects)
-    }
-
-    fn effects_mut(&mut self) -> Option<&mut Effects> {
-        self.state
-            .mutation_mut()
-            .map(|mutation| &mut mutation.staged.effects)
-    }
-
-    /// docs/spec/mutations/replay.yaml, Deployment
-    fn querying(&self) -> bool {
-        match self.state.call {
-            Call::Query(_) => true,
-            Call::Action => false,
-            Call::Mutation(_) => self
-                .state
-                .frames
-                .get(self.frame)
-                .is_some_and(|frame| !matches!(frame.mode, Mode::Mutation(_))),
-        }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reached
@@ -272,9 +260,9 @@ impl<'a, 'e> Session<'a, 'e> {
         if self.state.device() {
             return unsupported(&value::Reach::local(what));
         }
-        let querying = self.querying();
-        match self.writer() {
-            Some(mutation) if !querying => {
+        let mode = self.state.frames.get(self.frame).map(|frame| &frame.mode);
+        match (mode, &mut self.state.call) {
+            (Some(Mode::Mutation(_)), Call::Mutation(mutation)) => {
                 mutation.standing = Decision::Forwarded;
                 authored(StorageError::Unheld(format!(
                     "{what}, which the deployment holds"
@@ -289,12 +277,14 @@ impl<'a, 'e> Session<'a, 'e> {
     #[optimize(size)]
     #[inline(never)]
     fn sign_jwt(&mut self) -> Fault {
-        if self.querying() {
-            return invalid(
+        match self.mode() {
+            Some(Mode::Query { .. }) => invalid(
                 "signJwt() can't be called from a query. Call it from a mutation or action.",
-            );
+            ),
+            Some(Mode::Mutation(_) | Mode::Action) | None => {
+                self.deployment("signJwt(), the deployment's key")
+            }
         }
-        self.deployment("signJwt(), the deployment's key")
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reached

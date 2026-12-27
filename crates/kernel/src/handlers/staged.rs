@@ -9,9 +9,10 @@ use storage::{FileMetadata, RunPushed, SealedImage};
 use value::{Tag, Value, Writer};
 
 use super::registry::Placement;
+use super::session::{Fault, invalid};
 use super::state::{
-    Buffer, Call, Decision, Effects, EffectsMark, Ended, Entry, Frame, Keyed, Mode, Mutation,
-    Replay, Sent, Staged, State,
+    Buffer, Call, Decision, Ended, Entry, Frame, Keyed, Log, LogMark, Mode, Mutation, Replay, Sent,
+    State,
 };
 use super::{Done, Unready};
 
@@ -23,16 +24,6 @@ impl State {
     /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn device(&self) -> bool {
         self.placement == Placement::Local
-    }
-
-    /// docs/spec/mutations/nested.yaml, Staged; docs/spec/runtime/meta.yaml, Stale
-    pub(crate) fn writing(&self, at: usize) -> bool {
-        matches!(self.call, Call::Mutation(_))
-            && !self
-                .frames
-                .iter()
-                .take(at + 1)
-                .any(|frame| matches!(frame.mode, Mode::Query { stale: Some(_), .. }))
     }
 
     pub(crate) fn mutation(&self) -> Option<&Mutation> {
@@ -50,10 +41,6 @@ impl State {
         self.mutation()?.replay.as_deref()
     }
 
-    pub(crate) fn replay_mut(&mut self) -> Option<&mut Replay> {
-        self.mutation_mut()?.replay.as_deref_mut()
-    }
-
     /// docs/spec/mutations/nested.yaml, Framed
     pub(crate) fn frame(&self) -> Vec<push::Call> {
         self.frames
@@ -63,28 +50,23 @@ impl State {
                     call: Some((call, _)),
                     ..
                 }) => Some(call.clone()),
-                Mode::Mutation(_) | Mode::Query { .. } => None,
+                Mode::Mutation(_) | Mode::Query { .. } | Mode::Action => None,
             })
             .collect()
     }
 
     /// docs/spec/queries/pagination.yaml, Single
-    pub(crate) fn spent(&self) -> bool {
-        matches!(
-            self.top().map(|frame| &frame.mode),
-            Some(Mode::Query { paged: true, .. })
-        )
-    }
-
-    /// docs/spec/queries/pagination.yaml, Single
-    pub(crate) fn spend(&mut self) {
-        if let Some(Frame {
-            mode: Mode::Query { paged, .. },
-            ..
-        }) = self.frames.last_mut()
-        {
-            *paged = true;
+    pub(crate) fn paginate(&mut self) -> Result<(), Fault> {
+        let Some(Mode::Query { paged }) = self.frames.last_mut().map(|frame| &mut frame.mode)
+        else {
+            return Ok(());
+        };
+        if std::mem::replace(paged, true) {
+            return Err(invalid(
+                "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
+            ));
         }
+        Ok(())
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Looked
@@ -135,7 +117,6 @@ impl Mutation {
             standing: Decision::Local,
             members: false,
             removable: FxHashSet::default(),
-            staged: Staged::default(),
         }
     }
 }
@@ -144,17 +125,16 @@ impl Replay {
     /// docs/spec/runtime/dispatch.yaml, Run, Fetched
     pub(crate) fn pushed(
         self,
-        deletes: &Keyed<String>,
+        log: &mut Log,
         sealed: Vec<SealedImage>,
         args: Option<Value>,
     ) -> (String, Box<RunPushed>) {
-        let files = self
-            .files
+        let files = std::mem::take(&mut log.stored)
             .into_iter()
-            .filter(|file| !deletes.contains(&file.storage_id))
+            .filter(|file| !log.deletes.contains(&file.storage_id))
             .collect();
         let pushed = RunPushed {
-            checkpoints: self.checkpoints,
+            checkpoints: std::mem::take(&mut log.checkpoints),
             files,
             sealed,
             seals: storage::Seals::default(),
@@ -217,14 +197,17 @@ impl<T> Keyed<T> {
     }
 }
 
-impl Effects {
-    pub(crate) fn mark(&self) -> EffectsMark {
-        EffectsMark {
+impl Log {
+    pub(crate) fn mark(&self) -> LogMark {
+        LogMark {
             schedules: self.schedules.len(),
             cancels: self.cancels.len(),
             deletes: self.deletes.len(),
             uploads: self.uploads,
             files: self.files.len(),
+            audienced: self.audienced.len(),
+            checkpoints: self.checkpoints.len(),
+            stored: self.stored.len(),
         }
     }
 
@@ -248,12 +231,16 @@ impl Effects {
         (files, deletes)
     }
 
-    pub(crate) fn rewind(&mut self, mark: EffectsMark) {
+    /// docs/spec/mutations/nested.yaml, Rollback
+    pub(crate) fn rewind(&mut self, mark: LogMark) {
         self.schedules.truncate(mark.schedules);
         self.cancels.truncate(mark.cancels);
         self.deletes.truncate(mark.deletes);
         self.uploads = mark.uploads;
         self.files.truncate(mark.files);
+        self.audienced.truncate(mark.audienced);
+        self.checkpoints.truncate(mark.checkpoints);
+        self.stored.truncate(mark.stored);
     }
 }
 

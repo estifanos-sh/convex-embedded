@@ -97,6 +97,14 @@ pub(crate) fn docs<'r>(
         .collect()
 }
 
+/// docs/spec/runtime/dispatch.yaml, Located
+pub(crate) fn filing(store: &storage::Step<'_>, text: &str) -> Result<String, StorageError> {
+    value::RowId::decode(text).map_or_else(
+        || Ok(text.to_owned()),
+        |id| Ok(store.ids().resolve("_storage", id)?.into_id()),
+    )
+}
+
 /// docs/spec/fields/lineage.yaml, Row
 pub(crate) fn lineage(
     store: &storage::Step<'_>,
