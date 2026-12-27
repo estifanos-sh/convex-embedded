@@ -408,29 +408,65 @@ pub enum Keywords {
 }
 
 /// docs/spec/runtime/icu.yaml, Locales
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Service {
-    Collator,
-    Number,
-    Date,
-    Plural,
-    List,
-    Segmenter,
+#[derive(Clone, Copy)]
+struct Service {
+    name: &'static str,
+    listed: Listed,
+    /// docs/spec/runtime/icu.yaml, Locales
+    needs: Option<Resource>,
+}
+
+/// docs/spec/runtime/icu.yaml, Locales
+#[derive(Clone, Copy)]
+enum Listed {
+    Collators,
+    Plurals,
+    Locales,
+}
+
+/// docs/spec/runtime/icu.yaml, Locales
+#[derive(Clone, Copy)]
+struct Resource {
+    path: Option<&'static CStr>,
+    key: Option<&'static CStr>,
+}
+
+impl Resource {
+    const fn keyed(key: &'static CStr) -> Self {
+        Self {
+            path: None,
+            key: Some(key),
+        }
+    }
 }
 
 impl Service {
-    fn decode(name: &str) -> Option<Self> {
-        Some(match name {
-            "collator" => Self::Collator,
-            "number" => Self::Number,
-            "date" => Self::Date,
-            "plural" => Self::Plural,
-            "list" => Self::List,
-            "segmenter" => Self::Segmenter,
-            _ => return None,
+    const fn new(name: &'static str, listed: Listed, needs: Option<Resource>) -> Self {
+        Self {
+            name,
+            listed,
+            needs,
+        }
+    }
+
+    /// docs/spec/runtime/icu.yaml, Locales
+    fn keeps(self, name: &[u8]) -> bool {
+        self.needs.is_none_or(|Resource { path, key }| {
+            validates(&id(name), path, key) || (name == b"nb" && validates(&id(b"no"), path, key))
         })
     }
 }
+
+/// docs/spec/runtime/icu.yaml, Locales
+#[rustfmt::skip]
+const SERVICES: [Service; 6] = [
+    Service::new("collator", Listed::Collators, Some(Resource { path: Some(COLLATION), key: None })),
+    Service::new("number", Listed::Locales, Some(Resource::keyed(c"NumberElements"))),
+    Service::new("date", Listed::Locales, Some(Resource::keyed(c"calendar"))),
+    Service::new("plural", Listed::Plurals, None),
+    Service::new("list", Listed::Locales, Some(Resource::keyed(c"listPattern"))),
+    Service::new("segmenter", Listed::Locales, None),
+];
 
 /// docs/spec/runtime/icu.yaml, Locales, Kept
 pub(crate) struct Locales {
@@ -472,8 +508,8 @@ impl Locales {
         if let Some(&member) = self.available.get(&key) {
             return Ok(member);
         }
-        let member = match Service::decode(service) {
-            Some(service) => reader.with(|| self.listed(service, candidate.as_bytes()))?,
+        let member = match SERVICES.iter().find(|held| held.name == service) {
+            Some(&service) => reader.with(|| self.listed(service, candidate.as_bytes()))?,
             None => false,
         };
         self.available.insert(key, member);
@@ -487,11 +523,11 @@ impl Locales {
                 || self
                     .shortened(name)
                     .is_some_and(|short| short.bytes() == wanted))
-                && kept(service, name)
+                && service.keeps(name)
         };
         let mut found = false;
-        match service {
-            Service::Collator => {
+        match service.listed {
+            Listed::Collators => {
                 // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let count = unsafe { ucol_countAvailable() };
                 found = (0..count).any(|index| {
@@ -505,11 +541,11 @@ impl Locales {
                     matches(language_tag(&id).as_ref().map_or(&[][..], Chars::bytes))
                 });
             }
-            Service::Plural => plurals(&mut |name| {
+            Listed::Plurals => plurals(&mut |name| {
                 found = matches(dashed(name).bytes());
                 found
             }),
-            _ => {
+            Listed::Locales => {
                 let locales = Owned::opened(uenum_close, |status| {
                     // SAFETY: docs/spec/runtime/icu.yaml, Called
                     unsafe { uloc_openAvailableByType(AVAILABLE_WITH_LEGACY_ALIASES, status) }
@@ -966,18 +1002,6 @@ fn dashed(name: &[u8]) -> Chars {
             .map(|&byte| if byte == b'_' { b'-' } else { byte })
             .collect::<Vec<_>>(),
     )
-}
-
-/// docs/spec/runtime/icu.yaml, Locales
-fn kept(service: Service, name: &[u8]) -> bool {
-    let (path, key) = match service {
-        Service::Collator => (Some(COLLATION), None),
-        Service::Number => (None, Some(c"NumberElements")),
-        Service::Date => (None, Some(c"calendar")),
-        Service::List => (None, Some(c"listPattern")),
-        Service::Plural | Service::Segmenter => return true,
-    };
-    validates(&id(name), path, key) || (name == b"nb" && validates(&id(b"no"), path, key))
 }
 
 /// docs/spec/runtime/icu.yaml, Locales
