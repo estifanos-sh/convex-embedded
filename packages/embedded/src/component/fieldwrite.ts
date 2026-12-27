@@ -13,6 +13,7 @@ import { Paged, pagedValidator } from "../server/paged";
 import { Unminted } from "../server/unminted";
 import { type Asked, Folder } from "./chunked/fold";
 import { Folds } from "./chunked/folds";
+import { Handed } from "./chunked/handed";
 import { Head } from "./chunked/head";
 import { Imprint } from "./chunked/imprint";
 import { ensureKind, kindValidator } from "./chunked/kind";
@@ -246,9 +247,12 @@ export class FieldWrite {
     if (written === undefined) {
       const check = await head.admit(edits);
       if (head.refusal(check) !== undefined) throw FieldWrite.#refused(head.reason(check));
-      const merged = moved
-        ? (argument ?? before.value)
-        : await this.#spelled(named, await head.render());
+      const rendered = moved ? undefined : await this.#spelled(named, await head.render());
+      const merged =
+        rendered !== undefined &&
+        (argument === undefined || (await this.#covered(named, head, edits, argument)))
+          ? rendered
+          : (argument ?? before.value);
       return {
         ...beside(retracted, merged, before.value),
         ...(await argued(merged, before.value)),
@@ -263,19 +267,25 @@ export class FieldWrite {
       (argument !== undefined &&
         (equalValues(wanted, argument) || equalValues(unminted, argument))) ||
       (named.restored === true && (await this.#faithful(named, kind, edits, wanted)));
+    /** docs/spec/fields/log.yaml, Faithful */
+    const handed = argument ?? (sent && named.restored !== true ? wanted : undefined);
+    let proven = true;
     /** docs/spec/fields/log.yaml, Unlanded */
     if (moved && sent) return { ...beside(retracted, wanted, before.value), stands: wanted };
     let merged = before.value;
     let standing = before.value;
     const verdict = await head.verdict(at, moved ? [] : edits, async (expected) => {
       merged = await this.#spelled(named, expected);
-      const own = sent
-        ? merged
-        : fresh.named(Unminted.held(kind, wanted, merged, head.own), merged);
+      proven = moved || handed === undefined || (await this.#covered(named, head, edits, handed));
+      const own =
+        sent && proven
+          ? merged
+          : fresh.named(Unminted.held(kind, wanted, merged, head.own), merged);
       standing = equalValues(own, merged) ? merged : own;
       return standing;
     });
     if (verdict.kind === "refused") throw FieldWrite.#refused(verdict.reason);
+    if (!proven) merged = sameVersion(named.pair.row, before.entry) ? standing : before.value;
     return {
       ...beside(verdict.logged, merged, standing),
       ...(await argued(merged, standing)),
@@ -320,6 +330,37 @@ export class FieldWrite {
     });
   }
 
+  /** docs/spec/fields/log.yaml, Faithful */
+  async #covered(
+    named: NamedWrite,
+    head: Head,
+    edits: readonly Edited[],
+    handed: Value,
+  ): Promise<boolean> {
+    const { claims, moved } = new Handed(edits, head.own);
+    const spelled = await this.#spelled(named, [handed, ...claims.map(Handed.carried)]);
+    if (!Array.isArray(spelled)) return false;
+    const [meant = null, ...values] = spelled;
+    const held = claims.map((claim, at) => Handed.spelled(claim, values[at] ?? null));
+    if (!Handed.holds(meant, held)) return false;
+    const { before, pair } = named;
+    if (Handed.counts(meant, moved, before.value)) return true;
+    if (head.reseeded || (pair.seed !== undefined && pair.seed !== digest(before.value)))
+      return true;
+    return (await this.#since(named))?.length !== 0;
+  }
+
+  /** {@link Patch} */
+  async #since({ field, pair }: NamedWrite): Promise<Uint8Array[] | undefined> {
+    const stored = await this.#store.head(field);
+    const at = pair?.control ?? FIRST;
+    if (stored === null || (pair?.seed === undefined && sameVersion(stored.version, at))) return [];
+    const folds = Folds.decode(stored);
+    const version = pair?.seed === undefined ? at : folds.rendered(pair.seed);
+    if (version === undefined) return undefined;
+    return sameVersion(stored.version, version) ? [] : folds.since(version);
+  }
+
   /** {@link Patch} */
   async #faithful(
     named: NamedWrite,
@@ -327,20 +368,8 @@ export class FieldWrite {
     edits: readonly Edited[],
     written: Value,
   ): Promise<boolean> {
-    const { field, before, pair } = named;
-    const stored = await this.#store.head(field);
-    const at = pair?.control ?? FIRST;
-    let parts: Uint8Array[] | undefined = [];
-    if (stored !== null && !(pair?.seed === undefined && sameVersion(stored.version, at))) {
-      const folds = Folds.decode(stored);
-      const version = pair?.seed === undefined ? at : folds.rendered(pair.seed);
-      parts =
-        version === undefined
-          ? undefined
-          : sameVersion(stored.version, version)
-            ? []
-            : folds.since(version);
-    }
+    const { field, before } = named;
+    const parts = await this.#since(named);
     const undone = parts === undefined ? undefined : Folds.undone(parts, this.record.writer.hex);
     if (undone === undefined) return false;
     const head = await Head.open(

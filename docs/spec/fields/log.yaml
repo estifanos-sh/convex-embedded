@@ -498,20 +498,18 @@ Whole:
 
 Faithful:
   rule: >-
-    A record's ops merge only when they render what its run wrote: the settle (for a pure record, at its place) or the push (for a mixed one, in its
-    transaction, Hold) renders the record's
-    view (the field at its frontier with its writer's earlier rows, Reads) moved by its ops and
-    compares it with the digest its push judged the run's write by (Prepared), a field or a map's
-    key one lacks lacking in the other, for a removal is no empty value and an empty value no
-    removal (Removed). Ids compare hosted, so the verdict names no id's lineage. So a modified client
-    cannot commit ops that say other than its handler wrote, a `Cell` left out among them: they are
-    refused (Prepared, Settled), and an honest device of the deployment's version never meets that. A
-    field a restore wrote last is judged at its row's frontier, merging as authored at head
-    (mutations/revisions.yaml, Patch). A device whose frontier predates a hosted `Clear` writes the
-    empty value over the field it read present, authoring no `Cell`: its view renders present, so
-    it merges, and the removal stands (fields/merge.yaml, Merged), a no-op diff as writing "abc"
-    over a read of "abc" is.
-  from: [Reads, Removed, fields/merge.Merged]
+    A record's ops stand only where all they add is in the value its run was handed, its declared
+    argument (Prepared): every run of text they insert, every item they put or nest, every value
+    they set or assign, every element and mark they add. A map key or set element they remove is
+    absent from it, and each count they move reads there as the row's value moved by them. A record failing this is not refused: its handler's value stands as a write at head,
+    and where another writer moved the row a `replaced` revision keeps what stood
+    (mutations/revisions.yaml, Displaced). Unchecked: which characters of a text or items of a list
+    or tree they remove, anything they unset or remove under an item, marks they take off, where and how often
+    they place what they add, the order of items, how far a count moves where the field changed
+    since the device's view or was ever re-seeded (Reseeded), so no honest count is refused, and a record that declares no argument, whose
+    handler's value stands as any run's and whose ops still shape the revision it keeps. A restore's
+    ops instead render what it wrote on its writer's view (mutations/revisions.yaml, Patch).
+  from: [Prepared, principles.Convex, principles.NoLoss]
 
 Stated:
   rule: >-
@@ -883,7 +881,7 @@ Prepared:
     validator on the authored value and any correction, Depth (Judged), a sealed field's envelope
     (fields/sealed.yaml), and the document's byte bound against its size on the snapshot with the
     record's own growth (Bounded); a record failing one is refused, typed, writing nothing. The
-    record's premises (that its ops render what its run wrote, Faithful; that its frontier names
+    record's premises (that its ops add only what its run was handed, Faithful; that its frontier names
     only logged rows, Stated; that the seed it was keyed on is the field's, Resolved; and that the
     row holds the document beside every write committed with it, Settled) a mixed record's push
     judges in its transaction, from the row as its transaction began (Snapshot) with its handler's

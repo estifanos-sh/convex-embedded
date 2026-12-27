@@ -147,6 +147,11 @@ export class Head {
     return unseeded(pair?.control, this.field.control.seeded);
   }
 
+  /** {@link Reseeded} */
+  get reseeded(): boolean {
+    return this.field.control.seeded !== undefined;
+  }
+
   /** {@link Flipped} */
   ahead(pair: Pair | undefined): boolean {
     return pair?.control !== undefined && pair.control.counter > this.field.control.version.counter;
