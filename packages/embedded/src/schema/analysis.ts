@@ -278,8 +278,11 @@ function decodeMergeField(value: unknown): MergeFieldDef | undefined {
 
 function decodeMerge(merge: Record<string, unknown> | undefined): EmbeddedMergeMeta | undefined {
   switch (merge?.kind) {
-    case "text":
-      return { kind: "text" };
+    case "text": {
+      if (merge.of === undefined) return { kind: "text" };
+      const of = text(merge.of);
+      return of === undefined ? undefined : { kind: "text", of };
+    }
     case "rich":
       return { kind: "rich" };
     case "count":

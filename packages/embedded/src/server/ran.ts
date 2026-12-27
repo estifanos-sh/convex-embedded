@@ -33,6 +33,8 @@ export const heldWriteValidator = () =>
       v.object({ kind: v.literal("removed") }),
     ),
     restored: v.optional(v.literal(true)),
+    /** docs/spec/fields/merge.yaml, Mirrored */
+    of: v.optional(v.string()),
   });
 export type HeldWrite = Infer<ReturnType<typeof heldWriteValidator>>;
 

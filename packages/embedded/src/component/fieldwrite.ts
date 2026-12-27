@@ -31,13 +31,14 @@ import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 
 /** {@link Hold} */
-export const fieldWriteValidator = () =>
-  v.object({
+export const fieldWriteValidator = () => {
+  const { table, rowId, kind, before, rest, written, restored, of } = heldWriteValidator().fields;
+  return v.object({
     field: v.string(),
-    table: v.string(),
-    rowId: v.string(),
+    table,
+    rowId,
     name: v.string(),
-    kind: kindValidator(),
+    kind,
     counter: v.number(),
     rows: pagedValidator(containerRowValidator()),
     pair: pairValidator(),
@@ -46,10 +47,11 @@ export const fieldWriteValidator = () =>
     argument: v.optional(v.any()),
     /** docs/spec/fields/lineage.yaml, Respelled */
     respelled: v.optional(pagedValidator(v.object({ minted: v.string(), hosted: v.string() }))),
-    before: heldWriteValidator().fields.before,
-    rest: v.number(),
-    written: v.optional(heldWriteValidator().fields.written),
-    restored: v.optional(v.literal(true)),
+    before,
+    rest,
+    written: v.optional(written),
+    restored,
+    of,
     /** docs/spec/mutations/revisions.yaml, Displaced */
     gone: v.optional(v.literal(true)),
     /** {@link Born}; docs/spec/fields/log.yaml, Inserted */
@@ -57,6 +59,7 @@ export const fieldWriteValidator = () =>
     /** docs/spec/sync/peers.yaml, Folded */
     room: v.optional(v.string()),
   });
+};
 export type NamedWrite = Infer<ReturnType<typeof fieldWriteValidator>>;
 
 /** {@link Versioned} */
@@ -67,13 +70,14 @@ export const enteredValidator = () =>
     name: v.string(),
     kind: kindValidator(),
     value: v.optional(v.any()),
-    version: versionValidator(),
+    version: v.optional(versionValidator()),
   });
 export type Entered = Infer<ReturnType<typeof enteredValidator>>;
 
 export interface Folded {
   readonly entered?: Entered;
   readonly bare?: Bare;
+  readonly stands?: Value;
   /** docs/spec/mutations/revisions.yaml, Displaced */
   readonly merged?: Value;
   readonly argued?: Value;
@@ -133,7 +137,7 @@ export class FieldWrite {
     if (head.replaced(pair)) throw unwound({ kind: "rekey" });
     if (head.restored(pair, before.entry)) throw FieldWrite.#refused("restored");
     /** docs/spec/mutations/revisions.yaml, Displaced */
-    const { logged, ...displaced } = await this.#logged(named, kind, head, edits);
+    const { logged, stands, ...displaced } = await this.#logged(named, kind, head, edits);
     if (named.gone === true) return displaced;
     this.#deployed = Math.max(this.#deployed, head.counter);
     const records = new Records([logged]).encode(writer.hex).slice().buffer;
@@ -172,9 +176,11 @@ export class FieldWrite {
     const folded = await folder.fold(asked, head.started ? undefined : null);
     if (room !== undefined) await this.room.folded({ table, rowId, name }, folder.taken, room);
     await Folder.close([folder]);
-    if (folded.kind !== "folded" || !folded.entered) return displaced;
+    const stored = folded.kind === "folded" ? (folded.value ?? stands) : stands;
+    const held = stored === undefined ? displaced : { ...displaced, stands: stored };
+    if (folded.kind !== "folded" || !folded.entered) return held;
     return {
-      ...displaced,
+      ...held,
       entered: {
         table,
         rowId,
@@ -220,7 +226,7 @@ export class FieldWrite {
     kind: Kind,
     head: Head,
     edits: readonly Edited[],
-  ): Promise<{ logged: Logged; merged?: Value; argued?: Value }> {
+  ): Promise<{ logged: Logged; stands?: Value; merged?: Value; argued?: Value }> {
     const { counter, written, emptied, argument, before } = named;
     const at = { counter, record: this.record.counter };
     const moved = head.moved(named.pair);
@@ -258,7 +264,7 @@ export class FieldWrite {
         (equalValues(wanted, argument) || equalValues(unminted, argument))) ||
       (named.restored === true && (await this.#faithful(named, kind, edits, wanted)));
     /** docs/spec/fields/log.yaml, Unlanded */
-    if (moved && sent) return beside(retracted, wanted, before.value);
+    if (moved && sent) return { ...beside(retracted, wanted, before.value), stands: wanted };
     let merged = before.value;
     let standing = before.value;
     const verdict = await head.verdict(at, moved ? [] : edits, async (expected) => {
@@ -270,7 +276,11 @@ export class FieldWrite {
       return standing;
     });
     if (verdict.kind === "refused") throw FieldWrite.#refused(verdict.reason);
-    return { ...beside(verdict.logged, merged, standing), ...(await argued(merged, standing)) };
+    return {
+      ...beside(verdict.logged, merged, standing),
+      ...(await argued(merged, standing)),
+      stands: standing,
+    };
   }
 
   /** docs/spec/fields/conflicts.yaml, Tombstone */

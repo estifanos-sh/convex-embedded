@@ -43,6 +43,7 @@ import {
   epochValidator,
 } from "./sequenced/answers";
 import { Collect } from "./sequenced/collect";
+import { Copies } from "./copies";
 import { Rows as Dropped } from "./sequenced/dropped";
 import { Insertions } from "./sequenced/insertions";
 import { Taken } from "./sequenced/taken";
@@ -233,11 +234,12 @@ export class Push {
     if (inserted.through !== undefined) admissions.raise(writer.hex, "minted", inserted.through);
     const framed = await this.#framing(writer.hex, admissions, moved);
     const fields = Paged.decode(record.fields);
-    const hosted = Paged.decode(held);
+    const unnamed = Paged.decode(held);
+    const copies = new Copies(unnamed);
     /** docs/spec/fields/merge.yaml, Head */
-    const headed = hosted.some(
-      ({ before, written }) =>
-        written.kind !== "value" || !equalValues(before.value, written.value),
+    const headed = unnamed.some(
+      ({ of, before, written }) =>
+        of === undefined && (written.kind !== "value" || !equalValues(before.value, written.value)),
     );
     await replicas.settle(headed ? "head" : fields.length > 0 ? "merge" : "none", record.effects);
     const { signer } = this.#room;
@@ -257,10 +259,16 @@ export class Push {
       this.#room.holds(table, rowId, units ?? [], placed);
     const merged = new Rows<Map<string, Value>>();
     const argued = new Rows<Map<string, Value>>();
-    for (const named of fields) {
+    for (const sent of Copies.ordered(fields)) {
+      const named = copies.named(sent);
       const folded = await folding.write(named);
-      if (folded.entered !== undefined) entered.push(folded.entered);
+      copies.stood(named, folded.stands);
       if (folded.bare !== undefined) bare.push(folded.bare);
+      if (named !== sent) {
+        entered.push(Copies.entry(named, named.name, folded.stands, folded.entered?.version));
+        continue;
+      }
+      if (folded.entered !== undefined) entered.push(folded.entered);
       for (const [kept, value] of [
         [merged, folded.merged],
         [argued, folded.argued],
@@ -272,11 +280,22 @@ export class Push {
     }
     if (folding.deployed > deployed)
       await new Log(admissions).mark({ writer: writer.hex, deployed: folding.deployed });
+    const hosted = copies.hosted();
     for (const [at, answer] of (await hostedFields(hostedStore(ctx, hosted), hosted)).entries()) {
       const write = hosted[at];
-      if (write === undefined || answer === "unchanged") continue;
-      const overwritten = merged.get(write.table, write.rowId) ?? new Map<string, Value>();
-      merged.set(write.table, write.rowId, overwritten.set(write.field, write.before.value));
+      if (write === undefined) continue;
+      if (write.of !== undefined && write.written.kind === "value") {
+        const folded = answer === "unchanged" ? undefined : answer.folded;
+        const version =
+          folded?.kind === "folded" && folded.entered ? folded.version : write.before.entry;
+        entered.push(Copies.entry(write, write.field, write.written.value, version));
+        continue;
+      }
+      if (answer === "unchanged") continue;
+      if (write.of === undefined) {
+        const overwritten = merged.get(write.table, write.rowId) ?? new Map<string, Value>();
+        merged.set(write.table, write.rowId, overwritten.set(write.field, write.before.value));
+      }
       const { folded } = answer;
       if (folded.kind !== "folded" || !folded.entered) continue;
       const { table, rowId, field, kind } = write;

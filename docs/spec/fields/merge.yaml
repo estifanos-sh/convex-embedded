@@ -31,17 +31,17 @@ Reads:
 
 Merged:
   rule: >-
-    When the record's edits of every written field, folded on its `B` under its writer and clock,
-    render the value the run wrote there, whatever ops spell that value, and the run writes no other
-    field, the edits become canonical as authored on the writer's branch, merged with every entry
-    since S: a fold reads a row's ops as authored, so two spellings of one value fold alike on
-    every port and device.
+    Each field is judged alone. When the record's edits of a field, folded on its `B` under its
+    writer and clock, render the value the run wrote there, whatever ops spell that value, the edits
+    become canonical as authored on the writer's branch, merged with every entry since S, whatever
+    the run wrote of any other field: a fold reads a row's ops as authored, so two spellings of one
+    value fold alike on every port and device.
   from: [principles.OnePath]
 
 Head:
   rule: >-
-    Otherwise the run's writes stand: each field's compile, diffed from the head its run read
-    (Reads), a field the record names or one beside it alike, so a row the head holds is never
+    Otherwise the run's write of the field stands: its compile, diffed from the head its run read
+    (Reads), a field the record names or one beside them alike, so a row the head holds is never
     written again, minted under the record's Head writer
     (`0x02 ‖ H(author, lp("head") ‖ lp(writer) ‖ u64be(counter))`) from clock 0, never renamed, is
     placed on the writer's branch as that writer's own, an entry carrying `headOf` (writer, counter),
@@ -49,6 +49,16 @@ Head:
     caller learns from it how a value it cannot read compares with its own; what the record's merge
     would have given is kept as a revision (mutations/revisions.yaml, Displaced).
   from: [Reads, principles.Convex, principles.NoLoss, principles.Authorization]
+
+Mirrored:
+  rule: >-
+    A push whose run writes a rich field writes each text declared its copy (`e.text({ of })`) as
+    the plain text of what the push then stores there, whatever the run wrote of the copy and
+    whatever ops the record holds on it. A run that writes the copy alone keeps its write, and a
+    sealed source's copy is judged as any field (`lean/Embedded/Sent.lean`,
+    `mirrored_follows_the_source`, `mirrored_keeps_a_copy_written_alone`,
+    `mirrored_answers_as_the_push`).
+  from: [Head, principles.Convex, principles.NoLoss]
 
 None:
   rule: >-

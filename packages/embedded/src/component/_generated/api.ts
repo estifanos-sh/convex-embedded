@@ -47,6 +47,7 @@ import type * as chunked_version from "../chunked/version.js";
 import type * as chunks from "../chunks.js";
 import type * as contract from "../contract.js";
 import type * as contracts from "../contracts.js";
+import type * as copies from "../copies.js";
 import type * as definitions from "../definitions.js";
 import type * as device from "../device.js";
 import type * as directory from "../directory.js";
@@ -169,6 +170,7 @@ const fullApi: ApiFromModules<{
   chunks: typeof chunks;
   contract: typeof contract;
   contracts: typeof contracts;
+  copies: typeof copies;
   definitions: typeof definitions;
   device: typeof device;
   directory: typeof directory;

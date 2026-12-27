@@ -900,6 +900,13 @@ function mergeFieldsForValidator(validator: GenericValidator): MergeField[] {
       throw new EmbeddedDefinitionError(`collaborative field ${field} cannot contain a dot`);
     }
     if (meta.merge.kind === "object") ensureEmptyObject(field, meta.merge.validator);
+    if (meta.merge.kind === "text" && meta.merge.of !== undefined) {
+      const source = validator.fields[meta.merge.of];
+      if (source === undefined || fieldMeta.decode(source)?.merge.kind !== "rich")
+        throw new EmbeddedDefinitionError(
+          `collaborative field ${field} copies ${meta.merge.of}, which is no e.rich field beside it`,
+        );
+    }
     const optional = child.isOptional === "optional";
     return [{ field, ...meta.merge, ...(optional ? { optional: true as const } : {}) }];
   });

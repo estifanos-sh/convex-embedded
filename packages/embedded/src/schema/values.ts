@@ -70,9 +70,9 @@ type RichValidator = VObject<
   { text: VString; marks: VArray<RichText["marks"], typeof markValidator> }
 >;
 
-/** {@link Kinds} */
-function text(): EmbeddedValue<VString> {
-  return annotate(v.string(), { merge: { kind: "text" } });
+/** {@link Kinds}; docs/spec/fields/merge.yaml, Mirrored */
+function text(options?: { of: string }): EmbeddedValue<VString> {
+  return annotate(v.string(), { merge: { kind: "text", ...options } });
 }
 
 /** {@link Kinds} */

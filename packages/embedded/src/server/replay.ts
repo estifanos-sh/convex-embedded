@@ -66,7 +66,7 @@ interface Crossed {
 /** docs/spec/fields/merge.yaml, Versioned */
 interface Row {
   readonly values: Map<string, ConvexValue | undefined>;
-  readonly versions: Record<string, Entered["version"]>;
+  readonly versions: Record<string, NonNullable<Entered["version"]>>;
   readonly units: Admitted["units"];
 }
 
@@ -508,6 +508,7 @@ export class Replay {
       if (stored !== null && images.get(table, rowId) === undefined)
         images.set(table, rowId, this.#image(table, rowId, stored));
     }
+    await this.#mirrored(writer, fields, hosted);
     return {
       fields,
       hosted,
@@ -515,6 +516,47 @@ export class Replay {
       images: [...images.entries()].map(([, , image]) => image),
       gone: [...gone.entries()].map(([table, rowId]) => ({ table, rowId })),
     };
+  }
+
+  /** docs/spec/fields/merge.yaml, Mirrored */
+  async #mirrored(writer: Run["writer"], fields: NamedWrite[], hosted: HeldWrite[]): Promise<void> {
+    const sources = [
+      ...fields.flatMap(({ table, rowId, name, written, born }) =>
+        written === undefined || born !== undefined ? [] : [{ table, rowId, field: name }],
+      ),
+      ...hosted,
+    ];
+    for (const { table, rowId, field } of sources) {
+      for (const [name, declared] of this.mutation.installation.mergeFields.get(table) ?? []) {
+        if (declared.kind !== "text" || declared.of !== field) continue;
+        const sent = fields.findIndex(
+          (write) => write.table === table && write.rowId === rowId && write.name === name,
+        );
+        const run = hosted.findIndex(
+          (write) => write.table === table && write.rowId === rowId && write.field === name,
+        );
+        const named = fields[sent];
+        const wrote = hosted[run];
+        if (named !== undefined) fields[sent] = { ...named, of: field };
+        else if (wrote !== undefined) hosted[run] = { ...wrote, of: field };
+        else {
+          const row = await writer.stored(table, rowId);
+          const value: unknown = row?.[name];
+          if (row === null || typeof value !== "string") continue;
+          const entry = entryOf(row, name);
+          hosted.push({
+            table,
+            rowId,
+            field: name,
+            kind: "text",
+            rest: new Rest(row).of(name),
+            before: { value, ...(entry === undefined ? {} : { entry }) },
+            written: { kind: "value", value },
+            of: field,
+          });
+        }
+      }
+    }
   }
 
   /** docs/spec/mutations/revisions.yaml, Displaced, Scope */
@@ -638,7 +680,7 @@ export class Replay {
     const read = new Rows<GenericDocument | null>();
     for (const { table, rowId, name, kind, value, version } of Paged.decode(answered.entered)) {
       const row = at(table, rowId);
-      row.versions[name] = version;
+      if (version !== undefined) row.versions[name] = version;
       const held = HeldKind.decode(kind);
       if (value === undefined || held === undefined) continue;
       let current = read.get(table, rowId);

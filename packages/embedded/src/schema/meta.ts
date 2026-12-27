@@ -39,7 +39,7 @@ export const markValidator = v.object({
 export const richValidator = () => v.object({ text: v.string(), marks: v.array(markValidator) });
 
 export type EmbeddedMergeMeta =
-  | { kind: "text" }
+  | { kind: "text"; of?: string }
   | { kind: "rich" }
   | { kind: "count" }
   | { kind: "set"; member: ValidatorJSON }

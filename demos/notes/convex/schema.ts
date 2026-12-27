@@ -181,10 +181,9 @@ const schema = defineEmbeddedSchema({
     type: v.string(),
     content: sealedRich,
     props: sealedProps,
-    // The copy of `content.text` the block search reads, written with it by `blocks.ts`: a
-    // collaborative text, so it merges as `content` does and indexes the merged text; `""` in a
-    // private space.
-    text: e.text(),
+    // The copy of `content.text` the block search reads, written with it by `blocks.ts` and declared
+    // its copy, so a push that merges `content` indexes the merged text; `""` in a private space.
+    text: e.text({ of: "content" }),
     // The stamp of the text as this writer last saw it (see `stamp`).
     seen: e.object({ stamp: v.optional(v.number()) }),
     // A token of the rich text, written with it by `blocks.ts`. A replay reads this plain copy as

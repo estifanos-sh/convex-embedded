@@ -1317,6 +1317,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               };
               field: string;
               kind: any;
+              of?: string;
               rest: number;
               restored?: true;
               rowId: string;
@@ -1367,6 +1368,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 gone?: true;
                 kind: any;
                 name: string;
+                of?: string;
                 pair: {
                   control?: { counter: number; nonce: string };
                   row?: { counter: number; nonce: string };
@@ -1560,7 +1562,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rowId: string;
                 table: string;
                 value?: any;
-                version: { counter: number; nonce: string };
+                version?: { counter: number; nonce: string };
               }>
             >;
             kind: "wrote";
