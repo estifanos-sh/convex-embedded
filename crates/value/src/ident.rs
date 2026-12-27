@@ -57,6 +57,29 @@ impl QueryKey {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Rooted
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct RingId(Digest);
+
+impl RingId {
+    #[must_use]
+    pub const fn from_digest(digest: Digest) -> Self {
+        Self(digest)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &Digest {
+        &self.0
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Room
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Scope {
+    Account(RingId),
+    Audience(DocId),
+}
+
 /// docs/spec/sync/pages.yaml, Watch
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Version(i64);
