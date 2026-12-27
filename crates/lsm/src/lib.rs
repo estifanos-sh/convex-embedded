@@ -8,6 +8,7 @@ mod cache;
 mod checksum;
 mod cipher;
 #[cfg(feature = "counters")]
+#[path = "../../../bench/lsm/counted.rs"]
 pub mod counted;
 mod engine;
 mod error;
@@ -26,6 +27,7 @@ mod merge;
 mod notes;
 mod pages;
 mod pool;
+mod probe;
 mod range;
 mod ranged;
 mod segment;

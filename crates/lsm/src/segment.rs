@@ -13,6 +13,7 @@ use crate::engine::Admit;
 use crate::filter::{self, Filter};
 use crate::frame::{Item, Source, length};
 use crate::index::{Closed, Ended, PART, Part, Placed, Table};
+use crate::probe::Probe;
 use crate::range::Ranges;
 use crate::{Error, File, Io};
 
@@ -136,9 +137,8 @@ impl Builder {
             packer,
         } = scratch;
         out.clear();
-        #[cfg(feature = "counters")]
         if packer.is_none() {
-            crate::counted::COLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Probe::cold();
         }
         let writes = usize::try_from(writes).unwrap_or(usize::MAX);
         Self::hold(&mut out, writes.min(WRITE) + BLOCK + HEADER + TAG);
@@ -268,8 +268,7 @@ impl Builder {
         let mut head = [0u8; 8];
         head[..4].copy_from_slice(&length(packed.len()).to_le_bytes());
         head[4..].copy_from_slice(&length(self.last_block.len()).to_le_bytes());
-        #[cfg(feature = "counters")]
-        crate::counted::AEAD.seal(&nonce);
+        Probe::seal(&nonce);
         Self::room(&mut self.out, size);
         self.out.extend_from_slice(&head);
         let start = self.out.len();
@@ -354,8 +353,7 @@ impl Builder {
 
     fn seal_unit(&mut self, kind: Kind, position: u64, at: u64) -> usize {
         let nonce = Cipher::at(self.salt, position);
-        #[cfg(feature = "counters")]
-        crate::counted::AEAD.seal(&nonce);
+        Probe::seal(&nonce);
         let data = Segment::unit_data(kind, &self.cipher, self.id, at);
         let tag = self.cipher.seal(&data, &nonce, &mut self.unit);
         Self::room(&mut self.out, self.unit.len() + TAG);
@@ -441,8 +439,7 @@ impl Builder {
         let mut sealed = Vec::with_capacity(table.len() + FOOTER);
         sealed.extend_from_slice(&table);
         let nonce = Cipher::at(self.salt, TABLE);
-        #[cfg(feature = "counters")]
-        crate::counted::AEAD.seal(&nonce);
+        Probe::seal(&nonce);
         let data = Self::table_data(&self.cipher, self.id, self.at);
         let tag = self.cipher.seal(&data, &nonce, &mut sealed);
         sealed.extend_from_slice(&self.at.to_le_bytes());
@@ -505,11 +502,7 @@ impl Sealed {
             parts,
             packer: Some(this.packer),
         };
-        #[cfg(feature = "counters")]
-        crate::counted::WRITTEN.fetch_max(
-            scratch.out.capacity() as u64,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        Probe::written(scratch.out.capacity());
         (segment, scratch)
     }
 }
@@ -597,10 +590,7 @@ impl Block {
         let body = bytes
             .get(HEADER..end)
             .ok_or_else(|| malformed("truncated"))?;
-        #[cfg(feature = "counters")]
-        for (count, by) in crate::counted::UNPACKED.iter().zip([1, packed, size]) {
-            count.fetch_add(by as u64, std::sync::atomic::Ordering::Relaxed);
-        }
+        Probe::unpacked(packed, size);
         Self::open(block::unpack(body, size)?)
     }
 
@@ -1482,10 +1472,7 @@ impl Segment {
             footer_fields(&footer).ok_or_else(|| corrupt("no footer"))?;
         let mut table = vec![0; usize::try_from(length).map_err(|_| corrupt("table size"))?];
         file.read(table_at, &mut table)?;
-        #[cfg(feature = "counters")]
-        for unit in [crate::counted::TABLE, crate::counted::TABLE + 1] {
-            crate::counted::SPANS.reach(cache.reach, id, unit);
-        }
+        cache.probe.reach_table(id);
         if !cipher.open(
             &Builder::table_data(cipher, id, table_at),
             &Cipher::at(salt, TABLE),
@@ -1555,12 +1542,7 @@ impl Segment {
 
     /// docs/spec/storage/lsm.yaml, Point
     fn part(&self, part: usize, admit: Admit) -> Result<Arc<Part>, Error> {
-        #[cfg(feature = "counters")]
-        crate::counted::SPANS.reach(
-            self.cache.reach,
-            self.id,
-            crate::counted::PARTITION | part as u64,
-        );
+        self.cache.probe.reach_part(self.id, part);
         let touch = admit != Admit::Pass;
         if let Some(held) = self.cache.part(self.id, part, touch) {
             return Ok(held);
@@ -1598,12 +1580,7 @@ impl Segment {
             .as_ref()
             .is_some_and(|held| held.segment == self.id && held.part == part);
         if !held {
-            #[cfg(feature = "counters")]
-            crate::counted::SPANS.reach(
-                self.cache.reach,
-                self.id,
-                crate::counted::FILTER | part as u64,
-            );
+            self.cache.probe.reach_filter(self.id, part);
             let touch = admit != Admit::Pass;
             let filter = if let Some(cached) = self.cache.filter(self.id, part, touch) {
                 cached
@@ -1955,8 +1932,7 @@ impl Segment {
     ) -> Result<Run, Error> {
         let touch = admit == Admit::Cache;
         if let Some(block) = self.cache.read(self.id, number, touch) {
-            #[cfg(feature = "counters")]
-            crate::counted::SPANS.reach(self.cache.reach, self.id, number as u64);
+            self.cache.probe.reach(self.id, number);
             self.cache.hit(self.id, number, admit, &block);
             return Ok(Run::new(number, vec![block]));
         }
@@ -1993,17 +1969,10 @@ impl Segment {
                 .unwrap_or(0)
         ];
         self.file.read(start, &mut buffer)?;
-        #[cfg(feature = "counters")]
-        for at in number..=last {
-            crate::counted::SPANS.reach(self.cache.reach, self.id, at as u64);
-            if pass {
-                crate::counted::SPANS.fetch(self.cache.reach, self.id, at as u64);
-            }
-        }
-        #[cfg(feature = "counters")]
-        self.cache.fetched(self.id, number..last + 1);
+        self.cache.fetched(self.id, number..last + 1, pass);
         let mut blocks = Vec::with_capacity(last - number + 1);
         for at in number..=last {
+            self.cache.probe.reach(self.id, at);
             let from = usize::try_from(part.at(at) - start).unwrap_or(0);
             let bytes = buffer
                 .get_mut(from..from + part.size(at) as usize)
@@ -2016,7 +1985,6 @@ impl Segment {
             } else if pass {
                 self.cache.keep_block(self.id, at, &block);
             } else {
-                #[cfg(feature = "counters")]
                 self.cache.holding(self.id, at, 0);
                 self.cache.keep_used(self.id, at, &block, false);
             }
@@ -2027,8 +1995,7 @@ impl Segment {
 
     /// docs/spec/storage/lsm.yaml, Point; docs/spec/storage/segments.md, Admission
     fn block(&self, number: usize, (at, size): Site, admit: Admit) -> Result<Arc<Block>, Error> {
-        #[cfg(feature = "counters")]
-        crate::counted::SPANS.reach(self.cache.reach, self.id, number as u64);
+        self.cache.probe.reach(self.id, number);
         let touch = admit == Admit::Cache;
         if let Some(block) = self.cache.read(self.id, number, touch) {
             self.cache.hit(self.id, number, admit, &block);
@@ -2040,12 +2007,7 @@ impl Segment {
         }
         let mut bytes = vec![0; size as usize];
         self.file.read(at, &mut bytes)?;
-        #[cfg(feature = "counters")]
-        if pass {
-            crate::counted::SPANS.fetch(self.cache.reach, self.id, number as u64);
-        }
-        #[cfg(feature = "counters")]
-        self.cache.fetched(self.id, number..number + 1);
+        self.cache.fetched(self.id, number..number + 1, pass);
         Block::unseal(self, number, at, &mut bytes)?;
         let block = Block::decode(&bytes).map(Arc::new)?;
         self.cache.missed();
@@ -2054,7 +2016,6 @@ impl Segment {
         } else if pass {
             self.cache.keep_block(self.id, number, &block);
         } else {
-            #[cfg(feature = "counters")]
             self.cache.holding(self.id, number, 0);
             self.cache.keep_used(self.id, number, &block, false);
         }
@@ -2200,8 +2161,7 @@ struct Blocks<'a> {
 
 impl Blocks<'_> {
     fn fetch(&mut self, number: usize) -> Result<Arc<Block>, Error> {
-        #[cfg(feature = "counters")]
-        crate::counted::SPANS.reach(self.segment.cache.reach, self.segment.id, number as u64);
+        self.segment.cache.probe.reach(self.segment.id, number);
         let segment = self.segment;
         let touch = self.admit == Admit::Cache;
         if let Some(block) = segment.cache.read(segment.id, number, touch) {
@@ -2233,14 +2193,9 @@ impl Blocks<'_> {
                 .resize(usize::try_from(end - start).unwrap_or(0), 0);
             segment.file.read(start, &mut reader.buffer)?;
             reader.buffered = first..first + reader.places.len();
-            #[cfg(feature = "counters")]
-            if pass {
-                for at in reader.buffered.clone() {
-                    crate::counted::SPANS.fetch(segment.cache.reach, segment.id, at as u64);
-                }
-            }
-            #[cfg(feature = "counters")]
-            segment.cache.fetched(segment.id, reader.buffered.clone());
+            segment
+                .cache
+                .fetched(segment.id, reader.buffered.clone(), pass);
             reader.opened.clear();
             reader.opened.resize(reader.places.len(), false);
             reader.window = (reader.window * 2).min(reader.most);
@@ -2272,7 +2227,6 @@ impl Blocks<'_> {
             segment.cache.keep_block(segment.id, number, &block);
         } else {
             let long = self.read >= CACHED;
-            #[cfg(feature = "counters")]
             segment.cache.holding(segment.id, number, self.read);
             segment.cache.keep_used(segment.id, number, &block, long);
         }

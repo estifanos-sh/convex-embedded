@@ -9,12 +9,16 @@ use crate::frame::Framed;
 use crate::log::{Journal, Log};
 use crate::maintenance::Stage;
 use crate::manifest::{Manifest, Slots};
+use crate::probe::Probe;
 use crate::range::Ranges;
 use crate::segment::{self, Builder, Lane, Segment};
 use crate::staged::{Layer, Savepoint, Staged};
 use crate::version::{Below, Mem, Scratch, Version};
 use crate::{Error, Io};
 
+#[cfg(feature = "counters")]
+#[path = "../../../bench/lsm/census.rs"]
+mod census;
 mod clear;
 mod commit;
 mod flush;
@@ -75,14 +79,6 @@ pub type Point<'v> = dyn FnMut(&[u8], Option<&[u8]>) + 'v;
 #[derive(Default)]
 pub struct Batch {
     ops: Layer,
-}
-
-#[cfg(feature = "counters")]
-impl Batch {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
 }
 
 /// docs/spec/storage/segments.md, Admission
@@ -374,26 +370,6 @@ impl Engine {
     /// docs/spec/storage/lsm.yaml, Opened
     pub fn holds(io: &dyn Io, name: &str) -> Result<bool, Error> {
         io.has(&format!("{name}.manifest"))
-    }
-
-    /// docs/spec/storage/lsm.yaml, Opened, Journaled
-    #[cfg(feature = "counters")]
-    pub fn open(io: Arc<dyn Io>, name: &str) -> Result<Self, Error> {
-        Self::spooled(io, name, Options::default())
-    }
-
-    /// docs/spec/storage/lsm.yaml, Opened, Journaled
-    #[cfg(feature = "counters")]
-    pub fn spooled(io: Arc<dyn Io>, name: &str, options: Options) -> Result<Self, Error> {
-        let journal: Arc<dyn Journal> = Arc::new(crate::spool::Spool::open(
-            io.as_ref(),
-            &format!("{name}.log.spool"),
-        )?);
-        let options = Options {
-            reserved: options.reserved + 1,
-            ..options
-        };
-        Self::open_with(io, name, options, &crate::cipher::bench(), &journal)
     }
 
     /// docs/spec/storage/lsm.yaml, Opened; docs/spec/storage/cipher.md, Store
@@ -719,112 +695,9 @@ impl Engine {
         }
     }
 
-    /// docs/spec/storage/lsm.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub fn tally(&self) -> Result<[u64; 2], Error> {
-        let state = self.state()?;
-        let mut tally = [0; 2];
-        for mem in std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem)) {
-            let made = mem.memtables().fold([0, 0], |[a, b], memtable| {
-                let [c, d] = memtable.tally();
-                [a + c, b + d]
-            });
-            let sorted = mem
-                .sorted
-                .as_deref()
-                .map_or_default(|sorted| sorted.held() as u64);
-            tally[0] += made[0] + sorted;
-            tally[1] += made[1] + sorted;
-        }
-        Ok(tally)
-    }
-
-    /// docs/spec/storage/close.md, Steps; docs/spec/storage/maintenance.md, Owed
-    #[cfg(feature = "counters")]
-    pub fn closing(&self) -> Result<[u64; 2], Error> {
-        let state = self.state()?;
-        let held = state.live.work() + Self::folding(&state);
-        let owed = state.merges.iter().map(|run| run.left).sum();
-        Ok([held, owed])
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub fn census(&self) -> Result<[u64; 2], Error> {
-        let state = self.state()?;
-        let mut census = [0; 2];
-        for mem in std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem)) {
-            let [keys, versions] = mem.memtables().fold([0, 0], |[a, b], memtable| {
-                let [c, d] = memtable.census();
-                [a + c, b + d]
-            });
-            let sorted = mem
-                .sorted
-                .as_deref()
-                .map_or_default(|sorted| sorted.len() as u64);
-            census[0] += keys + sorted;
-            census[1] += versions + sorted;
-        }
-        Ok(census)
-    }
-
     /// docs/spec/storage/lsm.yaml, Clock
     pub fn uncache(&self) {
         self.cache.clear();
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub fn resident(&self) -> Result<[u64; 7], Error> {
-        let [made, memtables] = self.tally()?;
-        let version = self.pin()?;
-        let (mut values, mut sorted_held) = (0, 0);
-        for mem in version.mems() {
-            values += mem
-                .memtables()
-                .map(crate::memtable::Memtable::values)
-                .sum::<u64>();
-            if let Some(sorted) = &mem.sorted {
-                values += sorted.values()?;
-                sorted_held += sorted.held() as u64;
-            }
-        }
-        let tables = version
-            .segments
-            .iter()
-            .map(|segment| segment.table_bytes() as u64)
-            .sum();
-        Ok([
-            memtables,
-            self.cache.bytes() as u64,
-            tables,
-            version.segments.len() as u64,
-            values,
-            sorted_held,
-            made,
-        ])
-    }
-
-    /// docs/spec/storage/lsm.yaml, Bounded
-    #[cfg(feature = "counters")]
-    pub fn files(&self) -> Result<[usize; 3], Error> {
-        let state = self.state()?;
-        Ok([
-            state.segments.len() + state.merges.len() + state.retired.len(),
-            Self::levels(&state),
-            self.bound(),
-        ])
-    }
-
-    #[cfg(feature = "counters")]
-    pub fn logs(&self) -> Result<[u64; 2], Error> {
-        let state = self.state()?;
-        let frozen = state
-            .frozen
-            .as_ref()
-            .and_then(|frozen| frozen.log.as_ref())
-            .map_or_default(Log::size);
-        Ok([state.log.size(), frozen])
     }
 
     /// docs/spec/storage/lsm.yaml, Sealed
@@ -920,8 +793,7 @@ impl Transaction {
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         self.engine.operations.set(self.engine.operations.get() + 1);
-        #[cfg(feature = "counters")]
-        crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
+        Probe::read(key);
         match self.overlay.get(key) {
             Some(Staged::Value(value)) => Ok(Some(value.to_vec())),
             Some(Staged::Deleted) => Ok(None),
@@ -938,8 +810,7 @@ impl Transaction {
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, Error> {
         self.engine.operations.set(self.engine.operations.get() + 1);
-        #[cfg(feature = "counters")]
-        crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
+        Probe::read(key);
         match self.overlay.get(key) {
             Some(Staged::Value(value)) => {
                 visit(value);
@@ -960,9 +831,8 @@ impl Transaction {
         self.engine
             .operations
             .set(self.engine.operations.get() + keys.len() as u64);
-        #[cfg(feature = "counters")]
         for key in keys {
-            crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
+            Probe::read(key);
         }
         self.version()?
             .read_many(&self.overlay, keys, self.admit, visit)
@@ -1006,31 +876,18 @@ impl Transaction {
         visit: &mut Visit<'_>,
     ) -> Result<(), Error> {
         self.engine.operations.set(self.engine.operations.get() + 1);
-        #[cfg(feature = "counters")]
-        crate::counted::TOUCHED.touch(
-            crate::counted::Touch::Scan,
-            match lower {
-                Bound::Included(key) | Bound::Excluded(key) => key,
-                Bound::Unbounded => &[],
-            },
-        );
-        #[cfg(feature = "counters")]
-        let counted = &mut |key: &[u8], value: &[u8]| {
-            crate::counted::TOUCHED.touch(crate::counted::Touch::Visited, key);
-            visit(key, value)
-        };
-        #[cfg(feature = "counters")]
-        let visit: &mut Visit<'_> = counted;
         let version = self.version()?;
         let mut scratch = self.scratch.take().unwrap_or_default();
-        let walk = version.visit_over(
-            (&self.overlay, &mut scratch),
-            (lower, upper),
-            order,
-            limit,
-            self.admitted(admit),
-            visit,
-        );
+        let walk = Probe::scan(lower, visit, |visit| {
+            version.visit_over(
+                (&self.overlay, &mut scratch),
+                (lower, upper),
+                order,
+                limit,
+                self.admitted(admit),
+                visit,
+            )
+        });
         let walk = walk.and_then(|walk| {
             if walk.run {
                 let (lower, upper) = scratch.run();
@@ -1059,8 +916,7 @@ impl Transaction {
 
     /// docs/spec/storage/segments.md, Staged
     pub fn write_with(&mut self, key: &[u8], encode: &mut dyn FnMut(&mut Vec<u8>)) -> &[u8] {
-        #[cfg(feature = "counters")]
-        crate::counted::TOUCHED.touch(crate::counted::Touch::Write, key);
+        Probe::write(key);
         self.overlay.write_with(key, encode)
     }
 
@@ -1069,8 +925,7 @@ impl Transaction {
     }
 
     fn staged_write(&mut self, key: &[u8], value: Option<&[u8]>) {
-        #[cfg(feature = "counters")]
-        crate::counted::TOUCHED.touch(crate::counted::Touch::Write, key);
+        Probe::write(key);
         match value {
             Some(value) => self.overlay.write(key, value),
             None => self.overlay.delete(key),
@@ -1095,13 +950,6 @@ impl Transaction {
     /// docs/spec/storage/durability.md, Savepoint
     pub fn release(&mut self, savepoint: Savepoint) {
         self.overlay.release(savepoint);
-    }
-
-    /// docs/spec/storage/segments.md, Staged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn staged_bytes(&self) -> usize {
-        self.overlay.staged_bytes()
     }
 
     /// docs/spec/storage/lsm.yaml, Transacted
@@ -1182,8 +1030,7 @@ impl Drop for Transaction {
         // docs/spec/storage/segments.md, Admission
         if self.admit == Admit::Index {
             self.engine.cache.wrote();
-            #[cfg(feature = "counters")]
-            self.engine.cache.ended();
+            self.engine.cache.probe.ended();
         }
         if self.overlay.roomy() {
             self.engine.restage(std::mem::take(&mut self.overlay));

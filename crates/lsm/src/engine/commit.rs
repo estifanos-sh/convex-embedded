@@ -4,6 +4,7 @@ use crate::Error;
 use crate::frame;
 use crate::log::Log;
 use crate::maintenance::Stage;
+use crate::probe::Probe;
 use crate::staged::Layer;
 use std::rc::Rc;
 
@@ -36,8 +37,7 @@ impl Engine {
     pub fn writing(self: &Rc<Self>) -> Transaction {
         let mut transaction = self.transaction();
         transaction.admit = Admit::Index;
-        #[cfg(feature = "counters")]
-        self.cache.begun();
+        self.cache.probe.begun();
         self.cache.writing();
         transaction
     }
@@ -61,22 +61,21 @@ impl Engine {
             return Ok(());
         };
         let mut work = self.work.borrow_mut();
-        #[cfg(feature = "counters")]
-        let backpressure = crate::counted::Phase::enter("lsm backpressure");
-        let paid = match pay {
-            Pay::Share(budget) => self.run(&mut work, budget),
-            // docs/spec/storage/lsm.yaml, Backlog
-            Pay::Whole(budget) => self.standing().and_then(|frozen| {
-                let done = self.run(&mut work, budget)?;
-                if frozen.is_some() && self.standing()? == frozen {
-                    Ok(done + self.fold_step(&mut work, usize::MAX)?.0)
-                } else {
-                    Ok(done)
-                }
-            }),
+        let paid = {
+            let _wait = Probe::phase("lsm backpressure");
+            match pay {
+                Pay::Share(budget) => self.run(&mut work, budget),
+                // docs/spec/storage/lsm.yaml, Backlog
+                Pay::Whole(budget) => self.standing().and_then(|frozen| {
+                    let done = self.run(&mut work, budget)?;
+                    if frozen.is_some() && self.standing()? == frozen {
+                        Ok(done + self.fold_step(&mut work, usize::MAX)?.0)
+                    } else {
+                        Ok(done)
+                    }
+                }),
+            }
         };
-        #[cfg(feature = "counters")]
-        drop(backpressure);
         let Ok(mut state) = self.state() else {
             return Ok(());
         };

@@ -13,6 +13,7 @@ use crate::frame::{Item, Source};
 use crate::memtable::Memtable;
 use crate::merge::{Member, Merge};
 use crate::notes::Notes;
+use crate::probe::Probe;
 use crate::ranged::Ranged;
 use crate::segment::{Lane, Near, Reach, Segment};
 use crate::sorted::{Draft, Kept, Sorted};
@@ -343,8 +344,7 @@ impl Mem {
             }
         }
         if let Some(sorted) = &self.sorted {
-            #[cfg(feature = "counters")]
-            let _read = crate::counted::Phase::enter("lsm run read");
+            let _read = Probe::phase("lsm run read");
             if let Some(held) = sorted.get(key)? {
                 return Ok(match held {
                     Kept::Value(value) if !self.ranges.hides(key, sorted.stamp) => {

@@ -13,6 +13,8 @@ use ghash::GHash;
 use ghash::universal_hash::UniversalHash as _;
 use zeroize::Zeroize as _;
 
+use crate::probe::Probe;
+
 /// docs/spec/storage/lsm.yaml, Sealed
 pub const NONCE: usize = 12;
 /// docs/spec/storage/lsm.yaml, Sealed
@@ -148,8 +150,7 @@ impl Cipher {
     pub fn nonce(&self) -> [u8; NONCE] {
         let count = self.drawn.fetch_add(1, Ordering::Relaxed);
         let nonce = Self::add(self.salt, count);
-        #[cfg(feature = "counters")]
-        crate::counted::AEAD.seal(&nonce);
+        Probe::seal(&nonce);
         nonce
     }
 
@@ -203,8 +204,7 @@ impl Cipher {
     /// docs/spec/storage/lsm.yaml, Sealed
     #[must_use]
     pub fn open(&self, aad: &Data, nonce: &[u8; NONCE], data: &mut [u8], tag: &[u8]) -> bool {
-        #[cfg(feature = "counters")]
-        crate::counted::AEAD.open();
+        Probe::open();
         let Stream {
             mut keys,
             mut absorb,

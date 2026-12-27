@@ -2,12 +2,11 @@ use std::cell::{Cell, RefCell, RefMut};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
-#[cfg(feature = "counters")]
-use std::sync::atomic::Ordering;
 
 use crate::engine::Admit;
 use crate::filter::Filter;
 use crate::index::Part;
+use crate::probe::Probe;
 use crate::segment::Block;
 
 /// docs/spec/storage/lsm.yaml, Clock
@@ -23,12 +22,7 @@ pub(crate) struct Cache {
     misses: Cell<u64>,
     /// docs/spec/storage/reads.md, Counts
     decoded: Cell<u64>,
-    /// docs/spec/storage/lsm.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub(crate) reach: u64,
-    /// docs/spec/storage/segments.md, Admission
-    #[cfg(feature = "counters")]
-    write: Cell<u64>,
+    pub(crate) probe: Probe,
 }
 
 /// docs/spec/storage/lsm.yaml, Clock
@@ -344,8 +338,7 @@ impl Held {
             return;
         };
         step.bytes += unit.size();
-        #[cfg(feature = "counters")]
-        crate::counted::HELD.fetch_max(step.bytes as u64, Ordering::Relaxed);
+        Probe::held(step.bytes);
         step.keys.insert(key);
         self.add(key, unit);
     }
@@ -383,10 +376,7 @@ impl Cache {
             hits: Cell::new(0),
             misses: Cell::new(0),
             decoded: Cell::new(0),
-            #[cfg(feature = "counters")]
-            reach: crate::counted::SPANS.cache(),
-            #[cfg(feature = "counters")]
-            write: Cell::new(0),
+            probe: Probe::of_cache(),
         }
     }
 
@@ -395,43 +385,18 @@ impl Cache {
     }
 
     /// docs/spec/storage/segments.md, Admission
-    #[cfg(feature = "counters")]
-    pub(crate) fn begun(&self) {
-        self.write.set(crate::counted::SPANS.write());
+    pub(crate) fn fetched(&self, segment: u64, blocks: std::ops::Range<usize>, pass: bool) {
+        self.probe.fetch(pass, || self.stepping(), segment, blocks);
     }
 
     /// docs/spec/storage/segments.md, Admission
-    #[cfg(feature = "counters")]
-    pub(crate) fn ended(&self) {
-        self.write.set(0);
-    }
-
-    /// docs/spec/storage/segments.md, Admission
-    #[cfg(feature = "counters")]
-    fn open_write(&self) -> Option<(u64, u64)> {
-        let write = self.write.get();
-        let stepping = self.held().step.is_some();
-        (write > 0 && !stepping).then_some((self.reach, write))
-    }
-
-    /// docs/spec/storage/segments.md, Admission
-    #[cfg(feature = "counters")]
-    pub(crate) fn fetched(&self, segment: u64, blocks: std::ops::Range<usize>) {
-        if let Some(write) = self.open_write() {
-            for block in blocks {
-                crate::counted::SPANS.hold_fetched(write, (segment, block as u64));
-            }
-        }
-    }
-
-    /// docs/spec/storage/segments.md, Admission
-    #[cfg(feature = "counters")]
     pub(crate) fn holding(&self, segment: u64, block: usize, scanned: usize) {
-        if scanned < crate::counted::SCANNED
-            && let Some(write) = self.open_write()
-        {
-            crate::counted::SPANS.hold(write, (segment, block as u64));
-        }
+        self.probe
+            .holding(|| self.stepping(), segment, block, scanned);
+    }
+
+    fn stepping(&self) -> bool {
+        self.held().step.is_some()
     }
 
     /// docs/spec/storage/lsm.yaml, Clock

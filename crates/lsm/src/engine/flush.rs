@@ -7,8 +7,6 @@ use crate::segment::Segment;
 use crate::version::Mem;
 use std::rc::Rc;
 
-#[cfg(feature = "counters")]
-use super::STEP;
 use super::{Clear, Engine, Fold, Frozen, Hide, Options, Progress, State, Target, Work};
 
 impl Engine {
@@ -325,17 +323,6 @@ impl Engine {
             }
             _ => Self::planned(free),
         }
-    }
-
-    /// docs/spec/storage/close.md, Target, Steps
-    #[cfg(feature = "counters")]
-    pub fn close(&self) -> Result<(), Error> {
-        let maintenance = self.maintenance();
-        maintenance.close()?;
-        while maintenance.read()?.phase != crate::maintenance::Phase::Closed {
-            maintenance.step(STEP)?;
-        }
-        Ok(())
     }
 
     /// docs/spec/storage/lsm.yaml, Opened

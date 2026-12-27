@@ -8,6 +8,7 @@ use crate::Error;
 use crate::block::{Open, RESTART, bisect};
 use crate::frame::length;
 use crate::memtable::Memtable;
+use crate::probe::Probe;
 use crate::ranged::Ranged;
 use crate::segment::{View, past, rebuild, short};
 
@@ -248,8 +249,7 @@ impl Draft {
         below: &mut crate::version::Below<'_>,
         budget: u64,
     ) -> Result<Option<Sorted>, Error> {
-        #[cfg(feature = "counters")]
-        let _sort = crate::counted::Phase::enter("lsm sort");
+        let _sort = Probe::phase("lsm sort");
         let older_stamp = older.map_or_default(|older| older.stamp);
         let mut spent = 0u64;
         let Self {
