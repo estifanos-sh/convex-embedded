@@ -23,12 +23,18 @@ Framed:
     holds, the rank of the last framed reset applied there, or of an unset at a name above it; a
     framed count difference sums only past that floor too, and leaves it. A framed reset sets the
     floor where none stands or over its own principal's; every other write applies in commit order,
-    as in Convex, and leaves the floor standing, so a write its room superseded never returns over a
-    write committed between them (`lean/Embedded/RoomOrder.lean`, `held_agree`). A reset that clears
-    a name keeps the name's floor with it, and an unset keeps the head of a map one later write of
-    the room left a key under. A room row's cell keeps beside it the room reference of the record
-    whose write it holds, which the fold carries and never compares, and an answer brings it with
-    the cell (sync/peers.yaml, Sourced): the fold is unchanged.
+    as in Convex, and leaves the floor standing, so an op its room superseded never returns over a
+    write committed between them (`lean/Embedded/RoomOrder.lean`, `held_agree`). A run's write still
+    stands: where a push's fold leaves a register other than its run wrote it, the deployment writes
+    it again as its own, unframed, never merged content (text, counts, set, list, tree membership),
+    so one patch's plain and held writes agree (`lean/Embedded/Register.lean`, `together`). What it
+    writes over is kept in a revision of its own (mutations/revisions.yaml, Displaced) where the
+    writer's view did not hold it, and a record the field moved from under that only wrote its
+    argument back (fields/log.yaml, Outrun) is not written again. A reset that clears a name keeps
+    the name's floor with it, and an unset keeps the head of a map one later write of the room left
+    a key under. A room row's cell keeps beside it the room reference of the record whose write it
+    holds, which the fold carries and never compares, and an answer brings it with the cell
+    (sync/peers.yaml, Sourced): the fold is unchanged.
     A jump that landed a framed reset of a name ranked above a pending record leaves the head's
     floor there, which the record's op no longer passes, so its fold over the head leaves it, unless
     the floor is its own, the jump having landed it. A placed record folds over the view as it

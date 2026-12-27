@@ -13,7 +13,7 @@ import { emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { Paged, pagedValidator } from "../server/paged";
 import type { Deferral } from "../server/audiences";
-import type { Ran } from "../server/ran";
+import type { HeldWrite, Ran } from "../server/ran";
 import { claimValidator } from "../server/stored";
 import { Transport } from "../server/transport";
 import { cellValidator as readValidator } from "../server/watched";
@@ -261,9 +261,12 @@ export class Push {
       this.#room.holds(table, rowId, units ?? [], placed);
     const merged = new Rows<Map<string, Value>>();
     const argued = new Rows<Map<string, Value>>();
+    const overwritten = new Rows<Map<string, Value>>();
+    const again: HeldWrite[] = [];
     for (const sent of Copies.ordered(fields)) {
       const named = copies.named(sent);
       const folded = await folding.write(named);
+      if (folded.again !== undefined) again.push(folded.again);
       copies.stood(named, folded.stands);
       if (folded.bare !== undefined) bare.push(folded.bare);
       if (named !== sent) {
@@ -274,6 +277,7 @@ export class Push {
       for (const [kept, value] of [
         [merged, folded.merged],
         [argued, folded.argued],
+        [overwritten, folded.overwritten],
       ] as const) {
         if (value === undefined) continue;
         const row = kept.get(named.table, named.rowId) ?? new Map<string, Value>();
@@ -282,7 +286,8 @@ export class Push {
     }
     if (folding.deployed > deployed)
       await new Log(admissions).mark({ writer: writer.hex, deployed: folding.deployed });
-    const hosted = copies.hosted();
+    const copied = copies.hosted();
+    const hosted = [...copied, ...again];
     for (const [at, answer] of (await hostedFields(hostedStore(ctx, hosted), hosted)).entries()) {
       const write = hosted[at];
       if (write === undefined) continue;
@@ -294,7 +299,8 @@ export class Push {
         continue;
       }
       if (answer === "unchanged") continue;
-      if (write.of === undefined) {
+      /** docs/spec/mutations/revisions.yaml, Displaced */
+      if (write.of === undefined && at < copied.length) {
         const overwritten = merged.get(write.table, write.rowId) ?? new Map<string, Value>();
         merged.set(write.table, write.rowId, overwritten.set(write.field, write.before.value));
       }
@@ -312,8 +318,7 @@ export class Push {
     }
     await this.#displaced(
       [...fields, ...hosted.map((write) => ({ ...write, name: write.field }))],
-      merged,
-      argued,
+      [merged, argued, overwritten],
     );
     /** docs/spec/sync/keys.yaml, Borne */
     if (decided !== undefined)
@@ -342,8 +347,7 @@ export class Push {
   /** docs/spec/mutations/revisions.yaml, Displaced */
   async #displaced(
     fields: readonly Pick<NamedWrite, "table" | "rowId" | "name" | "kind" | "before" | "written">[],
-    merged: Rows<Map<string, Value>>,
-    argued: Rows<Map<string, Value>>,
+    kept: readonly Rows<Map<string, Value>>[],
   ): Promise<void> {
     const { images, counter } = this.record;
     const sent = new Rows<NonNullable<PushedRecord["images"]>["rows"][number]>();
@@ -355,7 +359,7 @@ export class Push {
       written.set(named.table, named.rowId, row);
     }
     const revisions = new Revisions(this.ctx);
-    for (const [table, rowId, values] of [...merged.entries(), ...argued.entries()]) {
+    for (const [table, rowId, values] of kept.flatMap((each) => [...each.entries()])) {
       const image = sent.get(table, rowId);
       if (images === undefined || image === undefined)
         throw hostedError("EMBEDDED_INVARIANT", `no image of ${table} ${rowId} to keep`);

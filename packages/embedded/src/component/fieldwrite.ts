@@ -5,10 +5,10 @@ import { LIMITS } from "../lib/limits";
 import { containerRowValidator, pairValidator } from "../lib/write";
 import { type Edited, Fold } from "../sequence/chunk/fold";
 import { Row } from "../sequence/chunk/op";
-import { emptyValue, type Kind } from "../sequence/schema";
-import { equalValues } from "../sequence/values";
+import { emptyValue, fieldKind, type Kind } from "../sequence/schema";
+import { equalValues, valueField, valueObject } from "../sequence/values";
 import type { Writer } from "../sequence/writer";
-import { heldWriteValidator } from "../server/ran";
+import { type HeldWrite, heldWriteValidator } from "../server/ran";
 import { Paged, pagedValidator } from "../server/paged";
 import { Unminted } from "../server/unminted";
 import { type Asked, Folder } from "./chunked/fold";
@@ -82,6 +82,9 @@ export interface Folded {
   /** docs/spec/mutations/revisions.yaml, Displaced */
   readonly merged?: Value;
   readonly argued?: Value;
+  readonly overwritten?: Value;
+  /** docs/spec/fields/conflicts.yaml, Framed */
+  readonly again?: HeldWrite;
 }
 
 /** {@link Hold}, {@link Prepared} */
@@ -177,9 +180,23 @@ export class FieldWrite {
     const folded = await folder.fold(asked, head.started ? undefined : null);
     if (room !== undefined) await this.room.folded({ table, rowId, name }, folder.taken, room);
     await Folder.close([folder]);
-    const stored = folded.kind === "folded" ? (folded.value ?? stands) : stands;
-    const held = stored === undefined ? displaced : { ...displaced, stands: stored };
-    if (folded.kind !== "folded" || !folded.entered) return held;
+    if (folded.kind !== "folded") return FieldWrite.#stood(displaced, stands);
+    const { value, version } = folded;
+    /** docs/spec/fields/conflicts.yaml, Framed */
+    const run =
+      stands === undefined || logged.retracted === true
+        ? value
+        : FieldWrite.#registers(kind, value, stands);
+    const again = run === undefined || equalValues(run, value) ? undefined : run;
+    /** docs/spec/mutations/revisions.yaml, Displaced */
+    const unseen = again !== undefined && !sameVersion(pair.row, before.entry);
+    const held = FieldWrite.#stood(
+      unseen ? { ...displaced, overwritten: value } : displaced,
+      again === undefined ? (value ?? stands) : again,
+    );
+    if (!folded.entered) return held;
+    const told = folded.shown ? value : undefined;
+    const shown = again === undefined ? told : again;
     return {
       ...held,
       entered: {
@@ -187,10 +204,81 @@ export class FieldWrite {
         rowId,
         name,
         kind,
-        version: folded.version,
-        ...(folded.shown && folded.value !== undefined ? { value: folded.value } : {}),
+        version,
+        ...(shown === undefined ? {} : { value: shown }),
       },
+      ...(again === undefined
+        ? {}
+        : {
+            again: {
+              table,
+              rowId,
+              field: name,
+              kind: named.kind,
+              rest: named.rest,
+              before: { value, entry: version },
+              written: { kind: "value" as const, value: again },
+            },
+          }),
     };
+  }
+
+  static #stood(this: void, folded: Folded, stands: Value | undefined): Folded {
+    return stands === undefined ? folded : { ...folded, stands };
+  }
+
+  /** docs/spec/fields/conflicts.yaml, Framed; docs/spec/fields/kinds.yaml, Composed */
+  static #registers(
+    this: void,
+    kind: Kind,
+    fold: Value | undefined,
+    run: Value | undefined,
+  ): Value | undefined {
+    switch (kind.kind) {
+      case "value":
+      case "cell":
+        return run;
+      case "map": {
+        const held = valueObject(fold);
+        const wrote = valueObject(run);
+        if (held === undefined && wrote === undefined) return fold;
+        const fields = new Map(Object.entries(held ?? {}));
+        for (const name of new Set([...fields.keys(), ...Object.keys(wrote ?? {})])) {
+          const inner = fieldKind(kind, name);
+          const value =
+            inner === undefined
+              ? wrote?.[name]
+              : FieldWrite.#registers(inner, held?.[name], wrote?.[name]);
+          if (value === undefined) fields.delete(name);
+          else fields.set(name, value);
+        }
+        /** docs/spec/fields/conflicts.yaml, Framed */
+        return held === undefined && fields.size === 0 ? fold : Object.fromEntries(fields);
+      }
+      case "list":
+      case "tree": {
+        if (!Array.isArray(fold) || !Array.isArray(run)) return fold;
+        const wrote = new Map(run.map((item) => [valueField(item, "_id"), item]));
+        return fold.map((item) => {
+          const id = valueField(item, "_id");
+          const match = id === undefined ? undefined : wrote.get(id);
+          if (match === undefined) return item;
+          const next = valueObject(FieldWrite.#registers(kind.item, item, match));
+          if (next === undefined) return item;
+          if (kind.kind === "list") return next;
+          const fields = new Map(Object.entries(next));
+          const parent = valueField(item, "parent");
+          if (parent === undefined) fields.delete("parent");
+          else fields.set("parent", parent);
+          return Object.fromEntries(fields);
+        });
+      }
+      case "count":
+      case "rich":
+      case "set":
+      case "text":
+        return fold;
+    }
   }
 
   /** {@link Born} */

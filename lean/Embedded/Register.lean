@@ -586,6 +586,147 @@ example : fold (effs 0 [(⟨r1, .reset (.count 0), 1⟩ : PEff Nat), ⟨r2, .sum
     fold (effs 0 [(⟨r2, .sum 1, 2⟩ : PEff Nat), ⟨r1, .reset (.count 0), 1⟩]) {} := by
   decide
 
+/-! ## Restated: a run's write of a register stands
+
+One patch writes a plain column and a register of a held field. The column stands in commit order;
+the register of a room row stands in the room's order, so a later commit ranked below leaves the
+two apart. The deployment therefore writes a run's register again as its own, a plain write, where
+the fold left it otherwise (`docs/spec/fields/conflicts.yaml, Framed`). A name holding merged
+content (a count, a set, list or tree member) is no register, and `wrote` is `none` there. -/
+
+section Restated
+
+variable [DecidableEq V]
+
+/-- What the deployment writes again at one name: the run's value `wrote`, where the slot holds
+another. -/
+def restated (wrote : Option (Content V)) (i : Nat) (s : Slot V) : List (Eff V) :=
+  match wrote with
+  | some c => if s.content = c then [] else [⟨.plain, .reset c, i⟩]
+  | none => []
+
+/-- One push at one name: the record's ops, then what the deployment writes again. -/
+def push (ops : List (Eff V)) (wrote : Option (Content V)) (i : Nat) (s : Slot V) : Slot V :=
+  fold (restated wrote i (fold ops s)) (fold ops s)
+
+omit [DecidableEq V] in
+/-- A plain write lands over any floor, at the deployment and at any end that applies it. -/
+theorem plain_lands (s : Slot V) (c : Content V) (i : Nat) :
+    (step s ⟨.plain, .reset c, i⟩).content = c ∧ (step s ⟨.plain, .reset c, i⟩).floor = s.floor := by
+  rcases h : s.floor with _ | ⟨q, f⟩ <;> simp [step, blocks, Who.moves, h]
+
+/-- **The run's write stands**, whatever the room ranked above its record. -/
+theorem push_stands (ops : List (Eff V)) (c : Content V) (i : Nat) (s : Slot V) :
+    (push ops (some c) i s).content = c := by
+  unfold push restated
+  by_cases h : (fold ops s).content = c
+  · simp [h]
+  · simp [h, (plain_lands (fold ops s) c i).1]
+
+/-- The floor stays where the record's ops left it: a later room write still ranks against it. -/
+theorem push_floor (ops : List (Eff V)) (w : Option (Content V)) (i : Nat) (s : Slot V) :
+    (push ops w i s).floor = (fold ops s).floor := by
+  unfold push restated
+  cases w with
+  | none => rfl
+  | some c =>
+    by_cases h : (fold ops s).content = c
+    · simp [h]
+    · simp [h, (plain_lands (fold ops s) c i).2]
+
+/-- Merged content is never written again. -/
+theorem push_merged (ops : List (Eff V)) (i : Nat) (s : Slot V) :
+    push ops none i s = fold ops s := rfl
+
+/-- What a record brings to the register: its ops, merged, beside what its run wrote; or nothing,
+the field having moved from under a record that only wrote its argument back
+(`docs/spec/fields/log.yaml, Outrun`). -/
+inductive Arrival (V : Type) where
+  | merged (ops : List (Eff V)) (wrote : Option (Content V))
+  | dropped
+
+/-- The register after one record. -/
+def Arrival.lands : Arrival V → Slot V → Slot V
+  | .merged ops wrote, s => push ops wrote 0 s
+  | .dropped, s => s
+
+/-- A committed mutation at one register and the plain column beside it. -/
+structure Commit (V : Type) where
+  record : Arrival V
+  column : Content V
+
+/-- The register, then the column, after one commit. -/
+def commit (p : Slot V × Slot V) (k : Commit V) : Slot V × Slot V :=
+  (k.record.lands p.1, step p.2 ⟨.plain, .reset k.column, 0⟩)
+
+/-- **The register and the column agree** after any commit that merged its ops and wrote both
+alike, whatever committed before it, a writer outside the room among them. -/
+theorem together (h : List (Commit V)) (k : Commit V) (ops : List (Eff V))
+    (hk : k.record = .merged ops (some k.column)) (p : Slot V × Slot V) :
+    ((h ++ [k]).foldl commit p).1.content = ((h ++ [k]).foldl commit p).2.content := by
+  simp only [List.foldl_append, List.foldl_cons, List.foldl_nil, commit, hk, Arrival.lands,
+    push_stands, (plain_lands _ _ _).1]
+
+/-- The ops the deployment logs: each merged record's, then what it wrote again. -/
+def logged : List (Commit V) → Slot V → List (Eff V)
+  | [], _ => []
+  | ⟨.dropped, _⟩ :: ks, s => logged ks s
+  | ⟨.merged ops wrote, _⟩ :: ks, s =>
+    ops ++ restated wrote 0 (fold ops s) ++ logged ks (push ops wrote 0 s)
+
+/-- **Every end agrees after the answer.** The deployment's register is the fold of the ops it
+logged, so an end that landed them and holds no unanswered frame holds it, whatever frames it
+placed before, in any order. -/
+theorem logged_fold : ∀ (ks : List (Commit V)) (s : Slot V),
+    fold (logged ks s) s = ks.foldl (fun s k => k.record.lands s) s
+  | [], _ => rfl
+  | ⟨.dropped, _⟩ :: ks, s => by
+    simp only [logged, List.foldl_cons, Arrival.lands]
+    exact logged_fold ks _
+  | ⟨.merged _ _, _⟩ :: ks, s => by
+    simp only [logged, fold_append, List.foldl_cons, Arrival.lands]
+    exact logged_fold ks _
+
+end Restated
+
+/-- A record of the room (principal `9`) putting `v` at rank `L`, its run having written `v`. -/
+def put9 (L v : Nat) : Commit Nat :=
+  ⟨.merged [⟨.framed 9 ⟨L, 0, 0⟩, .reset (.val v), L⟩] (some (.val v)), .val v⟩
+
+/-- A writer outside the room. -/
+def outside (v : Nat) : Commit Nat :=
+  ⟨.merged [⟨.plain, .reset (.val v), 0⟩] (some (.val v)), .val v⟩
+
+/-- **The split.** Without the write again, the record that commits last and ranks below wins the
+column and not the register: beside another record of the room, and with a writer outside the
+room between, whose value the register keeps. -/
+example :
+    let bare := fun k : Commit Nat => match k.record with
+      | .merged ops _ => { k with record := .merged ops none }
+      | .dropped => k
+    let after := fun ks : List (Commit Nat) => (ks.map bare).foldl commit ({}, {})
+    ((after [put9 2 10, put9 1 20]).1.content, (after [put9 2 10, put9 1 20]).2.content) =
+        (.val 10, .val 20) ∧
+      ((after [put9 2 10, outside 7, put9 1 20]).1.content,
+        (after [put9 2 10, outside 7, put9 1 20]).2.content) = (.val 7, .val 20) := by
+  decide
+
+/-- **Closed.** With it, both hold the last commit's value, and an end landing the log does. -/
+example :
+    let ks := [put9 2 10, outside 7, put9 1 20]
+    ((ks.foldl commit ({}, {})).1.content, (ks.foldl commit ({}, {})).2.content) =
+        (.val 20, .val 20) ∧
+      (fold (logged ks {}) {}).content = .val 20 := by
+  decide
+
+/-- **Dropped ops write nothing again**: a moved record that wrote its argument back leaves what
+stands. -/
+example :
+    let ks : List (Commit Nat) := [outside 7, ⟨.dropped, .val 20⟩]
+    (ks.foldl commit ({}, {})).1.content = .val 7 ∧
+      (fold (logged ks {}) {}).content = .val 7 := by
+  decide
+
 /-! ## R3 and the narrow wait -/
 
 /-- **R3 Absorb.** A device stamps its next frame one past every stamp it placed or landed, so
