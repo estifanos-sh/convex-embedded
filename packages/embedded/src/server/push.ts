@@ -35,6 +35,7 @@ import { ensureReplicated } from "./query";
 import { Principal } from "./principal";
 import { Transport } from "./transport";
 import { Forwards } from "./forwards";
+import { Loaded } from "../component/loaded";
 import { Meter } from "../component/meter";
 import { Nest } from "./nest";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
@@ -45,6 +46,7 @@ import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Wire } from "../../../../docs/spec/sync/contracts.yaml";
 import type { PartitionedLane } from "../../../../docs/spec/sync/auth/switch.yaml";
+import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type {
   Reserve,
   Bind,
@@ -223,7 +225,12 @@ export class Push {
       const refused = redacted((await meter.refuse(error)) ?? error, requestId);
       const outcome = { refused: { ...refused, ...(barred === undefined ? {} : { barred }) } };
       const forwards = new Forwards(this.installation.component);
-      return (await forwards.file(ctx, { ...waiting, outcome })) ?? outcome;
+      /** {@link Guarded} */
+      const guarded = Meter.guard(
+        ctx,
+        new Loaded(ctx.meta, this.installation.loads, { kind: "unstarted" }),
+      );
+      return (await forwards.file(guarded, { ...waiting, outcome })) ?? outcome;
     } catch (unfiled) {
       throw (await meter.refuse(unfiled)) ?? unfiled;
     }

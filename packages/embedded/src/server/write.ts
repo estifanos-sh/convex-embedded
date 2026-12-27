@@ -19,6 +19,7 @@ import type {
 import { validateJson, worded } from "../client/validate";
 import { Value } from "../client/value";
 import { digest, type Version } from "../component/chunked/version";
+import { Loaded } from "../component/loaded";
 import { Meter } from "../component/meter";
 import { reach } from "../contract/reach";
 import { Rows as Dropped } from "../component/sequenced/dropped";
@@ -65,6 +66,7 @@ import type { Faithful, Hosted, Issued } from "../../../../docs/spec/fields/log.
 import type { Write as WriteLaw } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Nested, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
 
@@ -439,10 +441,15 @@ export class Write {
       ...(attached.length === 0 ? {} : { attached }),
     };
     const { cross } = this.installation.component.writes;
-    let answered = await ctx.runMutation(cross, crossing);
+    /** {@link Guarded} */
+    const guarded = Meter.guard(
+      ctx,
+      new Loaded(ctx.meta, this.installation.loads, { kind: "unstarted" }),
+    );
+    let answered = await guarded.runMutation(cross, crossing);
     /** docs/spec/sync/reset.md, Minted */
     if (answered.kind === "unstamped")
-      answered = await ctx.runMutation(cross, {
+      answered = await guarded.runMutation(cross, {
         ...crossing,
         handles: await new Settles(ctx).handles(),
       });

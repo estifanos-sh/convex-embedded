@@ -6,6 +6,8 @@ import { Value } from "../client/value";
 import { Mentions } from "../component/sequenced/mentions";
 import { answeredLists } from "../component/sequenced/answers";
 import { Overrun } from "../component/overrun";
+import { Loaded } from "../component/loaded";
+import { Meter } from "../component/meter";
 import { ReplicaId } from "../component/replicaid";
 import { ReplicaName } from "../component/replicaname";
 import type { Entered, NamedWrite } from "../component/fieldwrite";
@@ -18,7 +20,7 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, wireContractId } from "../contra
 import { Denial } from "../lib/denial";
 import { Hex } from "../lib/digest";
 import { hostedError, inadmissible, replicaRefused, unmade, unwound } from "../lib/error";
-import { Limit } from "../lib/limit";
+import { Limit, type Usage } from "../lib/limit";
 import { record as recordOf } from "../lib/record";
 import { Rows } from "../lib/rows";
 import type { Stated, Write as Sent, WriteRecord, Wrote } from "../lib/write";
@@ -159,11 +161,18 @@ export class Replay {
     /** docs/spec/mutations/admission.yaml, Session, Partitioned: whether a write about to be
      * refused is another account's, or a signed-out one's, so nothing is filed against its owner. */
     const unbound = async (): Promise<boolean> => {
+      const { bound } = this.mutation.installation.component.writes;
+      const asks = [
+        ...(session !== undefined && read === undefined ? [GET_SESSION] : []),
+        ...(standing.kind === "seat" ? [bound] : []),
+      ];
+      /** docs/spec/sync/push.yaml, Refused */
+      if (asks.length > 0 && !(await this.#affords(asks))) return false;
       const held = await principal();
       if (session !== undefined && held === undefined) return true;
       if (standing.kind === "partition")
         return standing.partition !== (held?.key ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
-      return !(await this.ctx.runQuery(this.mutation.installation.component.writes.bound, {
+      return !(await this.ctx.runQuery(bound, {
         standing,
         caller: {
           kind: "read",
@@ -353,6 +362,16 @@ export class Replay {
       },
       readyThrough: record.counter - 1,
     });
+  }
+
+  /** {@link Guarded} */
+  async #affords(calls: readonly unknown[]): Promise<boolean> {
+    const loads = this.mutation.installation.loads;
+    const loaded = new Loaded(this.ctx.meta, loads, { kind: "unstarted" });
+    let reserve: Partial<Usage> = {};
+    for (const call of calls) reserve = Meter.plus(reserve, await loaded.held(call));
+    const metrics = await this.ctx.meta.getTransactionMetrics();
+    return Meter.short(metrics, reserve, ["databaseQueries"]) === undefined;
   }
 
   /** docs/spec/runtime/kernel.yaml, Bounded */
@@ -664,16 +683,24 @@ export class Replay {
     args: Crossed,
   ): Promise<Admitted> {
     try {
-      const answered = await this.ctx.runMutation(
-        this.mutation.installation.component.writes.cross,
-        args,
+      const { installation } = this.mutation;
+      /** {@link Guarded} */
+      const { runMutation } = Meter.guard(
+        this.ctx,
+        new Loaded(this.ctx.meta, installation.loads, { kind: "unstarted" }),
       );
+      const answered = await runMutation(installation.component.writes.cross, args);
       if (answered.kind !== "wrote")
         throw hostedError("EMBEDDED_INVARIANT", `a push crossed to ${answered.kind}`);
       return answered;
     } catch (error) {
-      if (error instanceof ConvexError) throw error;
-      const limit = await new Overrun(this.ctx).refuse(error);
+      const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+      /** docs/spec/sync/push.yaml, Refused */
+      if (data?.["kind"] !== undefined) throw error;
+      const limit =
+        data?.["code"] === "EMBEDDED_INADMISSIBLE"
+          ? error
+          : await new Overrun(this.ctx).refuse(error);
       if (limit === undefined) throw error;
       return await this.#refused(record, unbound, limit);
     }

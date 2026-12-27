@@ -218,7 +218,9 @@ Guarded:
   rule: >-
     Every nested call of a replicated query's run, and of a device's run of a record or a page, the
     handler's and the run's own crossings of the component alike (Overhead), its first of a module
-    and each later one, through the one guard its context passes every call through, starts only
+    and each later one, through the one guard its context passes every call through, and on the
+    deployment a replicated mutation's own crossing of the component that writes what its run did
+    (Overhead), with the one that files its refusal, starts only
     while the transaction holds back the reads loading its module (runtime/meta.yaml, Nested: 2
     the transaction's first nested call reads, and 1 a module the transaction has not loaded, the
     caller's own loaded, its module named as Convex runs it, a transport's its own, and a module
@@ -264,10 +266,10 @@ Guarded:
     it, its load spent before them and its context within them (runtime/meta.yaml, Nested), and checks the deployment's own calls it predicts (a lookup, a
     collection pass) at each; the replay's settle after the handler starts on what the push holds
     back for it (Replay); a run with no record, a job a device that does
-    not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none. A replicated
-    mutation's run on the deployment checks none either: a nested call near the limit ends as Convex
-    ends it, which a handler cannot count on catching, and a push that fails so goes as any that
-    fails untyped (sync/push.yaml, Resent).
+    not replicate runs (mutations/scheduler.yaml, Unreplicated), checks none. A nested call a
+    replicated mutation's handler makes on the deployment is checked by none either: near the limit
+    it ends as Convex ends it, which a handler cannot count on catching, and a push that fails so
+    goes as any that fails untyped (sync/push.yaml, Resent).
   from: [Convex, Predicted, principles.Deterministic]
   source:
     - name: convex-backend TransactionReadSet::merge
@@ -300,11 +302,12 @@ Overhead:
     each audience row it names, once a run, and each filed value's envelope (fields/sealed.yaml,
     Rooted). It is the cost of the handler's own writes, as an index entry is a
     write's, so a run whose writes cannot commit with it is refused `EMBEDDED_INADMISSIBLE`
-    `limitExceeded` with Convex's text, writing nothing. Its backlog, each collection pass's steps
+    `limitExceeded` with Convex's text as the crossing that cannot start would start (Guarded),
+    writing nothing. Its backlog, each collection pass's steps
     and each settle a logged write wakes (fields/log.yaml, Settled), runs after the run in bounded
     steps of its own and never refuses it
     (principles.OnePath). The cost is measured, never a limit of its own (principles.Cost).
-  from: [Convex, principles.Cost, principles.OnePath]
+  from: [Convex, Guarded, principles.Cost, principles.OnePath]
 
 Started:
   rule: >-

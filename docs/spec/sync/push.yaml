@@ -152,7 +152,9 @@ Refused:
     or its code alone. An error Embedded did not make is logged and replaced before a push's call
     fails with it, so only Embedded writes the keys the device reads. The device files the
     refusal (Resent) by a call that runs no handler, which spends the counter and records it refused,
-    or, the counter already spent, answers its receipt. A record whose arguments pass Convex's
+    or, the counter already spent, answers its receipt. A refusal met with too little of the
+    transaction left to ask whom its replica is bound to is answered as the run's, and that filing
+    asks (mutations/admission.yaml, Asked). A record whose arguments pass Convex's
     bound is never sent: the device refuses it `EMBEDDED_INADMISSIBLE` `limitExceeded` and files
     that refusal the same way. A failure that is no error the push catches, a system table's
     write limit, the user timeout, running out of memory or a conflict past Convex's retries among
