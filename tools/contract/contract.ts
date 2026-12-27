@@ -10,6 +10,7 @@ import { basename, extname, join } from "node:path";
 
 import { Declaration, HELD, RECORDS, VIEWED, WRITTEN } from "./declaration.ts";
 import { Digests, canonical, constant, mask } from "./digests.ts";
+import { faces } from "./host.ts";
 import { Kotlin } from "./kotlin.ts";
 import { Rust } from "./rust.ts";
 import { CRATES, bin, surfaceKey, type Surfaces } from "./surfaces.ts";
@@ -26,6 +27,8 @@ const PENDING = `sha256:${"0".repeat(64)}`;
 export const FILES = {
   "call.rs": "crates/binding/src/call.rs",
   "host.h": "crates/host/include/convex_embedded_host.h",
+  "c.rs": "crates/host/src/abi/c/calls.rs",
+  "jni.rs": "crates/host/src/abi/jni/calls.rs",
   "envelope.rs": "crates/remote/src/envelope.rs",
   "envelopes.ts": "packages/embedded/src/lib/envelopes.ts",
   "read.ts": "packages/embedded/src/lib/read.ts",
@@ -107,12 +110,15 @@ const format = (declaration: Declaration): Record<string, string> => {
     [FILES["codes.rs"]]: Rust.codes(HEADER, declaration.data.codes, declaration.data.refusals),
     [FILES["reach.rs"]]: Rust.reach(HEADER, declaration.data.reach),
   };
+  const host = faces(HEADER);
+  sources[FILES["c.rs"]] = host.c;
+  sources[FILES["jni.rs"]] = host.jni;
   for (const [name, record] of declaration.records) {
     sources[RECORDS[name]] = new Rust(record, HEADER).record(WRITTEN.has(name), VIEWED[name]);
   }
   const out = mkdtempSync(join(tmpdir(), "embedded-binding-"));
   try {
-    const files = Object.keys(sources).map((name) => join(out, basename(name)));
+    const files = Object.keys(sources).map((name, at) => join(out, `${at}_${basename(name)}`));
     Object.values(sources).forEach((text, at) => writeFileSync(files[at], text));
     execFileSync("rustfmt", ["--edition", "2024", ...files], { stdio: "inherit" });
     return Object.fromEntries(

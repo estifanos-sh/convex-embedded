@@ -7,6 +7,8 @@
     "**/.build/**",
     "packages/swift/Bench/**",
     "crates/binding/src/call.rs",
+    "crates/host/src/abi/c/calls.rs",
+    "crates/host/src/abi/jni/calls.rs",
     "crates/remote/src/envelope.rs",
     "crates/remote/src/release.rs",
     "crates/runtime/src/contract.rs",

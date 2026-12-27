@@ -1,3 +1,4 @@
+mod calls;
 mod hold;
 mod performer;
 
@@ -11,10 +12,11 @@ use binding::values::Sink;
 use binding::values::Values;
 use pack::Renamed;
 
+pub use calls::*;
 pub use hold::*;
 pub use performer::CemPerformer;
 
-use super::{BridgeError, dial, json_read, open};
+use super::{BridgeError, open};
 use crate::{Answer, Host, Settled as Settle};
 
 /// docs/spec/runtime/host.yaml, Lent
@@ -42,29 +44,6 @@ impl CemBuffer {
             capacity: 0,
         }
     }
-}
-
-/// # Safety
-/// docs/spec/runtime/host.yaml, Shim, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_admit(
-    bridge: *const c_char,
-    wire: *const c_char,
-    storage: *const c_char,
-    error: *mut CemBuffer,
-) -> bool {
-    ffi_result(error, || {
-        // SAFETY: docs/spec/runtime/host.yaml, Lent
-        let (bridge, wire, storage) = unsafe {
-            (
-                required_string(bridge, "bridge")?,
-                required_string(wire, "wire")?,
-                required_string(storage, "storage")?,
-            )
-        };
-        Ok(super::admit(&bridge, &wire, &storage)?)
-    })
-    .is_some()
 }
 
 /// docs/spec/runtime/host.yaml, Settled
@@ -195,30 +174,6 @@ pub unsafe extern "C" fn cem_open_path(
     .ok();
 }
 
-/// # Safety
-/// docs/spec/runtime/host.yaml, Apart, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_delete_path(
-    path: *const c_char,
-    context: *mut c_void,
-    settle: CemSettle,
-) {
-    let deleted = Settled { context, settle }.once();
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a panic drops the answer unsent, which answers the caller \
-            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
-    )]
-    catch_unwind(AssertUnwindSafe(move || {
-        // SAFETY: docs/spec/runtime/host.yaml, Lent
-        match unsafe { required_string(path, "path") } {
-            Ok(path) => crate::delete(path, deleted),
-            Err(error) => deleted.send(Err(error.failure())),
-        }
-    }))
-    .ok();
-}
-
 /// docs/spec/runtime/host.yaml, Placed
 #[repr(C)]
 pub struct CemFile {
@@ -327,26 +282,6 @@ pub unsafe extern "C" fn cem_place(
 }
 
 /// # Safety
-/// docs/spec/runtime/host.yaml, Placed, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_map(root: *const c_char, context: *mut c_void, settle: CemPlaced) {
-    let placed = PlaceReply { context, settle }.once();
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a panic drops the answer unsent, which answers the caller \
-            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
-    )]
-    catch_unwind(AssertUnwindSafe(move || {
-        // SAFETY: docs/spec/runtime/host.yaml, Lent
-        match unsafe { required_string(root, "root") } {
-            Ok(root) => crate::map(root, placed),
-            Err(error) => placed.send(Err(error.failure())),
-        }
-    }))
-    .ok();
-}
-
-/// # Safety
 /// docs/spec/runtime/host.yaml, Lent
 unsafe fn listed<'a>(files: *const CemFile, count: usize) -> Result<&'a [CemFile], BridgeError> {
     if count == 0 {
@@ -379,48 +314,6 @@ unsafe fn built(origin: String, assets: *mut c_void) -> Box<dyn pack::Origin + S
 }
 
 /// # Safety
-/// docs/spec/runtime/host.yaml, Closed, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_close(handle: u64, context: *mut c_void, settle: CemSettle) {
-    let stopped = Settled { context, settle }.once();
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a panic drops the answer unsent, which answers the caller \
-            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
-    )]
-    catch_unwind(AssertUnwindSafe(move || Host::find(handle).close(stopped))).ok();
-}
-
-/// # Safety
-/// docs/spec/runtime/host.yaml, Leased, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_suspend(handle: u64, context: *mut c_void, settle: CemSettle) {
-    let settled = Settled { context, settle }.once();
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a panic drops the answer unsent, which answers the caller \
-            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
-    )]
-    catch_unwind(AssertUnwindSafe(move || {
-        Host::find(handle).suspend(settled);
-    }))
-    .ok();
-}
-
-/// # Safety
-/// docs/spec/runtime/host.yaml, Leased, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_resume(handle: u64, context: *mut c_void, settle: CemSettle) {
-    let resumed = Settled { context, settle }.once();
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a panic drops the answer unsent, which answers the caller \
-            `EMBEDDED_INVARIANT` (docs/spec/errors/codes.yaml, Bridged); nothing else crosses the C ABI"
-    )]
-    catch_unwind(AssertUnwindSafe(move || Host::find(handle).resume(resumed))).ok();
-}
-
-/// # Safety
 /// docs/spec/runtime/host.yaml, Numbered, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_call(
@@ -445,22 +338,6 @@ pub unsafe extern "C" fn cem_call(
         Err(error) => answer.send(binding::Reply::failed(&error.failure())),
     }))
     .ok();
-}
-
-/// # Safety
-/// docs/spec/runtime/host.yaml, Numbered, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_give(
-    handle: u64,
-    bytes: *const u8,
-    len: usize,
-    error: *mut CemBuffer,
-) -> u32 {
-    ffi_result(error, || {
-        // SAFETY: docs/spec/runtime/host.yaml, Lent
-        Ok(Host::find(handle).give_encoded(unsafe { borrowed(bytes, len) }?)?)
-    })
-    .unwrap_or(0)
 }
 
 /// docs/spec/search/vector.yaml, Pressure
@@ -494,51 +371,6 @@ pub extern "C" fn cem_network(handle: u64, online: bool) {
 }
 
 /// # Safety
-/// docs/spec/runtime/host.yaml, Framed, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_frame(
-    handle: u64,
-    socket: u32,
-    bytes: *const u8,
-    len: usize,
-    reason: *mut CemBuffer,
-    error: *mut CemBuffer,
-) -> bool {
-    ffi_result(error, || {
-        // SAFETY: docs/spec/runtime/host.yaml, Lent
-        let message = String::from_utf8(unsafe { owned_bytes(bytes, len) }?)
-            .map_err(|_| BridgeError::Protocol("a frame is not UTF-8".to_owned()))?;
-        let unread = Host::find(handle).frame(socket, message)?;
-        write_error(
-            reason,
-            unread.map_or_else(CemBuffer::empty, |unread| {
-                CemBuffer::from_vec(unread.as_bytes().to_vec())
-            }),
-        );
-        Ok(unread.is_none())
-    })
-    .unwrap_or(false)
-}
-
-/// # Safety
-/// docs/spec/runtime/host.yaml, Chunked, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_export_file(
-    handle: u64,
-    op: u32,
-    size: u64,
-    path: *const c_char,
-    error: *mut CemBuffer,
-) -> bool {
-    ffi_result(error, || {
-        // SAFETY: docs/spec/runtime/host.yaml, Lent
-        let path = unsafe { required_string(path, "path")? };
-        Ok(Host::find(handle).export(op, size, &path)?)
-    })
-    .unwrap_or(false)
-}
-
-/// # Safety
 /// docs/spec/runtime/host.yaml, Chunked, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_transfer_chunk(
@@ -563,72 +395,6 @@ pub unsafe extern "C" fn cem_transfer_chunk(
         unsafe { start.write(storage::CHUNK_ROOM) };
     }
     CemBuffer::from_vec(out)
-}
-
-/// # Safety
-/// docs/spec/runtime/host.yaml, Chunked, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_transfer_append(
-    handle: u64,
-    op: u32,
-    bytes: *const u8,
-    len: usize,
-) -> CemBuffer {
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: docs/spec/runtime/host.yaml, Lent
-        unsafe { borrowed(bytes, len) }.and_then(|piece| Ok(Host::find(handle).append(op, piece)?))
-    }));
-    match result {
-        Ok(Ok(())) => CemBuffer::empty(),
-        Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
-        Err(_) => CemBuffer::from_vec(
-            binding::Failure::coded("EMBEDDED_INVARIANT", "the append panicked")
-                .bridge()
-                .into_bytes(),
-        ),
-    }
-}
-
-/// # Safety
-/// docs/spec/storage/cipher.md, Key; docs/spec/runtime/host.yaml, Opened, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_store_slot(path: *const c_char) -> CemBuffer {
-    // SAFETY: docs/spec/runtime/host.yaml, Lent
-    match unsafe { optional_string(path) } {
-        Ok(Some(path)) => CemBuffer::from_vec(kernel::store_slot(&path).into_bytes()),
-        _ => CemBuffer::empty(),
-    }
-}
-
-/// # Safety
-/// docs/spec/sync/driver.yaml, Early; docs/spec/runtime/host.yaml, Shim, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_dial(deployment: *const c_char, header: *const c_char) -> CemBuffer {
-    // SAFETY: docs/spec/runtime/host.yaml, Lent
-    let dialed = unsafe { (optional_string(deployment), optional_string(header)) };
-    match dialed {
-        (Ok(Some(deployment)), Ok(Some(header))) => dial(&deployment, header)
-            .map_or_else(CemBuffer::empty, |dialed| {
-                CemBuffer::from_vec(dialed.into_bytes())
-            }),
-        _ => CemBuffer::empty(),
-    }
-}
-
-/// # Safety
-/// docs/spec/runtime/host.yaml, Shim, Lent
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_json_read(
-    bytes: *const u8,
-    len: usize,
-    error: *mut CemBuffer,
-) -> CemBuffer {
-    ffi_result(error, || {
-        // SAFETY: docs/spec/runtime/host.yaml, Lent
-        let text = unsafe { borrowed_text(bytes, len) }?;
-        json_read(text)
-    })
-    .map_or_else(CemBuffer::empty, CemBuffer::from_vec)
 }
 
 /// # Safety

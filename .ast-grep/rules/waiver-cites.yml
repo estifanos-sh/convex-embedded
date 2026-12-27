@@ -20,9 +20,9 @@ ignores:
   - crates/binding/src/lib.rs # 2 reasons
   - crates/endpoint/src/lib.rs # 9 reasons
   - crates/endpoint/src/relay.rs # 1 reason
-  - crates/host/src/abi/c/mod.rs # 9 reasons
+  - crates/host/src/abi/c/mod.rs # 5 reasons
   - crates/host/src/abi/jni/android.rs # 1 reason
-  - crates/host/src/abi/jni/mod.rs # 7 reasons
+  - crates/host/src/abi/jni/mod.rs # 5 reasons
   - crates/host/src/clock.rs # 1 reason
   - crates/host/src/endpoint/discovery.rs # 2 reasons
   - crates/host/src/endpoint/net.rs # 3 reasons

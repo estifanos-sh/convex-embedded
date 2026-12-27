@@ -1,6 +1,7 @@
 mod android;
 #[cfg(target_os = "android")]
 mod assets;
+mod calls;
 mod hold;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -21,97 +22,11 @@ use zeroize::Zeroize as _;
 pub use android::*;
 #[cfg(target_os = "android")]
 pub(crate) use assets::Assets;
+pub use calls::*;
 pub use hold::*;
 
-use super::{BridgeError, dial, json_read, open};
+use super::{BridgeError, open};
 use crate::{Answer, Host, Once, Performer, Settled, Turn};
-
-/// docs/spec/runtime/host.yaml, Shim
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_admit<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    bridge: JString<'local>,
-    wire: JString<'local>,
-    storage: JString<'local>,
-) {
-    self::bridge(&mut env, "admit", &mut |env| {
-        let read = |value: &JString<'_>, label: &str| {
-            java_string(env, value, label)?
-                .ok_or_else(|| BridgeError::Protocol(format!("{label} must not be null")))
-        };
-        let read = (|| {
-            Ok::<_, BridgeError>((
-                read(&bridge, "bridge")?,
-                read(&wire, "wire")?,
-                read(&storage, "storage")?,
-            ))
-        })()
-        .map_err(|error| error.marker())?;
-        super::admit(&read.0, &read.1, &read.2).map_err(|failure| failure.bridge())
-    });
-}
-
-/// docs/spec/storage/cipher.md, Key; docs/spec/runtime/host.yaml, Opened
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_storeSlot<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    path: JString<'local>,
-) -> jstring {
-    bridge(&mut env, "storeSlot", &mut |env| {
-        let path = java_string(env, &path, "path")
-            .map_err(|failure| failure.marker())?
-            .unwrap_or_default();
-        env.new_string(kernel::store_slot(&path))
-            .map(JString::into_raw)
-            .map_err(|error| host_error(format!("text allocation failed: {error}")).marker())
-    })
-}
-
-/// docs/spec/sync/driver.yaml, Early; docs/spec/runtime/host.yaml, Shim
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_dial<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    deployment: JString<'local>,
-    header: JString<'local>,
-) -> jstring {
-    bridge(&mut env, "dial", &mut |env| {
-        let dialed = match (
-            java_string(env, &deployment, "deployment"),
-            java_string(env, &header, "header"),
-        ) {
-            (Ok(Some(deployment)), Ok(Some(header))) => dial(&deployment, header),
-            _ => None,
-        };
-        dialed.map_or(Ok(std::ptr::null_mut()), |dialed| {
-            env.new_string(dialed)
-                .map(JString::into_raw)
-                .map_err(|error| host_error(format!("text allocation failed: {error}")).marker())
-        })
-    })
-}
-
-/// docs/spec/runtime/host.yaml, Shim
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_jsonRead<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    text: JString<'local>,
-) -> jobject {
-    bridge(&mut env, "JSON read", &mut |env| {
-        let text = java_string(env, &text, "text")
-            .and_then(|text| {
-                text.ok_or_else(|| BridgeError::Protocol("text must not be null".to_owned()))
-            })
-            .and_then(|text| json_read(&text))
-            .map_err(|error| error.marker())?;
-        env.byte_array_from_slice(&text)
-            .map(JByteArray::into_raw)
-            .map_err(|error| host_error(format!("value allocation failed: {error}")).marker())
-    })
-}
 
 /// docs/spec/runtime/host.yaml, Named
 const fn store(handle: jlong) -> u64 {
@@ -363,80 +278,6 @@ pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_post<'local
     });
 }
 
-/// docs/spec/runtime/host.yaml, Numbered, Direct
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_give<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    inputs: JByteBuffer<'local>,
-    len: jint,
-) -> jlong {
-    bridge(&mut env, "give", &mut |env| {
-        let len = usize::try_from(len)
-            .map_err(|_| BridgeError::Protocol(format!("{len} is no length")).marker())?;
-        let bytes = direct_bytes(env, &inputs, Some(len)).map_err(|error| error.marker())?;
-        Host::find(store(handle))
-            .give_encoded(bytes)
-            .map(jlong::from)
-            .map_err(|failure| failure.bridge())
-    })
-}
-
-/// docs/spec/runtime/host.yaml, Framed
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_frame<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    socket: jlong,
-    message: JString<'local>,
-) -> jstring {
-    bridge(&mut env, "frame", &mut |env| {
-        let message = java_string(env, &message, "message")
-            .and_then(|message| {
-                message.ok_or_else(|| BridgeError::Protocol("message must not be null".to_owned()))
-            })
-            .map_err(|error| error.marker())?;
-        let socket = u32::try_from(socket).map_err(|_| {
-            BridgeError::Protocol("socket must fit an unsigned 32-bit id".to_owned()).marker()
-        })?;
-        let unread = Host::find(store(handle))
-            .frame(socket, message)
-            .map_err(|failure| failure.bridge())?;
-        unread.map_or(Ok(std::ptr::null_mut()), |unread| {
-            env.new_string(unread)
-                .map(JString::into_raw)
-                .map_err(|error| host_error(format!("text allocation failed: {error}")).marker())
-        })
-    })
-}
-
-/// docs/spec/runtime/host.yaml, Chunked
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_sh_estifanos_convex_embedded_rn_Native_exportFile<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    op: jint,
-    size: jlong,
-    path: JString<'local>,
-) -> jboolean {
-    bridge(&mut env, "file export", &mut |env| {
-        let op = transfer_op(op).map_err(|error| error.marker())?;
-        let size = u64::try_from(size)
-            .map_err(|_| BridgeError::Protocol(format!("{size} is no size")).marker())?;
-        let path = java_string(env, &path, "path")
-            .and_then(|path| {
-                path.ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))
-            })
-            .map_err(|error| error.marker())?;
-        Host::find(store(handle))
-            .export(op, size, &path)
-            .map_err(|failure| failure.bridge())
-    })
-}
-
 /// docs/spec/runtime/host.yaml, Chunked
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_sh_estifanos_convex_embedded_rn_Native_fileImport<'local>(
@@ -571,27 +412,6 @@ fn direct_with<'local>(
 
 /// docs/spec/runtime/host.yaml, Placed, Direct
 #[cfg(target_os = "android")]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_map<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    root: JString<'local>,
-    placed: JObject<'local>,
-) {
-    bridge(&mut env, "map", &mut |env| {
-        let settle = placed_into(env, &placed).map_err(|error| error.marker())?;
-        match java_string(env, &root, "root").and_then(|root| {
-            root.ok_or_else(|| BridgeError::Protocol("root must not be null".to_owned()))
-        }) {
-            Ok(root) => crate::map(root, settle),
-            Err(error) => settle.send(Err(error.failure())),
-        }
-        Ok(())
-    });
-}
-
-/// docs/spec/runtime/host.yaml, Placed, Direct
-#[cfg(target_os = "android")]
 fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<crate::Placed>, BridgeError> {
     let vm = env
         .get_java_vm()
@@ -698,42 +518,6 @@ fn refill<'local>(
         &[JValue::Int(len)],
     )?;
     Ok(reuse.as_raw())
-}
-
-/// docs/spec/runtime/host.yaml, Chunked, Direct
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_transferAppend<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    op: jint,
-    piece: JByteBuffer<'local>,
-    len: jint,
-) {
-    bridge(&mut env, "transfer append", &mut |env| {
-        let op = transfer_op(op).map_err(|error| error.marker())?;
-        let len = usize::try_from(len)
-            .map_err(|_| BridgeError::Protocol(format!("{len} is no length")).marker())?;
-        let piece = direct_bytes(env, &piece, Some(len)).map_err(|error| error.marker())?;
-        Host::find(store(handle))
-            .append(op, piece)
-            .map_err(|failure| failure.bridge())
-    });
-}
-
-/// docs/spec/runtime/host.yaml, Closed, Direct
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_sh_estifanos_convex_embedded_host_Native_close<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    settled: JObject<'local>,
-) {
-    bridge(&mut env, "close", &mut |env| {
-        let settle = settle_into(env, &settled, |(): ()| Ok(0)).map_err(|error| error.marker())?;
-        Host::find(store(handle)).close(settle);
-        Ok(())
-    });
 }
 
 /// docs/spec/runtime/host.yaml, Attached
@@ -876,6 +660,25 @@ fn java_string(
         .try_to_string(env)
         .map(Some)
         .map_err(|error| BridgeError::Protocol(format!("{label} is invalid: {error}")))
+}
+
+fn required(env: &Env<'_>, value: &JString<'_>, label: &str) -> Result<String, BridgeError> {
+    java_string(env, value, label)?
+        .ok_or_else(|| BridgeError::Protocol(format!("{label} must not be null")))
+}
+
+fn text_out(env: &mut Env<'_>, text: Option<impl AsRef<str>>) -> Result<jstring, BridgeError> {
+    text.map_or(Ok(std::ptr::null_mut()), |text| {
+        env.new_string(text.as_ref())
+            .map(JString::into_raw)
+            .map_err(|error| host_error(format!("text allocation failed: {error}")))
+    })
+}
+
+fn bytes_out(env: &mut Env<'_>, bytes: &[u8]) -> Result<jobject, BridgeError> {
+    env.byte_array_from_slice(bytes)
+        .map(JByteArray::into_raw)
+        .map_err(|error| host_error(format!("value allocation failed: {error}")))
 }
 
 /// docs/spec/runtime/host.yaml, Thrown

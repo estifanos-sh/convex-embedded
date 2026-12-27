@@ -8,16 +8,16 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+typedef struct CemSlice {
+  const uint8_t *ptr;
+  uintptr_t len;
+} CemSlice;
+
 typedef struct CemBuffer {
   uint8_t *ptr;
   uintptr_t len;
   uintptr_t capacity;
 } CemBuffer;
-
-typedef struct CemSlice {
-  const uint8_t *ptr;
-  uintptr_t len;
-} CemSlice;
 
 typedef struct CemPerformer {
   void *context;
@@ -27,8 +27,6 @@ typedef struct CemPerformer {
 } CemPerformer;
 
 typedef void (*CemOpened)(void*, uint64_t, struct CemBuffer);
-
-typedef void (*CemSettle)(void*, struct CemBuffer);
 
 typedef struct CemFile {
   const char *name;
@@ -42,6 +40,8 @@ typedef struct CemPlacement {
 } CemPlacement;
 
 typedef void (*CemPlaced)(void*, const struct CemPlacement*, struct CemBuffer);
+
+typedef void (*CemSettle)(void*, struct CemBuffer);
 
 typedef struct CemRowSink {
   void *context;
@@ -70,8 +70,6 @@ typedef void (*CemAndroidSettled)(void*, bool, struct CemSlice, double);
 extern "C" {
 #endif // __cplusplus
 
-bool cem_admit(const char *bridge, const char *wire, const char *storage, struct CemBuffer *error);
-
 void cem_open_path(const char *path,
                    const char *selector_key,
                    const char *default_identity_key,
@@ -79,8 +77,6 @@ void cem_open_path(const char *path,
                    const struct CemPerformer *performer,
                    void *context,
                    CemOpened settle);
-
-void cem_delete_path(const char *path, void *context, CemSettle settle);
 
 void cem_place(const char *dir,
                const struct CemFile *files,
@@ -90,55 +86,21 @@ void cem_place(const char *dir,
                void *context,
                CemPlaced settle);
 
-void cem_map(const char *root, void *context, CemPlaced settle);
-
-void cem_close(uint64_t handle, void *context, CemSettle settle);
-
-void cem_suspend(uint64_t handle, void *context, CemSettle settle);
-
-void cem_resume(uint64_t handle, void *context, CemSettle settle);
-
 void cem_call(uint64_t handle,
               const uint8_t *bytes,
               uintptr_t len,
               void *context,
               CemSettle settle);
 
-uint32_t cem_give(uint64_t handle, const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
-
 void cem_pressed(uint64_t handle);
 
 void cem_network(uint64_t handle, bool online);
-
-bool cem_frame(uint64_t handle,
-               uint32_t socket,
-               const uint8_t *bytes,
-               uintptr_t len,
-               struct CemBuffer *reason,
-               struct CemBuffer *error);
-
-bool cem_export_file(uint64_t handle,
-                     uint32_t op,
-                     uint64_t size,
-                     const char *path,
-                     struct CemBuffer *error);
 
 struct CemBuffer cem_transfer_chunk(uint64_t handle,
                                     uint32_t op,
                                     uint32_t index,
                                     uintptr_t *start,
                                     struct CemBuffer *error);
-
-struct CemBuffer cem_transfer_append(uint64_t handle,
-                                     uint32_t op,
-                                     const uint8_t *bytes,
-                                     uintptr_t len);
-
-struct CemBuffer cem_store_slot(const char *path);
-
-struct CemBuffer cem_dial(const char *deployment, const char *header);
-
-struct CemBuffer cem_json_read(const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
 
 struct CemBuffer cem_failure(const char *code, const char *message);
 
@@ -156,6 +118,44 @@ void cem_tally(uint64_t (*out)[8]);
 #if defined(CONVEX_EMBEDDED_DIAGNOSTICS)
 void cem_gate(bool closed);
 #endif
+
+bool cem_admit(const char *bridge, const char *wire, const char *storage, struct CemBuffer *error);
+
+struct CemBuffer cem_store_slot(const char *path);
+
+struct CemBuffer cem_dial(const char *deployment, const char *header);
+
+struct CemBuffer cem_json_read(const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
+
+uint32_t cem_give(uint64_t handle, const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
+
+bool cem_frame(uint64_t handle,
+               uint32_t socket,
+               const uint8_t *bytes,
+               uintptr_t len,
+               struct CemBuffer *reason,
+               struct CemBuffer *error);
+
+bool cem_export_file(uint64_t handle,
+                     uint32_t op,
+                     uint64_t size,
+                     const char *path,
+                     struct CemBuffer *error);
+
+struct CemBuffer cem_transfer_append(uint64_t handle,
+                                     uint32_t op,
+                                     const uint8_t *bytes,
+                                     uintptr_t len);
+
+void cem_close(uint64_t handle, void *context, CemSettle settle);
+
+void cem_suspend(uint64_t handle, void *context, CemSettle settle);
+
+void cem_resume(uint64_t handle, void *context, CemSettle settle);
+
+void cem_delete_path(const char *path, void *context, CemSettle settle);
+
+void cem_map(const char *root, void *context, CemPlaced settle);
 
 uint64_t cem_hold_open(void);
 
