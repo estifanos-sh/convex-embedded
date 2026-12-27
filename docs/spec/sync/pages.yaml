@@ -184,29 +184,29 @@ Fingerprint:
 Lean:
   rule: >-
     A page's answer carries the result as the query returns it, as text (Text), and beside it only
-    what the device cannot read there: for each returned row the pointer where it stands, its table,
-    the keys of it the result holds where that is a projection (Projected), its fields' manifests,
-    each naming its `fieldRef` only where the row's table, id and field do not, its room units where
-    its table names a room or the read's scope names the row (sync/peers.yaml, Housed), and its
-    `refs` and `lineage` (fields/lineage.yaml, Inline). No hash goes down: the device fingerprints
-    what it was sent (Fingerprint). So each row goes down once, a page whose run reads more rows
-    than one Convex array holds answers as plain Convex answers its query, and an answer costs its
-    result.
+    what the device cannot read there: the marks of withheld rows (Unreturned), the cursors to
+    respell (Stand), the files it discloses, the texts its run brought (Abreast), and for each place
+    a returned row stands its pointer, table, the keys of it the result holds where that is a
+    projection (Projected), its fields' manifests, each naming its `fieldRef` only where the row's
+    table, id and field do not, its room units where its table names a room or the read's scope
+    names the row (sync/peers.yaml, Housed), and its `refs` and `lineage` (fields/lineage.yaml,
+    Inline). No hash goes down: the device fingerprints what it was sent (Fingerprint). So a row
+    goes down once for each place the result holds it, a page whose run reads more rows than one
+    Convex array holds answers as plain Convex answers its query, and an answer costs its result.
   from: [Fingerprint, sync/peers.Housed, principles.Cost]
 
 Projected:
   rule: >-
     A result object holding the `_id` of a row the run returned (Unreturned), or a revision's
-    `revId`, is spliced in as that row, a revision as a row of the device's revisions table:
-    whole where it holds each of the row's fields at the row's value, else as its projection
-    onto the keys it holds at the row's value, which the device reads from the row it holds. Its
-    other keys (a join's `author`, a value the handler changed) stay in the part at the object's
-    place, each spliced again where it holds a returned row, and the device writes them beside the
-    row's fields. So the result part changes only with what its rows do not carry (its shape, its
-    order, its other values), a row's bytes go down once, and a row's change moves the row alone.
-    Everything else travels literally, as Convex sends it.
-    A retained result names each row it splices in by an RFC 6901 pointer into its skeleton, and the
-    hosted row that goes there whole, or projected onto its keys in their order.
+    `revId`, is spliced in as that row, a revision as a row of the device's revisions table: whole
+    where it holds each of the row's fields at the row's value, else as its projection onto the keys
+    it holds at the row's value, which the device reads from the row it holds. Its other keys (a
+    join's `author`, a value the handler changed) stay in the part at the object's place, each
+    spliced again where it holds a returned row, and the device writes them beside the row's fields.
+    So the part the device keeps changes only with what its rows do not carry (its shape, its order,
+    its other values), and a row's change moves the row alone. Everything else travels literally, as
+    Convex sends it. A retained result names each row it splices in by an RFC 6901 pointer into its
+    skeleton, and the hosted row that goes there whole, or projected onto its keys in their order.
   from: [Lean, Fingerprint, Unreturned, principles.Cost]
 
 Unreturned:
@@ -247,11 +247,11 @@ Unchanged:
   rule: >-
     A landing runs only the rows of an answer that moved. Of each row it ran for a held page the
     store keeps, while it is open, the fingerprint and the row it showed, and an answer repeating
-    that fingerprint hands the same row on, reading and writing nothing of it, so the store reads
-    and writes of a landing where one row changed are that row's, whatever its page holds; parsing
-    the answer and writing the page's members still cost the page. A reopened store keeps none, and
-    runs each row of a page's first answer once, writing those that differ
-    (`lean/Embedded/Unchanged.lean`, `skips`, `settles`).
+    that fingerprint hands the same row on, reading and writing nothing of it, so a landing where
+    one row changed lands no other row, whatever its page holds; parsing the answer and reading the
+    page's record still cost the page, as does each member's room lookup on the first landing after
+    a reconnect or restate. A reopened store keeps none, and runs each row of a page's first answer
+    once, writing those that differ (`lean/Embedded/Unchanged.lean`, `skips`, `settles`).
   from: [Watch, Rewritten, principles.Cost]
 
 Untaken:
