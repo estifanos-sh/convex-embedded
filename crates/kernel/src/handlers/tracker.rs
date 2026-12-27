@@ -6,8 +6,6 @@ use std::sync::Arc;
 
 use storage::{Bound, ColValue};
 
-use super::cursor::{self, Cursor, Place};
-
 use super::meter::Interval;
 
 /// docs/spec/storage/ids.md, Unnamed, Unlanded
@@ -197,36 +195,6 @@ pub(crate) struct ReadWindow {
     pub(crate) r#match: Match,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
-#[derive(Clone)]
-pub(crate) struct Paged {
-    pub(crate) fields: Vec<String>,
-    /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
-    pub(crate) equal: Vec<ColValue>,
-    pub(crate) scope: String,
-    /// docs/spec/queries/pagination.yaml, Split
-    pub(crate) split: super::state::Split,
-}
-
-impl Paged {
-    /// docs/spec/sync/pages.yaml, Stand
-    pub(crate) fn split_at(&self, split: &str) -> Option<Cursor> {
-        let (sealed, key) = cursor::hosted(split)?;
-        let position = match key {
-            Some(key) => Place::At(self.stood(key)?),
-            None => Place::Unplaced,
-        };
-        Some(Cursor::sealed(&self.scope, position, sealed))
-    }
-
-    fn stood(&self, key: &storage::json::Raw) -> Option<cursor::Position> {
-        let mut values = self.equal.clone();
-        cursor::stands(key, &mut values)?;
-        (values.len() == self.fields.len())
-            .then(|| self.fields.iter().cloned().zip(values).collect())
-    }
-}
-
 /// docs/spec/runtime/dispatch.yaml, Tracked
 #[derive(Clone)]
 pub(crate) struct Match {
@@ -240,6 +208,20 @@ impl PartialEq for Match {
     }
 }
 
+impl Eq for Match {}
+
+impl PartialOrd for Match {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Match {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match_order(self, other)
+    }
+}
+
 #[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -248,12 +230,12 @@ impl PartialEq for Match {
 pub(crate) struct Tracker {
     whole: BTreeSet<String>,
     docs: Docs,
-    points: Vec<(String, String, ColValue, Match)>,
-    windows: Vec<(String, String, Vec<String>, Interval, Match)>,
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    points: BTreeMap<(String, String, Match), BTreeSet<Key>>,
+    windows: Vec<ReadWindow>,
     disclosed: BTreeMap<String, BTreeSet<String>>,
     unnamed: BTreeSet<String>,
     paired: BTreeSet<String>,
-    pub(crate) pages: Vec<Paged>,
     pub(crate) waiting: bool,
     pub(crate) unreturned: bool,
     /// docs/spec/queries/watches.yaml, Unreturned
@@ -292,26 +274,22 @@ impl Tracker {
         }
     }
 
-    pub(crate) fn scan(&mut self, table: &str, matching: Match, field: &str, value: ColValue) {
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(crate) fn scan(&mut self, table: &str, mut matching: Match, field: &str, value: &ColValue) {
+        if matches!(value, ColValue::PendingCommitTs) {
+            self.table(table);
+            return;
+        }
+        matching.fields.drain(..matching.fields.len().min(1));
+        matching.bounds.drain(..matching.bounds.len().min(1));
         self.points
-            .push((table.to_owned(), field.to_owned(), value, matching));
+            .entry((table.to_owned(), field.to_owned(), matching))
+            .or_default()
+            .insert(Valued::of(value).probe().key());
     }
 
-    pub(crate) fn range(
-        &mut self,
-        table: &str,
-        index: &str,
-        fields: Vec<String>,
-        interval: Interval,
-        matching: Match,
-    ) {
-        self.windows.push((
-            table.to_owned(),
-            index.to_owned(),
-            fields,
-            interval,
-            matching,
-        ));
+    pub(crate) fn range(&mut self, window: ReadWindow) {
+        self.windows.push(window);
     }
 
     pub(crate) fn read(&mut self, table: &str, field: &str) {
@@ -338,62 +316,18 @@ impl Tracker {
 
     /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) fn wire(self) -> (ReadSet, Vec<String>) {
-        let mut whole = self.whole;
-        let mut windows = Vec::with_capacity(self.windows.len());
-        let mut wired = Vec::with_capacity(self.points.len());
-        for (table, field, value, mut matching) in self.points {
-            if matches!(value, ColValue::PendingCommitTs) {
-                whole.insert(table);
-                continue;
-            }
-            // docs/spec/runtime/dispatch.yaml, Readers
-            matching.fields.drain(..matching.fields.len().min(1));
-            matching.bounds.drain(..matching.bounds.len().min(1));
-            wired.push((table, field, Valued::of(&value).probe().key(), matching));
-        }
-        wired.sort_by(|left, right| {
-            left.0
-                .cmp(&right.0)
-                .then_with(|| left.1.cmp(&right.1))
-                .then_with(|| match_order(&left.3, &right.3))
-        });
-        let mut shapes: Vec<(String, String, Match, Vec<Key>)> = Vec::new();
-        for (table, field, value, matching) in wired {
-            match shapes.last_mut() {
-                Some((held, of, residual, values))
-                    if *held == table
-                        && *of == field
-                        && match_order(residual, &matching).is_eq() =>
-                {
-                    values.push(value);
-                }
-                _ => shapes.push((table, field, matching, vec![value])),
-            }
-        }
-        let points: Vec<ReadPoints> = shapes
+        let points = self
+            .points
             .into_iter()
-            .map(|(table, field, matching, mut values)| {
-                values.sort_unstable();
-                values.dedup();
-                ReadPoints {
-                    table: Arc::from(table),
-                    field: Arc::from(field),
-                    r#match: Arc::new(matching),
-                    values: values.into_boxed_slice(),
-                }
+            .map(|((table, field, matching), values)| ReadPoints {
+                table: Arc::from(table),
+                field: Arc::from(field),
+                r#match: Arc::new(matching),
+                values: values.into_iter().collect(),
             })
             .collect();
-        for (table, index, fields, range, matching) in self.windows {
-            windows.push(Arc::new(ReadWindow {
-                table,
-                index,
-                fields,
-                range,
-                r#match: matching,
-            }));
-        }
         let set = ReadSet {
-            whole: whole.into_iter().collect(),
+            whole: self.whole.into_iter().collect(),
             docs: self
                 .docs
                 .into_iter()
@@ -408,7 +342,7 @@ impl Tracker {
                 })
                 .collect(),
             points,
-            windows,
+            windows: self.windows.into_iter().map(Arc::new).collect(),
             unnamed: self.unnamed.into_iter().map(Arc::from).collect(),
             paired: self.paired.into_iter().map(Arc::from).collect(),
         };

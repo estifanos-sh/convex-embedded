@@ -12,8 +12,8 @@ use value::Value;
 use crate::calls::{Account, Arrival, CallId, Parks, Ready, Until};
 use crate::client::ClientState;
 use crate::handlers::{
-    Advanced, Call, Context, Done, Handlers, Options, Parked, Pins, Push, Pushed, Ran, Rerun,
-    Runner, Unready, Wait,
+    Advanced, Call, Caller, Context, Done, Handlers, Input, Origin, Parked, Parts, Pins, Push,
+    Pushed, Ran, Rerun, Runner, Unready, Wait,
 };
 use crate::land::Tail;
 use crate::open::Open;
@@ -37,31 +37,29 @@ fn kind_of(kind: CallKind) -> Kind {
     }
 }
 
-fn options_of(
+/// docs/spec/runtime/kernel.yaml, Dispatched
+fn origin_of(
     request: &CallRequest,
-    identity: Option<Value>,
-    partition: String,
-    token: Option<String>,
+    runner: Runner,
     (push, laid, crossed): (Option<(Pushed, Push)>, bool, bool),
     pins: Pins,
-) -> Options {
+) -> Origin {
     // docs/spec/fields/base.yaml, Restart; docs/spec/storage/outbox.md, Crossed
     let handed = match request.landed.and_then(|landed| u64::try_from(landed).ok()) {
         _ if crossed => storage::Handed::Lost,
         Some(at) => storage::Handed::At(at),
         None => storage::Handed::Unnamed,
     };
-    Options {
-        internal: request.internal,
-        replay: request.replay.clone(),
-        push,
-        job: request.job.clone(),
-        pins,
-        token,
-        partition,
-        identity,
-        handed,
-        laid,
+    match (runner, &request.job) {
+        (_, Some(id)) => Origin::Job { id: id.clone() },
+        (Runner::Watch, None) => Origin::Watch { pins },
+        (Runner::Call(_) | Runner::Job, None) => Origin::Client {
+            internal: request.internal,
+            handed,
+            laid,
+            replay: request.replay.clone(),
+            push,
+        },
     }
 }
 
@@ -206,25 +204,26 @@ impl Open {
         }
         let laid = runner.call().is_some_and(|call| turn.out.reparked(call));
         let crossed = runner.call().is_some_and(|call| turn.out.crossed(call));
-        let options = options_of(
-            request,
+        let origin = origin_of(request, runner, (push, laid, crossed), pins);
+        let caller = Caller {
             identity,
-            partition,
             token,
-            (push, laid, crossed),
-            pins,
-        );
+            partition,
+        };
         self.lent(turn, |handlers, cx| {
-            handlers.call(
+            handlers.step(
                 cx,
-                runner,
-                &Call {
-                    name: &request.name,
-                    kind: kind_of(request.kind),
-                    args: &request.args,
-                    options,
+                Input::Call {
+                    runner,
+                    call: Call {
+                        name: &request.name,
+                        kind: kind_of(request.kind),
+                        args: &request.args,
+                        origin,
+                        caller,
+                    },
+                    given,
                 },
-                given,
             )
         })
         .unwrap_or_else(|| unready(runner))
@@ -254,22 +253,28 @@ impl Open {
     }
 
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Sync
-    pub(crate) fn settled(&mut self, turn: &mut Turn<'_>, runner: Runner, mut ran: Ran) {
+    pub(crate) fn settled(&mut self, turn: &mut Turn<'_>, runner: Runner, ran: Ran) {
+        let Parts {
+            done,
+            commit,
+            opened,
+            ..
+        } = ran.into_parts();
+        let commit = commit.map(|commit| *commit);
         let call = match runner {
             Runner::Call(call) => call,
             Runner::Job => {
-                if let Some(commit) = ran.commit.take() {
+                if let Some(commit) = commit {
                     self.calls.landings.push_back(Tail::new(commit, None));
                 }
-                return self.job_ended(turn, ran);
+                return self.job_ended(turn, done, opened);
             }
             // docs/spec/runtime/kernel.yaml, Watched
             Runner::Watch => return,
         };
-        if ran.opened {
+        if opened {
             turn.out.seal(call);
         }
-        let Ran { done, commit, .. } = ran;
         // docs/spec/storage/end.md, Sync
         if let Done::Unsettled(value, pushed) = done {
             self.replication.authoring.remove(&call);
@@ -312,13 +317,17 @@ impl Open {
                 if let Some((call, ..)) = ticket {
                     self.settle(turn, call, parked.refused());
                 }
-                return self.handled(turn, |handlers, cx| handlers.refuse(cx, parked));
+                return self.handled(turn, |handlers, cx| {
+                    handlers.step(cx, Input::Refused(Box::new(parked)))
+                });
             }
         };
         self.rouses(&parked.loading);
         let Some((call, request, arrival, account)) = ticket.or_else(|| self.laid(turn, &parked))
         else {
-            return self.handled(turn, |handlers, cx| handlers.refuse(cx, parked));
+            return self.handled(turn, |handlers, cx| {
+                handlers.step(cx, Input::Refused(Box::new(parked)))
+            });
         };
         let replicated = self.replicated(&request);
         self.calls.load(
@@ -412,7 +421,7 @@ impl Open {
             Some(Rerun::Parked(parked)) => {
                 self.park(
                     turn,
-                    parked,
+                    *parked,
                     Some((ready.call, ready.request, ready.arrival, ready.account)),
                 );
             }
@@ -488,12 +497,19 @@ impl Open {
             }
         };
         self.handled(turn, |handlers, cx| {
-            handlers.complete(cx, run, effect, &answer)
+            handlers.step(
+                cx,
+                Input::Completed {
+                    run,
+                    effect,
+                    answer,
+                },
+            )
         });
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
     pub(crate) fn wake_actions(&mut self, turn: &mut Turn<'_>) {
-        self.handled(turn, Handlers::wake_due);
+        self.handled(turn, |handlers, cx| handlers.step(cx, Input::Woke));
     }
 }

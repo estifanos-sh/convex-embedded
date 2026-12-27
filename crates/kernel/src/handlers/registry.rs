@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 
 use rustc_hash::FxHashMap;
 use storage::StorageError;
-use value::{Object, Validator, Value};
+use value::{Validator, Value};
 
 /// docs/spec/runtime/dispatch.yaml, Registered
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,7 +86,7 @@ pub(crate) struct Registry {
     /// docs/spec/runtime/dispatch.yaml, Registered, Foreseen
     contexts: [usize; 4],
     /// docs/spec/runtime/dispatch.yaml, Registered
-    described: Value,
+    described: Vec<Value>,
 }
 
 #[cold]
@@ -205,7 +205,7 @@ impl Registry {
             functions,
             hosted,
             contexts,
-            described: Value::Array(held),
+            described: held,
         })
     }
 
@@ -221,10 +221,7 @@ impl Registry {
         if let Some(declared) = function.declared.get() {
             return Ok(declared);
         }
-        let Value::Array(items) = &self.described else {
-            return Err(malformed());
-        };
-        let item = items.get(function.at).ok_or_else(malformed)?;
+        let item = self.described.get(function.at).ok_or_else(malformed)?;
         let name = item
             .get("name")
             .and_then(Value::as_str)
@@ -299,23 +296,15 @@ impl Registry {
 
     /// docs/spec/fields/sealed.yaml, Recorded
     pub(crate) fn placed(&self) -> Value {
-        let Value::Array(items) = &self.described else {
-            return Value::Array(Vec::new());
+        let placed = |item: &Value| {
+            Value::Object(
+                ["name", "kind", "placement", "sealed"]
+                    .into_iter()
+                    .filter_map(|field| Some((field.to_owned(), item.get(field)?.clone())))
+                    .collect(),
+            )
         };
-        Value::Array(
-            items
-                .iter()
-                .map(|item| {
-                    let mut placed = Object::with_capacity(4);
-                    for field in ["name", "kind", "placement", "sealed"] {
-                        if let Some(value) = item.get(field) {
-                            placed.insert(field, value.clone());
-                        }
-                    }
-                    Value::Object(placed)
-                })
-                .collect(),
-        )
+        Value::Array(self.described.iter().map(placed).collect())
     }
 }
 

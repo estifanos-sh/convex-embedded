@@ -15,7 +15,7 @@ use value::{QueryKey, Value};
 
 use crate::broken::Broken;
 use crate::fan::FIRST;
-use crate::handlers::cursor::{self, Cursor, Place};
+use crate::handlers::cursor::{self, Cursor};
 use crate::handlers::meter::Walked;
 use crate::handlers::{Done, Ends, Pins, ReadSet, Reads, Split, device_url, gone};
 use crate::outbox::Outbox;
@@ -324,14 +324,19 @@ fn rendered(shape: &Value, rows: &[Arc<value::Object>], docs: &[Member]) -> Valu
 /// docs/spec/queries/pagination.yaml, Cursors; docs/spec/sync/pages.yaml, Stand
 fn device(name: &str, ended: &str) -> Option<String> {
     let (sealed, key) = cursor::hosted(ended)?;
-    let mut stand = Vec::new();
-    if let Some(key) = key {
-        cursor::stands(key, &mut stand)?;
-    }
-    let mut at = Cursor::copied(sealed, stand);
-    if name == "splitCursor" && key.is_none() {
-        at.position = Place::Unplaced;
-    }
+    let at = match key {
+        None if name == "splitCursor" => Cursor::Unplaced {
+            scope: None,
+            sealed,
+        },
+        key => {
+            let mut stand = Vec::new();
+            if let Some(key) = key {
+                cursor::stands(key, &mut stand)?;
+            }
+            Cursor::Copied { sealed, stand }
+        }
+    };
     Some(at.encode())
 }
 
@@ -607,12 +612,12 @@ impl Watches {
             position = before
                 .and_then(|watched| watched.read.paged.as_ref())
                 .map_or(1, |paged| paged.position.saturating_add(1));
-            match Cursor::decode(&cursor).and_then(|at| at.sealed) {
+            match Cursor::decode(&cursor).and_then(Cursor::sealed) {
                 Some(sealed) => opened(&mut args, "cursor", sealed),
                 None => after = before.and_then(|watched| watched.query),
             }
         }
-        if let Some(sealed) = end.and_then(|end| Cursor::decode(&end)?.sealed) {
+        if let Some(sealed) = end.and_then(|end| Cursor::decode(&end)?.sealed()) {
             opened(&mut args, "endCursor", sealed);
         }
         let journal = match query {

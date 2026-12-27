@@ -18,104 +18,111 @@ pub(super) const RESTORE: &str = "_component/embedded/rev:restore";
 struct Row {
     table: String,
     id: String,
-    deleted: bool,
-    value: Option<Value>,
+    state: Shown,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Revised
+#[derive(PartialEq)]
+enum Shown {
+    Deleted,
+    Live(Option<Value>),
 }
 
 impl Row {
     /// docs/spec/runtime/dispatch.yaml, Revised
     fn of(fields: &Value) -> Self {
-        let deleted = fields.get("deleted").and_then(Value::as_bool) == Some(true);
+        let state = if fields.get("deleted").and_then(Value::as_bool) == Some(true) {
+            Shown::Deleted
+        } else {
+            let value = fields.get("value");
+            Shown::Live(
+                value
+                    .filter(|value| matches!(value, Value::Object(_)))
+                    .cloned(),
+            )
+        };
         Self {
             table: text(fields, "table").unwrap_or("").to_owned(),
             id: text(fields, "rowId").unwrap_or("").to_owned(),
-            deleted,
-            value: fields
-                .get("value")
-                .filter(|value| !deleted && matches!(value, Value::Object(_)))
-                .cloned(),
+            state,
         }
     }
 
-    fn arguments(&self) -> Object {
-        let mut out = Object::new();
-        out.insert("table", Value::String(self.table.clone()));
-        out.insert("rowId", Value::String(self.id.clone()));
-        out.insert("deleted", Value::Boolean(self.deleted));
-        if let Some(value) = &self.value {
-            out.insert("value", value.clone());
+    fn value(&self) -> Option<&Value> {
+        match &self.state {
+            Shown::Deleted => None,
+            Shown::Live(value) => value.as_ref(),
         }
-        out
+    }
+
+    fn deleted(&self) -> bool {
+        matches!(self.state, Shown::Deleted)
+    }
+
+    fn displaced(self) -> Value {
+        let deleted = self.deleted();
+        let value = match self.state {
+            Shown::Deleted => None,
+            Shown::Live(value) => value,
+        };
+        let mut out = Object::from([
+            ("table", Value::String(self.table)),
+            ("rowId", Value::String(self.id)),
+            ("deleted", Value::Boolean(deleted)),
+            ("origin", Value::String("displaced".to_owned())),
+        ]);
+        out.extend(value.map(|value| ("value", value)));
+        Value::Object(out)
     }
 }
 
 impl Session<'_, '_> {
     /// docs/spec/runtime/dispatch.yaml, Revised
     pub(super) fn revision_args(&mut self, name: &str, args: &mut Value) -> Result<(), Fault> {
-        let operation = match name {
-            CREATE => "create",
-            RETAIN => "retain",
+        let (operation, created) = match name {
+            CREATE => ("create", true),
+            RETAIN => ("retain", false),
             _ => return Ok(()),
         };
         let expected = Row::of(args);
-        if self.env.store.embedded().table(&expected.table).is_err() || system(&expected.table) {
+        let store = self.env.store;
+        if store.embedded().table(&expected.table).is_err() || system(&expected.table) {
             return Err(unsupported(&value::Reach::replicated(
                 &value::Reach::revisions(&expected.table),
             )));
         }
-        if operation == "create" {
-            let current = self.revision_current(&expected.table, &expected.id)?;
-            if current.deleted != expected.deleted
-                || (!expected.deleted && current.value != expected.value)
-            {
-                return Err(fault(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    "rev.create must match the document visible in the current transaction.",
-                ));
-            }
+        if created && self.revision_current(&expected.table, &expected.id)?.state != expected.state
+        {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "rev.create must match the document visible in the current transaction.",
+            ));
         }
         let mut references = self.state.meter.replaying().then(Vec::new);
         let (rev_id, moved) = self.revision_address(&expected, references.as_mut())?;
         if let Some(references) = &references {
-            let kept = self
-                .env
-                .store
-                .embedded()
-                .named(&expected.table)
-                .map_err(authored)?;
+            let kept = store.embedded().named(&expected.table).map_err(authored)?;
             self.state
                 .meter
                 .addressed(&expected.id, kept, moved, true, references)
                 .map_err(authored)?;
         }
-        let def = self
-            .env
-            .store
-            .embedded()
-            .table(&expected.table)
-            .map_err(authored)?;
+        let def = store.embedded().table(&expected.table).map_err(authored)?;
         let Value::Object(fields) = args else {
             return Ok(());
         };
         fields.insert("revId", Value::String(rev_id.clone()));
         // docs/spec/mutations/revisions.yaml, Scope
-        let scoped = expected.value.as_ref().zip(def.scope.as_deref());
+        let scoped = expected.value().zip(def.scope.as_deref());
         if let Some(scope @ Value::String(_)) = scoped.and_then(|(value, name)| value.get(name)) {
             fields.insert("scope", scope.clone());
         }
-        let frame = self.state.frame();
-        if let Some(replay) = &mut self.state.replay {
-            replay.checkpoints.push(Checkpoint {
-                frame,
-                operation: operation.to_owned(),
-                table: expected.table,
-                row_id: expected.id,
-                rev_id: Some(rev_id),
-                revision: None,
-            });
-            let mut named = Object::new();
-            named.insert("createdAt", Value::Float64(replay.created_at));
-            named.insert("mutationId", Value::String(replay.mutation_id.clone()));
+        self.checkpoint(operation, expected.table, expected.id, Some(rev_id), None);
+        if let Some(replay) = self.state.replay() {
+            let named = Object::from([
+                ("createdAt", Value::Float64(replay.created_at)),
+                ("mutationId", Value::String(replay.mutation_id.clone())),
+            ]);
             fields.insert("replay", Value::Object(named));
         }
         Ok(())
@@ -125,59 +132,61 @@ impl Session<'_, '_> {
     #[inline(never)]
     pub(super) fn revision(&mut self, argument: &Value) -> Result<Value, Fault> {
         match text(argument, "step") {
-            // docs/spec/runtime/dispatch.yaml, Revised
-            Some("held") => {
-                let table = text(argument, "table").unwrap_or("");
-                let row_id = text(argument, "rowId").unwrap_or("");
-                let displaced = self.revision_current(table, row_id)?;
-                let target = Row::of(argument.get("held").unwrap_or(&Value::Null));
-                if !target.table.is_empty()
-                    && (target.deleted != displaced.deleted || target.value != displaced.value)
-                {
-                    let mut retain = displaced.arguments();
-                    retain.insert("origin", Value::String("displaced".to_owned()));
-                    return Ok(Value::Object(retain));
-                }
-                let frame = self.state.frame();
-                if let Some(replay) = &mut self.state.replay {
-                    replay.checkpoints.push(Checkpoint {
-                        frame,
-                        operation: "retain".to_owned(),
-                        table: displaced.table,
-                        row_id: displaced.id,
-                        rev_id: None,
-                        revision: None,
-                    });
-                }
-                Ok(Value::Null)
-            }
-            // docs/spec/runtime/dispatch.yaml, Revised
-            Some("refused") => {
-                let mut revision = argument.get("revision").cloned().unwrap_or(Value::Null);
-                // docs/spec/mutations/revisions.yaml, Replayed
-                if let Value::Object(fields) = &mut revision {
-                    fields.remove("call");
-                }
-                let local = self.revision_local(revision)?;
-                // docs/spec/mutations/revisions.yaml, Own, Replayed
-                if !storage::devices_own(text(&local, "revId")) {
-                    return Ok(local);
-                }
-                let table = text(&local, "table").unwrap_or("").to_owned();
-                let frame = self.state.frame();
-                if let Some(replay) = &mut self.state.replay {
-                    replay.checkpoints.push(Checkpoint {
-                        frame,
-                        operation: "restore".to_owned(),
-                        row_id: text(&local, "rowId").unwrap_or("").to_owned(),
-                        table,
-                        rev_id: None,
-                        revision: Some(local.clone()),
-                    });
-                }
-                Ok(local)
-            }
+            Some("held") => self.revision_held(argument),
+            Some("refused") => self.revision_refused(argument),
             _ => Err(invalid("a revision step names its step")),
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Revised
+    fn revision_held(&mut self, argument: &Value) -> Result<Value, Fault> {
+        let table = text(argument, "table").unwrap_or("");
+        let row_id = text(argument, "rowId").unwrap_or("");
+        let displaced = self.revision_current(table, row_id)?;
+        let target = Row::of(argument.get("held").unwrap_or(&Value::Null));
+        if !target.table.is_empty() && target.state != displaced.state {
+            return Ok(displaced.displaced());
+        }
+        self.checkpoint("retain", displaced.table, displaced.id, None, None);
+        Ok(Value::Null)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Revised
+    fn revision_refused(&mut self, argument: &Value) -> Result<Value, Fault> {
+        let mut revision = argument.get("revision").cloned().unwrap_or(Value::Null);
+        // docs/spec/mutations/revisions.yaml, Replayed
+        if let Value::Object(fields) = &mut revision {
+            fields.remove("call");
+        }
+        let local = self.revision_local(revision)?;
+        // docs/spec/mutations/revisions.yaml, Own, Replayed
+        if storage::devices_own(text(&local, "revId")) {
+            let table = text(&local, "table").unwrap_or("").to_owned();
+            let row_id = text(&local, "rowId").unwrap_or("").to_owned();
+            self.checkpoint("restore", table, row_id, None, Some(local.clone()));
+        }
+        Ok(local)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Revised
+    fn checkpoint(
+        &mut self,
+        operation: &str,
+        table: String,
+        row_id: String,
+        rev_id: Option<String>,
+        revision: Option<Value>,
+    ) {
+        let frame = self.state.frame();
+        if let Some(replay) = self.state.replay_mut() {
+            replay.checkpoints.push(Checkpoint {
+                frame,
+                operation: operation.to_owned(),
+                table,
+                row_id,
+                rev_id,
+                revision,
+            });
         }
     }
 
@@ -192,24 +201,23 @@ impl Session<'_, '_> {
 
     /// docs/spec/runtime/dispatch.yaml, Revised
     fn revision_current(&mut self, table: &str, row_id: &str) -> Result<Row, Fault> {
-        let mut named = Object::new();
-        named.insert("id", Value::String(row_id.to_owned()));
-        let found = self.get(&Value::Object(named))?;
-        let mut row = Row {
+        let named = Object::from([("id", Value::String(row_id.to_owned()))]);
+        let state = match self.get(&Value::Object(named))? {
+            Value::Object(document) => {
+                let value: Object = document
+                    .iter()
+                    .filter(|(name, _)| !name.starts_with('_'))
+                    .map(|(name, field)| (name, field.clone()))
+                    .collect();
+                Shown::Live(Some(Value::Object(value)))
+            }
+            _ => Shown::Deleted,
+        };
+        Ok(Row {
             table: table.to_owned(),
             id: row_id.to_owned(),
-            deleted: true,
-            value: None,
-        };
-        if let Value::Object(document) = found {
-            let mut value = Object::new();
-            for (name, field) in document.iter().filter(|(name, _)| !name.starts_with('_')) {
-                value.insert(name.as_ref(), field.clone());
-            }
-            row.deleted = false;
-            row.value = Some(Value::Object(value));
-        }
-        Ok(row)
+            state,
+        })
     }
 
     /// docs/spec/mutations/revisions.yaml, Content
@@ -219,22 +227,16 @@ impl Session<'_, '_> {
         id: value::RowId<'_>,
         deleted: bool,
     ) -> Result<Option<String>, StorageError> {
+        let ids = self.env.store.id();
         // docs/spec/storage/ids.md, Files
         let carried = !deleted && !table.starts_with('_');
-        if carried || self.env.store.embedded().named(table)? {
-            return match id {
-                value::RowId::Hosted { .. } => self.env.store.id().lineage(table, id).map(Some),
-                value::RowId::Minted { .. } => Ok(None),
-            };
-        }
-        Ok(match id {
-            value::RowId::Minted { .. } => self
-                .env
-                .store
-                .id()
+        let kept = carried || self.env.store.embedded().named(table)?;
+        Ok(match (kept, id) {
+            (true, value::RowId::Hosted { .. }) => Some(ids.lineage(table, id)?),
+            (false, value::RowId::Minted { .. }) => ids
                 .mapping(table, id)?
                 .and_then(|mapping| mapping.convex_id().map(str::to_owned)),
-            value::RowId::Hosted { .. } => None,
+            (true, value::RowId::Minted { .. }) | (false, value::RowId::Hosted { .. }) => None,
         })
     }
 
@@ -244,7 +246,7 @@ impl Session<'_, '_> {
         row: &Row,
         mut references: Option<&mut Vec<Reference>>,
     ) -> Result<(String, bool), Fault> {
-        let mut value = row.value.clone();
+        let mut value = row.value().cloned();
         if let Some(value) = &mut value
             && let Some(walk) = self.table_walk(&row.table)?
         {
@@ -273,35 +275,25 @@ impl Session<'_, '_> {
             })
             .map_err(authored)?;
         }
-        let lineage = match value::RowId::decode(&row.id) {
+        let filed = match value::RowId::decode(&row.id) {
             Some(id) => self
-                .revision_lineage(&row.table, id, row.deleted)
-                .map_err(authored)?
-                .unwrap_or_else(|| row.id.clone()),
-            None => row.id.clone(),
+                .revision_lineage(&row.table, id, row.deleted())
+                .map_err(authored)?,
+            None => None,
         };
+        let lineage = filed.unwrap_or_else(|| row.id.clone());
         let moved = lineage != row.id;
-        let mut hashed = Object::new();
-        hashed.insert("table", Value::String(row.table.clone()));
-        hashed.insert("row", Value::String(lineage));
-        hashed.insert("deleted", Value::Boolean(row.deleted));
-        hashed.insert(
-            "value",
-            if row.deleted {
-                Value::Null
-            } else {
-                value.unwrap_or(Value::Null)
-            },
-        );
+        let hashed = Object::from([
+            ("table", Value::String(row.table.clone())),
+            ("row", Value::String(lineage)),
+            ("deleted", Value::Boolean(row.deleted())),
+            ("value", value.unwrap_or(Value::Null)),
+        ]);
         let mut address = Hasher::new(Domain::REVISION);
         address.fixed(&Value::Object(hashed).encode());
-        Ok((
-            Hex::encode(&address.finish()[..])
-                .chars()
-                .take(32)
-                .collect(),
-            moved,
-        ))
+        let mut rev_id = Hex::encode(&address.finish()[..]);
+        rev_id.truncate(32);
+        Ok((rev_id, moved))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Revised

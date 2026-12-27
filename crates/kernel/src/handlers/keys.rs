@@ -4,7 +4,7 @@ use value::{Hex, Object, Value};
 
 use super::registry::Placement;
 use super::session::{Fault, Session, authored, fault, text};
-use crate::sealer::{self, Listed, Moved, Status, Unverified};
+use crate::sealer::{Listed, Moved, Status, Unverified};
 
 impl Session<'_, '_> {
     #[inline(never)]
@@ -19,137 +19,101 @@ impl Session<'_, '_> {
                 "_embedded/keys runs on the device alone",
             ));
         }
-        self.state.tracker.table(sealer::KEYS);
-        match text(argument, "step").unwrap_or("") {
-            "state" => match self
-                .env
+        self.state.reads.tracker.table(crate::sealer::KEYS);
+        let asked = |name| text(argument, name).unwrap_or("");
+        let env = &mut *self.env;
+        let store = env.store.embedded();
+        let moved = match asked("step") {
+            "state" => {
+                let status = env.sealer.status(store).map_err(Box::new)?;
+                return self.read_keys(status.map(stated));
+            }
+            "devices" => {
+                let devices = env.sealer.devices(store).map_err(Box::new)?;
+                let listed = |devices: Vec<Listed>| devices.into_iter().map(listed).collect();
+                return self.read_keys(devices.map(|devices| Value::Array(listed(devices))));
+            }
+            "unlock" => env.sealer.unlock(env.sealing, store, asked("value")),
+            "remove" => env.sealer.remove(env.sealing, store, asked("device")),
+            "invite" => env
                 .sealer
-                .status(self.env.store.embedded())
-                .map_err(Box::new)?
-            {
-                Some(status) => Ok(stated(status)),
-                None => Err(self.waits()),
-            },
-            "devices" => match self
-                .env
-                .sealer
-                .devices(self.env.store.embedded())
-                .map_err(Box::new)?
-            {
-                Some(devices) => Ok(Value::Array(devices.into_iter().map(listed).collect())),
-                None => Err(self.waits()),
-            },
-            "unlock" => {
-                let value = text(argument, "value").unwrap_or("");
-                let moved =
-                    self.env
-                        .sealer
-                        .unlock(self.env.sealing, self.env.store.embedded(), value);
-                self.moved(moved)
-            }
-            "remove" => {
-                let device = text(argument, "device").unwrap_or("");
-                let moved =
-                    self.env
-                        .sealer
-                        .remove(self.env.sealing, self.env.store.embedded(), device);
-                self.moved(moved)
-            }
-            "invite" => {
-                let audience = text(argument, "audience").unwrap_or("");
-                let url = text(argument, "url").unwrap_or("");
-                let moved = self
-                    .env
-                    .sealer
-                    .invite(self.env.sealing, self.env.store, audience, url);
-                self.moved(moved)
-            }
-            _ => Err(fault("EMBEDDED_INVARIANT", "no keys step")),
-        }
+                .invite(env.sealing, env.store, asked("audience"), asked("url")),
+            _ => return Err(fault("EMBEDDED_INVARIANT", "no keys step")),
+        };
+        self.moved(moved)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Port; docs/spec/sync/keys.yaml, Unlocked
-    fn waits(&mut self) -> Fault {
-        self.state.tracker.waiting = true;
-        authored(storage::StorageError::Unheld(
-            "the device's keys".to_owned(),
-        ))
+    fn read_keys(&mut self, held: Option<Value>) -> Result<Value, Fault> {
+        held.ok_or_else(|| {
+            self.state.reads.tracker.waiting = true;
+            unheld_keys()
+        })
     }
 
     fn moved(&mut self, moved: Moved) -> Result<Value, Fault> {
-        match moved {
-            Moved::Done => Ok(Value::Null),
-            Moved::Linked(linked) => {
-                let mut out = Object::new();
-                out.insert("token", Value::String(linked.token));
-                out.insert("link", Value::String(linked.link));
-                Ok(Value::Object(out))
-            }
-            Moved::Entered(entered) => {
-                let mut out = Object::new();
-                out.insert("audience", Value::String(entered.audience));
-                out.insert("token", Value::String(entered.token));
-                Ok(Value::Object(out))
-            }
+        let (first, second) = match moved {
+            Moved::Done => return Ok(Value::Null),
+            Moved::Linked(linked) => (("token", linked.token), ("link", linked.link)),
+            Moved::Entered(entered) => (("audience", entered.audience), ("token", entered.token)),
             Moved::Waits => {
                 self.state.waits(super::Unready::Unlanded);
-                Err(authored(storage::StorageError::Unheld(
-                    "the device's keys".to_owned(),
-                )))
+                return Err(unheld_keys());
             }
-            Moved::Refused(code, message) => Err(fault(code, &message)),
-            Moved::Halted(failure) => Err(failure),
-        }
+            Moved::Refused(code, message) => return Err(fault(code, &message)),
+            Moved::Halted(failure) => return Err(failure),
+        };
+        Ok(Value::Object(Object::from(
+            [first, second].map(|(name, text)| (name, Value::String(text))),
+        )))
     }
 }
 
+/// docs/spec/sync/keys.yaml, Unlocked
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unheld_keys() -> Fault {
+    authored(storage::StorageError::Unheld(
+        "the device's keys".to_owned(),
+    ))
+}
+
 fn stated(status: Status) -> Value {
-    let mut out = Object::new();
-    out.insert(
-        "kind",
-        Value::String(
-            if status.unlocked {
-                "unlocked"
-            } else {
-                "locked"
-            }
-            .to_owned(),
+    let kind = if status.unlocked {
+        "unlocked"
+    } else {
+        "locked"
+    };
+    let optional = |held: Option<String>| held.map_or(Value::Null, Value::String);
+    Value::Object(Object::from([
+        ("kind", Value::String(kind.to_owned())),
+        ("link", optional(status.link)),
+        ("recovery", optional(status.recovery)),
+        ("fingerprint", Value::String(status.fingerprint)),
+        (
+            "unverified",
+            Value::Array(status.unverified.into_iter().map(unverified).collect()),
         ),
-    );
-    out.insert("link", status.link.map_or(Value::Null, Value::String));
-    out.insert(
-        "recovery",
-        status.recovery.map_or(Value::Null, Value::String),
-    );
-    out.insert("fingerprint", Value::String(status.fingerprint));
-    out.insert(
-        "unverified",
-        Value::Array(status.unverified.into_iter().map(unverified).collect()),
-    );
-    out.insert("request", status.request.map_or(Value::Null, Value::String));
-    Value::Object(out)
+        ("request", optional(status.request)),
+    ]))
 }
 
 fn unverified((user, kind): (String, Unverified)) -> Value {
-    let mut out = Object::new();
-    out.insert("user", Value::String(user));
-    out.insert(
-        "kind",
-        Value::String(
-            match kind {
-                Unverified::Unpinned => "unpinned",
-                Unverified::Changed => "changed",
-            }
-            .to_owned(),
-        ),
-    );
-    Value::Object(out)
+    let kind = match kind {
+        Unverified::Unpinned => "unpinned",
+        Unverified::Changed => "changed",
+    };
+    Value::Object(Object::from([
+        ("user", Value::String(user)),
+        ("kind", Value::String(kind.to_owned())),
+    ]))
 }
 
 fn listed(device: Listed) -> Value {
-    let mut out = Object::new();
-    out.insert("device", Value::String(Hex::encode(&device.device)));
-    out.insert("name", Value::String(device.name));
-    out.insert("current", Value::Boolean(device.current));
-    Value::Object(out)
+    Value::Object(Object::from([
+        ("device", Value::String(Hex::encode(&device.device))),
+        ("name", Value::String(device.name)),
+        ("current", Value::Boolean(device.current)),
+    ]))
 }

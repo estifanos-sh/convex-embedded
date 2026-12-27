@@ -6,7 +6,7 @@ use value::Value;
 
 use crate::broken::{Asked, Broken};
 use crate::calls::{Account, Arrival, Author, CallId, Parks, Ready, Until};
-use crate::handlers::{Done, Parked, Pins, Ran, Runner};
+use crate::handlers::{Done, Input, Parked, Pins, Ran, Runner};
 use crate::open::Open;
 use crate::outbox::Given;
 use crate::runs::{answer_of, unheld, until};
@@ -246,7 +246,9 @@ impl Open {
         let failure = binding::Failure::from(turn.life.refused());
         for parked in waiters {
             let parked = parked.ended(failure.clone());
-            self.handled(turn, |handlers, cx| handlers.refuse(cx, parked));
+            self.handled(turn, |handlers, cx| {
+                handlers.step(cx, Input::Refused(Box::new(parked)))
+            });
         }
     }
 
@@ -287,7 +289,7 @@ impl Open {
             return;
         }
         #[cfg(feature = "counters")]
-        if ran.unvouched && matches!(ran.done, Done::Threw(_)) {
+        if ran.unvouched() && matches!(ran.done, Done::Threw(_)) {
             let durable = turn.out.durable_of(call).map(str::to_owned);
             self.counters.replaced.push((call, durable));
         }
@@ -401,8 +403,7 @@ impl Open {
             if waited {
                 return Handed::Waits;
             }
-            ran.done = Done::Unread(error.unwrap_or(StorageError::Ended));
-            ran.unready = None;
+            ran.ends(Done::Unread(error.unwrap_or(StorageError::Ended)));
             return Handed::Stays;
         }
         match keyless {
@@ -436,7 +437,7 @@ impl Open {
             };
         deployment
             && self.answerable()
-            && !ran.members
+            && !ran.members()
             && !request.internal
             && request.job.is_none()
             && !crate::sealer::Sealer::marked(&request.args)
@@ -463,7 +464,7 @@ impl Open {
             .as_mut()
             .and_then(|handlers| handlers.push(&request.name))
         else {
-            return self.settle(turn, call, answer_of(Ran::unready().done));
+            return self.settle(turn, call, answer_of(Ran::unready().into_parts().done));
         };
         let receipt = request.replay.as_ref().map(crate::hosted::kept);
         let waited = turn.out.waited(call).map(str::to_owned);

@@ -58,15 +58,13 @@ impl Sleepers {
     /// docs/spec/runtime/dispatch.yaml, Asleep
     pub(super) fn take_due(&mut self, now: f64) -> Vec<(u64, u64)> {
         let mut due = Vec::new();
-        loop {
-            match self.by_time.first() {
-                Some((until, _, _)) if until.0 <= now => {}
-                _ => return due,
-            }
-            if let Some((_, run, effect)) = self.by_time.pop_first() {
-                self.by_effect.remove(&(run, effect));
-                due.push((run, effect));
-            }
+        while let Some(&(until, run, effect)) = self.by_time.first()
+            && until.0 <= now
+        {
+            self.by_time.pop_first();
+            self.by_effect.remove(&(run, effect));
+            due.push((run, effect));
         }
+        due
     }
 }

@@ -5,7 +5,7 @@ use binding::{CallRequest, CoreInput, Stand};
 use crate::calls::CallId;
 use crate::client::ClientState;
 use crate::fan::FIRST;
-use crate::handlers::{Done, Ran, Reads, Runner};
+use crate::handlers::{Done, Parts, Reads, Runner};
 use crate::open::Open;
 use crate::turn::Turn;
 use crate::watches::Over;
@@ -76,11 +76,13 @@ impl Open {
                     due.args.clone(),
                 );
                 advanced.settled.pop().and_then(|settled| {
-                    let Ran {
+                    let Parts {
                         done, reads, value, ..
-                    } = settled.ran;
+                    } = settled.ran.into_parts();
                     // docs/spec/queries/watches.yaml, Learned
-                    let reads = reads.or_else(|| (due.over != Over::Learn).then(Reads::empty))?;
+                    let reads = reads
+                        .map(|reads| *reads)
+                        .or_else(|| (due.over != Over::Learn).then(Reads::empty))?;
                     Some((done, value, reads))
                 })
             } else if due.over != Over::Learn && self.calls.refuses(&due.request.stand) {

@@ -1,4 +1,4 @@
-//! docs/spec/runtime/kernel.yaml, Awaited, Recorded: what the section takes and what it answers.
+//! docs/spec/runtime/kernel.yaml, Awaited, Recorded
 
 use binding::WatchChange;
 use storage::StorageError;
@@ -8,8 +8,11 @@ use super::session::{Fault, Requested};
 use super::{Call, Reads, Unready};
 use crate::calls::CallId;
 
-/// docs/spec/runtime/kernel.yaml, Awaited: what moves the runs in flight, taken by
-/// `Handlers::step`.
+/// docs/spec/runtime/kernel.yaml, Awaited
+#[expect(
+    clippy::large_enum_variant,
+    reason = "docs/spec/runtime/kernel.yaml, Awaited"
+)]
 pub(crate) enum Input<'a> {
     Call {
         runner: Runner,
@@ -25,7 +28,7 @@ pub(crate) enum Input<'a> {
     },
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
     Refused(Box<Parked>),
-    /// docs/spec/runtime/kernel.yaml, Awaited: the timers due by now.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     Woke,
 }
 
@@ -43,7 +46,7 @@ pub(crate) struct Advanced {
     pub(crate) commits: Vec<Commit>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Runner {
     Call(CallId),
     Job,
@@ -55,32 +58,31 @@ pub(crate) struct Settled {
     pub(crate) ran: Ran,
 }
 
-/// docs/spec/runtime/kernel.yaml, Recorded: one variant an ending, holding what only it has.
-pub(crate) enum Ran {
+/// docs/spec/runtime/kernel.yaml, Recorded
+pub(crate) struct Ran {
+    pub(crate) done: Done,
+    pub(crate) unready: Option<Unready>,
+    /// docs/spec/fields/sealed.yaml, Quoted
+    pub(crate) opened: bool,
+    pub(crate) after: After,
+}
+
+/// docs/spec/runtime/kernel.yaml, Recorded
+pub(crate) enum After {
     Query {
-        done: Done,
         reads: Box<Reads>,
         /// docs/spec/runtime/kernel.yaml, Validated
         value: Option<Value>,
-        unready: Option<Unready>,
-        /// docs/spec/fields/sealed.yaml, Quoted
-        opened: bool,
     },
     Committed {
-        done: Done,
         commit: Box<Commit>,
         value: Option<Value>,
-        opened: bool,
     },
-    /// A mutation or action that ended with nothing committed.
     Ended {
-        done: Done,
-        unready: Option<Unready>,
         /// docs/spec/runtime/kernel.yaml, Decided
         members: bool,
         /// docs/spec/mutations/online.yaml, Crossed
         unvouched: bool,
-        opened: bool,
     },
 }
 
@@ -108,8 +110,11 @@ pub(crate) struct Commit {
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded
+#[expect(
+    clippy::large_enum_variant,
+    reason = "docs/spec/runtime/kernel.yaml, Recorded"
+)]
 pub(crate) enum Wrote {
-    /// An action's own schedule, cancel or storage effect.
     Effect,
     Run {
         pushed: Option<String>,

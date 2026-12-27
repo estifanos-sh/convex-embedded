@@ -341,7 +341,7 @@ impl Open {
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
     pub(crate) fn unplaced(&mut self, turn: &mut Turn<'_>) {
-        let answer = crate::runs::answer_of(crate::handlers::Ran::unready().done);
+        let answer = crate::runs::answer_of(crate::handlers::Ran::unready().into_parts().done);
         let forwarded = self.hosted.unjoin();
         self.refuse_unsent(turn, &forwarded, &answer);
         self.place();

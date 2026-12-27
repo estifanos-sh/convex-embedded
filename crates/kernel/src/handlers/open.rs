@@ -4,12 +4,18 @@ use value::{Domain, Value};
 
 use super::session::{Document, Fault, Session, fault, page_fault};
 use super::state::Buffer;
-use crate::sealer::{Inputs, marked};
+use crate::sealer::{Inputs, Unsealed, marked};
+
+/// docs/spec/fields/sealed.yaml, Opened
+struct Handed {
+    read: Inputs,
+    sealed: bool,
+}
 
 impl Session<'_, '_> {
     /// docs/spec/fields/sealed.yaml, Opened
     pub(super) fn place(&mut self, table: &str, rows: &Buffer) -> Result<(), Fault> {
-        if !self.state.mutation || !self.env.sealer.sealing() {
+        if !self.writing() || !self.env.sealer.sealing() {
             return Ok(());
         }
         let mut index = Vec::new();
@@ -29,7 +35,7 @@ impl Session<'_, '_> {
     /// docs/spec/fields/sealed.yaml, Opened
     #[inline(never)]
     pub(super) fn open(&mut self, argument: &Value) -> Result<Value, Fault> {
-        if !self.state.mutation {
+        if !self.writing() {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 "ctx.open computes over sealed values in a mutation alone",
@@ -39,77 +45,65 @@ impl Session<'_, '_> {
             .get("inputs")
             .and_then(Value::as_array)
             .ok_or_else(|| fault("EMBEDDED_INVALID_ARGUMENT", &value::Reach::open("")))?;
-        let mut reads = Vec::new();
-        let (mut argued, mut enveloped) = (Vec::new(), false);
-        let mut opened = Vec::with_capacity(inputs.len());
-        let mut sealed = false;
-        for input in inputs {
-            let Value::Bytes(envelope) = input else {
-                opened.push(input.clone());
-                continue;
-            };
-            // docs/spec/fields/sealed.yaml, Call, Opened
-            if let Some(n) = marked(envelope)
-                && let Some((plain, read)) = self.state.kept.computed(n)
-            {
-                let plain = plain.clone();
-                reads.extend_from_slice(&read.reads);
-                argued.extend_from_slice(&read.argued);
-                enveloped |= read.enveloped;
-                let keyless = match self.state.kept.argument(n) {
-                    Some(argument) => self.env.sealer.keyless_argument(self.env.store, argument),
-                    None => Ok(false),
-                };
-                match keyless {
-                    Ok(keyless) => sealed |= !keyless,
-                    Err(unsealed) => {
-                        if let Some(unready) = unsealed.unready {
-                            self.state.waits(unready);
-                        }
-                        return Err(unsealed.failure);
-                    }
+        let mut handed = Handed {
+            read: Inputs {
+                reads: Vec::new(),
+                argued: Vec::new(),
+                enveloped: false,
+            },
+            sealed: false,
+        };
+        let opened = inputs
+            .iter()
+            .map(|input| self.input(input, &mut handed))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|unsealed| {
+                if let Some(unready) = unsealed.unready {
+                    self.state.waits(unready);
                 }
-                opened.push(plain);
-                continue;
-            }
-            sealed = true;
-            enveloped = true;
-            let digest = Domain::VALUE.hash(envelope);
-            if !self.state.kept.unread(&digest) {
-                reads.push(digest);
-            }
-            let Some(place) = self.state.kept.placed(envelope).cloned() else {
-                opened.push(input.clone());
-                continue;
-            };
-            match self
-                .env
-                .sealer
-                .open_placed(self.env.store, &place, envelope)
-            {
-                Ok(plain) => opened.push(plain),
-                Err(unsealed) => {
-                    if let Some(unready) = unsealed.unready {
-                        self.state.waits(unready);
-                    }
-                    return Err(unsealed.failure);
-                }
-            }
-        }
-        if sealed {
-            self.state.kept.read(Inputs {
-                reads,
-                argued,
-                enveloped,
-            });
+                unsealed.failure
+            })?;
+        if handed.sealed {
+            self.state.kept.read(handed.read);
         } else {
             self.state.kept.bare();
         }
         // docs/spec/fields/sealed.yaml, Opened
         let mut answer = value::Object::new();
         answer.insert("opened", Value::Array(opened));
-        answer.insert("sealed", Value::Boolean(sealed));
+        answer.insert("sealed", Value::Boolean(handed.sealed));
         Ok(Value::Object(answer))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call, Opened
+    fn input(&mut self, input: &Value, handed: &mut Handed) -> Result<Value, Unsealed> {
+        let Value::Bytes(envelope) = input else {
+            return Ok(input.clone());
+        };
+        let kept = &self.state.kept;
+        if let Some(n) = marked(envelope)
+            && let Some((plain, read)) = kept.computed(n)
+        {
+            handed.read.reads.extend_from_slice(&read.reads);
+            handed.read.argued.extend_from_slice(&read.argued);
+            handed.read.enveloped |= read.enveloped;
+            let keyless = match kept.argument(n) {
+                Some(argument) => self.env.sealer.keyless_argument(self.env.store, argument)?,
+                None => false,
+            };
+            handed.sealed |= !keyless;
+            return Ok(plain.clone());
+        }
+        handed.sealed = true;
+        handed.read.enveloped = true;
+        let digest = Domain::VALUE.hash(envelope);
+        if !kept.unread(&digest) {
+            handed.read.reads.push(digest);
+        }
+        let Some(place) = kept.placed(envelope) else {
+            return Ok(input.clone());
+        };
+        self.env.sealer.open_placed(self.env.store, place, envelope)
     }
 
     /// docs/spec/fields/sealed.yaml, Opened

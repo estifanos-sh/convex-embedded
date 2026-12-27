@@ -3,10 +3,10 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::collections::hash_map::Entry;
+use std::mem;
 use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use storage::push::{Call, Checkpoint, File};
 use storage::{ColValue, RunMerged, StorageError};
 use value::{Large, Limits, Minted, Value};
@@ -17,6 +17,16 @@ pub(crate) const JOBS: &str = "_scheduled_functions";
 pub(crate) const FILES: &str = "_storage";
 /// docs/spec/runtime/meta.yaml, Nested
 const ARGS: &str = "_scheduled_functions/args";
+/// docs/spec/runtime/meta.yaml, Nested
+const MODULES: &str = "_modules";
+/// docs/spec/runtime/meta.yaml, Nested
+const SCHEDULED: &str = "_modules/scheduled";
+/// docs/spec/runtime/dispatch.yaml, Foreseen
+const COMPONENT: &str = "_component/";
+/// docs/spec/runtime/dispatch.yaml, Foreseen
+const LINEAGES: &str = "_component/embedded/fields:lineages";
+/// docs/spec/runtime/dispatch.yaml, Foreseen
+const NAMED: &str = "_component/embedded/fields:named";
 
 /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/files/storage.yaml, Counted
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,6 +60,173 @@ pub(crate) const METRICS: [Metric; COUNT] = [
     Metric::FilesRead,
     Metric::FileReadBytes,
 ];
+
+const HELP: &str = ". Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.";
+
+/// docs/spec/runtime/dispatch.yaml, Metered
+const TABLE: [(&str, usize, &str, &str, &str); COUNT] = [
+    (
+        "documentsRead",
+        Limits::DOCUMENTS_READ,
+        "Too many documents read in a single function execution",
+        "",
+        HELP,
+    ),
+    (
+        "bytesRead",
+        Limits::BYTES_READ,
+        "Too many bytes read in a single function execution",
+        " bytes",
+        HELP,
+    ),
+    (
+        "databaseQueries",
+        Limits::INDEX_RANGES,
+        "Too many reads in a single function execution",
+        "",
+        HELP,
+    ),
+    (
+        "documentsWritten",
+        Limits::DOCUMENTS_WRITTEN,
+        "Too many writes in a single function execution",
+        "",
+        "",
+    ),
+    (
+        "bytesWritten",
+        Limits::BYTES_WRITTEN,
+        "Too many bytes written in a single function execution",
+        "",
+        "",
+    ),
+    (
+        "functionsScheduled",
+        Limits::FUNCTIONS_SCHEDULED,
+        "Too many functions scheduled by this mutation",
+        "",
+        "",
+    ),
+    (
+        "scheduledFunctionArgsBytes",
+        Limits::SCHEDULED_ARGUMENT_BYTES,
+        "Too large total size of the arguments of scheduled functions from this mutation",
+        " bytes",
+        "",
+    ),
+    (
+        "filesWritten",
+        Limits::FILES_WRITTEN,
+        "Too many files stored by this mutation",
+        "",
+        "",
+    ),
+    (
+        "fileWriteBytes",
+        Limits::FILE_WRITE_BYTES,
+        "Too large total size of the files stored by this mutation",
+        " bytes",
+        "",
+    ),
+    (
+        "filesRead",
+        Limits::FILES_READ,
+        "Too many files read by this mutation",
+        "",
+        "",
+    ),
+    (
+        "fileReadBytes",
+        Limits::FILE_READ_BYTES,
+        "Too large total size of the files read by this mutation",
+        " bytes",
+        "",
+    ),
+];
+
+impl Metric {
+    const fn at(self) -> usize {
+        self as usize
+    }
+
+    const fn limit(self) -> u64 {
+        TABLE[self.at()].1 as u64
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    pub(crate) const fn name(self) -> &'static str {
+        TABLE[self.at()].0
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    pub(crate) fn named(message: &str) -> Option<Self> {
+        METRICS
+            .into_iter()
+            .find(|metric| message.contains(&metric.text(metric.limit())))
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    fn text(self, limit: u64) -> String {
+        let (_, _, said, unit, help) = TABLE[self.at()];
+        let shown = if self == Self::BytesWritten {
+            bytes(limit)
+        } else {
+            limit.to_string()
+        };
+        format!("{said} (limit: {shown}{unit}){help}")
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Metered
+fn bytes(count: u64) -> String {
+    const UNITS: [(u64, &str); 6] = [
+        (1 << 30, "GiB"),
+        (1_000_000_000, "GB"),
+        (1 << 20, "MiB"),
+        (1_000_000, "MB"),
+        (1 << 10, "KiB"),
+        (1_000, "KB"),
+    ];
+    let whole = |&(unit, name): &(u64, &str)| {
+        (count >= unit && (count * 10).is_multiple_of(unit)).then(|| {
+            let tenths = count * 10 / unit % 10;
+            if count.is_multiple_of(unit) {
+                format!("{} {name}", count / unit)
+            } else {
+                format!("{}.{tenths} {name}", count / unit)
+            }
+        })
+    };
+    let shown = UNITS.iter().filter(|_| count > 0).find_map(whole);
+    shown.unwrap_or_else(|| format!("{count} bytes"))
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn refuse(metric: Metric, limit: u64) -> StorageError {
+    StorageError::Exceeded(metric.text(limit))
+}
+
+/// docs/spec/runtime/dispatch.yaml, Metered
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn too_large(name: &str, bytes: usize) -> StorageError {
+    StorageError::Exceeded(arguments_text(name, bytes))
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn arguments_text(name: &str, bytes: usize) -> String {
+    format!(
+        "Arguments for {} are too large (actual: {}, limit: {})",
+        super::registry::path(name).concat(),
+        Large::format(bytes),
+        Large::format(Limits::FUNCTION_ARGUMENT_BYTES)
+    )
+}
 
 /// docs/spec/sync/keys.yaml, Paged
 #[derive(Clone, Copy)]
@@ -102,164 +279,6 @@ impl Appended {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-const COMPONENT: &str = "_component/";
-
-/// docs/spec/runtime/meta.yaml, Nested
-const MODULES: &str = "_modules";
-
-/// docs/spec/runtime/meta.yaml, Nested
-const SCHEDULED: &str = "_modules/scheduled";
-
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-const LINEAGES: &str = "_component/embedded/fields:lineages";
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-const NAMED: &str = "_component/embedded/fields:named";
-
-const OVER_LIMIT_HELP: &str = "Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.";
-
-impl Metric {
-    const fn at(self) -> usize {
-        self as usize
-    }
-
-    const fn limit(self) -> u64 {
-        (match self {
-            Self::DocumentsRead => Limits::DOCUMENTS_READ,
-            Self::BytesRead => Limits::BYTES_READ,
-            Self::DatabaseQueries => Limits::INDEX_RANGES,
-            Self::DocumentsWritten => Limits::DOCUMENTS_WRITTEN,
-            Self::BytesWritten => Limits::BYTES_WRITTEN,
-            Self::FunctionsScheduled => Limits::FUNCTIONS_SCHEDULED,
-            Self::ScheduledFunctionArgsBytes => Limits::SCHEDULED_ARGUMENT_BYTES,
-            Self::FilesWritten => Limits::FILES_WRITTEN,
-            Self::FileWriteBytes => Limits::FILE_WRITE_BYTES,
-            Self::FilesRead => Limits::FILES_READ,
-            Self::FileReadBytes => Limits::FILE_READ_BYTES,
-        }) as u64
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::DocumentsRead => "documentsRead",
-            Self::BytesRead => "bytesRead",
-            Self::DatabaseQueries => "databaseQueries",
-            Self::DocumentsWritten => "documentsWritten",
-            Self::BytesWritten => "bytesWritten",
-            Self::FunctionsScheduled => "functionsScheduled",
-            Self::ScheduledFunctionArgsBytes => "scheduledFunctionArgsBytes",
-            Self::FilesWritten => "filesWritten",
-            Self::FileWriteBytes => "fileWriteBytes",
-            Self::FilesRead => "filesRead",
-            Self::FileReadBytes => "fileReadBytes",
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) fn named(message: &str) -> Option<Self> {
-        METRICS
-            .into_iter()
-            .find(|metric| message.contains(&metric.text(metric.limit())))
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    fn text(self, limit: u64) -> String {
-        match self {
-            Self::DocumentsRead => {
-                format!(
-                    "Too many documents read in a single function execution (limit: {limit}). {OVER_LIMIT_HELP}"
-                )
-            }
-            Self::DatabaseQueries => {
-                format!(
-                    "Too many reads in a single function execution (limit: {limit}). {OVER_LIMIT_HELP}"
-                )
-            }
-            Self::BytesRead => format!(
-                "Too many bytes read in a single function execution (limit: {limit} bytes). {OVER_LIMIT_HELP}"
-            ),
-            Self::DocumentsWritten => {
-                format!("Too many writes in a single function execution (limit: {limit})")
-            }
-            Self::BytesWritten => format!(
-                "Too many bytes written in a single function execution (limit: {})",
-                bytes(limit)
-            ),
-            Self::FunctionsScheduled => {
-                format!("Too many functions scheduled by this mutation (limit: {limit})")
-            }
-            Self::ScheduledFunctionArgsBytes => format!(
-                "Too large total size of the arguments of scheduled functions from this mutation (limit: {limit} bytes)"
-            ),
-            Self::FilesWritten => {
-                format!("Too many files stored by this mutation (limit: {limit})")
-            }
-            Self::FileWriteBytes => format!(
-                "Too large total size of the files stored by this mutation (limit: {limit} bytes)"
-            ),
-            Self::FilesRead => format!("Too many files read by this mutation (limit: {limit})"),
-            Self::FileReadBytes => format!(
-                "Too large total size of the files read by this mutation (limit: {limit} bytes)"
-            ),
-        }
-    }
-}
-
-/// docs/spec/runtime/dispatch.yaml, Metered
-fn bytes(count: u64) -> String {
-    const UNITS: [(u64, &str); 6] = [
-        (1 << 30, "GiB"),
-        (1_000_000_000, "GB"),
-        (1 << 20, "MiB"),
-        (1_000_000, "MB"),
-        (1 << 10, "KiB"),
-        (1_000, "KB"),
-    ];
-    if count == 0 {
-        return "0 bytes".to_owned();
-    }
-    for (unit, name) in UNITS {
-        if count < unit {
-            continue;
-        }
-        if count.is_multiple_of(unit) {
-            return format!("{} {name}", count / unit);
-        }
-        if (count * 10).is_multiple_of(unit) {
-            return format!("{}.{} {name}", count / unit, (count * 10 / unit) % 10);
-        }
-    }
-    format!("{count} bytes")
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn refuse(metric: Metric, limit: u64) -> StorageError {
-    StorageError::Exceeded(metric.text(limit))
-}
-
-/// docs/spec/runtime/dispatch.yaml, Metered
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn too_large(name: &str, bytes: usize) -> StorageError {
-    StorageError::Exceeded(arguments_text(name, bytes))
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn arguments_text(name: &str, bytes: usize) -> String {
-    format!(
-        "Arguments for {} are too large (actual: {}, limit: {})",
-        super::registry::path(name).concat(),
-        Large::format(bytes),
-        Large::format(Limits::FUNCTION_ARGUMENT_BYTES)
-    )
-}
-
 const fn field(name: &str, value: usize) -> usize {
     name.len() + 1 + value
 }
@@ -270,15 +289,9 @@ const fn string(len: usize) -> usize {
 
 /// docs/spec/runtime/limits/transactions.yaml, Carried
 fn framed(frame: &[Call], depth: usize) -> usize {
-    field(
-        "frame",
-        2 + frame
-            .get(depth..)
-            .unwrap_or_default()
-            .iter()
-            .map(|call| 3 + field("function", string(call.function.len())) + field("index", 9))
-            .sum::<usize>(),
-    )
+    let calls = frame.get(depth..).unwrap_or_default().iter();
+    let call = |call: &Call| 3 + field("function", string(call.function.len())) + field("index", 9);
+    field("frame", 2 + calls.map(call).sum::<usize>())
 }
 
 /// docs/spec/runtime/limits/transactions.yaml, Carried
@@ -330,7 +343,7 @@ impl Default for Interval {
 
 impl PartialEq for End {
     fn eq(&self, other: &Self) -> bool {
-        self.order(other) == Ordering::Equal
+        self.cmp(other) == Ordering::Equal
     }
 }
 
@@ -344,7 +357,13 @@ impl PartialOrd for End {
 
 impl Ord for End {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.order(other)
+        let parts = self.key.iter().zip(&other.key).map(|(a, b)| a.compare(b));
+        let mut differing = parts.filter(|part| part.is_ne());
+        let shared = self.key.len().min(other.key.len());
+        let side = |end: &Self| end.side * i8::from(end.key.len() == shared);
+        differing
+            .next()
+            .unwrap_or_else(|| side(self).cmp(&side(other)))
     }
 }
 
@@ -358,30 +377,112 @@ impl End {
         side: 1,
     };
 
-    fn order(&self, other: &Self) -> Ordering {
-        for (a, b) in self.key.iter().zip(&other.key) {
-            let ordered = a.compare(b);
-            if ordered != Ordering::Equal {
-                return ordered;
+    /// docs/spec/runtime/dispatch.yaml, Ends
+    pub(crate) fn follows(&self, key: &[ColValue]) -> bool {
+        let parts = self.key.iter().enumerate();
+        parts
+            .map(|(at, part)| part.compare(key.get(at).unwrap_or(&ColValue::Undefined)))
+            .find(|part| part.is_ne())
+            .map_or(self.side > 0, Ordering::is_gt)
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Ends
+type Spans = BTreeMap<End, End>;
+
+/// docs/spec/runtime/dispatch.yaml, Ends
+fn joined(spans: &mut Spans, interval: &Interval) -> usize {
+    let (mut lower, mut upper) = (interval.lower.clone(), interval.upper.clone());
+    let start = spans
+        .range(..=&lower)
+        .next_back()
+        .filter(|(_, ends)| **ends >= lower)
+        .map_or(&lower, |(at, _)| at)
+        .clone();
+    let mut merged = 0;
+    while let Some(at) = (spans.range(&start..).next())
+        .map(|(at, _)| at)
+        .filter(|at| **at <= interval.upper)
+        .cloned()
+    {
+        upper = spans
+            .remove(&at)
+            .map_or_else(|| upper.clone(), |ends| ends.max(upper.clone()));
+        lower = lower.min(at);
+        merged += 1;
+    }
+    spans.insert(lower, upper);
+    merged
+}
+
+type Named<V> = hashbrown::HashMap<String, V, FxBuildHasher>;
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Proves {
+    Whole,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    Unmet,
+    Nothing,
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+enum Met {
+    Free(FxHashSet<String>),
+    Written,
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+type Alone<'a> = &'a mut dyn FnMut((&str, &str), Option<&ColValue>) -> Result<bool, StorageError>;
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+#[derive(Clone, Default)]
+pub(crate) struct Walked(Named<Named<Spans>>);
+
+impl Walked {
+    fn spans(&mut self, table: &str, index: &str) -> &mut Spans {
+        self.0
+            .entry_ref(table)
+            .or_default()
+            .entry_ref(index)
+            .or_default()
+    }
+
+    fn each(&self) -> impl Iterator<Item = ((&str, &str), &Spans)> {
+        self.0.iter().flat_map(|(table, indexes)| {
+            let named = indexes.iter();
+            named.map(move |(index, spans)| ((table.as_str(), index.as_str()), spans))
+        })
+    }
+
+    pub(crate) fn join(&mut self, other: Self) {
+        for (table, indexes) in other.0 {
+            for (index, spans) in indexes {
+                let held = self.spans(&table, &index);
+                for (lower, upper) in spans {
+                    joined(held, &Interval { lower, upper });
+                }
             }
-        }
-        match self.key.len().cmp(&other.key.len()) {
-            Ordering::Less => self.side.cmp(&0),
-            Ordering::Greater => 0.cmp(&other.side),
-            Ordering::Equal => self.side.cmp(&other.side),
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Ends
-    pub(crate) fn follows(&self, key: &[ColValue]) -> bool {
-        for (at, part) in self.key.iter().enumerate() {
-            let held = key.get(at).unwrap_or(&ColValue::Undefined);
-            match part.compare(held) {
-                Ordering::Equal => {}
-                compared => return compared == Ordering::Greater,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    pub(crate) fn within(&self, base: &Self, alone: Alone<'_>) -> Result<bool, StorageError> {
+        let walked = self.each().flat_map(|(at, spans)| {
+            let base = base.0.get(at.0).and_then(|indexes| indexes.get(at.1));
+            spans.iter().map(move |span| (at, base, span))
+        });
+        for (at, base, (lower, upper)) in walked {
+            let covered = base
+                .and_then(|base| base.range(..=lower).next_back())
+                .is_some_and(|(_, ends)| ends >= upper);
+            let first = lower.key.first();
+            let first = first.filter(|first| upper.key.first() == Some(first));
+            if !covered && !alone(at, first)? {
+                return Ok(false);
             }
         }
-        self.side > 0
+        Ok(true)
     }
 }
 
@@ -395,23 +496,47 @@ pub(crate) struct Room {
 /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
-    written: [u64; 6],
+    used: [u64; COUNT],
+    replay: Depth,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
+#[derive(Clone, Copy, Default)]
+struct Depth {
     unseated: bool,
+    opened: usize,
+    births: usize,
+    prefixed: usize,
     holds: usize,
     credits: usize,
-    born: usize,
     sittings: usize,
     placed: usize,
-    blocks: usize,
+    callers: usize,
 }
+
+/// docs/spec/runtime/dispatch.yaml, Foreseen
+pub(crate) struct Reference {
+    pub(crate) id: String,
+    pub(crate) moved: bool,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Foreseen
+#[derive(Clone, Copy)]
+pub(crate) struct Held {
+    pub(crate) epoch: bool,
+    pub(crate) answered: bool,
+}
+
+type Row = (String, String);
+
+/// docs/spec/fields/log.yaml, Born
+pub(crate) type Born = FxHashMap<Row, usize>;
 
 /// docs/spec/fields/log.yaml, Hold, Snapshot
 #[derive(Clone, Copy)]
-enum Settles {
-    /// docs/spec/fields/log.yaml, Hold
-    Pure(usize),
-    /// docs/spec/fields/log.yaml, Snapshot
-    Read(usize),
+struct Settles {
+    row: usize,
+    read: bool,
 }
 
 /// docs/spec/fields/log.yaml, Snapshot
@@ -421,24 +546,15 @@ enum Settled {
     Written,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-pub(crate) struct Credit {
-    row: (String, String),
+/// docs/spec/fields/log.yaml, Snapshot
+struct Credit {
+    row: Row,
     hold: Option<(usize, Settles)>,
-}
-
-/// docs/spec/fields/log.yaml, Hold
-#[derive(Default, Clone, Copy)]
-enum Record {
-    #[default]
-    Pure,
-    Mixed,
 }
 
 /// docs/spec/fields/log.yaml, Born
 struct Hold {
-    table: String,
-    id: String,
+    row: Row,
     field: Arc<str>,
     once: bool,
     woke: bool,
@@ -477,13 +593,19 @@ const _: () = assert!(
         <= Limits::DOCUMENT_BYTES - Limits::COMPONENT_ROW_BYTES
 );
 
+/// docs/spec/fields/log.yaml, Snapshot
+const fn row_read(bytes: usize) -> [(Metric, usize); 2] {
+    [
+        (Metric::DocumentsRead, (bytes > 0) as usize),
+        (Metric::BytesRead, bytes),
+    ]
+}
+
 impl Hold {
     /// docs/spec/fields/log.yaml, Snapshot
     fn row(&self) -> usize {
-        match self.settles {
-            Some(Settles::Read(row)) => usize::from(!self.born) * row,
-            Some(Settles::Pure(_)) | None => 0,
-        }
+        let read = self.settles.filter(|settles| settles.read);
+        read.map_or_default(|settles| usize::from(!self.born) * settles.row)
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Replay
@@ -522,61 +644,12 @@ impl Hold {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-type Seats = FxHashMap<String, FxHashMap<String, (usize, bool)>>;
-
-type Rows = FxHashMap<String, FxHashSet<String>>;
-/// docs/spec/fields/log.yaml, Born; docs/spec/runtime/dispatch.yaml, Foreseen
-pub(crate) type Born = FxHashMap<(String, String), usize>;
-
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-#[derive(Default)]
-struct Frame {
-    held: Rows,
-    wrote: Rows,
-    named: FxHashSet<String>,
-    unnamed: FxHashSet<String>,
-    /// docs/spec/runtime/dispatch.yaml, Foreseen
-    pass_rows: usize,
-    pass_bytes: usize,
-}
-
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-type Added = [usize; 3];
-
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-type Reach<'a> = dyn FnMut(&mut FxHashSet<String>, &mut Added) -> Result<(), StorageError> + 'a;
-
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-#[derive(Default)]
-struct Written {
-    fields: FxHashSet<Arc<str>>,
-    held: usize,
-}
-
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-type Seen = FxHashMap<String, FxHashMap<String, Written>>;
-
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-fn prefix(id: &str) -> u64 {
-    match Minted::decode(id)
-        .as_ref()
-        .map(|minted| minted.bits.as_chunks::<8>().0)
-    {
-        Some(&[prefix, _]) => u64::from_be_bytes(prefix),
-        _ => 0,
-    }
-}
-
-/// docs/spec/fields/lineage.yaml, Filed
 fn counted(id: &str) -> Option<(u64, u64)> {
-    match Minted::decode(id)
-        .as_ref()
-        .map(|minted| minted.bits.as_chunks::<8>().0)
-    {
-        Some(&[prefix, counter]) => Some((u64::from_be_bytes(prefix), u64::from_be_bytes(counter))),
-        _ => None,
-    }
+    let minted = Minted::decode(id)?;
+    let &[prefix, counter] = minted.bits.as_chunks::<8>().0 else {
+        return None;
+    };
+    Some((u64::from_be_bytes(prefix), u64::from_be_bytes(counter)))
 }
 
 /// docs/spec/fields/lineage.yaml, Filed
@@ -598,53 +671,51 @@ struct Opened {
     cost: [(Metric, usize); 5],
 }
 
-/// docs/spec/runtime/meta.yaml, Nested
-fn module(name: &str) -> &str {
-    name.split_once(':').map_or(name, |(module, _)| module)
+/// docs/spec/runtime/dispatch.yaml, Foreseen
+#[derive(Default)]
+struct Frame {
+    named: FxHashSet<String>,
+    unnamed: FxHashSet<String>,
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
+    pass: (usize, usize),
 }
 
 /// docs/spec/runtime/dispatch.yaml, Foreseen
-fn slot<'a, V: Default>(
-    map: &'a mut FxHashMap<String, V>,
-    key: &str,
-) -> Result<&'a mut V, StorageError> {
-    if !map.contains_key(key) {
-        map.insert(key.to_owned(), V::default());
-    }
-    map.get_mut(key).ok_or_else(missing)
+#[derive(Default)]
+struct Written {
+    fields: FxHashSet<Arc<str>>,
+    held: usize,
 }
 
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn missing() -> StorageError {
-    StorageError::Invariant("a meter entry made a moment ago is gone".to_owned())
-}
+/// docs/spec/runtime/dispatch.yaml, Foreseen
+type Seats = FxHashMap<String, FxHashMap<String, (usize, bool)>>;
 
 /// docs/spec/mutations/nested.yaml, Seated
 #[derive(Default)]
 struct Replay {
     /// docs/spec/runtime/dispatch.yaml, Foreseen
-    prefixes: FxHashMap<u64, usize>,
+    prefixes: FxHashSet<u64>,
     /// docs/spec/fields/lineage.yaml, Filed
     tails: FxHashMap<(String, u64), Tail>,
-    /// docs/spec/fields/lineage.yaml, Filed; docs/spec/runtime/dispatch.yaml, Foreseen
-    blocks: Vec<Opened>,
+    opened: Vec<Opened>,
     /// docs/spec/fields/log.yaml, Born
     born: Born,
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
+    births: Vec<Row>,
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
+    prefixed: Vec<u64>,
     /// docs/spec/sync/keys.yaml, Borne
     sittings: Vec<crate::sealer::Seat>,
     /// docs/spec/fields/log.yaml, Hold
-    fenced: FxHashSet<(String, String)>,
+    fenced: FxHashSet<Row>,
     /// docs/spec/fields/log.yaml, Snapshot
-    settled: FxHashMap<(String, String), Settled>,
+    settled: FxHashMap<Row, Settled>,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     credits: Vec<Credit>,
     /// docs/spec/fields/log.yaml, Hold
-    record: Record,
-    fields: Seen,
+    mixed: bool,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
-    rows: usize,
+    written: FxHashMap<Row, Written>,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     bound: FxHashSet<String>,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -656,475 +727,239 @@ struct Replay {
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     seats: Seats,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
-    frames: Vec<Frame>,
+    frame: Frame,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
-    answering: Option<Frame>,
+    callers: Vec<Frame>,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Metered
+fn add(totals: &mut [u64; COUNT], cost: &[(Metric, usize)]) {
+    for &(metric, added) in cost {
+        let total = &mut totals[metric.at()];
+        *total = total.saturating_add(added as u64);
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Foreseen
-pub(crate) struct Reference {
-    pub(crate) id: String,
-    pub(crate) moved: bool,
-}
-
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-#[derive(Clone, Copy)]
-pub(crate) struct Held {
-    pub(crate) epoch: bool,
-    pub(crate) answered: bool,
-}
-
-/// docs/spec/runtime/limits/transactions.yaml, Query; docs/spec/runtime/limits/transactions.yaml, Replay
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the meter held its replay inline as an Option; a box adds an allocation to every replicated run"
-)]
-enum Mode {
-    Plain,
-    Page,
-    Replay(Replay),
-}
-
-impl Mode {
-    const fn replay(&self) -> Option<&Replay> {
-        match self {
-            Self::Replay(replay) => Some(replay),
-            Self::Plain | Self::Page => None,
-        }
-    }
-
-    const fn replay_mut(&mut self) -> Option<&mut Replay> {
-        match self {
-            Self::Replay(replay) => Some(replay),
-            Self::Plain | Self::Page => None,
-        }
+fn take(totals: &mut [u64; COUNT], cost: &[(Metric, usize)]) {
+    for &(metric, taken) in cost {
+        let total = &mut totals[metric.at()];
+        *total = total.saturating_sub(taken as u64);
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Ends
-fn joined(spans: &mut BTreeMap<End, End>, interval: &Interval) -> i64 {
-    let mut lower = interval.lower.clone();
-    let mut upper = interval.upper.clone();
-    let start = match spans.range(..=&lower).next_back() {
-        Some((at, ends)) if ends.order(&lower) != Ordering::Less => at.clone(),
-        _ => lower.clone(),
-    };
-    let absorbed: Vec<End> = spans
-        .range(&start..)
-        .take_while(|(at, _)| at.order(&upper) != Ordering::Greater)
-        .map(|(at, _)| at.clone())
-        .collect();
-    let merged = i64::try_from(absorbed.len()).unwrap_or(i64::MAX);
-    for at in absorbed {
-        if let Some(ends) = spans.remove(&at)
-            && ends.order(&upper) == Ordering::Greater
-        {
-            upper = ends;
-        }
-        if at.order(&lower) == Ordering::Less {
-            lower = at;
-        }
-    }
-    spans.insert(lower, upper);
-    merged
-}
-
-/// docs/spec/queries/watches.yaml, Rebuilt
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Proves {
-    Whole,
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    Unmet,
-    Nothing,
-}
-
-/// docs/spec/queries/watches.yaml, Rebuilt
-enum Met {
-    Free(FxHashSet<String>),
-    Written,
-}
-
-/// docs/spec/queries/watches.yaml, Rebuilt
-type Alone<'a> = &'a mut dyn FnMut((&str, &str), Option<&ColValue>) -> Result<bool, StorageError>;
-
-/// docs/spec/queries/watches.yaml, Rebuilt
-#[derive(Clone, Default)]
-pub(crate) struct Walked(FxHashMap<String, FxHashMap<String, BTreeMap<End, End>>>);
-
-impl Walked {
-    pub(crate) fn join(&mut self, other: Self) {
-        for (table, indexes) in other.0 {
-            let held = self.0.entry(table).or_default();
-            for (index, spans) in indexes {
-                let held = held.entry(index).or_default();
-                for (lower, upper) in spans {
-                    joined(held, &Interval { lower, upper });
-                }
-            }
-        }
-    }
-
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(crate) fn within(&self, base: &Self, alone: Alone<'_>) -> Result<bool, StorageError> {
-        for (table, indexes) in &self.0 {
-            for (index, spans) in indexes {
-                let base = (base.0.get(table)).and_then(|base| base.get(index));
-                for (lower, upper) in spans {
-                    let covered = base
-                        .and_then(|base| base.range(..=lower).next_back())
-                        .is_some_and(|(_, ends)| ends >= upper);
-                    let first = lower
-                        .key
-                        .first()
-                        .filter(|first| upper.key.first() == Some(first));
-                    if !covered && !alone((table, index), first)? {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        Ok(true)
+/// docs/spec/runtime/limits/transactions.yaml, Guarded
+const fn reserved(context: usize) -> usize {
+    if context == 0 {
+        Limits::CALL_INDEX_RANGES
+    } else {
+        context
     }
 }
 
-pub(crate) struct Meter {
+/// docs/spec/runtime/dispatch.yaml, Metered
+struct Tally {
     /// docs/spec/runtime/meta.yaml, Nested
     used: [u64; COUNT],
     handed: [u64; COUNT],
     limits: [u64; COUNT],
     limited: bool,
-    points: FxHashMap<String, FxHashSet<String>>,
-    spans: FxHashMap<String, FxHashMap<String, BTreeMap<End, End>>>,
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    walked: Walked,
-    proved: Walked,
-    met: Met,
-    mode: Mode,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     predicted: [u64; COUNT],
-    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
-    paged: [u64; 2],
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     loaded: FxHashSet<String>,
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
     fields: usize,
 }
 
-impl Meter {
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) fn new(limited: bool) -> Self {
-        let mut limits = [u64::MAX; COUNT];
-        if limited {
-            for metric in METRICS {
-                limits[metric.at()] = metric.limit();
-            }
-        }
+impl Tally {
+    fn new(limited: bool) -> Self {
+        let limits = if limited {
+            METRICS.map(Metric::limit)
+        } else {
+            [u64::MAX; COUNT]
+        };
         Self {
             used: [0; COUNT],
             handed: [u64::MAX; COUNT],
             limits,
             limited,
-            points: FxHashMap::default(),
-            spans: FxHashMap::default(),
-            walked: Walked::default(),
-            proved: Walked::default(),
-            met: Met::Free(FxHashSet::default()),
-            mode: Mode::Plain,
             predicted: [0; COUNT],
-            paged: [0; 2],
             loaded: FxHashSet::default(),
             fields: 0,
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
-    pub(crate) fn pages(&mut self) {
-        for (metric, overhead) in [
-            (Metric::DocumentsRead, Limits::PAGE_DOCUMENTS_READ),
-            (Metric::BytesRead, Limits::PAGE_BYTES_READ),
-            (Metric::DatabaseQueries, Limits::PAGE_INDEX_RANGES),
-        ] {
-            self.predicted[metric.at()] = overhead as u64;
-        }
-        self.mode = Mode::Page;
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Nested
+    fn charge(&mut self, cost: &[(Metric, usize)]) -> Result<(), StorageError> {
+        add(&mut self.used, cost);
+        self.check(cost, &self.handed)
     }
 
-    /// docs/spec/runtime/limits/transactions.yaml, Replay, Component, Guarded; docs/spec/mutations/replay.yaml, Held
-    pub(crate) fn replays(
-        &mut self,
-        args: &Value,
-        held: Held,
-        [context, fields, push, _, _]: [usize; 5],
-    ) -> Result<(), StorageError> {
-        self.mode = Mode::Replay(Replay::default());
-        self.fields = fields;
-        let stamped = usize::from(!held.epoch);
-        let ancestry = usize::from(!held.answered);
-        let filed = 3 * ancestry;
-        let admit = Limits::START_INDEX_RANGES + stamped * Limits::STAMP_INDEX_RANGES;
-        let [file_documents, file_bytes, file_ranges] = Self::file(admit, fields);
-        for (metric, reserved) in [
-            (
-                Metric::DocumentsRead,
-                Limits::REPLAY_DOCUMENTS_READ
-                    + (filed + 2) * Limits::SETTLE_DOCUMENTS_READ
-                    + file_documents,
-            ),
-            (
-                Metric::BytesRead,
-                Limits::REPLAY_BYTES_READ + (filed + 2) * Limits::SETTLE_BYTES_READ + file_bytes,
-            ),
-            (
-                Metric::DatabaseQueries,
-                push + Limits::LOAD_INDEX_RANGES
-                    + admit.max(Self::reserved(fields))
-                    + context
-                    + (filed + 2) * Limits::SETTLE_INDEX_RANGES
-                    + file_ranges,
-            ),
-            (
-                Metric::DocumentsWritten,
-                stamped * Limits::STAMP_DOCUMENTS_WRITTEN
-                    + Limits::REPLAY_DOCUMENTS_WRITTEN
-                    + ancestry,
-            ),
-            (
-                Metric::BytesWritten,
-                stamped * Limits::STAMP_BYTES_WRITTEN + Limits::REPLAY_BYTES_WRITTEN,
-            ),
-            (Metric::FunctionsScheduled, 1),
-            (
-                Metric::ScheduledFunctionArgsBytes,
-                Limits::STEP_ARGUMENT_BYTES,
-            ),
-        ] {
-            self.predicted[metric.at()] = reserved as u64;
-        }
-        self.bound(&mut |looked, added| Self::mints(args, looked, added))
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
+    fn predict(&mut self, cost: &[(Metric, usize)]) -> Result<(), StorageError> {
+        add(&mut self.predicted, cost);
+        self.check(cost, &[u64::MAX; COUNT])
     }
 
-    /// docs/spec/fields/lineage.yaml, Shared
-    fn bound(&mut self, reach: &mut Reach<'_>) -> Result<(), StorageError> {
-        let Some(replay) = self.mode.replay_mut() else {
-            return Ok(());
-        };
-        let mut added = [0; 3];
-        reach(&mut replay.bound, &mut added)?;
-        if added == [0; 3] {
-            return Ok(());
-        }
-        let load = self.lookup(NAMED);
-        self.guarded(self.fields)?;
-        self.predict(&[
-            (Metric::DatabaseQueries, load + added[0]),
-            (Metric::DocumentsRead, added[1]),
-            (Metric::BytesRead, added[2]),
-        ])
-    }
-
-    fn mints(
-        value: &Value,
-        looked: &mut FxHashSet<String>,
-        added: &mut Added,
-    ) -> Result<(), StorageError> {
-        match value {
-            Value::String(text) => Self::minted(text, looked, added),
-            Value::Array(items) => {
-                for item in items {
-                    Self::mints(item, looked, added)?;
-                }
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    fn check(&self, cost: &[(Metric, usize)], handed: &[u64; COUNT]) -> Result<(), StorageError> {
+        for &(metric, _) in cost {
+            let (at, used) = (metric.at(), self.used[metric.at()]);
+            if used > handed[at] {
+                return Err(refuse(metric, handed[at]));
             }
-            Value::Object(fields) => {
-                for (key, item) in fields.iter() {
-                    Self::minted(key, looked, added);
-                    Self::mints(item, looked, added)?;
-                }
+            if used.saturating_add(self.predicted[at]) > self.limits[at] {
+                return Err(refuse(metric, self.limits[at]));
             }
-            Value::Null
-            | Value::Int64(_)
-            | Value::Float64(_)
-            | Value::Boolean(_)
-            | Value::Bytes(_)
-            | Value::CommitTs => {}
         }
         Ok(())
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Foreseen; docs/spec/fields/lineage.yaml, Shared
-    fn minted(text: &str, looked: &mut FxHashSet<String>, added: &mut Added) {
-        let Some(value::RowId::Minted { table, .. }) = value::RowId::decode(text) else {
-            return;
-        };
-        if Minted::decode(text).is_some() && looked.insert(text.to_owned()) {
-            added[0] += 1;
-            added[1] += 1;
-            added[2] += block(table.len());
-        }
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    fn spare(&self, metric: Metric) -> u64 {
+        let at = metric.at();
+        self.limits[at].saturating_sub(self.used[at].saturating_add(self.predicted[at]))
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Nested
+    fn left(&self, metric: Metric) -> u64 {
+        let at = metric.at();
+        self.spare(metric)
+            .min(self.handed[at].saturating_sub(self.used[at]))
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    fn reserve(&self, cost: &[(Metric, u64)]) -> Result<(), StorageError> {
+        METRICS.into_iter().try_for_each(|metric| {
+            let held = cost.iter().find(|(held, _)| *held == metric);
+            let added = held.map_or_default(|&(_, added)| added);
+            if added <= self.left(metric) {
+                return Ok(());
+            }
+            let (at, handed) = (metric.at(), self.handed[metric.at()]);
+            let over_handed = self.used[at].saturating_add(added) > handed;
+            let limit = if over_handed { handed } else { self.limits[at] };
+            Err(refuse(metric, limit))
+        })
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    fn spend(&mut self, cost: &[(Metric, usize); 2]) -> Result<(), StorageError> {
+        self.reserve(&cost.map(|(metric, added)| (metric, added as u64)))?;
+        self.charge(cost)
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
     fn guarded(&self, context: usize) -> Result<(), StorageError> {
         let metric = Metric::DatabaseQueries;
-        if Self::reserved(context) as u64 > self.spare(metric) {
+        if reserved(context) as u64 > self.spare(metric) {
             return Err(refuse(metric, self.limits[metric.at()]));
         }
         Ok(())
     }
 
-    /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Hold
-    const fn file(admit: usize, fields: usize) -> [usize; 3] {
-        [
-            Limits::REPLAY_DOCUMENTS_READ + Limits::SETTLE_DOCUMENTS_READ + 1,
-            Limits::REPLAY_BYTES_READ + Limits::SETTLE_BYTES_READ + Limits::DOCUMENT_BYTES,
-            Self::reserved(fields) + admit + Limits::SETTLE_INDEX_RANGES + 1,
-        ]
-    }
-
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
-    const fn reserved(context: usize) -> usize {
-        if context == 0 {
-            Limits::CALL_INDEX_RANGES
-        } else {
-            context
+    fn load(&mut self, name: &str) -> usize {
+        if self.loaded.contains(name) {
+            return 0;
         }
+        self.loaded.insert(name.to_owned());
+        Limits::LOAD_INDEX_RANGES
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
     fn lookup(&mut self, name: &str) -> usize {
-        match Self::load(&mut self.loaded, name) {
-            0 => 0,
-            load if self.fields == 0 => load,
-            _ => self.fields,
+        let load = self.load(name);
+        if load == 0 || self.fields == 0 {
+            load
+        } else {
+            self.fields
         }
     }
 
-    /// docs/spec/runtime/limits/transactions.yaml, Guarded
-    fn load(loaded: &mut FxHashSet<String>, name: &str) -> usize {
-        if loaded.contains(name) {
-            return 0;
-        }
-        loaded.insert(name.to_owned());
-        Limits::LOAD_INDEX_RANGES
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Foreseen
-    fn predict(&mut self, cost: &[(Metric, usize)]) -> Result<(), StorageError> {
-        for &(metric, added) in cost {
-            let predicted = &mut self.predicted[metric.at()];
-            *predicted = predicted.saturating_add(added as u64);
-        }
-        for &(metric, _) in cost {
-            self.check(metric)?;
-        }
-        Ok(())
-    }
-
-    /// docs/spec/sync/keys.yaml, Borne
-    pub(crate) fn born(&self) -> Option<(&Born, &[crate::sealer::Seat])> {
-        self.mode
-            .replay()
-            .map(|replay| (&replay.born, replay.sittings.as_slice()))
-    }
-
-    /// docs/spec/sync/keys.yaml, Borne
-    pub(crate) fn seated(&mut self, seat: crate::sealer::Seat) {
-        if let Some(replay) = self.mode.replay_mut() {
-            replay.sittings.push(seat);
-        }
-    }
-
-    /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/sync/keys.yaml, Borne
-    pub(crate) fn rooted(&mut self, roots: usize) -> Result<(), StorageError> {
-        let ranges = roots * Limits::ROOT_INDEX_RANGES;
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/fields/log.yaml, Snapshot
+    fn patch(&mut self, size: usize, reads: bool) -> Result<(), StorageError> {
+        let read = usize::from(reads);
         self.predict(&[
-            (Metric::DatabaseQueries, ranges),
-            (Metric::DocumentsRead, ranges),
-            (
-                Metric::BytesRead,
-                ranges * (Limits::BYTES_READ / Limits::INDEX_RANGES),
-            ),
+            (Metric::DatabaseQueries, 1),
+            (Metric::DocumentsRead, read),
+            (Metric::BytesRead, read * size),
+            (Metric::DocumentsWritten, 1),
+            (Metric::BytesWritten, size),
+        ])
+    }
+}
+
+impl Replay {
+    /// docs/spec/fields/lineage.yaml, Shared
+    fn bind(&mut self, tally: &mut Tally, texts: &[&str]) -> Result<(), StorageError> {
+        let tables = texts.iter().filter_map(|&text| {
+            let Some(value::RowId::Minted { table, .. }) = value::RowId::decode(text) else {
+                return None;
+            };
+            let new = Minted::decode(text).is_some() && self.bound.insert(text.to_owned());
+            new.then_some(block(table.len()))
+        });
+        let (rows, read) = tables.fold((0, 0), |(rows, read), size| (rows + 1, read + size));
+        if rows == 0 {
+            return Ok(());
+        }
+        let load = tally.lookup(NAMED);
+        tally.guarded(tally.fields)?;
+        tally.predict(&[
+            (Metric::DatabaseQueries, load + rows),
+            (Metric::DocumentsRead, rows),
+            (Metric::BytesRead, read),
         ])
     }
 
     /// docs/spec/fields/lineage.yaml, Filed; docs/spec/sync/push.yaml, Answered
-    pub(crate) fn inserted(
+    fn inserted(
         &mut self,
-        table: &str,
-        id: &str,
+        tally: &mut Tally,
+        (table, id): (&str, &str),
         size: usize,
         named: bool,
     ) -> Result<(), StorageError> {
-        let Some(replay) = self.mode.replay_mut() else {
-            return Ok(());
-        };
-        if table.starts_with('_') {
-            return Ok(());
+        let nested = usize::from(!self.callers.is_empty());
+        let row = (table.to_owned(), id.to_owned());
+        let order = self.born.len();
+        if self.born.insert(row.clone(), order).is_none() {
+            self.births.push(row);
         }
-        let nested = usize::from(replay.frames.len() > 1);
-        slot(&mut Self::frame(replay)?.wrote, table)?.insert(id.to_owned());
-        let order = replay.born.len();
-        replay.born.insert((table.to_owned(), id.to_owned()), order);
-        self.mixed()?;
-        let Some(replay) = self.mode.replay_mut() else {
-            return Ok(());
-        };
+        self.mixed(tally)?;
+        let place = counted(id);
         // docs/spec/runtime/dispatch.yaml, Foreseen
-        let minter = match replay.prefixes.entry(prefix(id)) {
-            Entry::Occupied(_) => 0,
-            Entry::Vacant(vacant) => {
-                vacant.insert(order);
-                1
-            }
-        };
+        let prefix = place.map_or_default(|(prefix, _)| prefix);
+        let minter = usize::from(self.prefixes.insert(prefix));
+        if minter == 1 {
+            self.prefixed.push(prefix);
+        }
         let mint = block(table.len());
         // docs/spec/fields/lineage.yaml, Filed
-        let (opened, started) = match counted(id) {
-            Some((reached, counter)) => {
-                let key = (table.to_owned(), reached);
-                let prior = replay.tails.get(&key).copied();
-                let (opened, started, tail) = match prior {
-                    Some(tail) if tail.next == counter && tail.room > 0 => (
-                        0,
-                        0,
-                        Tail {
-                            next: counter.saturating_add(1),
-                            room: tail.room - 1,
-                        },
-                    ),
-                    Some(tail) if tail.next == counter => (
-                        0,
-                        1,
-                        Tail {
-                            next: counter.saturating_add(1),
-                            room: Limits::MINT_BLOCK - 1,
-                        },
-                    ),
-                    _ => (
-                        1,
-                        1,
-                        Tail {
-                            next: counter.saturating_add(1),
-                            room: Limits::MINT_BLOCK - 1,
-                        },
-                    ),
-                };
-                replay.tails.insert(key.clone(), tail);
-                replay.blocks.push(Opened {
-                    key,
-                    prior,
-                    cost: [
-                        (Metric::DocumentsRead, opened),
-                        (Metric::BytesRead, opened * mint),
-                        (Metric::DatabaseQueries, opened),
-                        (Metric::DocumentsWritten, started),
-                        (Metric::BytesWritten, started * mint),
-                    ],
-                });
-                (opened, started)
-            }
-            None => (1, 1),
-        };
-        self.predict(&[
+        let (opened, started) = place.map_or((1, 1), |(prefix, counter)| {
+            let key = (table.to_owned(), prefix);
+            let prior = self.tails.get(&key).copied();
+            let room = prior
+                .filter(|tail| tail.next == counter)
+                .map(|tail| tail.room);
+            let left = room.and_then(|room| room.checked_sub(1));
+            let (opened, started) = (usize::from(room.is_none()), usize::from(left.is_none()));
+            let room = left.unwrap_or(Limits::MINT_BLOCK - 1);
+            let next = counter.saturating_add(1);
+            self.tails.insert(key.clone(), Tail { next, room });
+            let cost = [
+                (Metric::DocumentsRead, opened),
+                (Metric::BytesRead, opened * mint),
+                (Metric::DatabaseQueries, opened),
+                (Metric::DocumentsWritten, started),
+                (Metric::BytesWritten, started * mint),
+            ];
+            self.opened.push(Opened { key, prior, cost });
+            (opened, started)
+        });
+        tally.predict(&[
             (Metric::DocumentsRead, nested + minter + opened),
             (
                 Metric::BytesRead,
@@ -1144,6 +979,404 @@ impl Meter {
         ])
     }
 
+    /// docs/spec/fields/log.yaml, Hold
+    fn fence(&mut self, tally: &mut Tally, table: &str, id: &str) -> Result<(), StorageError> {
+        let row = (table.to_owned(), id.to_owned());
+        if self.born.contains_key(&row) || !self.fenced.insert(row) {
+            return Ok(());
+        }
+        if self.fenced.len() % FENCED == 1 {
+            tally.predict(&FENCES)?;
+        }
+        tally.predict(&FENCE)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
+    fn merged(
+        &mut self,
+        tally: &mut Tally,
+        (table, id): (&str, &str),
+        size: usize,
+        merged: &[RunMerged],
+        deferred: bool,
+    ) -> Result<(), StorageError> {
+        if !merged.is_empty() {
+            self.bind(tally, &[id])?;
+        }
+        for RunMerged {
+            field,
+            containers,
+            held,
+            keyed: _,
+        } in merged
+        {
+            let rows = self.seats.entry(table.to_owned()).or_default();
+            let seat = rows.entry(id.to_owned()).or_default();
+            *seat = (seat.0.max(size), seat.1 || deferred);
+            let row = (table.to_owned(), id.to_owned());
+            if !self.written.is_empty() && !self.written.contains_key(&row) {
+                self.mixed(tally)?;
+            }
+            let seen = self.written.entry(row.clone()).or_default();
+            if !seen.fields.insert(Arc::clone(field)) {
+                continue;
+            }
+            if !*held {
+                self.placed(tally, *containers)?;
+                continue;
+            }
+            seen.held += 1;
+            let woke = seen.held == 1;
+            let settles = (woke && !self.settled.contains_key(&row)).then(|| {
+                self.settled
+                    .insert(row.clone(), Settled::Held(self.holds.len()));
+                Settles {
+                    row: size,
+                    read: self.mixed,
+                }
+            });
+            let hold = Hold {
+                field: Arc::clone(field),
+                once: self.holds.is_empty(),
+                woke,
+                born: self.born.contains_key(&row),
+                settles,
+                row,
+            };
+            let cost = hold.cost();
+            self.holds.push(hold);
+            tally.predict(&cost)?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
+    fn placed(&mut self, tally: &mut Tally, containers: usize) -> Result<(), StorageError> {
+        self.placed += 1;
+        let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
+        let first = usize::from(self.placed == 1);
+        tally.predict(&[
+            (Metric::DocumentsRead, Limits::FIELD_DOCUMENTS_READ + first),
+            (
+                Metric::BytesRead,
+                Limits::FIELD_BYTES_READ + first * Limits::COMPONENT_ROW_BYTES,
+            ),
+            (
+                Metric::DatabaseQueries,
+                first * (Limits::FOLD_INDEX_RANGES + Limits::STALE_INDEX_RANGES + 1)
+                    + born
+                    + Limits::VIEW_INDEX_RANGES
+                    + containers * Limits::VIEW_CONTAINER_INDEX_RANGES,
+            ),
+            (Metric::DocumentsWritten, Limits::FIELD_DOCUMENTS_WRITTEN),
+            (Metric::BytesWritten, Limits::FIELD_BYTES_WRITTEN),
+            (Metric::FunctionsScheduled, first),
+            (
+                Metric::ScheduledFunctionArgsBytes,
+                first * Limits::STEP_ARGUMENT_BYTES,
+            ),
+        ])
+    }
+
+    /// docs/spec/fields/log.yaml, Hold; docs/spec/runtime/dispatch.yaml, Foreseen
+    fn mixed(&mut self, tally: &mut Tally) -> Result<(), StorageError> {
+        if self.mixed {
+            return Ok(());
+        }
+        self.mixed = true;
+        let read = self.holds.iter_mut().filter_map(|hold| {
+            let settles = hold.settles.as_mut().filter(|settles| !settles.read)?;
+            settles.read = true;
+            Some(hold.row())
+        });
+        let (rows, bytes) = read.fold((0, 0), |(rows, bytes), row| {
+            (rows + usize::from(row > 0), bytes + row)
+        });
+        tally.predict(&[(Metric::DocumentsRead, rows), (Metric::BytesRead, bytes)])
+    }
+
+    /// docs/spec/mutations/nested.yaml, Seated
+    fn seat(&mut self, tally: &mut Tally) -> Result<(), StorageError> {
+        let seats = mem::take(&mut self.seats)
+            .into_iter()
+            .flat_map(|(table, rows)| {
+                rows.into_iter()
+                    .map(move |(id, seat)| ((table.clone(), id), seat))
+            });
+        let mut refused = Ok(());
+        for (row, (size, deferred)) in seats {
+            if !deferred {
+                let reads = self.settled.insert(row, Settled::Written).is_none();
+                refused = refused.and_then(|()| tally.patch(size, reads));
+            }
+        }
+        refused
+    }
+
+    /// docs/spec/fields/log.yaml, Snapshot
+    fn undo(&mut self, tally: &mut Tally, credit: Credit) {
+        let hold = credit.hold.and_then(|(at, settles)| {
+            let hold = self.holds.get_mut(at)?;
+            hold.settles = Some(settles);
+            Some((at, hold.row()))
+        });
+        if let Some((at, read)) = hold {
+            self.settled.insert(credit.row, Settled::Held(at));
+            add(&mut tally.predicted, &row_read(read));
+        } else {
+            self.settled.remove(&credit.row);
+        }
+    }
+
+    fn depth(&self) -> Depth {
+        Depth {
+            unseated: self.seats.is_empty(),
+            opened: self.opened.len(),
+            births: self.births.len(),
+            prefixed: self.prefixed.len(),
+            holds: self.holds.len(),
+            credits: self.credits.len(),
+            sittings: self.sittings.len(),
+            placed: self.placed,
+            callers: self.callers.len(),
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
+    fn rewind(&mut self, tally: &mut Tally, depth: Depth) {
+        // docs/spec/fields/lineage.yaml, Filed
+        let opened = self.opened.split_off(depth.opened.min(self.opened.len()));
+        for opened in opened.into_iter().rev() {
+            match opened.prior {
+                Some(tail) => self.tails.insert(opened.key, tail),
+                None => self.tails.remove(&opened.key),
+            };
+            take(&mut tally.predicted, &opened.cost);
+        }
+        if self.callers.len() < depth.callers {
+            for row in self.births.split_off(depth.births.min(self.births.len())) {
+                self.born.remove(&row);
+            }
+            let prefixed = depth.prefixed.min(self.prefixed.len());
+            for prefix in self.prefixed.split_off(prefixed) {
+                self.prefixes.remove(&prefix);
+            }
+        }
+        self.sittings.truncate(depth.sittings);
+        self.placed = depth.placed;
+        if depth.unseated {
+            self.seats.clear();
+        }
+        let holds = self.holds.split_off(depth.holds.min(self.holds.len()));
+        for hold in holds {
+            // docs/spec/runtime/dispatch.yaml, Foreseen
+            take(&mut tally.predicted, &hold.cost());
+            add(&mut tally.predicted, &row_read(hold.row()));
+            if hold.settles.is_some() {
+                self.settled.remove(&hold.row);
+            }
+            let emptied = self.written.get_mut(&hold.row).is_some_and(|seen| {
+                seen.fields.remove(&hold.field);
+                seen.held = seen.held.saturating_sub(1);
+                seen.fields.is_empty()
+            });
+            if emptied {
+                self.written.remove(&hold.row);
+            }
+        }
+        let credits = self
+            .credits
+            .split_off(depth.credits.min(self.credits.len()));
+        for credit in credits.into_iter().rev() {
+            self.undo(tally, credit);
+        }
+    }
+}
+
+/// docs/spec/runtime/limits/transactions.yaml, Query; docs/spec/runtime/limits/transactions.yaml, Replay
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a box adds an allocation to every replicated run"
+)]
+enum Mode {
+    Plain,
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
+    Page([u64; COUNT]),
+    Replay(Replay),
+}
+
+/// docs/spec/runtime/meta.yaml, Nested
+fn module(name: &str) -> &str {
+    name.split_once(':').map_or(name, |(module, _)| module)
+}
+
+/// docs/spec/fields/lineage.yaml, Shared
+fn texts(value: &Value) -> Vec<&str> {
+    let (mut left, mut found): (_, Vec<&str>) = (vec![value], Vec::new());
+    while let Some(value) = left.pop() {
+        match value {
+            Value::String(text) => found.push(text),
+            Value::Array(items) => left.extend(items.iter()),
+            Value::Object(fields) => fields.iter().for_each(|(key, item)| {
+                found.push(key);
+                left.push(item);
+            }),
+            Value::Null
+            | Value::Int64(_)
+            | Value::Float64(_)
+            | Value::Boolean(_)
+            | Value::Bytes(_)
+            | Value::CommitTs => {}
+        }
+    }
+    found
+}
+
+pub(crate) struct Meter {
+    tally: Tally,
+    mode: Mode,
+    points: Named<hashbrown::HashSet<String, FxBuildHasher>>,
+    spans: Walked,
+    /// docs/spec/queries/watches.yaml, Rebuilt
+    walked: Walked,
+    proved: Walked,
+    met: Met,
+}
+
+impl Meter {
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    pub(crate) fn new(limited: bool) -> Self {
+        Self {
+            tally: Tally::new(limited),
+            mode: Mode::Plain,
+            points: Named::default(),
+            spans: Walked::default(),
+            walked: Walked::default(),
+            proved: Walked::default(),
+            met: Met::Free(FxHashSet::default()),
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
+    pub(crate) fn pages(&mut self) {
+        add(
+            &mut self.tally.predicted,
+            &[
+                (Metric::DocumentsRead, Limits::PAGE_DOCUMENTS_READ),
+                (Metric::BytesRead, Limits::PAGE_BYTES_READ),
+                (Metric::DatabaseQueries, Limits::PAGE_INDEX_RANGES),
+            ],
+        );
+        self.mode = Mode::Page([0; COUNT]);
+    }
+
+    /// docs/spec/runtime/limits/transactions.yaml, Replay, Component, Guarded; docs/spec/mutations/replay.yaml, Held
+    pub(crate) fn replays(
+        &mut self,
+        args: &Value,
+        held: Held,
+        [context, fields, push, _, _]: [usize; 5],
+    ) -> Result<(), StorageError> {
+        self.tally.fields = fields;
+        let stamped = usize::from(!held.epoch);
+        let ancestry = usize::from(!held.answered);
+        let filed = 3 * ancestry;
+        let admit = Limits::START_INDEX_RANGES + stamped * Limits::STAMP_INDEX_RANGES;
+        // docs/spec/fields/log.yaml, Hold
+        let file_documents = Limits::REPLAY_DOCUMENTS_READ + Limits::SETTLE_DOCUMENTS_READ + 1;
+        let file_bytes =
+            Limits::REPLAY_BYTES_READ + Limits::SETTLE_BYTES_READ + Limits::DOCUMENT_BYTES;
+        let file_ranges = reserved(fields) + admit + Limits::SETTLE_INDEX_RANGES + 1;
+        add(
+            &mut self.tally.predicted,
+            &[
+                (
+                    Metric::DocumentsRead,
+                    Limits::REPLAY_DOCUMENTS_READ
+                        + (filed + 2) * Limits::SETTLE_DOCUMENTS_READ
+                        + file_documents,
+                ),
+                (
+                    Metric::BytesRead,
+                    Limits::REPLAY_BYTES_READ
+                        + (filed + 2) * Limits::SETTLE_BYTES_READ
+                        + file_bytes,
+                ),
+                (
+                    Metric::DatabaseQueries,
+                    push + Limits::LOAD_INDEX_RANGES
+                        + admit.max(reserved(fields))
+                        + context
+                        + (filed + 2) * Limits::SETTLE_INDEX_RANGES
+                        + file_ranges,
+                ),
+                (
+                    Metric::DocumentsWritten,
+                    stamped * Limits::STAMP_DOCUMENTS_WRITTEN
+                        + Limits::REPLAY_DOCUMENTS_WRITTEN
+                        + ancestry,
+                ),
+                (
+                    Metric::BytesWritten,
+                    stamped * Limits::STAMP_BYTES_WRITTEN + Limits::REPLAY_BYTES_WRITTEN,
+                ),
+                (Metric::FunctionsScheduled, 1),
+                (
+                    Metric::ScheduledFunctionArgsBytes,
+                    Limits::STEP_ARGUMENT_BYTES,
+                ),
+            ],
+        );
+        let mut replay = Replay::default();
+        let bound = replay.bind(&mut self.tally, &texts(args));
+        self.mode = Mode::Replay(replay);
+        bound
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn born(&self) -> Option<(&Born, &[crate::sealer::Seat])> {
+        match &self.mode {
+            Mode::Replay(replay) => Some((&replay.born, replay.sittings.as_slice())),
+            Mode::Plain | Mode::Page(_) => None,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn seated(&mut self, seat: crate::sealer::Seat) {
+        if let Mode::Replay(replay) = &mut self.mode {
+            replay.sittings.push(seat);
+        }
+    }
+
+    /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn rooted(&mut self, roots: usize) -> Result<(), StorageError> {
+        let ranges = roots * Limits::ROOT_INDEX_RANGES;
+        self.tally.predict(&[
+            (Metric::DatabaseQueries, ranges),
+            (Metric::DocumentsRead, ranges),
+            (
+                Metric::BytesRead,
+                ranges * (Limits::BYTES_READ / Limits::INDEX_RANGES),
+            ),
+        ])
+    }
+
+    /// docs/spec/fields/lineage.yaml, Filed; docs/spec/sync/push.yaml, Answered
+    pub(crate) fn inserted(
+        &mut self,
+        table: &str,
+        id: &str,
+        size: usize,
+        named: bool,
+    ) -> Result<(), StorageError> {
+        match &mut self.mode {
+            Mode::Replay(replay) if !table.starts_with('_') => {
+                replay.inserted(&mut self.tally, (table, id), size, named)
+            }
+            Mode::Replay(_) | Mode::Plain | Mode::Page(_) => Ok(()),
+        }
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) fn rewritten(
         &mut self,
@@ -1154,45 +1387,19 @@ impl Meter {
         deferred: bool,
         fenced: bool,
     ) -> Result<(), StorageError> {
-        if self.mode.replay().is_none() || table.starts_with('_') {
+        let Mode::Replay(replay) = &mut self.mode else {
+            return Ok(());
+        };
+        if table.starts_with('_') {
             return Ok(());
         }
         if fenced && !deferred {
-            self.fence(table, id)?;
+            replay.fence(&mut self.tally, table, id)?;
         }
         if !deferred {
-            self.mixed()?;
+            replay.mixed(&mut self.tally)?;
         }
-        let Some(replay) = self.mode.replay_mut() else {
-            return Ok(());
-        };
-        let frame = Self::frame(replay)?;
-        slot(&mut frame.wrote, table)?.insert(id.to_owned());
-        slot(&mut frame.held, table)?.insert(id.to_owned());
-        self.merged(table, id, size, merged, deferred)
-    }
-
-    /// docs/spec/fields/log.yaml, Hold
-    fn fence(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
-        let Some(replay) = self.mode.replay_mut() else {
-            return Ok(());
-        };
-        let row = (table.to_owned(), id.to_owned());
-        if replay.born.contains_key(&row) || !replay.fenced.insert(row) {
-            return Ok(());
-        }
-        if replay.fenced.len() % FENCED == 1 {
-            self.predict(&FENCES)?;
-        }
-        self.predict(&FENCE)
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Foreseen
-    fn frame(replay: &mut Replay) -> Result<&mut Frame, StorageError> {
-        if replay.frames.is_empty() {
-            replay.frames.push(Frame::default());
-        }
-        replay.frames.last_mut().ok_or_else(missing)
+        replay.merged(&mut self.tally, (table, id), size, merged, deferred)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -1204,150 +1411,12 @@ impl Meter {
         merged: &[RunMerged],
         deferred: bool,
     ) -> Result<(), StorageError> {
-        if !merged.is_empty() {
-            self.bound(&mut |looked, added| {
-                Self::minted(id, looked, added);
-                Ok(())
-            })?;
-        }
-        for RunMerged {
-            field,
-            containers,
-            held,
-            keyed: _,
-        } in merged
-        {
-            let Some(replay) = self.mode.replay_mut() else {
-                return Ok(());
-            };
-            let seat = slot(slot(&mut replay.seats, table)?, id)?;
-            *seat = (seat.0.max(size), seat.1 || deferred);
-            let seen = slot(slot(&mut replay.fields, table)?, id)?;
-            let second = seen.fields.is_empty() && {
-                replay.rows += 1;
-                replay.rows > 1
-            };
-            if second {
-                self.mixed()?;
+        match &mut self.mode {
+            Mode::Replay(replay) => {
+                replay.merged(&mut self.tally, (table, id), size, merged, deferred)
             }
-            let Some(replay) = self.mode.replay_mut() else {
-                return Ok(());
-            };
-            let seen = slot(slot(&mut replay.fields, table)?, id)?;
-            if !seen.fields.insert(Arc::clone(field)) {
-                continue;
-            }
-            if *held {
-                seen.held += 1;
-                let row = (table.to_owned(), id.to_owned());
-                let settles = (seen.held == 1 && !replay.settled.contains_key(&row)).then(|| {
-                    replay
-                        .settled
-                        .insert(row, Settled::Held(replay.holds.len()));
-                    match replay.record {
-                        Record::Pure => Settles::Pure(size),
-                        Record::Mixed => Settles::Read(size),
-                    }
-                });
-                let hold = Hold {
-                    table: table.to_owned(),
-                    id: id.to_owned(),
-                    field: Arc::clone(field),
-                    once: replay.holds.is_empty(),
-                    woke: seen.held == 1,
-                    born: replay.born.contains_key(&(table.to_owned(), id.to_owned())),
-                    settles,
-                };
-                let cost = hold.cost();
-                replay.holds.push(hold);
-                self.predict(&cost)?;
-                continue;
-            }
-            replay.placed += 1;
-            let fields = replay.placed;
-            let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
-            // docs/spec/runtime/dispatch.yaml, Foreseen
-            let first = usize::from(fields == 1);
-            self.predict(&[
-                (Metric::DocumentsRead, Limits::FIELD_DOCUMENTS_READ + first),
-                (
-                    Metric::BytesRead,
-                    Limits::FIELD_BYTES_READ + first * Limits::COMPONENT_ROW_BYTES,
-                ),
-                (
-                    Metric::DatabaseQueries,
-                    first * (Limits::FOLD_INDEX_RANGES + Limits::STALE_INDEX_RANGES + 1)
-                        + born
-                        + Limits::VIEW_INDEX_RANGES
-                        + containers * Limits::VIEW_CONTAINER_INDEX_RANGES,
-                ),
-                (Metric::DocumentsWritten, Limits::FIELD_DOCUMENTS_WRITTEN),
-                (Metric::BytesWritten, Limits::FIELD_BYTES_WRITTEN),
-                (Metric::FunctionsScheduled, first),
-                (
-                    Metric::ScheduledFunctionArgsBytes,
-                    first * Limits::STEP_ARGUMENT_BYTES,
-                ),
-            ])?;
+            Mode::Plain | Mode::Page(_) => Ok(()),
         }
-        Ok(())
-    }
-
-    /// docs/spec/fields/log.yaml, Hold; docs/spec/runtime/dispatch.yaml, Foreseen
-    fn mixed(&mut self) -> Result<(), StorageError> {
-        let Some(replay) = self.mode.replay_mut() else {
-            return Ok(());
-        };
-        if matches!(replay.record, Record::Mixed) {
-            return Ok(());
-        }
-        replay.record = Record::Mixed;
-        let (mut rows, mut bytes) = (0, 0);
-        for hold in &mut replay.holds {
-            if let Some(Settles::Pure(row)) = hold.settles {
-                hold.settles = Some(Settles::Read(row));
-                let row = hold.row();
-                rows += usize::from(row > 0);
-                bytes += row;
-            }
-        }
-        self.predict(&[(Metric::DocumentsRead, rows), (Metric::BytesRead, bytes)])
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/fields/log.yaml, Snapshot
-    fn patch(&mut self, size: usize, reads: bool) -> Result<(), StorageError> {
-        let read = usize::from(reads);
-        self.predict(&[
-            (Metric::DatabaseQueries, 1),
-            (Metric::DocumentsRead, read),
-            (Metric::BytesRead, read * size),
-            (Metric::DocumentsWritten, 1),
-            (Metric::BytesWritten, size),
-        ])
-    }
-
-    /// docs/spec/mutations/nested.yaml, Seated
-    fn seat(&mut self) -> Result<(), StorageError> {
-        let Some(replay) = self.mode.replay_mut() else {
-            return Ok(());
-        };
-        let seats = std::mem::take(&mut replay.seats);
-        let mut patches = Vec::new();
-        for (table, rows) in seats {
-            for (id, (size, deferred)) in rows {
-                if !deferred {
-                    let reads = replay
-                        .settled
-                        .insert((table.clone(), id), Settled::Written)
-                        .is_none();
-                    patches.push((size, reads));
-                }
-            }
-        }
-        for (size, reads) in patches {
-            self.patch(size, reads)?;
-        }
-        Ok(())
     }
 
     /// docs/spec/fields/log.yaml, Collected; docs/spec/sync/keys.yaml, Gone
@@ -1358,34 +1427,29 @@ impl Meter {
         fields: usize,
         audience: bool,
     ) -> Result<(), StorageError> {
-        self.mixed()?;
+        let Mode::Replay(replay) = &mut self.mode else {
+            return Ok(());
+        };
+        replay.mixed(&mut self.tally)?;
         if fields == 0 && !audience {
             return Ok(());
         }
         if fields > 0 {
-            self.fence(table, id)?;
+            replay.fence(&mut self.tally, table, id)?;
         }
-        let Some(replay) = self.mode.replay_mut() else {
-            return Ok(());
-        };
-        let frame = Self::frame(replay)?;
         let entry = 2
             + field("table", string(table.len()))
             + field("rowId", string(id.len()))
             + field("fields", 2 + fields * string(64));
-        let first = usize::from(
-            frame.pass_rows == 0
-                || frame.pass_rows >= Limits::ARRAY_ITEMS
-                || frame.pass_bytes + entry > Limits::DOCUMENT_BYTES - Limits::COMPONENT_ROW_BYTES,
-        );
-        if first == 1 {
-            frame.pass_rows = 0;
-            frame.pass_bytes = 0;
-        }
-        frame.pass_rows += 1;
-        frame.pass_bytes += entry;
-        self.guarded(self.fields)?;
-        self.predict(&[
+        let (rows, bytes) = replay.frame.pass;
+        let first = rows == 0
+            || rows >= Limits::ARRAY_ITEMS
+            || bytes + entry > Limits::DOCUMENT_BYTES - Limits::COMPONENT_ROW_BYTES;
+        let (rows, bytes) = if first { (0, 0) } else { (rows, bytes) };
+        replay.frame.pass = (rows + 1, bytes + entry);
+        let first = usize::from(first);
+        self.tally.guarded(self.tally.fields)?;
+        self.tally.predict(&[
             (Metric::DocumentsWritten, first),
             (
                 Metric::BytesWritten,
@@ -1401,84 +1465,36 @@ impl Meter {
 
     /// docs/spec/fields/log.yaml, Snapshot; docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) fn credit(&mut self, table: &str, id: &str) -> bool {
-        let Some(replay) = self.mode.replay_mut() else {
+        let Mode::Replay(replay) = &mut self.mode else {
             return false;
         };
         let row = (table.to_owned(), id.to_owned());
-        let at = match replay.settled.insert(row.clone(), Settled::Written) {
-            Some(Settled::Held(at)) => at,
+        let hold = match replay.settled.insert(row.clone(), Settled::Written) {
             Some(Settled::Written) => return false,
-            None => {
-                replay.credits.push(Credit { row, hold: None });
-                return true;
+            None => None,
+            Some(Settled::Held(at)) => {
+                let taken = replay.holds.get_mut(at).and_then(|hold| {
+                    let read = hold.row();
+                    hold.settles.take().map(|settles| (read, settles))
+                });
+                let Some((read, settles)) = taken else {
+                    return false;
+                };
+                take(&mut self.tally.predicted, &row_read(read));
+                Some((at, settles))
             }
         };
-        let Some(hold) = replay.holds.get_mut(at) else {
-            return false;
-        };
-        let Some(settles) = hold.settles else {
-            return false;
-        };
-        let read = hold.row();
-        hold.settles = None;
-        for (metric, unread) in Self::row_read(read) {
-            let predicted = &mut self.predicted[metric.at()];
-            *predicted = predicted.saturating_sub(unread);
-        }
-        replay.credits.push(Credit {
-            row,
-            hold: Some((at, settles)),
-        });
+        replay.credits.push(Credit { row, hold });
         true
     }
 
     /// docs/spec/fields/log.yaml, Snapshot
     pub(crate) fn debit(&mut self) {
-        let credit = self
-            .mode
-            .replay_mut()
-            .and_then(|replay| replay.credits.pop());
-        if let Some(credit) = credit {
-            self.undo(credit);
+        if let Mode::Replay(replay) = &mut self.mode
+            && let Some(credit) = replay.credits.pop()
+        {
+            replay.undo(&mut self.tally, credit);
         }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Foreseen
-    fn undo(&mut self, credit: Credit) {
-        let Some(replay) = self.mode.replay_mut() else {
-            return;
-        };
-        let Some((at, settles)) = credit.hold.filter(|&(at, _)| at < replay.holds.len()) else {
-            replay.settled.remove(&credit.row);
-            return;
-        };
-        replay.settled.insert(credit.row, Settled::Held(at));
-        let Some(hold) = replay.holds.get_mut(at) else {
-            return;
-        };
-        hold.settles = Some(settles);
-        let read = hold.row();
-        for (metric, again) in Self::row_read(read) {
-            let predicted = &mut self.predicted[metric.at()];
-            *predicted = predicted.saturating_add(again);
-        }
-    }
-
-    /// docs/spec/fields/log.yaml, Snapshot
-    const fn row_read(bytes: usize) -> [(Metric, u64); 2] {
-        [
-            (Metric::DocumentsRead, (bytes > 0) as u64),
-            (Metric::BytesRead, bytes as u64),
-        ]
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Foreseen
-    pub(crate) fn held(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
-        let Some(replay) = self.mode.replay_mut() else {
-            return Ok(());
-        };
-        slot(&mut Self::frame(replay)?.held, table)?.insert(id.to_owned());
-        Ok(())
     }
 
     /// docs/spec/fields/lineage.yaml, Filed
@@ -1490,52 +1506,37 @@ impl Meter {
         checkpointed: bool,
         references: &[Reference],
     ) -> Result<(), StorageError> {
-        let Some(replay) = self.mode.replay_mut() else {
+        let Mode::Replay(replay) = &mut self.mode else {
             return Ok(());
         };
-        let frame = Self::frame(replay)?;
+        let frame = &mut replay.frame;
         let named =
             checkpointed && matches!(value::RowId::decode(id), Some(value::RowId::Minted { .. }));
-        let known =
-            |frame: &Frame, id: &str| frame.named.contains(id) || frame.unnamed.contains(id);
-        let mut asked: FxHashMap<&str, bool> = FxHashMap::default();
-        if kept && !named && !known(frame, id) {
-            asked.insert(id, moved);
-        }
-        for reference in references {
-            if !known(frame, &reference.id) {
-                asked.insert(&reference.id, reference.moved);
-            }
-        }
-        if named && !frame.named.contains(id) {
+        let asked: FxHashMap<&str, bool> = (kept && !named)
+            .then_some((id, moved))
+            .into_iter()
+            .chain(references.iter().map(|held| (held.id.as_str(), held.moved)))
+            .filter(|&(id, _)| !frame.named.contains(id) && !frame.unnamed.contains(id))
+            .collect();
+        if named {
             frame.named.insert(id.to_owned());
-        }
-        for (&asked, &moved) in &asked {
-            let held = if moved {
-                &mut frame.named
-            } else if checkpointed {
-                continue;
-            } else {
-                &mut frame.unnamed
-            };
-            if !held.contains(asked) {
-                held.insert(asked.to_owned());
-            }
         }
         let rows = asked.len();
         if rows == 0 {
             return Ok(());
         }
         let mut ranges = 0;
-        for asked in asked.into_keys() {
-            if !replay.looked.contains(asked) {
-                replay.looked.insert(asked.to_owned());
-                ranges += 1;
-            }
+        for (asked, moved) in asked {
+            ranges += usize::from(replay.looked.insert(asked.to_owned()));
+            match (moved, checkpointed) {
+                (true, _) => frame.named.insert(asked.to_owned()),
+                (false, false) => frame.unnamed.insert(asked.to_owned()),
+                (false, true) => false,
+            };
         }
-        let load = self.lookup(LINEAGES);
-        self.guarded(self.fields)?;
-        self.predict(&[
+        let load = self.tally.lookup(LINEAGES);
+        self.tally.guarded(self.tally.fields)?;
+        self.tally.predict(&[
             (
                 Metric::DatabaseQueries,
                 load + ranges * Limits::ADDRESS_INDEX_RANGES,
@@ -1545,10 +1546,9 @@ impl Meter {
         ])
     }
 
-    /// docs/spec/runtime/limits/transactions.yaml, Guarded; docs/spec/runtime/meta.yaml, Nested; docs/spec/mutations/nested.yaml, Seated
     /// docs/spec/runtime/limits/transactions.yaml, Carried
     pub(crate) fn sent(&self, name: &str, arguments: usize) -> Result<(), StorageError> {
-        if self.limited
+        if self.tally.limited
             && !name.starts_with(COMPONENT)
             && arguments > Limits::FUNCTION_ARGUMENT_BYTES
         {
@@ -1557,6 +1557,7 @@ impl Meter {
         Ok(())
     }
 
+    /// docs/spec/runtime/limits/transactions.yaml, Guarded; docs/spec/runtime/meta.yaml, Nested; docs/spec/mutations/nested.yaml, Seated
     pub(crate) fn called(
         &mut self,
         name: &str,
@@ -1565,306 +1566,100 @@ impl Meter {
         turned: bool,
         budget: Option<&[(Metric, u64)]>,
     ) -> Result<Option<[u64; COUNT]>, StorageError> {
-        if matches!(self.mode, Mode::Plain) {
-            return Ok(budget.map(|budget| self.within(budget)));
-        }
-        let component = name.starts_with(COMPONENT);
-        let replaying = self.mode.replay().is_some();
-        self.guarded(context)?;
-        let load = Self::load(&mut self.loaded, name).saturating_sub(usize::from(turned));
-        self.predict(&[(Metric::DatabaseQueries, load + context)])?;
-        if replaying && mutation && component {
-            self.predict(&[
-                (Metric::DocumentsRead, 1),
-                (Metric::BytesRead, Limits::COMPONENT_ROW_BYTES),
-                (Metric::DocumentsWritten, 1),
-                (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
-            ])?;
-        }
-        if !component && let Some(replay) = self.mode.replay_mut() {
-            Self::frame(replay)?;
-            replay.frames.push(Frame::default());
+        if !matches!(self.mode, Mode::Plain) {
+            self.tally.guarded(context)?;
+            let load = self.tally.load(name).saturating_sub(usize::from(turned));
+            self.tally
+                .predict(&[(Metric::DatabaseQueries, load + context)])?;
+            match &mut self.mode {
+                Mode::Replay(replay) if !name.starts_with(COMPONENT) => {
+                    let caller = mem::take(&mut replay.frame);
+                    replay.callers.push(caller);
+                }
+                Mode::Replay(_) if mutation => self.tally.predict(&[
+                    (Metric::DocumentsRead, 1),
+                    (Metric::BytesRead, Limits::COMPONENT_ROW_BYTES),
+                    (Metric::DocumentsWritten, 1),
+                    (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
+                ])?,
+                Mode::Replay(_) | Mode::Plain | Mode::Page(_) => {}
+            }
         }
         Ok(budget.map(|budget| self.within(budget)))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
     pub(crate) fn attempted(&mut self) {
-        if let Some(frame) = self
-            .mode
-            .replay_mut()
-            .and_then(|replay| replay.frames.last_mut())
-        {
-            frame.unnamed.clear();
+        if let Mode::Replay(replay) = &mut self.mode {
+            replay.frame.unnamed.clear();
         }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
-    pub(crate) fn unstarted(&mut self, name: &str) {
-        if name.starts_with(COMPONENT) {
-            return;
-        }
-        if let Some(replay) = self.mode.replay_mut()
-            && replay.frames.len() > 1
+    pub(crate) fn ended(&mut self, name: &str) {
+        if let Mode::Replay(replay) = &mut self.mode
+            && !name.starts_with(COMPONENT)
+            && let Some(caller) = replay.callers.pop()
         {
-            replay.frames.pop();
+            replay.frame = caller;
         }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
     pub(crate) fn answered(&mut self, name: &str) -> Result<(), StorageError> {
-        if name.starts_with(COMPONENT) {
-            return Ok(());
-        }
-        self.seat()
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
-    pub(crate) fn adopted(&mut self, name: &str) -> Result<(), StorageError> {
-        if name.starts_with(COMPONENT) {
-            return Ok(());
-        }
-        if let Some(replay) = self.mode.replay_mut()
-            && let Some(answered) = replay.answering.take()
-        {
-            let caller = Self::frame(replay)?;
-            for (table, ids) in answered.wrote {
-                let held = slot(&mut caller.held, &table)?;
-                for id in &ids {
-                    held.remove(id);
-                }
-                slot(&mut caller.wrote, &table)?.extend(ids);
-            }
-        }
-        Ok(())
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
-    pub(crate) fn returned(&mut self, name: &str) {
-        if name.starts_with(COMPONENT) {
-            return;
-        }
-        if let Some(replay) = self.mode.replay_mut() {
-            replay.answering = if replay.frames.len() > 1 {
-                replay.frames.pop()
-            } else {
-                None
-            };
+        match &mut self.mode {
+            Mode::Replay(replay) if !name.starts_with(COMPONENT) => replay.seat(&mut self.tally),
+            Mode::Replay(_) | Mode::Plain | Mode::Page(_) => Ok(()),
         }
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Carried
     pub(crate) fn carries(&self, name: &str, bytes: usize) -> Option<String> {
-        (self.mode.replay().is_some() && bytes > Limits::FUNCTION_ARGUMENT_BYTES)
+        (self.replaying() && bytes > Limits::FUNCTION_ARGUMENT_BYTES)
             .then(|| arguments_text(name, bytes))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) const fn replaying(&self) -> bool {
-        self.mode.replay().is_some()
+        matches!(self.mode, Mode::Replay(_))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) const fn limited(&self) -> bool {
-        self.limited
+        self.tally.limited
     }
 
     pub(crate) fn mark(&self) -> Mark {
         Mark {
-            written: [
-                self.used[Metric::DocumentsWritten.at()],
-                self.used[Metric::BytesWritten.at()],
-                self.used[Metric::FunctionsScheduled.at()],
-                self.used[Metric::ScheduledFunctionArgsBytes.at()],
-                self.used[Metric::FilesWritten.at()],
-                self.used[Metric::FileWriteBytes.at()],
-            ],
-            unseated: self
-                .mode
-                .replay()
-                .is_none_or(|replay| replay.seats.is_empty()),
-            holds: self
-                .mode
-                .replay()
-                .map_or_default(|replay| replay.holds.len()),
-            credits: self
-                .mode
-                .replay()
-                .map_or_default(|replay| replay.credits.len()),
-            born: self
-                .mode
-                .replay()
-                .map_or_default(|replay| replay.born.len()),
-            sittings: self
-                .mode
-                .replay()
-                .map_or_default(|replay| replay.sittings.len()),
-            placed: self.mode.replay().map_or_default(|replay| replay.placed),
-            blocks: self
-                .mode
-                .replay()
-                .map_or_default(|replay| replay.blocks.len()),
+            used: self.tally.used,
+            replay: match &self.mode {
+                Mode::Replay(replay) => replay.depth(),
+                Mode::Plain | Mode::Page(_) => Depth::default(),
+            },
         }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) fn rewind(&mut self, mark: Mark) {
-        for (metric, used) in [
-            Metric::DocumentsWritten,
-            Metric::BytesWritten,
-            Metric::FunctionsScheduled,
-            Metric::ScheduledFunctionArgsBytes,
-            Metric::FilesWritten,
-            Metric::FileWriteBytes,
-        ]
-        .into_iter()
-        .zip(mark.written)
-        {
-            self.used[metric.at()] = used;
+        let written = Metric::DocumentsWritten.at()..Metric::FilesRead.at();
+        self.tally.used[written.clone()].copy_from_slice(&mark.used[written]);
+        if let Mode::Replay(replay) = &mut self.mode {
+            replay.rewind(&mut self.tally, mark.replay);
         }
-        if let Some(replay) = self.mode.replay_mut() {
-            if let Some(thrown) = replay.answering.take() {
-                for (table, ids) in thrown.wrote {
-                    for id in ids {
-                        let row = (table.clone(), id);
-                        let Some(&order) = replay.born.get(&row).filter(|&&at| at >= mark.born)
-                        else {
-                            continue;
-                        };
-                        replay.born.remove(&row);
-                        let reached = prefix(&row.1);
-                        if replay.prefixes.get(&reached) == Some(&order) {
-                            replay.prefixes.remove(&reached);
-                        }
-                    }
-                }
-            }
-            // docs/spec/fields/lineage.yaml, Filed
-            let kept = mark.blocks.min(replay.blocks.len());
-            for opened in replay.blocks.drain(kept..).rev() {
-                match opened.prior {
-                    Some(tail) => replay.tails.insert(opened.key, tail),
-                    None => replay.tails.remove(&opened.key),
-                };
-                for (metric, cost) in opened.cost {
-                    let predicted = &mut self.predicted[metric.at()];
-                    *predicted = predicted.saturating_sub(cost as u64);
-                }
-            }
-            replay.sittings.truncate(mark.sittings);
-            replay.placed = mark.placed;
-            if mark.unseated {
-                replay.seats.clear();
-            }
-            if let Some(caller) = replay.frames.last_mut() {
-                caller.held.clear();
-            }
-            let kept = mark.holds.min(replay.holds.len());
-            for hold in replay.holds.drain(kept..) {
-                // docs/spec/runtime/dispatch.yaml, Foreseen
-                let row = hold.row();
-                for (metric, cost) in hold.cost() {
-                    let kept = match metric {
-                        Metric::DocumentsRead => usize::from(row > 0),
-                        Metric::BytesRead => row,
-                        _ => 0,
-                    };
-                    let predicted = &mut self.predicted[metric.at()];
-                    *predicted = predicted.saturating_sub(cost.saturating_sub(kept) as u64);
-                }
-                if hold.settles.is_some() {
-                    replay
-                        .settled
-                        .remove(&(hold.table.clone(), hold.id.clone()));
-                }
-                if let Some(seen) = replay
-                    .fields
-                    .get_mut(&hold.table)
-                    .and_then(|rows| rows.get_mut(&hold.id))
-                {
-                    seen.fields.remove(&hold.field);
-                    seen.held = seen.held.saturating_sub(1);
-                    if seen.fields.is_empty() {
-                        replay.rows -= 1;
-                    }
-                }
-            }
-        }
-        // docs/spec/runtime/dispatch.yaml, Foreseen
-        let undone = self.mode.replay_mut().map_or_else(Vec::new, |replay| {
-            let kept = mark.credits.min(replay.credits.len());
-            replay.credits.drain(kept..).rev().collect()
-        });
-        for credit in undone {
-            self.undo(credit);
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Nested
-    fn charge(&mut self, cost: &[(Metric, i64)]) -> Result<(), StorageError> {
-        for &(metric, added) in cost {
-            let used = &mut self.used[metric.at()];
-            *used = used.saturating_add_signed(added);
-        }
-        for &(metric, _) in cost {
-            let handed = self.handed[metric.at()];
-            if self.used[metric.at()] > handed {
-                return Err(refuse(metric, handed));
-            }
-            self.check(metric)?;
-        }
-        Ok(())
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    fn spare(&self, metric: Metric) -> u64 {
-        self.limits[metric.at()]
-            .saturating_sub(self.used[metric.at()].saturating_add(self.predicted[metric.at()]))
-    }
-
-    fn check(&self, metric: Metric) -> Result<(), StorageError> {
-        let limit = self.limits[metric.at()];
-        if self.used[metric.at()].saturating_add(self.predicted[metric.at()]) > limit {
-            return Err(refuse(metric, limit));
-        }
-        Ok(())
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Nested
-    fn left(&self, metric: Metric) -> u64 {
-        self.spare(metric)
-            .min(self.handed[metric.at()].saturating_sub(self.used[metric.at()]))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn reserve(&self, cost: &[(Metric, u64)]) -> Result<(), StorageError> {
-        for metric in METRICS {
-            let added = cost
-                .iter()
-                .find(|(held, _)| *held == metric)
-                .map_or_default(|(_, added)| *added);
-            if added > self.left(metric) {
-                let handed = self.handed[metric.at()];
-                return Err(refuse(
-                    metric,
-                    if self.used[metric.at()].saturating_add(added) > handed {
-                        handed
-                    } else {
-                        self.limits[metric.at()]
-                    },
-                ));
-            }
-        }
-        Ok(())
+        self.tally.reserve(cost)
+    }
+
+    fn remaining(&self, metric: Metric) -> usize {
+        usize::try_from(self.tally.left(metric)).unwrap_or(usize::MAX)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn room(&self) -> Room {
-        let left = |metric: Metric| {
-            usize::try_from(self.left(metric))
-                .unwrap_or(usize::MAX)
-                .min(u32::MAX as usize)
-        };
+        let left = |metric| self.remaining(metric).min(u32::MAX as usize);
         Room {
             read: left(Metric::BytesRead),
             written: left(Metric::BytesWritten),
@@ -1873,29 +1668,28 @@ impl Meter {
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn residual(&self) -> (usize, usize) {
-        let left = |metric: Metric| usize::try_from(self.left(metric)).unwrap_or(usize::MAX);
-        (left(Metric::DocumentsRead), left(Metric::BytesRead))
+        (
+            self.remaining(Metric::DocumentsRead),
+            self.remaining(Metric::BytesRead),
+        )
     }
 
     /// docs/spec/runtime/meta.yaml, Nested
     pub(crate) fn within(&mut self, budget: &[(Metric, u64)]) -> [u64; COUNT] {
-        let held = self.handed;
+        let held = self.tally.handed;
         for &(metric, amount) in budget {
-            let narrowed = self.used[metric.at()].saturating_add(amount);
-            self.handed[metric.at()] = narrowed.min(held[metric.at()]);
+            let narrowed = self.tally.used[metric.at()].saturating_add(amount);
+            self.tally.handed[metric.at()] = narrowed.min(held[metric.at()]);
         }
         held
     }
 
     pub(crate) fn restore(&mut self, handed: [u64; COUNT]) {
-        self.handed = handed;
+        self.tally.handed = handed;
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn read(&mut self, table: &str, size: usize) -> Result<(), StorageError> {
-        if table.starts_with('_') {
-            return Ok(());
-        }
         self.rows(table, 1, size)
     }
 
@@ -1909,13 +1703,8 @@ impl Meter {
         if table.starts_with('_') {
             return Ok(());
         }
-        self.charge(&[
-            (
-                Metric::DocumentsRead,
-                i64::try_from(rows).unwrap_or(i64::MAX),
-            ),
-            (Metric::BytesRead, i64::try_from(size).unwrap_or(i64::MAX)),
-        ])
+        self.tally
+            .charge(&[(Metric::DocumentsRead, rows), (Metric::BytesRead, size)])
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
@@ -1925,47 +1714,49 @@ impl Meter {
         rows: usize,
         size: usize,
     ) -> Result<(), StorageError> {
-        if !matches!(self.mode, Mode::Page) {
+        let Mode::Page(paged) = &mut self.mode else {
             return self.rows(table, rows, size);
-        }
+        };
         if table.starts_with('_') {
             return Ok(());
         }
-        for (at, (metric, added)) in [(Metric::DocumentsRead, rows), (Metric::BytesRead, size)]
+        [(Metric::DocumentsRead, rows), (Metric::BytesRead, size)]
             .into_iter()
-            .enumerate()
-        {
-            self.paged[at] = self.paged[at].saturating_add(added as u64);
-            if self.used[metric.at()].saturating_add(self.paged[at]) > metric.limit() {
-                return Err(refuse(metric, metric.limit()));
-            }
-        }
-        Ok(())
+            .try_for_each(|(metric, added)| {
+                add(paged, &[(metric, added)]);
+                let at = metric.at();
+                if self.tally.used[at].saturating_add(paged[at]) > metric.limit() {
+                    return Err(refuse(metric, metric.limit()));
+                }
+                Ok(())
+            })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
     pub(crate) fn paged_residual(&self) -> (usize, usize) {
-        if !matches!(self.mode, Mode::Page) {
+        let Mode::Page(paged) = &self.mode else {
             return self.residual();
-        }
-        let left = |metric: Metric, paged: u64| {
-            usize::try_from(
-                metric
-                    .limit()
-                    .saturating_sub(self.used[metric.at()].saturating_add(paged)),
-            )
-            .unwrap_or(usize::MAX)
         };
-        (
-            left(Metric::DocumentsRead, self.paged[0]),
-            left(Metric::BytesRead, self.paged[1]),
-        )
+        let left = |metric: Metric| {
+            let at = metric.at();
+            let used = self.tally.used[at].saturating_add(paged[at]);
+            usize::try_from(metric.limit().saturating_sub(used)).unwrap_or(usize::MAX)
+        };
+        (left(Metric::DocumentsRead), left(Metric::BytesRead))
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    fn scans(&mut self, table: &str, id: &str) -> bool {
+        let ids = self.points.entry_ref(table).or_default();
+        let new = !ids.contains(id);
+        ids.get_or_insert_with(id, str::to_owned);
+        new
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn point(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
-        let new = self.scans(table, id)?;
-        self.charge(&[(Metric::DatabaseQueries, i64::from(new))])
+        let new = usize::from(self.scans(table, id));
+        self.tally.charge(&[(Metric::DatabaseQueries, new)])
     }
 
     /// docs/spec/runtime/meta.yaml, Nested
@@ -1973,13 +1764,12 @@ impl Meter {
         self.point(ARGS, job)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    fn scans(&mut self, table: &str, id: &str) -> Result<bool, StorageError> {
-        let ids = slot(&mut self.points, table)?;
-        let new = !ids.contains(id);
-        if new {
-            ids.insert(id.to_owned());
-        }
+    /// docs/spec/runtime/meta.yaml, Nested
+    fn loads(&mut self, caller: &str, name: &str) -> Result<bool, StorageError> {
+        self.scans(MODULES, module(caller));
+        let new = self.scans(MODULES, module(name));
+        self.tally
+            .charge(&[(Metric::DatabaseQueries, usize::from(new))])?;
         Ok(new)
     }
 
@@ -1993,36 +1783,22 @@ impl Meter {
         if name.starts_with(COMPONENT) {
             return Ok(false);
         }
-        if !stale && self.mode.replay().is_some() {
-            self.seat()?;
-            self.mixed()?;
+        if !stale && let Mode::Replay(replay) = &mut self.mode {
+            replay.seat(&mut self.tally)?;
+            replay.mixed(&mut self.tally)?;
         }
         self.loads(caller, name)
     }
 
     /// docs/spec/runtime/meta.yaml, Load
     pub(crate) fn apart(&mut self, name: &str, load: usize) -> Result<(), StorageError> {
-        self.scans(MODULES, module(name))?;
-        self.charge(&[(
-            Metric::DatabaseQueries,
-            i64::try_from(load).unwrap_or(i64::MAX),
-        )])
-    }
-
-    /// docs/spec/runtime/meta.yaml, Nested
-    fn loads(&mut self, caller: &str, name: &str) -> Result<bool, StorageError> {
-        self.scans(MODULES, module(caller))?;
-        let new = self.scans(MODULES, module(name))?;
-        self.charge(&[(Metric::DatabaseQueries, i64::from(new))])?;
-        Ok(new)
+        self.scans(MODULES, module(name));
+        self.tally.charge(&[(Metric::DatabaseQueries, load)])
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt
     pub(crate) fn walked(&mut self) -> (Walked, Walked) {
-        (
-            std::mem::take(&mut self.walked),
-            std::mem::take(&mut self.proved),
-        )
+        (mem::take(&mut self.walked), mem::take(&mut self.proved))
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt
@@ -2053,8 +1829,10 @@ impl Meter {
         index: &str,
         interval: &Interval,
     ) -> Result<(), StorageError> {
-        let merged = joined(slot(slot(&mut self.spans, table)?, index)?, interval);
-        self.charge(&[(Metric::DatabaseQueries, 1 - merged)])
+        let merged = joined(self.spans.spans(table, index), interval);
+        let used = &mut self.tally.used[Metric::DatabaseQueries.at()];
+        *used = used.saturating_sub(merged as u64);
+        self.tally.charge(&[(Metric::DatabaseQueries, 1)])
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt
@@ -2064,31 +1842,27 @@ impl Meter {
         (index, filter): (&str, &str),
         interval: &Interval,
         proved: Option<(&Interval, Proves)>,
-    ) -> Result<(), StorageError> {
+    ) {
         let walk = if filter.is_empty() {
             Cow::Borrowed(index)
         } else {
             Cow::Owned(format!("{index}\0{filter}"))
         };
-        joined(slot(slot(&mut self.walked.0, table)?, &walk)?, interval);
-        if let Some((proved, proves)) = proved
-            && (proves == Proves::Whole
-                || proves == Proves::Unmet && matches!(self.met, Met::Free(_)))
-        {
-            joined(slot(slot(&mut self.proved.0, table)?, &walk)?, proved);
+        joined(self.walked.spans(table, &walk), interval);
+        let proved = proved.filter(|(_, proves)| match proves {
+            Proves::Whole => true,
+            Proves::Unmet => matches!(self.met, Met::Free(_)),
+            Proves::Nothing => false,
+        });
+        if let Some((proved, _)) = proved {
+            joined(self.proved.spans(table, &walk), proved);
         }
-        Ok(())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn write(&mut self, size: usize) -> Result<(), StorageError> {
-        self.charge(&[
-            (Metric::DocumentsWritten, 1),
-            (
-                Metric::BytesWritten,
-                i64::try_from(size).unwrap_or(i64::MAX),
-            ),
-        ])
+        self.tally
+            .charge(&[(Metric::DocumentsWritten, 1), (Metric::BytesWritten, size)])
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
@@ -2099,46 +1873,33 @@ impl Meter {
         id: &str,
         args: &Value,
     ) -> Result<(), StorageError> {
-        self.mixed()?;
+        if let Mode::Replay(replay) = &mut self.mode {
+            replay.mixed(&mut self.tally)?;
+        }
         let size = args.size() + 2;
         // docs/spec/runtime/meta.yaml, Nested
-        let read = self.scans(SCHEDULED, module(name))?;
+        let read = self.scans(SCHEDULED, module(name));
         let new = self.loads(caller, name)?;
-        self.predict(&[(Metric::DatabaseQueries, usize::from(read && !new))])?;
-        self.reserve(&[
+        self.tally
+            .predict(&[(Metric::DatabaseQueries, usize::from(read && !new))])?;
+        self.tally.spend(&[
             (Metric::FunctionsScheduled, 1),
-            (Metric::ScheduledFunctionArgsBytes, size as u64),
+            (Metric::ScheduledFunctionArgsBytes, size),
         ])?;
-        self.charge(&[
-            (Metric::FunctionsScheduled, 1),
-            (
-                Metric::ScheduledFunctionArgsBytes,
-                i64::try_from(size).unwrap_or(i64::MAX),
-            ),
-        ])?;
-        self.scans(JOBS, id)?;
-        self.scans(ARGS, id)?;
+        self.scans(JOBS, id);
+        self.scans(ARGS, id);
         Ok(())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn stored(&mut self, size: usize) -> Result<(), StorageError> {
-        self.reserve(&[
-            (Metric::FilesWritten, 1),
-            (Metric::FileWriteBytes, size as u64),
-        ])?;
-        self.charge(&[
-            (Metric::FilesWritten, 1),
-            (
-                Metric::FileWriteBytes,
-                i64::try_from(size).unwrap_or(i64::MAX),
-            ),
-        ])?;
-        if self.mode.replay().is_none() {
+        self.tally
+            .spend(&[(Metric::FilesWritten, 1), (Metric::FileWriteBytes, size)])?;
+        let Mode::Replay(replay) = &mut self.mode else {
             return Ok(());
-        }
-        self.mixed()?;
-        self.predict(&[
+        };
+        replay.mixed(&mut self.tally)?;
+        self.tally.predict(&[
             (Metric::DocumentsRead, 1),
             (Metric::BytesRead, Limits::UPLOAD_BYTES_READ),
             (Metric::DatabaseQueries, 1),
@@ -2147,58 +1908,37 @@ impl Meter {
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn fetched(&mut self, size: usize) -> Result<(), StorageError> {
-        self.reserve(&[(Metric::FilesRead, 1), (Metric::FileReadBytes, size as u64)])?;
-        self.charge(&[
-            (Metric::FilesRead, 1),
-            (
-                Metric::FileReadBytes,
-                i64::try_from(size).unwrap_or(i64::MAX),
-            ),
-        ])
+        self.tally
+            .spend(&[(Metric::FilesRead, 1), (Metric::FileReadBytes, size)])
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Uncharged, Load
     pub(crate) fn stale(&self) -> Self {
-        let mut meter = Self::new(self.limited);
-        meter.limits = self.limits;
-        meter.handed = self.handed;
-        meter.handed[Metric::DatabaseQueries.at()] = u64::MAX;
-        for metric in [
-            Metric::FunctionsScheduled,
-            Metric::ScheduledFunctionArgsBytes,
-            Metric::FilesRead,
-            Metric::FileReadBytes,
-        ] {
-            meter.used[metric.at()] = self.used[metric.at()];
-        }
+        let mut meter = Self::new(self.tally.limited);
+        meter.tally.limits = self.tally.limits;
+        meter.tally.handed = self.tally.handed;
+        meter.tally.handed[Metric::DatabaseQueries.at()] = u64::MAX;
+        let scheduled = Metric::FunctionsScheduled.at()..Metric::FilesWritten.at();
+        meter.tally.used[scheduled.clone()].copy_from_slice(&self.tally.used[scheduled]);
+        let files = Metric::FilesRead.at()..COUNT;
+        meter.tally.used[files.clone()].copy_from_slice(&self.tally.used[files]);
         meter
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn metrics(&self) -> Value {
         let mut out = value::Object::new();
-        let metric = |used: u64, limit: u64, left: u64| {
+        for metric in METRICS {
+            let limit = self.tally.limits[metric.at()].min(self.tally.handed[metric.at()]);
+            let left = if limit == u64::MAX {
+                f64::INFINITY
+            } else {
+                self.tally.left(metric) as f64
+            };
             let mut pair = value::Object::new();
-            pair.insert("used", Value::Float64(used as f64));
-            pair.insert(
-                "remaining",
-                Value::Float64(if limit == u64::MAX {
-                    f64::INFINITY
-                } else {
-                    left as f64
-                }),
-            );
-            Value::Object(pair)
-        };
-        for held in METRICS {
-            out.insert(
-                held.name(),
-                metric(
-                    self.used[held.at()],
-                    self.limits[held.at()].min(self.handed[held.at()]),
-                    self.left(held),
-                ),
-            );
+            pair.insert("used", Value::Float64(self.tally.used[metric.at()] as f64));
+            pair.insert("remaining", Value::Float64(left));
+            out.insert(metric.name(), Value::Object(pair));
         }
         Value::Object(out)
     }

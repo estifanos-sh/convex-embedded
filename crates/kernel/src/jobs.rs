@@ -2,7 +2,7 @@
 
 use binding::{CallKind, CallRequest, Stand};
 
-use crate::handlers::{Done, Pins, Ran, Runner, system_row};
+use crate::handlers::{Done, Pins, Runner, system_row};
 use crate::open::Open;
 use crate::quoted::Recorded;
 use crate::runs::answer_of;
@@ -77,17 +77,17 @@ impl Open {
     }
 
     /// docs/spec/runtime/kernel.yaml, Leased, Recorded; docs/spec/fields/sealed.yaml, Quoted
-    pub(crate) fn job_ended(&mut self, turn: &mut Turn<'_>, ran: Ran) {
+    pub(crate) fn job_ended(&mut self, turn: &mut Turn<'_>, done: Done, opened: bool) {
         let Some(kind) = self.schedule.running() else {
             return;
         };
-        let outcome = match (ran.done, kind) {
+        let outcome = match (done, kind) {
             (Done::Unread(error), storage::ScheduledFunctionKind::Mutation) => {
                 return self.schedule.unread(error, &mut turn.budget.broken);
             }
             (Done::Refused(_), _) => return self.schedule.refused(),
             // docs/spec/fields/sealed.yaml, Quoted
-            (done, kind) => match (Recorded::of(&answer_of(done), ran.opened), kind) {
+            (done, kind) => match (Recorded::of(&answer_of(done), opened), kind) {
                 (Some(recorded), _) => Outcome::Failed(recorded),
                 (None, storage::ScheduledFunctionKind::Mutation) => Outcome::Committed,
                 (None, storage::ScheduledFunctionKind::Action) => Outcome::Completed,

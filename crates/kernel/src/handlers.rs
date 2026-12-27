@@ -10,47 +10,68 @@
 mod carry;
 pub(crate) mod convert;
 pub(crate) mod cursor;
+mod effect;
+mod finish;
 pub(crate) mod ids;
 mod keys;
+mod load;
 pub(crate) mod meter;
 
-pub(crate) use meter::{Appended, Proves};
+pub(crate) use meter::Appended;
 
 mod nest;
 mod open;
+mod page;
 mod query;
 pub(crate) mod registry;
 mod revision;
+mod search;
 mod session;
 mod sleepers;
+mod staged;
 mod state;
+mod system;
 pub(crate) mod tracker;
 mod vector;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use binding::{Failure, RemoteOptions, WatchChange, WatchedDoc};
 use runtime::{Kind, Now, Run, RunId};
-use rustc_hash::FxHashMap;
-use storage::{
-    EmbeddedStore, JobCompletion, MutationStatus, RowChangeOp, RunEffects, RunFinish, RunPush,
-    RunRoom, RunStart, RunWrite, ScheduledFunctionKind, StorageError,
-};
-use value::{Entropy, Hex, Large, Limits, Object, Time, Value, Wall};
+use rustc_hash::{FxHashMap, FxHashSet};
+use storage::{EmbeddedStore, RunFinish, RunPush, RunStart, ScheduledFunctionKind, StorageError};
+use value::{Entropy, Hex, Object, Time, Value, Wall};
 
 use crate::calls::CallId;
 use crate::files::Urls;
+use crate::sealer::Unsealed;
 
+pub(crate) use self::finish::{answered, keep, record, system_row};
+use self::finish::{exceeded, unbounded_text, unread};
 use self::ids::Ids;
-use self::registry::{Declared, Function, Placement, Registry, canonical};
+use self::load::{Script, definition, installed, skewed};
+use self::registry::{Declared, Function, Placement, Registry, canonical, scope_of};
 pub(crate) use self::registry::{SealedArg, Veil};
-use self::session::{Env, Fault, Requested, Session, authored, fault, thrown_name};
+use self::session::{Env, Fault, Requested, Session, authored, fault, text, thrown_name};
 pub(crate) use self::session::{device_url, gone};
 use self::sleepers::Sleepers;
-use self::state::{Finished, Grant, Replay, State};
+use self::state::{
+    Body, Decision, Entry, Finished, Frame, Mode, Mutation, Outcome, ReadState, Replay, Route,
+    Staged, State,
+};
 pub(crate) use self::tracker::ReadSet;
 
-pub(crate) use self::state::{Ends, Pins, Split};
+pub(crate) use self::effect::{
+    Advanced, After, Commit, Done, Input, Parked, Ran, Rejected, Rerun, Runner, Settled, Wait,
+    Wrote,
+};
+#[cfg(unix)]
+pub(crate) use self::load::refused;
+#[cfg(unix)]
+pub use self::load::{Placed, mapped, place};
+pub(crate) use self::load::{Root, pack_schema, trial};
+pub(crate) use self::state::{Caller, Ends, Origin, Pins, Split};
 
 /// docs/spec/runtime/kernel.yaml, Validated
 #[cold]
@@ -102,33 +123,54 @@ impl Pushed {
     }
 }
 
-/// docs/spec/runtime/kernel.yaml, Validated
-#[derive(Default)]
-pub(crate) struct Options {
-    /// docs/spec/runtime/kernel.yaml, Validated
-    pub(crate) internal: bool,
-    pub(crate) replay: Option<storage::RunCall>,
-    /// docs/spec/runtime/kernel.yaml, Pushed
-    pub(crate) push: Option<(Pushed, Push)>,
-    /// docs/spec/runtime/kernel.yaml, Leased
-    pub(crate) job: Option<String>,
-    pub(crate) pins: Pins,
-    /// docs/spec/runtime/kernel.yaml, Admitted
-    pub(crate) token: Option<String>,
-    /// docs/spec/runtime/kernel.yaml, Gated
-    pub(crate) partition: String,
-    pub(crate) identity: Option<Value>,
-    /// docs/spec/runtime/kernel.yaml, Acked; docs/spec/fields/base.yaml, Device
-    pub(crate) handed: storage::Handed,
-    /// docs/spec/fields/sealed.yaml, Laid
-    pub(crate) laid: bool,
-}
-
 pub(crate) struct Call<'a> {
     pub(crate) name: &'a str,
     pub(crate) kind: Kind,
     pub(crate) args: &'a [u8],
-    pub(crate) options: Options,
+    pub(crate) origin: Origin,
+    pub(crate) caller: Caller,
+}
+
+impl Origin {
+    /// docs/spec/runtime/meta.yaml, Internal
+    const fn internal(&self) -> bool {
+        match self {
+            Self::Client { internal, .. } => *internal,
+            Self::Job { .. } | Self::Nested { .. } => true,
+            Self::Watch { .. } => false,
+        }
+    }
+
+    const fn sends(&self) -> Option<&(Pushed, Push)> {
+        match self {
+            Self::Client { push, .. } | Self::Nested { push } => push.as_ref(),
+            Self::Job { .. } | Self::Watch { .. } => None,
+        }
+    }
+
+    /// docs/spec/runtime/value.yaml, Names
+    const fn original(&self) -> bool {
+        match self {
+            Self::Job { .. } => false,
+            Self::Client { .. } | Self::Nested { .. } | Self::Watch { .. } => {
+                !self.internal() || self.sends().is_some()
+            }
+        }
+    }
+
+    const fn replay(&self) -> Option<&storage::RunCall> {
+        match self {
+            Self::Client { replay, .. } => replay.as_ref(),
+            Self::Job { .. } | Self::Nested { .. } | Self::Watch { .. } => None,
+        }
+    }
+
+    fn job(&self) -> Option<String> {
+        match self {
+            Self::Job { id } => Some(id.clone()),
+            Self::Client { .. } | Self::Nested { .. } | Self::Watch { .. } => None,
+        }
+    }
 }
 
 /// docs/spec/runtime/kernel.yaml, Owned
@@ -214,151 +256,67 @@ impl Reads {
     }
 }
 
-/// docs/spec/runtime/kernel.yaml, Recorded
-pub(crate) enum Done {
-    Returned(Vec<u8>),
-    /// docs/spec/runtime/kernel.yaml, Recorded
-    Threw(Fault),
-    /// docs/spec/runtime/kernel.yaml, Recorded
-    Failed(Fault),
-    /// docs/spec/runtime/tabs.yaml, Receipt; docs/spec/runtime/kernel.yaml, Decided
-    Kept(Fault),
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Failed
-    Unread(StorageError),
-    /// docs/spec/storage/end.md, Sync
-    Unsettled(Vec<u8>, Option<String>),
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/close.md, Ended
-    Refused(crate::broken::Refusal),
-}
-
-pub(crate) struct Ran {
-    pub(crate) done: Done,
-    pub(crate) reads: Option<Reads>,
-    pub(crate) commit: Option<Commit>,
-    /// docs/spec/runtime/kernel.yaml, Validated
-    pub(crate) value: Option<Value>,
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Unlanded; docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/mutations/online.yaml, Unheld
-    pub(crate) unready: Option<Unready>,
-    /// docs/spec/runtime/kernel.yaml, Decided
-    pub(crate) members: bool,
-    /// docs/spec/mutations/online.yaml, Crossed
-    pub(crate) unvouched: bool,
-    /// docs/spec/fields/sealed.yaml, Quoted
-    pub(crate) opened: bool,
-}
-
 /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Unlanded; docs/spec/fields/sealed.yaml, Unkeyed
 pub(crate) enum Unready {
     Unlanded,
     /// docs/spec/mutations/online.yaml, Unheld
     Unheld,
     /// docs/spec/mutations/online.yaml, Unheld; docs/spec/fields/sealed.yaml, Looked
-    Unmapped(std::collections::BTreeSet<(String, String)>),
+    Unmapped(BTreeSet<(String, String)>),
     /// docs/spec/mutations/online.yaml, Woken, Roused
     Dormant {
         rows: Vec<(String, String)>,
-        pages: Vec<(value::QueryKey, std::sync::Arc<storage::page::Request>)>,
+        pages: Vec<(value::QueryKey, Arc<storage::page::Request>)>,
     },
 }
 
-/// docs/spec/runtime/kernel.yaml, Recorded
-struct Refused {
-    fault: Fault,
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/sealed.yaml, Unkeyed
-    unready: Option<Unready>,
-}
-
-impl From<Fault> for Refused {
-    fn from(fault: Fault) -> Self {
+impl From<Fault> for Unsealed {
+    fn from(failure: Fault) -> Self {
         Self {
-            fault,
+            failure,
             unready: None,
         }
     }
-}
-
-impl From<crate::sealer::Unsealed> for Refused {
-    fn from(unsealed: crate::sealer::Unsealed) -> Self {
-        Self {
-            fault: unsealed.failure,
-            unready: unsealed.unready,
-        }
-    }
-}
-
-/// docs/spec/runtime/kernel.yaml, Recorded
-pub(crate) struct Commit {
-    pub(crate) change: WatchChange,
-    pub(crate) scheduled: bool,
-    pub(crate) pushed: Option<String>,
-    /// docs/spec/queries/watches.yaml, Stood
-    pub(crate) queued: Option<storage::CommitSeq>,
-    /// docs/spec/runtime/kernel.yaml, Recorded
-    pub(crate) removed: Vec<(String, Value)>,
-    /// docs/spec/runtime/kernel.yaml, Recorded
-    pub(crate) moved: Vec<(String, String, Value)>,
-    /// docs/spec/sync/peers.yaml, Committed, Ranked
-    pub(crate) rendered: remote::link::room::Moved,
 }
 
 impl Commit {
     /// docs/spec/runtime/kernel.yaml, Recorded
-    fn effect(change: WatchChange, scheduled: bool) -> Self {
+    fn effect(tables: &[&str], rows: Vec<WatchedDoc>, scheduled: bool) -> Self {
         Self {
-            change,
+            change: WatchChange {
+                tables: tables.iter().copied().map(str::to_owned).collect(),
+                rows,
+            },
             scheduled,
-            pushed: None,
-            queued: None,
-            removed: Vec::new(),
-            moved: Vec::new(),
-            rendered: remote::link::room::Moved::default(),
+            wrote: Wrote::Effect,
         }
     }
 }
 
+pub(crate) struct Parts {
+    pub(crate) done: Done,
+    pub(crate) commit: Option<Box<Commit>>,
+    pub(crate) value: Option<Value>,
+    pub(crate) unready: Option<Unready>,
+    pub(crate) reads: Option<Box<Reads>>,
+    pub(crate) opened: bool,
+}
+
 impl Ran {
-    /// docs/spec/mutations/online.yaml, Unheld
-    pub(crate) const fn unheld(&self) -> bool {
-        matches!(self.unready, Some(Unready::Unheld | Unready::Unmapped(_)))
-    }
-
-    /// docs/spec/fields/sealed.yaml, Looked
-    pub(crate) fn exceeded(&mut self) {
-        self.done = Done::Threw(exceeded(UNREAD));
-        self.unready = None;
-    }
-
-    fn threw(failure: Fault, members: bool) -> Self {
-        Self {
-            members,
-            ..Self::done(Done::Threw(failure))
-        }
-    }
-
-    /// docs/spec/mutations/online.yaml, Crossed
-    pub(crate) fn crossed(&mut self) {
-        if self.unvouched && matches!(self.done, Done::Threw(_)) {
-            self.done = Done::Threw(authored(StorageError::Unheld(
-                "what this call read, made before its store was emptied,".to_owned(),
-            )));
-        }
-    }
-
-    const fn done(done: Done) -> Self {
+    const fn ended(done: Done) -> Self {
         Self {
             done,
-            reads: None,
-            commit: None,
-            value: None,
             unready: None,
-            members: false,
-            unvouched: false,
             opened: false,
+            after: After::Ended {
+                members: false,
+                unvouched: false,
+            },
         }
     }
 
-    fn failed(failure: Fault) -> Self {
-        Self::done(Done::Failed(failure))
+    const fn failed(failure: Fault) -> Self {
+        Self::ended(Done::Failed(failure))
     }
 
     /// docs/spec/runtime/kernel.yaml, Opened
@@ -368,25 +326,81 @@ impl Ran {
             "the application's pack is not installed",
         ))
     }
+
+    pub(crate) fn ends(&mut self, next: Done) {
+        self.done = next;
+        self.unready = None;
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Decided
+    pub(crate) const fn members(&self) -> bool {
+        matches!(self.after, After::Ended { members: true, .. })
+    }
+
+    /// docs/spec/mutations/online.yaml, Crossed
+    pub(crate) const fn unvouched(&self) -> bool {
+        matches!(
+            self.after,
+            After::Ended {
+                unvouched: true,
+                ..
+            }
+        )
+    }
+
+    /// docs/spec/mutations/online.yaml, Unheld
+    pub(crate) const fn unheld(&self) -> bool {
+        matches!(self.unready, Some(Unready::Unheld | Unready::Unmapped(_)))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn exceeded(&mut self) {
+        self.ends(Done::Threw(exceeded(UNREAD)));
+    }
+
+    /// docs/spec/mutations/online.yaml, Crossed
+    pub(crate) fn crossed(&mut self) {
+        if self.unvouched() && matches!(self.done, Done::Threw(_)) {
+            self.done = Done::Threw(authored(StorageError::Unheld(
+                "what this call read, made before its store was emptied,".to_owned(),
+            )));
+        }
+    }
+
+    pub(crate) fn into_parts(self) -> Parts {
+        let (commit, value, reads) = match self.after {
+            After::Query { reads, value } => (None, value, Some(reads)),
+            After::Committed { commit, value } => (Some(commit), value, None),
+            After::Ended { .. } => (None, None, None),
+        };
+        Parts {
+            done: self.done,
+            commit,
+            value,
+            unready: self.unready,
+            reads,
+            opened: self.opened,
+        }
+    }
 }
 
-/// docs/spec/runtime/kernel.yaml, Awaited
-pub(crate) struct Wait {
-    pub(crate) run: u64,
-    pub(crate) effect: u64,
-    pub(crate) request: Value,
+impl Runner {
+    pub(crate) const fn call(self) -> Option<CallId> {
+        match self {
+            Self::Call(call) => Some(call),
+            Self::Job | Self::Watch => None,
+        }
+    }
 }
 
-/// docs/spec/runtime/kernel.yaml, Awaited, Loaded; docs/spec/storage/outbox.md, Parked
-pub(crate) struct Parked {
-    run: u64,
-    request: Requested,
-    pub(crate) loading: Unready,
-    failure: Fault,
-    pub(crate) mutation: String,
-    pub(crate) name: String,
-    pub(crate) args: Vec<u8>,
+impl From<Fault> for Rejected {
+    fn from(failure: Fault) -> Self {
+        Self(failure)
+    }
 }
+
+/// docs/spec/fields/sealed.yaml, Looked
+const UNREAD: &str = "a lookup of a hosted id this call names crossed a read limit";
 
 impl Parked {
     /// docs/spec/runtime/kernel.yaml, Awaited, Reopened
@@ -403,24 +417,7 @@ impl Parked {
             failure: (*self.failure).clone(),
         }
     }
-}
 
-/// docs/spec/runtime/kernel.yaml, Loaded
-pub(crate) enum Rerun {
-    Parked(Parked),
-    Answered(binding::CoreAnswer),
-    Ended,
-}
-
-/// docs/spec/fields/sealed.yaml, Looked
-pub(crate) fn crossed(error: &remote::RemoteError) -> bool {
-    meter::Metric::named(&error.to_string()).is_some()
-}
-
-/// docs/spec/fields/sealed.yaml, Looked
-const UNREAD: &str = "a lookup of a hosted id this call names crossed a read limit";
-
-impl Parked {
     /// docs/spec/fields/sealed.yaml, Looked
     pub(crate) fn exceeded(self) -> Self {
         Self {
@@ -430,89 +427,15 @@ impl Parked {
     }
 }
 
-/// docs/spec/runtime/kernel.yaml, Dispatched
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Runner {
-    Call(CallId),
-    Job,
-    Watch,
-}
-
-impl Runner {
-    pub(crate) const fn call(self) -> Option<CallId> {
-        match self {
-            Self::Call(call) => Some(call),
-            Self::Job | Self::Watch => None,
-        }
-    }
-}
-
-pub(crate) struct Settled {
-    pub(crate) runner: Runner,
-    pub(crate) ran: Ran,
-}
-
-#[derive(Default)]
-pub(crate) struct Advanced {
-    pub(crate) settled: Vec<Settled>,
-    pub(crate) waits: Vec<Wait>,
-    /// docs/spec/runtime/kernel.yaml, Loaded
-    pub(crate) parked: Vec<Parked>,
-    /// docs/spec/runtime/kernel.yaml, Awaited
-    pub(crate) commits: Vec<Commit>,
+/// docs/spec/fields/sealed.yaml, Looked
+pub(crate) fn crossed(error: &remote::RemoteError) -> bool {
+    meter::Metric::named(&error.to_string()).is_some()
 }
 
 /// docs/spec/runtime/kernel.yaml, Awaited
 struct Active {
     runner: Runner,
     state: State,
-}
-
-/// docs/spec/runtime/kernel.yaml, Opened; docs/spec/runtime/handlers.yaml, Touched
-enum Script {
-    /// docs/spec/runtime/kernel.yaml, Opened
-    Placed {
-        root: Root,
-        seed: [u8; 16],
-    },
-    Open(runtime::Engine),
-    /// docs/spec/runtime/kernel.yaml, Opened
-    Refused(Failure),
-}
-
-impl Script {
-    /// docs/spec/runtime/kernel.yaml, Opened
-    fn open(&mut self, now: Now) -> Result<&mut runtime::Engine, Fault> {
-        if let Self::Placed { root, seed } = self {
-            #[cfg(feature = "counters")]
-            let _phase = storage::Phase::enter("engine open");
-            let opened = installed(root)
-                .map_err(|error| definition(&error.to_string()))
-                .and_then(|pack| {
-                    runtime::Engine::open(pack, now, *seed)
-                        .map_err(|error| definition(&error.to_string()))
-                });
-            *self = match opened {
-                Ok(engine) => Self::Open(engine),
-                Err(failure) => Self::Refused(failure),
-            };
-        }
-        match self {
-            Self::Open(engine) => Ok(engine),
-            Self::Refused(failure) => Err(Box::new(failure.clone())),
-            Self::Placed { .. } => Err(fault(
-                "EMBEDDED_INVARIANT",
-                "the application's engine did not open",
-            )),
-        }
-    }
-
-    const fn engine(&self) -> Option<&runtime::Engine> {
-        match self {
-            Self::Open(engine) => Some(engine),
-            Self::Placed { .. } | Self::Refused(_) => None,
-        }
-    }
 }
 
 pub(crate) struct Handlers {
@@ -530,191 +453,12 @@ pub(crate) struct Handlers {
     names: value::Names,
 }
 
-/// docs/spec/runtime/kernel.yaml, Rooted; docs/spec/runtime/pack/signature.yaml, Unsigned
-#[derive(Clone)]
-pub(crate) struct Root {
-    pub(crate) manifest: String,
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "a browser's worker places ICU's section in OPFS")
-    )]
-    pub(crate) icu: Option<String>,
-    pub(crate) key: Option<pack::Key>,
-    /// docs/spec/runtime/kernel.yaml, Rooted
-    pub(crate) cache: Option<String>,
-}
-
-impl Root {
-    /// docs/spec/runtime/kernel.yaml, Rooted
-    pub(crate) fn new(
-        manifest: String,
-        icu: Option<String>,
-        key: Option<&str>,
-        cache: Option<String>,
-    ) -> Result<Self, Failure> {
-        let key = match key {
-            Some(hex) => Some(pack::Key::decode(hex).ok_or_else(unkeyed)?),
-            None => None,
-        };
-        Ok(Self {
-            manifest,
-            icu,
-            key,
-            cache,
-        })
-    }
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unkeyed() -> Failure {
-    definition("the application's pack key is not an Ed25519 public key in hexadecimal")
-}
-
-/// docs/spec/runtime/kernel.yaml, Rooted
-fn installed(root: &Root) -> Result<pack::Installed, pack::Error> {
-    let opened = opened(root)?;
-    if let Some(key) = &root.key {
-        opened.manifest().verify(key)?;
-    }
-    Ok(opened)
-}
-
-fn opened(root: &Root) -> Result<pack::Installed, pack::Error> {
-    #[cfg(unix)]
-    let (place, root) = {
-        let (folder, file) = pack::Folder::of(&root.manifest)?;
-        let folder = match &root.icu {
-            Some(icu) => {
-                let section = pack::Section::new("icu", runtime::ICU, 0)
-                    .ok_or_else(|| pack::Error::Malformed("icu".to_owned()))?;
-                folder.with(section.file(), icu)
-            }
-            None => folder,
-        };
-        (std::rc::Rc::new(folder), file)
-    };
-    #[cfg(target_arch = "wasm32")]
-    let (place, root) = (
-        std::rc::Rc::new(storage::opfs::Folder),
-        root.manifest.clone(),
-    );
-    pack::Installed::open(place, &root, &runtime::ENGINE)
-}
-
-/// docs/spec/runtime/kernel.yaml, Rooted
-#[cfg(unix)]
-pub struct Placed {
-    pub root: String,
-    pub graph: String,
-    pub schema: String,
-    pub store: Vec<u8>,
-}
-
-/// docs/spec/runtime/kernel.yaml, Rooted
-#[cfg(unix)]
-pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
-    let install = pack::Install::open(dir).map_err(|error| refused(&error))?;
-    install
-        .place(origin, &runtime::ENGINE)
-        .map_err(|error| refused(&error))?;
-    mapped(&install.root().to_string_lossy())
-}
-
-/// docs/spec/runtime/kernel.yaml, Rooted; docs/spec/runtime/pack/place.yaml, Placed
-#[cfg(unix)]
-pub fn mapped(root: &str) -> Result<Placed, Failure> {
-    let bundled = Root {
-        manifest: root.to_owned(),
-        icu: None,
-        key: None,
-        cache: None,
-    };
-    let mut pack = opened(&bundled).map_err(|error| refused(&error))?;
-    let (graph, schema) = (pack.manifest().graph.hex(), pack.manifest().schema.hex());
-    let store = pack::Name::decode(STORE_SCHEMA)
-        .ok_or_else(|| pack::Error::Malformed(STORE_SCHEMA.to_owned()))
-        .and_then(|name| pack::Pack::read(&mut pack, &name))
-        .map_err(|error| refused(&error))?
-        .to_vec();
-    Ok(Placed {
-        root: bundled.manifest,
-        graph,
-        schema,
-        store,
-    })
-}
-
-/// docs/spec/runtime/kernel.yaml, Rooted
-const STORE_SCHEMA: &str = "app/schema";
-
-/// docs/spec/runtime/kernel.yaml, Installed; docs/spec/runtime/handlers.yaml, Touched
-pub(crate) fn trial(
-    root: &Root,
-    now: Time,
-    opened: Option<&[u8]>,
-) -> Result<Option<String>, Failure> {
-    let pack = installed(root).map_err(|error| definition(&error.to_string()))?;
-    let digest = pack.manifest().digest().hex();
-    if opened == Some(digest.as_bytes()) {
-        return Ok(None);
-    }
-    #[cfg(feature = "counters")]
-    let _phase = storage::Phase::enter("engine trial");
-    let now = Now::from(now);
-    runtime::Engine::open(pack, now, [0; 16]).map_err(|error| definition(&error.to_string()))?;
-    Ok(Some(digest))
-}
-
-/// docs/spec/runtime/kernel.yaml, Rooted; docs/spec/fields/sealed.yaml, Call
-pub(crate) fn pack_schema(root: &Root) -> Result<Option<binding::Schema>, Failure> {
-    let name = pack::Name::decode(STORE_SCHEMA)
-        .ok_or_else(|| definition(&pack::Error::Malformed(STORE_SCHEMA.to_owned()).to_string()))?;
-    let mut pack = installed(root).map_err(|error| definition(&error.to_string()))?;
-    let bytes =
-        pack::Pack::read(&mut pack, &name).map_err(|error| definition(&error.to_string()))?;
-    if bytes.is_empty() {
-        return Ok(None);
-    }
-    let mut reader = value::Reader::new(&bytes);
-    let schema = binding::Schema::decode(&mut reader).map_err(Failure::from)?;
-    reader.finish().map_err(Failure::from)?;
-    Ok(Some(schema))
-}
-
-#[cfg(unix)]
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-pub(crate) fn refused(error: &pack::Error) -> Failure {
-    Failure::coded(error.code(), error.to_string())
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn definition(message: &str) -> Failure {
-    Failure::coded("EMBEDDED_DEFINITION", message)
-}
-
-/// docs/spec/runtime/handlers.yaml, Skew
-fn skewed(schema: &str, graph: &str, options: &RemoteOptions) -> Result<(), Failure> {
-    if schema == options.schema_hash && graph == options.module_graph_hash {
-        return Ok(());
-    }
-    Err(definition(
-        "the pack installed is not the build the replication options name",
-    ))
-}
-
 /// docs/spec/runtime/kernel.yaml, Pushed
 fn seed_of(seed: &str) -> [u8; 16] {
-    let mut state: u32 = 2_166_136_261;
-    for unit in seed.encode_utf16() {
-        state = (state ^ u32::from(unit)).wrapping_mul(16_777_619);
-    }
     let mut out = [0u8; 16];
+    let state = seed.encode_utf16().fold(2_166_136_261_u32, |state, unit| {
+        (state ^ u32::from(unit)).wrapping_mul(16_777_619)
+    });
     out[..4].copy_from_slice(&state.to_le_bytes());
     out
 }
@@ -723,145 +467,15 @@ fn seed_of(seed: &str) -> [u8; 16] {
 #[inline(never)]
 fn replays(
     store: &storage::Step<'_>,
-    state: &mut State,
+    meter: &mut meter::Meter,
     args: &Value,
     contexts: [usize; 5],
-) -> Result<(), storage::StorageError> {
-    if state.replay.is_none() {
-        return Ok(());
-    }
+) -> Result<(), StorageError> {
     let held = meter::Held {
         epoch: matches!(store.deployment().epoch()?, Some(storage::Epoch::Named(_))),
         answered: store.run().acked()?.is_some(),
     };
-    state.meter.replays(args, held, contexts)
-}
-
-pub(crate) fn record(failure: &Failure) -> String {
-    let mut out = String::new();
-    out.push('{');
-    if let Some(code) = &failure.code {
-        out.push_str("\"code\":");
-        storage::json::write_text(code, &mut out);
-        out.push(',');
-    }
-    if let Some(data) = &failure.data {
-        out.push_str("\"data\":");
-        storage::json::write(data, &mut out);
-        out.push(',');
-        if failure.code.is_none() {
-            out.push_str("\"kind\":\"convex\"}");
-            return out;
-        }
-    }
-    out.push_str("\"kind\":\"error\",\"message\":");
-    storage::json::write_text(&failure.message, &mut out);
-    out.push_str(",\"name\":");
-    let name = match (&failure.name, &failure.code) {
-        (Some(name), _) => name,
-        (None, Some(_)) => "ConvexEmbeddedError",
-        (None, None) => "Error",
-    };
-    storage::json::write_text(name, &mut out);
-    if let Some(refusal) = &failure.refusal {
-        out.push_str(",\"refusal\":");
-        storage::json::write_text(refusal, &mut out);
-    }
-    out.push('}');
-    out
-}
-
-/// docs/spec/fields/sealed.yaml, Looked
-fn parked(rows: Vec<(String, String)>, fault: Fault) -> Refused {
-    Refused {
-        fault,
-        unready: Some(Unready::Unmapped(rows.into_iter().collect())),
-    }
-}
-
-fn exceeded(message: &str) -> Fault {
-    authored(StorageError::Exceeded(message.to_owned()))
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unread() -> Fault {
-    fault(
-        "EMBEDDED_INVARIANT",
-        "the handler returned bytes that are not a value",
-    )
-}
-
-/// docs/spec/runtime/kernel.yaml, Bounded
-fn bounded(name: &str, returned: &[u8]) -> Result<(), Fault> {
-    if let Some(crossed) = Value::crossed(returned).map_err(|_| unread())? {
-        return Err(unbounded(name, &format!("invalid: {crossed}")));
-    }
-    let size = Value::measure(returned).map_err(|_| unread())?;
-    if size > Limits::FUNCTION_RESULT_BYTES {
-        return Err(unbounded(
-            name,
-            &format!(
-                "is too large (actual: {}, limit: {})",
-                Large::format(size),
-                Large::format(Limits::FUNCTION_RESULT_BYTES)
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// docs/spec/runtime/kernel.yaml, Bounded
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unbounded(name: &str, crossed: &str) -> Fault {
-    exceeded(&unbounded_text(name, crossed))
-}
-
-/// docs/spec/runtime/kernel.yaml, Bounded
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unbounded_text(name: &str, crossed: &str) -> String {
-    format!(
-        "Function {} return value {crossed}",
-        registry::path(name).concat()
-    )
-}
-
-fn reads_of(state: &mut State, unreached: bool) -> Reads {
-    let tracker = std::mem::take(&mut state.tracker);
-    let waiting = tracker.waiting;
-    let (unreturned, unmatched) = (tracker.unreturned, tracker.unmatched);
-    let unfiled = tracker.unfiled;
-    let (set, misses) = tracker.wire();
-    let (walked, proved) = state.meter.walked();
-    Reads {
-        set,
-        walked,
-        proved,
-        waiting,
-        unreached,
-        unreturned,
-        unmatched,
-        unfiled,
-        misses,
-    }
-}
-
-fn pending(value: &Value) -> bool {
-    let mut stack = vec![value];
-    while let Some(next) = stack.pop() {
-        match next {
-            Value::CommitTs => return true,
-            Value::Array(items) => stack.extend(items),
-            Value::Object(fields) => stack.extend(fields.values()),
-            _ => {}
-        }
-    }
-    false
+    meter.replays(args, held, contexts)
 }
 
 /// docs/spec/runtime/value.yaml, Names
@@ -879,6 +493,26 @@ fn reserved(value: &Value) -> Option<&str> {
     }
 }
 
+/// docs/spec/runtime/kernel.yaml, Validated
+struct Admitted {
+    name: String,
+    placement: Placement,
+    args: Value,
+    bytes: Vec<u8>,
+    marked: crate::sealer::Marked,
+    /// docs/spec/fields/sealed.yaml, Attached
+    argued: Vec<(Vec<u8>, crate::sealer::Place)>,
+    paths: Vec<String>,
+    merged: Vec<(String, String)>,
+    contexts: [usize; 5],
+}
+
+/// docs/spec/runtime/kernel.yaml, Recorded
+enum Started {
+    Run(f64),
+    Answered(Done),
+}
+
 impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Opened
     pub(crate) fn open(
@@ -894,9 +528,9 @@ impl Handlers {
             .and_then(|described| Registry::decode(&described).map_err(Failure::from))?;
         let manifest = pack.manifest();
         let (schema_hash, module_graph_hash) = (manifest.schema.hex(), manifest.graph.hex());
-        if let Some(options) = options {
-            skewed(&schema_hash, &module_graph_hash, options)?;
-        }
+        options.map_or(Ok(()), |options| {
+            skewed(&schema_hash, &module_graph_hash, options)
+        })?;
         runtime::Engine::verify(&mut pack).map_err(|error| definition(&error.to_string()))?;
         let draw = entropy.read();
         let mut seed = [0u8; 16];
@@ -920,6 +554,49 @@ impl Handlers {
         })
     }
 
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    pub(crate) fn step(
+        &mut self,
+        cx: &mut Context<'_, EmbeddedStore>,
+        input: Input<'_>,
+    ) -> Advanced {
+        let mut out = Advanced::default();
+        match input {
+            Input::Call {
+                runner,
+                call,
+                given,
+            } => match call.kind {
+                Kind::Action => self.start_action(cx, runner, &call, &mut out),
+                Kind::Query | Kind::Mutation => {
+                    let ran = self.sync(cx, &call, given);
+                    out.settled.push(Settled { runner, ran });
+                }
+            },
+            Input::Completed {
+                run,
+                effect,
+                answer,
+            } => self.advance(cx, run, effect, &answer, &mut out),
+            Input::Refused(parked) => {
+                let Parked {
+                    run,
+                    request,
+                    failure,
+                    ..
+                } = *parked;
+                let answer = Err(Rejected(failure));
+                self.advance(cx, run, request.effect.0, &answer, &mut out);
+            }
+            Input::Woke => {
+                for (run, effect) in self.sleeping.take_due(cx.now.wall_ms()) {
+                    self.advance(cx, run, effect, &Ok(Value::Null), &mut out);
+                }
+            }
+        }
+        out
+    }
+
     /// docs/spec/runtime/kernel.yaml, Pushed
     pub(crate) fn hashes(&self) -> (&str, &str) {
         (&self.schema_hash, &self.module_graph_hash)
@@ -932,18 +609,16 @@ impl Handlers {
 
     /// docs/spec/runtime/kernel.yaml, Pushed
     pub(crate) fn push(&mut self, name: &str) -> Option<(String, Push)> {
-        let function = self.registry.get(canonical(name))?;
-        if function.kind != Kind::Mutation || function.placement != Placement::Replicated {
-            return None;
+        self.replicated(name)
+            .then(|| (Hex::encode(&self.draw::<16>()), self.pushing(name)))
+    }
+
+    fn pushing(&self, name: &str) -> Push {
+        Push {
+            function: name.to_owned(),
+            schema_hash: self.schema_hash.clone(),
+            module_graph_hash: self.module_graph_hash.clone(),
         }
-        Some((
-            Hex::encode(&self.entropy.read()[..16]),
-            Push {
-                function: name.to_owned(),
-                schema_hash: self.schema_hash.clone(),
-                module_graph_hash: self.module_graph_hash.clone(),
-            },
-        ))
     }
 
     pub(crate) fn functions(&self) -> Value {
@@ -961,39 +636,38 @@ impl Handlers {
         self.registry.get(name).is_none() && self.registry.hosted(name).is_none()
     }
 
+    fn function(&self, name: &str) -> Option<&Function> {
+        self.registry.get(canonical(name))
+    }
+
     /// docs/spec/runtime/kernel.yaml, Pushed
     pub(crate) fn replicated(&self, name: &str) -> bool {
-        self.registry.get(canonical(name)).is_some_and(|function| {
+        self.function(name).is_some_and(|function| {
             function.kind == Kind::Mutation && function.placement == Placement::Replicated
         })
     }
 
+    fn readable(&self, name: &str) -> Option<&Declared> {
+        self.function(name)
+            .and_then(|function| self.registry.declared(function).ok())
+    }
+
     /// docs/spec/runtime/kernel.yaml, Validated; docs/spec/fields/sealed.yaml, Unkeyed
     pub(crate) fn seals(&self, name: &str, args: &[u8]) -> bool {
-        let Some(declared) = self
-            .registry
-            .get(canonical(name))
-            .and_then(|function| self.registry.declared(function).ok())
-        else {
-            return false;
-        };
-        if declared.sealed.is_empty() {
-            return false;
-        }
-        let Ok(Value::Object(object)) = Value::decode(args) else {
-            return true;
-        };
-        declared
-            .sealed
-            .iter()
-            .any(|arg| object.get(&arg.name).is_some())
+        self.readable(name)
+            .filter(|declared| !declared.sealed.is_empty())
+            .is_some_and(|declared| match Value::decode(args) {
+                Ok(Value::Object(object)) => declared
+                    .sealed
+                    .iter()
+                    .any(|arg| object.get(&arg.name).is_some()),
+                _ => true,
+            })
     }
 
     /// docs/spec/fields/sealed.yaml, Quoted
     pub(crate) fn declares(&self, name: &str) -> bool {
-        self.registry
-            .get(canonical(name))
-            .and_then(|function| self.registry.declared(function).ok())
+        self.readable(name)
             .is_none_or(|declared| !declared.sealed.is_empty())
     }
 
@@ -1003,8 +677,8 @@ impl Handlers {
         (step, sealer): (&storage::Step<'_>, &mut crate::sealer::Sealer),
         name: &str,
         args: &Value,
-    ) -> Result<bool, crate::sealer::Unsealed> {
-        let Some(function) = self.registry.get(canonical(name)) else {
+    ) -> Result<bool, Unsealed> {
+        let Some(function) = self.function(name) else {
             return Ok(false);
         };
         let declared = self.registry.declared(function).map_err(Failure::from)?;
@@ -1035,7 +709,7 @@ impl Handlers {
         (name, author): (&str, &crate::calls::Author),
         args: &mut Value,
     ) -> Result<(), Failure> {
-        let Some(function) = self.registry.get(canonical(name)) else {
+        let Some(function) = self.function(name) else {
             return Ok(());
         };
         let declared = self.registry.declared(function)?;
@@ -1048,20 +722,22 @@ impl Handlers {
         sealer: &crate::sealer::Sealer,
         push: &storage::push::Push,
     ) -> Vec<(Vec<u8>, crate::sealer::Place)> {
-        let mut placed = Vec::new();
-        for image in &push.after_images {
-            if let storage::push::Image::Value { table, value, .. } = image {
-                let row = value.encode();
-                if let Ok(found) = sealer.places(table, &row, &mut Vec::new()) {
-                    placed.extend(found);
+        let mut placed: Vec<_> = push
+            .after_images
+            .iter()
+            .filter_map(|image| match image {
+                storage::push::Image::Value { table, value, .. } => {
+                    sealer.places(table, &value.encode(), &mut Vec::new()).ok()
                 }
-            }
-        }
-        if let Some(function) = self.registry.get(canonical(&push.function_name))
-            && let Ok(declared) = self.registry.declared(function)
-        {
-            placed.extend(sealer.argued(&declared.sealed, &push.args));
-        }
+                storage::push::Image::Deleted { .. } => None,
+            })
+            .flatten()
+            .collect();
+        placed.extend(
+            self.readable(&push.function_name)
+                .into_iter()
+                .flat_map(|declared| sealer.argued(&declared.sealed, &push.args)),
+        );
         placed
     }
 
@@ -1072,8 +748,7 @@ impl Handlers {
     }
 
     pub(crate) fn local(&self, name: &str) -> bool {
-        self.registry
-            .get(canonical(name))
+        self.function(name)
             .is_some_and(|function| function.placement == Placement::Local)
     }
 
@@ -1089,6 +764,11 @@ impl Handlers {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    pub(crate) fn running(&self) -> bool {
+        !self.runs.is_empty()
+    }
+
     fn draw<const N: usize>(&mut self) -> [u8; N] {
         let drawn = self.entropy.read();
         std::array::from_fn(|at| drawn[at])
@@ -1100,7 +780,7 @@ impl Handlers {
         if function.kind != call.kind {
             return Err(wanted(name, function.kind, call.kind));
         }
-        if function.internal && !call.options.internal {
+        if function.internal && !call.origin.internal() {
             // docs/spec/runtime/meta.yaml, Internal
             return Err(if local {
                 fault(
@@ -1110,6 +790,12 @@ impl Handlers {
             } else {
                 missing(name)
             });
+        }
+        if call.kind == Kind::Action && !local {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!("{name} runs on the deployment; the device runs local actions."),
+            ));
         }
         Ok(())
     }
@@ -1128,43 +814,76 @@ impl Handlers {
     }
 
     /// docs/spec/runtime/kernel.yaml, Validated
-    fn arguments(
+    fn admit(
+        &self,
         cx: &mut Context<'_>,
-        seals: bool,
-        replicated: bool,
-        declared: &Declared,
         call: &Call<'_>,
         given: Option<Value>,
-    ) -> Result<(Value, Vec<u8>, crate::sealer::Marked), Refused> {
+    ) -> Result<Admitted, Unsealed> {
+        let name = canonical(call.name);
+        let function = self.registry.get(name).ok_or_else(|| missing(name))?;
+        Self::callable(name, function, call)?;
+        let placement = function.placement;
+        let declared = self.registry.declared(function).map_err(authored)?;
+        let (args, marked) = Self::arguments(cx, declared, placement, call, given)?;
+        let (mut paths, mut argued) = (Vec::new(), Vec::new());
+        if call.kind == Kind::Mutation {
+            if let Some(walk) = &declared.walk {
+                walk.references(&args, "", &mut paths);
+            }
+            paths.sort();
+            paths.dedup();
+            if cx.sealer.sealing() {
+                argued = cx.sealer.argued(&declared.sealed, &args);
+            }
+        }
+        Ok(Admitted {
+            name: name.to_owned(),
+            placement,
+            bytes: args.encode(),
+            args,
+            marked,
+            argued,
+            paths,
+            merged: declared.merged.clone(),
+            contexts: self.registry.replayed(function.context),
+        })
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Validated
+    fn arguments(
+        cx: &mut Context<'_>,
+        declared: &Declared,
+        placement: Placement,
+        call: &Call<'_>,
+        given: Option<Value>,
+    ) -> Result<(Value, crate::sealer::Marked), Unsealed> {
         let store = cx.store;
         let mut args = given
             .or_else(|| Value::decode(call.args).ok())
             .filter(|args| matches!(args, Value::Object(_)))
             .ok_or_else(|| {
-                Refused::from(fault(
+                fault(
                     "EMBEDDED_INVALID_ARGUMENT",
                     "The arguments to a Convex function must be an object.",
-                ))
+                )
             })?;
         // docs/spec/fields/sealed.yaml, Laid
-        if call.options.laid {
-            cx.sealer
-                .unlay(store, &declared.sealed, &mut args)
-                .map_err(Refused::from)?;
+        if matches!(call.origin, Origin::Client { laid: true, .. }) {
+            cx.sealer.unlay(store, &declared.sealed, &mut args)?;
         }
         // docs/spec/runtime/kernel.yaml, Validated; docs/spec/runtime/value.yaml, Names
-        let original =
-            call.options.job.is_none() && (!call.options.internal || call.options.push.is_some());
+        let original = call.origin.original();
         if original && let Some(name) = reserved(&args) {
-            return Err(Refused::from(fault(
+            return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("Field name {name} starts with a '$', which is reserved."),
-            )));
+            )
+            .into());
         }
         ids::filed(store, &mut args).map_err(authored)?;
         let mut forwarded = None;
         if let Some(walk) = &declared.walk {
-            let query = call.kind == Kind::Query;
             let mut unmapped = None;
             let mut rows = Vec::new();
             let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
@@ -1174,7 +893,7 @@ impl Handlers {
                 if let Some(local) = ids::reached(store, tables, id)? {
                     return Ok(Some(local).filter(|local| local != id));
                 }
-                if !query {
+                if call.kind != Kind::Query {
                     unmapped.get_or_insert_with(|| tables.join(" or "));
                     rows.extend(tables.iter().map(|table| (table.clone(), id.to_owned())));
                 }
@@ -1188,72 +907,85 @@ impl Handlers {
                     .iter()
                     .any(|arg| args.get(&arg.name).is_some())
                     && !match cx.sealer.keyless_arguments(store, &declared.sealed, &args) {
-                        Err(crate::sealer::Unsealed {
+                        Err(Unsealed {
                             unready: Some(Unready::Unmapped(_)),
                             ..
                         }) => false,
-                        keyless => keyless.map_err(Refused::from)?,
+                        keyless => keyless?,
                     };
                 let fault = authored(StorageError::Unheld(format!(
                     "mutation argument references a hosted {tables} id that is not disclosed locally"
                 )));
                 if sealed {
-                    return Err(parked(rows, fault));
+                    return Err(Unsealed {
+                        failure: fault,
+                        unready: Some(Unready::Unmapped(rows.into_iter().collect())),
+                    });
                 }
-                forwarded = Some(Refused {
-                    fault,
+                forwarded = Some(Unsealed {
+                    failure: fault,
                     unready: Some(Unready::Unheld),
                 });
             }
         }
         // docs/spec/fields/sealed.yaml, Call
-        let refused = |failure: Failure| Refused::from(Box::new(failure));
+        let sealing = call.kind != Kind::Action && original;
         let (mut attaching, mut marked) = (Vec::new(), Vec::new());
-        if seals && original && !declared.sealed.is_empty() {
-            (attaching, marked) = cx
-                .sealer
-                .seal(store, &declared.sealed, &mut args)
-                .map_err(Refused::from)?;
+        if sealing && !declared.sealed.is_empty() {
+            (attaching, marked) = cx.sealer.seal(store, &declared.sealed, &mut args)?;
         }
         let mut naming = Vec::new();
-        if seals && original && replicated && call.kind == Kind::Mutation && cx.sealer.filing() {
+        if sealing
+            && placement != Placement::Local
+            && call.kind == Kind::Mutation
+            && cx.sealer.filing()
+        {
             let sealed: Vec<&str> = declared
                 .sealed
                 .iter()
                 .map(|arg| arg.name.as_str())
                 .collect();
-            naming = crate::sealer::Sealer::name(store, &sealed, &args).map_err(refused)?;
+            naming = crate::sealer::Sealer::name(store, &sealed, &args)?;
         }
-        if let Some(validator) = &declared.args {
-            Self::validated(store, validator, &args)?;
-        }
+        declared
+            .args
+            .as_ref()
+            .map_or(Ok(()), |validator| Self::validated(store, validator, &args))?;
         // docs/spec/fields/sealed.yaml, Attached
-        cx.sealer
-            .attach_all(store, cx.sealing, &attaching)
-            .map_err(Refused::from)?;
-        crate::sealer::Sealer::name_all(store, &naming).map_err(refused)?;
+        cx.sealer.attach_all(store, cx.sealing, &attaching)?;
+        crate::sealer::Sealer::name_all(store, &naming)?;
         // docs/spec/mutations/online.yaml, Unheld; docs/spec/fields/sealed.yaml, Attached
         forwarded.map_or(Ok(()), Err)?;
-        let bytes = args.encode();
-        Ok((args, bytes, marked))
+        Ok((args, marked))
     }
 
-    /// docs/spec/runtime/kernel.yaml, Awaited
-    pub(crate) fn call(
-        &mut self,
-        cx: &mut Context<'_, EmbeddedStore>,
-        runner: Runner,
-        call: &Call<'_>,
-        given: Option<Value>,
-    ) -> Advanced {
-        let mut out = Advanced::default();
-        if call.kind == Kind::Action {
-            self.start_action(cx, runner, call, &mut out);
-        } else {
-            let ran = self.sync(cx, call, given);
-            out.settled.push(Settled { runner, ran });
+    /// docs/spec/runtime/dispatch.yaml, Run
+    fn begin(&mut self, call: &Call<'_>, admitted: &Admitted, body: Body, mode: Mode) -> State {
+        self.next += 1;
+        let placement = admitted.placement;
+        State {
+            run: RunId(self.next),
+            caller: Caller {
+                identity: call.caller.identity.clone(),
+                token: call.caller.token.clone(),
+                partition: call.caller.partition.clone(),
+            },
+            request_id: Hex::encode(&self.draw::<8>()),
+            body,
+            frames: vec![Frame {
+                name: admitted.name.clone(),
+                scope: scope_of(&admitted.name),
+                placement,
+                calls: FxHashMap::default(),
+                mode,
+                limits: None,
+            }],
+            meter: meter::Meter::new(placement == Placement::Replicated),
+            reads: ReadState::default(),
+            kept: crate::sealer::Kept::default(),
+            needs: None,
+            outcome: Outcome::Unfinished,
         }
-        out
     }
 
     /// docs/spec/runtime/kernel.yaml, Recorded, Broken; docs/spec/storage/end.md, Failed
@@ -1263,24 +995,26 @@ impl Handlers {
         call: &Call<'_>,
         mut given: Option<Value>,
     ) -> Ran {
+        enum Work {
+            Unadmitted,
+            Entered,
+            Ran(Box<Ran>),
+        }
         let store = cx.store;
-        let mut admitted = false;
-        let mut ran = None;
+        let mut work = Work::Unadmitted;
         let exit = store.step(&mut |step| {
-            admitted = true;
-            ran = Some(self.run(&mut cx.lend(step), call, given.take()));
+            work = Work::Entered;
+            work = Work::Ran(Box::new(self.run(&mut cx.lend(step), call, given.take())));
             Ok(())
         });
-        if !admitted {
-            return Ran::done(Done::Refused(crate::broken::refused(&exit)));
-        }
-        match (exit, ran) {
-            (Ok(()), Some(ran)) => ran,
+        match (exit, work) {
+            (exit, Work::Unadmitted) => Ran::ended(Done::Refused(crate::broken::refused(&exit))),
+            (Ok(()), Work::Ran(ran)) => *ran,
             // docs/spec/storage/end.md, Sync
-            (Err(_), Some(ran)) if matches!(ran.done, Done::Unsettled(..)) => ran,
-            (Err(error), _) if error.rereads() => Ran::done(Done::Unread(error)),
+            (Err(_), Work::Ran(ran)) if matches!(ran.done, Done::Unsettled(..)) => *ran,
+            (Err(error), _) if error.rereads() => Ran::ended(Done::Unread(error)),
             (Err(error), _) => Ran::failed(authored(error)),
-            (Ok(()), None) => Ran::failed(authored(StorageError::Ended)),
+            (Ok(()), Work::Entered) => Ran::failed(authored(StorageError::Ended)),
         }
     }
 
@@ -1290,99 +1024,90 @@ impl Handlers {
         reason = "the run failed with its own error, which the call is answered with"
     )]
     fn run(&mut self, cx: &mut Context<'_>, call: &Call<'_>, given: Option<Value>) -> Ran {
-        let name = canonical(call.name).to_owned();
-        let Some(function) = self.registry.get(&name) else {
-            return Ran::failed(missing(&name));
-        };
-        if let Err(message) = Self::callable(&name, function, call) {
-            return Ran::failed(message);
-        }
-        let placement = function.placement;
-        let contexts = self.registry.replayed(function.context);
-        let declared = match self.registry.declared(function) {
-            Ok(declared) => declared,
-            Err(error) => return Ran::failed(authored(error)),
-        };
-        let replicated = placement != Placement::Local;
-        let prepared = Self::arguments(cx, true, replicated, declared, call, given);
-        let (args, bytes, marked) = match prepared {
-            Ok(args) => args,
+        let mut admitted = match self.admit(cx, call, given) {
+            Ok(admitted) => admitted,
             Err(refused) => {
                 return Ran {
                     unready: refused.unready,
-                    ..Ran::failed(refused.fault)
+                    ..Ran::failed(refused.failure)
                 };
             }
         };
-        let mut paths = Vec::new();
-        if let (Kind::Mutation, Some(walk)) = (call.kind, &declared.walk) {
-            walk.references(&args, "", &mut paths);
-        }
-        paths.sort();
-        paths.dedup();
-        let argued = if call.kind == Kind::Mutation && cx.sealer.sealing() {
-            cx.sealer.argued(&declared.sealed, &args)
-        } else {
-            Vec::new()
+        let (body, mode) = match call.kind {
+            Kind::Mutation => (
+                Body::Mutation(Box::new(Mutation {
+                    route: match admitted.placement {
+                        Placement::Local => Route::Local,
+                        Placement::Replicated => Route::Unpushed,
+                    },
+                    standing: Decision::Local,
+                    members: false,
+                    removable: FxHashSet::default(),
+                    staged: Staged::default(),
+                    job: call.origin.job(),
+                })),
+                Mode::Mutation(Entry::Root),
+            ),
+            Kind::Query | Kind::Action => (
+                Body::Query {
+                    pins: match &call.origin {
+                        Origin::Watch { pins } => pins.clone(),
+                        Origin::Client { .. } | Origin::Job { .. } | Origin::Nested { .. } => {
+                            Pins::default()
+                        }
+                    },
+                },
+                Mode::Query {
+                    paged: false,
+                    stale: None,
+                },
+            ),
         };
-        let merged = declared.merged.clone();
-        self.next += 1;
-        let request = Hex::encode(&self.draw::<8>());
-        let mut state = State::new(
-            RunId(self.next),
-            &name,
-            placement,
-            Grant {
-                identity: call.options.identity.clone(),
-                partition: call.options.partition.clone(),
-                pins: call.options.pins.clone(),
-                job: call.options.job.clone(),
-                token: call.options.token.clone(),
-            },
-            request,
-        );
-        if call.kind == Kind::Query && placement == Placement::Replicated {
+        let mut state = self.begin(call, &admitted, body, mode);
+        if call.kind == Kind::Query && admitted.placement == Placement::Replicated {
             state.meter.pages();
         }
-        for (envelope, place) in argued {
+        for (envelope, place) in std::mem::take(&mut admitted.argued) {
             state.kept.place(&envelope, place);
             state.kept.argued(&envelope);
         }
-        state.kept.argue(&args, marked);
+        state
+            .kept
+            .argue(&admitted.args, std::mem::take(&mut admitted.marked));
         let mut time = cx.now.wall_ms();
-        if call.kind == Kind::Mutation {
-            let given = (&args, merged.as_slice(), paths.as_slice());
-            match Self::start(cx.store, &mut state, call, given, (placement, contexts)) {
+        let mut seeded = None;
+        if let Body::Mutation(mutation) = &mut state.body {
+            match Self::start(cx.store, &mut state.meter, mutation, call, &admitted) {
                 Ok(Started::Run(started)) => time = started,
-                Ok(Started::Answered(done)) => return Ran::done(done),
-                Err(message) => return Ran::failed(message),
+                Ok(Started::Answered(done)) => return Ran::ended(done),
+                Err(failure) => return Ran::failed(failure),
             }
-        }
-        let seed = match (&call.options.push, call.kind) {
-            (Some((mutation_id, _)), Kind::Mutation) if placement != Placement::Local => {
-                seed_of(mutation_id.id())
-            }
-            _ => self.draw(),
-        };
-        let met = cx.store.fields().met();
-        let executed = self.execute(cx, &mut state, &name, call.kind, &bytes, (seed, time));
-        let opened = state.kept.exposed;
-        if executed.is_err() && call.kind == Kind::Mutation {
-            cx.store.run().finish(RunFinish::Threw).ok();
-        }
-        if let Err(message) = executed {
-            return Ran {
-                opened,
-                ..Ran::failed(message)
+            seeded = match &mutation.route {
+                Route::Pushed(replay) => Some(seed_of(&replay.mutation_id)),
+                Route::Local | Route::Unpushed => None,
             };
         }
-        if call.kind == Kind::Mutation {
-            Ran {
-                opened,
-                ..self.finish_mutation(cx, state, &name, call)
+        let seed = seeded.unwrap_or_else(|| self.draw());
+        let met = cx.store.fields().met();
+        let executed = self.execute(
+            cx,
+            &mut state,
+            &admitted.name,
+            call.kind,
+            &admitted.bytes,
+            (seed, time),
+        );
+        match executed {
+            Ok(_) => self.finish(cx, state, met, call.origin.replay().is_some()),
+            Err(failure) => {
+                if call.kind == Kind::Mutation {
+                    cx.store.run().finish(RunFinish::Threw).ok();
+                }
+                Ran {
+                    opened: state.kept.exposed,
+                    ..Ran::failed(failure)
+                }
             }
-        } else {
-            self.finish_query(cx.store, state, &name, met)
         }
     }
 
@@ -1394,31 +1119,33 @@ impl Handlers {
     )]
     fn start(
         store: &storage::Step<'_>,
-        state: &mut State,
+        meter: &mut meter::Meter,
+        mutation: &mut Mutation,
         call: &Call<'_>,
-        (args, merged, paths): (&Value, &[(String, String)], &[String]),
-        (placement, contexts): (Placement, [usize; 5]),
+        admitted: &Admitted,
     ) -> Result<Started, Fault> {
-        let device = placement == Placement::Local;
-        let push = if device {
-            None
-        } else {
-            call.options.push.as_ref()
+        let device = matches!(mutation.route, Route::Local);
+        let push = call.origin.sends().filter(|_| !device);
+        let handed = match call.origin {
+            Origin::Client { handed, .. } => handed,
+            Origin::Job { .. } | Origin::Nested { .. } | Origin::Watch { .. } => {
+                storage::Handed::Unnamed
+            }
         };
         let started = store
             .run()
             .start(RunStart {
                 device,
-                args: push.is_some().then(|| args.clone()),
-                call: call.options.replay.clone(),
+                args: push.is_some().then(|| admitted.args.clone()),
+                call: call.origin.replay().cloned(),
                 push: push.map(|(mutation_id, push)| RunPush {
                     mutation_id: mutation_id.id().to_owned(),
                     function: push.function.clone(),
-                    id_paths: paths.to_vec(),
+                    id_paths: admitted.paths.clone(),
                     schema_hash: push.schema_hash.clone(),
                     module_graph_hash: push.module_graph_hash.clone(),
-                    handed: call.options.handed,
-                    declared: merged.to_vec(),
+                    handed,
+                    declared: admitted.merged.clone(),
                     parked: matches!(mutation_id, Pushed::Parked(_)),
                 }),
             })
@@ -1429,19 +1156,18 @@ impl Handlers {
             }
             return Ok(Started::Answered(answered(receipt)));
         }
-        state.mutating();
-        if !device {
-            state.replay = push.map(|(mutation_id, _)| Replay {
+        if let Some((mutation_id, _)) = push {
+            // docs/spec/storage/maintenance.md, Gate
+            if let Err(error) = replays(store, meter, &admitted.args, admitted.contexts) {
+                store.run().finish(RunFinish::Threw).ok();
+                return Err(authored(error));
+            }
+            mutation.route = Route::Pushed(Box::new(Replay {
                 created_at: started.time,
                 mutation_id: mutation_id.id().to_owned(),
                 checkpoints: Vec::new(),
                 files: Vec::new(),
-            });
-            // docs/spec/storage/maintenance.md, Gate
-            if let Err(error) = replays(store, state, args, contexts) {
-                store.run().finish(RunFinish::Threw).ok();
-                return Err(authored(error));
-            }
+            }));
         }
         Ok(Started::Run(started.time))
     }
@@ -1488,9 +1214,8 @@ impl Handlers {
     ) -> Result<Vec<Requested>, Fault> {
         let mono_ms = cx.now.mono_ms();
         let (engine, mut env) = self.opened(cx)?;
-        let mut session = Session::new(&mut env, state);
         let run = Run {
-            id: session_run(&session),
+            id: state.run,
             function: name,
             kind,
             args,
@@ -1499,8 +1224,9 @@ impl Handlers {
                 wall_ms: time,
                 mono_ms,
             },
-            bounded: session.state.meter.limited(),
+            bounded: state.meter.limited(),
         };
+        let mut session = Session::new(&mut env, state);
         #[cfg(feature = "counters")]
         let _run = storage::Phase::enter("handler run");
         engine
@@ -1509,768 +1235,12 @@ impl Handlers {
         session.close_streams()?;
         Ok(std::mem::take(&mut session.requests))
     }
-
-    #[inline(never)]
-    fn finish_query(
-        &mut self,
-        store: &storage::Step<'_>,
-        mut state: State,
-        name: &str,
-        met: u64,
-    ) -> Ran {
-        let unreached =
-            store.fields().met() != met && matches!(state.finished, Some(Finished::Returned(_)));
-        #[cfg(feature = "counters")]
-        let wired = storage::Phase::enter("query reads");
-        let reads = reads_of(&mut state, unreached);
-        #[cfg(feature = "counters")]
-        drop(wired);
-        #[cfg(feature = "counters")]
-        let _result = storage::Phase::enter("result check");
-        let (done, value) = match state.finished.take() {
-            Some(Finished::Returned(bytes)) => {
-                self.returned(store, name, bytes, false, state.meter.limited())
-            }
-            Some(Finished::Threw(failure)) => (Done::Threw(failure), None),
-            Some(Finished::Exceeded(message)) => (Done::Failed(exceeded(&message)), None),
-            None => (
-                Done::Failed(fault(
-                    "EMBEDDED_INVARIANT",
-                    "the handler ended without an outcome",
-                )),
-                None,
-            ),
-        };
-        Ran {
-            done,
-            reads: Some(reads),
-            commit: None,
-            value,
-            unready: None,
-            members: false,
-            unvouched: false,
-            opened: false,
-        }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Validated
-    fn returned(
-        &self,
-        store: &storage::Step<'_>,
-        name: &str,
-        bytes: Vec<u8>,
-        allow_pending: bool,
-        limited: bool,
-    ) -> (Done, Option<Value>) {
-        match self.checked(store, name, &bytes, allow_pending, limited) {
-            Ok(value) => (Done::Returned(bytes), value),
-            Err(done) => (done, None),
-        }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Validated
-    fn checked(
-        &self,
-        store: &storage::Step<'_>,
-        name: &str,
-        bytes: &[u8],
-        allow_pending: bool,
-        limited: bool,
-    ) -> Result<Option<Value>, Done> {
-        let invariant = || Done::Failed(unread());
-        if limited {
-            bounded(name, bytes).map_err(Done::Failed)?;
-        }
-        // docs/spec/mutations/commit/timestamps.yaml, Refused
-        if !allow_pending {
-            match Value::pending(bytes) {
-                Ok(false) => {}
-                Ok(true) => {
-                    return Err(Done::Failed(fault(
-                        "EMBEDDED_INVALID_ARGUMENT",
-                        "function return value contains a pending commit timestamp",
-                    )));
-                }
-                Err(_) => return Err(invariant()),
-            }
-        }
-        let returns = match self.registry.get(name) {
-            Some(function) => self
-                .registry
-                .declared(function)
-                .map_err(|_| invariant())?
-                .returns
-                .as_ref(),
-            None => None,
-        };
-        let mut decoded = None;
-        if let Some(validator) = returns {
-            let Ok(value) = Value::decode(bytes) else {
-                return Err(invariant());
-            };
-            if let Some(refusal) = store
-                .id()
-                .hosted()
-                .refusal(validator, &value)
-                .map_err(|error| Done::Failed(authored(error)))?
-            {
-                return Err(Done::Failed(fault(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    &refusal.returned(),
-                )));
-            }
-            decoded = Some(value);
-        }
-        Ok(decoded)
-    }
-
-    /// docs/spec/fields/sealed.yaml, Image
-    fn patched(
-        cx: &mut Context<'_>,
-        (table, id, root): (&str, &str, bool),
-        field: &str,
-        value: Value,
-    ) -> Result<(), crate::sealer::Unsealed> {
-        let mut fields = Object::with_capacity(1);
-        fields.insert(field, value);
-        cx.store
-            .run()
-            .write(
-                &RunWrite::Patch {
-                    table: table.to_owned(),
-                    id: id.to_owned(),
-                    unset: Vec::new(),
-                    root,
-                },
-                RunRoom {
-                    read: usize::MAX,
-                    written: usize::MAX,
-                    audience: cx.sealer.audienced(table),
-                },
-                &Value::Object(fields).encode(),
-            )
-            .map(drop)
-            .map_err(|error| crate::sealer::Unsealed::from(*authored(error)))
-    }
-
-    /// docs/spec/fields/sealed.yaml, Call
-    fn argued(
-        cx: &mut Context<'_>,
-        kept: &crate::sealer::Kept,
-        written: &[Written<'_>],
-        args: &mut Option<Value>,
-    ) -> Result<Argued, crate::sealer::Unsealed> {
-        let staged = |error: StorageError| crate::sealer::Unsealed::from(*authored(error));
-        let mut argued: Argued = FxHashMap::default();
-        for (n, argument, plain) in kept.arguments() {
-            let named = match &argument.audience {
-                Some(row) => crate::sealer::named(cx.store, &argument.table, row)
-                    .map_err(staged)?
-                    .map(|row| (argument.table.clone(), row)),
-                None => written
-                    .iter()
-                    .find(|each| each.4 == n)
-                    .or_else(|| written.first())
-                    .and_then(|each| each.5.clone()),
-            };
-            let Some(audience) = named else {
-                return Err(crate::sealer::refused(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    &format!(
-                        "sealed argument {} names no audience, and its run wrote no sealed value to a row of one",
-                        argument.name
-                    ),
-                )
-                .into());
-            };
-            let value = cx
-                .sealer
-                .seal_argument(cx.store, cx.sealing, argument, &audience.1, plain)?
-                .map_or_else(|| plain.clone(), Value::Bytes);
-            if let Some(Value::Object(object)) = args.as_mut() {
-                object.insert(argument.name.as_str(), value.clone());
-            }
-            argued.insert(n, (value, audience));
-        }
-        Ok(argued)
-    }
-
-    /// docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/peers.yaml, Departed
-    fn resealed(
-        cx: &mut Context<'_>,
-        audienced: Vec<(String, String, Value, bool)>,
-        images: &mut Vec<storage::SealedImage>,
-    ) -> Result<(), crate::sealer::Unsealed> {
-        let staged = |error: StorageError| crate::sealer::Unsealed::from(*authored(error));
-        let patch = Self::patched;
-        for (table, id, before, root) in audienced {
-            let Some(row) = cx.store.run().read(&table, &id).map_err(staged)? else {
-                continue;
-            };
-            let Ok(after) = Value::decode(&row.row) else {
-                continue;
-            };
-            for (field, met, envelope) in cx
-                .sealer
-                .reseal(cx.store, cx.sealing, &table, &before, &after)?
-            {
-                patch(
-                    cx,
-                    (&table, &id, root),
-                    &field,
-                    Value::Bytes(envelope.clone()),
-                )?;
-                images.push(storage::SealedImage {
-                    table: table.clone(),
-                    row: id.clone(),
-                    field,
-                    reads: vec![value::Domain::VALUE.hash(&met)],
-                    envelope,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// docs/spec/fields/sealed.yaml, Image, Audience
-    fn written<'k>(
-        cx: &mut Context<'_>,
-        kept: &'k crate::sealer::Kept,
-    ) -> Result<Vec<Written<'k>>, crate::sealer::Unsealed> {
-        let staged = |error: StorageError| crate::sealer::Unsealed::from(*authored(error));
-        let mut written: Vec<Written<'k>> = Vec::with_capacity(kept.written.len());
-        for (table, id, field) in &kept.written {
-            let Some(row) = cx.store.run().read(table, id).map_err(staged)? else {
-                continue;
-            };
-            let Ok(after) = Value::decode(&row.row) else {
-                continue;
-            };
-            let n = match after.get(field) {
-                Some(Value::Bytes(held)) => crate::sealer::marked(held),
-                // docs/spec/fields/sealed.yaml, Audience, Image
-                Some(plain) => {
-                    cx.sealer
-                        .plain_written(cx.store, cx.sealing, (table, field), &after, plain)?;
-                    None
-                }
-                None => None,
-            };
-            let Some(n) = n else {
-                continue;
-            };
-            let audience = cx
-                .sealer
-                .audience_at(cx.store, (table, field), &after)
-                .map_err(crate::sealer::Unsealed::from)?;
-            written.push((table, id, field, after, n, audience));
-        }
-        Ok(written)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/sealed.yaml, Image; docs/spec/sync/peers.yaml, Departed
-    #[inline(never)]
-    fn sealed(
-        cx: &mut Context<'_>,
-        state: &mut State,
-    ) -> Result<(Vec<storage::SealedImage>, Option<Value>), crate::sealer::Unsealed> {
-        let audienced = std::mem::take(&mut state.audienced);
-        let mut kept = std::mem::take(&mut state.kept);
-        if state.replay.is_none() {
-            return Ok((Vec::new(), None));
-        }
-        let mut images = Vec::new();
-        let patch = Self::patched;
-        let mut args = kept.args();
-        let written = Self::written(cx, &kept)?;
-        let argued = Self::argued(cx, &kept, &written, &mut args)?;
-        for (table, id, field, after, n, audience) in written {
-            if let Some((value, at)) = argued.get(&n) {
-                // docs/spec/fields/sealed.yaml, Bound
-                let bound = kept
-                    .argument(n)
-                    .is_none_or(|argument| argument.placed == (table.clone(), field.clone()));
-                if audience.as_ref() == Some(at) && (bound || !matches!(value, Value::Bytes(_))) {
-                    patch(cx, (table, id, true), field, value.clone())?;
-                    continue;
-                }
-                let Value::Bytes(envelope) = value else {
-                    return Err(crate::sealer::refused(
-                        "EMBEDDED_INVALID_ARGUMENT",
-                        &format!("{table}.{field} is written a keyless audience's argument in another audience"),
-                    )
-                    .into());
-                };
-                let Some(plain) = kept.plain(n).map(|(plain, _)| plain) else {
-                    continue;
-                };
-                let Some(sealed) =
-                    cx.sealer
-                        .seal_written(cx.store, cx.sealing, (table, field), &after, plain)?
-                else {
-                    return Err(crate::sealer::refused(
-                        "EMBEDDED_INVALID_ARGUMENT",
-                        &format!("{table}.{field} is written a keyed audience's argument in a keyless one"),
-                    )
-                    .into());
-                };
-                patch(cx, (table, id, true), field, Value::Bytes(sealed.clone()))?;
-                images.push(storage::SealedImage {
-                    table: table.clone(),
-                    row: id.clone(),
-                    field: field.clone(),
-                    reads: vec![value::Domain::VALUE.hash(envelope)],
-                    envelope: sealed,
-                });
-                continue;
-            }
-            let Some((plain, inputs)) = kept.computed(n) else {
-                continue;
-            };
-            let reads = inputs.reads.as_slice();
-            // docs/spec/fields/sealed.yaml, Opened, Call
-            if !inputs.enveloped
-                && !inputs.argued.is_empty()
-                && inputs.argued.iter().all(|at| {
-                    argued
-                        .get(at)
-                        .is_some_and(|(value, _)| !matches!(value, Value::Bytes(_)))
-                })
-            {
-                cx.sealer
-                    .plain_written(cx.store, cx.sealing, (table, field), &after, plain)?;
-                patch(cx, (table, id, true), field, plain.clone())?;
-                continue;
-            }
-            let sealed =
-                cx.sealer
-                    .seal_written(cx.store, cx.sealing, (table, field), &after, plain)?;
-            // docs/spec/fields/sealed.yaml, Audience, Image, Opened
-            let Some(envelope) = sealed else {
-                return Err(crate::sealer::refused(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    &format!(
-                        "{table}.{field} is written plain to a keyless audience from a ctx.open over sealed inputs"
-                    ),
-                )
-                .into());
-            };
-            patch(cx, (table, id, true), field, Value::Bytes(envelope.clone()))?;
-            images.push(storage::SealedImage {
-                table: table.clone(),
-                row: id.clone(),
-                field: field.clone(),
-                reads: reads.to_vec(),
-                envelope,
-            });
-        }
-        Self::resealed(cx, audienced, &mut images)?;
-        Ok((images, args))
-    }
-
-    /// docs/spec/mutations/online.yaml, Woken
-    fn dormant(cx: &Context<'_>, state: &State) -> Result<Option<Unready>, StorageError> {
-        let Some(live) = cx.live else {
-            return Ok(None);
-        };
-        let rows = state.tracker.seen();
-        if rows.is_empty() {
-            return Ok(None);
-        }
-        let dormant = cx
-            .store
-            .pages()
-            .dormant(&rows, &|query| live.covers(query))?;
-        Ok((!dormant.listed.is_empty()).then(|| Unready::Dormant {
-            rows: rows
-                .iter()
-                .map(|&(table, id)| (table.to_owned(), id.to_owned()))
-                .collect(),
-            pages: dormant
-                .pages
-                .into_iter()
-                .map(|(query, request)| (query, std::sync::Arc::new(request)))
-                .collect(),
-        }))
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Recorded
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "the run failed with its own error, which the call is answered with"
-    )]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one commit: its rows, effects, push, timestamp and the memberships it removed"
-    )]
-    #[inline(never)]
-    fn finish_mutation(
-        &mut self,
-        cx: &mut Context<'_>,
-        mut state: State,
-        name: &str,
-        call: &Call<'_>,
-    ) -> Ran {
-        let recorded = call.options.replay.is_some();
-        let finished = state.outcome();
-        let failure = |cx: &Context<'_>| {
-            cx.store.run().finish(RunFinish::Threw).ok();
-        };
-        // docs/spec/mutations/online.yaml, Woken
-        if call.options.push.is_some()
-            && !state.forwarded
-            && matches!(finished, Some(Finished::Returned(_) | Finished::Threw(_)))
-        {
-            match Self::dormant(cx, &state) {
-                Ok(None) => {}
-                Ok(Some(dormant)) => {
-                    failure(cx);
-                    return Ran {
-                        unready: Some(dormant),
-                        ..Ran::failed(authored(StorageError::Unheld(
-                            "a row this call read waits on a page".to_owned(),
-                        )))
-                    };
-                }
-                Err(error) => {
-                    failure(cx);
-                    return Ran::failed(authored(error));
-                }
-            }
-        }
-        let bytes = match finished {
-            Some(Finished::Returned(_) | Finished::Threw(_)) if state.forwarded => {
-                failure(cx);
-                return Ran::threw(
-                    authored(StorageError::Unheld(name.to_owned())),
-                    state.members,
-                );
-            }
-            Some(Finished::Returned(bytes)) => bytes,
-            Some(Finished::Threw(failed))
-                if state.unready.is_some() && failed.code.as_deref() == Some("EMBEDDED_UNHELD") =>
-            {
-                failure(cx);
-                return Ran {
-                    unready: state.unready.take(),
-                    ..Ran::done(Done::Threw(failed))
-                };
-            }
-            Some(Finished::Threw(failed)) => {
-                failure(cx);
-                return Ran {
-                    unvouched: state.tracker.unvouched,
-                    ..Ran::threw(failed, state.members)
-                };
-            }
-            Some(Finished::Exceeded(message)) => {
-                failure(cx);
-                return Ran::failed(exceeded(&message));
-            }
-            None => {
-                failure(cx);
-                return Ran::failed(fault(
-                    "EMBEDDED_INVARIANT",
-                    "the handler ended without an outcome",
-                ));
-            }
-        };
-        let value = match self.checked(cx.store, name, &bytes, true, state.meter.limited()) {
-            Ok(Some(value)) => value,
-            Ok(None) => Value::decode(&bytes).unwrap_or(Value::Null),
-            Err(other) => {
-                failure(cx);
-                return Ran::done(other);
-            }
-        };
-        let (sealed, sealed_args) = match Self::sealed(cx, &mut state) {
-            Ok(sealed) => sealed,
-            Err(unsealed) => {
-                failure(cx);
-                return Ran {
-                    unready: unsealed.unready,
-                    ..Ran::threw(unsealed.failure, state.members)
-                };
-            }
-        };
-        // docs/spec/sync/keys.yaml, Trusted, Owed
-        let unseated = match cx.sealer.unseated(cx.store) {
-            Ok(unseated) => unseated,
-            Err(error) => {
-                failure(cx);
-                return Ran::failed(authored(error));
-            }
-        };
-        let removals = (unseated.removed.iter())
-            .map(|(table, before)| (table, before))
-            .chain((unseated.moved.iter()).map(|(table, _, before)| (table, before)));
-        for (table, before) in removals {
-            if let Err(unsealed) = cx
-                .sealer
-                .signable(cx.store, (table, before), &unseated.unhoused)
-            {
-                failure(cx);
-                return Ran {
-                    unready: unsealed.unready,
-                    ..Ran::threw(unsealed.failure, state.members)
-                };
-            }
-        }
-        let borne = state.meter.born().map_or(Ok(0), |(born, seats)| {
-            let rows: Vec<_> = born.keys().collect();
-            cx.sealer
-                .borne_by(cx.store, (&rows, seats), &|row| born.contains_key(row))
-        });
-        if let Err(error) = borne.and_then(|roots| state.meter.rooted(roots)) {
-            failure(cx);
-            return Ran::threw(authored(error), state.members);
-        }
-        let now_ms = cx.now.now_ms();
-        let (pushed, mut carried) = state.pushed();
-        if let Some(carried) = carried.as_mut() {
-            carried.sealed = sealed;
-            carried.args = sealed_args;
-        }
-        let (files, file_deletes) = state.effects.files_kept();
-        let effects = RunEffects {
-            schedules: state.effects.schedules.take(),
-            cancels: state.effects.cancels.take(),
-            file_deletes,
-            files,
-            completes: call.options.job.as_ref().map(|job| JobCompletion {
-                job_id: job.clone(),
-                now_ms,
-            }),
-            uploads: state.effects.uploads,
-            pushed: carried,
-            read: state.tracker.rows(),
-        };
-        let scheduled = !effects.schedules.is_empty() || !effects.cancels.is_empty();
-        let removed = !effects.cancels.is_empty() || !effects.file_deletes.is_empty();
-        let systems = system_rows(&effects);
-        let commit_ts = pending(&value);
-        let (store, rooms) = (cx.store, &mut *cx.rooms);
-        let mut projected = None;
-        let framing = rooms.framing();
-        let project: &mut storage::room::Projector<'_> = &mut |event, mutation, written| {
-            projected = Some(rooms.committed(event, (mutation, written), removed)?);
-            Ok(())
-        };
-        let declared = &*cx.sealer;
-        let audience = |table: &str, field: &str| declared.audienced(table) == Some(field);
-        let finished = store.run().projected(
-            RunFinish::Returned {
-                result: recorded.then(|| value.clone()),
-                commit_ts,
-                effects,
-                changes: true,
-            },
-            framing.then_some((project, &audience)),
-        );
-        let finished = match finished {
-            Ok(finished) => finished,
-            // docs/spec/storage/end.md, Sync
-            Err(StorageError::CommitIndeterminate(_)) if !commit_ts && store.embedded().ended() => {
-                return Ran::done(Done::Unsettled(bytes, pushed));
-            }
-            Err(error) => {
-                return Ran::failed(authored(error));
-            }
-        };
-        // docs/spec/sync/peers.yaml, Projected
-        let rendered = match projected {
-            Some((rendered, landing)) => {
-                rooms.publish(landing);
-                rendered
-            }
-            None => remote::link::room::Moved::default(),
-        };
-        let resolved = commit_ts;
-        let bytes = match (commit_ts, finished.commit_ts) {
-            (true, Some(at)) => match Value::resolve(&bytes, at) {
-                Ok(resolved) => resolved,
-                Err(_) => bytes,
-            },
-            (true, None) => {
-                return Ran::failed(fault(
-                    "EMBEDDED_INVARIANT",
-                    "storage committed db.vars.commitTs without returning its allocated timestamp",
-                ));
-            }
-            _ => bytes,
-        };
-        let change = watch_change(finished.changes, finished.changed_tables, systems);
-        Ran {
-            done: Done::Returned(bytes),
-            reads: None,
-            commit: Some(Commit {
-                change,
-                scheduled,
-                pushed,
-                queued: finished.queued,
-                removed: unseated.removed,
-                moved: unseated.moved,
-                rendered,
-            }),
-            value: (!resolved).then_some(value),
-            unready: None,
-            members: false,
-            unvouched: false,
-            opened: false,
-        }
-    }
-}
-
-/// docs/spec/runtime/kernel.yaml, Recorded
-pub(crate) fn system_row(table: &str, id: String) -> WatchedDoc {
-    WatchedDoc {
-        table: table.to_owned(),
-        id,
-        doc: None,
-        fields: None,
-    }
-}
-
-/// docs/spec/runtime/kernel.yaml, Recorded
-fn system_rows(effects: &RunEffects) -> Vec<WatchedDoc> {
-    let jobs = effects
-        .schedules
-        .iter()
-        .map(|job| job.job_id.as_str())
-        .chain(effects.cancels.iter().map(|job| job.job_id.as_str()))
-        .chain(effects.completes.iter().map(|job| job.job_id.as_str()))
-        .map(|job| system_row("_scheduled_jobs", job.to_owned()));
-    let files = effects
-        .file_deletes
-        .iter()
-        .map(String::as_str)
-        .chain(
-            effects
-                .files
-                .iter()
-                .map(|(file, _)| file.storage_id.as_str()),
-        )
-        .map(|file| system_row("_storage", file.to_owned()));
-    jobs.chain(files).collect()
-}
-
-fn watch_change(
-    rows: Vec<storage::RunEdit>,
-    tables: Vec<String>,
-    systems: Vec<WatchedDoc>,
-) -> WatchChange {
-    let mut change = WatchChange {
-        tables: Vec::new(),
-        rows: systems,
-    };
-    for row in rows {
-        change.rows.push(WatchedDoc {
-            table: row.table,
-            id: row.id,
-            doc: if row.op == RowChangeOp::Write {
-                row.row
-            } else {
-                None
-            },
-            fields: row.fields,
-        });
-    }
-    for table in tables {
-        if table.starts_with('_')
-            && !matches!(table.as_str(), "_scheduled_jobs" | "_storage")
-            && !change.tables.contains(&table)
-            && !change.rows.iter().any(|row| row.table == table)
-        {
-            change.tables.push(table);
-        }
-    }
-    change
-}
-
-/// docs/spec/runtime/kernel.yaml, Recorded
-enum Started {
-    Run(f64),
-    Answered(Done),
-}
-
-fn session_run(session: &Session<'_, '_>) -> RunId {
-    session.state.run
-}
-
-fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
-    value.get(name).and_then(Value::as_str)
-}
-
-/// docs/spec/runtime/tabs.yaml, Receipt; docs/spec/sync/hosted.yaml, Handoff
-pub(crate) fn answered(receipt: storage::MutationRecord) -> Done {
-    match receipt.status {
-        MutationStatus::Committed => Done::Returned(receipt.result.unwrap_or(Value::Null).encode()),
-        MutationStatus::Failed => Done::Kept(Box::new(receipt.error.map_or_else(
-            || Failure::plain(format!("mutation failed: {}", receipt.mutation_id)),
-            |recorded| unrecorded(&recorded),
-        ))),
-        MutationStatus::Sent => Done::Failed(Box::new(crate::hosted::lost())),
-    }
-}
-
-pub(crate) fn keep(
-    store: &storage::Step<'_>,
-    client: &str,
-    mutation: &str,
-    answer: &binding::CoreAnswer,
-) -> Result<(), StorageError> {
-    let receipt = store.mutation();
-    let receipt = receipt.receipt();
-    match answer {
-        binding::CoreAnswer::Returned { value } => {
-            let value = Value::decode(value).unwrap_or(Value::Null);
-            receipt.answer(client, mutation, Ok(&value))
-        }
-        binding::CoreAnswer::Threw { failure } => {
-            receipt.answer(client, mutation, Err(&record(failure)))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// docs/spec/runtime/kernel.yaml, Recorded
-fn unrecorded(recorded: &str) -> Failure {
-    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(recorded) else {
-        return Failure::plain(recorded);
-    };
-    let text = |name: &str| parsed.get(name)?.as_str().map(str::to_owned);
-    let data = parsed
-        .get("data")
-        .and_then(|data| storage::json::value(&data.to_string()).ok());
-    let code = text("code");
-    if code.is_none() && data.is_some() {
-        return Failure {
-            data,
-            ..Failure::plain("")
-        };
-    }
-    Failure {
-        data,
-        refusal: text("refusal"),
-        name: text("name").filter(|_| code.is_none()),
-        code,
-        ..Failure::plain(text("message").unwrap_or_else(|| recorded.to_owned()))
-    }
-}
-
-/// docs/spec/runtime/kernel.yaml, Awaited
-pub(crate) struct Rejected(Fault);
-
-impl From<Fault> for Rejected {
-    fn from(failure: Fault) -> Self {
-        Self(failure)
-    }
 }
 
 /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
 enum Nested {
     Answered(Result<Value, Rejected>),
-    Parked(Parked),
+    Parked(Box<Parked>),
 }
 
 /// docs/spec/runtime/kernel.yaml, Awaited
@@ -2280,7 +1250,7 @@ enum Performed {
     /// docs/spec/runtime/kernel.yaml, Awaited
     Asleep,
     /// docs/spec/runtime/kernel.yaml, Loaded
-    Parked(Parked),
+    Parked(Box<Parked>),
 }
 
 impl Handlers {
@@ -2293,11 +1263,12 @@ impl Handlers {
         out: &mut Advanced,
     ) {
         match cx.step(|cx| self.open_action(cx, call)) {
-            Err(message) => out.settled.push(Settled {
+            Err(failure) => out.settled.push(Settled {
                 runner,
-                ran: Ran::failed(message),
+                ran: Ran::failed(failure),
             }),
-            Ok((run, state, requests)) => {
+            Ok((state, requests)) => {
+                let run = state.run.0;
                 self.runs.insert(run, Active { runner, state });
                 self.drive(cx, run, requests, out);
             }
@@ -2309,52 +1280,29 @@ impl Handlers {
         &mut self,
         cx: &mut Context<'_>,
         call: &Call<'_>,
-    ) -> Result<(u64, State, Vec<Requested>), Fault> {
-        let name = canonical(call.name).to_owned();
-        let prepared = match self.registry.get(&name) {
-            None => Err(missing(&name)),
-            Some(function) => Self::callable(&name, function, call)
-                .and_then(|()| {
-                    if function.placement == Placement::Local {
-                        Ok(())
-                    } else {
-                        Err(fault(
-                            "EMBEDDED_INVALID_ARGUMENT",
-                            &format!(
-                                "{name} runs on the deployment; the device runs local actions."
-                            ),
-                        ))
-                    }
-                })
-                .and_then(|()| self.registry.declared(function).map_err(authored))
-                .and_then(|declared| {
-                    Self::arguments(cx, false, false, declared, call, None)
-                        .map_err(|refused| refused.fault)
-                })
-                .map(|args| (args, function.placement)),
+    ) -> Result<(State, Vec<Requested>), Fault> {
+        let admitted = self
+            .admit(cx, call, None)
+            .map_err(|refused| refused.failure)?;
+        let body = Body::Action {
+            job: call.origin.job(),
         };
-        let ((_, bytes, _), placement) = prepared?;
-        self.next += 1;
-        let run = self.next;
-        let request = Hex::encode(&self.draw::<8>());
-        let mut state = State::new(
-            RunId(run),
-            &name,
-            placement,
-            Grant {
-                identity: call.options.identity.clone(),
-                partition: call.options.partition.clone(),
-                pins: Pins::default(),
-                job: call.options.job.clone(),
-                token: call.options.token.clone(),
-            },
-            request,
-        );
-        let mut seed = [0u8; 16];
-        seed.copy_from_slice(&self.entropy.read()[..16]);
+        let mode = Mode::Query {
+            paged: false,
+            stale: None,
+        };
+        let mut state = self.begin(call, &admitted, body, mode);
+        let seed = self.draw();
         let time = cx.now.wall_ms();
-        let requests = self.execute(cx, &mut state, &name, Kind::Action, &bytes, (seed, time))?;
-        Ok((run, state, requests))
+        let requests = self.execute(
+            cx,
+            &mut state,
+            &admitted.name,
+            Kind::Action,
+            &admitted.bytes,
+            (seed, time),
+        )?;
+        Ok((state, requests))
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
@@ -2370,26 +1318,38 @@ impl Handlers {
             if self
                 .runs
                 .get(&run)
-                .is_some_and(|active| active.state.finished.is_some())
+                .is_some_and(|active| !matches!(active.state.outcome, Outcome::Unfinished))
             {
-                self.settle(cx, run, out);
-                return;
+                return self.settle(cx, run, out);
             }
             let Some(request) = queue.pop_front() else {
                 return;
             };
             match self.perform(cx, run, &request, out) {
                 Performed::Wait(wait) => out.waits.push(wait),
-                Performed::Parked(parked) => out.parked.push(parked),
+                Performed::Parked(parked) => out.parked.push(*parked),
                 Performed::Asleep => {}
                 Performed::Now(answer) => match self.resume(cx, run, request.effect, &answer) {
                     Ok(more) => queue.extend(more),
-                    Err(failure) => {
-                        self.fail(run, failure, out);
-                        return;
-                    }
+                    Err(failure) => return self.fail(run, failure, out),
                 },
             }
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    fn advance(
+        &mut self,
+        cx: &mut Context<'_, EmbeddedStore>,
+        run: u64,
+        effect: u64,
+        answer: &Result<Value, Rejected>,
+        out: &mut Advanced,
+    ) {
+        self.sleeping.remove(run, effect);
+        match self.resume(cx, run, runtime::Effect(effect), answer) {
+            Ok(requests) => self.drive(cx, run, requests, out),
+            Err(failure) => self.fail(run, failure, out),
         }
     }
 
@@ -2408,32 +1368,26 @@ impl Handlers {
 
     /// docs/spec/runtime/kernel.yaml, Awaited
     fn settle(&mut self, cx: &mut Context<'_, EmbeddedStore>, run: u64, out: &mut Advanced) {
-        let Some(mut active) = self.runs.remove(&run) else {
+        let Some(Active { runner, state }) = self.runs.remove(&run) else {
             return;
         };
-        let name = active
-            .state
+        let name = state
             .frames
             .first()
-            .map_or_else(String::new, |frame| frame.name.clone());
-        let done = match active.state.finished.take() {
-            Some(Finished::Returned(bytes)) => {
-                let limited = active.state.meter.limited();
-                cx.step(|cx| Ok(self.returned(cx.store, &name, bytes, false, limited).0))
-                    .unwrap_or_else(Done::Failed)
-            }
-            Some(Finished::Threw(failure)) => Done::Threw(failure),
-            Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
-            None => Done::Failed(fault(
-                "EMBEDDED_INVARIANT",
-                "the action ended without an outcome",
-            )),
+            .map_or_default(|frame| frame.name.as_str());
+        let limited = state.meter.limited();
+        let done = match state.outcome {
+            // docs/spec/storage/lifecycle.yaml, Stepped
+            Outcome::Finished(Finished::Returned(bytes)) => cx
+                .step(|cx| Ok(self.returned(cx.store, name, bytes, false, limited).0))
+                .unwrap_or_else(Done::Failed),
+            outcome => outcome.unreturned("the action ended without an outcome"),
         };
         out.settled.push(Settled {
-            runner: active.runner,
+            runner,
             ran: Ran {
-                opened: active.state.kept.exposed,
-                ..Ran::done(done)
+                opened: state.kept.exposed,
+                ..Ran::ended(done)
             },
         });
     }
@@ -2495,42 +1449,6 @@ impl Handlers {
         Ok(std::mem::take(&mut session.requests))
     }
 
-    /// docs/spec/runtime/kernel.yaml, Awaited
-    pub(crate) fn complete(
-        &mut self,
-        cx: &mut Context<'_, EmbeddedStore>,
-        run: u64,
-        effect: u64,
-        answer: &Result<Value, Rejected>,
-    ) -> Advanced {
-        let mut out = Advanced::default();
-        self.sleeping.remove(run, effect);
-        match self.resume(cx, run, runtime::Effect(effect), answer) {
-            Ok(requests) => self.drive(cx, run, requests, &mut out),
-            Err(failure) => self.fail(run, failure, &mut out),
-        }
-        out
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Awaited
-    pub(crate) fn wake_due(&mut self, cx: &mut Context<'_, EmbeddedStore>) -> Advanced {
-        let mut out = Advanced::default();
-        let now = cx.now.wall_ms();
-        let due = self.sleeping.take_due(now);
-        for (run, effect) in due {
-            match self.resume(cx, run, runtime::Effect(effect), &Ok(Value::Null)) {
-                Ok(requests) => self.drive(cx, run, requests, &mut out),
-                Err(failure) => self.fail(run, failure, &mut out),
-            }
-        }
-        out
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Awaited
-    pub(crate) fn running(&self) -> bool {
-        !self.runs.is_empty()
-    }
-
     fn perform(
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
@@ -2561,29 +1479,16 @@ impl Handlers {
                 Nested::Answered(answer) => Performed::Now(answer),
                 Nested::Parked(parked) => Performed::Parked(parked),
             },
-            3 => Performed::Now(
-                cx.step(|cx| self.schedule_effect(cx, run, argument, out))
-                    .map_err(Rejected::from),
-            ),
-            4 => Performed::Now(
-                cx.step(|cx| Self::cancel_effect(cx, argument, out))
-                    .map_err(Rejected::from),
-            ),
-            5 => Performed::Now(
-                cx.step(|cx| self.store_effect(cx, argument, out))
-                    .map_err(Rejected::from),
-            ),
-            6 => Performed::Now(
-                cx.step(|cx| Self::get_effect(cx, argument))
-                    .map_err(Rejected::from),
-            ),
-            7 => Performed::Now(
-                cx.step(|cx| Self::chunk_effect(cx, argument))
-                    .map_err(Rejected::from),
-            ),
-            8 => Performed::Now(
-                cx.step(|cx| vector::search(cx.store, argument))
-                    .map_err(Rejected::from),
+            op @ 3..=8 => Performed::Now(
+                cx.step(|cx| match op {
+                    3 => self.schedule_effect(cx, argument, out),
+                    4 => Self::cancel_effect(cx, argument, out),
+                    5 => self.store_effect(cx, argument, out),
+                    6 => Self::get_effect(cx, argument),
+                    7 => Self::chunk_effect(cx, argument),
+                    _ => vector::search(cx.store, argument),
+                })
+                .map_err(Rejected::from),
             ),
             op => Performed::Now(Err(
                 fault("EMBEDDED_INVARIANT", &format!("no effect {op}")).into()
@@ -2600,15 +1505,18 @@ impl Handlers {
         waited: Option<String>,
         out: &mut Advanced,
     ) -> Nested {
+        let rejected =
+            |code: &str, message: &str| Nested::Answered(Err(fault(code, message).into()));
         let argument = &request.argument;
         let Some(active) = self.runs.get(&run) else {
             return Nested::Answered(Ok(Value::Null));
         };
-        if cx.standing != active.state.partition {
-            return Nested::Answered(Err(fault(
+        let held = &active.state.caller;
+        if cx.standing != held.partition {
+            return rejected(
                 "EMBEDDED_RUNTIME",
                 "The store moved to another identity partition while this work ran; it was not applied.",
-            ).into()));
+            );
         }
         let kind = match text(argument, "kind") {
             Some("mutation") => Kind::Mutation,
@@ -2616,11 +1524,10 @@ impl Handlers {
             _ => Kind::Query,
         };
         let Some(named) = text(argument, "name") else {
-            return Nested::Answered(Err(fault(
+            return rejected(
                 "EMBEDDED_UNSUPPORTED",
                 "Unsupported component function reference: a call names a function by its path.",
-            )
-            .into()));
+            );
         };
         let name = canonical(named).to_owned();
         let args = argument
@@ -2628,68 +1535,68 @@ impl Handlers {
             .cloned()
             .unwrap_or_else(|| Value::Object(Object::new()))
             .encode();
-        let (identity, partition, token) = (
-            active.state.identity.clone(),
-            active.state.partition.clone(),
-            active.state.token.clone(),
-        );
-        let options = Options {
-            internal: true,
-            partition,
-            identity,
-            token,
-            push: self.nested_push(kind, &name, waited),
-            ..Options::default()
+        let caller = Caller {
+            identity: held.identity.clone(),
+            token: held.token.clone(),
+            partition: held.partition.clone(),
         };
+        if kind == Kind::Action {
+            return rejected(
+                "EMBEDDED_UNSUPPORTED",
+                "A device action does not run another action yet.",
+            );
+        }
+        let push = self.nested_push(kind, &name, waited);
+        let mutation = push.as_ref().map(|(id, _)| id.id().to_owned());
         let call = Call {
             name: &name,
             kind,
             args: &args,
-            options,
+            origin: Origin::Nested { push },
+            caller,
         };
-        if kind == Kind::Action {
-            return Nested::Answered(Err(fault(
-                "EMBEDDED_UNSUPPORTED",
-                "A device action does not run another action yet.",
-            )
-            .into()));
-        }
-        let mutation = call
-            .options
-            .push
-            .as_ref()
-            .map(|(pushed, _)| pushed.id().to_owned());
-        let mut ran = self.sync(cx, &call, None);
+        let Parts {
+            done,
+            commit,
+            value,
+            unready,
+            opened,
+            ..
+        } = self.sync(cx, &call, None).into_parts();
         if let Some(active) = self.runs.get_mut(&run) {
-            active.state.kept.exposed |= ran.opened;
+            active.state.kept.exposed |= opened;
         }
-        if let Some(commit) = ran.commit.take() {
-            out.commits.push(commit);
-        }
-        let value = match ran.done {
-            Done::Returned(bytes) => match ran.value {
+        out.commits.extend(commit.map(|commit| *commit));
+        let value = match done {
+            Done::Returned(bytes) => match value {
                 Some(value) => Ok(value),
                 None => Value::decode(&bytes)
                     .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value").into()),
             },
-            Done::Threw(failure) | Done::Failed(failure) | Done::Kept(failure) => match ran.unready
-            {
-                // docs/spec/runtime/kernel.yaml, Loaded
-                Some(
-                    loading @ (Unready::Unlanded | Unready::Unmapped(_) | Unready::Dormant { .. }),
-                ) if let Some(mutation) = mutation => {
-                    return Nested::Parked(Parked {
-                        run,
-                        request: request.clone(),
-                        loading,
-                        failure,
-                        mutation,
-                        name,
-                        args,
-                    });
+            Done::Threw(failure) | Done::Failed(failure) | Done::Kept(failure) => {
+                match (unready, mutation) {
+                    // docs/spec/runtime/kernel.yaml, Loaded
+                    (
+                        Some(
+                            loading @ (Unready::Unlanded
+                            | Unready::Unmapped(_)
+                            | Unready::Dormant { .. }),
+                        ),
+                        Some(mutation),
+                    ) => {
+                        return Nested::Parked(Box::new(Parked {
+                            run,
+                            request: request.clone(),
+                            loading,
+                            failure,
+                            mutation,
+                            name,
+                            args,
+                        }));
+                    }
+                    _ => Err(failure.into()),
                 }
-                _ => Err(failure.into()),
-            },
+            }
             Done::Unread(error) => Err(authored(error).into()),
             Done::Refused(reason) => Err(authored(reason.error()).into()),
             Done::Unsettled(..) => Err(authored(crate::indeterminate()).into()),
@@ -2722,25 +1629,14 @@ impl Handlers {
         name: &str,
         waited: Option<String>,
     ) -> Option<(Pushed, Push)> {
-        let placement = self.registry.get(name).map(|function| function.placement);
-        if kind != Kind::Mutation || placement != Some(Placement::Replicated) {
+        if kind != Kind::Mutation || !self.replicated(name) {
             return None;
         }
-        let pushed = match waited {
+        let id = match waited {
             Some(waited) => Pushed::Parked(waited),
-            None => Pushed::Minted(format!(
-                "action_{}",
-                Hex::encode(&self.entropy.read()[..12])
-            )),
+            None => Pushed::Minted(format!("action_{}", Hex::encode(&self.draw::<12>()))),
         };
-        Some((
-            pushed,
-            Push {
-                function: name.to_owned(),
-                schema_hash: self.schema_hash.clone(),
-                module_graph_hash: self.module_graph_hash.clone(),
-            },
-        ))
+        Some((id, self.pushing(name)))
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
@@ -2750,15 +1646,15 @@ impl Handlers {
         parked: Parked,
     ) -> (Advanced, Rerun) {
         let mut out = Advanced::default();
-        if !self.runs.contains_key(&parked.run) {
-            return (out, Rerun::Ended);
-        }
         let Parked {
             run,
             request,
             mutation,
             ..
         } = parked;
+        if !self.runs.contains_key(&run) {
+            return (out, Rerun::Ended);
+        }
         let rerun = match self.call_effect(cx, run, &request, Some(mutation), &mut out) {
             Nested::Parked(parked) => Rerun::Parked(parked),
             Nested::Answered(answer) => {
@@ -2770,34 +1666,16 @@ impl Handlers {
                         failure: (**failure).clone(),
                     },
                 };
-                match self.resume(cx, run, request.effect, &answer) {
-                    Ok(more) => self.drive(cx, run, more, &mut out),
-                    Err(failure) => self.fail(run, failure, &mut out),
-                }
+                self.advance(cx, run, request.effect.0, &answer, &mut out);
                 Rerun::Answered(answered)
             }
         };
         (out, rerun)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Loaded
-    pub(crate) fn refuse(
-        &mut self,
-        cx: &mut Context<'_, EmbeddedStore>,
-        parked: Parked,
-    ) -> Advanced {
-        self.complete(
-            cx,
-            parked.run,
-            parked.request.effect.0,
-            &Err(Rejected(parked.failure)),
-        )
-    }
-
     fn schedule_effect(
         &mut self,
         cx: &mut Context<'_>,
-        run: u64,
         argument: &Value,
         out: &mut Advanced,
     ) -> Result<Value, Fault> {
@@ -2807,8 +1685,8 @@ impl Handlers {
                 "A scheduled function is named by its path.",
             )
         })?;
-        let function = self.registry.get(canonical(name));
-        if function.is_none() && self.registry.hosted(canonical(name)).is_none() {
+        let function = self.function(name);
+        if function.is_none() && !self.hosted(name) {
             return Err(missing(name));
         }
         // docs/spec/mutations/nested.yaml, Staged
@@ -2831,16 +1709,12 @@ impl Handlers {
                 ));
             }
         };
-        let ts = match argument.get("ts") {
-            Some(Value::Float64(ts)) => *ts,
-            _ => {
-                return Err(fault(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    "The invoke time must be a Date or a finite timestamp",
-                ));
-            }
+        let Some(Value::Float64(ts)) = argument.get("ts") else {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "The invoke time must be a Date or a finite timestamp",
+            ));
         };
-        let _ = run;
         let now = cx.now.now_ms();
         #[expect(clippy::cast_possible_truncation, reason = "a time in milliseconds")]
         let due = (ts * 1000.0).trunc() as i64;
@@ -2856,13 +1730,8 @@ impl Handlers {
             (due, now),
         );
         cx.store.schedule().write(&job).map_err(authored)?;
-        out.commits.push(Commit::effect(
-            WatchChange {
-                tables: Vec::new(),
-                rows: vec![system_row("_scheduled_jobs", job.job_id.clone())],
-            },
-            true,
-        ));
+        let rows = vec![system_row("_scheduled_jobs", job.job_id.clone())];
+        out.commits.push(Commit::effect(&[], rows, true));
         Ok(Value::String(job.job_id))
     }
 
@@ -2877,16 +1746,10 @@ impl Handlers {
             .schedule()
             .cancel(id, cx.now.now_ms(), true)
             .map_err(authored)?;
-        out.commits.push(Commit::effect(
-            WatchChange {
-                tables: Vec::new(),
-                rows: canceled
-                    .into_iter()
-                    .map(|job| system_row("_scheduled_jobs", job.job_id))
-                    .collect(),
-            },
-            true,
-        ));
+        let rows = canceled
+            .into_iter()
+            .map(|job| system_row("_scheduled_jobs", job.job_id));
+        out.commits.push(Commit::effect(&[], rows.collect(), true));
         Ok(Value::Null)
     }
 
@@ -2903,48 +1766,38 @@ impl Handlers {
                 "store() expects a Blob.",
             ));
         };
-        let mut bits = [0; 16];
-        bits.copy_from_slice(&self.entropy.read()[..16]);
         let storage_id = value::Minted {
             table: "_storage",
-            bits,
+            bits: self.draw(),
         }
         .text();
         let stage = cx.store.stage().open().map_err(authored)?;
-        for piece in bytes.chunks(stage.chunk.max(1)) {
-            if let Err(error) = cx.store.stage().append(stage.stage, piece) {
-                cx.store.stage().discard(stage.stage);
-                return Err(authored(error));
-            }
-        }
         let now = cx.now.now_ms();
         let content_type = text(argument, "contentType")
             .filter(|held| !held.is_empty())
             .map(str::to_owned);
-        let written = cx.store.file().write(
-            stage.stage,
-            storage::FileStoreInput {
-                storage_id,
-                content_type,
-                sha256: text(argument, "sha256").map(str::to_owned),
-                created_time: now,
-                updated_time: now,
-            },
-        );
-        let written = match written {
-            Ok(written) => written,
-            Err(error) => {
-                cx.store.stage().discard(stage.stage);
-                return Err(authored(error));
-            }
-        };
+        let written = bytes
+            .chunks(stage.chunk.max(1))
+            .try_for_each(|piece| cx.store.stage().append(stage.stage, piece))
+            .and_then(|()| {
+                cx.store.file().write(
+                    stage.stage,
+                    storage::FileStoreInput {
+                        storage_id,
+                        content_type,
+                        sha256: text(argument, "sha256").map(str::to_owned),
+                        created_time: now,
+                        updated_time: now,
+                    },
+                )
+            });
+        let written = written.map_err(|error| {
+            cx.store.stage().discard(stage.stage);
+            authored(error)
+        })?;
         out.commits.push(Commit::effect(
-            WatchChange {
-                tables: ["_pending_uploads", "_id_mappings"]
-                    .map(str::to_owned)
-                    .to_vec(),
-                rows: vec![system_row("_storage", written.storage_id.clone())],
-            },
+            &["_pending_uploads", "_id_mappings"],
+            vec![system_row("_storage", written.storage_id.clone())],
             false,
         ));
         Ok(Value::String(written.storage_id))
@@ -2993,16 +1846,3 @@ impl Handlers {
         Err(session::pending_file(named))
     }
 }
-
-/// docs/spec/fields/sealed.yaml, Call
-type Argued = FxHashMap<u32, (Value, (String, String))>;
-
-/// docs/spec/fields/sealed.yaml, Call, Image
-type Written<'a> = (
-    &'a String,
-    &'a String,
-    &'a String,
-    Value,
-    u32,
-    Option<(String, String)>,
-);

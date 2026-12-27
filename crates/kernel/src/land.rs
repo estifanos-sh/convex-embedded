@@ -7,7 +7,7 @@ use value::Value;
 use crate::broken::{self, Broken, Took};
 use crate::calls::CallId;
 use crate::client::ClientState;
-use crate::handlers::Commit;
+use crate::handlers::{Commit, Wrote};
 use crate::open::Open;
 use crate::outbox::On;
 use crate::turn::Turn;
@@ -44,15 +44,24 @@ fn read(
     sealer: &crate::sealer::Sealer,
     commit: &Commit,
 ) -> Result<Read, StorageError> {
-    let ranked = &commit.rendered.rows;
+    let (ranked, queued, removed, moved): (&[_], _, &[_], &[_]) = match &commit.wrote {
+        Wrote::Run {
+            rendered,
+            queued,
+            removed,
+            moved,
+            ..
+        } => (&rendered.rows, *queued, removed, moved),
+        Wrote::Effect => (&[], None, &[], &[]),
+    };
     let images = ranked
         .iter()
         .map(|(table, id)| store.doc().image(table, id))
         .collect::<Result<_, _>>()?;
-    let seq = (commit.queued)
+    let seq = queued
         .filter(|_| sealer.binds())
         .map(storage::CommitSeq::cast_signed);
-    let hosts = sealer.hosts(store, &commit.change.rows, &commit.removed, &commit.moved)?;
+    let hosts = sealer.hosts(store, &commit.change.rows, removed, moved)?;
     Ok(Read { images, seq, hosts })
 }
 
@@ -231,14 +240,18 @@ impl Open {
         self.recover(turn);
         while let Some(Tail { settles, commit }) = self.calls.landings.pop_front() {
             let commit = commit.into_input();
-            if let Some(seq) = commit.queued {
+            let (queued, pushed) = match commit.wrote {
+                Wrote::Run { queued, pushed, .. } => (queued, pushed),
+                Wrote::Effect => (None, None),
+            };
+            if let Some(seq) = queued {
                 self.watches.committed(seq);
             }
             let at = self.watches.moved(&commit.change);
             let Some((call, answer)) = settles else {
                 continue;
             };
-            if lost && commit.pushed.is_none() {
+            if lost && pushed.is_none() {
                 self.settle(turn, call, failed(&indeterminate().into()));
             } else {
                 turn.out.settle_at(
@@ -246,7 +259,7 @@ impl Open {
                     call,
                     answer,
                     at,
-                    On::Device(commit.pushed),
+                    On::Device(pushed),
                 );
             }
         }
@@ -260,28 +273,33 @@ impl Open {
         mut commit: Commit,
         read: Read,
     ) {
-        let ranked = std::mem::take(&mut commit.rendered.rows);
+        let (pushed, queued, removed, moved, mut rendered) = match commit.wrote {
+            Wrote::Run {
+                pushed,
+                queued,
+                removed,
+                moved,
+                rendered,
+            } => (pushed, queued, removed, moved, rendered),
+            Wrote::Effect => Default::default(),
+        };
+        let ranked = std::mem::take(&mut rendered.rows);
         reranked(&mut commit.change, ranked, read.images);
-        self.rendered(turn, std::mem::take(&mut commit.rendered));
-        self.sealer.committed(
-            &read.hosts,
-            read.seq,
-            &commit.change.rows,
-            &commit.removed,
-            &commit.moved,
-        );
+        self.rendered(turn, rendered);
+        self.sealer
+            .committed(&read.hosts, read.seq, &commit.change.rows, &removed, &moved);
         if commit.scheduled {
             self.schedule.stale();
         }
         self.replication.owe();
-        if let Some(seq) = commit.queued {
+        if let Some(seq) = queued {
             self.watches.committed(seq);
         }
         let at = self.watches.moved(&commit.change);
         let Some((call, answer)) = settles else {
             return;
         };
-        if let (Some(mut trace), Some(mutation)) = (turn.out.traced(), commit.pushed.as_deref()) {
+        if let (Some(mut trace), Some(mutation)) = (turn.out.traced(), pushed.as_deref()) {
             trace.applied(call, mutation);
         }
         turn.out.settle_at(
@@ -289,7 +307,7 @@ impl Open {
             call,
             answer,
             at,
-            On::Device(commit.pushed),
+            On::Device(pushed),
         );
     }
 }
