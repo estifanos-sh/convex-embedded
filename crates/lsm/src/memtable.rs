@@ -245,19 +245,13 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
-    #[expect(clippy::unused_self, reason = "docs/spec/storage/lsm.yaml, Listed")]
-    pub(crate) const fn stamp(&self, spot: Spot) -> (u64, bool) {
-        (spot.stamp, spot.value.is_some())
-    }
-
-    /// docs/spec/storage/lsm.yaml, Listed
-    pub(crate) fn value(&self, spot: Spot) -> &[u8] {
-        spot.value
-            .and_then(|Placed { shelf, at, len }| {
-                let held = self.values.get(slot(shelf))?;
-                held.get(at as usize..)?.get(..len as usize)
-            })
-            .unwrap_or_default()
+    pub(crate) fn read(&self, spot: Spot) -> (u64, Option<&[u8]>) {
+        let value = spot.value.map(|Placed { shelf, at, len }| {
+            let held = self.values.get(slot(shelf));
+            held.and_then(|held| held.get(at as usize..)?.get(..len as usize))
+                .unwrap_or_default()
+        });
+        (spot.stamp, value)
     }
 
     /// docs/spec/storage/segments.md, Sorted
@@ -274,9 +268,8 @@ impl Memtable {
         let index = self.index.borrow();
         let mut steps = Steps::from(from);
         while let Some((node, key)) = steps.next(&index.keys.arena) {
-            let spot = index.keys.arena.nodes[slot(node)].newest;
-            let value = spot.value.map(|_| self.value(spot));
-            if visit(key, spot.stamp, value)?.is_break() {
+            let (stamp, value) = self.read(index.keys.arena.nodes[slot(node)].newest);
+            if visit(key, stamp, value)?.is_break() {
                 return Ok(Some(node));
             }
         }

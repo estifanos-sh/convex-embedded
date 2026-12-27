@@ -312,8 +312,7 @@ impl Mem {
     fn find(&self, key: &[u8], stamp: u64) -> Result<Option<Staged<'_>>, Error> {
         for memtable in self.memtables() {
             if let Some(spot) = memtable.get(key, stamp) {
-                let (at, write) = memtable.stamp(spot);
-                let value = write.then(|| memtable.value(spot));
+                let (at, value) = memtable.read(spot);
                 return Ok(Some(self.standing(key, at, value)));
             }
         }
@@ -395,15 +394,14 @@ impl<'a> Cursor<'a> {
     ) -> Result<Option<Option<&'a [u8]>>, Error> {
         key.clear();
         let entry = match self {
-            Self::Fresh(memtable, _, entries) => entries.next_into(key).map(|spot| {
-                let (at, write) = memtable.stamp(spot);
-                (write.then(|| memtable.value(spot)), at)
-            }),
+            Self::Fresh(memtable, _, entries) => {
+                entries.next_into(key).map(|spot| memtable.read(spot))
+            }
             Self::Sorted(entries, stamp) => {
-                entries.next_into(key)?.map(|held| (held.value(), *stamp))
+                entries.next_into(key)?.map(|held| (*stamp, held.value()))
             }
         };
-        let Some((value, at)) = entry else {
+        let Some((at, value)) = entry else {
             return Ok(None);
         };
         let Some((lower, upper)) = mem.ranges.hiding(key, at) else {
