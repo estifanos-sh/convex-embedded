@@ -69,7 +69,8 @@ export class Inquiry {
     const room = new Room(ctx);
     for (const { counter, seed, error, claims = [] } of inquired.refused ?? []) {
       /** {@link Gap} */
-      const gap = inquired.replayed === true ? { gap: true as const } : {};
+      const gap =
+        inquired.replayed === true && inquired.asked.length === 0 ? { gap: true as const } : {};
       const replicas = await admissions.next(
         admission.claimed({ seed, counter, minted: 0, ...gap }),
       );
