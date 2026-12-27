@@ -6,7 +6,7 @@ import { audienceHandleValidator } from "../component/senders";
 import { kindValidator } from "../component/chunked/kind";
 import { revisedValidator } from "../lib/write";
 import { documentValidator } from "../schema/embedded";
-import { deferralValidator } from "./audiences";
+import { cancelValidator, deferralValidator } from "./audiences";
 import { Paged, pagedValidator } from "./paged";
 import { pushedRunValidator } from "./pushed";
 import { claimValidator } from "./stored";
@@ -60,7 +60,9 @@ export const ranValidator = () =>
     removed: v.boolean(),
     held: v.array(heldWriteValidator()),
     files: v.array(claimValidator()),
-    audiences: v.array(deferralValidator().fields.root),
+    /** docs/spec/fields/sealed.yaml, Rooted */
+    audiences: v.array(deferralValidator()),
+    cancelled: v.array(cancelValidator()),
     dropped: v.array(
       v.object({
         table: v.string(),
@@ -91,6 +93,7 @@ export type Ran = Infer<ReturnType<typeof ranValidator>>;
 export const ranPagesValidator = () => {
   const fields = ranValidator().fields;
   const { inserts, schedules, uploads, revisions, held, files, audiences, dropped } = fields;
+  const { cancelled } = fields;
   const { senders, room, removed, attached, admitted, sealing, removals } = fields;
   return v.object({
     removed,
@@ -101,6 +104,7 @@ export const ranPagesValidator = () => {
     held: pagedValidator(held.element),
     files: pagedValidator(files.element),
     audiences: pagedValidator(audiences.element),
+    cancelled: pagedValidator(cancelled.element),
     dropped: pagedValidator(dropped.element),
     senders: pagedValidator(senders.element),
     attached: pagedValidator(attached.element),

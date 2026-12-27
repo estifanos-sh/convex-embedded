@@ -35,6 +35,7 @@ import { Paged } from "./paged";
 import { Principal } from "./principal";
 import { Rest } from "./rest";
 import { Pushed } from "./pushed";
+import type { Deferral } from "./audiences";
 import type { HeldWrite, Ran } from "./ran";
 import { Roots } from "./roots";
 import { GET_SESSION, Session } from "./session";
@@ -59,7 +60,7 @@ type Matches = Matched["taken"];
 /** {@link Hold} */
 interface Crossed {
   readonly push: PushedRecord;
-  readonly audiences: Ran["audiences"];
+  readonly audiences: Deferral["root"][];
   readonly held: HeldWrite[][];
   readonly dropped?: ArrayBuffer;
   readonly senders?: Ran["senders"];
@@ -253,7 +254,7 @@ export class Replay {
       };
       const answered = await this.#cross({
         push: crossed,
-        audiences: ran.audiences,
+        audiences: ran.audiences.map(({ root }) => root),
         held: Paged.encode(hosted),
         ...(ran.dropped.length === 0 ? {} : { dropped: Dropped.encode(ran.dropped) }),
         ...(ran.senders.length === 0 ? {} : { senders: ran.senders }),

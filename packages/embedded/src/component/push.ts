@@ -12,6 +12,7 @@ import { documentValidator, heldFields, writtenValidator } from "../schema/embed
 import { emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { Paged, pagedValidator } from "../server/paged";
+import type { Deferral } from "../server/audiences";
 import type { Ran } from "../server/ran";
 import { claimValidator } from "../server/stored";
 import { Transport } from "../server/transport";
@@ -139,7 +140,8 @@ export const wroteValidator = () =>
   });
 export type Admitted = Infer<ReturnType<typeof wroteValidator>>;
 
-type Written = Pick<Ran, "audiences"> & {
+type Written = {
+  readonly audiences: Deferral["root"][];
   readonly held: Ran["held"][];
   readonly dropped?: ArrayBuffer | undefined;
   readonly senders?: Ran["senders"] | undefined;

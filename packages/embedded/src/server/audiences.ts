@@ -187,44 +187,52 @@ export class Audiences {
   async argued(table: string, id: GenericId<string> | null, message: string): Promise<void> {
     if (id === null || !(await this.stated(table, id)))
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
-    this.check(table, id, new Map([["", await this.audience(table, id, true, message)]]));
+    const taken = await this.audience(table, id, true, message);
+    if (taken?.kind === "deferred") Audiences.#stand(this.#deferred.rows, table, id, taken.root);
+    else if (taken !== undefined) this.#admitted.set(taken.id, taken.table);
   }
 
   /** {@link Rooted} */
-  cross(): Deferred[] {
-    const deferred = this.deferrals.map(({ root }) => root);
-    this.#deferred.fields.clear();
-    this.#deferred.rows.clear();
-    this.#deferred.cancelled.clear();
-    return deferred;
-  }
-
-  /** {@link Rooted} */
-  get deferrals(): Deferral[] {
-    const deferred = this.#deferred;
-    return [
-      ...[...deferred.fields.entries()].flatMap(([table, rowId, held]) =>
-        [...held].map(([field, root]) => ({ table, rowId, field, root })),
+  cross(): { audiences: Deferral[]; cancelled: Cancel[] } {
+    const { fields, rows, cancelled } = this.#deferred;
+    const crossed = {
+      audiences: [
+        ...[...fields.entries()].flatMap(([table, rowId, held]) =>
+          [...held].map(([field, root]) => ({ table, rowId, field, root })),
+        ),
+        ...[...rows.entries()].map(([table, rowId, root]) => ({ table, rowId, root })),
+      ],
+      cancelled: [...cancelled.entries()].flatMap(([table, rowId, held]) =>
+        held.kind === "row"
+          ? [{ table, rowId }]
+          : [...held.fields].map((field) => ({ table, rowId, field })),
       ),
-      ...[...deferred.rows.entries()].map(([table, rowId, root]) => ({ table, rowId, root })),
-    ];
-  }
-
-  /** {@link Rooted} */
-  get cancels(): Cancel[] {
-    return [...this.#deferred.cancelled.entries()].flatMap(([table, rowId, cancelled]) =>
-      cancelled.kind === "row"
-        ? [{ table, rowId }]
-        : [...cancelled.fields].map((field) => ({ table, rowId, field })),
-    );
+    };
+    fields.clear();
+    rows.clear();
+    cancelled.clear();
+    return crossed;
   }
 
   /** {@link Rooted} */
   defers(deferrals: readonly Deferral[], cancels: readonly Cancel[]): void {
     for (const { table, rowId, field } of cancels) this.undefer(table, rowId, field);
     for (const { table, rowId, field, root } of deferrals)
-      if (field === undefined) this.#deferred.rows.set(table, rowId, root);
+      if (field === undefined) Audiences.#stand(this.#deferred.rows, table, rowId, root);
       else Audiences.#defer(this.#deferred, table, rowId, field, root);
+  }
+
+  /** {@link Rooted} */
+  static #stand(
+    this: void,
+    rows: Rows<Deferred>,
+    table: string,
+    rowId: string,
+    root: Deferred,
+  ): void {
+    const held = rows.get(table, rowId);
+    if (held === undefined || held.refuse.every((reason) => root.refuse.includes(reason)))
+      rows.set(table, rowId, root);
   }
 
   /** {@link Rooted} */
@@ -324,7 +332,8 @@ export class Audiences {
       const lineage = await this.lineages.lineage(table, id);
       const message = `${table} row ${id} held plain values as keyless, and this transaction commits it keyed or deleted: only a keyless audience's sealed field is plain.`;
       if (!(await this.stated(table, id))) throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
-      this.#deferred.rows.set(table, id, { table, row: lineage, refuse: ["keyed"], message });
+      const root: Deferred = { table, row: lineage, refuse: ["keyed"], message };
+      Audiences.#stand(this.#deferred.rows, table, id, root);
     }
   }
 }

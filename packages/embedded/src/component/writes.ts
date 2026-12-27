@@ -4,6 +4,7 @@ import { hostedError } from "../lib/error";
 import { askedValidator, statedValidator } from "../lib/write";
 import { keptValidator, outcomeValidator } from "../server/batch";
 import { Paged, pagedValidator } from "../server/paged";
+import { type Deferral, deferralValidator } from "../server/audiences";
 import { attachedValidator, type Ran, ranValidator } from "../server/ran";
 import { Admission } from "./admission";
 import { hostedFields, hostedFieldValidator, hostedHeads, hostedStore } from "./chunked/hosted";
@@ -27,7 +28,8 @@ import type { Collected, Hold, Hosted } from "../../../../docs/spec/fields/log.y
 
 export const experimental_reuseContext = true;
 
-type Written = Pick<Ran, "audiences"> & {
+type Written = {
+  readonly audiences: Deferral["root"][];
   readonly held: Ran["held"][];
   readonly handles?: Infer<ReturnType<typeof handlesValidator>> | undefined;
   readonly dropped?: ArrayBuffer | undefined;
@@ -68,7 +70,7 @@ export const cross = mutation({
         }),
       ),
       /** docs/spec/fields/sealed.yaml, Rooted */
-      audiences: ran.audiences,
+      audiences: v.array(deferralValidator().fields.root),
       /** {@link Hold} */
       held: pagedValidator(ran.held.element),
       handles: v.optional(handlesValidator()),

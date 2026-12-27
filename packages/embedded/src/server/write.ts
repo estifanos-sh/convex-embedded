@@ -51,6 +51,7 @@ import { Paged } from "./paged";
 import { Principal } from "./principal";
 import { Pushed } from "./pushed";
 import { ensureReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
+import type { Deferral } from "./audiences";
 import { type NestedWrite, nestedWriteValidator, type Ran, PagedRan } from "./ran";
 import { Remint } from "./remint";
 import { Replay } from "./replay";
@@ -456,7 +457,7 @@ export class Write {
 
   /** {@link Rooted}, {@link Guarded} */
   async rooted(ctx: Ctx, writer: Writer): Promise<Error | undefined> {
-    const audiences = writer.cross();
+    const audiences = writer.audiences.cross().audiences.map(({ root }) => root);
     if (audiences.length === 0) return;
     try {
       const answered = await ctx.runMutation(this.installation.component.writes.cross, {
@@ -472,7 +473,8 @@ export class Write {
 
   /** {@link Hosted}, {@link Issued} */
   async #cross(ctx: Ctx, writer: Writer, ran: Ran, forwarded?: Forward): Promise<Kept | undefined> {
-    const { audiences, held, dropped, senders, attached } = ran;
+    const { held, dropped, senders, attached } = ran;
+    const audiences = ran.audiences.map(({ root }) => root);
     const written =
       audiences.length + held.length + dropped.length + senders.length + attached.length;
     if (forwarded === undefined && written === 0) return;
@@ -532,7 +534,7 @@ export class Write {
   }
 
   /** {@link Rooted} */
-  static #refused(this: void, audiences: Ran["audiences"], at: number): Error {
+  static #refused(this: void, audiences: readonly Deferral["root"][], at: number): Error {
     return hostedError(
       "EMBEDDED_INVALID_ARGUMENT",
       audiences[at]?.message ?? "a sealed write's audience refuses it",

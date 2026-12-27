@@ -390,14 +390,16 @@ Rooted:
     throws takes its checks back with its writes (mutations/nested.yaml, Seated). A check
     stands for the value the write left last: a later write of the field, or the row's replace or
     delete, takes it back, a nested call's included, which hands what it took back beside its
-    checks, so the run it joined drops those before it takes the nested call's own. A plain sealed
-    argument is refused unless its audience row states itself keyless, and its roots are checked as
-    a write's are, in the run's one component call, a hosted run's and a record's alike: a handler
-    that saw it holds only what its own caller sent (principles.Authorization). The refusal takes
-    back all the transaction did but the handler's log lines: where the audience turned keyed after
-    the device last read its root, those lines can carry the plaintext the device sent into the
-    deployment's retained logs, and the device's next read of the root keeps it from sending a
-    plain value for that audience again.
+    checks, so the run it joined drops those before it takes the nested call's own. A collaborative
+    field a run leaves holding an envelope logs none of its writes, a nested call's included. A
+    plain sealed argument is refused unless its audience row states itself keyless, and its roots
+    are checked as a write's are, in the run's one component call, a hosted run's and a record's
+    alike: a handler that saw it holds only what its own caller sent (principles.Authorization). The
+    refusal takes back all the transaction did but the handler's log lines: where the audience
+    turned keyed after the device last read its root, those lines can carry the plaintext the device
+    sent into the deployment's retained logs, and the device's next read of the root keeps it from
+    sending a plain value for that audience again. No later write takes an argument's check back:
+    the handler was handed the value whatever the row becomes.
     An invalid one is refused with the error its roots decide, so a record carrying one is prepared
     first, its roots read before its handler runs by the crossing that prepares it
     (fields/log.yaml, Hold). A row the deployment's own code inserts stays unrooted, keyed,

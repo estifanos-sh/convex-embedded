@@ -25,7 +25,7 @@ import { TableNumber } from "../lib/table";
 import { copied, decodeValue } from "../runtime/context/values";
 import { ensureReplicatedTable } from "../schema/define";
 import { EMBEDDED, Embedded } from "../schema/embedded";
-import { Audiences, type Deferral, type Taken } from "./audiences";
+import { Audiences, type Taken } from "./audiences";
 import { HeldKind } from "./held";
 import type { Installation, Readers } from "./installation";
 import { Lineages } from "./lineage";
@@ -34,6 +34,7 @@ import { type Found, Reader } from "./reader";
 import { Rest } from "./rest";
 import { entryOf, valueOf } from "./settles";
 import { type Celled, Units } from "./units";
+import { Veiled } from "./veiled";
 import { Watched } from "./watched";
 import { Writes } from "./writes";
 import type { Reserved } from "../../../../docs/spec/runtime/schema.yaml";
@@ -97,7 +98,6 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
   oversized: string | undefined;
   readonly #restoring = new Cells();
   readonly #nested: {
-    readonly roots: Deferral["root"][];
     readonly senders: AudienceHandle[];
     readonly units: RoomUnit[];
     readonly dropped: Ran["dropped"];
@@ -106,7 +106,6 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     readonly removals: Ran["removals"];
     readonly typed: Typed[];
   } = {
-    roots: [],
     senders: [],
     units: [],
     dropped: [],
@@ -394,7 +393,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
       this.#forget(table, rowId);
     }
     this.#nested.typed.push(...typed);
-    this.#nested.roots.push(...ran.audiences);
+    this.audiences.defers(ran.audiences, ran.cancelled);
     this.#nested.senders.push(...ran.senders);
     this.#nested.attached.push(...ran.attached);
     this.audiences.admit(ran.admitted);
@@ -418,11 +417,6 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     ];
   }
 
-  /** {@link Rooted} */
-  cross(): Deferral["root"][] {
-    return [...this.#nested.roots.splice(0), ...this.audiences.cross()];
-  }
-
   /** {@link Hold} */
   async settled(): Promise<Ran> {
     await this.#idle();
@@ -433,19 +427,23 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
       );
     await this.audiences.rooted();
     const held: HeldWrite[] = [];
-    const read = new Rows<Rest>();
+    const read = new Rows<{ row: GenericDocument | null; rest: Rest }>();
     for (const [table, rowId, field, write] of this.#held.entries()) {
-      let rest = read.get(table, rowId);
-      if (rest === undefined)
-        read.set(table, rowId, (rest = new Rest(await this.#current(table, rowId))));
-      held.push({ ...write, rest: rest.of(field) });
+      let left = read.get(table, rowId);
+      if (left === undefined) {
+        const row = await this.#current(table, rowId);
+        read.set(table, rowId, (left = { row, rest: new Rest(row) }));
+      }
+      /** docs/spec/fields/sealed.yaml, Rooted */
+      if (Veiled.decode(left.row?.[field]) !== undefined) continue;
+      held.push({ ...write, rest: left.rest.of(field) });
     }
     const units = await this.#lodged();
     return {
       inserts: this.#inserted,
       ...this.effects,
       held,
-      audiences: this.cross(),
+      ...this.audiences.cross(),
       dropped: this.#nested.dropped,
       senders: await this.#senders(),
       sealing: await this.#sealing(),
