@@ -157,7 +157,7 @@
     "tools/build.ts:1079-1083|tools/build.ts:992-996",
     "packages/embedded/src/runtime/globals/temporal/instant.ts:92-96|packages/embedded/src/runtime/globals/temporal/made.ts:68-73",
     "demos/notes/convex/blocks.ts:303-307|demos/notes/convex/pages.ts:100-104",
-    "packages/embedded/src/server/transports.ts:129-138|packages/embedded/src/server/write.ts:140-149",
+    "packages/embedded/src/server/transports.ts:130-139|packages/embedded/src/server/write.ts:140-149",
     "demos/notes/native/src/blocks.tsx:1016-1025|demos/notes/native/src/screens.tsx:265-276",
     "demos/notes/web/src/join.tsx:193-204|demos/notes/web/src/keys.tsx:294-303",
     "packages/embedded/src/runtime/globals/temporal/plain-date-time.ts:35-45|packages/embedded/src/runtime/globals/temporal/plain-date.ts:27-37",

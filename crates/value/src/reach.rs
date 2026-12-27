@@ -55,4 +55,13 @@ impl Reach {
         ]
         .concat()
     }
+    #[must_use]
+    pub fn chained(named: &str) -> String {
+        [
+            "A query can only be chained once and can't be chained after iteration begins",
+            named,
+            ".",
+        ]
+        .concat()
+    }
 }
