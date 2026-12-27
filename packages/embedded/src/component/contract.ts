@@ -12,14 +12,7 @@ import type {
 } from "../../../../docs/spec/sync/reset.md";
 import type { Priced } from "../../../../docs/spec/sync/pages.yaml";
 
-export const CLEARED = [
-  "chunkHeads",
-  "chunkBodies",
-  "chunkMaps",
-  "chunkNames",
-  "uploads",
-  "passes",
-] as const;
+export const CLEARED = ["chunkHeads", "chunkBodies", "chunkMaps", "chunkNames", "passes"] as const;
 
 /** {@link StampLaw} */
 export type Stance = "current" | "reset" | "stale";

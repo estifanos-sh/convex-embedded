@@ -97,14 +97,16 @@ commits, so a reset waits on no other call before it clears (principles.NoLoss).
 It clears every table a contract shaped: the fields' control documents, rendered digests,
 roots, list and key indexes, seeds and their marks, id ranges, nodes, pages and logs; each chunked
 field's heads, bodies, maps, names, adoption logs and applied states; each writer's renders of each field it
-wrote; uploads; and every pass's marker. Rows of the application stand with the values
+wrote; and every pass's marker. Rows of the application stand with the values
 rendered in them (fields/log.yaml, Rendered).
 
 ## Kept
 
 It keeps each row's lineage, every keyring's log, which it files again (a row's keyring under its
 root's lineage, sync/keys.yaml, Hosted; a reaped head, whose
-log the reaper took, as it stands) before the next contract reads it, the revisions, the `contracts` row, whose epoch
+log the reaper took, as it stands) before the next contract reads it, every upload, whose record alone states
+its file sealed and to whom (fields/sealed.yaml, Stated, Named) and which only a delete forgets
+(files/upload.yaml, Provenance), the revisions, the `contracts` row, whose epoch
 its end moves (Epoch) and which keeps the application's step (Minted), the index the latest reset
 minted under (Ids), each field's kept clock (Ids) and the driver's row. It keeps what the deployment ran: each
 writer's admission, its counters, clock, identity and root, and its ancestry (mutations/admission.yaml,
