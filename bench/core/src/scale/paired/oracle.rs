@@ -9748,7 +9748,10 @@ impl Rooms {
                 // One still held is judged at a later quiet.
                 let mut held = false;
                 for at in 0..DEVICES {
-                    held |= self.cell_held(at, ("text", text))?;
+                    // docs/spec/sync/auth/partitions.yaml, Unpushed: a device standing in another
+                    // account keeps what it typed in the partition it left.
+                    let left = self.departed(at) && text.starts_with(&format!("{at}."));
+                    held |= left || self.cell_held(at, ("text", text))?;
                 }
                 if held {
                     let kept = (*edited, (*place, row.clone()), *column, text.clone());
