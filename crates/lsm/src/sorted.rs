@@ -389,20 +389,39 @@ impl Sorted {
         } else {
             (lower, upper)
         };
+        let mut walk = Walk {
+            block: 0,
+            at: 0,
+            key,
+        };
         Entries {
             sorted: self,
             from,
             to,
             descending,
-            pass: Pass::Fresh,
-            walk: Walk {
-                block: 0,
-                at: 0,
-                key,
-            },
+            pass: self.pass(from, descending, &mut walk),
+            walk,
             run,
             keys,
         }
+    }
+
+    /// docs/spec/storage/lsm.yaml, Slabs
+    fn pass(&self, from: Bound<&[u8]>, descending: bool, walk: &mut Walk) -> Pass {
+        let below = match from {
+            Bound::Included(key) | Bound::Excluded(key) => Some(self.below(key)),
+            Bound::Unbounded => None,
+        };
+        if descending {
+            return Pass::Back(below.unwrap_or(self.restarts.len()));
+        }
+        let restart = below
+            .and_then(|below| self.restarts.get(below.checked_sub(1)?))
+            .copied()
+            .unwrap_or_default();
+        walk.block = restart.block as usize;
+        walk.at = restart.at as usize;
+        Pass::Forth
     }
 
     /// docs/spec/storage/lsm.yaml, Slabs
@@ -533,7 +552,6 @@ pub(crate) struct Buffers {
 /// docs/spec/storage/lsm.yaml, Slabs, Scanned
 #[derive(Clone, Copy)]
 enum Pass {
-    Fresh,
     Forth,
     Back(usize),
     Ended,
@@ -562,41 +580,19 @@ impl<'a> Entries<'a> {
         Buffers { key, run, keys }
     }
 
-    /// docs/spec/storage/lsm.yaml, Slabs
-    fn start(&mut self) -> Pass {
-        let below = match self.from {
-            Bound::Included(key) | Bound::Excluded(key) => Some(self.sorted.below(key)),
-            Bound::Unbounded => None,
-        };
-        if self.descending {
-            return Pass::Back(below.unwrap_or(self.sorted.restarts.len()));
-        }
-        let restart = below
-            .and_then(|below| self.sorted.restarts.get(below.checked_sub(1)?))
-            .copied()
-            .unwrap_or_default();
-        self.walk.block = restart.block as usize;
-        self.walk.at = restart.at as usize;
-        Pass::Forth
-    }
-
     /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) fn seek(&mut self, edge: Bound<&'a [u8]>) {
         self.from = edge;
         self.run.clear();
         self.keys.clear();
-        self.pass = Pass::Fresh;
+        self.pass = self.sorted.pass(edge, self.descending, &mut self.walk);
     }
 
     /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) fn next_into(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
         match self.pass {
-            Pass::Fresh => {
-                self.pass = self.start();
-                self.next_into(out)
-            }
             Pass::Forth => self.forth(out),
-            Pass::Back(_) => self.back(out),
+            Pass::Back(runs) => self.back(runs, out),
             Pass::Ended => Ok(None),
         }
     }
@@ -616,29 +612,28 @@ impl<'a> Entries<'a> {
         Ok(None)
     }
 
-    fn back(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
-        loop {
-            if let Some(held) = self.run.pop() {
-                let (start, end) = (held.key.0 as usize, held.key.1 as usize);
-                out.extend_from_slice(self.keys.get(start..end).ok_or_else(overrun)?);
-                self.keys.truncate(start);
-                let value = held.value.map(|(start, end)| start as usize..end as usize);
-                return Kept::of(self.sorted.view(self.walk.block), value).map(Some);
-            }
-            let Pass::Back(runs) = self.pass else {
-                return Ok(None);
-            };
-            let Some(number) = runs.checked_sub(1) else {
-                return Ok(None);
-            };
-            self.pass = Pass::Back(number);
-            self.gather(number)?;
+    fn back(&mut self, mut runs: usize, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
+        while self.run.is_empty()
+            && let Some(number) = runs.checked_sub(1)
+        {
+            runs = self.gather(number)?;
         }
+        self.pass = Pass::Back(runs);
+        let Some(held) = self.run.pop() else {
+            return Ok(None);
+        };
+        let (start, end) = (held.key.0 as usize, held.key.1 as usize);
+        out.extend_from_slice(self.keys.get(start..end).ok_or_else(overrun)?);
+        self.keys.truncate(start);
+        let value = held.value.map(|(start, end)| start as usize..end as usize);
+        Kept::of(self.sorted.view(self.walk.block), value).map(Some)
     }
 
-    fn gather(&mut self, number: usize) -> Result<(), Error> {
+    /// docs/spec/storage/lsm.yaml, Slabs
+    fn gather(&mut self, number: usize) -> Result<usize, Error> {
+        let mut left = number;
         let Some((block, view, (mut at, stop))) = self.sorted.run(number) else {
-            return Ok(());
+            return Ok(left);
         };
         self.walk.block = block;
         self.walk.key.clear();
@@ -651,7 +646,7 @@ impl<'a> Entries<'a> {
                 break;
             }
             if short(&self.walk.key, self.to) {
-                self.pass = Pass::Back(0);
+                left = 0;
                 continue;
             }
             let start = length(self.keys.len());
@@ -663,6 +658,6 @@ impl<'a> Entries<'a> {
                     .map(|value| (length(value.start), length(value.end))),
             });
         }
-        Ok(())
+        Ok(left)
     }
 }
