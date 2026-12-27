@@ -1,13 +1,13 @@
 //! docs/spec/storage/segments.md, Staged
 
 use std::cmp::Ordering;
+use std::num::NonZeroU32;
 use std::ops::Bound;
 
-use crate::frame::{Item, Op};
+use crate::frame::{Item, Op, length};
 use crate::range::{Bounds, Ranges};
 use crate::segment::{past, short};
-
-const NIL: usize = usize::MAX;
+use crate::treap::drawn;
 
 /// docs/spec/storage/segments.md, Staged
 pub fn keep<T>(buffer: &mut Vec<T>) {
@@ -15,252 +15,360 @@ pub fn keep<T>(buffer: &mut Vec<T>) {
     buffer.shrink_to(value::region::LARGEST / size_of::<T>().max(1));
 }
 
+/// A node's place in its arena, from one.
+pub(crate) type Id = NonZeroU32;
+
+pub(crate) const fn slot(id: Id) -> usize {
+    id.get() as usize - 1
+}
+
+pub(crate) fn id(slot: usize) -> Id {
+    Id::MIN.saturating_add(length(slot))
+}
+
+/// docs/spec/storage/segments.md, Staged
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Links {
+    /// The lower and the higher child.
+    child: [Option<Id>; 2],
+    parent: Option<Id>,
+    /// The key before and the key after.
+    near: [Option<Id>; 2],
+}
+
+/// The nodes a [`Tree`] orders: each owner's records, and where their keys lie.
+pub(crate) trait Arena {
+    fn key(&self, id: Id) -> &[u8];
+    fn links(&self, id: Id) -> &Links;
+    fn links_mut(&mut self, id: Id) -> &mut Links;
+}
+
+/// Where a key a [`Tree`] lacks hangs: below a node, on a side of it, or `None` at the root.
+pub(crate) type Place = Option<(Id, usize)>;
+
+/// A treap over an arena (Seidel and Aragon, 1996), its nodes linked to their neighbours in key
+/// order.
+#[derive(Default)]
+pub(crate) struct Tree<A> {
+    pub(crate) arena: A,
+    root: Option<Id>,
+    /// The first and the last key's node.
+    ends: [Option<Id>; 2],
+}
+
+/// docs/spec/storage/segments.md, Staged
+fn priority(id: Id) -> u64 {
+    drawn(&mut u64::from(id.get()))
+}
+
+impl<A: Arena> Tree<A> {
+    /// The node holding `key`, or else where it would hang.
+    pub(crate) fn find(&self, key: &[u8]) -> Result<Id, Place> {
+        let (mut at, mut place) = (self.root, None);
+        while let Some(id) = at {
+            let side = match self.arena.key(id).cmp(key) {
+                Ordering::Equal => return Ok(id),
+                Ordering::Greater => 0,
+                Ordering::Less => 1,
+            };
+            (at, place) = (self.arena.links(id).child[side], Some((id, side)));
+        }
+        Err(place)
+    }
+
+    /// [`find`](Self::find), answered without a search where `key` follows `last` or is the key
+    /// after it, as a sorted commit's next key does.
+    ///
+    /// docs/spec/storage/lsm.yaml, Listed
+    pub(crate) fn find_from(&self, last: Option<Id>, key: &[u8]) -> Result<Id, Place> {
+        if let Some(last) = last
+            && self.arena.key(last) < key
+        {
+            let next = self.arena.links(last).near[1];
+            match next.map(|next| (next, self.arena.key(next).cmp(key))) {
+                Some((next, Ordering::Equal)) => return Ok(next),
+                Some((_, Ordering::Less)) => {}
+                // Of two neighbours, the lower has no higher child or the higher no lower one.
+                after => {
+                    return Err(match (self.arena.links(last).child[1], after) {
+                        (Some(_), Some((next, _))) => Some((next, 0)),
+                        _ => Some((last, 1)),
+                    });
+                }
+            }
+        }
+        self.find(key)
+    }
+
+    /// Links the arena's node `id` where [`find`](Self::find) placed its key.
+    pub(crate) fn link(&mut self, id: Id, place: Place) {
+        *self.arena.links_mut(id) = Links {
+            parent: place.map(|(parent, _)| parent),
+            ..Links::default()
+        };
+        // A new leaf's neighbours are its parent and the parent's neighbour on its side.
+        let [before, after] = place.map_or([None; 2], |(parent, side)| {
+            let mut near = [Some(parent); 2];
+            near[side] = self.arena.links(parent).near[side];
+            near
+        });
+        *match place {
+            Some((parent, side)) => &mut self.arena.links_mut(parent).child[side],
+            None => &mut self.root,
+        } = Some(id);
+        self.tie(before, Some(id));
+        self.tie(Some(id), after);
+        let rank = priority(id);
+        while let Some(parent) = self.arena.links(id).parent
+            && priority(parent) < rank
+        {
+            self.rotate(id, parent);
+        }
+    }
+
+    pub(crate) fn unlink(&mut self, id: Id) {
+        while let [Some(low), Some(high)] = self.arena.links(id).child {
+            let top = [high, low][usize::from(priority(low) > priority(high))];
+            self.rotate(top, id);
+        }
+        let Links {
+            child,
+            parent,
+            near: [before, after],
+        } = *self.arena.links(id);
+        self.hang(parent, id, child[0].or(child[1]));
+        self.tie(before, after);
+    }
+
+    /// Makes `before` and `after` neighbours, `None` an end of the order.
+    fn tie(&mut self, before: Option<Id>, after: Option<Id>) {
+        *match before {
+            Some(before) => &mut self.arena.links_mut(before).near[1],
+            None => &mut self.ends[0],
+        } = after;
+        *match after {
+            Some(after) => &mut self.arena.links_mut(after).near[0],
+            None => &mut self.ends[1],
+        } = before;
+    }
+
+    /// Lifts `id` over its parent.
+    fn rotate(&mut self, id: Id, parent: Id) {
+        let side = usize::from(self.arena.links(parent).child[1] == Some(id));
+        let inner = self.arena.links(id).child[1 - side];
+        let above = self.arena.links(parent).parent;
+        self.arena.links_mut(parent).child[side] = inner;
+        self.adopt(inner, Some(parent));
+        self.arena.links_mut(id).child[1 - side] = Some(parent);
+        self.hang(above, parent, Some(id));
+        self.adopt(Some(parent), Some(id));
+    }
+
+    /// Puts `now` in `was`'s place below `above`.
+    fn hang(&mut self, above: Option<Id>, was: Id, now: Option<Id>) {
+        match above {
+            Some(above) => {
+                let child = &mut self.arena.links_mut(above).child;
+                child[usize::from(child[1] == Some(was))] = now;
+            }
+            None => self.root = now,
+        }
+        self.adopt(now, above);
+    }
+
+    fn adopt(&mut self, id: Option<Id>, parent: Option<Id>) {
+        if let Some(id) = id {
+            self.arena.links_mut(id).parent = parent;
+        }
+    }
+
+    /// Where a walk from `bound` starts: its first node, or its last when `descending`.
+    fn edge(&self, bound: Bound<&[u8]>, descending: bool) -> Option<Id> {
+        let (key, held) = match bound {
+            Bound::Included(key) => (key, true),
+            Bound::Excluded(key) => (key, false),
+            Bound::Unbounded => return self.ends[usize::from(descending)],
+        };
+        let ahead = usize::from(!descending);
+        match self.find(key) {
+            Ok(id) if held => Some(id),
+            Ok(id) => self.arena.links(id).near[ahead],
+            Err(Some((at, side))) if side == ahead => self.arena.links(at).near[ahead],
+            Err(place) => place.map(|(at, _)| at),
+        }
+    }
+
+    /// The nodes within the bounds, in key order or its reverse.
+    pub(crate) fn steps<'a>(
+        &self,
+        (lower, upper): (Bound<&'a [u8]>, Bound<&'a [u8]>),
+        descending: bool,
+    ) -> Steps<'a> {
+        let (start, end) = if descending {
+            (upper, lower)
+        } else {
+            (lower, upper)
+        };
+        Steps {
+            at: self.edge(start, descending),
+            end,
+            descending,
+        }
+    }
+
+    /// Moves a walk to start at `bound`, its end kept.
+    pub(crate) fn seek(&self, steps: &mut Steps<'_>, bound: Bound<&[u8]>) {
+        steps.at = self.edge(bound, steps.descending);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.root = None;
+        self.ends = [None, None];
+    }
+
+    pub(crate) const fn first(&self) -> Option<Id> {
+        self.ends[0]
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.root.is_none()
+    }
+}
+
+/// A walk along a [`Tree`]'s neighbour links.
+#[derive(Clone, Copy)]
+pub(crate) struct Steps<'a> {
+    at: Option<Id>,
+    /// docs/spec/storage/segments.md, Staged
+    end: Bound<&'a [u8]>,
+    descending: bool,
+}
+
+impl Steps<'_> {
+    /// Ascending from `at` to the last node.
+    pub(crate) const fn from(at: Option<Id>) -> Self {
+        Self {
+            at,
+            end: Bound::Unbounded,
+            descending: false,
+        }
+    }
+
+    pub(crate) fn next<'k, A: Arena>(&mut self, arena: &'k A) -> Option<(Id, &'k [u8])> {
+        let id = self.at?;
+        let key = arena.key(id);
+        let beyond = if self.descending {
+            short(key, self.end)
+        } else {
+            past(key, self.end)
+        };
+        if beyond {
+            return None;
+        }
+        self.at = arena.links(id).near[usize::from(!self.descending)];
+        Some((id, key))
+    }
+}
+
 /// docs/spec/storage/segments.md, Staged
 type Span = (usize, usize);
 
-/// docs/spec/storage/segments.md, Staged
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Entry {
+/// What a write stages.
+enum Write<'a> {
+    Value(&'a [u8]),
+    /// A value its writer appended, from here to the buffer's end.
+    Appended(usize),
     Deleted,
-    Written(Span),
 }
 
-#[derive(Clone, Copy)]
 struct Node {
     key: Span,
-    entry: Entry,
-    left: usize,
-    right: usize,
-    prev: usize,
-    next: usize,
-    /// docs/spec/storage/segments.md, Staged
-    linked: bool,
+    /// `None` is a deletion.
+    value: Option<Span>,
+    links: Links,
 }
 
-/// docs/spec/storage/segments.md, Staged
-struct Tree {
+#[derive(Default)]
+struct Points {
+    /// docs/spec/storage/segments.md, Staged
+    bytes: Vec<u8>,
     nodes: Vec<Node>,
-    root: usize,
-    first: usize,
-    last: usize,
 }
 
-impl Default for Tree {
-    fn default() -> Self {
-        Self {
-            nodes: Vec::new(),
-            root: NIL,
-            first: NIL,
-            last: NIL,
-        }
+impl Points {
+    fn span(&self, (start, end): Span) -> &[u8] {
+        &self.bytes[start..end]
     }
-}
 
-/// docs/spec/storage/segments.md, Staged
-const fn priority(at: usize) -> u64 {
-    let mut mixed = (at as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
-    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    mixed ^ (mixed >> 31)
-}
-
-/// docs/spec/storage/segments.md, Staged
-#[derive(Clone, Copy)]
-enum Link {
-    Root,
-    Left(usize),
-    Right(usize),
-}
-
-impl Tree {
-    fn key<'b>(&self, bytes: &'b [u8], at: usize) -> &'b [u8] {
-        let (start, end) = self.nodes[at].key;
-        &bytes[start..end]
+    fn value(&self, id: Id) -> Option<&[u8]> {
+        self.nodes[slot(id)].value.map(|value| self.span(value))
     }
 
     /// docs/spec/storage/segments.md, Staged
-    fn find(&self, bytes: &[u8], key: &[u8]) -> Result<usize, (usize, usize)> {
-        let (mut at, mut before, mut after) = (self.root, NIL, NIL);
-        while at != NIL {
-            match self.key(bytes, at).cmp(key) {
-                Ordering::Equal => return Ok(at),
-                Ordering::Greater => {
-                    after = at;
-                    at = self.nodes[at].left;
-                }
-                Ordering::Less => {
-                    before = at;
-                    at = self.nodes[at].right;
-                }
+    fn append(&mut self, bytes: &[u8]) -> Span {
+        if bytes.is_empty() {
+            return (0, 0);
+        }
+        let start = self.bytes.len();
+        self.bytes.extend_from_slice(bytes);
+        (start, self.bytes.len())
+    }
+
+    /// docs/spec/storage/segments.md, Staged
+    fn overwrite(&mut self, held: Option<Span>, value: &[u8]) -> Span {
+        match held {
+            Some((start, end)) if end == self.bytes.len() => {
+                self.bytes.truncate(start);
+                self.append(value)
             }
-        }
-        Err((before, after))
-    }
-
-    fn set(&mut self, link: Link, to: usize) {
-        match link {
-            Link::Root => self.root = to,
-            Link::Left(at) => self.nodes[at].left = to,
-            Link::Right(at) => self.nodes[at].right = to,
-        }
-    }
-
-    /// The link toward `key` whose node is the first `further` refuses, and that node.
-    fn descend(&self, bytes: &[u8], key: &[u8], further: impl Fn(usize) -> bool) -> (Link, usize) {
-        let (mut link, mut down) = (Link::Root, self.root);
-        while down != NIL && further(down) {
-            (link, down) = if key < self.key(bytes, down) {
-                (Link::Left(down), self.nodes[down].left)
-            } else {
-                (Link::Right(down), self.nodes[down].right)
-            };
-        }
-        (link, down)
-    }
-
-    /// docs/spec/storage/segments.md, Staged
-    fn link(&mut self, bytes: &[u8], at: usize, key: &[u8], (before, after): (usize, usize)) {
-        let rank = priority(at);
-        let (link, down) = self.descend(bytes, key, |down| priority(down) > rank);
-        let (left, right) = self.split(bytes, down, key);
-        let node = &mut self.nodes[at];
-        (node.left, node.right, node.prev, node.next) = (left, right, before, after);
-        node.linked = true;
-        self.set(link, at);
-        match before {
-            NIL => self.first = at,
-            before => self.nodes[before].next = at,
-        }
-        match after {
-            NIL => self.last = at,
-            after => self.nodes[after].prev = at,
-        }
-    }
-
-    /// docs/spec/storage/segments.md, Staged
-    fn split(&mut self, bytes: &[u8], mut at: usize, key: &[u8]) -> (usize, usize) {
-        let (mut below, mut above) = (Link::Root, Link::Root);
-        let (mut low, mut high) = (NIL, NIL);
-        while at != NIL {
-            if self.key(bytes, at) < key {
-                match below {
-                    Link::Root => low = at,
-                    link => self.set(link, at),
-                }
-                below = Link::Right(at);
-                at = self.nodes[at].right;
-            } else {
-                match above {
-                    Link::Root => high = at,
-                    link => self.set(link, at),
-                }
-                above = Link::Left(at);
-                at = self.nodes[at].left;
+            Some((start, end)) if value.len() <= end - start => {
+                self.bytes[start..start + value.len()].copy_from_slice(value);
+                (start, start + value.len())
             }
-        }
-        if !matches!(below, Link::Root) {
-            self.set(below, NIL);
-        }
-        if !matches!(above, Link::Root) {
-            self.set(above, NIL);
-        }
-        (low, high)
-    }
-
-    /// docs/spec/storage/segments.md, Staged
-    fn unlink(&mut self, bytes: &[u8], at: usize) {
-        let key = self.key(bytes, at);
-        let (link, down) = self.descend(bytes, key, |down| down != at);
-        if down != at {
-            return;
-        }
-        let Node {
-            left,
-            right,
-            prev,
-            next,
-            ..
-        } = self.nodes[at];
-        let joined = self.join(left, right);
-        self.set(link, joined);
-        match prev {
-            NIL => self.first = next,
-            prev => self.nodes[prev].next = next,
-        }
-        match next {
-            NIL => self.last = prev,
-            next => self.nodes[next].prev = prev,
-        }
-        self.nodes[at].linked = false;
-    }
-
-    /// docs/spec/storage/segments.md, Staged
-    fn join(&mut self, mut low: usize, mut high: usize) -> usize {
-        let (mut root, mut hole) = (NIL, Link::Root);
-        loop {
-            let (top, next) = match (low, high) {
-                (NIL, rest) | (rest, NIL) => (rest, None),
-                _ if priority(low) > priority(high) => {
-                    let top = low;
-                    low = self.nodes[top].right;
-                    (top, Some(Link::Right(top)))
-                }
-                _ => {
-                    let top = high;
-                    high = self.nodes[top].left;
-                    (top, Some(Link::Left(top)))
-                }
-            };
-            match hole {
-                Link::Root => root = top,
-                link => self.set(link, top),
-            }
-            match next {
-                Some(link) => hole = link,
-                None => return root,
-            }
+            _ => self.append(value),
         }
     }
 
-    /// docs/spec/storage/segments.md, Staged
+    /// Settles the value appended at `start` into `held`'s room, where it ends the buffer or fits.
     ///
-    /// Where a walk from `bound` starts: its first node, or its last when `descending`.
-    fn edge(&self, bytes: &[u8], bound: Bound<&[u8]>, descending: bool) -> usize {
-        if matches!(bound, Bound::Unbounded) {
-            return if descending { self.last } else { self.first };
+    /// docs/spec/storage/segments.md, Staged
+    fn settle(&mut self, held: Option<Span>, start: usize) -> Span {
+        let end = self.bytes.len();
+        let length = end - start;
+        if length == 0 {
+            return (0, 0);
         }
-        let (mut at, mut found) = (self.root, NIL);
-        while at != NIL {
-            let key = self.key(bytes, at);
-            let within = !if descending {
-                past(key, bound)
-            } else {
-                short(key, bound)
-            };
-            if within {
-                found = at;
+        match held {
+            Some((from, to)) if to == start || length <= to - from => {
+                self.bytes.copy_within(start..end, from);
+                self.bytes
+                    .truncate(if to == start { from + length } else { start });
+                (from, from + length)
             }
-            at = if within == descending {
-                self.nodes[at].right
-            } else {
-                self.nodes[at].left
-            };
+            _ => (start, end),
         }
-        found
+    }
+}
+
+impl Arena for Points {
+    fn key(&self, id: Id) -> &[u8] {
+        let (start, end) = self.nodes[slot(id)].key;
+        &self.bytes[start..end]
     }
 
-    fn clear(&mut self) {
-        self.nodes.clear();
-        (self.root, self.first, self.last) = (NIL, NIL, NIL);
+    fn links(&self, id: Id) -> &Links {
+        &self.nodes[slot(id)].links
+    }
+
+    fn links_mut(&mut self, id: Id) -> &mut Links {
+        &mut self.nodes[slot(id)].links
     }
 }
 
 /// docs/spec/storage/segments.md, Staged
 #[derive(Default)]
 pub(crate) struct Layer {
-    /// docs/spec/storage/segments.md, Staged
-    bytes: Vec<u8>,
-    tree: Tree,
+    tree: Tree<Points>,
     pub(crate) ranges: Ranges,
     /// docs/spec/storage/durability.md, Savepoint
     undo: Vec<Undo>,
@@ -287,160 +395,98 @@ pub enum Staged<'a> {
 /// docs/spec/storage/durability.md, Savepoint
 enum Undo {
     /// docs/spec/storage/durability.md, Savepoint
-    Absent(usize),
+    Absent(Id),
     /// docs/spec/storage/durability.md, Savepoint
-    Point(usize, Entry),
+    Point(Id, Option<Span>),
+    /// A node a range deletion took out of the tree, its value kept.
+    ///
+    /// docs/spec/storage/durability.md, Savepoint
+    Unlinked(Id),
     /// docs/spec/storage/durability.md, Savepoint
     Range(Span, Vec<Bounds>),
 }
 
 impl Layer {
     pub(crate) fn write(&mut self, key: &[u8], value: &[u8]) {
-        self.stage(key, Some(value));
-    }
-
-    pub(crate) fn delete(&mut self, key: &[u8]) {
-        self.stage(key, None);
-    }
-
-    fn stage(&mut self, key: &[u8], value: Option<&[u8]>) {
         // docs/spec/storage/segments.md, Staged
-        if let Some(value) = value {
-            self.bytes.reserve(value.len() + key.len());
-        }
-        match self.tree.find(&self.bytes, key) {
-            Ok(at) => {
-                let held = self.tree.nodes[at].entry;
-                let entry = match (value, held) {
-                    (Some(value), Entry::Written(span)) if !self.noting => {
-                        Entry::Written(self.overwrite(span, value))
-                    }
-                    (Some(value), _) => Entry::Written(self.append(value)),
-                    (None, _) => Entry::Deleted,
-                };
-                self.put(at, entry);
-            }
-            Err(near) => {
-                let entry = match value {
-                    Some(value) => Entry::Written(self.append(value)),
-                    None => Entry::Deleted,
-                };
-                self.link(key, entry, near);
-            }
-        }
-    }
-
-    /// docs/spec/storage/durability.md, Savepoint
-    fn put(&mut self, at: usize, entry: Entry) {
-        let held = std::mem::replace(&mut self.tree.nodes[at].entry, entry);
-        if self.noting {
-            self.undo.push(Undo::Point(at, held));
-        }
+        self.tree.arena.bytes.reserve(value.len() + key.len());
+        self.stage(key, &Write::Value(value));
     }
 
     /// docs/spec/storage/segments.md, Staged
     pub(crate) fn write_with(&mut self, key: &[u8], encode: &mut dyn FnMut(&mut Vec<u8>)) -> &[u8] {
-        let start = self.bytes.len();
-        encode(&mut self.bytes);
-        let (from, to) = match self.tree.find(&self.bytes, key) {
-            Ok(at) => {
-                let held = self.tree.nodes[at].entry;
-                let span = match held {
-                    Entry::Written(span) if !self.noting => self.settle(Some(span), start),
-                    _ => self.settle(None, start),
-                };
-                self.put(at, Entry::Written(span));
-                span
-            }
-            Err(near) => {
-                let span = self.settle(None, start);
-                self.link(key, Entry::Written(span), near);
-                span
-            }
+        let start = self.tree.arena.bytes.len();
+        encode(&mut self.tree.arena.bytes);
+        let value = self.stage(key, &Write::Appended(start));
+        value.map_or_default(|value| self.tree.arena.span(value))
+    }
+
+    pub(crate) fn delete(&mut self, key: &[u8]) {
+        self.stage(key, &Write::Deleted);
+    }
+
+    /// Stages `write` at `key`, answering where its value lies.
+    fn stage(&mut self, key: &[u8], write: &Write<'_>) -> Option<Span> {
+        let found = self.tree.find(key);
+        let held = match found {
+            Ok(id) if !self.noting => self.tree.arena.nodes[slot(id)].value,
+            _ => None,
         };
-        &self.bytes[from..to]
+        let value = match *write {
+            Write::Value(value) => Some(self.tree.arena.overwrite(held, value)),
+            Write::Appended(start) => Some(self.tree.arena.settle(held, start)),
+            Write::Deleted => None,
+        };
+        match found {
+            Ok(id) => self.put(id, value),
+            Err(place) => self.link(key, value, place),
+        }
+        value
     }
 
-    /// docs/spec/storage/segments.md, Staged
-    fn settle(&mut self, held: Option<Span>, start: usize) -> Span {
-        let end = self.bytes.len();
-        let length = end - start;
-        if length == 0 {
-            return (0, 0);
-        }
-        match held {
-            Some((from, to)) if to == start || length <= to - from => {
-                self.bytes.copy_within(start..end, from);
-                self.bytes
-                    .truncate(if to == start { from + length } else { start });
-                (from, from + length)
-            }
-            _ => (start, end),
-        }
+    /// docs/spec/storage/durability.md, Savepoint
+    fn put(&mut self, id: Id, value: Option<Span>) {
+        let held = std::mem::replace(&mut self.tree.arena.nodes[slot(id)].value, value);
+        self.note(Undo::Point(id, held));
     }
 
-    /// docs/spec/storage/segments.md, Staged
-    fn link(&mut self, key: &[u8], entry: Entry, near: (usize, usize)) {
-        let span = self.append(key);
-        let at = self.tree.nodes.len();
-        self.tree.nodes.push(Node {
-            key: span,
-            entry,
-            left: NIL,
-            right: NIL,
-            prev: NIL,
-            next: NIL,
-            linked: false,
-        });
-        self.tree
-            .link(&self.bytes, at, &self.bytes[span.0..span.1], near);
+    /// docs/spec/storage/durability.md, Savepoint
+    fn note(&mut self, undo: Undo) {
         if self.noting {
-            self.undo.push(Undo::Absent(at));
+            self.undo.push(undo);
         }
     }
 
     /// docs/spec/storage/segments.md, Staged
-    fn append(&mut self, bytes: &[u8]) -> Span {
-        if bytes.is_empty() {
-            return (0, 0);
-        }
-        let start = self.bytes.len();
-        self.bytes.extend_from_slice(bytes);
-        (start, self.bytes.len())
-    }
-
-    /// docs/spec/storage/segments.md, Staged
-    fn overwrite(&mut self, (start, end): Span, value: &[u8]) -> Span {
-        if end == self.bytes.len() {
-            self.bytes.truncate(start);
-            return self.append(value);
-        }
-        match self.bytes.get_mut(start..start + value.len()) {
-            Some(held) if value.len() <= end - start => {
-                held.copy_from_slice(value);
-                (start, start + value.len())
-            }
-            _ => self.append(value),
-        }
+    fn link(&mut self, key: &[u8], value: Option<Span>, place: Place) {
+        let key = self.tree.arena.append(key);
+        let id = id(self.tree.arena.nodes.len());
+        self.tree.arena.nodes.push(Node {
+            key,
+            value,
+            links: Links::default(),
+        });
+        self.tree.link(id, place);
+        self.note(Undo::Absent(id));
     }
 
     pub(crate) fn delete_range(&mut self, lower: &[u8], upper: &[u8]) {
         if lower >= upper {
             return;
         }
-        let mut at = self.tree.edge(&self.bytes, Bound::Included(lower), false);
-        while at != NIL && self.tree.key(&self.bytes, at) < upper {
-            let next = self.tree.nodes[at].next;
-            self.tree.unlink(&self.bytes, at);
-            self.put(at, self.tree.nodes[at].entry);
-            at = next;
+        let mut covered = self
+            .tree
+            .steps((Bound::Included(lower), Bound::Excluded(upper)), false);
+        while let Some((id, _)) = covered.next(&self.tree.arena) {
+            self.tree.unlink(id);
+            self.note(Undo::Unlinked(id));
         }
         if !self.noting {
             self.ranges.insert(lower.into(), upper.into());
             return;
         }
         let mut joined = Vec::new();
-        let span = self.append(lower);
+        let span = self.tree.arena.append(lower);
         self.ranges
             .join(lower.into(), upper.into(), Some(&mut joined));
         self.undo.push(Undo::Range(span, joined));
@@ -448,18 +494,13 @@ impl Layer {
 
     /// docs/spec/storage/segments.md, Staged
     pub(crate) fn get(&self, key: &[u8]) -> Option<Staged<'_>> {
-        let at = self.tree.find(&self.bytes, key).ok()?;
-        Some(match self.valued(self.tree.nodes[at].entry) {
-            Some(value) => Staged::Value(value),
-            None => Staged::Deleted,
-        })
-    }
-
-    fn valued(&self, entry: Entry) -> Option<&[u8]> {
-        match entry {
-            Entry::Deleted => None,
-            Entry::Written((start, end)) => Some(&self.bytes[start..end]),
-        }
+        let id = self.tree.find(key).ok()?;
+        Some(
+            self.tree
+                .arena
+                .value(id)
+                .map_or(Staged::Deleted, Staged::Value),
+        )
     }
 
     /// docs/spec/storage/durability.md, Savepoint
@@ -479,28 +520,28 @@ impl Layer {
     /// docs/spec/storage/durability.md, Savepoint
     pub(crate) fn rollback_to(&mut self, savepoint: Savepoint) {
         let Savepoint(Opened::Noted { at: mark, .. }) = savepoint else {
-            self.bytes.clear();
+            self.tree.arena.bytes.clear();
+            self.tree.arena.nodes.clear();
             self.tree.clear();
             self.ranges.clear();
             return self.close(savepoint);
         };
-        while self.undo.len() > mark {
-            match self.undo.pop() {
-                Some(Undo::Point(at, before)) => {
-                    if !self.tree.nodes[at].linked {
-                        let (start, end) = self.tree.nodes[at].key;
-                        let key = &self.bytes[start..end];
-                        if let Err(near) = self.tree.find(&self.bytes, key) {
-                            self.tree.link(&self.bytes, at, key, near);
-                        }
+        while self.undo.len() > mark
+            && let Some(undo) = self.undo.pop()
+        {
+            // Undone newest first, a node noted `Absent` is linked again by the time it is met.
+            match undo {
+                Undo::Point(id, value) => self.tree.arena.nodes[slot(id)].value = value,
+                Undo::Unlinked(id) => {
+                    if let Err(place) = self.tree.find(self.tree.arena.key(id)) {
+                        self.tree.link(id, place);
                     }
-                    self.tree.nodes[at].entry = before;
                 }
-                Some(Undo::Absent(at)) => self.tree.unlink(&self.bytes, at),
-                Some(Undo::Range((start, end), joined)) => {
-                    self.ranges.unjoin(&self.bytes[start..end], joined);
+                Undo::Absent(id) => self.tree.unlink(id),
+                Undo::Range((start, end), joined) => {
+                    self.ranges
+                        .unjoin(&self.tree.arena.bytes[start..end], joined);
                 }
-                None => break,
             }
         }
         self.close(savepoint);
@@ -513,23 +554,20 @@ impl Layer {
 
     /// docs/spec/storage/durability.md, Savepoint
     fn close(&mut self, savepoint: Savepoint) {
-        self.noting = match savepoint.0 {
-            Opened::Bare => false,
-            Opened::Noted { outer, .. } => outer,
-        };
+        self.noting = matches!(savepoint.0, Opened::Noted { outer: true, .. });
         if !self.noting {
             self.undo.clear();
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.tree.first == NIL && self.ranges.is_empty()
+        self.tree.is_empty() && self.ranges.is_empty()
     }
 
     /// docs/spec/storage/segments.md, Staged
     #[cfg(feature = "counters")]
     pub(crate) const fn staged_bytes(&self) -> usize {
-        self.bytes.len()
+        self.tree.arena.bytes.len()
     }
 
     /// docs/spec/storage/segments.md, Staged
@@ -537,27 +575,22 @@ impl Layer {
         self.tree.clear();
         self.ranges.clear();
         self.noting = false;
-        keep(&mut self.bytes);
-        keep(&mut self.tree.nodes);
+        keep(&mut self.tree.arena.bytes);
+        keep(&mut self.tree.arena.nodes);
         keep(&mut self.undo);
     }
 
     /// docs/spec/storage/segments.md, Staged
     pub(crate) fn roomy(&self) -> bool {
-        self.bytes.capacity() > 0 || self.tree.nodes.capacity() > 0
+        self.tree.arena.bytes.capacity() > 0 || self.tree.arena.nodes.capacity() > 0
     }
 
     /// docs/spec/storage/segments.md, Staged
     pub(crate) fn points(&self) -> impl Iterator<Item = (&[u8], Option<&[u8]>)> + Clone {
-        let mut at = self.tree.first;
+        let mut steps = Steps::from(self.tree.first());
         std::iter::from_fn(move || {
-            if at == NIL {
-                return None;
-            }
-            let node = &self.tree.nodes[at];
-            let point = (self.tree.key(&self.bytes, at), self.valued(node.entry));
-            at = node.next;
-            Some(point)
+            let (id, key) = steps.next(&self.tree.arena)?;
+            Some((key, self.tree.arena.value(id)))
         })
     }
 
@@ -574,12 +607,14 @@ impl Layer {
 
     /// docs/spec/storage/lsm.yaml, Buried
     pub(crate) fn staged_from<'a>(&'a self, key: &'a [u8]) -> Option<&'a [u8]> {
-        let at = self.tree.edge(&self.bytes, Bound::Included(key), false);
-        let point = (at != NIL).then(|| self.tree.key(&self.bytes, at));
-        match (point, self.ranges.from(key)) {
-            (Some(point), Some(range)) => Some(point.min(range)),
-            (point, range) => point.or(range),
-        }
+        let point = self.tree.edge(Bound::Included(key), false);
+        [
+            point.map(|id| self.tree.arena.key(id)),
+            self.ranges.from(key),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// docs/spec/storage/segments.md, Staged
@@ -589,16 +624,9 @@ impl Layer {
         upper: Bound<&'a [u8]>,
         descending: bool,
     ) -> Overlay<'a> {
-        let (start, end) = if descending {
-            (upper, lower)
-        } else {
-            (lower, upper)
-        };
         Overlay {
             layer: self,
-            at: self.tree.edge(&self.bytes, start, descending),
-            end,
-            descending,
+            steps: self.tree.steps((lower, upper), descending),
         }
     }
 }
@@ -606,36 +634,15 @@ impl Layer {
 /// docs/spec/storage/segments.md, Staged
 pub(crate) struct Overlay<'a> {
     layer: &'a Layer,
-    at: usize,
-    /// docs/spec/storage/segments.md, Staged
-    end: Bound<&'a [u8]>,
-    descending: bool,
+    steps: Steps<'a>,
 }
 
 impl<'a> Iterator for Overlay<'a> {
     type Item = Result<Item<'a>, crate::Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.at == NIL {
-            return None;
-        }
-        let layer = self.layer;
-        let key = layer.tree.key(&layer.bytes, self.at);
-        let beyond = if self.descending {
-            short(key, self.end)
-        } else {
-            past(key, self.end)
-        };
-        if beyond {
-            self.at = NIL;
-            return None;
-        }
-        let node = &layer.tree.nodes[self.at];
-        self.at = if self.descending {
-            node.prev
-        } else {
-            node.next
-        };
-        Some(Ok(Item::Borrowed(key, layer.valued(node.entry))))
+        let points = &self.layer.tree.arena;
+        let (id, key) = self.steps.next(points)?;
+        Some(Ok(Item::Borrowed(key, points.value(id))))
     }
 }

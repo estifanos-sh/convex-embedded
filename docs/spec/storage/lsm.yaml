@@ -383,26 +383,19 @@ Buried:
 
 Listed:
   rule: >-
-    A memtable is a skip list of one node a key, each holding its versions newest first, each
-    stamped by its operation's place in commit order, so a reader at a stamp takes a key's first
-    version stamped at or before it, and a key just written costs a search and one step. Nodes,
-    versions and keys lie in chunks of 32-bit atomic words (14 bits a word's place in its chunk)
-    that never move; a record is filled before the link or chain head reaching it is set, and a
-    reader on the same thread (storage/segments.md, Arc) sees it whole, so no code is `unsafe`. A node reaches each level above its first one time in four, sixteen levels at
-    most; a write searches from the finger its last write left, so a sorted commit's next key costs
-    the distance from the last, and links a new node at each level after that level's last key
-    below its own, never after a finger's that trails it, so every level stays in key order;
-    keys compare eight bytes at a time. A commit first holds room for each of its keys' records at
-    the tallest a node grows, and a chunk holds at least the words the memtable already holds, each
-    up to 7 KiB, so a memtable allocates in proportion to what it holds and a commit that fits a
-    chunk takes one. Each node links back to its
-    predecessor at the bottom level, set before it is linked in and its successor's after, so a
-    descending walk reaches every node an ascending one does.
+    A memtable is a treap of one node a key (storage/segments.md, Staged, whose tree it shares),
+    each node holding its newest version and linked to the older ones, each stamped by its
+    operation's place in commit order, so a reader at a stamp takes a key's first version stamped at
+    or before it. Nodes and replaced versions lie in pages of 7 KiB and keys whole in slabs of at
+    most 7 KiB, a longer key in one of its own, and a commit first holds room for its keys, so a
+    memtable allocates in proportion to what it holds. A write of the key after the last written, or
+    of one between the two, is placed without a search, and a new node rotates up from where it
+    hangs with no key compared, so a sorted commit's next key costs no descent.
   from: [storage/segments.Memtable, storage/segments.Lengths, principles.Cost]
   source:
-    - name: Pebble arenaskl
-      what: the 32-bit arena offsets
-      url: https://github.com/cockroachdb/pebble/tree/master/internal/arenaskl
+    - name: Randomized Search Trees
+      what: the treap (Seidel and Aragon, 1996)
+      url: https://doi.org/10.1007/BF01940876
 
 Slabs:
   rule: >-
@@ -495,7 +488,7 @@ Backlog:
     than a slab gets a slab of its own size and leaves only the span its region rounds up to, and
     one past a backlog crosses the target by its own backlog. A log's memtables and run hold what
     its journal records at most once, beside each entry's own storage the journal does not record
-    (its skip-list links and shelf slots, its run's block and restart index), so the logs reserve
+    (its tree links and shelf slots, its run's block and restart index), so the logs reserve
     at most what their backlogs reach, that storage, the open draft's laid bytes, which hold again
     the entries of the run and memtables it replaces, and, as a sort installs, its new run beside
     the run and memtables it replaces. An open replays at

@@ -2,15 +2,17 @@
 
 use std::cmp::Ordering;
 use std::convert::Infallible;
-use std::ops::{Bound, ControlFlow};
+use std::ops::{Bound, ControlFlow, Range};
 
 use crate::Error;
 use crate::block::{Open, RESTART, bisect};
 use crate::frame::length;
 use crate::memtable::Memtable;
+use crate::pages::Slabs;
 use crate::probe::Probe;
 use crate::ranged::Ranged;
 use crate::segment::{View, past, rebuild, short};
+use crate::staged::Id;
 
 /// docs/spec/storage/lsm.yaml, Slabs
 const BLOCK: usize = 4 * 1024;
@@ -20,7 +22,7 @@ const SLAB: usize = 4 * 64 * 1024 - 64;
 pub(crate) struct Sorted {
     slabs: Box<[Vec<u8>]>,
     /// docs/spec/storage/lsm.yaml, Slabs
-    blocks: Box<[(u32, u32)]>,
+    blocks: Box<[Block]>,
     /// docs/spec/storage/lsm.yaml, Slabs
     restarts: Box<[Restart]>,
     /// docs/spec/storage/lsm.yaml, Slabs
@@ -32,38 +34,55 @@ pub(crate) struct Sorted {
     slack: usize,
 }
 
+/// What entries weigh.
 #[derive(Clone, Copy, Default)]
-struct Tally {
-    len: u64,
-    work: u64,
-    deleted: u64,
-    deleted_work: u64,
+pub(crate) struct Tally {
+    pub(crate) len: u64,
+    pub(crate) work: u64,
+    pub(crate) deleted: u64,
+    pub(crate) deleted_work: u64,
 }
 
 impl Tally {
+    /// One entry, its `value` length or `None` for a deletion.
+    ///
     /// docs/spec/storage/segments.md, Weight
-    fn count(&mut self, key: usize, value: Option<usize>) {
+    pub(crate) fn of(key: usize, value: Option<usize>) -> Self {
         let own = key as u64 + 9;
-        self.len += 1;
-        if let Some(value) = value {
-            self.work += own + value as u64;
-        } else {
-            self.work += own;
-            self.deleted += 1;
-            self.deleted_work += own;
+        let dead = u64::from(value.is_none());
+        Self {
+            len: 1,
+            work: own + value.unwrap_or(0) as u64,
+            deleted: dead,
+            deleted_work: dead * own,
         }
     }
 
-    fn add(&mut self, other: Self) {
+    pub(crate) fn add(&mut self, other: Self) {
         self.len += other.len;
         self.work += other.work;
         self.deleted += other.deleted;
         self.deleted_work += other.deleted_work;
     }
+
+    pub(crate) fn take(&mut self, other: Self) {
+        self.len -= other.len;
+        self.work -= other.work;
+        self.deleted -= other.deleted;
+        self.deleted_work -= other.deleted_work;
+    }
+}
+
+/// Where a block lies: its slab, and its bytes there.
+#[derive(Clone, Copy)]
+struct Block {
+    slab: u32,
+    start: u32,
+    end: u32,
 }
 
 /// docs/spec/storage/lsm.yaml, Slabs
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Restart {
     block: u32,
     at: u32,
@@ -72,19 +91,15 @@ struct Restart {
 /// docs/spec/storage/lsm.yaml, Slabs
 #[derive(Default)]
 struct Writer {
-    slabs: Vec<Vec<u8>>,
+    slabs: Slabs,
     /// docs/spec/storage/lsm.yaml, Slabs
     left: usize,
-    blocks: Vec<(u32, u32)>,
+    blocks: Vec<Block>,
     index: Vec<Restart>,
     /// docs/spec/storage/lsm.yaml, Slabs
     block: Open,
     open: Tally,
     tally: Tally,
-    /// docs/spec/storage/lsm.yaml, Backlog
-    reserved: usize,
-    /// docs/spec/storage/lsm.yaml, Backlog
-    laid: usize,
 }
 
 impl Writer {
@@ -110,7 +125,7 @@ impl Writer {
                 at,
             });
         }
-        self.open.count(key.len(), value.map(<[u8]>::len));
+        self.open.add(Tally::of(key.len(), value.map(<[u8]>::len)));
         if self.block.bytes.len() >= BLOCK {
             self.close();
         }
@@ -135,68 +150,42 @@ impl Writer {
         let mut at = 0;
         while at < view.end() {
             let (entry, next) = view.entry(at)?;
-            tally.count(
+            tally.add(Tally::of(
                 entry.shared + entry.suffix.len(),
                 entry.value.map(|value| value.len()),
-            );
+            ));
             at = next;
         }
         let block = length(self.blocks.len());
-        for restart in 0..view.restarts() {
-            self.index.push(Restart {
+        self.index
+            .extend((0..view.restarts()).map(|restart| Restart {
                 block,
                 at: length(view.restart(restart)),
-            });
-        }
-        let work = tally.work;
+            }));
         self.lay(older.laid(number), tally);
-        Ok(work)
+        Ok(tally.work)
     }
 
     fn lay(&mut self, bytes: &[u8], tally: Tally) {
-        let fits = self
-            .slabs
-            .last()
-            .is_some_and(|slab| slab.capacity() - slab.len() >= bytes.len());
-        if !fits {
-            let made = Vec::with_capacity(self.left.min(SLAB).max(bytes.len()));
-            self.reserved += value::region::reserved(made.capacity());
-            match self.slabs.last_mut() {
-                Some(slab) if slab.is_empty() => {
-                    self.reserved -= value::region::reserved(slab.capacity());
-                    *slab = made;
-                }
-                _ => self.slabs.push(made),
-            }
-        }
-        let slab = self.slabs.len() - 1;
-        if let Some(laid) = self.slabs.last_mut() {
-            self.blocks.push((length(slab), length(laid.len())));
-            laid.extend_from_slice(bytes);
-        }
+        let (slab, start) = self.slabs.lay(bytes, self.left.min(SLAB));
+        self.blocks.push(Block {
+            slab: length(slab),
+            start: length(start),
+            end: length(start + bytes.len()),
+        });
         self.tally.add(tally);
-        self.laid += bytes.len();
         self.left = self.left.saturating_sub(bytes.len());
-    }
-
-    /// docs/spec/storage/lsm.yaml, Slabs, Backlog
-    fn held(&self) -> usize {
-        self.reserved
-            + self.blocks.len() * size_of::<(u32, u32)>()
-            + self.index.len() * size_of::<Restart>()
     }
 
     fn finish(mut self, stamp: u64) -> Sorted {
         self.close();
-        if let Some(last) = self.slabs.last_mut() {
-            self.reserved -= value::region::reserved(last.capacity());
-            last.shrink_to_fit();
-            self.reserved += value::region::reserved(last.capacity());
-        }
+        let slabs = self.slabs.finish();
         Sorted {
-            held: self.held(),
-            slack: self.reserved - self.laid,
-            slabs: self.slabs.into_boxed_slice(),
+            held: self.slabs.reserved
+                + self.blocks.len() * size_of::<Block>()
+                + self.index.len() * size_of::<Restart>(),
+            slack: self.slabs.reserved - self.slabs.laid,
+            slabs,
             blocks: self.blocks.into_boxed_slice(),
             restarts: self.index.into_boxed_slice(),
             stamp,
@@ -209,7 +198,8 @@ impl Writer {
 pub(crate) struct Draft {
     writer: Writer,
     walk: Walk,
-    node: Option<u32>,
+    /// The sealed memtable's next node.
+    node: Option<Id>,
     stamp: u64,
     left: u64,
     /// docs/spec/storage/segments.md, Sorted
@@ -232,7 +222,7 @@ impl Draft {
 
     /// docs/spec/storage/lsm.yaml, Backlog
     pub(crate) const fn slack(&self) -> usize {
-        self.writer.reserved - self.writer.laid
+        self.writer.slabs.reserved - self.writer.slabs.laid
     }
 
     /// docs/spec/storage/maintenance.md, Debt
@@ -247,88 +237,78 @@ impl Draft {
         older: Option<&Sorted>,
         ranges: &Ranged,
         below: &mut crate::version::Below<'_>,
-        budget: u64,
+        mut budget: u64,
     ) -> Result<Option<Sorted>, Error> {
         let _sort = Probe::phase("lsm sort");
-        let older_stamp = older.map_or_default(|older| older.stamp);
-        let mut spent = 0u64;
-        let Self {
-            writer,
-            walk,
-            node,
-            left,
-            stamp,
-            ..
-        } = self;
-        if let Some(from) = *node {
-            *node = sealed.newest(from, &mut |key, at, value| {
-                while let Some(older) = older {
-                    if spent >= budget {
-                        return Ok(ControlFlow::Break(()));
-                    }
-                    let Some(held) = walk.head(older)? else {
-                        break;
-                    };
-                    match walk.key.as_slice().cmp(key) {
-                        Ordering::Less
-                            if walk.first && older.carries(walk, Some(key), ranges)? =>
-                        {
-                            paid(&mut spent, left, writer.carry(older, walk.block)?);
-                            walk.skip();
-                        }
-                        Ordering::Less => {
-                            if !ranges.hides(&walk.key, older_stamp) {
-                                writer.push(&walk.key, held.value());
-                            }
-                            paid(&mut spent, left, cost(&walk.key, held.value()));
-                            walk.pass();
-                        }
-                        Ordering::Equal => {
-                            paid(&mut spent, left, cost(&walk.key, held.value()));
-                            walk.pass();
-                            break;
-                        }
-                        Ordering::Greater => break,
-                    }
-                }
-                if spent >= budget {
-                    return Ok(ControlFlow::Break(()));
-                }
-                if !ranges.hides(key, at) && (value.is_some() || below.hides(key)?) {
-                    writer.push(key, value);
-                }
-                paid(&mut spent, left, cost(key, value));
-                Ok(ControlFlow::Continue(()))
-            })?;
-            if node.is_some() {
-                return Ok(None);
+        let from = self.node;
+        self.node = sealed.newest(from, &mut |key, at, value| {
+            self.merge(older, ranges, Some(key), &mut budget)?;
+            if budget == 0 {
+                return Ok(ControlFlow::Break(()));
             }
-        }
-        if let Some(older) = older {
-            while let Some(held) = walk.head(older)? {
-                if spent >= budget {
-                    return Ok(None);
-                }
-                if walk.first && older.carries(walk, None, ranges)? {
-                    paid(&mut spent, left, writer.carry(older, walk.block)?);
-                    walk.skip();
-                    continue;
-                }
-                if !ranges.hides(&walk.key, older_stamp) {
-                    writer.push(&walk.key, held.value());
-                }
-                paid(&mut spent, left, cost(&walk.key, held.value()));
-                walk.pass();
+            if !ranges.hides(key, at) && (value.is_some() || below.hides(key)?) {
+                self.writer.push(key, value);
             }
+            self.pay(&mut budget, cost(key, value));
+            Ok(ControlFlow::Continue(()))
+        })?;
+        if self.node.is_some() || !self.merge(older, ranges, None, &mut budget)? {
+            return Ok(None);
         }
-        let done = std::mem::take(writer);
-        Ok(Some(done.finish(*stamp)))
+        let done = std::mem::take(&mut self.writer);
+        Ok(Some(done.finish(self.stamp)))
     }
-}
 
-fn paid(spent: &mut u64, left: &mut u64, cost: u64) {
-    *spent += cost;
-    *left = left.saturating_sub(cost);
+    /// Takes in the older run's entries up to `bound`, the sealed memtable's next key, or all of
+    /// them; `false` once the budget is spent with entries left.
+    ///
+    /// docs/spec/storage/segments.md, Sorted
+    fn merge(
+        &mut self,
+        older: Option<&Sorted>,
+        ranges: &Ranged,
+        bound: Option<&[u8]>,
+        budget: &mut u64,
+    ) -> Result<bool, Error> {
+        let Some(older) = older else {
+            return Ok(true);
+        };
+        while let Some((held, next)) = self.walk.read(older)? {
+            if *budget == 0 {
+                return Ok(false);
+            }
+            let ahead = bound.map_or(Ordering::Less, |bound| self.walk.key.as_slice().cmp(bound));
+            match ahead {
+                Ordering::Greater => break,
+                Ordering::Less
+                    if self.walk.at == 0 && older.carries(&self.walk, bound, ranges)? =>
+                {
+                    let work = self.writer.carry(older, self.walk.block)?;
+                    self.pay(budget, work);
+                    self.walk.block += 1;
+                }
+                Ordering::Less => {
+                    if !ranges.hides(&self.walk.key, older.stamp) {
+                        self.writer.push(&self.walk.key, held.value());
+                    }
+                    self.pay(budget, cost(&self.walk.key, held.value()));
+                    self.walk.at = next;
+                }
+                // The sealed memtable's version replaces it.
+                Ordering::Equal => {
+                    self.pay(budget, cost(&self.walk.key, held.value()));
+                    self.walk.at = next;
+                    break;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn pay(&mut self, budget: &mut u64, cost: u64) {
+        *budget = budget.saturating_sub(cost);
+        self.left = self.left.saturating_sub(cost);
+    }
 }
 
 /// docs/spec/storage/segments.md, Weight
@@ -339,20 +319,13 @@ fn cost(key: &[u8], value: Option<&[u8]>) -> u64 {
 impl Sorted {
     /// docs/spec/storage/segments.md, Sorted
     fn carries(&self, walk: &Walk, bound: Option<&[u8]>, ranges: &Ranged) -> Result<bool, Error> {
-        let next = match self.blocks.get(walk.block + 1) {
-            Some(_) => Some(self.view(walk.block + 1).restart_key(0)?),
-            None => None,
-        };
-        let below = match (next, bound) {
-            (Some(next), Some(bound)) => next <= bound,
-            (_, None) => true,
-            (None, Some(_)) => false,
-        };
+        let next = self
+            .blocks
+            .get(walk.block + 1)
+            .map(|_| self.view(walk.block + 1).restart_key(0))
+            .transpose()?;
+        let below = bound.is_none_or(|bound| next.is_some_and(|next| next <= bound));
         Ok(below && !ranges.touches(&walk.key, next, self.stamp))
-    }
-
-    fn blocks(&self) -> usize {
-        self.blocks.len()
     }
 
     fn view(&self, block: usize) -> View<'_> {
@@ -360,32 +333,43 @@ impl Sorted {
     }
 
     fn laid(&self, block: usize) -> &[u8] {
-        let Some(&(slab, start)) = self.blocks.get(block) else {
+        let Some(&Block { slab, start, end }) = self.blocks.get(block) else {
             return &[];
         };
         let laid = self.slabs.get(slab as usize).map_or_default(Vec::as_slice);
-        let end = match self.blocks.get(block + 1) {
-            Some(&(next, end)) if next == slab => end as usize,
-            _ => laid.len(),
-        };
-        laid.get(start as usize..end).unwrap_or_default()
+        laid.get(start as usize..end as usize).unwrap_or_default()
     }
 
+    /// The restarts whose key is at or before `key`.
+    ///
     /// docs/spec/storage/lsm.yaml, Slabs
-    fn block(&self, key: &[u8]) -> Result<Option<usize>, Error> {
-        let blocks = bisect(self.blocks(), |middle| {
-            Ok::<_, Error>(self.view(middle).restart_key(0)? <= key)
-        })?;
-        Ok(blocks.checked_sub(1))
+    fn below(&self, key: &[u8]) -> usize {
+        let restarts = &*self.restarts;
+        let Ok(below) = bisect(restarts.len(), |middle| {
+            Ok::<_, Infallible>(
+                restarts
+                    .get(middle)
+                    .is_some_and(|&restart| self.restart_key(restart) <= key),
+            )
+        });
+        below
+    }
+
+    /// The restart run numbered `number`: its block, and where it starts and stops there.
+    fn run(&self, number: usize) -> Option<(usize, View<'_>, (usize, usize))> {
+        let restart = self.restarts.get(number)?;
+        let view = self.view(restart.block as usize);
+        let stop = match self.restarts.get(number + 1) {
+            Some(next) if next.block == restart.block => next.at as usize,
+            _ => view.end(),
+        };
+        Some((restart.block as usize, view, (restart.at as usize, stop)))
     }
 
     /// docs/spec/storage/lsm.yaml, Slabs
     fn restart_key(&self, restart: Restart) -> &[u8] {
-        let Some(&(slab, start)) = self.blocks.get(restart.block as usize) else {
-            return &[];
-        };
-        let from = start as usize + restart.at as usize + 1;
-        let laid = self.slabs.get(slab as usize).map_or_default(Vec::as_slice);
+        let from = restart.at as usize + 1;
+        let laid = self.laid(restart.block as usize);
         value::Lax::new(laid.get(from..).unwrap_or_default())
             .field()
             .unwrap_or_default()
@@ -393,24 +377,12 @@ impl Sorted {
 
     /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) fn get(&self, key: &[u8]) -> Result<Option<Kept<'_>>, Error> {
-        let restarts = &*self.restarts;
-        let Ok(low) = bisect(restarts.len(), |middle| {
-            Ok::<_, Infallible>(
-                restarts
-                    .get(middle)
-                    .is_some_and(|&restart| self.restart_key(restart) <= key),
-            )
-        });
-        let Some(&restart) = low.checked_sub(1).and_then(|run| restarts.get(run)) else {
+        let Some((_, view, run)) = self.below(key).checked_sub(1).and_then(|at| self.run(at))
+        else {
             return Ok(None);
         };
-        let view = self.view(restart.block as usize);
-        let stop = match restarts.get(low) {
-            Some(next) if next.block == restart.block => next.at as usize,
-            _ => view.end(),
-        };
         let mut found = None;
-        view.walk(key, (restart.at as usize, stop), &mut |value| {
+        view.walk(key, run, &mut |value| {
             found = Some(Kept::new(value));
         })?;
         Ok(found)
@@ -424,18 +396,21 @@ impl Sorted {
         buffers: Buffers,
     ) -> Entries<'a> {
         let Buffers { key, run, keys } = buffers;
+        let (from, to) = if descending {
+            (upper, lower)
+        } else {
+            (lower, upper)
+        };
         Entries {
             sorted: self,
-            lower,
-            upper,
+            from,
+            to,
             descending,
             pass: Pass::Fresh,
             walk: Walk {
                 block: 0,
                 at: 0,
                 key,
-                first: false,
-                after: 0,
             },
             run,
             keys,
@@ -494,59 +469,26 @@ struct Walk {
     /// docs/spec/storage/lsm.yaml, Slabs
     at: usize,
     key: Vec<u8>,
-    first: bool,
-    /// docs/spec/storage/segments.md, Sorted
-    after: usize,
 }
 
 impl Walk {
-    /// docs/spec/storage/lsm.yaml, Slabs
-    fn next<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<Kept<'a>>, Error> {
-        let Some((kept, next)) = self.read(sorted)? else {
-            return Ok(None);
-        };
-        self.at = next;
-        Ok(Some(kept))
-    }
-
-    /// docs/spec/storage/segments.md, Sorted
-    fn head<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<Kept<'a>>, Error> {
-        let Some((kept, next)) = self.read(sorted)? else {
-            return Ok(None);
-        };
-        self.after = next;
-        Ok(Some(kept))
-    }
-
+    /// The entry at the walk's place, its key in `self.key`, and the place after it.
+    ///
     /// docs/spec/storage/lsm.yaml, Slabs
     #[inline]
     fn read<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<(Kept<'a>, usize)>, Error> {
         let mut view = sorted.view(self.block);
         while self.at >= view.end() {
-            if self.block + 1 >= sorted.blocks() {
+            if self.block + 1 >= sorted.blocks.len() {
                 return Ok(None);
             }
             self.block += 1;
             self.at = 0;
             view = sorted.view(self.block);
         }
-        self.first = self.at == 0;
         let (entry, next) = view.entry(self.at)?;
         rebuild(&mut self.key, &entry)?;
-        let value = entry
-            .value
-            .map(|value| view.entries().get(value).ok_or_else(overrun))
-            .transpose()?;
-        Ok(Some((Kept::new(value), next)))
-    }
-
-    const fn pass(&mut self) {
-        self.at = self.after;
-    }
-
-    const fn skip(&mut self) {
-        self.block += 1;
-        self.at = 0;
+        Ok(Some((Kept::of(view, entry.value)?, next)))
     }
 }
 
@@ -570,6 +512,14 @@ impl<'a> Kept<'a> {
             Some(value) => Self::Value(value),
             None => Self::Deleted,
         }
+    }
+
+    /// The entry whose value lies at `value` in the block's entries.
+    fn of(view: View<'a>, value: Option<Range<usize>>) -> Result<Self, Error> {
+        let value = value
+            .map(|value| view.entries().get(value).ok_or_else(overrun))
+            .transpose()?;
+        Ok(Self::new(value))
     }
 
     /// docs/spec/storage/lsm.yaml, Slabs
@@ -596,17 +546,20 @@ pub(crate) struct Buffers {
 }
 
 /// docs/spec/storage/lsm.yaml, Slabs, Scanned
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Pass {
     Fresh,
-    Begun,
+    Forth,
+    /// The restart runs not yet read.
+    Back(usize),
     Ended,
 }
 
 pub(crate) struct Entries<'a> {
     sorted: &'a Sorted,
-    lower: Bound<&'a [u8]>,
-    upper: Bound<&'a [u8]>,
+    /// The bound the walk starts at, which a seek moves, and the one it ends at.
+    from: Bound<&'a [u8]>,
+    to: Bound<&'a [u8]>,
     descending: bool,
     pass: Pass,
     /// docs/spec/storage/lsm.yaml, Slabs
@@ -627,52 +580,26 @@ impl<'a> Entries<'a> {
     }
 
     /// docs/spec/storage/lsm.yaml, Slabs
-    fn start(&mut self) -> Result<(), Error> {
-        self.pass = Pass::Begun;
-        let sorted = self.sorted;
-        if sorted.blocks() == 0 {
-            self.pass = Pass::Ended;
-            return Ok(());
-        }
+    fn start(&mut self) -> Pass {
+        let below = match self.from {
+            Bound::Included(key) | Bound::Excluded(key) => Some(self.sorted.below(key)),
+            Bound::Unbounded => None,
+        };
         if self.descending {
-            let block = match self.upper {
-                Bound::Included(bound) | Bound::Excluded(bound) => sorted.block(bound)?,
-                Bound::Unbounded => sorted.blocks().checked_sub(1),
-            };
-            let Some(block) = block else {
-                self.pass = Pass::Ended;
-                return Ok(());
-            };
-            let view = sorted.view(block);
-            let run = match self.upper {
-                Bound::Included(bound) | Bound::Excluded(bound) => view.run(bound)?,
-                Bound::Unbounded => view.restarts().checked_sub(1),
-            };
-            self.walk.block = block;
-            self.walk.at = run.map_or_default(|run| run + 1);
-        } else {
-            let block = match self.lower {
-                Bound::Included(bound) | Bound::Excluded(bound) => sorted.block(bound)?,
-                Bound::Unbounded => None,
-            };
-            let view = sorted.view(block.unwrap_or(0));
-            let run = match (self.lower, block) {
-                (Bound::Included(bound) | Bound::Excluded(bound), Some(_)) => view.run(bound)?,
-                _ => None,
-            };
-            self.walk.block = block.unwrap_or(0);
-            self.walk.at = run.map_or_default(|run| view.restart(run));
+            return Pass::Back(below.unwrap_or(self.sorted.restarts.len()));
         }
-        Ok(())
+        let restart = below
+            .and_then(|below| self.sorted.restarts.get(below.checked_sub(1)?))
+            .copied()
+            .unwrap_or_default();
+        self.walk.block = restart.block as usize;
+        self.walk.at = restart.at as usize;
+        Pass::Forth
     }
 
     /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) fn seek(&mut self, edge: Bound<&'a [u8]>) {
-        if self.descending {
-            self.upper = edge;
-        } else {
-            self.lower = edge;
-        }
+        self.from = edge;
         self.run.clear();
         self.keys.clear();
         self.pass = Pass::Fresh;
@@ -680,90 +607,80 @@ impl<'a> Entries<'a> {
 
     /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) fn next_into(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
-        if self.pass == Pass::Fresh {
-            self.start()?;
-        }
-        if self.descending {
-            self.back(out)
-        } else {
-            self.forth(out)
+        match self.pass {
+            Pass::Fresh => {
+                self.pass = self.start();
+                self.next_into(out)
+            }
+            Pass::Forth => self.forth(out),
+            Pass::Back(_) => self.back(out),
+            Pass::Ended => Ok(None),
         }
     }
 
     fn forth(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
-        while self.pass != Pass::Ended {
-            let Some(kept) = self.walk.next(self.sorted)? else {
-                self.pass = Pass::Ended;
-                break;
-            };
-            if past(&self.walk.key, self.upper) {
-                self.pass = Pass::Ended;
+        while let Some((kept, next)) = self.walk.read(self.sorted)? {
+            self.walk.at = next;
+            if past(&self.walk.key, self.to) {
                 break;
             }
-            if short(&self.walk.key, self.lower) {
-                continue;
+            if !short(&self.walk.key, self.from) {
+                out.extend_from_slice(&self.walk.key);
+                return Ok(Some(kept));
             }
-            out.extend_from_slice(&self.walk.key);
-            return Ok(Some(kept));
         }
+        self.pass = Pass::Ended;
         Ok(None)
     }
 
     fn back(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
-        let sorted = self.sorted;
         loop {
             if let Some(held) = self.run.pop() {
                 let (start, end) = (held.key.0 as usize, held.key.1 as usize);
                 out.extend_from_slice(self.keys.get(start..end).ok_or_else(overrun)?);
                 self.keys.truncate(start);
-                let entries = sorted.view(self.walk.block).entries();
-                let value = held
-                    .value
-                    .map(|(start, end)| {
-                        entries
-                            .get(start as usize..end as usize)
-                            .ok_or_else(overrun)
-                    })
-                    .transpose()?;
-                return Ok(Some(Kept::new(value)));
+                let value = held.value.map(|(start, end)| start as usize..end as usize);
+                return Kept::of(self.sorted.view(self.walk.block), value).map(Some);
             }
-            if self.pass == Pass::Ended {
+            let Pass::Back(runs) = self.pass else {
                 return Ok(None);
+            };
+            let Some(number) = runs.checked_sub(1) else {
+                return Ok(None);
+            };
+            self.pass = Pass::Back(number);
+            self.gather(number)?;
+        }
+    }
+
+    /// Reads the restart run numbered `number`, to hand out last first.
+    fn gather(&mut self, number: usize) -> Result<(), Error> {
+        let Some((block, view, (mut at, stop))) = self.sorted.run(number) else {
+            return Ok(());
+        };
+        self.walk.block = block;
+        self.walk.key.clear();
+        self.keys.clear();
+        while at < stop {
+            let (entry, next) = view.entry(at)?;
+            rebuild(&mut self.walk.key, &entry)?;
+            at = next;
+            if past(&self.walk.key, self.from) {
+                break;
             }
-            if self.walk.at == 0 {
-                if self.walk.block == 0 {
-                    self.pass = Pass::Ended;
-                    return Ok(None);
-                }
-                self.walk.block -= 1;
-                self.walk.at = sorted.view(self.walk.block).restarts();
+            if short(&self.walk.key, self.to) {
+                self.pass = Pass::Back(0);
                 continue;
             }
-            self.walk.at -= 1;
-            let view = sorted.view(self.walk.block);
-            let (mut at, stop) = (view.restart(self.walk.at), view.run_end(self.walk.at));
-            self.walk.key.clear();
-            self.keys.clear();
-            while at < stop {
-                let (entry, next) = view.entry(at)?;
-                rebuild(&mut self.walk.key, &entry)?;
-                at = next;
-                if past(&self.walk.key, self.upper) {
-                    break;
-                }
-                if short(&self.walk.key, self.lower) {
-                    self.pass = Pass::Ended;
-                    continue;
-                }
-                let start = length(self.keys.len());
-                self.keys.extend_from_slice(&self.walk.key);
-                self.run.push(Held {
-                    key: (start, length(self.keys.len())),
-                    value: entry
-                        .value
-                        .map(|value| (length(value.start), length(value.end))),
-                });
-            }
+            let start = length(self.keys.len());
+            self.keys.extend_from_slice(&self.walk.key);
+            self.run.push(Held {
+                key: (start, length(self.keys.len())),
+                value: entry
+                    .value
+                    .map(|value| (length(value.start), length(value.end))),
+            });
         }
+        Ok(())
     }
 }

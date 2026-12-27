@@ -132,14 +132,12 @@ the log. A commit's values are copied once, one after another, into one shelf se
 its slot before any of its versions is published, and each version names its shelf and offset: a
 point read hands the value to its reader borrowed. The memtable's values are then one block a
 commit, freed with it, never one small block a value left among the commit's transient allocations,
-where it would keep the allocator's pages dirty after the commit freed its own. Its arena chunks are
-sized to a page allocator's size classes (7 KiB, nine to a 64 KiB span), so each takes what it holds
-and not the next class up. The tables naming its chunks and its shelves' slots are racks that never
-move, the `k`th holding `1 << k` entries and made when its first entry is taken, so a table costs
-under twice what it has taken and its first entry costs one: a memtable a seal has just made costs
-its head, in a chunk its own size, and the commit that first touches it its first whole chunk and
-what it stores, whichever commit that is, so no count of a commit's work moves with where the sorts
-fall.
+where it would keep the allocator's pages dirty after the commit freed its own. Its pages of nodes and
+slabs of keys are sized to a page allocator's size classes (7 KiB, nine to a 64 KiB span), so each
+takes what it holds and not the next class up. The table naming its shelves' slots is racks that never
+move, the `k`th holding `1 << k` entries and made when its first entry is taken, so it costs under
+twice what it has taken and a memtable a seal has just made takes no page, slab or rack until a
+commit touches it.
 
 ## Staged
 
@@ -148,8 +146,9 @@ them first. Its keys and values lie one after another in one buffer, each key co
 value copied in or encoded there by its writer, which then builds no buffer of its own; its keys
 are the nodes of one vector, a treap ordered by key (Seidel and Aragon, "Randomized Search Trees",
 Algorithmica 16, 1996) whose priorities are a bijective hash of each node's place, each node linked
-to its neighbours in key order: a write is a search and a copy, a scan steps from entry to entry by
-one link, and the commit reads them in key order. A key rewritten where no savepoint notes it takes
+to its parent and to its neighbours in key order: a write is a search and a copy, a new node rotated
+up from where the search ended, a scan steps from entry to entry by one link, and the commit reads
+them in key order. A key rewritten where no savepoint notes it takes
 its value's room again when the new value fits it or ends the buffer, an encoded value moved there
 from the buffer's end. A range deletion takes the
 nodes it covers out and leaves their slots, so the buffers only grow until the commit, which

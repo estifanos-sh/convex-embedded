@@ -24,10 +24,10 @@ common embedded engine.
 
 What `crates/lsm` keeps from that lineage, and where it says so:
 
-- **The [memtable contract](https://github.com/google/leveldb/blob/main/db/skiplist.h) and [version pinning](https://github.com/google/leveldb/blob/main/doc/impl.md) of LevelDB.** The engine runs on the store's one
+- **The [version pinning](https://github.com/google/leveldb/blob/main/doc/impl.md) of LevelDB.** The engine runs on the store's one
   thread and takes no lock; a read pins an immutable version (memtables plus segment list) by cloning one
   reference count, as LevelDB pins its version (`memtable.rs`; `docs/spec/storage/segments.md`, Pin). The memtable is
-  a [skip list](https://doi.org/10.1145/78973.78977), Pugh's structure, in an arena of chunks that never move, written without `unsafe`.
+  a [treap](https://doi.org/10.1007/BF01940876) over pages of nodes, the structure a transaction stages in, written without `unsafe`.
 - **Compaction outside the commit lock.** As [LevelDB's `DoCompactionWork`](https://github.com/google/leveldb/blob/main/db/db_impl.cc)
   and [RocksDB's `BackgroundCompaction`](https://github.com/facebook/rocksdb/blob/main/db/db_impl/db_impl_compaction_flush.cc)
   compact beside commits under a mutex; here a maintenance step is a bounded unit of work that runs
@@ -105,7 +105,7 @@ buffer, ordered by a treap whose nodes lie in one vector, which the engine keeps
 transaction once the commit empties them. `commit` hands them to the journal as
 one batch (its sequence, the first sequence no completed sync covered, and its operations), which
 the outbox lays as a record of the commit's one sealed frame, and
-inserts them into the memtable, a skip list whose readers take no lock; once it holds as many
+inserts them into the memtable, a treap; once it holds as many
 bytes as the log's sorted run, the commit sorts it into that run, one entry a key in a segment's
 block encoding, and a fresh memtable takes the next commits. A commit is durable only
 when it asks to be or when `flush` or `close` syncs the log; the store asks for durability on the
@@ -178,7 +178,7 @@ synchronous, and files are reused by name rather than created and deleted. A `:m
 
 ## Where the cost lives
 
-- **Commit:** one batch in the outbox's frame and a skip-list insert, O(log n) in the memtable,
+- **Commit:** one batch in the outbox's frame and a treap insert, O(log n) in the memtable,
   and the sort of the memtable into the run whenever it reaches the run's bytes: the sorts write
   about twice the bytes logged.
 - **Point read:** the memtables and their runs (a search of the run's restarts by their keys,
@@ -199,15 +199,14 @@ synchronous, and files are reused by name rather than created and deleted. A `:m
 
 - [The Log-Structured Merge-Tree](https://doi.org/10.1007/s002360050048), O'Neil et al., Acta Informatica 1996: the design as a whole.
 - [The Design and Implementation of a Log-Structured File System](https://doi.org/10.1145/146941.146943), Rosenblum and Ousterhout, ACM TOCS 1992.
-- [impl.md](https://github.com/google/leveldb/blob/main/doc/impl.md), LevelDB: the log, memtable, levels and version files; [skiplist.h](https://github.com/google/leveldb/blob/main/db/skiplist.h), LevelDB: the memtable's thread safety; [db_impl.cc](https://github.com/google/leveldb/blob/main/db/db_impl.cc), LevelDB: compaction outside the mutex.
+- [impl.md](https://github.com/google/leveldb/blob/main/doc/impl.md), LevelDB: the log, memtable, levels and version files; [db_impl.cc](https://github.com/google/leveldb/blob/main/db/db_impl.cc), LevelDB: compaction outside the mutex.
 - [db_impl_compaction_flush.cc](https://github.com/facebook/rocksdb/blob/main/db/db_impl/db_impl_compaction_flush.cc), RocksDB: the same, for RocksDB's background compactions.
 - [Universal Compaction](https://github.com/facebook/rocksdb/wiki/Universal-Compaction), RocksDB: the tiered strategy the tier rule resembles.
 - [compaction.zig](https://github.com/tigerbeetle/tigerbeetle/blob/main/src/lsm/compaction.zig), TigerBeetle: compaction paced across beats.
 - [version_set.cc](https://github.com/facebook/rocksdb/blob/main/db/version_set.cc), RocksDB: a file's size compensated for its deletions at the average value; [compact_on_deletion_collector.h](https://github.com/facebook/rocksdb/blob/main/utilities/table_properties_collectors/compact_on_deletion_collector.h), RocksDB: compaction a deletion ratio calls for; [version_set.cc](https://github.com/google/leveldb/blob/main/db/version_set.cc), LevelDB: wasted seeks that pay for a compaction (`allowed_seeks`); [compaction_picker_universal.cc](https://github.com/facebook/rocksdb/blob/main/db/compaction/compaction_picker_universal.cc), RocksDB: every sorted run merged once space amplification reaches its bound; [merging_iterator.cc](https://github.com/facebook/rocksdb/blob/main/table/merging_iterator.cc), RocksDB: a child iterator sought past a covering range tombstone; [log_format.h](https://github.com/facebook/rocksdb/blob/main/db/log_format.h), RocksDB: recycled log records that carry their log's number. The clear weighs dead entries, and scans skip what it hides, as these do.
 - [WiscKey](https://www.usenix.org/conference/fast16/technical-sessions/presentation/lu), Lu et al., FAST 2016: tried here and reversed.
-- [Skip Lists: A Probabilistic Alternative to Balanced Trees](https://doi.org/10.1145/78973.78977), Pugh, CACM 1990.
 - [Space/Time Trade-offs in Hash Coding with Allowable Errors](https://doi.org/10.1145/362686.362692), Bloom, CACM 1970; [Cache-, Hash- and Space-Efficient Bloom Filters](https://doi.org/10.1007/978-3-540-72845-0_9), Putze, Sanders and Singler, WEA 2007.
-- [Randomized Search Trees](https://doi.org/10.1007/BF01940876), Seidel and Aragon, Algorithmica 1996: the treap that holds memtable range deletions.
+- [Randomized Search Trees](https://doi.org/10.1007/BF01940876), Seidel and Aragon, Algorithmica 1996: the treap of the memtable, a transaction's staged keys and memtable range deletions.
 - [Persistent Storage Options](https://sqlite.org/wasm/doc/trunk/persistence.md), SQLite: the `opfs-sahpool` VFS the browser's file pool follows.
 - [Reducing disk writes](https://developer.apple.com/documentation/xcode/reducing-disk-writes), Apple: `F_BARRIERFSYNC`.
 - [xxHash specification](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md), xxHash project; [LZ4 block format](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md), LZ4 project.
