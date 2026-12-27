@@ -172,28 +172,26 @@ impl Compiler {
     }
 
     fn write(ctx: &Context, graph: &Graph<'_>) -> Result<Vec<(String, Vec<u8>)>, ScriptError> {
+        let mut order = Vec::with_capacity(graph.units.len());
         for unit in &graph.units {
-            if graph.import(ctx, unit.name).is_none() {
-                return Err(ScriptError::load(message(ctx)));
-            }
+            let module = graph
+                .import(ctx, unit.name)
+                .ok_or_else(|| ScriptError::load(message(ctx)))?;
+            order.push((unit.name, module));
         }
         let shim = |name: &str| {
             name.strip_prefix(modules::SHIM)
                 .is_some_and(|rest| rest.starts_with('/'))
         };
-        let mut order: Vec<&Unit<'_>> = graph.units.iter().collect();
-        order.sort_by_key(|unit| !shim(unit.name));
+        order.sort_by_key(|&(name, _)| !shim(name));
         let mut writer =
             PackWriter::open(ctx).ok_or_else(|| ScriptError::engine("no pack writer"))?;
         let mut modules = Vec::with_capacity(order.len() + 1);
-        for unit in order {
-            let Some(module) = unit.module.get() else {
-                continue;
-            };
-            let Some(bytes) = writer.module(module, shim(unit.name)) else {
+        for (name, module) in order {
+            let Some(bytes) = writer.module(module, shim(name)) else {
                 return Err(ScriptError::load(message(ctx)));
             };
-            modules.push((unit.name.to_owned(), bytes));
+            modules.push((name.to_owned(), bytes));
         }
         let atoms = writer
             .atoms()
