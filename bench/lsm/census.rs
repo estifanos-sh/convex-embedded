@@ -74,7 +74,7 @@ impl Engine {
         let mut census = [0; 2];
         for mem in std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem)) {
             let [keys, versions] = mem.memtables().fold([0, 0], |[a, b], memtable| {
-                let [c, d] = memtable.census();
+                let [c, d, _] = memtable.census();
                 [a + c, b + d]
             });
             let sorted = mem
@@ -95,7 +95,7 @@ impl Engine {
         for mem in version.mems() {
             values += mem
                 .memtables()
-                .map(crate::memtable::Memtable::values)
+                .map(|memtable| memtable.census()[2])
                 .sum::<u64>();
             if let Some(sorted) = &mem.sorted {
                 values += sorted.values()?;

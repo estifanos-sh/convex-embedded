@@ -41,6 +41,19 @@ struct Tally {
 }
 
 impl Tally {
+    /// docs/spec/storage/segments.md, Weight
+    fn count(&mut self, key: usize, value: Option<usize>) {
+        let own = key as u64 + 9;
+        self.len += 1;
+        if let Some(value) = value {
+            self.work += own + value as u64;
+        } else {
+            self.work += own;
+            self.deleted += 1;
+            self.deleted_work += own;
+        }
+    }
+
     fn add(&mut self, other: Self) {
         self.len += other.len;
         self.work += other.work;
@@ -97,15 +110,7 @@ impl Writer {
                 at,
             });
         }
-        let own = key.len() as u64 + 9;
-        self.open.len += 1;
-        if let Some(value) = value {
-            self.open.work += own + value.len() as u64;
-        } else {
-            self.open.work += own;
-            self.open.deleted += 1;
-            self.open.deleted_work += own;
-        }
+        self.open.count(key.len(), value.map(<[u8]>::len));
         if self.block.bytes.len() >= BLOCK {
             self.close();
         }
@@ -130,15 +135,10 @@ impl Writer {
         let mut at = 0;
         while at < view.end() {
             let (entry, next) = view.entry(at)?;
-            let own = (entry.shared + entry.suffix.len()) as u64 + 9;
-            tally.len += 1;
-            if let Some(value) = entry.value {
-                tally.work += own + value.len() as u64;
-            } else {
-                tally.work += own;
-                tally.deleted += 1;
-                tally.deleted_work += own;
-            }
+            tally.count(
+                entry.shared + entry.suffix.len(),
+                entry.value.map(|value| value.len()),
+            );
             at = next;
         }
         let block = length(self.blocks.len());

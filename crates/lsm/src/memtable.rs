@@ -766,7 +766,7 @@ impl Memtable {
 impl Memtable {
     /// docs/spec/storage/lsm.yaml, Counted
     pub(crate) fn tally(&self) -> [u64; 2] {
-        let values = self.values();
+        let [_, _, values] = self.census();
         let cursor = self.writer();
         let shelves = made(cursor.slots);
         let filled = cursor.words - (cursor.room - cursor.used);
@@ -776,34 +776,22 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Counted
-    pub(crate) fn values(&self) -> u64 {
-        let mut values = 0;
+    ///
+    /// The keys, their versions and the versions' value bytes.
+    pub(crate) fn census(&self) -> [u64; 3] {
+        let [mut keys, mut versions, mut values] = [0; 3];
         let mut node = self.next(HEAD, 0);
         while node != NIL {
+            keys += 1;
             let mut version = self.load(node, NODE_CHAIN);
             while version != NIL {
+                versions += 1;
                 values += self.value_len(Spot(version)) as u64;
                 version = self.load(version, VERSION_OLDER);
             }
             node = self.next(node, 0);
         }
-        values
-    }
-
-    /// docs/spec/storage/lsm.yaml, Counted
-    pub(crate) fn census(&self) -> [u64; 2] {
-        let mut census = [0; 2];
-        let mut node = self.next(HEAD, 0);
-        while node != NIL {
-            census[0] += 1;
-            let mut version = self.load(node, NODE_CHAIN);
-            while version != NIL {
-                census[1] += 1;
-                version = self.load(version, VERSION_OLDER);
-            }
-            node = self.next(node, 0);
-        }
-        census
+        [keys, versions, values]
     }
 }
 

@@ -148,18 +148,27 @@ impl<P> Closed<P> {
         out.extend_from_slice(&length(count).to_le_bytes());
         out.extend_from_slice(&length(prefix.len()).to_le_bytes());
         out.extend_from_slice(prefix);
-        let suffixes = (0..count).map(|number| &self.first(number)[prefix.len()..]);
-        for suffix in suffixes.clone() {
-            out.extend_from_slice(&word(suffix).to_le_bytes());
-        }
+        let suffix = |number: usize| &self.first(number)[prefix.len()..];
+        column(out, count, &mut |number| word(suffix(number)).to_le_bytes());
         let mut heap = 0;
-        for suffix in suffixes.clone() {
-            heap += suffix.len();
-            out.extend_from_slice(&length(heap).to_le_bytes());
-        }
-        for suffix in suffixes {
+        column(out, count, &mut |number| {
+            heap += suffix(number).len();
+            length(heap).to_le_bytes()
+        });
+        for suffix in (0..count).map(suffix) {
             out.extend_from_slice(suffix);
         }
+    }
+}
+
+/// One fixed-width column of a table or partition: a field of each of its entries.
+fn column<const N: usize>(
+    out: &mut Vec<u8>,
+    count: usize,
+    field: &mut dyn FnMut(usize) -> [u8; N],
+) {
+    for at in 0..count {
+        out.extend_from_slice(&field(at));
     }
 }
 
@@ -404,12 +413,12 @@ impl Part {
         out.extend_from_slice(&start.to_le_bytes());
         out.extend_from_slice(&before.to_le_bytes());
         blocks.encode(out);
-        for at in 0..blocks.len() {
-            out.extend_from_slice(&blocks.place(at).end.to_le_bytes());
-        }
-        for at in 0..blocks.len() {
-            out.extend_from_slice(&blocks.place(at).work.to_le_bytes());
-        }
+        column(out, blocks.len(), &mut |at| {
+            blocks.place(at).end.to_le_bytes()
+        });
+        column(out, blocks.len(), &mut |at| {
+            blocks.place(at).work.to_le_bytes()
+        });
     }
 
     /// docs/spec/storage/lsm.yaml, Format
@@ -529,18 +538,16 @@ impl Table {
         out: &mut Vec<u8>,
     ) {
         parts.encode(out);
-        for at in 0..parts.len() {
-            out.extend_from_slice(&parts.place(at).at.to_le_bytes());
-        }
-        for at in 0..parts.len() {
-            out.extend_from_slice(&parts.place(at).size.to_le_bytes());
-        }
-        for at in 0..parts.len() {
-            out.extend_from_slice(&parts.place(at).filter.to_le_bytes());
-        }
-        for at in 0..parts.len() {
-            out.extend_from_slice(&parts.place(at).number.to_le_bytes());
-        }
+        column(out, parts.len(), &mut |at| parts.place(at).at.to_le_bytes());
+        column(out, parts.len(), &mut |at| {
+            parts.place(at).size.to_le_bytes()
+        });
+        column(out, parts.len(), &mut |at| {
+            parts.place(at).filter.to_le_bytes()
+        });
+        column(out, parts.len(), &mut |at| {
+            parts.place(at).number.to_le_bytes()
+        });
         out.extend_from_slice(&length(blocks).to_le_bytes());
         out.extend_from_slice(&length(last.len()).to_le_bytes());
         out.extend_from_slice(last);

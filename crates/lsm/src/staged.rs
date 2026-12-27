@@ -318,10 +318,7 @@ impl Layer {
                     (Some(value), _) => Entry::Written(self.append(value)),
                     (None, _) => Entry::Deleted,
                 };
-                self.tree.nodes[at].entry = entry;
-                if self.noting {
-                    self.undo.push(Undo::Point(at, held));
-                }
+                self.put(at, entry);
             }
             Err(near) => {
                 let entry = match value {
@@ -330,6 +327,14 @@ impl Layer {
                 };
                 self.link(key, entry, near);
             }
+        }
+    }
+
+    /// docs/spec/storage/durability.md, Savepoint
+    fn put(&mut self, at: usize, entry: Entry) {
+        let held = std::mem::replace(&mut self.tree.nodes[at].entry, entry);
+        if self.noting {
+            self.undo.push(Undo::Point(at, held));
         }
     }
 
@@ -344,10 +349,7 @@ impl Layer {
                     Entry::Written(span) if !self.noting => self.settle(Some(span), start),
                     _ => self.settle(None, start),
                 };
-                self.tree.nodes[at].entry = Entry::Written(span);
-                if self.noting {
-                    self.undo.push(Undo::Point(at, held));
-                }
+                self.put(at, Entry::Written(span));
                 span
             }
             Err(near) => {
@@ -430,9 +432,7 @@ impl Layer {
         while at != NIL && self.tree.key(&self.bytes, at) < upper {
             let next = self.tree.nodes[at].next;
             self.tree.unlink(&self.bytes, at);
-            if self.noting {
-                self.undo.push(Undo::Point(at, self.tree.nodes[at].entry));
-            }
+            self.put(at, self.tree.nodes[at].entry);
             at = next;
         }
         if !self.noting {
