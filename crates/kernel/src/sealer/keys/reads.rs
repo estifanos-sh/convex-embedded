@@ -604,36 +604,33 @@ impl Keys {
             self.read_log(audience, &root, ringed, reads);
         }
         // docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked
-        for (at, handles) in &audience.missing {
-            let Some((key, _)) = audience
-                .ring
-                .log
-                .as_ref()
-                .and_then(|log| log.generation(*at))
-            else {
+        let log = audience.ring.log.as_ref();
+        let mut generation = None;
+        for ((at, handle), hunt) in &audience.hunts {
+            if generation.as_ref().is_none_or(|(held, _)| held != at) {
+                let key = log.and_then(|log| log.generation(*at)).map(|(key, _)| key);
+                generation = Some((*at, key.map(|key| (key, Hex::encode(key)))));
+            }
+            let Some((_, Some((key, id)))) = &generation else {
                 continue;
             };
-            let id = Hex::encode(key);
-            for handle in handles {
-                let prefix = Hex::encode(handle);
-                let after = audience
-                    .paged
-                    .get(&(*at, *handle))
-                    .map_or_else(|| prefix.clone(), |last| Hex::encode(last));
-                reads.insert(
-                    KeyringRead::Senders {
-                        ring: RingId::from_digest(root),
-                        key: *key,
-                        handle: *handle,
-                    },
-                    args(&[
-                        ("root", text(&hex)),
-                        ("key", text(&id)),
-                        ("after", Value::String(after)),
-                        ("count", float(PAGE.unsigned_abs())),
-                    ]),
-                );
-            }
+            let prefix = Hex::encode(handle);
+            let after = hunt
+                .after()
+                .map_or_else(|| prefix.clone(), |last| Hex::encode(last));
+            reads.insert(
+                KeyringRead::Senders {
+                    ring: RingId::from_digest(root),
+                    key: **key,
+                    handle: *handle,
+                },
+                args(&[
+                    ("root", text(&hex)),
+                    ("key", text(id)),
+                    ("after", Value::String(after)),
+                    ("count", float(PAGE.unsigned_abs())),
+                ]),
+            );
         }
     }
 

@@ -727,7 +727,9 @@ impl Keys {
             if sender_of(bytes).is_some_and(|record| record.signer == device) {
                 self.handles.entry(prefix).or_default().insert(name.clone());
             }
-            audience.exhausted.remove(&(at, prefix));
+            if let Some(hunt) = audience.hunts.get_mut(&(at, prefix)) {
+                *hunt = hunt.reopened();
+            }
             // docs/spec/sync/keys.yaml, Held
             audience.arrived.insert((at, sender));
             moved = true;
@@ -735,20 +737,13 @@ impl Keys {
         let Some(handle) = handle else {
             return moved;
         };
-        let waiting = audience
-            .missing
-            .get(&at)
-            .is_some_and(|waiting| waiting.contains(&handle));
         let whole = last.filter(|_| usize::try_from(PAGE).is_ok_and(|page| records.len() >= page));
-        let paged = match whole {
-            Some(last) if waiting => audience.paged.insert((at, handle), last) != Some(last),
-            Some(_) => audience.paged.remove(&(at, handle)).is_some(),
-            None => false,
+        let Some(hunt) = audience.hunts.get_mut(&(at, handle)) else {
+            return moved;
         };
-        if !waiting || whole.is_some() {
-            return moved || paged;
-        }
-        audience.exhausted.insert((at, handle)) || moved || paged
+        let (answered, paged) = hunt.answered(whole);
+        *hunt = answered;
+        moved || paged
     }
 
     /// docs/spec/sync/sealer.yaml, Turn

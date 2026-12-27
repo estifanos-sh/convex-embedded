@@ -1,7 +1,7 @@
 //! docs/spec/sync/keys.yaml, Sender, Trusted
 
 use super::{
-    Audience, BTreeSet, Bound, Condition, Digest, Entropy, Found, HANDLE, Hex, KEY_ID, Key,
+    Audience, BTreeSet, Bound, Condition, Digest, Entropy, Found, HANDLE, Hex, Hunt, KEY_ID, Key,
     KeyringDeleted, KeyringSender, Keys, Log, Name, Owed, Resolve, Sender, Tended, Under, Unopened,
     Wrapped, audience_name, pending, removed_since, sender_of,
 };
@@ -534,9 +534,12 @@ impl Keys {
             held.settle(at, handle);
             return Ok(());
         }
-        held.missing.entry(at).or_default().insert(handle);
+        let hunt = *held
+            .hunts
+            .entry((at, handle))
+            .or_insert(Hunt::Paged { after: None });
         // docs/spec/sync/sealer.yaml, Asked
-        let ended = held.failed || held.exhausted.contains(&(at, handle));
+        let ended = held.failed || matches!(hunt, Hunt::Exhausted { .. });
         if let Some(log) = uncovered {
             return Err(self.uncovered(audience, log, &root, asking));
         }

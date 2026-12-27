@@ -1053,6 +1053,45 @@ impl Successor {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked, Opened
+#[derive(Clone, Copy)]
+enum Hunt {
+    /// docs/spec/sync/sealer.yaml, Asked
+    Paged { after: Option<[u8; KEY_ID]> },
+    /// docs/spec/sync/sealer.yaml, Opened
+    Exhausted { after: Option<[u8; KEY_ID]> },
+}
+
+impl Hunt {
+    /// docs/spec/sync/sealer.yaml, Asked
+    const fn after(&self) -> Option<&[u8; KEY_ID]> {
+        match self {
+            Self::Paged { after } | Self::Exhausted { after } => after.as_ref(),
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Held
+    const fn reopened(self) -> Self {
+        match self {
+            Self::Paged { after } | Self::Exhausted { after } => Self::Paged { after },
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked
+    fn answered(self, whole: Option<[u8; KEY_ID]>) -> (Self, bool) {
+        match (self, whole) {
+            (Self::Paged { after }, Some(last)) => {
+                (Self::Paged { after: Some(last) }, after != Some(last))
+            }
+            (Self::Exhausted { after }, Some(last)) => {
+                (Self::Exhausted { after: Some(last) }, after != Some(last))
+            }
+            (Self::Paged { after }, None) => (Self::Exhausted { after }, true),
+            (Self::Exhausted { .. }, None) => (self, false),
+        }
+    }
+}
+
 /// docs/spec/sync/sealer.yaml, Opened
 struct Audience {
     ring: Ring,
@@ -1073,11 +1112,8 @@ struct Audience {
     own: Option<(u32, Key)>,
     /// docs/spec/sync/keys.yaml, Staged
     staging: Option<Box<Draft>>,
-    /// docs/spec/sync/sealer.yaml, Opened
-    exhausted: BTreeSet<(u32, [u8; HANDLE])>,
-    missing: BTreeMap<u32, BTreeSet<[u8; HANDLE]>>,
-    /// docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked
-    paged: BTreeMap<(u32, [u8; HANDLE]), [u8; KEY_ID]>,
+    /// docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked, Opened
+    hunts: BTreeMap<(u32, [u8; HANDLE]), Hunt>,
     /// docs/spec/sync/sealer.yaml, Asked
     failed: bool,
     /// docs/spec/sync/keys.yaml, Anchored
@@ -1096,14 +1132,7 @@ struct Audience {
 impl Audience {
     /// docs/spec/sync/sealer.yaml, Opened
     fn settle(&mut self, at: u32, handle: [u8; HANDLE]) {
-        if let Some(waiting) = self.missing.get_mut(&at) {
-            waiting.remove(&handle);
-            if waiting.is_empty() {
-                self.missing.remove(&at);
-            }
-        }
-        self.exhausted.remove(&(at, handle));
-        self.paged.remove(&(at, handle));
+        self.hunts.remove(&(at, handle));
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
@@ -1136,9 +1165,7 @@ impl Audience {
             unverified: BTreeSet::new(),
             own: None,
             staging: None,
-            exhausted: BTreeSet::new(),
-            paged: BTreeMap::new(),
-            missing: BTreeMap::new(),
+            hunts: BTreeMap::new(),
             failed: false,
             unanchored: None,
             next: Successor::Unsigned,
