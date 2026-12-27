@@ -2,7 +2,7 @@
 
 mod records;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
@@ -14,7 +14,9 @@ use records::{Held, Kind, Queue, Records, Waited};
 use crate::broken::Broken;
 use crate::handlers::{Parked, Unready};
 use crate::identity::Subject;
+use crate::land::Tail;
 use crate::outbox::Outbox;
+use crate::sealer::Sealer;
 
 /// docs/spec/runtime/kernel.yaml, Gated
 pub(crate) struct Tenure {
@@ -299,6 +301,8 @@ pub(crate) struct Carried {
 }
 
 pub(crate) struct Calls {
+    /// docs/spec/runtime/kernel.yaml, Recorded
+    pub(crate) landings: VecDeque<Tail>,
     stands: Tenure,
     /// docs/spec/mutations/revisions.yaml, Called
     held: Arc<storage::Held>,
@@ -339,6 +343,7 @@ pub(crate) struct Calls {
 impl Calls {
     pub(crate) fn new(stands: Tenure) -> Self {
         Self {
+            landings: VecDeque::new(),
             held: Arc::new(stands.holder().into_iter().collect()),
             stands,
             moves: 0,
@@ -369,7 +374,7 @@ impl Calls {
         input: CoreInput,
         (account, replicated): (Option<Account>, bool),
         refused: Option<&CoreAnswer>,
-        (store, broken): (&EmbeddedStore, &mut Broken),
+        (store, broken, sealer): (&EmbeddedStore, &mut Broken, &mut Sealer),
         outbox: &mut Outbox,
     ) {
         match input {
@@ -389,8 +394,13 @@ impl Calls {
                         outbox,
                     );
                 }
-                Some(refused) => {
-                    outbox.settle((store, &mut *broken), CallId::Made(call), refused.clone());
+                // docs/spec/sync/sealer.yaml, Withheld
+                Some(answered) => {
+                    outbox.settle(
+                        (store, &mut *broken, sealer),
+                        CallId::Made(call),
+                        answered.clone(),
+                    );
                 }
             },
             CoreInput::Abandon { call } => {
@@ -422,7 +432,7 @@ impl Calls {
                 held.extend(self.records.drain(queue));
             }
             for waiting in held.into_iter().map(Held::into_ticket) {
-                outbox.settle((store, &mut *broken), waiting.call, refused.clone());
+                outbox.settle_refused(waiting.call, refused.clone());
                 waiters.extend(waiting.until.waiter());
             }
         }
@@ -810,7 +820,7 @@ impl Calls {
         let naming = self.naming(live, None);
         for ((call, mut request, account), arrival, replicated) in calls {
             let Some(account) = account else {
-                outbox.settle((store, &mut *broken), call, signed_out());
+                outbox.settle_refused(call, signed_out());
                 continue;
             };
             let named = match &account {
@@ -866,7 +876,7 @@ impl Calls {
         }
         for call in refused {
             drop(self.records.lift(call));
-            outbox.settle((store, &mut *broken), call, signed_out());
+            outbox.settle_refused(call, signed_out());
         }
         for call in &bound {
             self.records.rename(*call);
@@ -889,7 +899,7 @@ impl Calls {
                     self.records.rename(waiting.call);
                 }
                 Some(false) => {
-                    outbox.settle((store, &mut *broken), waiting.call, signed_out());
+                    outbox.settle_refused(waiting.call, signed_out());
                     continue;
                 }
                 None => {}
@@ -929,7 +939,7 @@ impl Calls {
                 continue;
             };
             match (named, to) {
-                (None, None) => outbox.settle((store, &mut *broken), call, signed_out()),
+                (None, None) => outbox.settle_refused(call, signed_out()),
                 _ => self.rehome(waiting, to, (store, &mut *broken), outbox),
             }
         }
@@ -944,7 +954,7 @@ impl Calls {
         &mut self,
         provider: u32,
         naming: &HashMap<&Subject, u32>,
-        (store, broken): (&EmbeddedStore, &mut Broken),
+        _: (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
         let on = self.unlanded_on(provider);
@@ -965,7 +975,7 @@ impl Calls {
             }
         }
         for call in ended {
-            outbox.settle((store, &mut *broken), call, signed_out());
+            outbox.settle_refused(call, signed_out());
         }
     }
 
@@ -997,7 +1007,7 @@ impl Calls {
                 .of(Queue::Orphan(Kind::Unbound, subject.clone()))
             {
                 if self.stands_on(call) == Some(provider) && self.records.lift(call).is_some() {
-                    outbox.settle((store, &mut *broken), call, signed_out());
+                    outbox.settle_refused(call, signed_out());
                 }
             }
         }
@@ -1013,7 +1023,7 @@ impl Calls {
         &mut self,
         provider: u32,
         ended: &dyn Fn(&Ticket) -> bool,
-        (store, broken): (&EmbeddedStore, &mut Broken),
+        _: (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
         let mut taken = self.records.of(Queue::Blocked(provider));
@@ -1029,7 +1039,7 @@ impl Calls {
             drop(self.records.lift(*call));
         }
         for call in taken {
-            outbox.settle((store, &mut *broken), call, signed_out());
+            outbox.settle_refused(call, signed_out());
         }
     }
 
@@ -1415,7 +1425,7 @@ impl Calls {
                     None => self.arrive(waiting, (store, &mut *broken), outbox),
                 },
                 Some(Account::Unread { .. } | Account::Guessed { .. } | Account::Nobody) => {
-                    outbox.settle((store, &mut *broken), waiting.call, signed_out());
+                    outbox.settle_refused(waiting.call, signed_out());
                 }
                 None => self.arrive(waiting, (store, &mut *broken), outbox),
             }
@@ -1565,7 +1575,7 @@ impl Calls {
     fn arrive(
         &mut self,
         mut waiting: Ticket,
-        (store, broken): (&EmbeddedStore, &mut Broken),
+        _: (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
         #[cfg(feature = "counters")]
@@ -1613,7 +1623,7 @@ impl Calls {
             {
                 self.unbound(waiting);
             }
-            Verdict::Left => outbox.settle((store, &mut *broken), waiting.call, CoreAnswer::Left),
+            Verdict::Left => outbox.settle_refused(waiting.call, CoreAnswer::Left),
             // docs/spec/runtime/kernel.yaml, Admitted
             Verdict::Offline => match crate::provider_of(&waiting.request.stand) {
                 Some(provider) if outbox.waited(waiting.call).is_some() => {
@@ -1622,7 +1632,7 @@ impl Calls {
                     self.records.put(Held::Blocked(provider, waiting));
                     self.wait(call, Wait::Provider);
                 }
-                _ => outbox.settle((store, &mut *broken), waiting.call, offline()),
+                _ => outbox.settle_refused(waiting.call, offline()),
             },
         }
     }

@@ -314,3 +314,90 @@ impl Broken {
         self.state = State::Sound;
     }
 }
+
+/// docs/spec/runtime/kernel.yaml, Broken
+#[derive(Default)]
+pub(crate) struct Budgets {
+    pub(crate) broken: Broken,
+    pub(crate) slots: Slots,
+}
+
+/// docs/spec/storage/lifecycle.yaml, Owed
+pub(crate) struct Slots {
+    pub(crate) admit: Owed<()>,
+    pub(crate) keep: Owed<()>,
+    pub(crate) withheld: Owed<()>,
+    pub(crate) turned: Owed<()>,
+    pub(crate) linked: Owed<()>,
+    pub(crate) present: Owed<()>,
+    pub(crate) flush: Owed<()>,
+    pub(crate) anchor: Owed<()>,
+    pub(crate) unit: Owed<()>,
+    pub(crate) posted: Owed<()>,
+    pub(crate) found: Owed<()>,
+    pub(crate) counted: Owed<()>,
+    pub(crate) driven: Owed<()>,
+    pub(crate) keys: Owed<()>,
+    pub(crate) peer_offline: Owed<()>,
+    pub(crate) peer_carry: Owed<()>,
+    pub(crate) peer_turn: Owed<()>,
+    pub(crate) peer_drain: Owed<()>,
+    pub(crate) peer_report: Owed<()>,
+    pub(crate) opened: Owed<()>,
+    pub(crate) install: Owed<()>,
+    pub(crate) hosted: Owed<()>,
+    /// docs/spec/runtime/kernel.yaml, Decided
+    pub(crate) handed: Owed<()>,
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub(crate) low: Owed<()>,
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub(crate) plain: Owed<()>,
+    /// docs/spec/runtime/kernel.yaml, Mapped
+    pub(crate) mapped: Owed<()>,
+    /// docs/spec/runtime/kernel.yaml, Sessioned, Mapped
+    pub(crate) watched: Owed<()>,
+    pub(crate) stored: Owed<()>,
+    pub(crate) file: Owed<()>,
+    /// docs/spec/runtime/kernel.yaml, Slotted
+    pub(crate) slot: Owed<()>,
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(crate) woken: Owed<()>,
+}
+
+impl Default for Slots {
+    fn default() -> Self {
+        Self {
+            admit: Owed::Fresh(()),
+            keep: Owed::Fresh(()),
+            withheld: Owed::Fresh(()),
+            turned: Owed::Fresh(()),
+            linked: Owed::Fresh(()),
+            present: Owed::Fresh(()),
+            flush: Owed::Fresh(()),
+            anchor: Owed::Fresh(()),
+            unit: Owed::Fresh(()),
+            posted: Owed::Fresh(()),
+            found: Owed::Fresh(()),
+            counted: Owed::Fresh(()),
+            driven: Owed::Fresh(()),
+            keys: Owed::Fresh(()),
+            peer_offline: Owed::Fresh(()),
+            peer_carry: Owed::Fresh(()),
+            peer_turn: Owed::Fresh(()),
+            peer_drain: Owed::Fresh(()),
+            peer_report: Owed::Fresh(()),
+            opened: Owed::Fresh(()),
+            install: Owed::Fresh(()),
+            hosted: Owed::Fresh(()),
+            handed: Owed::Fresh(()),
+            low: Owed::Fresh(()),
+            plain: Owed::Fresh(()),
+            mapped: Owed::Fresh(()),
+            watched: Owed::Fresh(()),
+            stored: Owed::Fresh(()),
+            file: Owed::Fresh(()),
+            slot: Owed::Fresh(()),
+            woken: Owed::Fresh(()),
+        }
+    }
+}

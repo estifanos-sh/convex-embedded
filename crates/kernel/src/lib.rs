@@ -4,93 +4,91 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod acks;
+mod asks;
 mod barriers;
 mod broken;
 mod calls;
 mod client;
-mod dispatch;
+mod drive;
 mod edits;
 mod fan;
 mod few;
 mod files;
+mod firsts;
 mod handlers;
+mod host;
 mod hosted;
 mod identity;
+mod input;
+mod install;
+mod jobs;
 mod journal;
+mod land;
+mod life;
+mod member;
+mod open;
+mod order;
 mod outbox;
+mod pages;
 mod peers;
+mod probe;
 mod quoted;
 mod reads;
-mod receipts;
+mod reconcile;
+mod reopen;
 mod replication;
 mod report;
 mod rooms;
+mod runs;
 mod schedule;
-mod scope;
+mod sealed;
 mod sealer;
+mod serve;
 #[cfg(unix)]
 mod served;
 mod setup;
 mod slot;
 mod spans;
+mod stamped;
+mod step;
+mod stop;
+mod tabs;
+mod turn;
+mod watch;
 mod watches;
 
-use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::{cell::Cell, marker::PhantomData};
 
-use binding::{CoreAnswer, CoreInput, Failure};
-use remote::{Cause, Operations, Wake};
-use std::collections::BTreeMap;
-use storage::{EmbeddedStore, StorageError};
-use value::{Entropy, Mono};
+use binding::{CoreAnswer, Failure};
+use remote::{Cause, Wake};
+use storage::StorageError;
+use value::Mono;
 
 pub use value::Time;
 
 #[cfg(unix)]
 pub use crate::handlers::{Placed, mapped, place};
 
+use crate::broken::Budgets;
 #[cfg(feature = "counters")]
 pub use crate::calls::Blocker;
-use crate::calls::{Calls, Tenure};
-use crate::client::Client;
-use crate::files::Urls;
-use crate::handlers::Handlers;
-use crate::hosted::Hosted;
+use crate::host::{Host, Opened};
 #[cfg(feature = "counters")]
 pub use crate::hosted::Kept;
-use crate::identity::{Identity, Stage};
-use crate::journal::Journal;
+use crate::life::Life;
+use crate::open::Open;
 pub use crate::outbox::Outbox;
-use crate::peers::Peers;
-use crate::reads::Tally;
-use crate::replication::Replication;
 pub use crate::rooms::Reach;
-use crate::schedule::Schedule;
-#[cfg(feature = "counters")]
-pub use crate::scope::Rejoined;
-use crate::scope::Scope;
 #[cfg(feature = "counters")]
 pub use crate::sealer::Carriers;
 pub use crate::sealer::Share;
 #[cfg(feature = "counters")]
 pub use crate::sealer::Withholder;
 pub use crate::setup::{Setup, Unit};
-use crate::slot::Slot;
-use crate::watches::Watches;
-
-mod carry;
-mod input;
-mod install;
-mod instance;
-mod life;
-mod member;
-mod pages;
-mod probe;
-mod stamped;
-mod step;
-mod turn;
-mod watch;
+#[cfg(feature = "counters")]
+pub use crate::tabs::Rejoined;
+pub use crate::turn::Effects;
 
 /// docs/spec/runtime/kernel.yaml, Owes, Woken
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,270 +135,14 @@ impl Syncer for Inline {
     }
 }
 
+/// docs/spec/runtime/kernel.yaml, Owned; docs/spec/storage/lifecycle.yaml, Core
 pub struct Core {
     owner: PhantomData<Cell<()>>,
-    /// docs/spec/storage/durability.md, Asked
-    syncer: Arc<dyn Syncer>,
-    entropy: Entropy,
-    store: Arc<EmbeddedStore>,
-    client: ClientState,
-    outbox: Outbox,
-    calls: Calls,
-    hosted: Hosted,
-    schedule: Schedule,
-    urls: Urls,
-    /// docs/spec/runtime/kernel.yaml, Lent
-    openings: HashMap<u32, sealer::Plain>,
-    identity: Identity,
-    watches: Watches,
-    /// docs/spec/runtime/kernel.yaml, Opened
-    handlers: Option<Handlers>,
-    /// docs/spec/runtime/kernel.yaml, Stored
-    reconcile: carry::Reconcile,
-    /// docs/spec/runtime/kernel.yaml, Fenced
-    scope: Scope,
-    /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/hosted.yaml, Logs
-    authors: BTreeMap<String, u32>,
-    /// docs/spec/runtime/kernel.yaml, Supervised
-    authoring: BTreeMap<calls::CallId, (String, u32)>,
-    /// docs/spec/runtime/kernel.yaml, Installed
-    install: install::Install,
-    replication: Replication,
-    /// docs/spec/runtime/kernel.yaml, Awaited
-    awaiting: BTreeMap<u32, (u64, u64)>,
-    next_wait: u32,
-    /// docs/spec/runtime/kernel.yaml, Found
-    next_first: u32,
-    tally: Tally,
-    /// docs/spec/runtime/kernel.yaml, Admitted
-    session_token: Option<String>,
-    /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/runtime/calls.yaml, Reads
-    answers: Vec<binding::ReadAnswer>,
-    /// docs/spec/runtime/kernel.yaml, Broken
-    broken: broken::Broken,
-    /// docs/spec/runtime/kernel.yaml, Broken
-    budgets: step::Budgets,
-    /// docs/spec/runtime/kernel.yaml, Recorded
-    landings: VecDeque<dispatch::Tail>,
-    /// docs/spec/storage/end.md, Sync
-    unread: Option<Unread>,
-    /// docs/spec/storage/end.md, Watches
-    recovered: Vec<Recovered>,
-    /// docs/spec/sync/reset.md, Carried
-    reopen: Reopen,
-    /// docs/spec/runtime/kernel.yaml, Fenced
-    receipts: receipts::Receipts,
-    asked: Asked,
-    phase: Phase,
-    /// docs/spec/runtime/kernel.yaml, Reopened
-    opened: Opened,
-    /// docs/spec/runtime/kernel.yaml, Journaled
-    journal: Journal,
-    /// docs/spec/runtime/kernel.yaml, Loaded, Reopened
-    carried: Vec<CoreInput<'static>>,
-    /// docs/spec/runtime/kernel.yaml, Loaded, Reopened; docs/spec/storage/outbox.md, Parked
-    reloaded: Vec<calls::Bound>,
-    /// docs/spec/runtime/kernel.yaml, Loaded, Reopened
-    deferred: Vec<calls::Bound>,
-    /// docs/spec/runtime/kernel.yaml, Dispatched
-    unrouted: Vec<watch::Routed>,
-    /// docs/spec/sync/peers.yaml, Members
-    peers: Peers,
-    /// docs/spec/sync/peers.yaml, Observed
-    reports: report::Reports,
-    /// docs/spec/sync/keys.yaml, Slot
-    slot: Slot,
-    /// docs/spec/sync/keys.yaml, Entropy
-    sealing: seal::Entropy,
-    /// docs/spec/sync/keys.yaml, Resealed
-    resealing: Option<(String, Option<sealer::Seen>)>,
-    /// docs/spec/sync/keys.yaml, Told
-    telling: Option<(String, Option<sealer::Seen>)>,
-    /// docs/spec/storage/outbox.md, Crossed
-    #[cfg(feature = "counters")]
-    empties: u64,
-    /// docs/spec/mutations/online.yaml, Crossed
-    #[cfg(feature = "counters")]
-    replaced: Vec<(calls::CallId, Option<String>)>,
-    /// docs/spec/storage/outbox.md, Reconcile
-    #[cfg(feature = "counters")]
-    replays: Vec<String>,
-    #[cfg(feature = "counters")]
-    panics: bool,
-    #[cfg(feature = "counters")]
-    unstood: u64,
-    /// docs/spec/storage/outbox.md, Parked
-    #[cfg(feature = "counters")]
-    handed: Vec<(String, String)>,
+    host: Host,
+    open: Box<Open>,
+    life: Life,
     /// docs/spec/runtime/kernel.yaml, Trimmed
     pages: pages::Pages,
-}
-
-struct Opened {
-    path: String,
-    selector_key: String,
-    default_identity_key: String,
-    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/cipher.md, Key
-    key: [u8; 32],
-}
-
-impl Drop for Opened {
-    fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.key);
-    }
-}
-
-/// docs/spec/storage/end.md, Sync
-struct Unread {
-    held: Vec<Unsettled>,
-    unsure: storage::Unsure,
-}
-
-/// docs/spec/storage/end.md, Watches
-struct Recovered {
-    call: calls::CallId,
-    value: Vec<u8>,
-    pushed: Option<String>,
-}
-
-/// docs/spec/storage/end.md, Sync
-enum Unsettled {
-    Flush(u32),
-    Run(calls::CallId, Vec<u8>, Option<String>),
-}
-
-/// docs/spec/runtime/kernel.yaml, Stored
-#[derive(Default)]
-struct Asked {
-    /// docs/spec/storage/close.md, Shared
-    flushes: Vec<u32>,
-    stored: VecDeque<Stored>,
-    closes: Vec<u32>,
-}
-
-/// docs/spec/runtime/kernel.yaml, Stored
-enum Stored {
-    Fence {
-        call: u32,
-        floor: Option<String>,
-        leader: String,
-    },
-    Reset {
-        call: u32,
-    },
-}
-
-/// docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/reset.md, Carried
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reopen {
-    Held,
-    Judged,
-}
-
-/// docs/spec/storage/lifecycle.yaml, Core
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    Open,
-    Halted(Stop),
-    Fenced(Stop),
-    Closed(Stop),
-}
-
-#[derive(Clone, Copy)]
-enum Phased {
-    Ended { emptied: bool },
-    Close,
-    Drained,
-    Stepped,
-}
-
-impl Phase {
-    /// docs/spec/storage/lifecycle.yaml, Core
-    const fn next(self, moved: Phased) -> Self {
-        match (self, moved) {
-            (Self::Open, Phased::Ended { emptied }) => Self::Halted(Stop::Reopen { emptied }),
-            (Self::Open, Phased::Close) => Self::Halted(Stop::Close { ended: false }),
-            (Self::Halted(stop), Phased::Close) => Self::Halted(stop.closed()),
-            (Self::Fenced(stop), Phased::Close) => Self::Fenced(stop.closed()),
-            (Self::Halted(stop), Phased::Drained) => Self::Fenced(stop),
-            (Self::Fenced(stop), Phased::Stepped) => Self::Closed(stop),
-            (phase, _) => phase,
-        }
-    }
-}
-
-/// docs/spec/storage/end.md, Reopen
-/// docs/spec/storage/lifecycle.yaml, Stop
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stop {
-    Close { ended: bool },
-    Reopen { emptied: bool },
-}
-
-impl Stop {
-    const fn closed(self) -> Self {
-        match self {
-            Self::Close { ended } => Self::Close { ended },
-            Self::Reopen { .. } => Self::Close { ended: true },
-        }
-    }
-
-    const fn ended(self) -> bool {
-        match self {
-            Self::Close { ended } => ended,
-            Self::Reopen { .. } => true,
-        }
-    }
-}
-
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the core already held its client inline; boxing adds an allocation on every client replacement"
-)]
-enum ClientState {
-    Idle(Operations),
-    Active(Client),
-}
-
-impl Default for ClientState {
-    fn default() -> Self {
-        Self::Idle(Operations::default())
-    }
-}
-
-impl ClientState {
-    const fn active(&self) -> Option<&Client> {
-        match self {
-            Self::Idle(_) => None,
-            Self::Active(client) => Some(client),
-        }
-    }
-}
-
-fn operations(client: &mut ClientState) -> &mut Operations {
-    match client {
-        ClientState::Idle(operations) => operations,
-        ClientState::Active(client) => client.operations_mut(),
-    }
-}
-
-fn stage<'a>(
-    (store, broken): (&'a EmbeddedStore, &'a mut broken::Broken),
-    client: &'a mut ClientState,
-    calls: &'a mut Calls,
-    outbox: &'a mut Outbox,
-    watches: &'a mut Watches,
-    tally: &'a Tally,
-) -> Stage<'a> {
-    Stage {
-        store,
-        broken,
-        operations: operations(client),
-        calls,
-        outbox,
-        watches,
-        tally,
-    }
 }
 
 impl Core {
@@ -414,216 +156,34 @@ impl Core {
         now: Time,
         syncer: Arc<dyn Syncer>,
     ) -> Result<Self, StorageError> {
-        Self::opened(
-            path,
-            selector_key,
-            default_identity_key,
-            entropy,
+        let mut entropy = host::seeded(entropy)?;
+        let opened = Opened {
+            path: path.to_owned(),
+            selector_key: selector_key.to_owned(),
+            default_identity_key: default_identity_key.to_owned(),
             key,
-            (now, false),
-            syncer,
-        )
-    }
-
-    #[expect(
-        clippy::arc_with_non_send_sync,
-        reason = "the store's held fields (`storage::held`) share their runs by `Rc`: the core's \
-                  one thread opens the store and alone reaches it"
-    )]
-    #[expect(clippy::too_many_lines, reason = "the core's record, one field a line")]
-    fn opened(
-        path: &str,
-        selector_key: &str,
-        default_identity_key: &str,
-        entropy: [u8; 32],
-        key: [u8; 32],
-        (now, emptied): (Time, bool),
-        syncer: Arc<dyn Syncer>,
-    ) -> Result<Self, StorageError> {
-        if entropy == [0; 32] {
-            return Err(unseeded());
-        }
-        let mut entropy = Entropy::new(entropy);
-        let open = if emptied {
-            EmbeddedStore::open_emptied
-        } else {
-            EmbeddedStore::open
         };
-        let store = Arc::new(open(
-            path,
-            selector_key,
-            default_identity_key,
-            entropy.read(),
-            key,
-            now,
-        )?);
-        let sealing = seal::Entropy::new(entropy.read());
-        // docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
-        let mut broken = broken::Broken::default();
-        let mut owed = storage::Owed::Fresh(());
-        let (standing_key, identity) = loop {
-            match broken::run(&store, owed.input(), &mut (), |(), (), step| {
-                step.identity().read()
-            }) {
-                broken::Attempt::Landed(standing) => break standing,
-                broken::Attempt::Failed(error) | broken::Attempt::Joined(error) => {
-                    owed = owed.unread(error)?;
-                    if let storage::Owed::Again { first, .. } = &owed {
-                        broken.noted(&first.clone().into());
-                    }
-                }
-                broken::Attempt::Refused(reason) => return Err(reason.error()),
-            }
-        };
+        let mut budgets = Budgets::default();
+        let open = Open::open(&opened, &mut entropy, (now, false), &mut budgets.broken)?;
         Ok(Self {
             owner: PhantomData,
-            syncer,
-            watches: Watches::new(Arc::clone(&store)),
-            handlers: None,
-            scope: Scope::default(),
-            authors: BTreeMap::new(),
-            authoring: BTreeMap::new(),
-            #[cfg(feature = "counters")]
-            empties: 0,
-            #[cfg(feature = "counters")]
-            replaced: Vec::new(),
-            #[cfg(feature = "counters")]
-            replays: Vec::new(),
-            #[cfg(feature = "counters")]
-            panics: false,
-            #[cfg(feature = "counters")]
-            unstood: 0,
-            #[cfg(feature = "counters")]
-            handed: Vec::new(),
-            pages: pages::Pages::default(),
-            install: install::Install::default(),
-            awaiting: BTreeMap::new(),
-            next_wait: 0,
-            next_first: 0,
-            store,
-            entropy,
-            client: ClientState::default(),
-            replication: Replication::default(),
-            outbox: Outbox::default(),
-            calls: Calls::new(Tenure {
-                key: standing_key,
-                identity,
-            }),
-            hosted: Hosted::default(),
-            identity: Identity::new(default_identity_key.to_owned()),
-            schedule: Schedule::default(),
-            urls: Urls::default(),
-            openings: HashMap::new(),
-            tally: Tally::default(),
-            session_token: None,
-            answers: Vec::new(),
-            reconcile: carry::Reconcile::default(),
-            resealing: None,
-            telling: None,
-            broken,
-            budgets: step::Budgets::default(),
-            landings: VecDeque::new(),
-            unread: None,
-            receipts: receipts::Receipts::default(),
-            asked: Asked::default(),
-            phase: Phase::Open,
-            opened: Opened {
-                path: path.to_owned(),
-                selector_key: selector_key.to_owned(),
-                default_identity_key: default_identity_key.to_owned(),
-                key,
+            host: Host {
+                syncer,
+                entropy,
+                opened,
+                out: Outbox::default(),
+                budgets,
             },
-            journal: Journal::default(),
-            carried: Vec::new(),
-            reloaded: Vec::new(),
-            deferred: Vec::new(),
-            unrouted: Vec::new(),
-            recovered: Vec::new(),
-            reopen: Reopen::Judged,
-            peers: Peers::default(),
-            reports: report::Reports::default(),
-            slot: Slot::new(selector_key),
-            sealing,
+            open: Box::new(open),
+            life: Life::Open,
+            pages: pages::Pages::default(),
         })
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot
     #[must_use]
     pub fn seed(&self) -> Option<&seal::Seed> {
-        self.slot.seed(&self.store)
-    }
-
-    pub(crate) fn is_open(&self) -> bool {
-        self.phase == Phase::Open
-    }
-
-    /// docs/spec/storage/lifecycle.yaml, Core
-    const fn moves(&mut self, moved: Phased) {
-        self.phase = self.phase.next(moved);
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/end.md, Failed
-    pub(crate) fn own<P>(
-        &mut self,
-        asked: broken::Asked,
-        slot: fn(&mut step::Budgets) -> &mut storage::Owed<()>,
-        read: impl FnOnce(&storage::Step<'_>) -> Result<P, StorageError>,
-    ) -> Result<Result<P, broken::Refusal>, Option<StorageError>> {
-        let store = Arc::clone(&self.store);
-        self.broken
-            .own(&store, asked, slot(&mut self.budgets), read)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Stopped
-    pub(crate) fn refuse(&mut self, call: calls::CallId) {
-        let refused = failed(&self.refused().into());
-        self.settle(call, refused);
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Released
-    pub(crate) fn settle(&mut self, call: calls::CallId, answer: CoreAnswer) {
-        self.outbox
-            .settle((&self.store, &mut self.broken), call, answer);
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Journaled; docs/spec/storage/outbox.md, Reconcile
-    pub(crate) fn answer(&mut self, asker: journal::Asker, answer: CoreAnswer) {
-        match asker {
-            journal::Asker::Host(call) => self.settle(calls::CallId::Made(call), answer),
-            journal::Asker::Replayed => {
-                self.outbox.reopened(quoted::Recorded::of(&answer, false));
-            }
-        }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Stopped
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(crate) const fn refused(&self) -> StorageError {
-        match self.phase {
-            Phase::Halted(Stop::Close { .. })
-            | Phase::Fenced(Stop::Close { .. })
-            | Phase::Closed(Stop::Close { .. }) => StorageError::Closed,
-            Phase::Open
-            | Phase::Halted(Stop::Reopen { .. })
-            | Phase::Fenced(Stop::Reopen { .. })
-            | Phase::Closed(Stop::Reopen { .. }) => StorageError::Ended,
-        }
-    }
-
-    pub(crate) const fn ending(&self) -> bool {
-        match self.phase {
-            Phase::Halted(stop) | Phase::Fenced(stop) | Phase::Closed(stop) => stop.ended(),
-            Phase::Open => false,
-        }
-    }
-
-    pub(crate) const fn reopening(&self) -> bool {
-        matches!(
-            self.phase,
-            Phase::Halted(Stop::Reopen { .. }) | Phase::Fenced(Stop::Reopen { .. })
-        )
+        self.open.slot.seed(&self.open.store)
     }
 }
 
@@ -676,13 +236,6 @@ fn partial() -> StorageError {
     StorageError::InvalidArgument(
         "a peer's key is not 32 bytes, or an address is partial".to_owned(),
     )
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unseeded() -> StorageError {
-    StorageError::Invariant("the host's entropy seed is all zero".to_owned())
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated

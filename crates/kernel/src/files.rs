@@ -8,8 +8,10 @@ use storage::StorageError;
 use value::Time;
 
 use crate::calls::CallId;
-use crate::sealer::Unread;
-use crate::{Core, failed};
+use crate::failed;
+use crate::open::Open;
+use crate::sealer::{Plain, Unread};
+use crate::turn::Turn;
 
 /// docs/spec/runtime/kernel.yaml, Lent
 const LIFE_MS: u64 = 3_600_000;
@@ -18,6 +20,15 @@ struct Minted {
     seq: u64,
     partition: String,
     at: u64,
+}
+
+/// docs/spec/runtime/kernel.yaml, Lent
+#[derive(Default)]
+pub(crate) struct Files {
+    pub(crate) urls: Urls,
+    pub(crate) openings: HashMap<u32, Plain>,
+    /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/runtime/calls.yaml, Reads
+    pub(crate) answers: Vec<binding::ReadAnswer>,
 }
 
 /// docs/spec/runtime/kernel.yaml, Lent
@@ -116,53 +127,59 @@ impl Urls {
     }
 }
 
-impl Core {
+impl Open {
     /// docs/spec/runtime/kernel.yaml, Lent
     #[inline(never)]
-    pub(crate) fn files(&mut self, now: Time, input: CoreInput) {
+    pub(crate) fn files(&mut self, turn: &mut Turn<'_>, input: CoreInput<'_>) {
         match input {
             CoreInput::Stage { call, url } => {
-                let answer = self.lend_stage(now, url);
-                self.outbox.settle(
-                    (&self.store, &mut self.broken),
+                let answer = self.lend_stage(turn, url);
+                self.settle(
+                    turn,
                     CallId::Made(call),
                     answer.unwrap_or_else(|f| failed(&f)),
                 );
             }
             CoreInput::Write { call, op, input } => {
-                let answer = self.publish(op, input);
-                self.outbox.settle(
-                    (&self.store, &mut self.broken),
+                let answer = self.publish(turn, op, input);
+                self.settle(
+                    turn,
                     CallId::Made(call),
                     answer.unwrap_or_else(|f| failed(&f)),
                 );
             }
             CoreInput::Open { call, storage_id } => {
-                let answer = self.lend_body(&storage_id);
-                self.outbox.settle(
-                    (&self.store, &mut self.broken),
+                let answer = self.lend_body(turn, &storage_id);
+                self.settle(
+                    turn,
                     CallId::Made(call),
                     answer.unwrap_or_else(|f| failed(&f)),
                 );
             }
-            CoreInput::Release { op } => self.release(op),
+            CoreInput::Release { op } => self.release(turn, op),
             _ => {}
         }
     }
 
     /// docs/spec/files/storage.yaml, Transfer; docs/spec/files/storage.yaml, Url
-    fn lend_stage(&mut self, now: Time, url: Option<String>) -> Result<CoreAnswer, Failure> {
+    fn lend_stage(
+        &mut self,
+        turn: &mut Turn<'_>,
+        url: Option<String>,
+    ) -> Result<CoreAnswer, Failure> {
         if let Some(token) = url
-            && !self
-                .urls
-                .spend(&token, Some(self.calls.partition()), now.monotonic_ms())
+            && !self.files.urls.spend(
+                &token,
+                Some(self.calls.partition()),
+                turn.now.monotonic_ms(),
+            )
         {
             return Err(Failure::from(StorageError::InvalidArgument(
                 "Embedded upload URL is expired or already used.".to_owned(),
             )));
         }
-        let opened = self.stored(&mut |store| store.stage().open())?;
-        let lent = self.operations_mut().lend(Lent::Stage(opened.stage));
+        let opened = turn.stored(&mut |store| store.stage().open())?;
+        let lent = self.client.operations_mut().lend(Lent::Stage(opened.stage));
         match lent {
             Ok(op) => Ok(CoreAnswer::Transfer {
                 transfer: Some(Transfer {
@@ -173,7 +190,7 @@ impl Core {
                 }),
             }),
             Err(error) => {
-                self.stored(&mut |store| {
+                turn.stored(&mut |store| {
                     store.stage().discard(opened.stage);
                     Ok(())
                 })?;
@@ -182,17 +199,22 @@ impl Core {
         }
     }
 
-    fn publish(&mut self, op: u32, input: binding::FileStoreInput) -> Result<CoreAnswer, Failure> {
-        if self.operations().stage(op).is_none() {
+    fn publish(
+        &mut self,
+        turn: &mut Turn<'_>,
+        op: u32,
+        input: binding::FileStoreInput,
+    ) -> Result<CoreAnswer, Failure> {
+        if self.client.operations().stage(op).is_none() {
             return Err(unheld());
         }
-        let Some(Lent::Stage(stage)) = self.operations_mut().release(op) else {
+        let Some(Lent::Stage(stage)) = self.client.operations_mut().release(op) else {
             return Err(unheld());
         };
         let mut input = Some(storage::FileStoreInput::from(input));
         // docs/spec/runtime/kernel.yaml, Lent; docs/spec/fields/sealed.yaml, Attached
-        let unnamed = self.outbox.sealer.filing();
-        let file = self.stored(&mut |store| {
+        let unnamed = self.sealer.filing();
+        let file = turn.stored(&mut |store| {
             let Some(input) = input.take() else {
                 return Err(StorageError::Ended);
             };
@@ -211,17 +233,16 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Lent; docs/spec/fields/sealed.yaml, Served
-    fn lend_body(&mut self, storage_id: &str) -> Result<CoreAnswer, Failure> {
+    fn lend_body(&mut self, turn: &mut Turn<'_>, storage_id: &str) -> Result<CoreAnswer, Failure> {
         let none = CoreAnswer::Transfer { transfer: None };
-        let metadata = self.stored(&mut |store| store.file().read(storage_id))?;
+        let metadata = turn.stored(&mut |store| store.file().read(storage_id))?;
         let Some(metadata) = metadata.filter(storage::FileMetadata::held) else {
             return Ok(none);
         };
-        let (broken, sealer) = (&mut self.broken, &mut self.outbox.sealer);
-        let opened = crate::broken::Broken::held(broken.own(
-            &self.store,
+        let sealer = &mut self.sealer;
+        let opened = crate::broken::Broken::held(turn.own(
             crate::broken::Asked::Somebody,
-            &mut self.budgets.stored,
+            |slots| &mut slots.stored,
             |step| Ok(sealer.opening(step, &metadata)),
         ))
         .unwrap_or_else(|error| Err(Unread::Refused(error.unwrap_or(StorageError::Ended).into())));
@@ -230,14 +251,17 @@ impl Core {
             Err(Unread::Unloaded) => return Ok(none),
             Err(Unread::Refused(failure)) => return Err(failure),
         };
-        let Some(body) = self.stored(&mut |store| store.file().body(&metadata.sha256))? else {
+        let Some(body) = turn.stored(&mut |store| store.file().body(&metadata.sha256))? else {
             return Ok(none);
         };
-        let op = self.operations_mut().lend(Lent::Body(body.content))?;
+        let op = self
+            .client
+            .operations_mut()
+            .lend(Lent::Body(body.content))?;
         let (size, content_type) = match opening {
             Some(opening) => {
                 let described = (opening.size(), opening.content_type().map(str::to_owned));
-                self.openings.insert(op, opening);
+                self.files.openings.insert(op, opening);
                 described
             }
             None => (body.size, None),
@@ -252,32 +276,32 @@ impl Core {
         })
     }
 
-    fn release(&mut self, op: u32) {
-        self.openings.remove(&op);
-        if let Some(Lent::Stage(stage)) = self.operations_mut().release(op) {
-            self.discard(stage);
+    fn release(&mut self, turn: &mut Turn<'_>, op: u32) {
+        self.files.openings.remove(&op);
+        if let Some(Lent::Stage(stage)) = self.client.operations_mut().release(op) {
+            discard(turn, stage);
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Lent
-    pub(crate) fn drop_stages(&mut self) {
-        for stage in self.operations_mut().release_stages() {
-            self.discard(stage);
+    pub(crate) fn drop_stages(&mut self, turn: &mut Turn<'_>) {
+        for stage in self.client.operations_mut().release_stages() {
+            discard(turn, stage);
         }
     }
+}
 
-    fn discard(&mut self, stage: u64) {
-        #[expect(
-            clippy::unused_result_ok,
-            reason = "a stage the store cannot discard is the store's failure, which its next job \
-                reports"
-        )]
-        self.stored(&mut |store| {
-            store.stage().discard(stage);
-            Ok(())
-        })
-        .ok();
-    }
+fn discard(turn: &mut Turn<'_>, stage: u64) {
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a stage the store cannot discard is the store's failure, which its next job \
+            reports"
+    )]
+    turn.stored(&mut |store| {
+        store.stage().discard(stage);
+        Ok(())
+    })
+    .ok();
 }
 
 /// docs/spec/runtime/kernel.yaml, Transferred

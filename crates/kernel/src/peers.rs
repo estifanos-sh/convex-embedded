@@ -343,9 +343,9 @@ impl Peers {
         &mut self,
         store: &storage::Step<'_>,
         entropy: &mut seal::Entropy,
-        outbox: &mut Outbox,
+        sealer: &mut Sealer,
     ) -> Result<(bool, Moved), StorageError> {
-        self.rooms.keyrings(store, entropy, outbox)
+        self.rooms.keyrings(store, entropy, sealer)
     }
 
     /// docs/spec/sync/peers.yaml, Replaced
@@ -570,16 +570,16 @@ impl Peers {
         (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
         slot: &Slot,
         runtime: Option<(&str, &str)>,
-        (outbox, covers): (&mut Outbox, Option<&dyn storage::room::Covers>),
+        (outbox, sealer, covers): (&mut Outbox, &mut Sealer, Option<&dyn storage::room::Covers>),
     ) -> Result<bool, StorageError> {
-        let moved = self.list(slot, &outbox.sealer);
+        let moved = self.list(slot, sealer);
         let derived = self.stale || self.opened;
         if derived {
             self.rooms.principal = self.listing.as_ref().map(|card| card.principal.clone());
             self.rooms.rehome(step)?;
         }
         self.stand(now, step, slot, runtime, outbox)?;
-        let seated = self.seat((store, step), slot, (outbox, covers))?;
+        let seated = self.seat((store, step), slot, (sealer, covers))?;
         self.unrendered.join(seated);
         self.browse(step, outbox)?;
         self.book(step)?;
@@ -592,10 +592,13 @@ impl Peers {
         &mut self,
         store: &storage::Step<'_>,
         outbox: &mut Outbox,
+        sealer: &mut Sealer,
     ) -> Result<Moved, StorageError> {
-        let drained = self.rooms.drain(store, self.endpoint.reach(), outbox)?;
+        let drained = self
+            .rooms
+            .drain(store, self.endpoint.reach(), outbox, sealer)?;
         self.unrendered.join(drained);
-        outbox.sealer.convicted(self.rooms.convicts());
+        sealer.convicted(self.rooms.convicts());
         Ok(std::mem::take(&mut self.unrendered))
     }
 
@@ -612,13 +615,13 @@ impl Peers {
         &mut self,
         (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
         slot: &Slot,
-        (outbox, covers): (&Outbox, Option<&dyn storage::room::Covers>),
+        (sealer, covers): (&mut Sealer, Option<&dyn storage::room::Covers>),
     ) -> Result<Moved, StorageError> {
         let held = slot
             .listed()
             .map(|(_, key, ..)| *key)
             .zip(slot.seed(store).map(|seed| *seed.bytes()));
-        let at = held.map(|(key, _)| (key, outbox.sealer.seen()));
+        let at = held.map(|(key, _)| (key, sealer.seen()));
         let same = |held: &Seen, seen: &Seen| {
             held.load == seen.load && held.keeps == seen.keeps && held.seats == seen.seats
         };
@@ -647,10 +650,8 @@ impl Peers {
             }
             _ => None,
         };
-        self.rooms.audiences = outbox.sealer.declared();
-        let seated = outbox
-            .sealer
-            .seated(step, &key, (since, &mut self.unplaced))?;
+        self.rooms.audiences = sealer.declared();
+        let seated = sealer.seated(step, &key, (since, &mut self.unplaced))?;
         let moved = self
             .rooms
             .stand((store, step), seated, Some((&key, &secret)), covers)?;

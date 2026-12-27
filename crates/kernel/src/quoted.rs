@@ -83,7 +83,7 @@ impl Recorded {
     }
 }
 
-impl crate::Core {
+impl crate::open::Open {
     /// docs/spec/fields/sealed.yaml, Quoted
     pub(crate) fn quotes(&self, request: &CallRequest) -> bool {
         self.handlers

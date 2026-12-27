@@ -12,6 +12,7 @@ use value::Value;
 use crate::calls::{Calls, Gate, Tenure};
 use crate::outbox::Outbox;
 use crate::reads::Tally;
+use crate::sealer::Sealer;
 use crate::watches::Watches;
 
 pub(crate) use self::token::Subject;
@@ -23,8 +24,19 @@ pub(crate) struct Stage<'a> {
     pub(crate) operations: &'a mut Operations,
     pub(crate) calls: &'a mut Calls,
     pub(crate) outbox: &'a mut Outbox,
+    pub(crate) sealer: &'a mut Sealer,
     pub(crate) watches: &'a mut Watches,
     pub(crate) tally: &'a Tally,
+}
+
+impl Stage<'_> {
+    fn gate(&mut self, provider: u32, views: bool) {
+        self.watches.gate(
+            provider,
+            views,
+            (&mut *self.outbox, &mut *self.broken, &mut *self.sealer),
+        );
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -320,9 +332,7 @@ impl Identity {
             stage.outbox,
         );
         let views = gate == Gate::Admitted || self.guesses(provider, stage.calls);
-        stage
-            .watches
-            .gate(provider, views, (&mut *stage.outbox, &mut *stage.broken));
+        stage.gate(provider, views);
         self.claims.serve(provider, gate == Gate::Admitted);
     }
 
@@ -556,9 +566,7 @@ impl Identity {
         }
         if entry.state != State::Admitted {
             let views = self.guesses(provider, stage.calls);
-            stage
-                .watches
-                .gate(provider, views, (&mut *stage.outbox, &mut *stage.broken));
+            stage.gate(provider, views);
         } else if !entry.owns(&key, identity.as_ref()) {
             entry.state = State::Awaited;
             self.gate(provider, Gate::Awaited, stage);
@@ -599,9 +607,7 @@ impl Identity {
         } else if entry.hosted && deployed {
             entry.state = State::Awaited;
             let views = self.guesses(provider, stage.calls);
-            stage
-                .watches
-                .gate(provider, views, (&mut *stage.outbox, &mut *stage.broken));
+            stage.gate(provider, views);
         } else {
             entry.state = State::Offline;
             self.gate(provider, Gate::Offline, stage);
@@ -765,7 +771,7 @@ impl Identity {
         if standing.key != key {
             stage.watches.emptied(
                 (&standing.key, &key),
-                (&mut *stage.outbox, &mut *stage.broken),
+                (&mut *stage.outbox, &mut *stage.broken, &mut *stage.sealer),
             );
         }
         let moved = stage.calls.stood(
@@ -847,9 +853,7 @@ impl Identity {
                 self.gate(provider, Gate::Awaited, stage);
             } else {
                 let views = self.guesses(provider, stage.calls);
-                stage
-                    .watches
-                    .gate(provider, views, (&mut *stage.outbox, &mut *stage.broken));
+                stage.gate(provider, views);
             }
         }
     }

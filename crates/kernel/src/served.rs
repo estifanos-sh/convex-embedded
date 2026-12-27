@@ -5,9 +5,11 @@ use std::collections::VecDeque;
 use binding::{CoreEffect, Failure, PackFile};
 use remote::Lent;
 
+use crate::failed;
 use crate::handlers::{Root, refused};
 use crate::journal::Asker;
-use crate::{Core, Time, failed, operations};
+use crate::open::Open;
+use crate::turn::Turn;
 
 /// docs/spec/runtime/kernel.yaml, Installed
 const CHUNK: u32 = 64 * 1024;
@@ -43,16 +45,22 @@ impl Served {
     }
 }
 
-impl Core {
+impl Open {
     /// docs/spec/runtime/kernel.yaml, Installed
-    pub(crate) fn pack(&mut self, now: Time, call: Asker, root: Root, files: Vec<PackFile>) {
+    pub(crate) fn pack(
+        &mut self,
+        turn: &mut Turn<'_>,
+        call: Asker,
+        root: Root,
+        files: Vec<PackFile>,
+    ) {
         let path = std::path::Path::new(&root.manifest);
         let manifest = path
             .file_name()
             .map_or_else(String::new, |file| file.to_string_lossy().into_owned());
         let install = match pack::Install::open(path.parent().unwrap_or(path)) {
             Ok(install) => install,
-            Err(error) => return self.install_refused(now, call, &refused(&error)),
+            Err(error) => return self.install_refused(turn, call, &refused(&error)),
         };
         let (mut files, sections): (VecDeque<_>, VecDeque<_>) = files
             .into_iter()
@@ -67,7 +75,7 @@ impl Core {
             manifest: None,
             current: None,
         }));
-        self.pack_next(now);
+        self.pack_next(turn);
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed
@@ -93,12 +101,12 @@ impl Core {
     #[inline(never)]
     pub(crate) fn pack_fetched(
         &mut self,
-        now: Time,
+        turn: &mut Turn<'_>,
         op: u32,
         status: Option<u32>,
         failure: Option<&binding::HostFailure>,
     ) {
-        operations(&mut self.client).release(op);
+        self.client.operations_mut().release(op);
         let Some(served) = self.install.served_mut() else {
             return;
         };
@@ -116,12 +124,12 @@ impl Core {
             (None, _, failure, _) => Err(unfetched(&current.file.url, status, failure)),
         };
         match sealed {
-            Ok(()) => self.pack_next(now),
-            Err(error) => self.pack_end(Err(refused(&error)), now),
+            Ok(()) => self.pack_next(turn),
+            Err(error) => self.pack_end(turn, Err(refused(&error))),
         }
     }
 
-    fn pack_next(&mut self, now: Time) {
+    fn pack_next(&mut self, turn: &mut Turn<'_>) {
         let Some(served) = self.install.served_mut() else {
             return;
         };
@@ -129,22 +137,23 @@ impl Core {
             if let Some(manifest) = served.manifest.take()
                 && let Err(error) = served.install.seal(manifest)
             {
-                return self.pack_end(Err(refused(&error)), now);
+                return self.pack_end(turn, Err(refused(&error)));
             }
-            return self.pack_end(Ok(()), now);
+            return self.pack_end(turn, Ok(()));
         };
         let manifest = std::path::Path::new(&served.root.manifest)
             .file_name()
             .is_some_and(|name| *name == *file.file);
         let started = served.install.part(&file.file).and_then(|part| {
-            operations(&mut self.client)
+            self.client
+                .operations_mut()
                 .lend(Lent::Place)
                 .map(|op| (op, part))
                 .map_err(|error| pack::Error::Unwritten(error.to_string()))
         });
         match started {
             Ok((op, part)) => {
-                self.outbox.effect(&CoreEffect::Download {
+                turn.out.effect(&CoreEffect::Download {
                     op,
                     url: file.url.clone(),
                     chunk: CHUNK,
@@ -157,76 +166,82 @@ impl Core {
                     manifest: manifest.then(Vec::new),
                 });
             }
-            Err(error) => self.pack_end(Err(refused(&error)), now),
+            Err(error) => self.pack_end(turn, Err(refused(&error))),
         }
     }
 
-    /// docs/spec/runtime/pack/place.yaml, Kept, Pruned; docs/spec/runtime/kernel.yaml, Journaled
-    pub(crate) fn pack_prune(&mut self, root: &str, before: Option<&str>, recorded: Option<&[u8]>) {
-        let path = std::path::Path::new(root);
-        let (Some(dir), Some(current)) = (path.parent(), path.file_name().and_then(|f| f.to_str()))
-        else {
-            return;
-        };
-        let before = before
-            .map(std::path::Path::new)
-            .filter(|before| before.parent() == Some(dir))
-            .and_then(|before| before.file_name()?.to_str());
-        let previous = match (before, recorded) {
-            (Some(before), _) => Some(before.to_owned()),
-            (None, None) => None,
-            (None, Some(recorded)) => match std::str::from_utf8(recorded)
-                .ok()
-                .and_then(pack::Digest::decode)
-            {
-                Some(digest) => {
-                    let mut file = digest.hex();
-                    file.push_str(".manifest");
-                    Some(file)
-                }
-                None => return self.pack_unpruned(&unrecorded()),
-            },
-        };
-        let pruned = pack::Install::open(dir).and_then(|install| {
-            let kept = install.kept(current, previous.as_deref(), &runtime::ENGINE)?;
-            install.prune(&|file| kept.holds(file));
-            Ok(())
-        });
-        if let Err(error) = pruned {
-            self.pack_unpruned(&error);
-        }
-    }
-
-    /// docs/spec/runtime/pack/place.yaml, Pruned
-    fn pack_unpruned(&mut self, error: &pack::Error) {
-        self.outbox.effect(&CoreEffect::Trace {
-            span: "pack.prune".to_owned(),
-            failure: refused(error),
-        });
-    }
-
-    fn pack_end(&mut self, placed: Result<(), Failure>, now: Time) {
+    fn pack_end(&mut self, turn: &mut Turn<'_>, placed: Result<(), Failure>) {
         let Some(served) = self.install.unplace() else {
             return;
         };
         match placed {
-            Ok(()) => self.install(now, served.call, served.root),
-            Err(failure) => self.install_refused(now, served.call, &failure),
+            Ok(()) => self.install(turn, served.call, served.root),
+            Err(failure) => self.install_refused(turn, served.call, &failure),
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed
-    pub(crate) fn pack_close(&mut self) {
+    pub(crate) fn pack_close(&mut self, turn: &mut Turn<'_>) {
         if let Some(served) = self.install.unplace() {
             if let Some(op) = served.op() {
-                operations(&mut self.client).release(op);
+                self.client.operations_mut().release(op);
             }
             self.answer(
+                turn,
                 served.call,
                 failed(&Failure::from(storage::StorageError::Closed)),
             );
         }
     }
+}
+
+/// docs/spec/runtime/pack/place.yaml, Kept, Pruned; docs/spec/runtime/kernel.yaml, Journaled
+pub(crate) fn pack_prune(
+    turn: &mut Turn<'_>,
+    root: &str,
+    before: Option<&str>,
+    recorded: Option<&[u8]>,
+) {
+    let path = std::path::Path::new(root);
+    let (Some(dir), Some(current)) = (path.parent(), path.file_name().and_then(|f| f.to_str()))
+    else {
+        return;
+    };
+    let before = before
+        .map(std::path::Path::new)
+        .filter(|before| before.parent() == Some(dir))
+        .and_then(|before| before.file_name()?.to_str());
+    let previous = match (before, recorded) {
+        (Some(before), _) => Some(before.to_owned()),
+        (None, None) => None,
+        (None, Some(recorded)) => match std::str::from_utf8(recorded)
+            .ok()
+            .and_then(pack::Digest::decode)
+        {
+            Some(digest) => {
+                let mut file = digest.hex();
+                file.push_str(".manifest");
+                Some(file)
+            }
+            None => return pack_unpruned(turn, &unrecorded()),
+        },
+    };
+    let pruned = pack::Install::open(dir).and_then(|install| {
+        let kept = install.kept(current, previous.as_deref(), &runtime::ENGINE)?;
+        install.prune(&|file| kept.holds(file));
+        Ok(())
+    });
+    if let Err(error) = pruned {
+        pack_unpruned(turn, &error);
+    }
+}
+
+/// docs/spec/runtime/pack/place.yaml, Pruned
+fn pack_unpruned(turn: &mut Turn<'_>, error: &pack::Error) {
+    turn.out.effect(&CoreEffect::Trace {
+        span: "pack.prune".to_owned(),
+        failure: refused(error),
+    });
 }
 
 /// docs/spec/runtime/kernel.yaml, Installed

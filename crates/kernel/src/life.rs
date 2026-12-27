@@ -1,153 +1,164 @@
-//! docs/spec/runtime/kernel.yaml, Freed
+//! docs/spec/storage/lifecycle.yaml, Core, Stop; docs/spec/storage/end.md, Reopen
 
-use crate::handlers::Handlers;
-use remote::{Cause, Wake};
+use binding::CoreInput;
 use storage::StorageError;
-use value::{Mono, Time, Wall};
 
-use super::{ClientState, Core, Phase, scheduled};
+use crate::calls::Bound;
 
-impl Core {
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn stall(&self) -> Option<String> {
-        match &self.client {
-            ClientState::Active(client) => Some(client.stall()),
-            ClientState::Idle(_) => None,
+/// docs/spec/storage/lifecycle.yaml, Core
+#[derive(Default)]
+pub(crate) enum Life {
+    #[default]
+    Open,
+    Halted {
+        stop: Stop,
+        held: Held,
+    },
+    Fenced {
+        stop: Stop,
+        held: Held,
+    },
+    Closed {
+        stop: Stop,
+    },
+}
+
+/// docs/spec/storage/lifecycle.yaml, Stop
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stop {
+    Close { ended: bool },
+    Reopen { emptied: bool },
+}
+
+/// docs/spec/runtime/kernel.yaml, Loaded, Reopened; docs/spec/storage/outbox.md, Parked
+#[derive(Default)]
+pub(crate) struct Held {
+    pub(crate) inputs: Vec<CoreInput<'static>>,
+    pub(crate) reloaded: Vec<Bound>,
+    pub(crate) deferred: Vec<Bound>,
+}
+
+impl Stop {
+    const fn closed(self) -> Self {
+        match self {
+            Self::Close { ended } => Self::Close { ended },
+            Self::Reopen { .. } => Self::Close { ended: true },
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Freed; docs/spec/storage/owner.yaml, Suspended
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn suspend(&mut self) -> Result<(), StorageError> {
-        self.edge()?;
-        self.store.suspend()?;
-        self.store.uncache();
-        self.release_pages();
-        Ok(())
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Freed; docs/spec/storage/end.md, Reopen
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn resume(&mut self) -> Result<(), StorageError> {
-        self.store.resume()?;
-        self.notice();
-        if let ClientState::Active(client) = &mut self.client {
-            client.resumed();
+    const fn ended(self) -> bool {
+        match self {
+            Self::Close { ended } => ended,
+            Self::Reopen { .. } => true,
         }
-        Ok(())
     }
+}
 
-    /// docs/spec/queries/watches.yaml, Connected
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub fn connected(&self) -> bool {
-        self.replication.online()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Freed
-    #[cfg(feature = "counters")]
-    pub fn crash(&self) {
-        drop(self.store.panicked(&"the reopen gate ended the instance"));
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Freed
-    #[cfg(feature = "counters")]
-    pub fn corrupted(&self) {
-        self.store.corrupted();
-    }
-
-    /// docs/spec/storage/outbox.md, Rot
-    #[cfg(feature = "counters")]
-    pub fn rotted(&self) -> Result<bool, StorageError> {
-        self.store.rotted()
-    }
-
-    /// docs/spec/storage/outbox.md, Live
-    #[cfg(feature = "counters")]
-    pub fn live(&self) -> Result<usize, StorageError> {
-        self.store.live()
-    }
-
-    /// docs/spec/storage/outbox.md, Recovery
-    #[cfg(feature = "counters")]
-    pub fn unlaid(&self) -> Result<(), StorageError> {
-        self.store.unlaid()
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Freed
-    #[cfg(feature = "counters")]
-    pub fn unsynced(&self) {
-        self.store.unsynced();
-    }
-
-    /// docs/spec/storage/end.md, Sync
-    #[cfg(feature = "counters")]
-    pub fn fail_sync(&self, fault: storage::outbox::Fault) {
-        self.store.fail_sync(fault);
-    }
-
-    /// docs/spec/storage/end.md, Sync
-    #[cfg(feature = "counters")]
-    pub fn fault(&self) -> storage::outbox::Fault {
-        self.store.fault()
-    }
-
-    /// docs/spec/storage/end.md, Unwind
-    #[cfg(feature = "counters")]
-    pub const fn panic_next(&mut self) {
-        self.panics = true;
-    }
-
-    /// docs/spec/storage/end.md, Unwind
-    #[cfg(feature = "counters")]
-    pub(super) fn panicked(&mut self) {
-        assert!(
-            !std::mem::take(&mut self.panics),
-            "the bench's panic outside a store job"
-        );
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Freed
-    pub fn close(&mut self, now: Time) -> Result<(), StorageError> {
-        self.store.clock().write(now);
-        if !matches!(self.phase, Phase::Closed(_)) {
-            self.closes();
-        }
-        self.client = ClientState::default();
-        self.refuse_calls(now);
-        self.send_hosted(now);
-        self.fence();
-        while matches!(self.phase, Phase::Fenced(_)) {
-            self.advance(now);
-        }
-        match self.store.close() {
-            Err(StorageError::Ended) => Ok(()),
-            closed => closed,
+impl Life {
+    pub(crate) fn ends(&mut self, emptied: bool) {
+        if matches!(self, Self::Open) {
+            *self = Self::Halted {
+                stop: Stop::Reopen { emptied },
+                held: Held::default(),
+            };
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Woken
-    pub(super) fn wake(&mut self, now: Time) -> Option<Wake> {
-        let scheduled = [
-            self.schedule.wake(now, &self.store, &mut self.broken),
-            self.handlers.as_ref().and_then(Handlers::wake),
-        ]
-        .into_iter()
-        .flatten()
-        .reduce(Wall::min)
-        .map(|at| at.on(now))
-        .into_iter()
-        .chain(self.peers.wake())
-        .reduce(Mono::min)
-        .map(scheduled);
-        let replication = match &self.client {
-            ClientState::Active(client) => client.wake(),
-            ClientState::Idle(_) => self.resumes().map(|at| Wake {
-                at,
-                cause: Cause::Reconnect,
-            }),
+    pub(crate) fn closes(&mut self) {
+        match self {
+            Self::Open => {
+                *self = Self::Halted {
+                    stop: Stop::Close { ended: false },
+                    held: Held::default(),
+                };
+            }
+            Self::Halted { stop, .. } | Self::Fenced { stop, .. } => *stop = stop.closed(),
+            Self::Closed { .. } => {}
+        }
+    }
+
+    pub(crate) fn drained(&mut self) {
+        *self = match std::mem::take(self) {
+            Self::Halted { stop, held } => Self::Fenced { stop, held },
+            life @ (Self::Open | Self::Fenced { .. } | Self::Closed { .. }) => life,
         };
-        Wake::min(scheduled, replication)
+    }
+
+    pub(crate) fn stepped(&mut self) -> Option<(Stop, Held)> {
+        match std::mem::take(self) {
+            Self::Fenced { stop, held } => {
+                *self = Self::Closed { stop };
+                Some((stop, held))
+            }
+            life @ (Self::Open | Self::Halted { .. } | Self::Closed { .. }) => {
+                *self = life;
+                None
+            }
+        }
+    }
+
+    pub(crate) const fn stop(&self) -> Option<Stop> {
+        match self {
+            Self::Open => None,
+            Self::Halted { stop, .. } | Self::Fenced { stop, .. } | Self::Closed { stop } => {
+                Some(*stop)
+            }
+        }
+    }
+
+    pub(crate) const fn held(&mut self) -> Option<&mut Held> {
+        match self {
+            Self::Halted { held, .. } | Self::Fenced { held, .. } => Some(held),
+            Self::Open | Self::Closed { .. } => None,
+        }
+    }
+
+    pub(crate) const fn is_open(&self) -> bool {
+        matches!(self, Self::Open)
+    }
+
+    pub(crate) const fn ending(&self) -> bool {
+        match self.stop() {
+            Some(stop) => stop.ended(),
+            None => false,
+        }
+    }
+
+    pub(crate) const fn reopening(&self) -> bool {
+        matches!(
+            self,
+            Self::Halted {
+                stop: Stop::Reopen { .. },
+                ..
+            } | Self::Fenced {
+                stop: Stop::Reopen { .. },
+                ..
+            }
+        )
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Epoch
+    pub(crate) const fn carrying(&self) -> bool {
+        matches!(
+            self,
+            Self::Halted {
+                stop: Stop::Reopen { emptied: true },
+                ..
+            } | Self::Fenced {
+                stop: Stop::Reopen { emptied: true },
+                ..
+            }
+        )
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Stopped
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(crate) const fn refused(&self) -> StorageError {
+        match self.stop() {
+            Some(Stop::Close { .. }) => StorageError::Closed,
+            Some(Stop::Reopen { .. }) | None => StorageError::Ended,
+        }
     }
 }

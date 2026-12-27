@@ -20,6 +20,7 @@ use crate::broken::Broken;
 use crate::calls::CallId;
 use crate::hosted::Asked;
 use crate::outbox::{On, Outbox};
+use crate::sealer::Sealer;
 use crate::watches::Watches;
 
 /// docs/spec/runtime/kernel.yaml, Driven
@@ -65,6 +66,45 @@ impl Caller {
                     .map(Self::Lookup)
             }
             (Err(_), _) => None,
+        }
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Driven
+#[expect(
+    clippy::large_enum_variant,
+    reason = "docs/spec/runtime/kernel.yaml, Driven"
+)]
+pub(crate) enum ClientState {
+    Idle(Operations),
+    Active(Client),
+}
+
+impl Default for ClientState {
+    fn default() -> Self {
+        Self::Idle(Operations::default())
+    }
+}
+
+impl ClientState {
+    pub(crate) const fn active(&self) -> Option<&Client> {
+        match self {
+            Self::Idle(_) => None,
+            Self::Active(client) => Some(client),
+        }
+    }
+
+    pub(crate) const fn operations(&self) -> &Operations {
+        match self {
+            Self::Idle(operations) => operations,
+            Self::Active(client) => client.operations(),
+        }
+    }
+
+    pub(crate) const fn operations_mut(&mut self) -> &mut Operations {
+        match self {
+            Self::Idle(operations) => operations,
+            Self::Active(client) => client.operations_mut(),
         }
     }
 }
@@ -257,7 +297,13 @@ impl Client {
         &mut self,
         now: Time,
         moved: remote::link::room::Moved,
-        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+        (store, outbox, watches, broken, sealer): (
+            &EmbeddedStore,
+            &mut Outbox,
+            &mut Watches,
+            &mut Broken,
+            &mut Sealer,
+        ),
     ) {
         watches.placed(&moved.rows);
         let released = self.driver.waited(watches.turn(now));
@@ -272,7 +318,7 @@ impl Client {
         self.driver.placed(watches.turn(now), moved.placed);
         self.driver.left(watches.turn(now), moved.left);
         for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken, sealer);
         }
     }
 
@@ -286,11 +332,17 @@ impl Client {
         &mut self,
         now: Time,
         barrier: Option<i64>,
-        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+        (store, outbox, watches, broken, sealer): (
+            &EmbeddedStore,
+            &mut Outbox,
+            &mut Watches,
+            &mut Broken,
+            &mut Sealer,
+        ),
     ) {
         self.driver.bar(watches.turn(now), barrier);
         for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken, sealer);
         }
     }
 
@@ -299,11 +351,17 @@ impl Client {
         &mut self,
         now: Time,
         (below, asked): (Option<u64>, Option<u64>),
-        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+        (store, outbox, watches, broken, sealer): (
+            &EmbeddedStore,
+            &mut Outbox,
+            &mut Watches,
+            &mut Broken,
+            &mut Sealer,
+        ),
     ) {
         self.driver.share(watches.turn(now), below, asked);
         for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken, sealer);
         }
     }
 
@@ -316,17 +374,23 @@ impl Client {
     pub(crate) fn keyrings(
         &mut self,
         now: Time,
-        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+        (store, outbox, watches, broken, sealer): (
+            &EmbeddedStore,
+            &mut Outbox,
+            &mut Watches,
+            &mut Broken,
+            &mut Sealer,
+        ),
     ) {
         if self.ended() {
             return;
         }
-        if let Some((reads, appends, reloaded)) = outbox.sealer.asks(store, broken) {
+        if let Some((reads, appends, reloaded)) = sealer.asks(store, broken) {
             self.driver
                 .keyrings(watches.turn(now), reads, appends, reloaded);
         }
         for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken, sealer);
         }
     }
 
@@ -339,11 +403,17 @@ impl Client {
         &mut self,
         now: Time,
         records: Vec<remote::Carry>,
-        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+        (store, outbox, watches, broken, sealer): (
+            &EmbeddedStore,
+            &mut Outbox,
+            &mut Watches,
+            &mut Broken,
+            &mut Sealer,
+        ),
     ) {
         self.driver.carry(watches.turn(now), records);
         for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken, sealer);
         }
     }
 
@@ -357,11 +427,17 @@ impl Client {
         &mut self,
         now: Time,
         declined: bool,
-        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+        (store, outbox, watches, broken, sealer): (
+            &EmbeddedStore,
+            &mut Outbox,
+            &mut Watches,
+            &mut Broken,
+            &mut Sealer,
+        ),
     ) {
         self.driver.answered_told(watches.turn(now), declined);
         for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken, sealer);
         }
     }
 
@@ -375,11 +451,17 @@ impl Client {
         &mut self,
         now: Time,
         mutation_id: &str,
-        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+        (store, outbox, watches, broken, sealer): (
+            &EmbeddedStore,
+            &mut Outbox,
+            &mut Watches,
+            &mut Broken,
+            &mut Sealer,
+        ),
     ) {
         self.driver.resealed(watches.turn(now), mutation_id);
         for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken, sealer);
         }
     }
 
@@ -748,7 +830,13 @@ impl Client {
     pub(crate) fn run(
         &mut self,
         now: Time,
-        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+        (store, outbox, watches, broken, sealer): (
+            &EmbeddedStore,
+            &mut Outbox,
+            &mut Watches,
+            &mut Broken,
+            &mut Sealer,
+        ),
         brought: Vec<Arrived<'_>>,
     ) {
         let mut frames = VecDeque::from(brought);
@@ -775,13 +863,10 @@ impl Client {
                         socket,
                         text: &text,
                     },
-                    store,
-                    outbox,
-                    watches,
-                    broken,
+                    (store, outbox, watches, broken, sealer),
                 );
             } else if let Some((_, input)) = self.waiting.pop_front() {
-                self.input(now, input, store, outbox, watches, broken);
+                self.input(now, input, (store, outbox, watches, broken, sealer));
             } else {
                 break;
             }
@@ -794,7 +879,7 @@ impl Client {
         self.driver.queued(now, held);
         self.guarded(watches.turn(now), RemoteDriver::due);
         for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken, sealer);
         }
     }
 
@@ -803,10 +888,13 @@ impl Client {
         &mut self,
         now: Time,
         input: Input<'_>,
-        store: &EmbeddedStore,
-        outbox: &mut Outbox,
-        watches: &mut Watches,
-        broken: &mut Broken,
+        (store, outbox, watches, broken, sealer): (
+            &EmbeddedStore,
+            &mut Outbox,
+            &mut Watches,
+            &mut Broken,
+            &mut Sealer,
+        ),
     ) {
         // docs/spec/runtime/kernel.yaml, Driven
         let input = match input {
@@ -826,6 +914,7 @@ impl Client {
                     outbox,
                     watches,
                     broken,
+                    sealer,
                 );
                 return;
             }
@@ -841,7 +930,7 @@ impl Client {
         }
         self.guarded(watches.turn(now), |driver, turn| driver.input(turn, input));
         for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken, sealer);
         }
     }
 
@@ -911,6 +1000,7 @@ impl Client {
         outbox: &mut Outbox,
         watches: &mut Watches,
         broken: &mut Broken,
+        sealer: &mut Sealer,
     ) {
         let effect = match effect {
             Effect::Connect {
@@ -954,7 +1044,7 @@ impl Client {
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
             Effect::Cancel { op } => CoreEffect::Cancel { op },
             Effect::Results(results) => {
-                return self.results(results, (store, broken), outbox, watches);
+                return self.results(results, (store, broken, sealer), outbox, watches);
             }
             Effect::Refused => {
                 self.report.refused = self.provider;
@@ -964,7 +1054,7 @@ impl Client {
             Effect::Landed(mut landed) => {
                 self.roomed.append(&mut landed.units);
                 self.landed = true;
-                watches.landed(&landed, (outbox, broken));
+                watches.landed(&landed, (outbox, broken, sealer));
                 return;
             }
             Effect::Tick(tick) => {
@@ -979,7 +1069,7 @@ impl Client {
             }
             Effect::Answer { call, answer } => {
                 let call = match Caller::decode(call) {
-                    None => return self.unaddressable(store, outbox, watches, broken),
+                    None => return self.unaddressable(store, outbox, watches, broken, sealer),
                     Some(Caller::Nobody) => return,
                     Some(Caller::Identity) => {
                         let Some(answer) = Read::decode(answer) else {
@@ -1003,7 +1093,7 @@ impl Client {
                     return self.mutated(
                         asked,
                         answer,
-                        (store, broken),
+                        (store, broken, sealer),
                         outbox,
                         watches.sequence(),
                     );
@@ -1017,7 +1107,7 @@ impl Client {
                     }
                     (_, answer) => answered(answer),
                 };
-                outbox.settle((store, broken), call, answer);
+                outbox.settle((store, broken, sealer), call, answer);
                 return;
             }
             Effect::Ended(ended) => {
@@ -1046,7 +1136,7 @@ impl Client {
     fn results(
         &self,
         results: Vec<(u64, Arc<remote::sync::FunctionResult>)>,
-        (store, broken): (&EmbeddedStore, &mut Broken),
+        (store, broken, sealer): (&EmbeddedStore, &mut Broken, &mut Sealer),
         outbox: &mut Outbox,
         watches: &Watches,
     ) {
@@ -1059,7 +1149,7 @@ impl Client {
                 continue;
             };
             let answer = crate::hosted::answered(path, &result);
-            outbox.publish((store, &mut *broken), watch, at, Some(answer));
+            outbox.publish((store, &mut *broken, &mut *sealer), watch, at, Some(answer));
         }
     }
 
@@ -1068,7 +1158,7 @@ impl Client {
         &mut self,
         asked: Asked,
         answer: Result<Answered, RemoteError>,
-        (store, broken): (&EmbeddedStore, &mut Broken),
+        (store, broken, sealer): (&EmbeddedStore, &mut Broken, &mut Sealer),
         outbox: &mut Outbox,
         at: u64,
     ) {
@@ -1083,7 +1173,7 @@ impl Client {
                             value: value.encode(),
                         };
                         self.kept(&asked, &answer);
-                        outbox.settle_at((store, broken), call, answer, at, On::Deployment);
+                        outbox.settle_at((store, broken, sealer), call, answer, at, On::Deployment);
                     }
                     // docs/spec/storage/outbox.md, Twice
                     Some(Forwarded::Refused {
@@ -1096,7 +1186,7 @@ impl Client {
                         if let Some(barred) = barred {
                             outbox.barred(call, barred);
                         }
-                        outbox.settle((store, broken), call, answer);
+                        outbox.settle((store, broken, sealer), call, answer);
                     }
                     // docs/spec/storage/outbox.md, Late
                     Some(Forwarded::Reclaimed) => {
@@ -1107,14 +1197,18 @@ impl Client {
                         };
                         let answer = CoreAnswer::Threw { failure };
                         self.kept(&asked, &answer);
-                        outbox.settle((store, broken), call, answer);
+                        outbox.settle((store, broken, sealer), call, answer);
                     }
                     None => {
                         let failure = Failure::coded(
                             "EMBEDDED_INVARIANT",
                             "the deployment answered a forwarded call with no forwarded answer",
                         );
-                        outbox.settle((store, broken), call, CoreAnswer::Failed { failure });
+                        outbox.settle(
+                            (store, broken, sealer),
+                            call,
+                            CoreAnswer::Failed { failure },
+                        );
                     }
                 }
             }
@@ -1124,7 +1218,7 @@ impl Client {
             ))) if asked.forwards() && limited(&error.data) => {
                 if self.state.closed() {
                     let answer = crate::hosted::unanswered(true, storage::StorageError::Closed);
-                    outbox.settle((store, broken), call, answer);
+                    outbox.settle((store, broken, sealer), call, answer);
                 } else {
                     let refusal = remote::Refusal::Limit;
                     self.report.unsent.push(asked.refusing(refusal));
@@ -1132,14 +1226,14 @@ impl Client {
             }
             Ok(Answered::Unanswered { sent, .. }) if self.state.closed() => {
                 let answer = crate::hosted::unanswered(sent, storage::StorageError::Closed);
-                outbox.settle((store, broken), call, answer);
+                outbox.settle((store, broken, sealer), call, answer);
             }
             Ok(Answered::Unanswered { request, sent }) => {
                 self.report.unsent.push(asked.numbered(request, sent));
             }
             Ok(Answered::Unbound) if self.state.closed() => {
                 let answer = crate::hosted::answer(asked.path(), Err(RemoteError::Closed), true);
-                outbox.settle((store, broken), call, answer);
+                outbox.settle((store, broken, sealer), call, answer);
             }
             // docs/spec/sync/auth/switch.yaml, PartitionedLane
             Ok(Answered::Unbound) => self.report.unsent.push(asked.unnumbered()),
@@ -1147,9 +1241,9 @@ impl Client {
                 let answer = crate::hosted::answer(asked.path(), Ok(end), true);
                 self.kept(&asked, &answer);
                 if matches!(answer, CoreAnswer::Returned { .. }) {
-                    outbox.settle_at((store, broken), call, answer, at, On::Deployment);
+                    outbox.settle_at((store, broken, sealer), call, answer, at, On::Deployment);
                 } else {
-                    outbox.settle((store, broken), call, answer);
+                    outbox.settle((store, broken, sealer), call, answer);
                 }
             }
             Err(RemoteError::Closed | RemoteError::Exited(_)) if !self.state.closed() => {
@@ -1157,9 +1251,9 @@ impl Client {
             }
             Err(error) => {
                 let answer = crate::hosted::answer(asked.path(), Err(error), self.state.closed());
-                outbox.settle((store, broken), call, answer);
+                outbox.settle((store, broken, sealer), call, answer);
             }
-            Ok(answer) => outbox.settle((store, broken), call, answered(Ok(answer))),
+            Ok(answer) => outbox.settle((store, broken, sealer), call, answered(Ok(answer))),
         }
     }
 
@@ -1184,6 +1278,7 @@ impl Client {
         outbox: &mut Outbox,
         watches: &mut Watches,
         broken: &mut Broken,
+        sealer: &mut Sealer,
     ) {
         self.driver.panicked(RemoteExit {
             code: "EMBEDDED_INVARIANT",
@@ -1191,7 +1286,7 @@ impl Client {
             ending: remote::Halt::Terminal,
         });
         for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken, sealer);
         }
     }
 }

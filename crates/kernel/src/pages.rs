@@ -16,7 +16,7 @@ impl Pages {
     }
 }
 
-impl crate::Core {
+impl crate::open::Open {
     /// docs/spec/search/vector.yaml, Pressure
     pub(crate) fn pressed(&self) {
         self.store.pressed();

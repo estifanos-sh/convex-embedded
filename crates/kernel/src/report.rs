@@ -5,6 +5,7 @@ use storage::StorageError;
 
 use crate::outbox::Outbox;
 use crate::peers::Peers;
+use crate::sealer::Sealer;
 
 /// docs/spec/runtime/kernel.yaml, Reported, Boxed
 #[derive(Default)]
@@ -63,7 +64,7 @@ impl Reports {
         &mut self,
         store: &storage::Step<'_>,
         peers: &mut Peers,
-        outbox: &mut Outbox,
+        (outbox, sealer): (&mut Outbox, &mut Sealer),
     ) -> Result<(), StorageError> {
         if self.peers.on()
             && let Some(report) = peers.report(store, self.peers.sent())?
@@ -78,7 +79,7 @@ impl Reports {
             outbox.effect(&CoreEffect::Peers { report });
         }
         if self.keys.on() {
-            let report = outbox.sealer.report(store.embedded());
+            let report = sealer.report(store.embedded());
             if self.keys.sent().is_none_or(|sent| *sent != report) {
                 self.keys.send(report.clone());
                 outbox.effect(&CoreEffect::Keys { report });

@@ -1,25 +1,143 @@
 //! docs/spec/runtime/kernel.yaml, Gauged
 
-use super::{ClientState, Core};
+#[cfg(feature = "counters")]
+use storage::StorageError;
+
+use crate::Core;
+use crate::client::ClientState;
+#[cfg(feature = "counters")]
+use crate::open::Open;
+
+/// docs/spec/runtime/kernel.yaml, Gauged
+#[cfg(feature = "counters")]
+#[derive(Default)]
+pub(crate) struct Counters {
+    /// docs/spec/storage/outbox.md, Crossed
+    pub(crate) empties: u64,
+    /// docs/spec/mutations/online.yaml, Crossed
+    pub(crate) replaced: Vec<(crate::calls::CallId, Option<String>)>,
+    /// docs/spec/storage/outbox.md, Reconcile
+    pub(crate) replays: Vec<String>,
+    panics: bool,
+    pub(crate) unstood: u64,
+    /// docs/spec/storage/outbox.md, Parked
+    pub(crate) handed: Vec<(String, String)>,
+}
+
+#[cfg(feature = "counters")]
+impl Counters {
+    /// docs/spec/runtime/kernel.yaml, Reopened
+    pub(crate) fn follow(&mut self, ended: &mut Self, emptied: bool) {
+        self.empties = ended.empties + u64::from(emptied);
+        self.replaced = std::mem::take(&mut ended.replaced);
+        self.replays = std::mem::take(&mut ended.replays);
+    }
+
+    /// docs/spec/storage/end.md, Unwind
+    pub(crate) fn panicked(&mut self) {
+        assert!(
+            !std::mem::take(&mut self.panics),
+            "the bench's panic outside a store job"
+        );
+    }
+}
+
+#[cfg(feature = "counters")]
+impl Open {
+    /// docs/spec/sync/sealer.yaml, Needed
+    pub(crate) fn stood(&mut self) {
+        if self.sealer.online() != self.reaches() {
+            self.counters.unstood += 1;
+        }
+    }
+}
 
 impl Core {
-    /// docs/spec/sync/sealer.yaml, Needed
     #[cfg(feature = "counters")]
-    pub(super) fn stood(&mut self) {
-        if self.outbox.sealer.online() != self.reaches() {
-            self.unstood += 1;
+    #[must_use]
+    pub fn stall(&self) -> Option<String> {
+        match &self.open.client {
+            ClientState::Active(client) => Some(client.stall()),
+            ClientState::Idle(_) => None,
         }
+    }
+
+    /// docs/spec/queries/watches.yaml, Connected
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn connected(&self) -> bool {
+        self.open.replication.online()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Freed
+    #[cfg(feature = "counters")]
+    pub fn crash(&self) {
+        drop(
+            self.open
+                .store
+                .panicked(&"the reopen gate ended the instance"),
+        );
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Freed
+    #[cfg(feature = "counters")]
+    pub fn corrupted(&self) {
+        self.open.store.corrupted();
+    }
+
+    /// docs/spec/storage/outbox.md, Rot
+    #[cfg(feature = "counters")]
+    pub fn rotted(&self) -> Result<bool, StorageError> {
+        self.open.store.rotted()
+    }
+
+    /// docs/spec/storage/outbox.md, Live
+    #[cfg(feature = "counters")]
+    pub fn live(&self) -> Result<usize, StorageError> {
+        self.open.store.live()
+    }
+
+    /// docs/spec/storage/outbox.md, Recovery
+    #[cfg(feature = "counters")]
+    pub fn unlaid(&self) -> Result<(), StorageError> {
+        self.open.store.unlaid()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Freed
+    #[cfg(feature = "counters")]
+    pub fn unsynced(&self) {
+        self.open.store.unsynced();
+    }
+
+    /// docs/spec/storage/end.md, Sync
+    #[cfg(feature = "counters")]
+    pub fn fail_sync(&self, fault: storage::outbox::Fault) {
+        self.open.store.fail_sync(fault);
+    }
+
+    /// docs/spec/storage/end.md, Sync
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn fault(&self) -> storage::outbox::Fault {
+        self.open.store.fault()
+    }
+
+    /// docs/spec/storage/end.md, Unwind
+    #[cfg(feature = "counters")]
+    pub const fn panic_next(&mut self) {
+        self.open.counters.panics = true;
     }
 
     #[must_use]
     pub fn reading(&self) -> bool {
-        matches!(&self.client, ClientState::Active(client) if !client.ended())
+        matches!(&self.open.client, ClientState::Active(client) if !client.ended())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/ids.yaml, Prefix
     #[cfg(feature = "counters")]
     pub fn forge(&mut self, of: &str) {
-        if let (Some(handlers), Some(minted)) = (&mut self.handlers, value::Minted::decode(of)) {
+        if let (Some(handlers), Some(minted)) = (&mut self.open.handlers, value::Minted::decode(of))
+        {
             let mut prefix = [0u8; 8];
             prefix.copy_from_slice(&minted.bits[..8]);
             handlers.forge(prefix);
@@ -29,13 +147,13 @@ impl Core {
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/ids.yaml, Owner
     #[cfg(feature = "counters")]
     pub const fn miswrite(&mut self) {
-        self.peers.rooms.miswritten = Some([0x5a; 32]);
+        self.open.peers.rooms.miswritten = Some([0x5a; 32]);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Taken
     #[cfg(feature = "counters")]
     pub fn remint(&mut self) {
-        if let ClientState::Active(client) = &mut self.client {
+        if let ClientState::Active(client) = &mut self.open.client {
             client.remint();
         }
     }
@@ -45,7 +163,7 @@ impl Core {
     #[cfg(feature = "counters")]
     pub fn smuggle(&mut self, id: [u8; 16]) {
         if let (Some(handlers), ClientState::Active(client)) =
-            (&mut self.handlers, &mut self.client)
+            (&mut self.open.handlers, &mut self.open.client)
         {
             handlers.forge(client.smuggle(id));
         }
@@ -54,20 +172,20 @@ impl Core {
     /// docs/spec/storage/maintenance.md, Called, Unit
     #[cfg(feature = "counters")]
     pub fn store_unpaid(&self) -> Result<bool, storage::StorageError> {
-        self.store.maintenance().unpaid()
+        self.open.store.maintenance().unpaid()
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     pub fn outbox_anatomy(&self) -> Result<storage::outbox::Anatomy, storage::StorageError> {
-        self.store.maintenance().outbox_anatomy()
+        self.open.store.maintenance().outbox_anatomy()
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Unpushed
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn store_partition(&self) -> String {
-        self.store.standing().key()
+        self.open.store.standing().key()
     }
 
     /// docs/spec/storage/outbox.md, Live, Renames
@@ -76,27 +194,28 @@ impl Core {
         &self,
         visit: &mut dyn FnMut(storage::outbox::Queued),
     ) -> Result<(), storage::StorageError> {
-        self.store.maintenance().outbox_calls(visit)
+        self.open.store.maintenance().outbox_calls(visit)
     }
 
     /// docs/spec/storage/outbox.md, Live
     #[cfg(feature = "counters")]
     pub fn outbox_watch(&self) {
-        self.store.maintenance().outbox_watch();
+        self.open.store.maintenance().outbox_watch();
     }
 
     /// docs/spec/storage/outbox.md, Live
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn outbox_drained(&self) -> Option<storage::outbox::Changed> {
-        self.store.maintenance().outbox_drained()
+        self.open.store.maintenance().outbox_drained()
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn named_accounts(&self) -> Vec<(String, String)> {
-        self.identity
+        self.open
+            .identity
             .named()
             .into_iter()
             .map(|(_, subject)| subject.record())
@@ -106,16 +225,16 @@ impl Core {
     /// docs/spec/storage/outbox.md, Parked
     #[cfg(feature = "counters")]
     pub fn handed(&mut self) -> Vec<(String, String)> {
-        std::mem::take(&mut self.handed)
+        std::mem::take(&mut self.open.counters.handed)
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn waits_on(&self, mutation: &str) -> Option<crate::calls::Blocker> {
-        self.calls.waits_on(
-            &|call| self.outbox.waited(call) == Some(mutation),
-            self.slot.unanswered(&self.store),
+        self.open.calls.waits_on(
+            &|call| self.host.out.waited(call) == Some(mutation),
+            self.open.slot.unanswered(&self.open.store),
         )
     }
 
@@ -125,13 +244,13 @@ impl Core {
         &self,
         id: &str,
     ) -> Result<Option<storage::outbox::Queued>, storage::StorageError> {
-        self.store.maintenance().outbox_call(id)
+        self.open.store.maintenance().outbox_call(id)
     }
 
     /// docs/spec/mutations/revisions.yaml, Refused
     #[cfg(feature = "counters")]
     pub fn refused_all(&self) -> Result<Vec<value::Value>, storage::StorageError> {
-        self.store.maintenance().refused_all()
+        self.open.store.maintenance().refused_all()
     }
 
     /// docs/spec/mutations/revisions.yaml, Called
@@ -141,9 +260,10 @@ impl Core {
         mutation_id: &str,
         path: &str,
     ) -> Result<Option<value::Value>, storage::StorageError> {
-        self.store
+        self.open
+            .store
             .maintenance()
-            .called_in(self.identity.signed_out(), mutation_id, path)
+            .called_in(self.open.identity.signed_out(), mutation_id, path)
     }
 
     /// docs/spec/mutations/revisions.yaml, Called
@@ -154,7 +274,8 @@ impl Core {
         mutation_id: &str,
         path: &str,
     ) -> Result<Option<value::Value>, storage::StorageError> {
-        self.store
+        self.open
+            .store
             .maintenance()
             .called_in(partition, mutation_id, path)
     }
@@ -163,14 +284,15 @@ impl Core {
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn durable_of(&self, call: u32) -> Option<&str> {
-        self.outbox.durable_of(crate::calls::CallId::Made(call))
+        self.host.out.durable_of(crate::calls::CallId::Made(call))
     }
 
     /// docs/spec/runtime/kernel.yaml, Released, Gated
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn held_answers(&self) -> std::collections::BTreeSet<u32> {
-        self.outbox
+        self.host
+            .out
             .held_calls()
             .filter_map(|call| match call {
                 crate::calls::CallId::Made(call) => Some(call),
@@ -183,20 +305,20 @@ impl Core {
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn watch_shown_refiled(&self) -> u64 {
-        self.watches.shown_refiled()
+        self.open.watches.shown_refiled()
     }
 
     /// docs/spec/storage/outbox.md, Crossed
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn empties(&self) -> u64 {
-        self.empties
+        self.open.counters.empties
     }
 
     /// docs/spec/mutations/online.yaml, Crossed
     #[cfg(feature = "counters")]
     pub fn replaced(&mut self) -> Vec<(Option<u32>, Option<String>)> {
-        std::mem::take(&mut self.replaced)
+        std::mem::take(&mut self.open.counters.replaced)
             .into_iter()
             .map(|(call, durable)| match call {
                 crate::calls::CallId::Made(call) => (Some(call), durable),
@@ -205,25 +327,18 @@ impl Core {
             .collect()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Reopened
-    #[cfg(feature = "counters")]
-    pub(crate) fn counted(&mut self, ended: &mut Self, emptied: bool) {
-        self.empties = ended.empties + u64::from(emptied);
-        self.replaced = std::mem::take(&mut ended.replaced);
-        self.replays = std::mem::take(&mut ended.replays);
-    }
-
     /// docs/spec/storage/outbox.md, Reconcile
     #[cfg(feature = "counters")]
     pub fn replays(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.replays)
+        std::mem::take(&mut self.open.counters.replays)
     }
 
     /// docs/spec/mutations/online.yaml, Crossed; docs/spec/fields/sealed.yaml, Unkeyed
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn seals(&self, name: &str, args: &[u8]) -> bool {
-        self.handlers
+        self.open
+            .handlers
             .as_ref()
             .is_some_and(|handlers| handlers.seals(name, args))
     }
@@ -232,15 +347,15 @@ impl Core {
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn ungranted(&self) -> u64 {
-        self.calls.ungranted()
+        self.open.calls.ungranted()
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn named(&self) -> (u64, u64) {
-        let (names, misnamed) = self.watches.printed();
-        match &self.client {
+        let (names, misnamed) = self.open.watches.printed();
+        match &self.open.client {
             ClientState::Active(_) => (0, misnamed),
             ClientState::Idle(_) => (names, misnamed),
         }

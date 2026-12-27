@@ -4,6 +4,7 @@ use super::{
     BTreeMap, BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, Scope,
     Seat, StorageError, Stream, Value, Writer, filed, frames,
 };
+use crate::sealer::Sealer;
 
 /// docs/spec/sync/peers.yaml, Landed
 type Landed<'a> = (&'a str, &'a str, &'a [remote::link::room::Unit]);
@@ -396,8 +397,9 @@ impl Rooms {
         store: &storage::Step<'_>,
         endpoint: Reach<'_>,
         outbox: &mut Outbox,
+        sealer: &mut Sealer,
     ) -> Result<Moved, StorageError> {
-        self.tell(store, outbox)?;
+        self.tell(store, sealer)?;
         if matches!(endpoint, Reach::Open(_)) && std::mem::take(&mut self.redial) {
             for room in self.held.lend_all().map(|(_, room)| room) {
                 room.stream.dial();
@@ -453,16 +455,16 @@ impl Rooms {
     pub(super) fn tell(
         &mut self,
         store: &storage::Step<'_>,
-        outbox: &Outbox,
+        sealer: &mut Sealer,
     ) -> Result<(), StorageError> {
-        let seen = outbox.sealer.seen();
+        let seen = sealer.seen();
         let since = self
             .told
             .as_ref()
             .filter(|told| seen.is_some_and(|seen| seen.load == told.load));
         match (&since, &seen) {
             (Some(told), Some(seen)) if told.keeps != seen.keeps => {
-                self.untold.extend(outbox.sealer.kept(since));
+                self.untold.extend(sealer.kept(since));
             }
             (None, seen) if seen.is_some() || self.told.is_some() => {
                 self.untold.extend(self.held.values().map(|room| room.root));
@@ -476,7 +478,7 @@ impl Rooms {
                 .ring(&root)
                 .and_then(|scope| self.held.lend(scope))
             {
-                let tip = outbox.sealer.tip(store, &root)?;
+                let tip = sealer.tip(store, &root)?;
                 self.unshown.join(room.stream.keyrings(tip.as_slice())?);
             }
             self.untold.remove(&root);
@@ -489,7 +491,7 @@ impl Rooms {
         &mut self,
         store: &storage::Step<'_>,
         entropy: &mut seal::Entropy,
-        outbox: &mut Outbox,
+        sealer: &mut Sealer,
     ) -> Result<(bool, Moved), StorageError> {
         let mut brought = Vec::new();
         for audience in self.held.due() {
@@ -514,10 +516,10 @@ impl Rooms {
                 brought.push(records);
             }
         }
-        let keyed = outbox.sealer.linked(store, entropy, brought)?;
-        self.tell(store, outbox)?;
+        let keyed = sealer.linked(store, entropy, brought)?;
+        self.tell(store, sealer)?;
         while let Some((audience, link, tips, reply)) = self.unanswered.tips.front() {
-            let (records, more) = outbox.sealer.lacks(store, tips)?;
+            let (records, more) = sealer.lacks(store, tips)?;
             if let Some(room) = self.held.lend(audience) {
                 room.stream.keys(*link, records)?;
                 if more && !*reply {
@@ -527,7 +529,7 @@ impl Rooms {
             self.unanswered.tips.pop_front();
         }
         while let Some((audience, link, root, ranges)) = self.unanswered.ranges.front() {
-            let records = outbox.sealer.ranged(store, root, ranges)?;
+            let records = sealer.ranged(store, root, ranges)?;
             if let (Some(records), Some(room)) = (records, self.held.lend(audience)) {
                 room.stream.keys(*link, vec![records])?;
             }
