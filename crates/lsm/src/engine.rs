@@ -1,5 +1,5 @@
-use std::cell::{Cell, RefCell, RefMut};
-use std::ops::{Bound, ControlFlow};
+use std::cell::{Cell, RefCell};
+use std::ops::{Bound, ControlFlow, Range};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -7,11 +7,10 @@ use crate::cache::Cache;
 use crate::cipher::{Cipher, Key};
 use crate::frame::Framed;
 use crate::log::{Journal, Log};
-use crate::maintenance::Stage;
 use crate::manifest::{Manifest, Slots};
 use crate::probe::Probe;
 use crate::range::Ranges;
-use crate::segment::{self, Builder, Lane, Segment};
+use crate::segment::{self, Segment};
 use crate::staged::{Layer, Savepoint, Staged};
 use crate::version::{Below, Mem, Scratch, Version};
 use crate::{Error, Io};
@@ -23,6 +22,12 @@ mod clear;
 mod commit;
 mod flush;
 mod plan;
+mod state;
+
+use state::{
+    Asked, Clear, Files, Folding, Frozen, Journaled, Life, Naming, Published, Unnamed, Wrote,
+};
+pub(crate) use state::{Handed, Hide, Running};
 
 /// docs/spec/storage/maintenance.md, Bounded
 pub const STEP: usize = segment::WRITE;
@@ -105,13 +110,12 @@ pub struct Engine {
     cache: Rc<Cache>,
     /// docs/spec/storage/lsm.yaml, Sealed
     cipher: Arc<Cipher>,
-    state: RefCell<State>,
     /// docs/spec/storage/maintenance.md, Locks
-    work: RefCell<Work>,
+    pub(crate) life: RefCell<state::Life>,
     /// docs/spec/storage/segments.md, Staged
     staging: RefCell<Layer>,
     /// docs/spec/storage/segments.md, Arc
-    current: RefCell<Rc<Version>>,
+    current: RefCell<Published>,
     /// docs/spec/storage/reads.md, Counts
     steps: Cell<u64>,
     /// docs/spec/storage/reads.md, Counts
@@ -151,220 +155,57 @@ pub struct Counters {
     pub idled: u64,
 }
 
-/// docs/spec/storage/lsm.yaml, Planned
 #[derive(Default)]
-struct Work {
-    fold: Option<Job>,
-    /// docs/spec/storage/lsm.yaml, Planned
-    jobs: Vec<Job>,
+struct Stored {
+    work: u64,
+    values: u64,
+    valued: u64,
+    hidden: u64,
+    deleted: u64,
 }
 
-/// docs/spec/storage/lsm.yaml, Planned
-struct Job {
-    /// docs/spec/storage/segments.md, Fold
-    mem: Option<Mem>,
-    /// docs/spec/storage/lsm.yaml, Planned
-    members: Vec<Rc<Segment>>,
-    /// docs/spec/storage/lsm.yaml, Planned
-    oldest: bool,
+impl Stored {
     /// docs/spec/storage/segments.md, Clear
-    spans: Option<Ranges>,
-    ranges: Ranges,
-    /// docs/spec/storage/lsm.yaml, Scanned
-    readers: Vec<Lane>,
-    builder: Builder,
-    /// docs/spec/storage/lsm.yaml, Planned
-    resume: Resume,
-    /// docs/spec/storage/lsm.yaml, Planned
-    total: u64,
-    /// docs/spec/storage/lsm.yaml, Planned
-    read: u64,
-    carried: Carried,
-}
-
-/// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/maintenance.md, Bounded
-enum Resume {
-    From(Option<Vec<u8>>),
-    Drained,
-}
-
-/// docs/spec/storage/segments.md, Hot
-type Carried = std::collections::BTreeMap<(u64, usize), usize>;
-
-impl Job {
-    /// docs/spec/storage/maintenance.md, Owed
-    fn left(&self) -> u64 {
-        self.total.saturating_sub(self.read) + self.builder.sealing()
+    fn mean(&self) -> u64 {
+        self.valued / self.values.max(1)
     }
 }
 
-/// docs/spec/storage/lsm.yaml, Woken
-struct Run {
-    /// docs/spec/storage/lsm.yaml, Woken
-    first: u64,
-    /// docs/spec/storage/lsm.yaml, Woken
-    left: u64,
+/// docs/spec/storage/lsm.yaml, Planned
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Progress {
+    /// docs/spec/storage/lsm.yaml, Planned
+    Done,
+    /// docs/spec/storage/lsm.yaml, Planned
+    Unfolded,
+    /// docs/spec/storage/lsm.yaml, Bounded
+    Held,
 }
 
 /// docs/spec/storage/lsm.yaml, Opened
-struct Journaled {
-    frozen: Option<Frozen>,
+struct Replayed {
     live: Mem,
     log: Log,
-}
-
-/// docs/spec/storage/segments.md, Fold; docs/spec/storage/close.md, Steps
-struct Frozen {
-    log: Option<Log>,
-    mem: Mem,
-    generation: u64,
-    fold: Fold,
-    /// docs/spec/storage/maintenance.md, Owed
-    left: u64,
-}
-
-/// docs/spec/storage/maintenance.md, Machine
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fold {
-    Unplanned,
-    /// docs/spec/storage/segments.md, Fold
-    Planned {
-        taken: usize,
-    },
-}
-
-impl Frozen {
-    const fn taken(&self) -> usize {
-        match self.fold {
-            Fold::Unplanned => 0,
-            Fold::Planned { taken } => taken,
-        }
-    }
-}
-
-/// docs/spec/storage/lifecycle.yaml, Asked
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Asked {
-    Rest,
-    Handed,
-    Failed,
-    HandedFailed,
-}
-
-impl Asked {
-    pub(crate) const fn handed(self) -> bool {
-        matches!(self, Self::Handed | Self::HandedFailed)
-    }
-
-    const fn failed(self) -> bool {
-        matches!(self, Self::Failed | Self::HandedFailed)
-    }
-
-    pub(crate) const fn hand(self) -> Self {
-        if self.failed() {
-            Self::HandedFailed
-        } else {
-            Self::Handed
-        }
-    }
-
-    const fn fail(self) -> Self {
-        if self.handed() {
-            Self::HandedFailed
-        } else {
-            Self::Failed
-        }
-    }
-
-    const fn stepped(self) -> Self {
-        if self.failed() {
-            Self::Failed
-        } else {
-            Self::Rest
-        }
-    }
-
-    const fn wrote(self) -> Self {
-        if self.handed() {
-            Self::Handed
-        } else {
-            Self::Rest
-        }
-    }
-}
-
-pub(crate) struct State {
-    /// docs/spec/storage/segments.md, Sorted
-    live: Mem,
-    frozen: Option<Frozen>,
-    /// docs/spec/storage/lsm.yaml, Versioned
-    segments: Rc<[Rc<Segment>]>,
-    /// docs/spec/storage/segments.md, Retired
-    retired: Vec<Rc<Segment>>,
-    /// docs/spec/storage/lsm.yaml, Versioned
+    fold: Folding,
     stamp: u64,
-    pub(crate) log: Log,
-    slots: Slots,
-    pub(crate) manifest: Manifest,
-    /// docs/spec/storage/maintenance.md, Debt
-    pub(crate) debt: u64,
-    pub(crate) stage: Stage,
-    pub(crate) asked: Asked,
-    /// docs/spec/storage/lsm.yaml, Planned
-    merges: Vec<Run>,
-    clear: Clear,
-    /// docs/spec/storage/segments.md, Clear
-    marked: Ranges,
-    wasted: u64,
-    /// docs/spec/storage/lsm.yaml, Format
-    next: u64,
-    /// docs/spec/storage/lsm.yaml, Versioned
-    commits: u64,
-    /// docs/spec/storage/maintenance.md, Called
-    pub(crate) hide: Hide,
 }
 
-/// docs/spec/storage/maintenance.md, Called
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Hide {
-    Unasked,
-    Asked,
-}
-
-impl State {
-    /// docs/spec/storage/maintenance.md, Called
-    pub(crate) fn hidden(&mut self) {
-        if !self.live.is_empty() {
-            self.hide = Hide::Asked;
-        }
-    }
-
-    /// docs/spec/storage/segments.md, Sorted
-    fn settle(&mut self, before: usize, filtered: fn(&[u8]) -> bool) -> Result<(), Error> {
-        let frozen = self.frozen.as_ref().map(|frozen| &frozen.mem);
-        let mut below = Below::new(frozen, &self.segments, filtered);
-        self.live.settle(before, self.stamp, &mut below)
-    }
-
-    /// docs/spec/storage/segments.md, Sorted
-    fn sort(&mut self, budget: u64, filtered: fn(&[u8]) -> bool) -> Result<bool, Error> {
-        let frozen = self.frozen.as_ref().map(|frozen| &frozen.mem);
-        let mut below = Below::new(frozen, &self.segments, filtered);
-        self.live.sort(budget, &mut below)
-    }
+/// docs/spec/storage/end.md, Torn
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn torn(next: u64) -> Error {
+    Error::corrupt(
+        "journal",
+        format!("batch {next} of the store does not read, and later ones do"),
+    )
 }
 
 impl Engine {
     /// docs/spec/storage/lsm.yaml, Opened
     pub fn delete(io: &dyn Io, name: &str) -> Result<(), Error> {
         io.delete(&format!("{name}.manifest"))?;
-        let segments = format!("{name}.segment.");
-        for file in io.names()? {
-            if file.starts_with(&segments) {
-                io.delete(&file)?;
-            }
-        }
-        Ok(())
+        Self::collect(io, name, &[])
     }
 
     /// docs/spec/storage/lsm.yaml, Opened
@@ -372,7 +213,29 @@ impl Engine {
         io.has(&format!("{name}.manifest"))
     }
 
+    /// Deletes every segment file of the store but those of `kept`, going on past a file that
+    /// does not delete.
+    fn collect(io: &dyn Io, name: &str, kept: &[u64]) -> Result<(), Error> {
+        let segments = format!("{name}.segment.");
+        let mut collected = Ok(());
+        for file in io.names()? {
+            let unnamed = file
+                .strip_prefix(&segments)
+                .is_some_and(|id| !id.parse().is_ok_and(|id| kept.contains(&id)));
+            if unnamed {
+                let deleted = io.delete(&file);
+                collected = collected.and(deleted);
+            }
+        }
+        collected
+    }
+
     /// docs/spec/storage/lsm.yaml, Opened; docs/spec/storage/cipher.md, Store
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a file left behind is one no manifest names, which the next open's collection \
+            deletes"
+    )]
     fn keyed(
         io: &dyn Io,
         name: &str,
@@ -380,7 +243,8 @@ impl Engine {
     ) -> Result<(Slots, Manifest, Arc<Cipher>, bool), Error> {
         let mut cipher = Cipher::new(key);
         // docs/spec/storage/lsm.yaml, Opened
-        Self::collect(io, name, &Slots::newest(io, name, &cipher)?);
+        let newest = Slots::newest(io, name, &cipher)?;
+        Self::collect(io, name, &newest.segments).ok();
         let (slots, mut manifest) = Slots::open(io, name, &cipher)?;
         let fresh = manifest.version == 0;
         if fresh {
@@ -407,50 +271,50 @@ impl Engine {
             .iter()
             .map(|id| Segment::open(io.as_ref(), name, *id, &cache, &cipher).map(Rc::new))
             .collect::<Result<Rc<[_]>, _>>()?;
-        let mut stamp = 0;
-        let Journaled {
-            frozen,
+        let Replayed {
             live,
-            mut log,
-        } = Self::journaled(journal, &manifest, &segments, &options, fresh, &mut stamp)?;
-        if let Some(frozen) = frozen.as_ref().and_then(|frozen| frozen.log.as_ref()) {
-            log.inherit(frozen);
-        }
+            log,
+            fold,
+            stamp,
+        } = Self::replayed(journal, &manifest, &segments, options.filtered, fresh)?;
         let next = manifest
             .segments
             .iter()
             .max()
             .map_or(1, |newest| newest + 1);
-        let state = State {
+        let running = Box::new(Running {
             live,
-            frozen,
-            segments,
-            retired: Vec::new(),
-            stamp,
             log,
-            slots,
-            manifest,
-            debt: 0,
-            stage: Stage::Open,
-            asked: Asked::Rest,
+            fold,
             merges: Vec::new(),
             clear: Clear::Idle,
+            files: Files {
+                slots,
+                manifest,
+                segments,
+                retired: Vec::new(),
+                next,
+            },
             marked: Ranges::default(),
             wasted: 0,
-            next,
+            stamp,
             commits: 0,
+            debt: 0,
+            asked: Asked {
+                step: Handed::Rest,
+                wrote: Wrote::Landed,
+            },
             hide: Hide::Unasked,
-        };
-        let current = RefCell::new(Rc::new(Self::captured(&state, options.filtered)));
+        });
+        let current = Published::Reads(Rc::new(running.version(options.filtered)));
         Ok(Self {
             name: name.to_owned(),
             options,
             cache,
             cipher,
-            state: RefCell::new(state),
-            work: RefCell::new(Work::default()),
+            life: RefCell::new(Life::Open(running)),
             staging: RefCell::default(),
-            current,
+            current: RefCell::new(current),
             steps: Cell::new(0),
             deletions: Cell::new(0),
             clears: Cell::new(0),
@@ -466,46 +330,33 @@ impl Engine {
     }
 
     /// docs/spec/storage/lsm.yaml, Opened; docs/spec/storage/end.md, Torn
-    fn journaled(
+    fn replayed(
         journal: &Arc<dyn Journal>,
         manifest: &Manifest,
         segments: &[Rc<Segment>],
-        options: &Options,
+        filtered: fn(&[u8]) -> bool,
         fresh: bool,
-        stamp: &mut u64,
-    ) -> Result<Journaled, Error> {
-        let filtered = options.filtered;
+    ) -> Result<Replayed, Error> {
         let from = manifest.frozen.map_or(manifest.first, |(_, first)| first);
-        let mut frozen = manifest
-            .frozen
-            .map(|(generation, _)| (Mem::default(), 0u64, generation));
+        let mut frozen = manifest.frozen.map(|_| (Mem::default(), 0u64));
         let mut live = Mem::default();
         let mut live_bytes = 0u64;
+        let mut stamp = 0;
         let mut next = from;
-        let mut broken = None;
-        let mut unsorted = None;
         let mut durable = from;
-        let mut apply = |sequence: u64, synced: u64, payload: &[u8]| {
-            if broken.is_some() || unsorted.is_some() {
-                return;
-            }
-            if sequence != next {
-                broken = Some(sequence);
-                return;
-            }
-            let Ok(ops) = crate::frame::ops(payload) else {
-                broken = Some(sequence);
-                return;
+        let mut apply = |sequence: u64, synced: u64, payload: &[u8]| -> Result<(), Error> {
+            let (true, Ok(ops)) = (sequence == next, crate::frame::ops(payload)) else {
+                return Err(torn(next));
             };
             let span = Log::spanned(payload.len()) as u64;
             let (into, below) = match &mut frozen {
-                Some((mem, bytes, _)) if sequence < manifest.first => {
+                Some((mem, bytes)) if sequence < manifest.first => {
                     *bytes += span;
                     (mem, None)
                 }
                 _ => {
                     live_bytes += span;
-                    (&mut live, frozen.as_ref().map(|(mem, _, _)| mem))
+                    (&mut live, frozen.as_ref().map(|(mem, _)| mem))
                 }
             };
             let before = into.memtable.held();
@@ -515,44 +366,48 @@ impl Engine {
                 Framed::Range(..) => None,
             }));
             for op in ops {
-                Self::replay(into, op, &mut along, stamp);
+                Self::replay(into, op, &mut along, &mut stamp);
             }
             // docs/spec/storage/segments.md, Sorted
-            unsorted = into
-                .settle(before, *stamp, &mut Below::new(below, segments, filtered))
-                .err();
+            into.settle(before, stamp, &mut Below::new(below, segments, filtered))
+                .map_err(Error::sorted)?;
             next += 1;
             durable = durable.max(synced);
+            Ok(())
         };
+        let mut applied = Ok(());
         if !fresh {
-            journal.replay(&manifest.store, from, &mut apply)?;
+            journal.replay(&manifest.store, from, &mut |sequence, synced, payload| {
+                if applied.is_ok() {
+                    applied = apply(sequence, synced, payload);
+                }
+            })?;
         }
-        if let Some(error) = unsorted {
-            return Err(error.sorted());
+        applied?;
+        if next < manifest.first {
+            return Err(torn(next));
         }
-        if broken.is_some() || next < manifest.first {
-            return Err(Error::corrupt(
-                "journal",
-                format!("batch {next} of the store does not read, and later ones do"),
-            ));
-        }
-        let frozen = frozen.map(|(mut mem, bytes, generation)| {
-            mem.hold();
-            (mem, bytes, generation)
-        });
-        let frozen = frozen.map(|(mem, bytes, generation)| Frozen {
-            left: mem.work(),
-            log: Some(Log::journaled(
-                journal,
-                manifest.store,
-                (manifest.first, bytes, durable),
-            )),
-            mem,
-            generation,
-            fold: Fold::Unplanned,
-        });
-        let log = Log::journaled(journal, manifest.store, (next, live_bytes, durable));
-        Ok(Journaled { frozen, live, log })
+        let mut log = Log::journaled(journal, manifest.store, (next, live_bytes, durable));
+        let fold = match manifest.frozen.zip(frozen) {
+            Some(((generation, _), (mut mem, bytes))) => {
+                mem.hold();
+                let rotated =
+                    Log::journaled(journal, manifest.store, (manifest.first, bytes, durable));
+                log.inherit(&rotated);
+                Folding::Frozen(Frozen {
+                    mem,
+                    generation,
+                    log: Journaled::Rotated(rotated),
+                })
+            }
+            None => Folding::Rest,
+        };
+        Ok(Replayed {
+            live,
+            log,
+            fold,
+            stamp,
+        })
     }
 
     /// docs/spec/storage/lsm.yaml, Opened
@@ -566,114 +421,97 @@ impl Engine {
     }
 
     /// docs/spec/storage/lsm.yaml, Versioned
-    fn captured(state: &State, filtered: fn(&[u8]) -> bool) -> Version {
-        Version {
-            filtered,
-            live: state.live.clone(),
-            frozen: state.frozen.as_ref().map(|frozen| frozen.mem.clone()),
-            segments: Rc::clone(&state.segments),
-            stamp: state.stamp,
-            commits: state.commits,
-            stage: state.stage,
-        }
-    }
-
-    /// docs/spec/storage/lsm.yaml, Versioned
-    fn publish(&self, state: &mut State) {
-        let mut version = Self::captured(state, self.options.filtered);
-        // docs/spec/storage/lsm.yaml, Versioned
+    fn publish(&self, running: &mut Running) {
+        let mut version = running.version(self.options.filtered);
         let mut current = self.current.borrow_mut();
-        if let Some(held) = Rc::get_mut(&mut current) {
+        // docs/spec/storage/lsm.yaml, Versioned
+        if let Published::Reads(held) = &mut *current
+            && let Some(held) = Rc::get_mut(held)
+        {
             std::mem::swap(held, &mut version);
             drop(current);
             drop(version);
         } else {
-            let replaced = std::mem::replace(&mut *current, Rc::new(version));
+            let replaced = std::mem::replace(&mut *current, Published::Reads(Rc::new(version)));
             drop(current);
             drop(replaced);
         }
-        self.sweep(state);
+        self.sweep(&mut running.files);
+    }
+
+    /// The segment file `id`, to be retired unless a manifest comes to name it.
+    fn unnamed(&self, id: u64) -> Unnamed {
+        Unnamed(Naming::Written {
+            io: Arc::clone(&self.io),
+            cache: Rc::clone(&self.cache),
+            file: Segment::name(&self.name, id),
+            id,
+        })
     }
 
     /// docs/spec/storage/lsm.yaml, Versioned
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a file left behind is one no manifest names, which the next open's collection \
-            deletes"
-    )]
-    fn sweep(&self, state: &mut State) {
-        let io = self.io.as_ref();
-        let cache = &self.cache;
-        let name = &self.name;
-        state.retired.retain(|segment| {
-            if Rc::strong_count(segment) > 1 {
-                return true;
-            }
-            io.retire(&Segment::name(name, segment.id)).ok();
-            cache.delete(segment.id);
-            false
-        });
+    fn sweep(&self, files: &mut Files) {
+        files
+            .retired
+            .extract_if(.., |segment| Rc::strong_count(segment) == 1)
+            .for_each(|segment| drop(self.unnamed(segment.id)));
+    }
+
+    /// Publishes the manifest `next`, which names `file`.
+    fn name_file(
+        &self,
+        files: &mut Files,
+        next: Manifest,
+        file: &mut Unnamed,
+    ) -> Result<(), Error> {
+        let published = files.slots.publish(&next, &self.cipher);
+        if matches!(published, Ok(()) | Err(Error::Indeterminate)) {
+            file.0 = Naming::Kept;
+        }
+        published?;
+        files.manifest = next;
+        Ok(())
+    }
+
+    /// Puts `segment` in the place of the segments at `replaced`, which retire.
+    fn splice(files: &mut Files, replaced: Range<usize>, segment: Segment) {
+        let mut segments = files.segments.to_vec();
+        files
+            .retired
+            .extend(segments.splice(replaced, std::iter::once(Rc::new(segment))));
+        files.segments = segments.into();
     }
 
     /// docs/spec/storage/lsm.yaml, Failures
-    fn end(&self, state: &mut State) {
-        state.stage = Stage::Ended;
-        self.publish(state);
+    fn end(&self, life: &mut Life) {
+        drop(self.current.replace(Published::Ended));
+        if let Ok(Some((_, running))) = life.running() {
+            self.sweep(&mut running.files);
+        }
+        *life = Life::Ended;
+        self.cache.closed();
+    }
+
+    /// docs/spec/storage/close.md, Terminal
+    fn shut(&self, life: &mut Life, target: (u64, u64)) {
+        drop(self.current.replace(Published::Closed));
+        *life = Life::Closed { target };
+        self.cache.clear();
         self.cache.closed();
     }
 
     /// docs/spec/storage/segments.md, Pin
     pub(crate) fn pin(&self) -> Result<Rc<Version>, Error> {
-        let version = Rc::clone(&self.current.borrow_mut());
-        match version.stage {
-            Stage::Ended => Err(Error::Ended),
-            Stage::Closed => Err(Error::Fenced),
-            Stage::Open | Stage::Fenced { .. } => Ok(version),
+        match &*self.current.borrow() {
+            Published::Reads(version) => Ok(Rc::clone(version)),
+            Published::Closed => Err(Error::Fenced),
+            Published::Ended => Err(Error::Ended),
         }
-    }
-
-    /// docs/spec/storage/lsm.yaml, Opened
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a file left behind is one no manifest names, which the next open's collection \
-            deletes"
-    )]
-    fn collect(io: &dyn Io, name: &str, manifest: &Manifest) {
-        let Ok(held) = io.names() else {
-            return;
-        };
-        let segments = format!("{name}.segment.");
-        for file in held {
-            let named = file.strip_prefix(&segments).is_none_or(|id| {
-                id.parse::<u64>()
-                    .is_ok_and(|id| manifest.segments.contains(&id))
-            });
-            if !named {
-                io.delete(&file).ok();
-            }
-        }
-    }
-
-    pub(crate) fn state(&self) -> Result<RefMut<'_, State>, Error> {
-        let state = self.state.borrow_mut();
-        if state.stage == Stage::Ended {
-            return Err(Error::Ended);
-        }
-        Ok(state)
     }
 
     /// docs/spec/storage/lsm.yaml, Versioned
     pub fn version(&self) -> Result<u64, Error> {
         Ok(self.pin()?.commits)
-    }
-
-    /// docs/spec/storage/lsm.yaml, Point
-    fn owned(version: &Version, key: &[u8], admit: Admit) -> Result<Option<Vec<u8>>, Error> {
-        let mut found = None;
-        version.read_with(key, admit, &mut |held| {
-            found = Some(held.to_vec());
-        })?;
-        Ok(found)
     }
 
     /// docs/spec/storage/reads.md, Counts
@@ -712,56 +550,6 @@ impl Engine {
     }
 }
 
-/// docs/spec/storage/segments.md, Clear
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Clear {
-    Idle,
-    Frozen(Target),
-    Called(Target),
-    Merged(u64, Target),
-}
-
-/// docs/spec/storage/segments.md, Clear
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Target {
-    Whole,
-    Spans(Ranges, u64),
-}
-
-#[derive(Default)]
-struct Stored {
-    work: u64,
-    values: u64,
-    valued: u64,
-    hidden: u64,
-    deleted: u64,
-}
-
-impl Stored {
-    /// docs/spec/storage/segments.md, Clear
-    const fn mean(&self) -> u64 {
-        self.valued / if self.values == 0 { 1 } else { self.values }
-    }
-}
-
-/// docs/spec/storage/lsm.yaml, Planned
-struct Slice {
-    budget: usize,
-    written: usize,
-    last: Vec<u8>,
-}
-
-/// docs/spec/storage/lsm.yaml, Planned
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Progress {
-    /// docs/spec/storage/lsm.yaml, Planned
-    Done,
-    /// docs/spec/storage/lsm.yaml, Planned
-    Unfolded,
-    /// docs/spec/storage/lsm.yaml, Bounded
-    Held,
-}
-
 /// docs/spec/storage/lsm.yaml, Transacted
 pub struct Transaction {
     engine: Rc<Engine>,
@@ -777,10 +565,10 @@ pub struct Transaction {
 impl Transaction {
     /// docs/spec/storage/segments.md, Admission
     fn admitted(&self, admit: Admit) -> Admit {
-        match (self.admit, admit) {
-            (_, Admit::Pass) => Admit::Pass,
-            (Admit::Cache, admit) => admit,
-            _ => Admit::Index,
+        if admit == Admit::Pass || self.admit == Admit::Cache {
+            admit
+        } else {
+            Admit::Index
         }
     }
 
@@ -792,14 +580,9 @@ impl Transaction {
     }
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        self.engine.operations.set(self.engine.operations.get() + 1);
-        Probe::read(key);
-        match self.overlay.get(key) {
-            Some(Staged::Value(value)) => Ok(Some(value.to_vec())),
-            Some(Staged::Deleted) => Ok(None),
-            None if self.overlay.ranges.covers(key) => Ok(None),
-            None => Engine::owned(&*self.version()?, key, self.admit),
-        }
+        let mut found = None;
+        self.read_as(key, self.admit, &mut |held| found = Some(held.to_vec()))?;
+        Ok(found)
     }
 
     /// docs/spec/storage/lsm.yaml, Point
@@ -811,13 +594,12 @@ impl Transaction {
     ) -> Result<bool, Error> {
         self.engine.operations.set(self.engine.operations.get() + 1);
         Probe::read(key);
-        match self.overlay.get(key) {
+        match self.overlaid(key) {
             Some(Staged::Value(value)) => {
                 visit(value);
                 Ok(true)
             }
             Some(Staged::Deleted) => Ok(false),
-            None if self.overlay.ranges.covers(key) => Ok(false),
             None => self.version()?.read_with(key, self.admitted(admit), visit),
         }
     }
@@ -911,7 +693,8 @@ impl Transaction {
 
     /// docs/spec/storage/segments.md, Staged
     pub fn write(&mut self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) {
-        self.staged_write(key.as_ref(), Some(value.as_ref()));
+        Probe::write(key.as_ref());
+        self.overlay.write(key.as_ref(), value.as_ref());
     }
 
     /// docs/spec/storage/segments.md, Staged
@@ -921,15 +704,8 @@ impl Transaction {
     }
 
     pub fn delete(&mut self, key: impl AsRef<[u8]>) {
-        self.staged_write(key.as_ref(), None);
-    }
-
-    fn staged_write(&mut self, key: &[u8], value: Option<&[u8]>) {
-        Probe::write(key);
-        match value {
-            Some(value) => self.overlay.write(key, value),
-            None => self.overlay.delete(key),
-        }
+        Probe::write(key.as_ref());
+        self.overlay.delete(key.as_ref());
     }
 
     /// docs/spec/storage/segments.md, Staged
@@ -985,14 +761,11 @@ impl Transaction {
         {
             return false;
         }
-        for item in self.overlay.within(
-            std::ops::Bound::Included(lower),
-            std::ops::Bound::Excluded(upper),
-            false,
-        ) {
-            if let Ok(crate::frame::Item::Borrowed(key, value)) = item {
-                visit(key, value);
-            }
+        let staged = self
+            .overlay
+            .within(Bound::Included(lower), Bound::Excluded(upper), false);
+        for item in staged.flatten() {
+            visit(item.key(), item.value());
         }
         true
     }

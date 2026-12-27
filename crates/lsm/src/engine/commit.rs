@@ -2,15 +2,16 @@
 
 use crate::Error;
 use crate::frame;
-use crate::log::Log;
-use crate::maintenance::Stage;
+use crate::maintenance::Phase;
 use crate::probe::Probe;
 use crate::staged::Layer;
+use crate::version::Below;
 use std::rc::Rc;
 
+use super::state::{Life, Pay};
 use super::{
-    Admit, Batch, Clear, Engine, PACE, Progress, REPLAYED, STEP, State, Step, Stored, Transaction,
-    Work,
+    Admit, Batch, Clear, Engine, Folding, Handed, PACE, Progress, REPLAYED, Running, STEP, Step,
+    Stored, Transaction, Wrote,
 };
 
 impl Engine {
@@ -60,245 +61,221 @@ impl Engine {
         let Some(pay) = appended? else {
             return Ok(());
         };
-        let mut work = self.work.borrow_mut();
-        let paid = {
-            let _wait = Probe::phase("lsm backpressure");
-            match pay {
-                Pay::Share(budget) => self.run(&mut work, budget),
-                // docs/spec/storage/lsm.yaml, Backlog
-                Pay::Whole(budget) => self.standing().and_then(|frozen| {
-                    let done = self.run(&mut work, budget)?;
-                    if frozen.is_some() && self.standing()? == frozen {
-                        Ok(done + self.fold_step(&mut work, usize::MAX)?.0)
-                    } else {
-                        Ok(done)
-                    }
-                }),
-            }
-        };
-        let Ok(mut state) = self.state() else {
+        let mut life = self.life.borrow_mut();
+        let Life::Open(running) = &mut *life else {
             return Ok(());
         };
         // docs/spec/storage/maintenance.md, Backpressure; docs/spec/storage/lsm.yaml, Failures
-        match paid {
-            Ok(done) => state.debt = state.debt.saturating_sub(done as u64),
-            Err(Error::Indeterminate) => self.end(&mut state),
-            Err(_) => {
-                self.abandon(&mut work, &mut state);
-                state.asked = state.asked.fail();
+        match self.pay(running, pay) {
+            Ok(done) => {
+                running.debt = running.debt.saturating_sub(done as u64);
+                self.sweep(&mut running.files);
+            }
+            Err(error) => self.failed(&mut life, &error),
+        }
+        Ok(())
+    }
+
+    fn pay(&self, running: &mut Running, pay: Pay) -> Result<usize, Error> {
+        let _wait = Probe::phase("lsm backpressure");
+        match pay {
+            Pay::Share(budget) => self.run(Phase::Open, running, budget),
+            // docs/spec/storage/lsm.yaml, Backlog
+            Pay::Whole(budget) => {
+                let generation = running.fold.generation();
+                let done = self.run(Phase::Open, running, budget)?;
+                if running.fold.generation() != generation {
+                    return Ok(done);
+                }
+                Ok(done + self.fold_step(Phase::Open, running, usize::MAX)?.0)
             }
         }
-        self.sweep(&mut state);
-        Ok(())
+    }
+
+    /// A failed payment or step: an indeterminate one ends the engine, any other drops what was
+    /// under way.
+    fn failed(&self, life: &mut Life, error: &Error) {
+        if *error == Error::Indeterminate {
+            self.end(life);
+        } else if let Ok(Some((_, running))) = life.running() {
+            Self::abandon(running);
+            running.asked.wrote = Wrote::Failed;
+            self.sweep(&mut running.files);
+        }
     }
 
     /// docs/spec/storage/maintenance.md, Debt
     pub(super) fn append(&self, batch: &Batch, durable: bool) -> Result<Option<Pay>, Error> {
         let size = frame::size(batch.ops.ops())?;
-        let mut state = self.state()?;
-        if state.stage != Stage::Open {
-            return Err(Error::Fenced);
-        }
+        let mut life = self.life.borrow_mut();
+        let running = match &mut *life {
+            Life::Open(running) => running,
+            Life::Fenced { .. } | Life::Closed { .. } => return Err(Error::Fenced),
+            Life::Ended => return Err(Error::Ended),
+        };
         // docs/spec/storage/lsm.yaml, Versioned
-        state.commits += 1;
-        let backlog = Self::backlog(&state);
-        let deleted = state.live.memtable.deleted();
-        let held = state.live.memtable.held();
-        if let Err(error) = state.log.append(&batch.ops, size, durable) {
+        running.commits += 1;
+        let backlog = Self::backlog(running);
+        let deleted = running.live.memtable.deleted();
+        let held = running.live.memtable.held();
+        if let Err(error) = running.log.append(&batch.ops, size, durable) {
+            self.publish(running);
             if error == Error::Indeterminate {
-                self.end(&mut state);
+                self.end(&mut life);
             }
-            self.publish(&mut state);
             return Err(error);
         }
         for (lower, upper) in batch.ops.ranges.iter() {
-            state.stamp += 1;
-            let stamp = state.stamp;
-            state.live.delete_range(lower, upper, stamp);
+            running.stamp += 1;
+            running.live.delete_range(lower, upper, running.stamp);
         }
-        let mut along = state.live.shelve(batch.ops.points());
+        let mut along = running.live.shelve(batch.ops.points());
         for (key, value) in batch.ops.points() {
-            state.stamp += 1;
-            let stamp = state.stamp;
+            running.stamp += 1;
             let placed = value.map(|value| along.place(value.len()));
-            state.live.write(key, placed, stamp);
+            running.live.write(key, placed, running.stamp);
         }
-        let fresh = state.live.memtable.deleted().saturating_sub(deleted);
+        let fresh = running.live.memtable.deleted().saturating_sub(deleted);
         // docs/spec/storage/segments.md, Sorted
-        if let Err(error) = state.settle(held, self.options.filtered) {
-            self.end(&mut state);
-            self.publish(&mut state);
+        let frozen = running.fold.frozen().map(|frozen| &frozen.mem);
+        let mut below = Below::new(frozen, &running.files.segments, self.options.filtered);
+        if let Err(error) = running.live.settle(held, running.stamp, &mut below) {
+            self.end(&mut life);
             return Err(error.sorted());
         }
-        let appended = Self::backlog(&state).saturating_sub(backlog);
-        let owed = Self::owed(&state);
-        let accrued = state.debt.min(owed);
+        let appended = Self::backlog(running).saturating_sub(backlog);
+        let owed = Self::owed(Phase::Open, running);
+        let accrued = running.debt.min(owed);
         let room = self.options.backlog.saturating_sub(backlog);
-        let paced = if fresh > 0 && state.clear != Clear::Idle {
-            fresh.saturating_mul(Self::stored(&state).mean().saturating_mul(PACE))
+        let paced = if fresh > 0 && running.clear != Clear::Idle {
+            fresh.saturating_mul(Self::stored(running).mean().saturating_mul(PACE))
         } else {
             0
         };
-        state.debt = accrued
+        running.debt = accrued
             + Self::share(owed - accrued, appended, room)
                 .max(paced)
                 .min(owed - accrued);
-        let frozen = state
-            .frozen
-            .as_ref()
-            .map(|frozen| frozen.log.as_ref().map_or_default(Log::size) + frozen.mem.slack());
-        let pay = if Self::backlog(&state) <= self.options.backlog || state.asked.failed() {
-            None
-        } else if let Some(frozen) = frozen {
-            // docs/spec/storage/lsm.yaml, Backlog
-            let room = (REPLAYED * self.options.backlog).saturating_sub(frozen + backlog);
-            let due = self.due(&state);
-            let whole = appended >= room;
-            Some(Self::share(due, appended, room))
-                .filter(|pay| *pay > 0)
-                .map(|pay| usize::try_from(pay).unwrap_or(usize::MAX))
-                .map(if whole { Pay::Whole } else { Pay::Share })
-        } else {
-            // docs/spec/storage/maintenance.md, Backpressure
-            state.asked.handed().then_some(Pay::Share(0))
-        };
-        self.publish(&mut state);
+        let pay = self.payment(running, backlog, appended);
+        self.publish(running);
         Ok(pay)
     }
 
-    /// docs/spec/storage/lsm.yaml, Backlog
-    fn standing(&self) -> Result<Option<u64>, Error> {
-        Ok(self
-            .state()?
-            .frozen
-            .as_ref()
-            .map(|frozen| frozen.generation))
+    /// What a commit of `appended` backlog bytes past `backlog` pays.
+    fn payment(&self, running: &Running, backlog: u64, appended: u64) -> Option<Pay> {
+        if Self::backlog(running) <= self.options.backlog || running.asked.wrote == Wrote::Failed {
+            return None;
+        }
+        let Some(frozen) = running.fold.frozen() else {
+            // docs/spec/storage/maintenance.md, Backpressure
+            return (running.asked.step == Handed::Handed).then_some(Pay::Share(0));
+        };
+        // docs/spec/storage/lsm.yaml, Backlog
+        let room = (REPLAYED * self.options.backlog)
+            .saturating_sub(frozen.log.size() + frozen.mem.slack() + backlog);
+        let due = self.due(running);
+        let whole = appended >= room;
+        Some(Self::share(due, appended, room))
+            .filter(|pay| *pay > 0)
+            .map(|pay| usize::try_from(pay).unwrap_or(usize::MAX))
+            .map(if whole { Pay::Whole } else { Pay::Share })
     }
 
     /// docs/spec/storage/maintenance.md, Debt
     pub(crate) fn share(work: u64, part: u64, room: u64) -> u64 {
-        if part >= room {
-            return work;
-        }
-        u64::try_from(u128::from(work) * u128::from(part) / u128::from(room)).unwrap_or(work)
+        (u128::from(work) * u128::from(part.min(room)))
+            .checked_div(u128::from(room))
+            .and_then(|share| u64::try_from(share).ok())
+            .unwrap_or(work)
     }
 
     /// docs/spec/storage/maintenance.md, Bounded, Locks, Zeros
     pub(crate) fn step(&self, budget: usize) -> Result<Step, Error> {
-        let mut work = self.work.borrow_mut();
         let _held = self.cache.hold();
-        let (phase, budget) = {
-            let mut state = self.state()?;
-            state.asked = state.asked.stepped();
-            let owed = usize::try_from(state.debt).unwrap_or(usize::MAX);
-            (state.stage, budget.max(owed.min(STEP)))
+        let mut life = self.life.borrow_mut();
+        let Some((phase, running)) = life.running()? else {
+            return Ok(Step::default());
         };
-        let stepped = self.stepped(&mut work, phase, budget);
-        let mut state = self.state()?;
-        let stepped = stepped
-            .and_then(|done| Ok((done, self.sort(&mut state, budget.saturating_sub(done))?)));
-        let result = match stepped {
-            Err(Error::Indeterminate) => {
-                self.end(&mut state);
-                Err(Error::Indeterminate)
-            }
+        running.asked.step = Handed::Rest;
+        let owed = usize::try_from(running.debt).unwrap_or(usize::MAX);
+        let budget = budget.max(owed.min(STEP));
+        let done = match self.run(phase, running, budget) {
+            Ok(done) => done,
             Err(error) => {
-                self.abandon(&mut work, &mut state);
-                state.asked = state.asked.fail();
-                Err(error)
-            }
-            Ok((done, sorted)) => {
-                state.debt = state.debt.saturating_sub(done as u64);
-                if state.stage != Stage::Open
-                    && state.frozen.is_none()
-                    && state.live.is_empty()
-                    && work.jobs.is_empty()
-                {
-                    self.abandon(&mut work, &mut state);
-                    state.stage = Stage::Closed;
-                    state.segments = Rc::new([]);
-                    self.publish(&mut state);
-                    self.cache.clear();
-                    self.cache.closed();
-                }
-                Ok(Step {
-                    work: done + sorted,
-                    remaining: self.pending(&state),
-                })
+                self.failed(&mut life, &error);
+                return Err(error);
             }
         };
-        self.sweep(&mut state);
-        result
+        let sorted = match self.sort(phase, running, budget.saturating_sub(done)) {
+            Ok(sorted) => sorted,
+            Err(error) => {
+                self.end(&mut life);
+                return Err(error.sorted());
+            }
+        };
+        running.debt = running.debt.saturating_sub(done as u64);
+        let work = done + sorted;
+        if let Phase::Fenced { target } = phase
+            && matches!(running.fold, Folding::Rest)
+            && running.live.is_empty()
+            && running.merges.is_empty()
+        {
+            self.sweep(&mut running.files);
+            self.shut(&mut life, target);
+            return Ok(Step { work, remaining: 0 });
+        }
+        let remaining = self.pending(phase, running);
+        self.sweep(&mut running.files);
+        Ok(Step { work, remaining })
     }
 
     /// docs/spec/storage/segments.md, Sorted
-    fn sort(&self, state: &mut State, budget: usize) -> Result<usize, Error> {
-        let left = state.live.drafting();
-        if state.stage != Stage::Open || left == 0 || budget == 0 {
+    fn sort(&self, phase: Phase, running: &mut Running, budget: usize) -> Result<usize, Error> {
+        let left = running.live.drafting();
+        if phase != Phase::Open || left == 0 || budget == 0 {
             return Ok(0);
         }
-        match state.sort(budget as u64, self.options.filtered) {
-            Ok(sorted) => {
-                if sorted {
-                    self.publish(state);
-                }
-                Ok(usize::try_from(left - state.live.drafting()).unwrap_or(usize::MAX))
-            }
-            Err(error) => {
-                self.end(state);
-                Err(error.sorted())
-            }
+        let frozen = running.fold.frozen().map(|frozen| &frozen.mem);
+        let mut below = Below::new(frozen, &running.files.segments, self.options.filtered);
+        if running.live.sort(budget as u64, &mut below)? {
+            self.publish(running);
         }
-    }
-
-    /// docs/spec/storage/lifecycle.yaml, Asked
-    pub(super) fn wrote(&self) -> Result<(), Error> {
-        let mut state = self.state()?;
-        state.asked = state.asked.wrote();
-        Ok(())
-    }
-
-    /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/close.md, Steps
-    pub(super) fn stepped(
-        &self,
-        work: &mut Work,
-        phase: Stage,
-        budget: usize,
-    ) -> Result<usize, Error> {
-        match phase {
-            Stage::Closed | Stage::Ended => Ok(0),
-            Stage::Fenced { .. } | Stage::Open => self.run(work, budget),
-        }
+        Ok(usize::try_from(left - running.live.drafting()).unwrap_or(usize::MAX))
     }
 
     /// docs/spec/storage/lsm.yaml, Bounded
-    pub(super) fn run(&self, work: &mut Work, budget: usize) -> Result<usize, Error> {
-        let (done, progress) = self.fold_step(work, budget)?;
+    pub(super) fn run(
+        &self,
+        phase: Phase,
+        running: &mut Running,
+        budget: usize,
+    ) -> Result<usize, Error> {
+        let (done, progress) = self.fold_step(phase, running, budget)?;
         if progress == Progress::Unfolded || done >= budget {
             return Ok(done);
         }
-        Ok(done + self.advance(work, budget - done)?)
+        Ok(done + self.advance(phase, running, budget - done)?)
     }
 
     /// docs/spec/storage/maintenance.md, Owed
-    pub(crate) fn pending(&self, state: &State) -> u64 {
-        let called = if state.frozen.is_none() && self.folds(state) {
-            state.log.size().max(1)
+    pub(crate) fn pending(&self, phase: Phase, running: &Running) -> u64 {
+        let called = if matches!(running.fold, Folding::Rest) && self.folds(phase, running) {
+            running.log.size().max(1)
         } else {
             0
         };
-        let drafting = if state.stage == Stage::Open {
-            state.live.drafting()
+        let drafting = if phase == Phase::Open {
+            running.live.drafting()
         } else {
             0
         };
-        called + Self::owed(state) + u64::from(Self::clearing(state)) + drafting
+        called + Self::owed(phase, running) + u64::from(Self::clearing(phase, running)) + drafting
     }
 
-    pub(super) fn stored(state: &State) -> Stored {
-        let mems = std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem));
+    pub(super) fn stored(running: &Running) -> Stored {
+        let frozen = running.fold.frozen().map(|frozen| &frozen.mem);
         let mut stored = Stored::default();
-        for mem in mems {
+        for mem in std::iter::once(&running.live).chain(frozen) {
             let (deleted, deleted_work) = mem.deleted();
             let work = mem.work();
             stored.work += work;
@@ -306,7 +283,7 @@ impl Engine {
             stored.valued += work.saturating_sub(deleted_work);
             stored.deleted += deleted;
         }
-        for segment in state.segments.iter() {
+        for segment in running.files.segments.iter() {
             stored.work += segment.work;
             stored.valued += segment.work;
             stored.values += segment.values;
@@ -314,10 +291,9 @@ impl Engine {
         }
         stored
     }
-}
 
-/// docs/spec/storage/maintenance.md, Backpressure
-pub(super) enum Pay {
-    Share(usize),
-    Whole(usize),
+    /// docs/spec/storage/lsm.yaml, Backlog
+    pub(crate) fn backlog(running: &Running) -> u64 {
+        running.log.size() + running.live.slack()
+    }
 }

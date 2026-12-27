@@ -1,285 +1,212 @@
 //! docs/spec/storage/lsm.yaml, Engine
 
 use crate::Error;
-use crate::maintenance::{Maintenance, Stage};
+use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::Manifest;
 use crate::segment::Segment;
 use crate::version::Mem;
 use std::rc::Rc;
 
-use super::{Clear, Engine, Fold, Frozen, Hide, Options, Progress, State, Target, Work};
+use super::state::{Job, Life, Naming, Purpose, Target, Unnamed};
+use super::{Clear, Engine, Folding, Frozen, Hide, Journaled, Options, Progress, Running};
 
 impl Engine {
     /// docs/spec/storage/lsm.yaml, Journaled; docs/spec/storage/durability.md, Fence
     pub fn flush(&self, ordered: bool) -> Result<(), Error> {
-        let mut state = self.state()?;
+        let mut life = self.life.borrow_mut();
+        // A closed engine holds no log, and its close synced what it took.
+        let Some((_, running)) = life.running()? else {
+            return Ok(());
+        };
         if ordered {
-            state.log.owe();
+            running.log.owe();
         }
-        let synced = state.log.sync();
-        if synced.is_err() {
-            self.end(&mut state);
-        }
-        synced
+        running.log.sync().inspect_err(|_| self.end(&mut life))
     }
 
+    /// Rotates the log: the live memtable freezes, and the manifest naming the next log names
+    /// `segments`, `file` among them.
+    ///
     /// docs/spec/storage/segments.md, Fold; docs/spec/storage/lsm.yaml, Journaled
     pub(super) fn freeze(
         &self,
-        state: &mut State,
+        running: &mut Running,
         segments: Vec<u64>,
-    ) -> Result<Option<Frozen>, Error> {
-        let mem = state.live.clone();
-        state.log.order()?;
-        let frozen = state
-            .frozen
-            .as_ref()
-            .map_or_default(|frozen| frozen.generation);
+        file: &mut Unnamed,
+    ) -> Result<(), Error> {
+        let mem = running.live.clone();
+        running.log.order()?;
+        let frozen = running.fold.generation().unwrap_or_default();
+        let manifest = &running.files.manifest;
+        let generation = manifest.generation;
         let next = Manifest {
-            version: state.manifest.version + 1,
-            store: state.manifest.store,
-            generation: state.manifest.generation.max(frozen) + 1,
-            first: state.log.next(),
-            frozen: Some((state.manifest.generation, state.manifest.first)),
+            version: manifest.version + 1,
+            store: manifest.store,
+            generation: generation.max(frozen) + 1,
+            first: running.log.next(),
+            frozen: Some((generation, manifest.first)),
             segments,
         };
-        state.slots.publish(&next, &self.cipher)?;
-        let mut log = state.log.following(next.first);
-        log.inherit(&state.log);
-        let retired = std::mem::replace(&mut state.manifest, next);
-        log.retire(&state.manifest);
-        state.live = Mem::default();
-        state.hide = Hide::Unasked;
-        Ok(state.frozen.replace(Frozen {
-            left: mem.work(),
-            log: Some(std::mem::replace(&mut state.log, log)),
+        let mut log = running.log.following(next.first);
+        self.name_file(&mut running.files, next, file)?;
+        log.inherit(&running.log);
+        log.retire(&running.files.manifest);
+        running.live = Mem::default();
+        running.hide = Hide::Unasked;
+        running.fold = Folding::Frozen(Frozen {
             mem,
-            generation: retired.generation,
-            fold: Fold::Unplanned,
-        }))
+            generation,
+            log: Journaled::Rotated(std::mem::replace(&mut running.log, log)),
+        });
+        Ok(())
     }
 
     /// docs/spec/storage/maintenance.md, Called
-    pub(crate) fn idles(state: &State) -> bool {
-        state.stage == Stage::Open
-            && state.frozen.is_none()
-            && !state.live.is_empty()
-            && !state.log.draining()
+    pub(crate) fn idles(phase: Phase, running: &Running) -> bool {
+        phase == Phase::Open
+            && matches!(running.fold, Folding::Rest)
+            && !running.live.is_empty()
+            && !running.log.draining()
     }
 
     /// docs/spec/storage/maintenance.md, Called
-    pub(crate) fn idled(&self, state: &mut State) -> Result<bool, Error> {
-        if !Self::idles(state) {
+    pub(crate) fn idled(&self, phase: Phase, running: &mut Running) -> Result<bool, Error> {
+        if !Self::idles(phase, running) {
             return Ok(false);
         }
-        let segments = state.manifest.segments.clone();
-        self.freeze(state, segments)?;
-        self.publish(state);
+        let segments = running.files.manifest.segments.clone();
+        self.freeze(running, segments, &mut Unnamed(Naming::Kept))?;
+        self.publish(running);
         self.idled.set(self.idled.get() + 1);
         Ok(true)
     }
 
-    /// docs/spec/storage/lsm.yaml, Backlog
-    pub(crate) fn backlog(state: &State) -> u64 {
-        state.log.size() + state.live.slack()
-    }
-
     /// docs/spec/storage/maintenance.md, Called
-    pub(super) fn folds(&self, state: &State) -> bool {
-        match state.stage {
-            Stage::Open => Self::backlog(state) > self.options.backlog,
-            Stage::Fenced { .. } => !state.live.is_empty(),
-            Stage::Closed | Stage::Ended => false,
+    pub(super) fn folds(&self, phase: Phase, running: &Running) -> bool {
+        if phase == Phase::Open {
+            Self::backlog(running) > self.options.backlog
+        } else {
+            !running.live.is_empty()
         }
     }
 
     /// docs/spec/storage/segments.md, Fold; docs/spec/storage/lsm.yaml, Planned
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a file left behind is one no manifest names, which the next open's collection \
-            deletes"
-    )]
     pub(super) fn fold_step(
         &self,
-        work: &mut Work,
+        phase: Phase,
+        running: &mut Running,
         budget: usize,
     ) -> Result<(usize, Progress), Error> {
-        let planned = {
-            let mut state = self.state()?;
-            let clearing = self.clear_begin(&mut state);
-            if state.frozen.is_none() && (self.folds(&state) || clearing) {
-                if state.stage == Stage::Open {
-                    // docs/spec/storage/maintenance.md, Fenced
-                    if state.log.draining() {
-                        return Ok((0, Progress::Unfolded));
-                    }
+        let clearing = self.clear_begin(phase, running);
+        if matches!(running.fold, Folding::Rest) && (self.folds(phase, running) || clearing) {
+            if phase == Phase::Open {
+                // docs/spec/storage/maintenance.md, Fenced
+                if !running.log.draining() {
                     // docs/spec/storage/maintenance.md, Bounded
-                    let segments = state.manifest.segments.clone();
-                    self.freeze(&mut state, segments)?;
-                    self.publish(&mut state);
-                    return Ok((0, Progress::Unfolded));
+                    let segments = running.files.manifest.segments.clone();
+                    self.freeze(running, segments, &mut Unnamed(Naming::Kept))?;
+                    self.publish(running);
                 }
-                let mut mem = std::mem::take(&mut state.live);
-                mem.hold();
-                state.frozen = Some(Frozen {
-                    left: mem.work(),
-                    log: None,
-                    mem,
-                    generation: state.manifest.generation,
-                    fold: Fold::Unplanned,
-                });
-                self.publish(&mut state);
+                return Ok((0, Progress::Unfolded));
             }
-            let Some(frozen) = state.frozen.as_ref() else {
-                return Ok((0, Progress::Done));
-            };
-            if frozen.fold != Fold::Unplanned {
-                None
-            } else if self.held(&state) {
-                return Ok((0, Progress::Held));
-            } else {
-                Self::fold_plan(&mut state)
+            let mut mem = std::mem::take(&mut running.live);
+            mem.hold();
+            running.fold = Folding::Frozen(Frozen {
+                mem,
+                generation: running.files.manifest.generation,
+                log: Journaled::Live,
+            });
+            self.publish(running);
+        }
+        let unwritten = running.fold.unwrite();
+        let mut job = match (unwritten, &running.fold) {
+            (Some(job), _) => job,
+            (None, Folding::Rest) => return Ok((0, Progress::Done)),
+            (None, _) if self.held(phase, running) => return Ok((0, Progress::Held)),
+            (None, Folding::Frozen(frozen) | Folding::Writing(frozen, _)) => {
+                let own = frozen.mem.work();
+                let mem = frozen.mem.clone();
+                let writes = Self::levels(running) as u64 + 1;
+                let free = Self::free(running);
+                let taken = Self::tier(own, free, own.saturating_mul(writes));
+                let members = free[..taken].to_vec();
+                Box::new(self.job(&mut running.files, Purpose::Fold(mem), members)?)
             }
         };
-        let sliced = match planned {
-            Some((mem, members, oldest, id)) => self
-                .job(Some(mem), members, oldest, id)
-                .map(|job| work.fold = Some(job)),
-            None => Ok(()),
-        }
-        .and_then(|()| match work.fold.as_mut() {
-            Some(job) => self.slice_job(job, budget),
-            None => Ok((0, false)),
-        })
-        .and_then(|(done, whole)| match work.fold.take_if(|_| whole) {
-            Some(job) => {
-                let id = job.builder.id();
-                self.seal(job)
-                    .map(|(sealed, segment, _)| (done + sealed, Some(segment)))
-                    .inspect_err(|error| {
-                        if *error != Error::Indeterminate {
-                            self.io.retire(&Segment::name(&self.name, id)).ok();
-                            self.cache.delete(id);
-                        }
-                    })
-            }
-            None => Ok((done, None)),
-        });
-        let mut state = self.state()?;
-        let failed = match sliced {
-            Ok((done, None)) => {
-                if let (Some(frozen), Some(job)) = (state.frozen.as_mut(), &work.fold) {
-                    frozen.left = job.left();
-                }
-                return Ok((done, Progress::Unfolded));
-            }
-            Ok((done, Some(segment))) => match self.fold_publish(&mut state, segment) {
-                Ok(retired) => {
-                    if retired.is_some_and(|frozen| frozen.log.is_none()) && state.frozen.is_none()
-                    {
-                        state.log.empty();
-                    }
-                    return Ok((done, Progress::Done));
-                }
-                Err(error) => error,
-            },
-            Err(error) => {
-                if let Some(job) = work.fold.take()
-                    && error != Error::Indeterminate
-                {
-                    self.io
-                        .retire(&Segment::name(&self.name, job.builder.id()))
-                        .ok();
-                    self.cache.delete(job.builder.id());
-                }
-                error
-            }
+        let (done, ranges) = self.slice_job(
+            &mut job,
+            &running.files.segments,
+            &mut running.asked,
+            budget,
+        )?;
+        let Some(ranges) = ranges else {
+            running.fold.write(job);
+            return Ok((done, Progress::Unfolded));
         };
-        if let Some(frozen) = state.frozen.as_mut() {
-            frozen.fold = Fold::Unplanned;
-            frozen.left = frozen.mem.work();
-        }
-        Err(failed)
+        let Job {
+            members,
+            builder,
+            mut file,
+            mut carried,
+            ..
+        } = *job;
+        let (segment, sealed) = self.seal(
+            builder,
+            (&members, &mut carried),
+            &ranges,
+            &mut running.asked,
+        )?;
+        let taken = members.len();
+        drop(members);
+        self.fold_publish(phase, running, (segment, &mut file), taken)?;
+        Ok((done + sealed, Progress::Done))
     }
 
     /// docs/spec/storage/segments.md, Fold
-    pub(super) fn fold_plan(state: &mut State) -> Option<(Mem, Vec<Rc<Segment>>, bool, u64)> {
-        let writes = Self::levels(state) as u64 + 1;
-        let free = Self::free(state);
-        let frozen = state.frozen.as_ref()?;
-        let own = frozen.mem.work();
-        let taken = Self::tier(own, free, own.saturating_mul(writes));
-        let members = free[..taken].to_vec();
-        let mem = frozen.mem.clone();
-        let oldest = taken > 0 && taken == state.segments.len() && state.merges.is_empty();
-        let id = state.next;
-        state.next += 1;
-        if let Some(frozen) = state.frozen.as_mut() {
-            frozen.fold = Fold::Planned { taken };
-            frozen.left = own + members.iter().map(|segment| segment.work).sum::<u64>();
-        }
-        Some((mem, members, oldest, id))
-    }
-
-    /// docs/spec/storage/segments.md, Fold
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a file left behind is one no manifest names, which the next open's collection \
-            deletes"
-    )]
-    pub(super) fn fold_publish(
+    fn fold_publish(
         &self,
-        state: &mut State,
-        segment: Segment,
-    ) -> Result<Option<Frozen>, Error> {
-        let taken = state.frozen.as_ref().map_or_default(Frozen::taken);
-        let first = if state
-            .frozen
-            .as_ref()
-            .is_some_and(|frozen| frozen.log.is_none())
-        {
-            state.log.next()
+        phase: Phase,
+        running: &mut Running,
+        (segment, file): (Segment, &mut Unnamed),
+        taken: usize,
+    ) -> Result<(), Error> {
+        let live = matches!(
+            running.fold,
+            Folding::Frozen(Frozen {
+                log: Journaled::Live,
+                ..
+            })
+        );
+        let manifest = &running.files.manifest;
+        let first = if live {
+            running.log.next()
         } else {
-            state.manifest.first
+            manifest.first
         };
         let segments = std::iter::once(segment.id)
-            .chain(state.manifest.segments[taken..].iter().copied())
+            .chain(manifest.segments[taken..].iter().copied())
             .collect();
-        let published = if state.stage == Stage::Open && self.folds(state) && !state.log.draining()
-        {
-            self.freeze(state, segments)
+        if phase == Phase::Open && self.folds(phase, running) && !running.log.draining() {
+            self.freeze(running, segments, file)?;
         } else {
             let next = Manifest {
-                version: state.manifest.version + 1,
-                store: state.manifest.store,
-                generation: state.manifest.generation,
+                version: manifest.version + 1,
+                store: manifest.store,
+                generation: manifest.generation,
                 first,
                 frozen: None,
                 segments,
             };
-            state.slots.publish(&next, &self.cipher).map(|()| {
-                state.manifest = next;
-                state.log.retire(&state.manifest);
-                state.frozen.take()
-            })
-        };
-        let retired = match published {
-            Ok(retired) => retired,
-            Err(error) => {
-                if error != Error::Indeterminate {
-                    self.io.retire(&Segment::name(&self.name, segment.id)).ok();
-                    self.cache.delete(segment.id);
-                }
-                return Err(error);
-            }
-        };
-        let mut segments = state.segments.to_vec();
-        state
-            .retired
-            .extend(segments.splice(..taken, std::iter::once(Rc::new(segment))));
-        state.segments = segments.into();
-        self.publish(state);
-        Ok(retired)
+            self.name_file(&mut running.files, next, file)?;
+            running.log.retire(&running.files.manifest);
+            running.fold = Folding::Rest;
+        }
+        Self::splice(&mut running.files, 0..taken, segment);
+        self.publish(running);
+        if live {
+            running.log.empty();
+        }
+        Ok(())
     }
 
     /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/segments.md, Tier
@@ -288,12 +215,9 @@ impl Engine {
         older
             .iter()
             .take_while(|segment| {
-                let joins = total.saturating_mul(2) >= segment.weight()
-                    && total.saturating_add(segment.weight()) <= most;
-                if joins {
-                    total += segment.weight();
-                }
-                joins
+                let newer = total;
+                total = total.saturating_add(segment.weight());
+                newer.saturating_mul(2) >= segment.weight() && total <= most
             })
             .count()
     }
@@ -311,15 +235,16 @@ impl Engine {
         end
     }
 
-    pub(super) fn called(state: &State) -> Option<usize> {
-        let free = Self::free(state);
-        match &state.clear {
-            Clear::Called(Target::Whole) if Self::clear_due(state) => free
+    pub(super) fn called(phase: Phase, running: &Running) -> Option<usize> {
+        let free = Self::free(running);
+        let segments = &running.files.segments;
+        match &running.clear {
+            Clear::Called(Target::Whole) if Self::clear_due(phase, running) => free
                 .iter()
                 .any(|segment| segment.hidden > 0)
                 .then_some(free.len()),
-            Clear::Called(Target::Spans(spans, _)) if Self::clear_due(state) => {
-                (!spans.is_empty() && !state.segments.is_empty()).then_some(state.segments.len())
+            Clear::Called(Target::Spans(spans, _)) if Self::clear_due(phase, running) => {
+                (!spans.is_empty() && !segments.is_empty()).then_some(segments.len())
             }
             _ => Self::planned(free),
         }
@@ -327,35 +252,29 @@ impl Engine {
 
     /// docs/spec/storage/lsm.yaml, Opened
     pub fn discard(&self) -> Result<(), Error> {
-        let mut work = self.work.borrow_mut();
-        let mut state = self.state()?;
-        self.abandon(&mut work, &mut state);
-        work.fold = None;
-        state.stage = Stage::Closed;
-        state.live = Mem::default();
-        state.frozen = None;
-        state.segments = Rc::new([]);
-        state.retired = Vec::new();
-        self.publish(&mut state);
-        self.cache.clear();
-        self.cache.closed();
+        let mut life = self.life.borrow_mut();
+        let target = match &*life {
+            Life::Open(running) | Life::Fenced { running, .. } => {
+                (running.files.manifest.generation, running.log.next())
+            }
+            Life::Closed { target } => *target,
+            Life::Ended => return Err(Error::Ended),
+        };
+        self.shut(&mut life, target);
         Self::delete(self.io.as_ref(), &self.name)
     }
 
     /// docs/spec/storage/close.md, Target
-    pub(crate) fn close_capture(&self, state: &mut State) -> Result<(u64, u64), Error> {
-        if let Stage::Fenced { target } = state.stage {
-            return Ok(target);
-        }
-        let target = (state.manifest.generation, state.log.next());
-        let synced = state.log.sync();
-        if synced.is_err() {
-            self.end(state);
-        }
-        synced?;
-        if state.stage == Stage::Open {
-            state.stage = Stage::Fenced { target };
-        }
+    pub(crate) fn close_capture(&self) -> Result<(u64, u64), Error> {
+        let mut life = self.life.borrow_mut();
+        let running = match &mut *life {
+            Life::Open(running) => running,
+            Life::Fenced { target, .. } | Life::Closed { target } => return Ok(*target),
+            Life::Ended => return Err(Error::Ended),
+        };
+        let target = (running.files.manifest.generation, running.log.next());
+        running.log.sync().inspect_err(|_| self.end(&mut life))?;
+        life.fence(target);
         Ok(target)
     }
 

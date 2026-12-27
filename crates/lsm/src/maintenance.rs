@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::engine::{Engine, Hide, STEP, State, Step};
+use crate::engine::{Engine, Handed, Hide, Running, STEP, Step};
 
 /// docs/spec/storage/lsm.yaml, Woken
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,25 +11,6 @@ pub enum Phase {
         target: (u64, u64),
     },
     Closed,
-}
-
-/// docs/spec/storage/lifecycle.yaml, Maintained
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Stage {
-    Open,
-    Fenced { target: (u64, u64) },
-    Closed,
-    Ended,
-}
-
-impl Stage {
-    const fn phase(self) -> Phase {
-        match self {
-            Self::Open => Phase::Open,
-            Self::Fenced { target } => Phase::Fenced { target },
-            Self::Closed | Self::Ended => Phase::Closed,
-        }
-    }
 }
 
 /// docs/spec/storage/lsm.yaml, Woken; docs/spec/storage/maintenance.md, Debt
@@ -87,62 +68,78 @@ impl<'e> Maintenance<'e> {
     }
 
     pub fn read(&self) -> Result<Load, Error> {
-        let state = self.engine.state()?;
-        Ok(self.load(&state))
+        let mut life = self.engine.life.borrow_mut();
+        Ok(match life.running()? {
+            Some((phase, running)) => self.load(phase, running),
+            None => Load {
+                debt: 0,
+                extent: 0,
+                log: 0,
+                pressure: Pressure::None,
+                phase: Phase::Closed,
+                files: self.engine.bound(),
+            },
+        })
     }
 
-    fn load(&self, state: &State) -> Load {
+    fn load(&self, phase: Phase, running: &Running) -> Load {
         let backlog = self.engine.options().backlog;
-        let log = state.log.size();
-        let extent = self.engine.pending(state);
-        let pressure = if Engine::backlog(state) > backlog {
+        let extent = self.engine.pending(phase, running);
+        let pressure = if Engine::backlog(running) > backlog {
             Pressure::Hard
-        } else if (state.debt > 0 && extent > 0) || Engine::clearing(state) {
+        } else if (running.debt > 0 && extent > 0) || Engine::clearing(phase, running) {
             Pressure::Soft
         } else {
             Pressure::None
         };
         Load {
-            debt: state.debt,
+            debt: running.debt,
             extent,
-            log,
+            log: running.log.size(),
             pressure,
-            phase: state.stage.phase(),
+            phase,
             files: self.engine.bound(),
         }
     }
 
     /// docs/spec/storage/maintenance.md, Called
     pub fn hidden(&self) -> Result<(), Error> {
-        self.engine.state()?.hidden();
+        let mut life = self.engine.life.borrow_mut();
+        if let Some((_, running)) = life.running()?
+            && !running.live.is_empty()
+        {
+            running.hide = Hide::Asked;
+        }
         Ok(())
     }
 
     /// docs/spec/storage/maintenance.md, Called, Unit
     pub fn called(&self) -> Result<bool, Error> {
-        let state = self.engine.state()?;
-        Ok(state.hide == Hide::Asked && Engine::idles(&state))
+        let mut life = self.engine.life.borrow_mut();
+        Ok(matches!(life.running()?, Some((phase, running))
+            if running.hide == Hide::Asked && Engine::idles(phase, running)))
     }
 
     /// docs/spec/storage/lsm.yaml, Woken
     pub fn wake(&self, wake: Wake) -> Result<Next, Error> {
-        let mut state = self.engine.state()?;
-        let load = self.load(&state);
-        let closing = matches!(load.phase, Phase::Fenced { .. });
-        let due = match wake {
-            _ if load.phase == Phase::Closed => false,
-            _ if closing => true,
-            Wake::Commit => load.pressure > Pressure::None,
-            Wake::Idle => {
-                load.extent > 0
-                    || std::mem::replace(&mut state.hide, Hide::Unasked) == Hide::Asked
-                        && self.engine.idled(&mut state)?
-            }
+        let mut life = self.engine.life.borrow_mut();
+        let Some((phase, running)) = life.running()? else {
+            return Ok(Next::None);
         };
-        if !due || (state.asked.handed() && wake == Wake::Commit) {
+        let load = self.load(phase, running);
+        let due = phase != Phase::Open
+            || match wake {
+                Wake::Commit => load.pressure > Pressure::None,
+                Wake::Idle => {
+                    load.extent > 0
+                        || std::mem::replace(&mut running.hide, Hide::Unasked) == Hide::Asked
+                            && self.engine.idled(phase, running)?
+                }
+            };
+        if !due || (running.asked.step == Handed::Handed && wake == Wake::Commit) {
             return Ok(Next::None);
         }
-        state.asked = state.asked.hand();
+        running.asked.step = Handed::Handed;
         let budget = match wake {
             Wake::Idle => STEP,
             Wake::Commit => usize::try_from(load.debt)
@@ -159,7 +156,6 @@ impl<'e> Maintenance<'e> {
 
     /// docs/spec/storage/close.md, Target, Steps; docs/spec/storage/maintenance.md, Close
     pub fn close(&self) -> Result<(u64, u64), Error> {
-        let mut state = self.engine.state()?;
-        self.engine.close_capture(&mut state)
+        self.engine.close_capture()
     }
 }

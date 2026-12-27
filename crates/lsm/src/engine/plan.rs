@@ -1,121 +1,101 @@
 //! docs/spec/storage/lsm.yaml, Planned
 
 use crate::Error;
-use crate::cipher::Cipher;
-use crate::maintenance::Stage;
+use crate::maintenance::Phase;
 use crate::merge::{Member, Merge};
 use crate::range::Ranges;
 use crate::segment::{Builder, Lane, Near, Segment};
-use crate::version::{Buffers, Mem, Version};
+use crate::version::{Buffers, Mem};
 use std::ops::{Bound, ControlFlow};
 use std::rc::Rc;
 
-use super::{Admit, Carried, Clear, Engine, Job, Resume, Run, Slice, State, Target, Work};
+use super::state::{Asked, Carried, Files, Job, Purpose, Resume, Target, Unnamed};
+use super::{Admit, Clear, Engine, Running, Wrote};
+
+/// One step's pass over a job: what it may still write, and where it writes.
+struct Slice<'a> {
+    budget: usize,
+    written: usize,
+    last: Vec<u8>,
+    members: &'a [Rc<Segment>],
+    older: &'a [Rc<Segment>],
+    builder: &'a mut Builder,
+    carried: &'a mut Carried,
+    read: &'a mut u64,
+}
+
+type Bounds<'a> = (Bound<&'a [u8]>, Bound<&'a [u8]>);
 
 impl Engine {
-    pub(super) fn plan(&self, work: &mut Work) -> Result<(), Error> {
-        let (members, oldest, id, target) = {
-            let mut state = self.state()?;
-            if state.stage != Stage::Open && !self.held(&state) {
-                return Ok(());
+    pub(super) fn plan(&self, phase: Phase, running: &mut Running) -> Result<(), Error> {
+        if phase != Phase::Open && !self.held(phase, running) {
+            return Ok(());
+        }
+        let due = Self::clear_due(phase, running);
+        let Some(end) = Self::called(phase, running) else {
+            if due {
+                running.clear = Clear::Idle;
             }
-            let called = Self::called(&state);
-            let target = if Self::clear_due(&state) {
-                match std::mem::replace(&mut state.clear, Clear::Idle) {
-                    Clear::Called(target) => Some(target),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            let Some(end) = called else {
-                return Ok(());
-            };
-            let spanned = matches!(target, Some(Target::Spans(..)));
-            let members = if spanned {
-                state.segments.to_vec()
-            } else {
-                Self::free(&state)[..end].to_vec()
-            };
-            let oldest = spanned
-                || state.merges.is_empty()
-                    && state.segments.last().map(|segment| segment.id) == Some(members[end - 1].id);
-            let id = state.next;
-            state.next += 1;
-            (members, oldest, id, target)
+            return Ok(());
         };
-        let spans = match &target {
-            Some(Target::Spans(spans, work)) => Some((spans.clone(), *work)),
-            _ => None,
+        let (purpose, members) = match &running.clear {
+            Clear::Called(Target::Spans(spans, _)) if due => (
+                Purpose::Spans(spans.clone()),
+                running.files.segments.to_vec(),
+            ),
+            _ => (Purpose::Merge, Self::free(running)[..end].to_vec()),
         };
-        let job = match self.job(None, members, oldest, id).map(|mut job| {
-            if let Some((spans, work)) = spans {
-                job.spans = Some(spans);
-                job.total = work;
-            }
-            job
-        }) {
-            Ok(job) => job,
-            Err(error) => {
-                if let Some(target) = target {
-                    self.state()?.clear = Clear::Called(target);
-                }
-                return Err(error);
-            }
-        };
-        let mut state = self.state()?;
+        let mut job = self.job(&mut running.files, purpose, members)?;
         // docs/spec/storage/maintenance.md, Locks
-        state.merges.insert(
-            0,
-            Run {
-                first: job.members[0].id,
-                left: job.left(),
-            },
-        );
-        if let Some(target) = target {
+        if due && let Clear::Called(target) = std::mem::replace(&mut running.clear, Clear::Idle) {
+            if let Target::Spans(_, work) = &target {
+                job.total = *work;
+            }
             self.planned.set(self.planned.get() + 1);
             self.beside
-                .set(self.beside.get() + u64::from(state.merges.len() > 1));
-            state.clear = Clear::Merged(id, target);
+                .set(self.beside.get() + u64::from(!running.merges.is_empty()));
+            running.clear = Clear::Merging(job.builder.id(), target);
         }
-        drop(state);
-        work.jobs.insert(0, job);
+        running.merges.insert(0, job);
         Ok(())
     }
 
     /// docs/spec/storage/lsm.yaml, Planned
-    pub(super) fn recall(state: &mut State) {
-        if let Clear::Merged(_, target) = std::mem::replace(&mut state.clear, Clear::Idle) {
-            state.clear = Clear::Called(target);
-        }
+    pub(super) fn recall(clear: &mut Clear) {
+        *clear = match std::mem::replace(clear, Clear::Idle) {
+            Clear::Merging(_, target) => Clear::Called(target),
+            held => held,
+        };
     }
 
     /// docs/spec/storage/lsm.yaml, Planned
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a file left behind is one no manifest names, which the next open's collection \
-            deletes"
-    )]
     pub(super) fn job(
         &self,
-        mem: Option<Mem>,
+        files: &mut Files,
+        purpose: Purpose,
         members: Vec<Rc<Segment>>,
-        oldest: bool,
-        id: u64,
     ) -> Result<Job, Error> {
+        let id = files.next;
+        files.next += 1;
+        let mem = match &purpose {
+            Purpose::Fold(mem) => Some(mem),
+            Purpose::Merge | Purpose::Spans(_) => None,
+        };
         let mut ranges = Ranges::default();
-        if !oldest {
-            if let Some(mem) = &mem {
+        if !Self::older(&files.segments, &members)?.is_empty() {
+            if let Some(mem) = mem {
                 mem.ranges.fill(&mut ranges);
             }
             for segment in &members {
                 ranges.extend(segment.ranges());
             }
         }
-        let total = mem.as_ref().map_or_default(Mem::work)
-            + members.iter().map(|segment| segment.work).sum::<u64>();
+        let total =
+            mem.map_or_default(Mem::work) + members.iter().map(|segment| segment.work).sum::<u64>();
+        let sources = members.len() + usize::from(mem.is_some());
+        let file = self.unnamed(id);
         let scratch = std::mem::take(&mut *self.built.borrow_mut());
-        let builder = match Builder::open(
+        let builder = Builder::open(
             self.io.as_ref(),
             &self.name,
             id,
@@ -123,231 +103,257 @@ impl Engine {
             (&self.cipher, &self.cache),
             scratch,
             total,
-        ) {
-            Ok(builder) => builder,
-            Err(error) => {
-                self.io.retire(&Segment::name(&self.name, id)).ok();
-                return Err(error);
-            }
-        };
-        let sources = members.len() + usize::from(mem.is_some());
+        )?;
         let readers = members.iter().map(|_| Lane::new(sources)).collect();
         Ok(Job {
-            mem,
+            purpose,
             members,
-            oldest,
-            spans: None,
-            ranges,
             readers,
+            ranges,
             builder,
-            resume: Resume::From(None),
+            file,
+            resume: Resume::Start,
             total,
             read: 0,
             carried: Carried::new(),
         })
     }
 
+    /// One slice of the newest merge: true once it is published.
+    ///
     /// docs/spec/storage/lsm.yaml, Planned
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a file left behind is one no manifest names, which the next open's collection \
-            deletes"
-    )]
-    pub(super) fn slice(&self, work: &mut Work, budget: usize) -> Result<(usize, bool), Error> {
-        let mut job = work.jobs.remove(0);
-        let id = job.builder.id();
-        let spans = job.spans.is_some();
-        let finished = match self.slice_job(&mut job, budget) {
-            Ok((written, false)) => {
-                let left = job.left();
-                work.jobs.insert(0, job);
-                self.state()?.merges[0].left = left;
-                return Ok((written, false));
-            }
-            Ok((written, true)) => self
-                .seal(job)
-                .map(|(sealed, segment, members)| (written + sealed, segment, members)),
-            Err(error) => Err(error),
+    pub(super) fn slice(
+        &self,
+        running: &mut Running,
+        budget: usize,
+    ) -> Result<(usize, bool), Error> {
+        let mut job = running.merges.remove(0);
+        let (written, ranges) = self.slice_job(
+            &mut job,
+            &running.files.segments,
+            &mut running.asked,
+            budget,
+        )?;
+        let Some(ranges) = ranges else {
+            running.merges.insert(0, job);
+            return Ok((written, false));
         };
-        let published = finished.and_then(|(written, segment, members)| {
-            let mut state = self.state()?;
-            Self::splice(&mut state, &members, segment, &self.cipher, spans)?;
-            drop(members);
-            state.merges.remove(0);
-            if matches!(state.clear, Clear::Merged(merging, _) if merging == id) {
-                state.clear = Clear::Idle;
-                self.published.set(self.published.get() + 1);
-            }
-            self.publish(&mut state);
-            Ok(written)
-        });
-        published.map(|written| (written, true)).inspect_err(|_| {
-            if let Ok(mut state) = self.state() {
-                state.merges.remove(0);
-                if matches!(state.clear, Clear::Merged(merging, _) if merging == id) {
-                    Self::recall(&mut state);
-                }
-            }
-            self.io.retire(&Segment::name(&self.name, id)).ok();
-            self.cache.delete(id);
-        })
+        let id = job.builder.id();
+        let Job {
+            purpose,
+            members,
+            builder,
+            mut file,
+            mut carried,
+            ..
+        } = job;
+        let (segment, sealed) = self.seal(
+            builder,
+            (&members, &mut carried),
+            &ranges,
+            &mut running.asked,
+        )?;
+        self.splice_run(running, &purpose, members, (segment, &mut file))?;
+        if matches!(running.clear, Clear::Merging(merging, _) if merging == id) {
+            running.clear = Clear::Idle;
+            self.published.set(self.published.get() + 1);
+        }
+        self.publish(running);
+        Ok((written + sealed, true))
     }
 
+    /// Names a merge's output in its run's place, or a clear's in front of its run.
+    ///
     /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/durability.md, Order;
     /// docs/spec/storage/maintenance.md, Ordered; docs/spec/storage/segments.md, Clear
-    pub(super) fn splice(
-        state: &mut State,
-        members: &[Rc<Segment>],
-        segment: Segment,
-        cipher: &Cipher,
-        spans: bool,
+    fn splice_run(
+        &self,
+        running: &mut Running,
+        purpose: &Purpose,
+        members: Vec<Rc<Segment>>,
+        (segment, file): (Segment, &mut Unnamed),
     ) -> Result<(), Error> {
-        let mut ids = state.manifest.segments.clone();
+        let (what, replaced) = match purpose {
+            Purpose::Spans(_) => ("clear", 0),
+            Purpose::Fold(_) | Purpose::Merge => ("merge", members.len()),
+        };
+        let first = members[0].id;
+        drop(members);
+        let mut ids = running.files.manifest.segments.clone();
         let at = ids
             .iter()
-            .position(|id| *id == members[0].id)
-            .ok_or_else(|| {
-                Error::corrupt(
-                    if spans { "clear" } else { "merge" },
-                    "its run left the manifest",
-                )
-            })?;
-        let run = at..at + if spans { 0 } else { members.len() };
-        ids.splice(run.clone(), std::iter::once(segment.id));
-        let next = state.manifest.segmented(ids);
-        state.slots.publish(&next, cipher)?;
-        state.manifest = next;
-        let mut segments = state.segments.to_vec();
-        state
-            .retired
-            .extend(segments.splice(run, std::iter::once(Rc::new(segment))));
-        state.segments = segments.into();
+            .position(|id| *id == first)
+            .ok_or_else(|| Error::corrupt(what, "its run left the manifest"))?;
+        ids.splice(at..at + replaced, std::iter::once(segment.id));
+        let next = running.files.manifest.segmented(ids);
+        self.name_file(&mut running.files, next, file)?;
+        Self::splice(&mut running.files, at..at + replaced, segment);
         Ok(())
     }
 
+    /// Writes what `budget` allows of `job` over `segments`: the range deletions to seal it with
+    /// once every entry is written and this step may seal.
+    ///
     /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/segments.md, Weight
-    pub(super) fn slice_job(&self, job: &mut Job, budget: usize) -> Result<(usize, bool), Error> {
-        let resume = match std::mem::replace(&mut job.resume, Resume::From(None)) {
-            Resume::From(after) => after,
-            Resume::Drained => return Ok((0, true)),
+    pub(super) fn slice_job(
+        &self,
+        job: &mut Job,
+        segments: &[Rc<Segment>],
+        asked: &mut Asked,
+        budget: usize,
+    ) -> Result<(usize, Option<Ranges>), Error> {
+        let after = match std::mem::replace(&mut job.resume, Resume::Start) {
+            Resume::Start => None,
+            Resume::After(key) => Some(key),
+            Resume::Drained(kept) => return Ok((0, Some(kept))),
         };
-        let run = job.members.clone();
-        let members: Vec<&Segment> = run.iter().map(|segment| &**segment).collect();
-        let version = if job.oldest { None } else { Some(self.pin()?) };
-        let older = match version.as_deref() {
-            Some(version) => Self::older(version, &run)?,
-            None => &[][..],
-        };
-        let spans = job.spans.take();
-        let flushed = job.builder.flushed_to();
-        let shadowed = if spans.is_some() { &run[..] } else { older };
-        let mut held: Vec<Near> = shadowed.iter().map(|_| Near::default()).collect();
+        let Job {
+            purpose,
+            members,
+            ranges,
+            readers,
+            builder,
+            read,
+            carried,
+            resume,
+            ..
+        } = job;
+        let older = Self::older(segments, members)?;
+        let flushed = builder.flushed_to();
         let mut slice = Slice {
             budget,
             written: 0,
             last: Vec::new(),
+            members,
+            older,
+            builder,
+            carried,
+            read,
         };
-        let finished = {
-            let exhausted = match &spans {
-                None => {
-                    let lower = resume.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
-                    let bounds = (lower, Bound::Unbounded);
-                    self.pass(job, &members, older, bounds, &mut slice)?
-                }
-                Some(spans) => {
-                    let mut exhausted = true;
-                    for (lower, upper) in spans.iter() {
-                        let lower = match resume.as_deref() {
-                            Some(after) if after >= upper => continue,
-                            Some(after) if after >= lower => Bound::Excluded(after),
-                            _ => Bound::Included(lower),
-                        };
-                        let bounds = (lower, Bound::Excluded(upper));
-                        if !self.pass(job, &members, older, bounds, &mut slice)? {
-                            exhausted = false;
-                            break;
-                        }
-                    }
-                    exhausted
+        let (exhausted, cleared, shadowed) = {
+            let from = after.as_deref();
+            let lower = from.map_or(Bound::Unbounded, Bound::Excluded);
+            let mut whole = std::iter::once((lower, Bound::Unbounded));
+            let mut spanned;
+            let (mem, cleared, shadowed, bounds): (
+                _,
+                &Ranges,
+                _,
+                &mut dyn Iterator<Item = Bounds>,
+            ) = match purpose {
+                Purpose::Fold(mem) => (Some(&*mem), ranges, older, &mut whole),
+                Purpose::Merge => (None, ranges, older, &mut whole),
+                Purpose::Spans(spans) => {
+                    spanned = Self::spanned(spans, from);
+                    (None, spans, &members[..], &mut spanned)
                 }
             };
-            job.resume = Resume::From(if slice.written > 0 {
-                Some(std::mem::take(&mut slice.last))
-            } else {
-                resume
-            });
-            if exhausted {
-                let mut kept = Ranges::default();
-                let cleared = spans.as_ref().unwrap_or(&job.ranges);
-                for (lower, upper) in cleared.iter() {
-                    let mut hidden = 0;
-                    for (segment, block) in shadowed.iter().zip(held.iter_mut()) {
-                        hidden += segment.spanned(lower, upper, block)?;
-                    }
-                    if hidden > 0 {
-                        job.builder.hide(hidden);
-                        kept.insert(lower.into(), upper.into());
-                    }
-                }
-                self.deletions
-                    .set(self.deletions.get() + kept.iter().count() as u64);
-                job.ranges = kept;
+            let mut exhausted = true;
+            while exhausted && let Some(bounds) = bounds.next() {
+                exhausted = self.pass(mem, readers, bounds, &mut slice)?;
             }
-            exhausted
+            (exhausted, cleared, shadowed)
         };
-        job.spans = spans;
-        if job.builder.flushed_to() == flushed && self.state()?.asked.failed() {
-            job.builder.spill()?;
+        let Slice {
+            written,
+            last,
+            builder,
+            ..
+        } = slice;
+        let kept = if exhausted {
+            Some(self.kept(cleared, shadowed, builder)?)
+        } else {
+            None
+        };
+        let last = if written > 0 { Some(last) } else { after };
+        *resume = last.map_or(Resume::Start, Resume::After);
+        if builder.flushed_to() == flushed && asked.wrote == Wrote::Failed {
+            builder.spill()?;
         }
-        let wrote = job.builder.flushed_to() - flushed;
-        if wrote > 0 {
-            self.wrote()?;
+        let spilled = builder.flushed_to() - flushed;
+        let over = kept.is_some() && spilled + builder.sealing() > budget as u64;
+        let wrote = spilled > 0 || over && builder.unbuffer()?;
+        if wrote {
+            asked.wrote = Wrote::Landed;
         }
-        if finished
-            && wrote + job.builder.sealing() > budget as u64
-            && (wrote > 0 || job.builder.unbuffer()?)
-        {
-            if wrote == 0 {
-                self.wrote()?;
+        match kept {
+            Some(kept) if over && wrote => {
+                *resume = Resume::Drained(kept);
+                Ok((written, None))
             }
-            job.resume = Resume::Drained;
-            return Ok((slice.written, false));
+            kept => Ok((written, kept)),
         }
-        Ok((slice.written, finished))
+    }
+
+    /// The bounds of `spans` past the key `from`.
+    fn spanned<'a>(spans: &'a Ranges, from: Option<&'a [u8]>) -> impl Iterator<Item = Bounds<'a>> {
+        spans.iter().filter_map(move |(lower, upper)| {
+            let lower = match from {
+                Some(after) if after >= upper => return None,
+                Some(after) if after >= lower => Bound::Excluded(after),
+                _ => Bound::Included(lower),
+            };
+            Some((lower, Bound::Excluded(upper)))
+        })
+    }
+
+    /// The ranges of `cleared` that hide something in `shadowed`, their hidden bytes weighed.
+    ///
+    /// docs/spec/storage/segments.md, Weight
+    fn kept(
+        &self,
+        cleared: &Ranges,
+        shadowed: &[Rc<Segment>],
+        builder: &mut Builder,
+    ) -> Result<Ranges, Error> {
+        let mut held: Vec<Near> = shadowed.iter().map(|_| Near::default()).collect();
+        let mut kept = Ranges::default();
+        for (lower, upper) in cleared.iter() {
+            let mut hidden = 0;
+            for (segment, block) in shadowed.iter().zip(held.iter_mut()) {
+                hidden += segment.spanned(lower, upper, block)?;
+            }
+            if hidden > 0 {
+                builder.hide(hidden);
+                kept.insert(lower.into(), upper.into());
+            }
+        }
+        self.deletions
+            .set(self.deletions.get() + kept.iter().count() as u64);
+        Ok(kept)
     }
 
     /// docs/spec/storage/lsm.yaml, Planned
-    pub(super) fn seal(&self, job: Job) -> Result<(usize, Segment, Vec<Rc<Segment>>), Error> {
-        let Job {
-            members,
-            ranges,
-            builder,
-            mut carried,
-            ..
-        } = job;
-        let run: Vec<&Segment> = members.iter().map(|segment| &**segment).collect();
-        let (sealed, written) = builder.seal(&ranges, &mut |builder| {
-            self.carry((builder, &mut carried), &run)
+    pub(super) fn seal(
+        &self,
+        builder: Builder,
+        (members, carried): (&[Rc<Segment>], &mut Carried),
+        ranges: &Ranges,
+        asked: &mut Asked,
+    ) -> Result<(Segment, usize), Error> {
+        let (sealed, written) = builder.seal(ranges, &mut |builder| {
+            self.carry((builder, &mut *carried), members)
         })?;
         let (segment, scratch) = sealed.finish();
         *self.built.borrow_mut() = scratch;
-        drop(run);
-        self.wrote()?;
-        Ok((written, segment, members))
+        asked.wrote = Wrote::Landed;
+        Ok((segment, written))
     }
 
+    /// True once every entry within the bounds is written.
+    ///
     /// docs/spec/storage/lsm.yaml, Planned
-    pub(super) fn pass(
+    fn pass(
         &self,
-        job: &mut Job,
-        members: &[&Segment],
-        older: &[Rc<Segment>],
-        (lower, upper): (Bound<&[u8]>, Bound<&[u8]>),
-        slice: &mut Slice,
+        mem: Option<&Mem>,
+        readers: &mut [Lane],
+        (lower, upper): Bounds<'_>,
+        slice: &mut Slice<'_>,
     ) -> Result<bool, Error> {
-        let mut held: Vec<Near> = older.iter().map(|_| Near::default()).collect();
+        let members = slice.members;
+        let mut held: Vec<Near> = slice.older.iter().map(|_| Near::default()).collect();
         let mut sources = Vec::with_capacity(members.len() + 2);
-        if let Some(mem) = &job.mem {
+        if let Some(mem) = mem {
             mem.members(
                 (lower, upper),
                 false,
@@ -355,79 +361,80 @@ impl Engine {
                 (&mut sources, &mut Buffers::default()),
             );
         }
-        for (segment, lane) in members.iter().zip(job.readers.iter_mut()) {
+        for (segment, lane) in members.iter().zip(readers.iter_mut()) {
             sources.push(Member::new(
                 segment.range(lower, upper, false, lane, Admit::Pass),
                 segment.ranges(),
             ));
         }
         let mut merged = Merge::new(sources, Vec::new(), false);
-        let mut failed = None;
+        let mut failed = Ok(());
         let ended = merged.walk(&mut Vec::new(), &mut |key, value| {
-            // docs/spec/storage/lsm.yaml, Planned
-            let cost = key.len() + value.map_or_default(<[u8]>::len) + 9;
-            if slice.written > 0 && slice.written.saturating_add(cost) > slice.budget {
-                return ControlFlow::Break(());
-            }
-            let hidden = match value {
-                Some(_) => None,
-                None if job.oldest => Some(0),
-                None => {
-                    match crate::version::hidden(older, key, self.options.filtered, &mut held) {
-                        Ok(hidden) => Some(hidden),
-                        Err(error) => {
-                            failed = Some(error);
-                            return ControlFlow::Break(());
-                        }
-                    }
-                }
-            };
-            if hidden != Some(0)
-                && let Err(error) = job
-                    .builder
-                    .push(key, value)
-                    .and_then(|()| self.carry((&mut job.builder, &mut job.carried), members))
-            {
-                failed = Some(error);
-                return ControlFlow::Break(());
-            }
-            if let Some(hidden @ 1..) = hidden {
-                self.deletions.set(self.deletions.get() + 1);
-                job.builder.hide(hidden);
-            }
-            slice.written += cost;
-            job.read += cost as u64;
-            slice.last.clear();
-            slice.last.extend_from_slice(key);
-            ControlFlow::Continue(())
+            self.take((key, value), &mut held, slice)
+                .unwrap_or_else(|error| {
+                    failed = Err(error);
+                    ControlFlow::Break(())
+                })
         });
-        match failed {
-            Some(error) => Err(error),
-            None => ended,
-        }
+        failed.and(ended)
     }
 
-    /// docs/spec/storage/segments.md, Weight
-    pub(super) fn older<'v>(
-        version: &'v Version,
-        members: &[Rc<Segment>],
-    ) -> Result<&'v [Rc<Segment>], Error> {
-        let segments = &version.segments[..];
-        match members.last() {
-            None => Ok(segments),
-            Some(last) => segments
-                .iter()
-                .position(|segment| segment.id == last.id)
-                .map(|at| &segments[at + 1..])
-                .ok_or_else(|| Error::corrupt("merge", "its run left the pinned version")),
+    /// Writes one merged entry, unless the slice's budget is spent. A deletion is written only
+    /// where it hides something older than the run.
+    ///
+    /// docs/spec/storage/lsm.yaml, Planned
+    fn take(
+        &self,
+        (key, value): (&[u8], Option<&[u8]>),
+        held: &mut [Near],
+        slice: &mut Slice<'_>,
+    ) -> Result<ControlFlow<()>, Error> {
+        let cost = key.len() + value.map_or_default(<[u8]>::len) + 9;
+        if slice.written > 0 && slice.written.saturating_add(cost) > slice.budget {
+            return Ok(ControlFlow::Break(()));
         }
+        let hidden = match value {
+            None if !slice.older.is_empty() => {
+                crate::version::hidden(slice.older, key, self.options.filtered, held)?
+            }
+            _ => 0,
+        };
+        if value.is_some() || hidden > 0 {
+            slice.builder.push(key, value)?;
+            self.carry((slice.builder, slice.carried), slice.members)?;
+        }
+        self.deletions
+            .set(self.deletions.get() + u64::from(hidden > 0));
+        slice.builder.hide(hidden);
+        slice.written += cost;
+        *slice.read += cost as u64;
+        slice.last.clear();
+        slice.last.extend_from_slice(key);
+        Ok(ControlFlow::Continue(()))
+    }
+
+    /// The segments of `segments` older than the run `members`.
+    ///
+    /// docs/spec/storage/segments.md, Weight
+    pub(super) fn older<'s>(
+        segments: &'s [Rc<Segment>],
+        members: &[Rc<Segment>],
+    ) -> Result<&'s [Rc<Segment>], Error> {
+        let Some(last) = members.last() else {
+            return Ok(segments);
+        };
+        segments
+            .iter()
+            .position(|segment| segment.id == last.id)
+            .map(|at| &segments[at + 1..])
+            .ok_or_else(|| Error::corrupt("merge", "its run left the pinned version"))
     }
 
     /// docs/spec/storage/segments.md, Hot
-    pub(super) fn carry(
+    fn carry(
         &self,
         (builder, carried): (&mut Builder, &mut Carried),
-        members: &[&Segment],
+        members: &[Rc<Segment>],
     ) -> Result<(), Error> {
         let size = builder.closed_size();
         let Some((_, first, last)) = builder.closed() else {

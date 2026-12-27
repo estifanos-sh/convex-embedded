@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
-use super::{Batch, Engine, Options, STEP, Transaction};
-use crate::log::{Journal, Log};
+use super::state::Job;
+use super::{Batch, Engine, Options, Running, STEP, Transaction};
+use crate::log::Journal;
 use crate::{Error, Io};
 
 impl Batch {
@@ -41,50 +42,61 @@ impl Engine {
         Self::open_with(io, name, options, &crate::cipher::bench(), &journal)
     }
 
+    /// `read` over the running engine, zeros once closed.
+    fn counting<T: Default>(&self, read: &dyn Fn(&Running) -> T) -> Result<T, Error> {
+        let mut life = self.life.borrow_mut();
+        Ok(life.running()?.map_or_default(|(_, running)| read(running)))
+    }
+
     /// docs/spec/storage/lsm.yaml, Counted
     pub fn tally(&self) -> Result<[u64; 2], Error> {
-        let state = self.state()?;
-        let mut tally = [0; 2];
-        for mem in std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem)) {
-            let made = mem.memtables().fold([0, 0], |[a, b], memtable| {
-                let [c, d] = memtable.tally();
-                [a + c, b + d]
-            });
-            let sorted = mem
-                .sorted
-                .as_deref()
-                .map_or_default(|sorted| sorted.held() as u64);
-            tally[0] += made[0] + sorted;
-            tally[1] += made[1] + sorted;
-        }
-        Ok(tally)
+        self.counting(&|running| {
+            let frozen = running.fold.frozen().map(|held| &held.mem);
+            let mut tally = [0; 2];
+            for mem in std::iter::once(&running.live).chain(frozen) {
+                let made = mem.memtables().fold([0, 0], |[a, b], memtable| {
+                    let [c, d] = memtable.tally();
+                    [a + c, b + d]
+                });
+                let sorted = mem
+                    .sorted
+                    .as_deref()
+                    .map_or_default(|sorted| sorted.held() as u64);
+                tally[0] += made[0] + sorted;
+                tally[1] += made[1] + sorted;
+            }
+            tally
+        })
     }
 
     /// docs/spec/storage/close.md, Steps; docs/spec/storage/maintenance.md, Owed
     pub fn closing(&self) -> Result<[u64; 2], Error> {
-        let state = self.state()?;
-        let held = state.live.work() + Self::folding(&state);
-        let owed = state.merges.iter().map(|run| run.left).sum();
-        Ok([held, owed])
+        self.counting(&|running| {
+            let held = running.live.work() + Self::folding(running);
+            let owed = running.merges.iter().map(Job::left).sum();
+            [held, owed]
+        })
     }
 
     /// docs/spec/storage/lsm.yaml, Counted
     pub fn census(&self) -> Result<[u64; 2], Error> {
-        let state = self.state()?;
-        let mut census = [0; 2];
-        for mem in std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem)) {
-            let [keys, versions] = mem.memtables().fold([0, 0], |[a, b], memtable| {
-                let [c, d, _] = memtable.census();
-                [a + c, b + d]
-            });
-            let sorted = mem
-                .sorted
-                .as_deref()
-                .map_or_default(|sorted| sorted.len() as u64);
-            census[0] += keys + sorted;
-            census[1] += versions + sorted;
-        }
-        Ok(census)
+        self.counting(&|running| {
+            let frozen = running.fold.frozen().map(|held| &held.mem);
+            let mut census = [0; 2];
+            for mem in std::iter::once(&running.live).chain(frozen) {
+                let [keys, versions] = mem.memtables().fold([0, 0], |[a, b], memtable| {
+                    let [c, d, _] = memtable.census();
+                    [a + c, b + d]
+                });
+                let sorted = mem
+                    .sorted
+                    .as_deref()
+                    .map_or_default(|sorted| sorted.len() as u64);
+                census[0] += keys + sorted;
+                census[1] += versions + sorted;
+            }
+            census
+        })
     }
 
     /// docs/spec/storage/lsm.yaml, Counted
@@ -120,22 +132,23 @@ impl Engine {
 
     /// docs/spec/storage/lsm.yaml, Bounded
     pub fn files(&self) -> Result<[usize; 3], Error> {
-        let state = self.state()?;
-        Ok([
-            state.segments.len() + state.merges.len() + state.retired.len(),
-            Self::levels(&state),
-            self.bound(),
-        ])
+        let bound = self.bound();
+        let mut life = self.life.borrow_mut();
+        Ok(life.running()?.map_or([0, 1, bound], |(_, running)| {
+            let files = &running.files;
+            [
+                files.segments.len() + running.merges.len() + files.retired.len(),
+                Self::levels(running),
+                bound,
+            ]
+        }))
     }
 
     pub fn logs(&self) -> Result<[u64; 2], Error> {
-        let state = self.state()?;
-        let frozen = state
-            .frozen
-            .as_ref()
-            .and_then(|frozen| frozen.log.as_ref())
-            .map_or_default(Log::size);
-        Ok([state.log.size(), frozen])
+        self.counting(&|running| {
+            let frozen = running.fold.frozen().map_or_default(|held| held.log.size());
+            [running.log.size(), frozen]
+        })
     }
 
     /// docs/spec/storage/close.md, Target, Steps

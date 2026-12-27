@@ -477,8 +477,6 @@ pub(crate) struct Version {
     pub(crate) stamp: u64,
     /// docs/spec/storage/lsm.yaml, Versioned
     pub(crate) commits: u64,
-    /// docs/spec/storage/close.md, Terminal
-    pub(crate) stage: crate::maintenance::Stage,
     /// docs/spec/storage/lsm.yaml, Filtered
     pub(crate) filtered: fn(&[u8]) -> bool,
 }
