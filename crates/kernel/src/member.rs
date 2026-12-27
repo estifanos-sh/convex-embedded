@@ -297,7 +297,7 @@ impl Open {
                 turn.out.track(CallId::Made(call));
             }
             Claim::Joins(original) => {
-                request.replay = replay.map(|replay| binding::Replay {
+                request.replay = replay.map(|replay| storage::RunCall {
                     carried: true,
                     ..replay
                 });

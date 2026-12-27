@@ -515,11 +515,13 @@ impl Hosted {
                     args: carried.args.encode(),
                     stand: Stand::Any,
                     internal: false,
-                    replay: receipt.clone().map(|(mutation_id, owner)| binding::Replay {
-                        mutation_id,
-                        owner,
-                        carried: true,
-                    }),
+                    replay: receipt
+                        .clone()
+                        .map(|(mutation_id, owner)| storage::RunCall {
+                            mutation_id,
+                            owner,
+                            carried: true,
+                        }),
                     job: None,
                     landed: None,
                 },
@@ -1089,7 +1091,7 @@ pub(crate) fn lost() -> Failure {
     )
 }
 
-pub(crate) fn kept(replay: &binding::Replay) -> (String, String) {
+pub(crate) fn kept(replay: &storage::RunCall) -> (String, String) {
     (replay.mutation_id.clone(), replay.owner.clone())
 }
 

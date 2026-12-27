@@ -10,7 +10,7 @@ pub struct RunStart {
     pub push: Option<RunPush>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RunCall {
     pub mutation_id: String,
     pub owner: String,

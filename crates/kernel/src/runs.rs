@@ -53,11 +53,7 @@ fn options_of(
     };
     Options {
         internal: request.internal,
-        replay: request.replay.as_ref().map(|replay| storage::RunCall {
-            mutation_id: replay.mutation_id.clone(),
-            owner: replay.owner.clone(),
-            carried: replay.carried,
-        }),
+        replay: request.replay.clone(),
         push,
         job: request.job.clone(),
         pins,

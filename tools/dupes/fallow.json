@@ -46,7 +46,7 @@
     "demos/notes/web/src/comments.tsx:45-52|demos/notes/web/src/history.tsx:159-166",
     "demos/notes/native/src/signin.tsx:40-45|demos/notes/web/src/sign-in.tsx:33-38",
     "demos/notes/native/src/page.tsx:356-366|demos/notes/native/src/space.tsx:177-188",
-    "packages/embedded/src/sequence/chunk/key.ts:100-106|packages/embedded/src/sequence/chunk/key.ts:108-114",
+    "packages/embedded/src/sequence/chunk/key.ts:103-109|packages/embedded/src/sequence/chunk/key.ts:111-117",
     "packages/embedded/src/worker/leader.ts:575-583|packages/embedded/src/worker/leader.ts:594-602",
     "packages/embedded/src/schema/define.ts:572-577|packages/embedded/src/schema/define.ts:584-589",
     "packages/embedded/src/client/client.ts:277-292|packages/embedded/src/client/client.ts:297-312",

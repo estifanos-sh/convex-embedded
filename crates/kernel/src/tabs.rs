@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use binding::{Carried, CoreAnswer, Failure, Fate, Replay, Replays};
+use binding::{Carried, CoreAnswer, Failure, Fate, Replays};
+use storage::RunCall;
 use storage::{EmbeddedStore, Owed, StorageError};
 
 use crate::broken::{Broken, Took};
@@ -55,7 +56,7 @@ pub(crate) struct Judged {
 /// docs/spec/runtime/tabs.yaml, Receipt
 pub(crate) enum Claim {
     Bare,
-    Keeps(Replay),
+    Keeps(RunCall),
     Joins(CallId),
 }
 
@@ -108,7 +109,7 @@ impl Rejoined {
         scope.begin("f".to_owned(), "l".to_owned(), vec!["tab".to_owned()]);
         let mut joined = 0;
         for at in 0..self.calls {
-            let replay = Replay {
+            let replay = RunCall {
                 mutation_id: mutation(at),
                 owner: "tab".to_owned(),
                 carried: true,
@@ -200,7 +201,7 @@ impl Scope {
     }
 
     /// docs/spec/runtime/tabs.yaml, Superseded
-    pub(crate) fn receipt(&mut self, call: CallId, replay: Option<Replay>) -> Claim {
+    pub(crate) fn receipt(&mut self, call: CallId, replay: Option<RunCall>) -> Claim {
         let Some(mut replay) = replay else {
             return Claim::Bare;
         };

@@ -299,7 +299,7 @@ impl Open {
                 args,
                 stand,
                 internal: false,
-                replay: receipt.map(|(mutation_id, owner)| binding::Replay {
+                replay: receipt.map(|(mutation_id, owner)| storage::RunCall {
                     mutation_id,
                     owner,
                     carried: true,

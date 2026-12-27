@@ -2718,29 +2718,22 @@ impl Status {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Upload {
-    pub size: i64,
-    pub content_type: Option<String>,
-    pub upload_url: String,
+pub fn encode_upload(value: &remote::upload::RemoteUploadRequest, out: &mut Writer) {
+    out.i64(value.size);
+    out.option(value.content_type.as_ref(), &mut |out, v0| {
+        out.str(v0);
+    });
+    out.str(&value.upload_url);
 }
 
-impl Upload {
-    pub fn encode(&self, out: &mut Writer) {
-        out.i64(self.size);
-        out.option(self.content_type.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.str(&self.upload_url);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            size: input.i64()?,
-            content_type: input.option(&mut |input| input.str())?,
-            upload_url: input.str()?,
-        })
-    }
+pub fn decode_upload(
+    input: &mut Reader<'_>,
+) -> Result<remote::upload::RemoteUploadRequest, Refusal> {
+    Ok(remote::upload::RemoteUploadRequest {
+        size: input.i64()?,
+        content_type: input.option(&mut |input| input.str())?,
+        upload_url: input.str()?,
+    })
 }
 
 pub fn encode_upload_reply(value: &remote::upload::RemoteUploadReply, out: &mut Writer) {
@@ -2792,27 +2785,18 @@ impl CallKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Replay {
-    pub mutation_id: String,
-    pub owner: String,
-    pub carried: bool,
+pub fn encode_replay(value: &storage::RunCall, out: &mut Writer) {
+    out.str(&value.mutation_id);
+    out.str(&value.owner);
+    out.bool(value.carried);
 }
 
-impl Replay {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.mutation_id);
-        out.str(&self.owner);
-        out.bool(self.carried);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            mutation_id: input.str()?,
-            owner: input.str()?,
-            carried: input.bool()?,
-        })
-    }
+pub fn decode_replay(input: &mut Reader<'_>) -> Result<storage::RunCall, Refusal> {
+    Ok(storage::RunCall {
+        mutation_id: input.str()?,
+        owner: input.str()?,
+        carried: input.bool()?,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3036,7 +3020,7 @@ pub struct CallRequest {
     pub args: Vec<u8>,
     pub stand: Stand,
     pub internal: bool,
-    pub replay: Option<Replay>,
+    pub replay: Option<storage::RunCall>,
     pub job: Option<String>,
     pub landed: Option<i64>,
 }
@@ -3049,7 +3033,7 @@ impl CallRequest {
         self.stand.encode(out);
         out.bool(self.internal);
         out.option(self.replay.as_ref(), &mut |out, v0| {
-            v0.encode(out);
+            encode_replay(v0, out);
         });
         out.option(self.job.as_ref(), &mut |out, v0| {
             out.str(v0);
@@ -3066,7 +3050,7 @@ impl CallRequest {
             args: input.bytes()?,
             stand: Stand::decode(input)?,
             internal: input.bool()?,
-            replay: input.option(&mut |input| Replay::decode(input))?,
+            replay: input.option(&mut |input| decode_replay(input))?,
             job: input.option(&mut |input| input.str())?,
             landed: input.option(&mut |input| input.i64())?,
         })
@@ -4299,7 +4283,7 @@ pub enum CoreEffect {
     },
     Upload {
         op: u32,
-        upload: Upload,
+        upload: remote::upload::RemoteUploadRequest,
     },
     Download {
         op: u32,
@@ -4570,7 +4554,7 @@ impl CoreEffect {
         };
         out.u64(6);
         out.u32(*op);
-        upload.encode(out);
+        encode_upload(upload, out);
     }
 
     #[inline(never)]
@@ -5090,7 +5074,7 @@ impl CoreEffect {
     fn decode_upload(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Upload {
             op: input.u32()?,
-            upload: Upload::decode(input)?,
+            upload: decode_upload(input)?,
         })
     }
 
@@ -5410,7 +5394,7 @@ impl CoreEffect {
             }
             6 => {
                 input.u32()?;
-                Upload::skip(input)?;
+                skip_upload(input)?;
                 Err(Unread::Platform)
             }
             7 | 31 => {
@@ -6163,15 +6147,13 @@ impl Status {
     }
 }
 
-impl Upload {
-    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        input.i64()?;
-        if input.bool()? {
-            input.slice()?;
-        }
+pub fn skip_upload(input: &mut Reader<'_>) -> Result<(), Refusal> {
+    input.i64()?;
+    if input.bool()? {
         input.slice()?;
-        Ok(())
     }
+    input.slice()?;
+    Ok(())
 }
 
 impl Fate {

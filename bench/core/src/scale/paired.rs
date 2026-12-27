@@ -224,7 +224,7 @@ struct Peer {
     vault: Option<(u32, u32)>,
     /// The uploads the host holds in flight, each `(op, upload)`, while it holds any: a POST a
     /// slow network keeps until [`World::hold_uploads`] lets it land.
-    posting: Option<Vec<(u32, binding::Upload)>>,
+    posting: Option<Vec<(u32, remote::upload::RemoteUploadRequest)>>,
     /// The deployment's answers the oracle's `withhold` or `late` held back, which the device's
     /// next close loses and its next turn takes before any frame sent after them.
     withheld: Vec<CoreInput<'static>>,
@@ -534,7 +534,7 @@ fn posted(
     peer: &mut Peer,
     socket: &mut Socket,
     op: u32,
-    upload: &binding::Upload,
+    upload: &remote::upload::RemoteUploadRequest,
 ) -> Result<CoreInput<'static>, String> {
     let size = usize::try_from(upload.size).map_err(|error| error.to_string())?;
     // docs/spec/runtime/host.yaml, Chunked: a host fails the POST of an upload whose bytes it

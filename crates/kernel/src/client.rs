@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, HostFailure, RemoteOptions, Upload};
+use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, HostFailure, RemoteOptions};
 use remote::push::RejectionCode;
 use remote::{
     AcceptedIdentity, Answered, Command, Driver, Effect, Input, Operations, Output, RemoteConfig,
@@ -1050,11 +1050,7 @@ impl Client {
             }
             Effect::Upload { op, request } => CoreEffect::Upload {
                 op,
-                upload: Upload {
-                    size: request.size,
-                    content_type: request.content_type,
-                    upload_url: request.upload_url,
-                },
+                upload: request,
             },
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
             Effect::Cancel { op } => CoreEffect::Cancel { op },

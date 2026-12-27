@@ -60,6 +60,8 @@ export const HELD: Record<string, Held> = {
   LogFunction: { path: "remote::sync::Function" },
   Logged: { path: "remote::sync::Logged" },
   UploadReply: { path: "remote::upload::RemoteUploadReply" },
+  Upload: { path: "remote::upload::RemoteUploadRequest" },
+  Replay: { path: "storage::RunCall" },
 };
 
 const bound = (value: unknown): boolean =>
