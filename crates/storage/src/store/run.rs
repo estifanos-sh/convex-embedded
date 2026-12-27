@@ -2138,8 +2138,9 @@ fn stage_check(
     }
     // docs/spec/runtime/limits/local.yaml, Values
     let row = Value::Object(fields);
-    if let Some(nested) = DocumentSize::nested(row.nesting()) {
-        return Err(exceeded(nested));
+    let (nesting, crowded) = row.bounds();
+    if let Some(refusal) = DocumentSize::nested(nesting).or(crowded) {
+        return Err(exceeded(refusal));
     }
     if let Some(validator) = &runtime.validator
         && let Some(refusal) = validator.refusal(&row, owned)?

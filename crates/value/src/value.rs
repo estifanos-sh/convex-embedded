@@ -730,18 +730,20 @@ impl Value {
         bytes
     }
 
-    /// docs/spec/runtime/limits/documents.yaml, Document
+    /// docs/spec/runtime/limits/documents.yaml, Document; docs/spec/runtime/limits/documents.yaml, Bounds
     #[must_use]
-    pub fn nesting(&self) -> usize {
+    pub fn bounds(&self) -> (usize, Option<String>) {
         if !matches!(self, Self::Array(_) | Self::Object(_)) {
-            return 0;
+            return (0, None);
         }
         let mut deepest = 1;
+        let mut crossed = self.crowded();
         let mut stack: Vec<Open<'_>> = Vec::new();
         let mut open = Open { value: self, at: 0 };
         loop {
             match open.next() {
                 Some(value @ (Self::Array(_) | Self::Object(_))) => {
+                    crossed = crossed.or_else(|| value.crowded());
                     stack.push(open);
                     open = Open { value, at: 0 };
                     deepest = deepest.max(stack.len() + 1);
@@ -749,9 +751,17 @@ impl Value {
                 Some(_) => {}
                 None => match stack.pop() {
                     Some(outer) => open = outer,
-                    None => return deepest,
+                    None => return (deepest, crossed),
                 },
             }
+        }
+    }
+
+    fn crowded(&self) -> Option<String> {
+        match self {
+            Self::Array(items) => Large::array(items.len()),
+            Self::Object(fields) => Large::object(fields.len()),
+            _ => None,
         }
     }
 

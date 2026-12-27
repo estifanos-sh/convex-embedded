@@ -404,7 +404,7 @@ impl Rejection {
     /// docs/spec/mutations/settlement.yaml, Receipted
     #[must_use]
     pub fn refused(data: &value::Value) -> Option<String> {
-        if let Some(nested) = super::DocumentSize::nested(1 + data.nesting()) {
+        if let Some(nested) = super::DocumentSize::nested(1 + data.bounds().0) {
             return Some(nested);
         }
         let receipt = value::Object::from([
