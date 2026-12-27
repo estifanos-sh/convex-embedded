@@ -40,6 +40,7 @@ import Embedded.Items
 import Embedded.Nested
 import Embedded.Lazy
 import Embedded.Cut
+import Embedded.Appending
 import Embedded.Approve
 import Embedded.RichBorn
 import Embedded.Imaged

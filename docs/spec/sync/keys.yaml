@@ -1743,6 +1743,9 @@ Ordered:
     a membership from each queued push's images as the queue holds them whole, one its device
     already settled owed no more by the membership row, whether a removal, the user it names and the
     push that owed it, so every later move of one row, back to an earlier user included, is owed.
+    The entry a log holds of a device's append is the one the device keeps, held once, and its
+    unanswered bytes stand while their tip does, a refusal being final for its bytes
+    (`lean/Embedded/Appending.lean`, `log_kept`, `log_once`, `bytes_stand`).
   from: [Appended, Added, Split, principles.Deterministic, principles.NoLoss]
 
 Unfiled:
