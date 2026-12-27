@@ -44,14 +44,9 @@ impl Slots {
     }
 
     /// docs/spec/storage/lsm.yaml, Manifest
-    pub(crate) fn open(
-        io: &dyn Io,
-        name: &str,
-        cipher: &Cipher,
-    ) -> Result<(Self, Manifest), Error> {
+    pub(crate) fn open(io: &dyn Io, name: &str) -> Result<Self, Error> {
         let file = io.open(&format!("{name}.manifest"))?;
-        let newest = Self::read(file.as_ref(), cipher)?;
-        Ok((Self { file }, newest))
+        Ok(Self { file })
     }
 
     fn empty() -> Manifest {

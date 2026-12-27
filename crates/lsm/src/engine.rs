@@ -228,9 +228,9 @@ impl Engine {
     ) -> Result<(Slots, Manifest, Arc<Cipher>, bool), Error> {
         let mut cipher = Cipher::new(key);
         // docs/spec/storage/lsm.yaml, Opened
-        let newest = Slots::newest(io, name, &cipher)?;
-        Self::collect(io, name, &newest.segments).ok();
-        let (slots, mut manifest) = Slots::open(io, name, &cipher)?;
+        let mut manifest = Slots::newest(io, name, &cipher)?;
+        Self::collect(io, name, &manifest.segments).ok();
+        let slots = Slots::open(io, name)?;
         let fresh = manifest.version == 0;
         if fresh {
             manifest.version = 1;
