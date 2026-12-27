@@ -421,8 +421,8 @@ Awaited:
     the identity and in the partition it began in: a replicated `runMutation` refused on what a
     mutation waits for (Loaded) waits in its place among the device's mutations and runs again under
     the mutation id its first run minted, and the action waits on its answer;
-    `ctx.storage.store` stages and publishes its bytes as one file, and `ctx.storage.get` answers a
-    file's bytes and type or `null`. No call's answer
+    `ctx.storage.store` stages and publishes its bytes as one file, `ctx.storage.delete` deletes one
+    when called, and `ctx.storage.get` answers a file's bytes and type or `null`. No call's answer
     waits for the commits of the mutations it ran, and an action the engine cannot carry on ends
     with that failure (runtime/handlers.yaml, Action).
   from: [runtime/handlers.Action, Loaded, principles.Events]

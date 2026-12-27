@@ -40,6 +40,31 @@ export const fileUrl = local.action({
   handler: (ctx, { id }): Promise<string | null> => ctx.storage.getUrl(id),
 });
 
+/** The stored file's digest, or `null` for none: a query holds no `ctx.storage`, so a watch of the
+ * file reads its `_storage` document. */
+export const fileSeen = local.query({
+  args: { id: v.id("_storage") },
+  handler: async (ctx, { id }): Promise<string | null> =>
+    (await ctx.db.system.get(id))?.sha256 ?? null,
+});
+
+/**
+ * Deletes the stored file, answering its URL after and what a second delete is refused with, or
+ * throwing where `refuse` (docs/spec/files/storage.yaml, Delete).
+ */
+export const fileDrop = local.action({
+  args: { id: v.id("_storage"), refuse: v.boolean() },
+  handler: async (ctx, { id, refuse }): Promise<(string | null)[]> => {
+    await ctx.storage.delete(id);
+    if (refuse) throw new ConvexError("refused after its delete");
+    const again = await ctx.storage.delete(id).then(
+      () => null,
+      (error: unknown) => String(error),
+    );
+    return [await ctx.storage.getUrl(id), again];
+  },
+});
+
 /**
  * What `getUrl` answers of the stored file `id` before and after the action awaits a `fetch` its host
  * answers when it likes, a refusal caught as `null` (docs/spec/fields/sealed.yaml, Served).

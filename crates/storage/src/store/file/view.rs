@@ -69,6 +69,12 @@ impl Files<'_> {
         self.stored(stage, input, true)
     }
 
+    /// docs/spec/files/storage.yaml, Delete
+    pub fn remove(&self, storage_id: &str) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.file_delete(storage_id)))
+    }
+
     /// docs/spec/fields/sealed.yaml, Attached
     pub fn keep(&self, stage: u64, input: FileStoreInput) -> Result<FileMetadata, StorageError> {
         self.stored(stage, input, false)

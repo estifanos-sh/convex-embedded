@@ -1,9 +1,10 @@
 //! The core's harness over an application's pack: `bench-core scale oracle`, the room world
-//! `packages/embedded/bench/run.ts --race oracle` drives, and `scale relaid`, the gate its
-//! `--race gates --rows relaid` runs.
+//! `packages/embedded/bench/run.ts --race oracle` drives, and `scale relaid` and `scale files`,
+//! the gates its `--race gates --rows relaid,files` runs.
 
 mod device;
 pub(crate) mod edited;
+mod files;
 mod heavy;
 mod keysload;
 mod paired;
@@ -18,7 +19,11 @@ use wire as driver;
 type Measure = fn(&[String]) -> ExitCode;
 
 /// Each measure under the name `run` takes it by.
-const MEASURES: &[(&str, Measure)] = &[("oracle", paired::oracle::run), ("relaid", relaid::run)];
+const MEASURES: &[(&str, Measure)] = &[
+    ("oracle", paired::oracle::run),
+    ("relaid", relaid::run),
+    ("files", files::run),
+];
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let found = args.split_first().and_then(|(asked, rest)| {

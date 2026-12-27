@@ -1446,14 +1446,15 @@ impl Handlers {
                 Nested::Answered(answer) => Performed::Now(answer),
                 Nested::Parked(parked) => Performed::Parked(parked),
             },
-            op @ 3..=8 => Performed::Now(
+            op @ 3..=9 => Performed::Now(
                 cx.step(|cx| match op {
                     3 => self.schedule_effect(cx, argument, out),
                     4 => Self::cancel_effect(cx, argument, out),
                     5 => self.store_effect(cx, argument, out),
                     6 => Self::get_effect(cx, argument),
                     7 => Self::chunk_effect(cx, argument),
-                    _ => vector::search(cx.store, argument),
+                    8 => vector::search(cx.store, argument),
+                    _ => self.delete_effect(cx, run, argument, out),
                 })
                 .map_err(Rejected::from),
             ),
@@ -1757,6 +1758,31 @@ impl Handlers {
             false,
         ));
         Ok(Value::String(written.storage_id))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited; docs/spec/files/storage.yaml, Delete
+    fn delete_effect(
+        &mut self,
+        cx: &mut Context<'_>,
+        run: u64,
+        argument: &Value,
+        out: &mut Advanced,
+    ) -> Result<Value, Fault> {
+        let Some(mut active) = self.runs.remove(&run) else {
+            return Ok(Value::Null);
+        };
+        let checked = self
+            .opened(cx)
+            .and_then(|(_, mut env)| Session::new(&mut env, &mut active.state).deletable(argument));
+        self.runs.insert(run, active);
+        let storage_id = checked?;
+        cx.store.files().remove(&storage_id).map_err(authored)?;
+        out.commits.push(Commit::effect(
+            &["_pending_uploads", "_id_mappings"],
+            vec![system_row("_storage", storage_id)],
+            false,
+        ));
+        Ok(Value::Null)
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited

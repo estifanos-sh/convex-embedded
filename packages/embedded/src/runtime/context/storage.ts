@@ -9,6 +9,8 @@ import { captured, present } from "./values";
 import type { Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 import type { Fetched } from "../../../../../docs/spec/runtime/dispatch.yaml";
 
+type Filed = "fileStore" | "fileDelete" | "fileGet" | "fileChunk";
+
 /** {@link Surfaced} */
 export class Storage {
   constructor(protected readonly port: Port) {}
@@ -54,7 +56,7 @@ export class StorageWriter extends Storage {
   }
 
   async delete(storageId: unknown): Promise<void> {
-    await this.port.write(Op.fileDelete, { storageId: captured(storageId) });
+    await this.file("fileDelete", { storageId: captured(storageId) });
   }
 
   async store(blob: unknown, options?: { sha256?: string }): Promise<unknown> {
@@ -70,12 +72,9 @@ export class StorageWriter extends Storage {
     return await this.file("fileChunk", { storageId: captured(storageId), index });
   }
 
-  protected async file(
-    name: "fileStore" | "fileGet" | "fileChunk",
-    argument: JSONValue,
-  ): Promise<unknown> {
-    return name === "fileStore"
-      ? await this.port.write(Op.fileStore, argument)
+  protected async file(name: Filed, argument: JSONValue): Promise<unknown> {
+    return name === "fileStore" || name === "fileDelete"
+      ? await this.port.write(Op[name], argument)
       : await this.port.read(Op[name], argument);
   }
 
@@ -134,10 +133,7 @@ class Chunks {
 
 /** {@link Surfaced} */
 export class ActionStorage extends StorageWriter {
-  protected override async file(
-    name: "fileStore" | "fileGet" | "fileChunk",
-    argument: JSONValue,
-  ): Promise<unknown> {
+  protected override async file(name: Filed, argument: JSONValue): Promise<unknown> {
     return await this.port.effect(Effect[name], argument);
   }
 }

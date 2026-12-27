@@ -99,6 +99,8 @@ export const Effect = {
   fileChunk: 7,
   // docs/spec/search/vector.yaml, Surface
   vectorSearch: 8,
+  // docs/spec/runtime/shim.yaml, Asked
+  fileDelete: 9,
 } as const;
 
 /** {@link Asked} */

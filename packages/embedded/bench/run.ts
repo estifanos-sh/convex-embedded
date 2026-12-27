@@ -25,6 +25,8 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                               relaid      a sealed call laid before its account is read, its pack
                                           replaced by one that lacks the function (bench-core
                                           scale relaid)
+                              files       a device's action deletes a stored file, returning
+                                          or throwing after (bench-core scale files)
                               unreturned  a Node device's own run of an access-checking query
                                           under a held write, with and without the row it
                                           checks (bench/unreturned.ts)
@@ -38,7 +40,7 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --axes A,...              with --rows enterprise: pages, blocks, history, spaces, devices, web
   --out PREFIX              report prefix (default target/bench/<race>)`;
 
-const GROUPS = ["parity", "relaid", "unreturned", "enterprise"] as const;
+const GROUPS = ["parity", "relaid", "files", "unreturned", "enterprise"] as const;
 type Group = (typeof GROUPS)[number];
 const DEFAULT: readonly Group[] = ["parity"];
 
@@ -270,21 +272,41 @@ const unreturnedRace = async (): Promise<Ran> => {
   }
 };
 
-/** The `relaid` gate (`bench-core scale relaid`): the notes demo's pack, and after it the bench
- * application's, which has no `spaces:create`. */
-const relaidRace = async (): Promise<Ran> => {
+/** A `bench-core scale` gate over the packs `packs` places in its stores directory, which it is
+ * also handed. */
+const coreRace = async (
+  harness: "relaid" | "files",
+  packs: (stores: string) => Promise<string[]>,
+): Promise<Ran> => {
   await workspace.cargo("-p", "bench-core", "--profile", "trace");
-  const stores = mkdtempSync(join(workspace.scratch, "relaid-"));
+  const stores = mkdtempSync(join(workspace.scratch, `${harness}-`));
   try {
-    const notes = await notesPack(stores);
-    const linear = await packed(stores, join(workspace.package, "bench/linear"), "contract");
-    const ran = workspace.outcome(built("bench-core"), ["scale", "relaid", notes, linear, stores]);
+    const args = ["scale", harness, ...(await packs(stores)), stores];
+    const ran = workspace.outcome(built("bench-core"), args);
     process.stdout.write(ran.output);
-    return { harness: "relaid", ...ran };
+    return { harness, ...ran };
   } finally {
     rmSync(stores, { recursive: true, force: true });
   }
 };
+
+/** The bench application's pack in `stores`. */
+const linearPack = (stores: string): Promise<string> =>
+  packed(stores, join(workspace.package, "bench/linear"), "contract");
+
+/** The `relaid` gate (`bench-core scale relaid`): the notes demo's pack, and after it the bench
+ * application's, which has no `spaces:create`. */
+const relaidRace = (): Promise<Ran> =>
+  coreRace("relaid", async (stores) => [await notesPack(stores), await linearPack(stores)]);
+
+/** The `files` gate (`bench-core scale files`): the bench application's pack, built as
+ * {@link notesPack} builds what it compiles with. */
+const filesRace = (): Promise<Ran> =>
+  coreRace("files", async (stores) => {
+    await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
+    await deviceArtifacts();
+    return [await linearPack(stores)];
+  });
 
 /** `scale`'s table of gates and the failures they make, as `PREFIX.gates.txt` holds them. */
 const verdicts = (scale: Scale): string => {
@@ -303,6 +325,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("parity")) failures.push(...(await parityRace(prefix)));
   const ran: Ran[] = [];
   if (groups.has("relaid")) ran.push(await relaidRace());
+  if (groups.has("files")) ran.push(await filesRace());
   if (groups.has("unreturned")) ran.push(await unreturnedRace());
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {

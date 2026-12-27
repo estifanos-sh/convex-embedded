@@ -254,8 +254,15 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/files/storage.yaml, Delete
-    #[inline(never)]
     pub(super) fn file_delete(&mut self, argument: &Value) -> Result<Value, Fault> {
+        let storage_id = self.deletable(argument)?;
+        self.unstore(&storage_id);
+        Ok(Value::Null)
+    }
+
+    /// docs/spec/files/storage.yaml, Delete
+    #[inline(never)]
+    pub(crate) fn deletable(&mut self, argument: &Value) -> Result<String, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         if self.stored(storage_id).is_some() {
             self.state
@@ -265,8 +272,7 @@ impl Session<'_, '_> {
             if self.deleted(storage_id) {
                 return Err(unfound(storage_id));
             }
-            self.unstore(storage_id);
-            return Ok(Value::Null);
+            return Ok(storage_id.to_owned());
         }
         if value::RowId::decode(storage_id).is_none() && !uuid(storage_id) {
             return Err(invalid(&format!(
@@ -281,8 +287,7 @@ impl Session<'_, '_> {
             self.unfiled(&local, storage_id)?;
             return Err(unfound(storage_id));
         }
-        self.unstore(&local);
-        Ok(Value::Null)
+        Ok(local)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Fetched; docs/spec/files/storage.yaml, Stored
