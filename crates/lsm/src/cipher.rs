@@ -293,20 +293,10 @@ impl Keys {
         let take = (BLOCK - self.used).min(data.len());
         xor(&mut data[..take], &self.spare[self.used..self.used + take]);
         self.used += take;
-        let rest = &mut data[take..];
-        let whole = rest.len() / BLOCK * BLOCK;
-        let (blocks, tail) = rest.split_at_mut(whole);
-        if !blocks.is_empty() {
-            aes.encrypt_with_backend(Keyed { keys: self, blocks });
-        }
-        if !tail.is_empty() {
-            let mut key = Array::from(self.next());
-            aes.encrypt_block(&mut key);
-            self.spare = key.into();
-            key.zeroize();
-            xor(tail, &self.spare[..tail.len()]);
-            self.used = tail.len();
-        }
+        aes.encrypt_with_backend(Keyed {
+            keys: self,
+            data: &mut data[take..],
+        });
     }
 
     fn next(&mut self) -> [u8; BLOCK] {
@@ -320,7 +310,8 @@ impl Keys {
 /// docs/spec/storage/lsm.yaml, Sealed
 struct Keyed<'a> {
     keys: &'a mut Keys,
-    blocks: &'a mut [u8],
+    /// What the spare block left, if anything.
+    data: &'a mut [u8],
 }
 
 impl BlockSizeUser for Keyed<'_> {
@@ -331,8 +322,8 @@ impl BlockCipherEncClosure for Keyed<'_> {
     fn call<B: BlockCipherEncBackend<BlockSize = U16>>(self, backend: &B) {
         let batch = B::ParBlocksSize::USIZE;
         let mut stream = ParBlocks::<B>::default();
-        for lanes in self.blocks.chunks_mut(BLOCK * batch) {
-            let count = lanes.len() / BLOCK;
+        for lanes in self.data.chunks_mut(BLOCK * batch) {
+            let count = lanes.len().div_ceil(BLOCK);
             for block in &mut stream[..count] {
                 *block = Array::from(self.keys.next());
             }
@@ -344,10 +335,11 @@ impl BlockCipherEncClosure for Keyed<'_> {
             for (bytes, key) in lanes.chunks_mut(BLOCK).zip(stream.iter()) {
                 xor(bytes, key);
             }
+            // The last block made is the spare: the next call takes what this one left of it.
+            self.keys.spare = stream[count - 1].into();
+            self.keys.used = (lanes.len() - 1) % BLOCK + 1;
         }
-        for key in &mut stream {
-            key.zeroize();
-        }
+        Array::slice_as_flattened_mut(&mut stream).zeroize();
     }
 }
 
@@ -363,27 +355,24 @@ struct Absorb {
 impl Absorb {
     fn take(&mut self, mut bytes: &[u8]) {
         self.total += bytes.len() as u64;
-        if self.held > 0 {
-            let take = (BLOCK - self.held).min(bytes.len());
-            self.open[self.held..self.held + take].copy_from_slice(&bytes[..take]);
-            self.held += take;
-            bytes = &bytes[take..];
-            if self.held < BLOCK {
-                return;
-            }
+        // What fills an open block; none when no block is open.
+        let take = ((BLOCK - self.held) % BLOCK).min(bytes.len());
+        self.open[self.held..self.held + take].copy_from_slice(&bytes[..take]);
+        self.held += take;
+        bytes = &bytes[take..];
+        if self.held == BLOCK {
             self.hash.update(&[Array::from(self.open)]);
             self.held = 0;
         }
+        // A block still open has taken every byte, so `rest` adds to it only when it is empty.
         let (blocks, rest) = Array::slice_as_chunks(bytes);
         self.hash.update(blocks);
-        self.open[..rest.len()].copy_from_slice(rest);
-        self.held = rest.len();
+        self.open[self.held..self.held + rest.len()].copy_from_slice(rest);
+        self.held += rest.len();
     }
 
     fn finish(mut self, mask: [u8; BLOCK]) -> [u8; TAG] {
-        if self.held > 0 {
-            self.hash.update_padded(&self.open[..self.held]);
-        }
+        self.hash.update_padded(&self.open[..self.held]);
         let mut lengths = [0u8; BLOCK];
         lengths[..8].copy_from_slice(&self.aad.wrapping_mul(8).to_be_bytes());
         lengths[8..].copy_from_slice(&self.total.wrapping_mul(8).to_be_bytes());
