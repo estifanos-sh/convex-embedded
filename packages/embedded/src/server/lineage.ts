@@ -91,6 +91,8 @@ export class Lineages {
   #inserting: { readonly text: string; ids?: ReadonlySet<string> } | undefined;
   /** {@link Inline} */
   #minting: ReadonlyMap<string, readonly string[]> = new Map();
+  /** docs/spec/mutations/revisions.yaml, Inserted */
+  #places: ReadonlyMap<string, number> = new Map();
 
   constructor(
     private readonly ctx: Ctx,
@@ -131,17 +133,25 @@ export class Lineages {
   /** {@link Inline} */
   mint(inserts: string): void {
     const minting = new Map<string, string[]>();
+    const places = new Map<string, number>();
     for (const { table, localId } of new Inserts(inserts).entries()) {
-      const held = minting.get(table);
-      if (held === undefined) minting.set(table, [localId]);
-      else held.push(localId);
+      const held = minting.get(table) ?? [];
+      places.set(localId, held.length);
+      held.push(localId);
+      minting.set(table, held);
     }
     this.#minting = minting;
+    this.#places = places;
   }
 
   /** {@link Inline} */
   minted(table: string, place: number): string | undefined {
     return this.#minting.get(table)?.[place];
+  }
+
+  /** docs/spec/mutations/revisions.yaml, Inserted */
+  place(lineage: string): number | undefined {
+    return this.#places.get(lineage);
   }
 
   /** {@link Inline} */

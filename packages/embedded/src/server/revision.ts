@@ -205,7 +205,7 @@ export class RevisionCapture {
     revId?: string,
   ): Promise<Checkpoint | undefined> {
     if (this.replay === null) return undefined;
-    const place = operation === "restore" ? undefined : this.writer.place(rowId);
+    const place = operation === "restore" ? undefined : await this.writer.place(table, rowId);
     const checkpoint = await this.replay.take(
       new Locator({
         operation,

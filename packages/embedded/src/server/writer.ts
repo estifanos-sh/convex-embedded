@@ -213,12 +213,9 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     return row === null ? null : Writer.#bare(row);
   }
 
-  /** docs/spec/fields/lineage.yaml, Inline */
-  place(rowId: string): number | undefined {
-    const at = this.#inserted.findIndex(({ id }) => id === rowId);
-    if (at < 0) return undefined;
-    const { table } = this.#inserted[at] ?? {};
-    return this.#inserted.slice(0, at).filter((insert) => insert.table === table).length;
+  /** docs/spec/mutations/revisions.yaml, Inserted */
+  async place(table: string, rowId: string): Promise<number | undefined> {
+    return this.#lineages.place(await this.#lineages.lineage(table, rowId));
   }
 
   /** docs/spec/fields/log.yaml, Issued */
@@ -366,9 +363,12 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
   async absorb(ran: Ran, typed: readonly Typed[]): Promise<void> {
     for (const insert of ran.inserts) {
       const { table, id } = insert;
+      const place = this.#places.get(table) ?? 0;
+      const lineage = this.#lineages.minted(table, place);
+      if (lineage !== undefined) this.#lineages.inserted(table, id, lineage);
       this.#inserted.push(insert);
       this.#born.set(id, undefined);
-      this.#places.set(table, (this.#places.get(table) ?? 0) + 1);
+      this.#places.set(table, place + 1);
     }
     for (const write of ran.held) {
       const { table, rowId, field, written } = write;
