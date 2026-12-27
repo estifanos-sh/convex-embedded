@@ -237,13 +237,13 @@ impl Txn<'_> {
             let replica = match self.read_replica_for_identity(&identity_key)? {
                 Some(mut left) => {
                     let fields = self.fields_replica()?;
-                    let through = left
-                        .retired
-                        .last()
-                        .map_or_default(|retired| retired.through);
+                    // docs/spec/sync/reclaim.yaml, Rotate
+                    for retired in &mut left.retired {
+                        retired.through = 0;
+                    }
                     left.retired.push(Retired {
                         id: left.id,
-                        through,
+                        through: 0,
                         sealed: true,
                         draw: fields.draw,
                         from: fields.base - fields.drawn,
