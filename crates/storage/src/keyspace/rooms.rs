@@ -577,6 +577,12 @@ impl Keys<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Released
+    pub(crate) fn room_shows(&self, identity: &str) -> Result<bool, StorageError> {
+        let prefix = self.scoped(Table::RoomRowed, identity)?.tag(SHOWN);
+        self.held(&prefix)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn room_shown_in(&self, identity: &str, table: &str) -> Result<bool, StorageError> {
         let prefix = (self.scoped(Table::RoomRowed, identity)?)
             .tag(SHOWN)

@@ -54,13 +54,29 @@ enum State {
         ahead: bool,
     },
     /// docs/spec/queries/watches.yaml, Late
-    Late { copy: Arc<Answer> },
+    Late {
+        copy: Arc<Answer>,
+        /// docs/spec/queries/watches.yaml, Holds
+        ahead: bool,
+    },
     /// docs/spec/files/reads.yaml, Uninstalled
     Uninstalled {
         copy: Arc<Answer>,
         /// docs/spec/queries/watches.yaml, Holds
         ahead: bool,
     },
+}
+
+impl State {
+    /// docs/spec/queries/watches.yaml, Holds
+    const fn ahead(&self) -> bool {
+        match self {
+            Self::Landed { ahead, .. }
+            | Self::Late { ahead, .. }
+            | Self::Uninstalled { ahead, .. } => *ahead,
+            Self::Unanswered | Self::Local { .. } => false,
+        }
+    }
 }
 
 /// docs/spec/queries/watches.yaml, Publish
@@ -750,7 +766,7 @@ impl Watches {
         entry.run = entry.run.wrapping_add(1);
         match std::mem::replace(&mut entry.state, State::Unanswered) {
             State::Landed { copy, run, .. } => entry.held = Some((copy, run)),
-            State::Late { copy } | State::Uninstalled { copy, .. } => {
+            State::Late { copy, .. } | State::Uninstalled { copy, .. } => {
                 entry.held = Some((copy, None));
             }
             State::Unanswered | State::Local { .. } => {}
@@ -1122,6 +1138,7 @@ impl Watches {
                 if stalled.contains(&watch) {
                     entry.state = State::Late {
                         copy: Arc::clone(answer),
+                        ahead: entry.state.ahead(),
                     };
                     continue;
                 }
@@ -1133,9 +1150,9 @@ impl Watches {
                 continue;
             };
             entry.state = match std::mem::replace(&mut entry.state, State::Unanswered) {
-                State::Landed { copy, .. }
-                | State::Late { copy }
-                | State::Uninstalled { copy, .. } => State::Late { copy },
+                State::Landed { copy, ahead, .. }
+                | State::Late { copy, ahead }
+                | State::Uninstalled { copy, ahead } => State::Late { copy, ahead },
                 other @ (State::Unanswered | State::Local { .. }) => other,
             };
             if matches!(entry.state, State::Late { .. }) {
@@ -1159,9 +1176,7 @@ impl Watches {
         };
         self.queued.remove(&watch);
         // docs/spec/sync/peers.yaml, Released
-        let ahead = ahead
-            || matches!(entry.state, State::Landed { ahead: true, .. })
-                && self.store.keeps_rooms().unwrap_or(false);
+        let ahead = ahead || entry.state.ahead() && self.store.keeps_rooms().unwrap_or(true);
         let now = self.unreleased.is_empty()
             && !ahead
             && !self.hidden.any()
@@ -1478,7 +1493,9 @@ impl Watches {
             let mut restored = Vec::new();
             for (watch, entry) in &mut self.watched {
                 match (&entry.state, entry.query) {
-                    (State::Late { copy }, _) => restored.push((*watch, Arc::clone(copy), true)),
+                    (State::Late { copy, .. }, _) => {
+                        restored.push((*watch, Arc::clone(copy), true));
+                    }
                     (State::Unanswered, Some(query)) => {
                         let Ok(Some(copy)) = self.store.pages().read(query) else {
                             self.queued.insert(*watch, Over::Store);
@@ -1583,8 +1600,10 @@ impl Watches {
             None => {
                 if let Some(entry) = self.watched.get_mut(&watch) {
                     let ahead = match &entry.state {
-                        State::Landed { ahead, .. } | State::Uninstalled { ahead, .. } => *ahead,
-                        State::Unanswered | State::Local { .. } | State::Late { .. } => copy.stands,
+                        State::Landed { .. } | State::Late { .. } | State::Uninstalled { .. } => {
+                            entry.state.ahead()
+                        }
+                        State::Unanswered | State::Local { .. } => copy.stands,
                     };
                     entry.state = State::Uninstalled {
                         copy: Arc::clone(copy),
