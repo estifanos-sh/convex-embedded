@@ -320,10 +320,9 @@ impl Engine {
         ranges: &Ranges,
         asked: &mut Asked,
     ) -> Result<(Segment, usize), Error> {
-        let (sealed, written) = builder.seal(ranges, &mut |builder| {
+        let (segment, scratch, written) = builder.seal(ranges, &mut |builder| {
             self.carry((builder, &mut *carried), members)
         })?;
-        let (segment, scratch) = sealed.finish();
         *self.built.borrow_mut() = scratch;
         *asked = asked.wrote();
         Ok((segment, written))

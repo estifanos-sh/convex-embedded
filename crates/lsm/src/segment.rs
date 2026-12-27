@@ -398,7 +398,7 @@ impl Builder {
         mut self,
         ranges: &Ranges,
         then: &mut dyn FnMut(&mut Self) -> Result<(), Error>,
-    ) -> Result<(Sealed, usize), Error> {
+    ) -> Result<(Segment, Scratch, usize), Error> {
         self.close_block()?;
         self.close_part()?;
         self.spill()?;
@@ -430,13 +430,28 @@ impl Builder {
         self.file.order().map_err(|_| Error::Indeterminate)?;
         let table = Table::decode(table)?;
         then(&mut self)?;
-        Ok((
-            Sealed {
-                builder: self,
-                table,
-            },
-            sealed.len(),
-        ))
+        let segment = Segment {
+            id: self.id,
+            work: table.work,
+            values: table.values,
+            hidden: table.hidden,
+            file: self.file,
+            cipher: self.cipher,
+            salt: self.salt,
+            table,
+            cache: self.cache,
+        };
+        let (mut blocks, mut parts) = (self.blocks, self.parts);
+        blocks.clear();
+        parts.clear();
+        let scratch = Scratch {
+            out: self.out,
+            blocks,
+            parts,
+            packer: Some(self.packer),
+        };
+        Probe::written(scratch.out.capacity());
+        Ok((segment, scratch, sealed.len()))
     }
 
     fn table_data(cipher: &Cipher, id: u64, at: u64) -> Data {
@@ -445,44 +460,6 @@ impl Builder {
             cipher.store(),
             &[&id.to_le_bytes(), &at.to_le_bytes()],
         )
-    }
-}
-
-/// docs/spec/storage/segments.md
-pub(crate) struct Sealed {
-    builder: Builder,
-    table: Table,
-}
-
-impl Sealed {
-    /// docs/spec/storage/lsm.yaml, Built
-    pub(crate) fn finish(self) -> (Segment, Scratch) {
-        let Self {
-            builder: this,
-            table,
-        } = self;
-        let segment = Segment {
-            id: this.id,
-            work: table.work,
-            values: table.values,
-            hidden: table.hidden,
-            file: this.file,
-            cipher: this.cipher,
-            salt: this.salt,
-            table,
-            cache: this.cache,
-        };
-        let (mut blocks, mut parts) = (this.blocks, this.parts);
-        blocks.clear();
-        parts.clear();
-        let scratch = Scratch {
-            out: this.out,
-            blocks,
-            parts,
-            packer: Some(this.packer),
-        };
-        Probe::written(scratch.out.capacity());
-        (segment, scratch)
     }
 }
 
