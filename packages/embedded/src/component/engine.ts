@@ -19,9 +19,9 @@ import type { Typed } from "../../../../docs/spec/principles.yaml";
 
 const VERB = {
   correct: 8,
-  chunks: 9,
   windows: 11,
   assign: 13,
+  write: 14,
 } as const;
 
 const STATUS = { answered: 0, invariant: 1, limited: 2, invalid: 3 } as const;
@@ -86,8 +86,8 @@ export class Engine {
   }
 
   /** {@link Listed} */
-  static chunked(this: void, write: (out: Bytes) => void): Reader {
-    return Engine.#stateless("chunks", write);
+  static written(this: void, write: (out: Bytes) => void): Reader {
+    return Engine.#stateless("write", write);
   }
 
   /** {@link Listed} */
@@ -118,7 +118,7 @@ export class Engine {
   }
 
   static #stateless(
-    verb: "correct" | "chunks" | "windows" | "assign",
+    verb: "correct" | "write" | "windows" | "assign",
     write: (out: Bytes) => void,
   ): Reader {
     const engine = Engine.#kept ?? new Engine();

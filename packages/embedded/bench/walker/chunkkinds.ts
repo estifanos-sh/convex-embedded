@@ -289,21 +289,23 @@ class Container {
   fold(
     records: readonly (readonly [number, readonly Op[]])[],
     shown: (view: View) => Uint8Array,
-    beside: readonly Container[],
   ): Uint8Array | undefined {
     const keyed = this.content === "keyed";
     const draft = this.#open();
-    const others = beside.map((each) => ({ draft: each.#open(), own: each.next.inc }));
-    const parts = [...others, { draft, own: undefined }];
+    const call = {
+      kind: this.kind,
+      parts: [{ draft, address: [], own: undefined }],
+      beside: [],
+      items: "unheld",
+      bytes: 0,
+    } as const;
     let last: Uint8Array | undefined;
     for (const [own, ops] of records) {
       const write = { own, rank: undefined, judge: "none", limit: undefined } as const;
-      const changes = [{ draft, holders: [], ops }];
+      const changes = [{ draft, address: [], ops }];
       const { ran, moved } = Draft.write({
-        parts,
+        ...call,
         writes: [{ ...write, changes }],
-        bytes: 0,
-        text: false,
         finish: undefined,
       });
       for (const document of moved.get(draft) ?? []) this.#stand(document);
@@ -311,10 +313,8 @@ class Container {
       last = shown(draft.view());
     }
     const { next } = Draft.write({
-      parts,
+      ...call,
       writes: [],
-      bytes: 0,
-      text: false,
       finish: { bound: BOUND, version: this.version, next: this.next.inc },
     });
     const folded = draft.finished ?? draft.unmoved;
@@ -867,15 +867,12 @@ const search = (config: Config, seeds: number): Record<string, unknown> => {
                 folded.push([own, [...again.ops]]);
               }
             }
-            const beside = [...field.containers.values()]
-              .map(([, each]) => each)
-              .filter((each) => each !== container);
             const shown = (view: View): Uint8Array => {
               const bytes = encoded(field.through(key, view));
               hash.value = fnv(hash.value, bytes);
               return bytes;
             };
-            const last = container.fold(folded, shown, beside);
+            const last = container.fold(folded, shown);
             if (last !== undefined && !same(last, encoded(field.render())))
               throw new EmbeddedInvariantError("a fold's view rendered apart from its finish");
           }

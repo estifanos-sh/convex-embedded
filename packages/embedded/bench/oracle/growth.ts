@@ -1242,11 +1242,11 @@ export class Growth {
   /** docs/spec/principles.yaml, Cost: the engine calls of a write emptying a list, each a whole
    * pass over the documents lent to it, at 400 items and 4,000. */
   static async emptied(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const chunked = Engine.chunked;
+    const written = Engine.written;
     let calls = 0;
-    Engine.chunked = (write) => {
+    Engine.written = (write) => {
       calls += 1;
-      return chunked(write);
+      return written(write);
     };
     const counted = async (n: number): Promise<number> => {
       const row = await Hosted.open(e.list(v.string()));
@@ -1263,7 +1263,7 @@ export class Growth {
       );
       return { failed: red ? 1 : 0 };
     } finally {
-      Engine.chunked = chunked;
+      Engine.written = written;
     }
   }
 

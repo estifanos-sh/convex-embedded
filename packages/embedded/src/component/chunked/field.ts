@@ -322,18 +322,20 @@ export class Field {
     const ops = edits.flatMap((edited) => edited.ops);
     if (ops.length === 0) return;
     const outcome = Draft.write({
-      parts: [{ draft, own: container.last }],
+      kind: this.kind,
+      parts: [{ draft, address: part.address, own: container.last }],
+      beside: [],
+      items: "unheld",
       writes: [
         {
           own: index,
           rank: undefined,
           judge: "none",
           limit: undefined,
-          changes: [{ draft, holders: [], ops }],
+          changes: [{ draft, address: part.address, ops }],
         },
       ],
       bytes: 0,
-      text: false,
       finish: { bound: BOUND, version, next: container.last },
     });
     part.stand(outcome.moved.get(draft) ?? [], outcome.same);
@@ -517,8 +519,9 @@ export class Field {
     const draft = new Draft({ kind: "text" }, router, new KeyMaps(), { read: () => seed });
     draft.chunk(inc);
     const finish = { bound: BOUND, version: 0, next: next.inc };
-    const parts = [{ draft, own: undefined }];
-    next.inc = Draft.write({ parts, writes: [], bytes: 0, text: true, finish }).next ?? next.inc;
+    const parts = [{ draft, address: [], own: undefined }];
+    const call = { kind: { kind: "text" } as const, parts, beside: [], items: "unheld" as const };
+    next.inc = Draft.write({ ...call, writes: [], bytes: 0, finish }).next ?? next.inc;
     const folded = draft.finished ?? draft.unmoved;
     return { router: folded.router, chunks: folded.chunks, maps: folded.maps };
   }
@@ -1247,32 +1250,39 @@ export class Field {
             if (holder.part.container.housed !== undefined)
               this.#named.add(named(holder.part.address));
           }
-          return { address, part, holders, ops };
+          return { address, part, ops };
         },
       ),
     }));
     if (version !== undefined)
       for (const part of this.#parts.values()) if (!part.draft.untouched) reached.add(part);
     const parts = [...this.#parts.values()].filter((part) => reached.has(part));
+    const written = new Set(writes.flatMap(({ changes }) => changes.map(({ part }) => part)));
+    const beside = [...this.#parts.values()].filter(
+      (part) => !reached.has(part) && (part.container.housed === undefined || written.has(part)),
+    );
     const finish = version === undefined ? undefined : { bound: BOUND, version, next: this.next };
     const outcome =
       parts.length === 0
         ? undefined
         : Draft.write({
+            kind: this.kind,
             parts: parts.map((part) => ({
               draft: part.draft,
+              address: part.address,
               own: part.container.housed === undefined ? undefined : part.container.last,
             })),
+            beside: beside.map((part) => ({ draft: part.draft, address: part.address })),
+            items: "held",
             writes: writes.map((write) => ({
               ...write,
-              changes: write.changes.map(({ part, holders, ops }) => ({
+              changes: write.changes.map(({ address, part, ops }) => ({
                 draft: ops.length === 0 ? undefined : part.draft,
-                holders: holders.map((holder) => ({ draft: holder.part.draft, id: holder.id })),
+                address,
                 ops,
               })),
             })),
             bytes: this.bytes,
-            text: this.text,
             finish,
           });
     for (const part of parts)

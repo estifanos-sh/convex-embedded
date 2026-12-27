@@ -66,7 +66,7 @@ const writeNumbered = <T extends { encode(): Uint8Array }>(
   }
 };
 
-export const writeMaps = (out: Bytes, maps: View["maps"] | undefined): void => {
+const writeMaps = (out: Bytes, maps: View["maps"] | undefined): void => {
   const all = maps?.all ?? [];
   out.count(all.length);
   for (const map of all) out.bytes(Bytes.encode((inner) => map.write(inner)));

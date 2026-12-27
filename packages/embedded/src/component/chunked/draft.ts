@@ -6,7 +6,14 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Chunk } from "../../sequence/chunk/codec";
 import { Counts } from "../../sequence/chunk/counts";
-import { type Bound, type Chunks, type Content, Fold, type View } from "../../sequence/chunk/fold";
+import {
+  type Address,
+  type Bound,
+  type Chunks,
+  type Content,
+  Fold,
+  type View,
+} from "../../sequence/chunk/fold";
 import { Ids } from "../../sequence/chunk/ids";
 import { Index } from "../../sequence/chunk/index";
 import { ItemId } from "../../sequence/chunk/items";
@@ -25,8 +32,7 @@ import { Valued, type Applied } from "../../sequence/chunk/valued";
 import { Values as MarkValues } from "../../sequence/chunk/values";
 import type { Kind } from "../../sequence/schema";
 import { Engine, writeKind } from "../engine";
-import type { Payload } from "./container";
-import { writeMaps } from "./correction";
+import { BOUND, Container, type Payload } from "./container";
 import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type {
   Bounded,
@@ -39,11 +45,38 @@ import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml"
 import type { Cost } from "../../../../../docs/spec/principles.yaml";
 
 const DOCS = ["chunk", "ids", "slots", "values"] as const;
+const MAP = 8;
 
 type Doc = (typeof DOCS)[number];
 
 const JUDGE = { none: 0, bytes: 1, held: 2 } as const;
 const REFUSED = [undefined, "held", "over"] as const;
+const ITEMS = { held: 1, unheld: 2 } as const;
+const TAGS = { chunk: 4, ids: 5, slots: 6, values: 7 } as const;
+const HOLDING = [undefined, undefined, undefined, undefined, ...DOCS] as const;
+const SHELVES = { text: undefined, keyed: 2, marks: 3, list: 1, tree: 1 } as const;
+const ROUTER = 0;
+const OUTCOME = { folded: 0, unlent: 1, unnamed: 2 } as const;
+
+interface Handed {
+  readonly address: Address;
+  readonly tag: number;
+  readonly number: Inc | undefined;
+  readonly bytes: Uint8Array | undefined;
+}
+
+const sameAddress = (a: Address, b: Address): boolean =>
+  a.length === b.length && a.every((key, at) => b[at] === key);
+
+const housed = (address: Address): boolean => address.some((key) => key.startsWith("$"));
+
+const writeAddress = (out: Bytes, address: Address): void => {
+  out.count(address.length);
+  for (const key of address) out.str(key);
+};
+
+const readAddress = (reader: Reader): Address =>
+  Array.from({ length: reader.count() }, () => reader.str());
 
 export interface Stood {
   readonly number: Inc;
@@ -76,7 +109,7 @@ export interface Folded {
 
 export interface Change {
   readonly draft: Draft | undefined;
-  readonly holders: readonly { readonly draft: Draft; readonly id: ItemId }[];
+  readonly address: Address;
   readonly ops: readonly Op[];
 }
 
@@ -104,11 +137,21 @@ export interface Ran {
   }[];
 }
 
+interface Placed {
+  readonly draft: Draft;
+  /** docs/spec/fields/kinds.yaml, Composed */
+  readonly address: Address;
+}
+
 export interface Call {
-  readonly parts: readonly { readonly draft: Draft; readonly own: number | undefined }[];
+  readonly kind: Kind;
+  readonly parts: readonly (Placed & { readonly own: number | undefined })[];
+  /** {@link Cost} */
+  readonly beside: readonly Placed[];
+  /** docs/spec/fields/kinds.yaml, Composed */
+  readonly items: keyof typeof ITEMS;
   readonly writes: readonly Write[];
   readonly bytes: number;
-  readonly text: boolean;
   readonly finish:
     | { readonly bound: Bound; readonly version: number; readonly next: number }
     | undefined;
@@ -147,15 +190,13 @@ class Loan {
     return this.#lent.get(`${holding} ${number}`)?.bytes;
   }
 
-  write(out: Bytes): void {
-    for (const holding of DOCS) {
-      const lent = [...this.#lent.values()].filter((each) => each.holding === holding);
-      out.count(lent.length);
-      for (const each of lent) {
-        out.u32(each.number);
-        out.bytes(each.bytes);
-      }
-    }
+  handed(address: Address): Handed[] {
+    return [...this.#lent.values()].map(({ holding, number, bytes }) => ({
+      address,
+      tag: TAGS[holding],
+      number,
+      bytes,
+    }));
   }
 
   #read(holding: Doc, number: Inc): Uint8Array {
@@ -315,61 +356,37 @@ export class Draft {
       if (call.finish !== undefined) draft.#lendResidue(loan);
     });
     for (const loan of loans) loan.whole();
-    const index = (draft: Draft): number => {
-      const found = at.get(draft);
-      if (found === undefined)
-        throw new EmbeddedInvariantError("chunked: a record names a container the call left out");
-      return found;
-    };
+    const placed = [...call.parts, ...call.beside];
+    const state = Draft.#state(placed);
+    const absent: Handed[] = [];
     for (;;) {
-      const reader = Engine.chunked((out) => {
-        out.bool(call.finish !== undefined);
-        if (call.finish !== undefined) {
-          const { bound, version, next } = call.finish;
-          for (const size of [bound.bytes, bound.chars, bound.runs, version, next]) out.u32(size);
-        }
-        out.bool(call.text);
-        out.i64(call.bytes);
-        out.count(call.parts.length);
-        call.parts.forEach(({ draft, own }, part) => {
-          writeKind(out, draft.kind);
-          out.bool(own !== undefined);
-          if (own !== undefined) out.u32(own);
-          writeMaps(out, draft.maps);
-          draft.#lentState(out, Draft.#loan(loans, part));
-        });
-        out.count(call.writes.length);
-        for (const write of call.writes) {
-          out.u32(write.own);
-          out.bool(write.rank !== undefined);
-          write.rank?.write(out);
-          out.byte(JUDGE[write.judge]);
-          out.bool(write.limit !== undefined);
-          if (write.limit !== undefined) out.i64(write.limit);
-          out.count(write.changes.length);
-          for (const { draft, holders, ops } of write.changes) {
-            out.bool(draft !== undefined);
-            if (draft !== undefined) out.u32(index(draft));
-            out.count(holders.length);
-            for (const holder of holders) {
-              out.u32(index(holder.draft));
-              out.str(holder.id.text);
-            }
-            if (draft !== undefined)
-              out.bytes(Bytes.encode((inner) => writeOps(inner, ops, new Names(1, 1))));
-          }
-        }
-      });
-      if (reader.byte() === 0) return Draft.#outcome(call, loans, reader);
+      const handed = [
+        ...state,
+        ...absent,
+        ...call.parts.flatMap(({ address }, part) => Draft.#loan(loans, part).handed(address)),
+      ];
+      const reader = Engine.written((out) => Draft.#call(out, call, handed));
+      const outcome = reader.byte();
+      if (outcome === OUTCOME.folded) return Draft.#outcome(call, loans, reader);
+      if (outcome === OUTCOME.unnamed) throw Container.UNNAMED();
       for (let n = reader.count(); n > 0; n--) {
-        const loan = loans[reader.u32()];
-        const holding = DOCS[reader.byte()];
-        const number = reader.u32();
-        if (loan === undefined || holding === undefined)
-          throw new EmbeddedInvariantError("chunked: the engine named no document");
-        if (loan.bytes(holding, number) !== undefined)
-          throw new EmbeddedInvariantError(`chunked: the engine asked twice for ${holding}`);
-        loan.lend(holding, number);
+        const address = readAddress(reader);
+        const tag = reader.byte();
+        const holding = HOLDING[tag];
+        const number = holding === undefined ? undefined : reader.u32();
+        const part = call.parts.findIndex((each) => sameAddress(each.address, address));
+        const loan = loans[part];
+        if (holding !== undefined && number !== undefined && loan !== undefined) {
+          if (loan.bytes(holding, number) !== undefined)
+            throw new EmbeddedInvariantError(`chunked: the engine asked twice for ${holding}`);
+          loan.lend(holding, number);
+        } else if (
+          holding === undefined &&
+          housed(address) &&
+          !placed.some((each) => sameAddress(each.address, address))
+        )
+          absent.push({ address, tag, number: undefined, bytes: undefined });
+        else throw new EmbeddedInvariantError("chunked: the engine named no document");
       }
       for (const loan of loans) loan.whole();
     }
@@ -382,31 +399,107 @@ export class Draft {
     return loan;
   }
 
+  /** {@link Cost} */
+  static #state(this: void, placed: readonly Placed[]): Handed[] {
+    const out: Handed[] = [];
+    const housings = new Set<string>();
+    for (const { draft, address } of placed) {
+      out.push({
+        address,
+        tag: ROUTER,
+        number: undefined,
+        bytes: Bytes.encode((inner) => draft.router.write(inner)),
+      });
+      const tag = SHELVES[draft.content];
+      const shelves = draft.#shelves();
+      if (tag !== undefined && shelves !== undefined)
+        out.push({ address, tag, number: undefined, bytes: shelves });
+      const housing = housed(address) ? address : [];
+      const key = housing.join("\u0000");
+      if (housings.has(key)) continue;
+      housings.add(key);
+      for (const map of draft.maps.all)
+        out.push({
+          address: housing,
+          tag: MAP,
+          number: map.inc,
+          bytes: Bytes.encode((inner) => map.write(inner)),
+        });
+    }
+    return out;
+  }
+
+  static #call(this: void, out: Bytes, call: Call, handed: readonly Handed[]): void {
+    writeKind(out, call.kind);
+    out.bool(false);
+    out.u32(0);
+    out.i64(call.bytes);
+    const bound = call.finish?.bound ?? BOUND;
+    for (const size of [bound.bytes, bound.chars, bound.runs]) out.u32(size);
+    out.bool(call.finish !== undefined);
+    if (call.finish !== undefined) {
+      out.u32(call.finish.version);
+      out.u32(call.finish.next);
+    }
+    out.bool(false);
+    out.byte(ITEMS[call.items]);
+    out.count(call.parts.length);
+    for (const { draft, address, own } of call.parts) {
+      writeAddress(out, address);
+      out.bool(own !== undefined);
+      if (own !== undefined) out.u32(own);
+      draft.#residueWrite(out);
+    }
+    out.count(call.writes.length);
+    for (const write of call.writes) {
+      out.u32(write.own);
+      out.bool(write.rank !== undefined);
+      write.rank?.write(out);
+      out.byte(JUDGE[write.judge]);
+      out.bool(write.limit !== undefined);
+      if (write.limit !== undefined) out.i64(write.limit);
+      out.count(write.changes.length);
+      for (const { address, ops } of write.changes) {
+        writeAddress(out, address);
+        out.bytes(Bytes.encode((inner) => writeOps(inner, ops, new Names(1, 1))));
+      }
+    }
+    out.bool(true);
+    out.count(handed.length);
+    for (const { address, tag, number, bytes } of handed) {
+      writeAddress(out, address);
+      out.byte(tag);
+      if (number !== undefined) out.u32(number);
+      out.bool(bytes !== undefined);
+      if (bytes !== undefined) out.bytes(bytes);
+    }
+  }
+
   static #outcome(call: Call, loans: readonly Loan[], reader: Reader): Outcome {
     const ran = Array.from({ length: reader.count() }, (): Ran => {
       const refused = REFUSED[reader.byte()];
       const bytes = reader.i64();
       const [whole, floored] = [reader.bool(), reader.bool()];
-      const applied = Array.from({ length: reader.count() }, () => ({
-        change: reader.u32(),
-        ops: Reader.whole(reader.bytes(), (inner) => readOps(inner, new Names(1, 1))),
-        under: Array.from({ length: reader.count() }, () => {
+      const applied = Array.from({ length: reader.count() }, (_, change) => {
+        readAddress(reader);
+        const ops = Reader.whole(reader.bytes(), (inner) => readOps(inner, new Names(1, 1)));
+        const under = Array.from({ length: reader.count() }, () => {
           const id = ItemId.decode(reader.str());
           if (id === undefined)
             throw new EmbeddedInvariantError("chunked: the engine named no node");
           return id;
-        }),
-      }));
+        });
+        return { change, ops, under };
+      });
       return { refused, bytes, whole, floored, applied };
     });
     const [finishing, split] = [reader.bool(), reader.bool()];
+    const next = reader.u32();
     const moved = new Map<Draft, Stood[]>();
     call.parts.forEach(({ draft }, part) => {
       moved.set(draft, draft.#recorded(reader, Draft.#loan(loans, part)));
     });
     if (!finishing) return { ran, moved, same: false, next: undefined };
-    const next = reader.u32();
-    for (const { draft } of call.parts) draft.#finished = draft.#finishedRead(reader);
     return { ran, moved, same: !split, next };
   }
 
@@ -453,11 +546,7 @@ export class Draft {
     for (const number of this.#residue.values) loan.lend("values", number);
   }
 
-  #lentState(out: Bytes, loan: Loan): void {
-    out.bytes(Bytes.encode((inner) => this.router.write(inner)));
-    const shelves = this.#shelves();
-    out.bool(shelves !== undefined);
-    if (shelves !== undefined) out.bytes(shelves);
+  #residueWrite(out: Bytes): void {
     const { chunks, ids, changed, slots, restocked, values, counts } = this.#residue;
     const numbers = (of: ReadonlySet<number>): void => {
       out.count(of.size);
@@ -470,7 +559,6 @@ export class Draft {
       out.i64(count);
     }
     numbers(counts.given);
-    loan.write(out);
   }
 
   #recorded(reader: Reader, loan: Loan): Stood[] {
@@ -490,12 +578,13 @@ export class Draft {
       if (lent !== undefined && Draft.#same(bytes, lent)) continue;
       moved.push({ number, payload: holding === "values" ? "slots" : holding, bytes });
     }
+    if (reader.bool()) this.#finished = this.#finishedRead(reader);
     return moved;
   }
 
   #finishedRead(reader: Reader): Folded {
     const router = Reader.whole(reader.bytes(), Router.read);
-    const shelves = reader.bytes();
+    const shelves = reader.bool() ? reader.bytes() : new Uint8Array();
     const listed = this.content === "list" || this.content === "tree";
     const index = listed ? Reader.whole(shelves, Index.read) : undefined;
     const directory = this.content === "keyed" ? Reader.whole(shelves, Directory.read) : undefined;
@@ -557,7 +646,7 @@ export class Draft {
   }
 
   static #document(reader: Reader): { holding: Doc; number: Inc; bytes: Uint8Array } {
-    const holding = DOCS[reader.byte()];
+    const holding = HOLDING[reader.byte()];
     if (holding === undefined)
       throw new EmbeddedInvariantError("chunked: the engine named no document kind");
     return { holding, number: reader.u32(), bytes: reader.bytes() };

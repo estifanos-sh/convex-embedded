@@ -32,11 +32,10 @@ mod nodes;
 #[cfg(feature = "component")]
 pub(crate) mod correct;
 mod hold;
+pub(crate) mod kept;
 mod load;
 mod put;
 mod step;
-#[cfg(feature = "component")]
-pub(crate) mod stored;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Content {
@@ -1144,7 +1143,7 @@ pub fn render(kind: &Kind, views: &dyn Views) -> Result<Value, Error> {
     Ok(root)
 }
 
-fn kind_at<'a>(kind: &'a Kind, address: &[String]) -> Result<&'a Kind, Error> {
+pub(crate) fn kind_at<'a>(kind: &'a Kind, address: &[String]) -> Result<&'a Kind, Error> {
     address
         .iter()
         // docs/spec/fields/kinds.yaml, Composed
