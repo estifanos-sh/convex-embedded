@@ -1,3 +1,4 @@
+import { Loaded } from "../component/loaded";
 import { getFunctionName, type FunctionReference, type TransactionLimits } from "convex/server";
 import { ConvexError, v, type Value as ConvexValue } from "convex/values";
 
@@ -25,6 +26,7 @@ import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/pee
 import type { Convex } from "../../../../docs/spec/errors/names.yaml";
 import type { Forged } from "../../../../docs/spec/errors/codes.yaml";
 import type { Nested } from "../../../../docs/spec/sync/pages.yaml";
+import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** {@link SupersededLaw} */
 export const nestedQueryValidator = () =>
@@ -32,6 +34,8 @@ export const nestedQueryValidator = () =>
     token: v.string(),
     drawn: v.optional(drawValidator()),
     every: v.optional(v.literal(true)),
+    /** {@link Guarded} */
+    loaded: v.optional(v.string()),
   });
 export const nestedQueryCrossing = new Crossed(nestedQueryValidator);
 
@@ -43,6 +47,8 @@ export const nestedAnswerValidator = () =>
   v.object({
     value: v.any(),
     read: v.optional(v.array(cellValidator())),
+    /** {@link Guarded} */
+    loaded: v.optional(v.string()),
   });
 export const nestedAnswerCrossing = new Crossed(nestedAnswerValidator);
 
@@ -110,12 +116,16 @@ export class Nest {
     const token = Nest.token();
     const name = getFunctionName(reference);
     const target = new Transport(name).reference<"query">();
+    /** {@link Guarded} */
+    const loaded = options?.useStaleSnapshot === true ? undefined : Loaded.decode(this.ctx);
+    const mask = await loaded?.mask();
     const carried = {
       [Transport.ARGS]: args,
       [Transport.FIELD]: nestedQueryCrossing.encode({
         token,
         ...(drawn === undefined ? {} : { drawn }),
         ...(this.into.every ? { every: true as const } : {}),
+        ...(mask === undefined ? {} : { loaded: mask }),
       }),
     };
     const size = DocumentSize.value([carried]);
@@ -125,10 +135,13 @@ export class Nest {
     try {
       answered = await this.ctx.runQuery(target, carried, options);
     } catch (error) {
+      await loaded?.learned(Nest.#loaded(error, token));
       throw Nest.answered(error, token, this.into);
     }
     const { text } = openedCrossing.decode(answered);
-    const { value, read } = nestedAnswerCrossing.decode(Value.convex(Value.parse(text)));
+    const answer = nestedAnswerCrossing.decode(Value.convex(Value.parse(text)));
+    const { value, read } = answer;
+    await loaded?.learned(answer.loaded ?? "");
     this.into.add(read ?? []);
     return value;
   }
@@ -150,16 +163,24 @@ export class Nest {
     error: unknown,
     token: string,
     watched: Pick<Watched, "fields">,
+    loaded: string,
   ): unknown {
     const spelled = Nest.#spelled(error);
     const carried = {
       [Nest.TOKEN]: token,
+      loaded,
       read: cellsCrossing.encode(Watched.listed(watched.fields)),
     };
     if ("built" in spelled) return new ConvexError(Value.check({ ...carried, ...spelled }));
     const { data } = spelled;
     const crossing = Value.check({ ...carried, ...(data === undefined ? {} : { data }) });
     return Nest.#respelled(new ConvexError(crossing), spelled);
+  }
+
+  /** {@link Forged}, {@link Guarded} */
+  static #loaded(this: void, error: unknown, token: string): string {
+    const data = error instanceof ConvexError ? record(error.data) : undefined;
+    return data?.[Nest.TOKEN] === token && typeof data.loaded === "string" ? data.loaded : "";
   }
 
   /** {@link Forged} */

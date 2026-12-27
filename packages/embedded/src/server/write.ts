@@ -149,8 +149,10 @@ export class Write {
   }
 
   /** {@link Guarded} */
-  guarded(ctx: Ctx): Ctx {
-    return Meter.guard(ctx, new Loaded(ctx.meta, this.installation.loads, { kind: "unstarted" }));
+  guarded(ctx: Ctx, mask?: string): Ctx {
+    const state =
+      mask === undefined ? ({ kind: "unstarted" } as const) : { kind: "handed" as const, mask };
+    return Meter.guard(ctx, new Loaded(ctx.meta, this.installation.loads, state));
   }
 
   /** docs/spec/sync/push.yaml, Batch */
@@ -215,7 +217,10 @@ export class Write {
           [Transport.FIELD]: NestedWrite | { forward: ForwardedCall };
         },
       ): Promise<unknown> => {
-        const run = this.guarded(Transport.ctx(ctx, visibility));
+        const run = this.guarded(
+          Transport.ctx(ctx, visibility),
+          "forward" in at ? undefined : at.loaded,
+        );
         return "forward" in at
           ? await this.#forwarded(run, authored, at.forward)
           : await this.#nested(run, authored, at);
@@ -248,8 +253,11 @@ export class Write {
     writer.effects.files.push(...(pushed?.stored.claims ?? []));
     const ran = await writer.settled();
     await writer.flushed();
+    /** {@link Guarded} */
+    const loaded = (await Loaded.decode(ctx)?.delta()) ?? "";
     return {
       value,
+      ...(loaded === "" ? {} : { loaded }),
       ran: PagedRan.encode(ran),
       typed: Paged.encode(writer.typed()),
       ...(pushed === undefined ? {} : { stored: pushed.stored.count, taken: pushed.taken }),
@@ -406,9 +414,16 @@ export class Write {
           await writer.flushed();
           const places = [...writer.places].map(([table, count]) => ({ table, count }));
           const target = new Transport(name).reference<"mutation">();
+          /** {@link Guarded} */
+          const modules = Loaded.decode(ctx);
+          const mask = await modules?.mask();
           const carried = {
             [Transport.ARGS]: args,
-            [Transport.FIELD]: { places, ...(nested === undefined ? {} : { run: nested }) },
+            [Transport.FIELD]: {
+              places,
+              ...(nested === undefined ? {} : { run: nested }),
+              ...(mask === undefined ? {} : { loaded: mask }),
+            },
           };
           /** docs/spec/runtime/limits/transactions.yaml, Carried */
           if (nested !== undefined) {
@@ -417,11 +432,9 @@ export class Write {
             if (size > limit && DocumentSize.value([args]) <= limit)
               writer.oversized ??= Limit.arguments(name, size);
           }
-          const { value, ran, typed, stored, taken, oversized, unreturned } = await ctx.runMutation(
-            target,
-            carried,
-            options,
-          );
+          const { value, ran, typed, stored, taken, oversized, unreturned, loaded } =
+            await ctx.runMutation(target, carried, options);
+          await modules?.learned(loaded ?? "");
           writer.oversized ??= oversized;
           await writer.absorb(PagedRan.decode(ran), Paged.decode(typed));
           if (stored !== undefined) pushed?.absorb({ stored, taken: taken ?? [] });

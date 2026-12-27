@@ -146,5 +146,6 @@ export const nestedWriteValidator = () =>
   v.object({
     places: v.array(v.object({ table: v.string(), count: v.number() })),
     run: v.optional(pushedRunValidator()),
+    loaded: v.optional(v.string()),
   });
 export type NestedWrite = Infer<ReturnType<typeof nestedWriteValidator>>;

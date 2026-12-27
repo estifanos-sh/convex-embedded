@@ -30,6 +30,7 @@ import type {
   Transport as ReplayTransport,
   Stale,
 } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Carried<Function> = Function extends { isMutation: true }
   ? RegisteredMutation<"internal", Record<string, unknown>, unknown>
@@ -190,14 +191,17 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           [Transport.ARGS]: authored,
         }: { [Transport.FIELD]: unknown; [Transport.ARGS]: Record<string, unknown> },
       ): Promise<unknown> => {
-        const { token, drawn, every } = nestedQueryCrossing.decode(crossed);
+        const { token, drawn, every, loaded } = nestedQueryCrossing.decode(crossed);
         const evaluation = Evaluation.decode(drawn);
         const watched = new Watched(every === true);
+        /** {@link Guarded} */
+        const modules = new Loaded(
+          ctx.meta,
+          run.installation.loads,
+          loaded === undefined ? { kind: "unstarted" } : { kind: "handed", mask: loaded },
+        );
         const answer = async () => {
-          const guarded = Transport.ctx(
-            Meter.guard(ctx, new Loaded(ctx.meta, run.installation.loads, { kind: "unstarted" })),
-            visibility,
-          );
+          const guarded = Transport.ctx(Meter.guard(ctx, modules), visibility);
           /** docs/spec/fields/disclosure.yaml, Returned */
           const value = Value.clone((await run.called(guarded, authored, watched)) ?? null);
           const { name } = await guarded.meta.getFunctionMetadata();
@@ -210,8 +214,10 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           if (returns !== undefined)
             validateJson(value, returns, worded.returned, run.lineages(guarded));
           const read = Watched.listed(watched.fields);
+          const delta = await modules.delta();
           const spelled = nestedAnswerCrossing.encode({
             value: Value.convex(json),
+            ...(delta === "" ? {} : { loaded: delta }),
             ...(read.length === 0 ? {} : { read }),
           });
           const answered = { text: JSON.stringify(Value.convexJson(spelled)) };
@@ -223,7 +229,8 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         try {
           return await (evaluation?.run(answer) ?? answer());
         } catch (error) {
-          const thrown = () => Nest.thrown(error, token, watched);
+          const delta = await modules.delta();
+          const thrown = () => Nest.thrown(error, token, watched, delta);
           throw await (evaluation?.run(thrown) ?? thrown());
         }
       },
