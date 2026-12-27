@@ -8,6 +8,7 @@ import {
   type ForInStatement,
   type ForOfStatement,
   type Function as FunctionNode,
+  type MemberExpression,
   type Node,
   type ParseResult,
   type PrivateFieldExpression,
@@ -172,10 +173,14 @@ const WRAPPERS: ReadonlySet<string> = new Set([
 const TYPED = [
   "ImportDeclaration",
   "TSClassImplements",
+  "TSConditionalType",
   "TSConstructorType",
   "TSDeclareFunction",
   "TSFunctionType",
+  "TSImportType",
   "TSInterfaceDeclaration",
+  "TSMappedType",
+  "TSNamedTupleMember",
   "TSTypeAliasDeclaration",
   "TSTypeAnnotation",
   "TSTypeLiteral",
@@ -196,7 +201,8 @@ function values(
   program: Program,
   read: Set<object>,
   named: (name: string) => void,
-  handlers: VisitorObject,
+  member: (node: MemberExpression) => void,
+  handlers: VisitorObject = {},
 ): void {
   const typed = { end: 0 };
   const skip = (node: { end: number }): void => {
@@ -212,6 +218,9 @@ function values(
     MethodDefinition: keyed,
     Identifier(node) {
       if (node.start >= typed.end && !read.has(node)) named(node.name);
+    },
+    MemberExpression(node) {
+      if (node.start >= typed.end) member(node);
     },
     ...handlers,
   }).visit(program);
@@ -250,7 +259,22 @@ function references(
   const bare = (name: string): void => {
     if (roots.has(name) || named.has(name)) found.push([]);
   };
-  values(program, read, bare, {
+  // docs/spec/runtime/bundler.yaml, Spelled
+  const member = (node: MemberExpression): void => {
+    if (!node.computed) read.add(node.property);
+    if (read.has(node)) return;
+    const segments: Array<string | undefined> = [];
+    let at: Node = node;
+    for (; at.type === "MemberExpression"; at = at.object) {
+      read.add(at);
+      segments.unshift(at.computed ? literal(at.property) : at.property.name);
+    }
+    if (at.type !== "Identifier" || !roots.has(at.name)) return;
+    read.add(at);
+    const cut = segments.indexOf(undefined);
+    found.push(segments.slice(0, cut < 0 ? segments.length : cut).map(String));
+  };
+  values(program, read, bare, member, {
     CallExpression({ callee, arguments: [first] }) {
       if (callee.type !== "Identifier" || !named.has(callee.name)) return;
       read.add(callee);
@@ -264,21 +288,6 @@ function references(
         ...(at < 0 ? name : name.slice(0, at)).split("/"),
         at < 0 ? "default" : name.slice(at + 1),
       ]);
-    },
-    // docs/spec/runtime/bundler.yaml, Spelled
-    MemberExpression(node) {
-      if (!node.computed) read.add(node.property);
-      if (read.has(node)) return;
-      const segments: Array<string | undefined> = [];
-      let at: Node = node;
-      for (; at.type === "MemberExpression"; at = at.object) {
-        read.add(at);
-        segments.unshift(at.computed ? literal(at.property) : at.property.name);
-      }
-      if (at.type !== "Identifier" || !roots.has(at.name)) return;
-      read.add(at);
-      const cut = segments.indexOf(undefined);
-      found.push(segments.slice(0, cut < 0 ? segments.length : cut).map(String));
     },
   });
   return found;
@@ -360,23 +369,22 @@ function calls(
       if (handles.has(name)) used.add("createFunctionHandle");
       if (known.has(name)) reached.add(name);
     };
-    values({ ...program, body }, read, reach, {
-      MemberExpression(node) {
-        if (read.has(node)) return;
-        const links: Array<StaticMemberExpression | PrivateFieldExpression> = [];
-        let at: Node = node;
-        for (; at.type === "MemberExpression" && !at.computed; at = at.object) links.push(at);
-        const [outermost] = links;
-        if (at.type !== "Identifier" || outermost === undefined) return;
-        read.add(outermost.property);
-        const path = [at, ...links.reverse().map((link) => link.property)].map(({ name }) => name);
-        const answered = deployed(path, logs, components);
-        if (answered === undefined) return;
-        for (const use of answered) used.add(use);
-        for (const link of links) read.add(link).add(link.property);
-        read.add(at);
-      },
-    });
+    const member = (node: MemberExpression): void => {
+      if (read.has(node)) return;
+      const links: Array<StaticMemberExpression | PrivateFieldExpression> = [];
+      let at: Node = node;
+      for (; at.type === "MemberExpression" && !at.computed; at = at.object) links.push(at);
+      const [outermost] = links;
+      if (at.type !== "Identifier" || outermost === undefined) return;
+      read.add(outermost.property);
+      const path = [at, ...links.reverse().map((link) => link.property)].map(({ name }) => name);
+      const answered = deployed(path, logs, components);
+      if (answered === undefined) return;
+      for (const use of answered) used.add(use);
+      for (const link of links) read.add(link).add(link.property);
+      read.add(at);
+    };
+    values({ ...program, body }, read, reach, member);
     for (const binding of bindings) {
       uses.set(binding, [...(uses.get(binding) ?? []), ...used].sort());
       names.set(binding, [...(names.get(binding) ?? []), ...reached]);
@@ -430,10 +438,13 @@ function writes(
     called.push(called.at(-1) === true || !now.has(node));
     hoisting.push(open([...node.params.flatMap(bound), ...bound("id" in node ? node.id : null)]));
   };
-  const leave = (): void => {
-    called.pop();
+  const unhoist = (): void => {
     hoisting.pop();
     close();
+  };
+  const leave = (): void => {
+    called.pop();
+    unhoist();
   };
   // docs/spec/runtime/bundler.yaml, Stateless
   const write = (node: Node, names: readonly string[]): void => {
@@ -475,8 +486,8 @@ function writes(
     "SwitchStatement:exit": close,
     BlockStatement: (node) => void open(declared(node.body)),
     "BlockStatement:exit": close,
-    StaticBlock: (node) => void open(declared(node.body)),
-    "StaticBlock:exit": close,
+    StaticBlock: (node) => void hoisting.push(open(declared(node.body))),
+    "StaticBlock:exit": unhoist,
     VariableDeclaration(node) {
       if (node.kind !== "var") return;
       for (const name of declared([node])) hoisting.at(-1)?.add(name);
@@ -524,6 +535,7 @@ function bare(expression: Node): Node {
 /** {@link Stateless} */
 function declared(statements: ReadonlyArray<Node | null>): string[] {
   return statements.flatMap((statement) => {
+    if (statement !== null && TYPE_DECLARATIONS.has(statement.type)) return [];
     if (statement?.type === "VariableDeclaration")
       return statement.declarations.flatMap((each) => bound(each.id));
     return statement !== null && "id" in statement ? bound(statement.id) : [];
