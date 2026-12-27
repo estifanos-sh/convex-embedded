@@ -251,7 +251,6 @@ impl EmbeddedStore {
                 || !batch.fresh_ids.is_empty()
                 || !batch.data_only.is_empty()
                 || !batch.id_mappings.is_empty()
-                || !batch.file_deletes.is_empty()
                 || batch.schedules.iter().any(|job| !job.local()))
         {
             return Err(StorageError::Unsatisfiable(

@@ -25,8 +25,8 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                               relaid      a sealed call laid before its account is read, its pack
                                           replaced by one that lacks the function (bench-core
                                           scale relaid)
-                              files       a device's action deletes a stored file, returning
-                                          or throwing after (bench-core scale files)
+                              files       a device's action or mutation deletes a stored file,
+                                          returning or throwing after (bench-core scale files)
                               unreturned  a Node device's own run of an access-checking query
                                           under a held write, with and without the row it
                                           checks (bench/unreturned.ts)

@@ -1,4 +1,4 @@
-import { makeFunctionReference, signJwt } from "convex/server";
+import { makeFunctionReference, signJwt, type StorageWriter } from "convex/server";
 import { ConvexError, v, type GenericId } from "convex/values";
 
 import { local } from "../convex/_embedded/local";
@@ -48,22 +48,28 @@ export const fileSeen = local.query({
     (await ctx.db.system.get(id))?.sha256 ?? null,
 });
 
+const dropArgs = { id: v.id("_storage"), refuse: v.boolean() };
+
 /**
  * Deletes the stored file, answering its URL after and what a second delete is refused with, or
  * throwing where `refuse` (docs/spec/files/storage.yaml, Delete).
  */
-export const fileDrop = local.action({
-  args: { id: v.id("_storage"), refuse: v.boolean() },
-  handler: async (ctx, { id, refuse }): Promise<(string | null)[]> => {
-    await ctx.storage.delete(id);
-    if (refuse) throw new ConvexError("refused after its delete");
-    const again = await ctx.storage.delete(id).then(
-      () => null,
-      (error: unknown) => String(error),
-    );
-    return [await ctx.storage.getUrl(id), again];
-  },
-});
+const drop = async (
+  ctx: { storage: StorageWriter },
+  { id, refuse }: { id: GenericId<"_storage">; refuse: boolean },
+): Promise<(string | null)[]> => {
+  await ctx.storage.delete(id);
+  if (refuse) throw new ConvexError("refused after its delete");
+  const again = await ctx.storage.delete(id).then(
+    () => null,
+    (error: unknown) => String(error),
+  );
+  return [await ctx.storage.getUrl(id), again];
+};
+
+export const fileDrop = local.action({ args: dropArgs, handler: drop });
+
+export const fileDiscard = local.mutation({ args: dropArgs, handler: drop });
 
 /**
  * What `getUrl` answers of the stored file `id` before and after the action awaits a `fetch` its host

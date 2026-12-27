@@ -1,6 +1,7 @@
 //! `files <bench pack> <dir>`: the `files` gate (docs/spec/files/storage.yaml, Delete). A device's
-//! action deletes a file it stored, and returns or throws after: its URL asked later and the watch
-//! of its document answer `null`. One `gate` line a case.
+//! action or mutation deletes a file it stored, and returns or throws after: its URL asked later and
+//! the watch of its document answer `null`, save where the mutation threw, which leaves the file.
+//! One `gate` line a case.
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use std::path::Path;
@@ -43,8 +44,46 @@ fn shown(driven: &Driven, watch: u32) -> Result<Value, String> {
     )
 }
 
-/// A file stored and watched, then deleted by an action that `refuse`s after its delete or returns.
-fn dropped(driven: &mut Driven, provider: u32, watch: u32, refuse: bool) -> (bool, String) {
+/// A local function that deletes, and whether it throws after its delete.
+struct Case {
+    gate: &'static str,
+    kind: CallKind,
+    function: &'static str,
+    refuse: bool,
+}
+
+const CASES: [Case; 4] = [
+    Case {
+        gate: "files: an action's delete stays applied where it returns after",
+        kind: CallKind::Action,
+        function: "local/files:fileDrop",
+        refuse: false,
+    },
+    Case {
+        gate: "files: an action's delete stays applied where it throws after",
+        kind: CallKind::Action,
+        function: "local/files:fileDrop",
+        refuse: true,
+    },
+    Case {
+        gate: "files: a mutation's delete applies where it returns",
+        kind: CallKind::Mutation,
+        function: "local/files:fileDiscard",
+        refuse: false,
+    },
+    Case {
+        gate: "files: a mutation's delete leaves the file where it throws",
+        kind: CallKind::Mutation,
+        function: "local/files:fileDiscard",
+        refuse: true,
+    },
+];
+
+/// A file stored and watched, then deleted as `case` says.
+fn dropped(driven: &mut Driven, provider: u32, watch: u32, case: &Case) -> (bool, String) {
+    let refuse = case.refuse;
+    // docs/spec/files/storage.yaml, Delete
+    let kept = refuse && matches!(case.kind, CallKind::Mutation);
     let run = |driven: &mut Driven| {
         let mut args = Object::new();
         args.insert("bytes", Value::Float64(8.0));
@@ -63,15 +102,15 @@ fn dropped(driven: &mut Driven, provider: u32, watch: u32, refuse: bool) -> (boo
         }])?;
         let before = shown(driven, watch)?;
         args.insert("refuse", Value::Boolean(refuse));
-        let action = call(driven, CallKind::Action, "local/files:fileDrop", args);
+        let deleted = call(driven, case.kind, case.function, args);
         let mut args = Object::new();
         args.insert("id", id);
         let url = call(driven, CallKind::Action, "local/files:fileUrl", args)?;
-        Ok::<_, String>((before, action, url, shown(driven, watch)?))
+        Ok::<_, String>((before, deleted, url, shown(driven, watch)?))
     };
     match run(driven) {
-        Ok((before, action, url, watched)) => {
-            let ran = match &action {
+        Ok((before, deleted, url, watched)) => {
+            let ran = match &deleted {
                 Ok(Value::Array(answers)) => {
                     !refuse
                         && matches!(answers.as_slice(), [Value::Null, Value::String(again)]
@@ -80,13 +119,15 @@ fn dropped(driven: &mut Driven, provider: u32, watch: u32, refuse: bool) -> (boo
                 Ok(_) => false,
                 Err(message) => refuse && message.contains("refused after its delete"),
             };
-            let pass = matches!(before, Value::String(_))
-                && ran
-                && url == Value::Null
-                && watched == Value::Null;
+            let left = if kept {
+                matches!(url, Value::String(_)) && watched == before
+            } else {
+                url == Value::Null && watched == Value::Null
+            };
+            let pass = matches!(before, Value::String(_)) && ran && left;
             (
                 pass,
-                format!("action {action:?}, url {url:?}, watch {watched:?}"),
+                format!("delete {deleted:?}, url {url:?}, watch {watched:?}"),
             )
         }
         Err(error) => (false, error),
@@ -110,8 +151,11 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             return Err("no provider arrived".to_owned());
         };
         Ok::<_, String>(
-            [(1, false), (2, true)]
-                .map(|(watch, refuse)| (refuse, dropped(&mut driven, provider, watch, refuse))),
+            CASES
+                .iter()
+                .zip(1..)
+                .map(|(case, watch)| (case.gate, dropped(&mut driven, provider, watch, case)))
+                .collect::<Vec<_>>(),
         )
     };
     let cases = match cases() {
@@ -122,15 +166,10 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         }
     };
     let mut code = ExitCode::SUCCESS;
-    for (refuse, (pass, found)) in cases {
-        let then = if refuse { "throws" } else { "returns" };
+    for (gate, (pass, found)) in cases {
         println!(
             "gate {}",
-            serde_json::json!({
-                "gate": format!("files: an action's delete stays applied where it {then} after"),
-                "pass": pass,
-                "found": found,
-            })
+            serde_json::json!({ "gate": gate, "pass": pass, "found": found })
         );
         if !pass {
             code = ExitCode::FAILURE;
