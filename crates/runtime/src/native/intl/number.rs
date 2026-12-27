@@ -43,8 +43,7 @@ pub(super) fn number<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .number
-        .open(locale.str(), spec.str())
+        .number_open(locale.str(), spec.str())
         .map_err(fault)?;
     let answer = answer.to_vec();
     array(call, Some(call.ctx.number(f64::from(at))), Strings(&answer))
@@ -58,8 +57,7 @@ pub(super) fn format<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .number
-        .format(at, value.value())
+        .number_format(at, value.value())
         .map_err(fault)?;
     array(call, None, answer.strings())
 }
@@ -73,8 +71,7 @@ pub(super) fn range<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .number
-        .range(at, start.value(), end.value())
+        .number_range(at, start.value(), end.value())
         .map_err(fault)?;
     array(call, None, answer.strings())
 }
@@ -86,7 +83,6 @@ pub(super) fn currency_digits<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault
         .state()
         .natives
         .intl
-        .number
         .currency_digits(&code)
         .map_err(fault)?;
     Ok(call.ctx.number(f64::from(digits)))
@@ -101,8 +97,7 @@ pub(super) fn plurals<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .plural
-        .open(locale.str(), ordinal, spec.str())
+        .plural_open(locale.str(), ordinal, spec.str())
         .map_err(fault)?;
     let answer = answer.to_vec();
     array(call, Some(call.ctx.number(f64::from(at))), Strings(&answer))
@@ -116,8 +111,7 @@ pub(super) fn select<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .plural
-        .select(at, value)
+        .plural_select(at, value)
         .map_err(fault)?;
     first(call, &answer)
 }
@@ -131,8 +125,7 @@ pub(super) fn select_range<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .plural
-        .range(at, start, end)
+        .plural_range(at, start, end)
         .map_err(fault)?;
     first(call, &answer)
 }

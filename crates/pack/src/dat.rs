@@ -1,5 +1,6 @@
 //! docs/spec/runtime/pack/dat.yaml, Container, Leased
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use crate::{Error, Held, Lease, Name, Pack};
@@ -63,7 +64,9 @@ impl<S: Source> Dat<S> {
             size,
         };
         dat.package = dat
-            .name(0)
+            .entries()
+            .first()
+            .and_then(|&entry| dat.named(entry))
             .and_then(|name| name.split(|&byte| byte == b'/').next())
             .map(<[u8]>::to_vec)
             .ok_or_else(malformed)?;
@@ -75,11 +78,18 @@ impl<S: Source> Dat<S> {
     }
 
     /// docs/spec/runtime/pack/dat.yaml, Checked
-    fn name(&self, at: usize) -> Option<&[u8]> {
-        let entry = self.table + 4 + 8 * at;
-        let start = self
-            .table
-            .checked_add(Self::offset_in(&self.head, entry)?)?;
+    fn entries(&self) -> &[[u8; 8]] {
+        let (entries, _) = self
+            .head
+            .get(self.table + 4..)
+            .unwrap_or_default()
+            .as_chunks();
+        entries.get(..self.count).unwrap_or_default()
+    }
+
+    /// docs/spec/runtime/pack/dat.yaml, Checked
+    fn named(&self, entry: [u8; 8]) -> Option<&[u8]> {
+        let start = self.table.checked_add(Self::offset_in(&entry, 0)?)?;
         let rest = self.head.get(start..)?;
         Some(rest.split(|&byte| byte == 0).next().unwrap_or_default())
     }
@@ -98,16 +108,14 @@ impl<S: Source> Dat<S> {
 
     /// docs/spec/runtime/pack/dat.yaml, Checked
     fn find(&self, wanted: &[u8]) -> Option<usize> {
-        let (mut low, mut high) = (0, self.count);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            match self.name(middle)?.cmp(wanted) {
-                std::cmp::Ordering::Equal => return Some(middle),
-                std::cmp::Ordering::Less => low = middle + 1,
-                std::cmp::Ordering::Greater => high = middle,
-            }
-        }
-        None
+        let entries = self.entries();
+        entries
+            .binary_search_by(|&entry| {
+                self.named(entry)
+                    .map_or(Ordering::Equal, |name| name.cmp(wanted))
+            })
+            .ok()
+            .filter(|&at| entries.get(at).and_then(|&entry| self.named(entry)) == Some(wanted))
     }
 }
 

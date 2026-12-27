@@ -67,10 +67,8 @@ impl Digest {
     /// docs/spec/runtime/pack/manifest.yaml, Digest
     #[must_use]
     pub fn decode(hex: &str) -> Option<Self> {
-        let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
-        if pairs.len() != 32 || !rest.is_empty() {
-            return None;
-        }
+        let digits: &[u8; 64] = hex.as_bytes().try_into().ok()?;
+        let (pairs, _) = digits.as_chunks::<2>();
         let mut out = [0_u8; 32];
         for (slot, [high, low]) in out.iter_mut().zip(pairs) {
             *slot = nibble(*high)? << 4 | nibble(*low)?;

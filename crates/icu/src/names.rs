@@ -1,13 +1,10 @@
 //! docs/spec/runtime/icu.yaml, Named
 
-use std::cell::OnceCell;
-use std::ffi::c_char;
-use std::rc::Rc;
+use std::ffi::{CStr, c_char};
+use std::ptr::NonNull;
 
-use crate::data::Reader;
-use crate::{
-    Bytes, Cache, Error, Id, Owned, Spec, Status, UBool, UChar, Units, opaque, uloc_toLegacyType,
-};
+use crate::ffi::{Chars, Id, Lazy, Owned, Status, UBool, UChar, legacy_type, opaque, written};
+use crate::{Bytes, Error, Icu, Spec, check};
 
 opaque!(ULocaleDisplayNames, UDateTimePatternGenerator);
 
@@ -75,7 +72,7 @@ unsafe extern "C" {
         capacity: i32,
         status: *mut Status,
     ) -> i32;
-    pub(crate) fn ucurr_getName(
+    fn ucurr_getName(
         currency: *const UChar,
         locale: *const c_char,
         style: i32,
@@ -99,6 +96,31 @@ unsafe extern "C" {
 }
 
 /// docs/spec/runtime/icu.yaml, Named
+pub(crate) fn currency_name(
+    code: &[UChar],
+    locale: &CStr,
+) -> Result<(Option<&'static [UChar]>, Status), Error> {
+    let (mut choice, mut length, mut status) = (0, 0, 0);
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
+    let name = unsafe {
+        ucurr_getName(
+            code.as_ptr(),
+            locale.as_ptr(),
+            LONG_NAME,
+            &raw mut choice,
+            &raw mut length,
+            &raw mut status,
+        )
+    };
+    check(status)?;
+    let name = NonNull::new(name.cast_mut()).zip(usize::try_from(length).ok());
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
+    let name =
+        name.map(|(name, length)| unsafe { std::slice::from_raw_parts(name.as_ptr(), length) });
+    Ok((name, status))
+}
+
+/// docs/spec/runtime/icu.yaml, Named
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Kind {
@@ -111,147 +133,78 @@ pub enum Kind {
 }
 
 /// docs/spec/runtime/icu.yaml, Named
-struct Table {
+pub(crate) struct Table {
     names: Owned<ULocaleDisplayNames>,
     locale: Id,
-    generator: OnceCell<Owned<UDateTimePatternGenerator>>,
+    generator: Lazy<(), Owned<UDateTimePatternGenerator>>,
 }
 
-/// docs/spec/runtime/icu.yaml, Kept
-pub struct Names {
-    cache: Cache<Table>,
-    reader: Rc<Reader>,
-}
-
-impl Names {
-    pub(crate) fn new(reader: Rc<Reader>) -> Self {
-        Self {
-            reader,
-            cache: Cache::new(),
-        }
+impl Table {
+    /// docs/spec/runtime/icu.yaml, Named
+    fn open(locale: &str, spec: Spec<'_>) -> Result<Self, Error> {
+        let locale = Id::tag(locale)?;
+        let contexts = [
+            if spec.get("substitute") == "1" {
+                SUBSTITUTE
+            } else {
+                NO_SUBSTITUTE
+            },
+            if spec.get("dialect") == "1" {
+                DIALECT_NAMES
+            } else {
+                STANDARD_NAMES
+            },
+            CAPITALIZATION_NONE,
+            if spec.number("style") == 0 {
+                LENGTH_FULL
+            } else {
+                LENGTH_SHORT
+            },
+        ];
+        let names = Owned::opened(uldn_close, |status| {
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
+            unsafe { uldn_openForContext(locale.ptr(), contexts.as_ptr(), 4, status) }
+        })?;
+        Ok(Self {
+            names,
+            locale,
+            generator: Lazy::Unmade(()),
+        })
     }
 
     /// docs/spec/runtime/icu.yaml, Named
-    #[inline(never)]
-    pub fn open(&mut self, locale: &str, spec: &str) -> Result<u32, Error> {
-        let reader = &self.reader;
-        self.cache
-            .index(&[locale.as_bytes(), spec.as_bytes()], |_| {
-                reader.with(|| {
-                    let spec = Spec(spec);
-                    let locale = Id::tag(locale)?;
-                    let contexts = [
-                        if spec.get("substitute") == "1" {
-                            SUBSTITUTE
-                        } else {
-                            NO_SUBSTITUTE
-                        },
-                        if spec.get("dialect") == "1" {
-                            DIALECT_NAMES
-                        } else {
-                            STANDARD_NAMES
-                        },
-                        CAPITALIZATION_NONE,
-                        if spec.number("style") == 0 {
-                            LENGTH_FULL
-                        } else {
-                            LENGTH_SHORT
-                        },
-                    ];
-                    let mut status = 0;
-                    // SAFETY: docs/spec/runtime/icu.yaml, Called
-                    let names = unsafe {
-                        uldn_openForContext(locale.ptr(), contexts.as_ptr(), 4, &raw mut status)
-                    };
-                    Ok(Table {
-                        names: Owned::new(names, status, uldn_close)?,
-                        locale,
-                        generator: OnceCell::new(),
-                    })
-                })?
-            })
-    }
-
-    /// docs/spec/runtime/icu.yaml, Named
-    #[inline(never)]
-    pub fn of(
-        &self,
-        names: u32,
+    fn name(
+        &mut self,
         kind: Kind,
         code: &str,
         style: i32,
         substitute: bool,
-    ) -> Result<Bytes, Error> {
-        let table = self.cache.get(names)?;
-        self.reader.with(|| {
-            let mut answer = Bytes::default();
-            let name = table.name(kind, code, style, substitute)?;
-            let units = match &name {
-                Name::Written(units) => units.units(),
-                Name::Held(units) => units,
-                Name::Code => {
-                    if !code.is_empty() {
-                        answer.writer().text(code.as_bytes());
-                    }
-                    return Ok(answer);
-                }
-                Name::None => &[],
-            };
-            if !units.is_empty() {
-                answer.writer().units(units);
-            }
-            Ok(answer)
-        })?
-    }
-}
-
-/// docs/spec/runtime/icu.yaml, Named
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::large_enum_variant,
-        reason = "one lives on the stack for a call; boxing the written name would allocate it"
-    )
-)]
-enum Name {
-    Written(Units),
-    Held(&'static [UChar]),
-    Code,
-    None,
-}
-
-impl Table {
-    fn name(&self, kind: Kind, code: &str, style: i32, substitute: bool) -> Result<Name, Error> {
+    ) -> Result<Option<Vec<UChar>>, Error> {
         let names = self.names.ptr();
-        let text = crate::Chars::of(code);
-        // docs/spec/runtime/icu.yaml, Named
-        let written = |write: &dyn Fn(*mut UChar, i32, &mut Status) -> i32| {
-            Ok(
-                Units::written(&mut |out, capacity, status| write(out, capacity, status))
-                    .map_or(Name::None, Name::Written),
-            )
-        };
-        match kind {
+        let text = Chars::of(code);
+        Ok(match kind {
             Kind::Language => {
                 let locale = Id::tag(code)?;
-                written(&|out, capacity, status| {
+                written(&mut |out, capacity, status| {
                     // SAFETY: docs/spec/runtime/icu.yaml, Called
                     unsafe { uldn_localeDisplayName(names, locale.ptr(), out, capacity, status) }
                 })
+                .ok()
             }
-            Kind::Region => written(&|out, capacity, status| {
+            Kind::Region => written(&mut |out, capacity, status| {
                 // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe { uldn_regionDisplayName(names, text.ptr(), out, capacity, status) }
-            }),
-            Kind::Script => written(&|out, capacity, status| {
+            })
+            .ok(),
+            Kind::Script => written(&mut |out, capacity, status| {
                 // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe { uldn_scriptDisplayName(names, text.ptr(), out, capacity, status) }
-            }),
+            })
+            .ok(),
             Kind::Calendar => {
-                // SAFETY: docs/spec/runtime/icu.yaml, Called
-                let legacy = unsafe { uloc_toLegacyType(c"calendar".as_ptr(), text.ptr()) };
-                let value = if legacy.is_null() { text.ptr() } else { legacy };
-                written(&|out, capacity, status| {
+                let code = text.c_str();
+                let value = legacy_type(c"calendar", code).unwrap_or(code).as_ptr();
+                written(&mut |out, capacity, status| {
                     // SAFETY: docs/spec/runtime/icu.yaml, Called
                     unsafe {
                         uldn_keyValueDisplayName(
@@ -264,63 +217,79 @@ impl Table {
                         )
                     }
                 })
+                .ok()
             }
-            Kind::Currency => self.currency(code, substitute),
-            Kind::Field => self.field(code, style),
-        }
+            Kind::Currency => self.currency(code, substitute)?,
+            Kind::Field => self.field(code, style)?,
+        })
     }
 
-    fn currency(&self, code: &str, substitute: bool) -> Result<Name, Error> {
+    fn currency(&self, code: &str, substitute: bool) -> Result<Option<Vec<UChar>>, Error> {
         let mut upper = [0; 8];
         for (slot, byte) in upper.iter_mut().zip(code.bytes().take(7)) {
             *slot = UChar::from(byte.to_ascii_uppercase());
         }
-        let (mut choice, mut length, mut status) = (0, 0, 0);
-        // SAFETY: docs/spec/runtime/icu.yaml, Called
-        let name = unsafe {
-            ucurr_getName(
-                upper.as_ptr(),
-                self.locale.ptr(),
-                LONG_NAME,
-                &raw mut choice,
-                &raw mut length,
-                &raw mut status,
-            )
-        };
-        crate::check(status)?;
+        let (name, status) = currency_name(&upper, self.locale.chars().c_str())?;
         if status == USING_DEFAULT_WARNING {
-            return Ok(if substitute { Name::Code } else { Name::None });
+            return Ok(substitute.then(|| code.encode_utf16().collect()));
         }
-        match usize::try_from(length) {
-            // SAFETY: docs/spec/runtime/icu.yaml, Called
-            Ok(length) if !name.is_null() => Ok(Name::Held(unsafe {
-                std::slice::from_raw_parts(name, length)
-            })),
-            _ => Ok(Name::None),
-        }
+        Ok(name.map(<[UChar]>::to_vec))
     }
 
-    fn field(&self, code: &str, style: i32) -> Result<Name, Error> {
+    fn field(&mut self, code: &str, style: i32) -> Result<Option<Vec<UChar>>, Error> {
         let Some(&(_, field)) = FIELDS.iter().find(|(name, _)| *name == code) else {
-            return Ok(Name::None);
+            return Ok(None);
         };
-        let generator = crate::lazily(&self.generator, || {
-            let mut status = 0;
-            // SAFETY: docs/spec/runtime/icu.yaml, Called
-            let made = unsafe { udatpg_open(self.locale.ptr(), &raw mut status) };
-            let made = Owned::new(made, status, udatpg_close)?;
-            Ok(made)
+        let locale = &self.locale;
+        let generator = self.generator.get(|()| {
+            Owned::opened(udatpg_close, |status| {
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
+                unsafe { udatpg_open(locale.ptr(), status) }
+            })
         })?;
         let width = match style {
             0 | 1 => style,
             _ => 2,
         };
-        Units::written(&mut |out, capacity, status| {
+        written(&mut |out, capacity, status| {
             // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe {
                 udatpg_getFieldDisplayName(generator.ptr(), field, width, out, capacity, status)
             }
         })
-        .map(Name::Written)
+        .map(Some)
+    }
+}
+
+impl Icu {
+    /// docs/spec/runtime/icu.yaml, Named
+    #[inline(never)]
+    pub fn names_open(&mut self, locale: &str, spec: &str) -> Result<u32, Error> {
+        let reader = &self.reader;
+        self.names
+            .index(&[locale.as_bytes(), spec.as_bytes()], |_| {
+                reader.with(|| Table::open(locale, Spec(spec)))?
+            })
+    }
+
+    /// docs/spec/runtime/icu.yaml, Named
+    #[inline(never)]
+    pub fn name_of(
+        &mut self,
+        at: u32,
+        kind: Kind,
+        code: &str,
+        style: i32,
+        substitute: bool,
+    ) -> Result<Bytes, Error> {
+        let table = self.names.get(at)?;
+        self.reader.with(|| {
+            let mut answer = Bytes::default();
+            let name = table.name(kind, code, style, substitute)?;
+            if let Some(units) = name.filter(|units| !units.is_empty()) {
+                answer.writer().units(&units);
+            }
+            Ok(answer)
+        })?
     }
 }

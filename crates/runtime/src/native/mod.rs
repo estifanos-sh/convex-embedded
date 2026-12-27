@@ -232,12 +232,17 @@ impl<'c> Call<'c> {
     }
 
     /// docs/spec/runtime/engine.yaml, Natives
-    pub(crate) fn text(&self, at: usize) -> Result<Text<'c>, Fault> {
+    pub(crate) fn string_arg(&self, at: usize) -> Result<Lent<'c>, Fault> {
         let value = self.arg(at);
         if !value.is_string() {
             return Err(Fault::kind("a native takes a string argument"));
         }
-        value.text().ok_or(Fault::Thrown)
+        Ok(value)
+    }
+
+    /// docs/spec/runtime/engine.yaml, Natives
+    pub(crate) fn text(&self, at: usize) -> Result<Text<'c>, Fault> {
+        self.string_arg(at)?.text().ok_or(Fault::Thrown)
     }
 
     pub(crate) fn number(&self, at: usize) -> Result<f64, Fault> {

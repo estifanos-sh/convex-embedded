@@ -8,6 +8,7 @@ use std::ptr;
 use value::region::Region;
 
 use crate::region::Heap;
+use crate::value::Thrown;
 
 pub(crate) enum JSRuntime {}
 #[repr(C)]
@@ -34,7 +35,6 @@ pub(crate) const JS_TAG_FLOAT64: i64 = 8;
 pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE: c_int = 0b011;
 pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE: c_int = 0b111;
 pub(crate) const JS_PROP_CONFIGURABLE_ENUMERABLE: c_int = 0b101;
-pub(crate) const JS_PROP_GETSET: c_int = 1 << 4;
 pub(crate) const JS_CFUNC_GENERIC_MAGIC: c_int = 1;
 pub(crate) const JS_CFUNC_CONSTRUCTOR_OR_FUNC: c_int = 4;
 pub(crate) const JS_READ_OBJ_BYTECODE: c_int = 1;
@@ -47,9 +47,23 @@ pub(crate) const JS_EVAL_FLAG_COMPILE_ONLY: c_int = 1 << 5;
 pub(crate) const JS_PROMISE_PENDING: c_int = 0;
 pub(crate) const JS_PROMISE_FULFILLED: c_int = 1;
 
+/// docs/spec/runtime/engine.yaml, Declared
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub(crate) struct Status(c_int);
+
+impl Status {
+    pub(crate) fn checked(self) -> Result<(), Thrown> {
+        if self.0 < 0 {
+            return Err(Thrown);
+        }
+        Ok(())
+    }
+}
+
 #[repr(C)]
 pub(crate) struct JSPropertyDescriptor {
-    pub(crate) flags: c_int,
+    pub(crate) _flags: c_int,
     pub(crate) value: JSValue,
     pub(crate) getter: JSValue,
     pub(crate) setter: JSValue,
@@ -73,9 +87,11 @@ pub(crate) struct JSValue {
 impl JSValue {
     pub(crate) const NULL: Self = Self::int(JS_TAG_NULL, 0);
     pub(crate) const UNDEFINED: Self = Self::int(JS_TAG_UNDEFINED, 0);
-    pub(crate) const FALSE: Self = Self::int(JS_TAG_BOOL, 0);
-    pub(crate) const TRUE: Self = Self::int(JS_TAG_BOOL, 1);
     pub(crate) const EXCEPTION: Self = Self::int(JS_TAG_EXCEPTION, 0);
+
+    pub(crate) fn boolean(value: bool) -> Self {
+        Self::int(JS_TAG_BOOL, i32::from(value))
+    }
 
     const fn int(tag: i64, int32: i32) -> Self {
         Self {
@@ -206,7 +222,7 @@ unsafe extern "C" {
         rt: *mut JSRuntime,
         class_id: JSClassID,
         class_def: *const JSClassDef,
-    ) -> c_int;
+    ) -> Status;
     pub(crate) fn JS_NewObjectClass(ctx: *mut JSContext, class_id: JSClassID) -> JSValue;
     pub(crate) fn JS_SetOpaque(obj: JSValue, opaque: *mut c_void) -> c_int;
     pub(crate) fn JS_GetOpaque(obj: JSValue, class_id: JSClassID) -> *mut c_void;
@@ -248,16 +264,16 @@ unsafe extern "C" {
     #[cfg(feature = "compile")]
     pub(crate) fn JS_NewContext(rt: *mut JSRuntime) -> *mut JSContext;
     pub(crate) fn JS_FreeContext(ctx: *mut JSContext);
-    pub(crate) fn JS_AddIntrinsicBaseObjects(ctx: *mut JSContext) -> c_int;
-    pub(crate) fn JS_AddIntrinsicDate(ctx: *mut JSContext) -> c_int;
-    pub(crate) fn JS_AddIntrinsicRegExp(ctx: *mut JSContext) -> c_int;
-    pub(crate) fn JS_AddIntrinsicJSON(ctx: *mut JSContext) -> c_int;
-    pub(crate) fn JS_AddIntrinsicProxy(ctx: *mut JSContext) -> c_int;
-    pub(crate) fn JS_AddIntrinsicMapSet(ctx: *mut JSContext) -> c_int;
-    pub(crate) fn JS_AddIntrinsicTypedArrays(ctx: *mut JSContext) -> c_int;
-    pub(crate) fn JS_AddIntrinsicPromise(ctx: *mut JSContext) -> c_int;
-    pub(crate) fn JS_AddIntrinsicDOMException(ctx: *mut JSContext) -> c_int;
-    pub(crate) fn JS_AddIntrinsicAToB(ctx: *mut JSContext) -> c_int;
+    pub(crate) fn JS_AddIntrinsicBaseObjects(ctx: *mut JSContext) -> Status;
+    pub(crate) fn JS_AddIntrinsicDate(ctx: *mut JSContext) -> Status;
+    pub(crate) fn JS_AddIntrinsicRegExp(ctx: *mut JSContext) -> Status;
+    pub(crate) fn JS_AddIntrinsicJSON(ctx: *mut JSContext) -> Status;
+    pub(crate) fn JS_AddIntrinsicProxy(ctx: *mut JSContext) -> Status;
+    pub(crate) fn JS_AddIntrinsicMapSet(ctx: *mut JSContext) -> Status;
+    pub(crate) fn JS_AddIntrinsicTypedArrays(ctx: *mut JSContext) -> Status;
+    pub(crate) fn JS_AddIntrinsicPromise(ctx: *mut JSContext) -> Status;
+    pub(crate) fn JS_AddIntrinsicDOMException(ctx: *mut JSContext) -> Status;
+    pub(crate) fn JS_AddIntrinsicAToB(ctx: *mut JSContext) -> Status;
     pub(crate) fn JS_SetContextOpaque(ctx: *mut JSContext, opaque: *mut c_void);
     pub(crate) fn JS_GetContextOpaque(ctx: *mut JSContext) -> *mut c_void;
 
@@ -310,8 +326,8 @@ unsafe extern "C" {
     ) -> *const c_char;
     pub(crate) fn JS_FreeCString(ctx: *mut JSContext, s: *const c_char);
     pub(crate) fn JS_NewBigInt64(ctx: *mut JSContext, v: i64) -> JSValue;
-    pub(crate) fn JS_ToInt32(ctx: *mut JSContext, out: *mut i32, v: JSValue) -> c_int;
-    pub(crate) fn JS_ToFloat64(ctx: *mut JSContext, out: *mut f64, v: JSValue) -> c_int;
+    pub(crate) fn JS_ToInt32(ctx: *mut JSContext, out: *mut i32, v: JSValue) -> Status;
+    pub(crate) fn JS_ToFloat64(ctx: *mut JSContext, out: *mut f64, v: JSValue) -> Status;
     pub(crate) fn JS_ToBool(ctx: *mut JSContext, v: JSValue) -> c_int;
     pub(crate) fn JS_NewObject(ctx: *mut JSContext) -> JSValue;
     pub(crate) fn JS_GetShapeRef(ctx: *mut JSContext, obj: JSValue, count: c_int) -> *mut JSShape;
@@ -344,7 +360,7 @@ unsafe extern "C" {
     pub(crate) fn JS_IsArray(v: JSValue) -> bool;
     pub(crate) fn JS_IsFunction(ctx: *mut JSContext, v: JSValue) -> bool;
     pub(crate) fn JS_IsPromise(v: JSValue) -> bool;
-    pub(crate) fn JS_GetLength(ctx: *mut JSContext, v: JSValue, out: *mut i64) -> c_int;
+    pub(crate) fn JS_GetLength(ctx: *mut JSContext, v: JSValue, out: *mut i64) -> Status;
     pub(crate) fn JS_GetPropertyUint32(ctx: *mut JSContext, v: JSValue, index: u32) -> JSValue;
     pub(crate) fn JS_GetProperty(ctx: *mut JSContext, v: JSValue, atom: JSAtom) -> JSValue;
     pub(crate) fn JS_GetPropertyStr(
@@ -358,7 +374,7 @@ unsafe extern "C" {
         atom: JSAtom,
         value: JSValue,
         flags: c_int,
-    ) -> c_int;
+    ) -> Status;
     pub(crate) fn JS_DefinePropertyGetSet(
         ctx: *mut JSContext,
         v: JSValue,
@@ -366,7 +382,7 @@ unsafe extern "C" {
         getter: JSValue,
         setter: JSValue,
         flags: c_int,
-    ) -> c_int;
+    ) -> Status;
     pub(crate) fn JS_DefinePropertyValueStr(
         ctx: *mut JSContext,
         v: JSValue,
@@ -440,7 +456,7 @@ unsafe extern "C" {
         flags: c_int,
     ) -> JSValue;
     pub(crate) fn JS_EvalFunction(ctx: *mut JSContext, v: JSValue) -> JSValue;
-    pub(crate) fn JS_ResolveModule(ctx: *mut JSContext, v: JSValue) -> c_int;
+    pub(crate) fn JS_ResolveModule(ctx: *mut JSContext, v: JSValue) -> Status;
     pub(crate) fn JS_GetModuleNamespace(ctx: *mut JSContext, m: *mut JSModuleDef) -> JSValue;
     pub(crate) fn JS_DefineLazyProperty(
         ctx: *mut JSContext,
@@ -448,7 +464,7 @@ unsafe extern "C" {
         prop: JSAtom,
         lazy: *mut JSLazy,
         flags: c_int,
-    ) -> c_int;
+    ) -> Status;
     #[cfg(feature = "compile")]
     pub(crate) fn JS_Eval(
         ctx: *mut JSContext,

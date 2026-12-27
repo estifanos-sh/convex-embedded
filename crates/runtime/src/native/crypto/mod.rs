@@ -48,7 +48,7 @@ const RANDOMNESS: &str = "Can't use cryptographic randomness in queries and muta
 
 /// docs/spec/runtime/engine.yaml, Entropy
 fn allowed(call: &mut Call<'_>) -> Result<(), Fault> {
-    if call.state().segment.kind == Kind::Action {
+    if call.state().kind() == Kind::Action {
         Ok(())
     } else {
         Err(refused())
@@ -67,6 +67,20 @@ fn refused() -> Fault {
 #[inline(never)]
 fn failed(name: &'static str, message: &str) -> Fault {
     Fault::dom(name, message)
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn data(message: &str) -> Fault {
+    failed("DataError", message)
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn operation(message: &str) -> Fault {
+    failed("OperationError", message)
 }
 
 #[cold]
@@ -135,12 +149,14 @@ fn base64url(bytes: &[u8]) -> String {
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-fn member(call: &Call<'_>, at: usize) -> Result<Option<Vec<u8>>, Fault> {
+fn member(call: &Call<'_>, at: usize, refusal: fn() -> Fault) -> Result<Option<Vec<u8>>, Fault> {
     if call.arg(at).is_null() {
         return Ok(None);
     }
     let text = call.text(at)?;
-    Ok(base64_13::decode_config(text.str(), JWK).ok())
+    base64_13::decode_config(text.str(), JWK)
+        .map(Some)
+        .map_err(|_| refusal())
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
@@ -164,23 +180,30 @@ fn size(call: &Call<'_>, at: usize) -> Result<usize, Fault> {
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-fn record<'c>(call: &Call<'c>, fields: &[(&CStr, Option<&[u8]>)]) -> Result<Held<'c>, Fault> {
-    let object = call.ctx.object()?;
-    for &(name, bytes) in fields {
-        let value = match bytes {
-            Some(bytes) => call.ctx.uint8(bytes)?,
-            None => call.ctx.null(),
-        };
-        object.set(name, value);
-    }
-    Ok(object)
+enum Member<'a> {
+    Bytes(&'a [u8]),
+    Text(&'a str),
+    Null,
 }
 
-/// docs/spec/runtime/engine.yaml, Crypto
-fn texts<'c>(call: &Call<'c>, fields: &[(&CStr, String)]) -> Result<Held<'c>, Fault> {
+impl<'a> From<Option<&'a [u8]>> for Member<'a> {
+    fn from(bytes: Option<&'a [u8]>) -> Self {
+        bytes.map_or(Self::Null, Self::Bytes)
+    }
+}
+
+fn record<'c>(
+    call: &Call<'c>,
+    members: &mut dyn Iterator<Item = (&CStr, Member<'_>)>,
+) -> Result<Held<'c>, Fault> {
     let object = call.ctx.object()?;
-    for (name, text) in fields {
-        object.set(name, call.ctx.string(text)?);
+    for (name, member) in members {
+        let value = match member {
+            Member::Bytes(bytes) => call.ctx.uint8(bytes)?,
+            Member::Text(text) => call.ctx.string(text)?,
+            Member::Null => call.ctx.null(),
+        };
+        object.set(name, value);
     }
     Ok(object)
 }

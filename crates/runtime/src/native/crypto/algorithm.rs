@@ -1,8 +1,8 @@
 //! docs/spec/runtime/engine.yaml, Crypto
 
-use super::curve::Named;
-use super::edwards::Curve;
-use super::lattice::{Dsa, Hybrid, Kem, Lattice};
+use super::key::{Scheme, Unkeyed};
+use super::secret::Mac;
+use super::{Member, curve, edwards, lattice, record, rsa};
 use crate::native::{Call, Fault};
 use crate::value::Held;
 
@@ -40,70 +40,89 @@ macro_rules! by_hash {
 }
 pub(super) use by_hash;
 
+/// docs/spec/runtime/engine.yaml, Crypto
+#[derive(Clone, Copy)]
+pub(super) enum Algorithm {
+    Hash(Hash),
+    Keyed(&'static dyn Scheme),
+}
+
 impl Hash {
     pub(super) fn decode(call: &Call<'_>, at: usize) -> Result<Self, Fault> {
         match Algorithm::decode(call, at)? {
             Algorithm::Hash(hash) => Ok(hash),
-            _ => Err(Fault::kind("a hash the shim does not name")),
+            Algorithm::Keyed(_) => Err(Fault::kind("a hash the shim does not name")),
+        }
+    }
+}
+
+impl Algorithm {
+    pub(super) fn decode(call: &Call<'_>, at: usize) -> Result<Self, Fault> {
+        let text = call.text(at)?;
+        NAMES
+            .iter()
+            .find(|row| row.name == text.str())
+            .map(|row| row.algorithm)
+            .ok_or_else(unnamed)
+    }
+
+    pub(super) fn scheme(self) -> &'static dyn Scheme {
+        match self {
+            Self::Hash(_) => &Unkeyed,
+            Self::Keyed(scheme) => scheme,
         }
     }
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-#[derive(Clone, Copy)]
-pub(super) enum Algorithm {
-    Hash(Hash),
-    Hmac,
-    Aes,
-    AesKw,
-    Derivation,
-    Rsa { pss: bool },
-    Ec,
-    Curve(Named),
-    Okp(Curve),
-    Lattice(Lattice),
+struct Row {
+    name: &'static str,
+    family: Option<&'static str>,
+    algorithm: Algorithm,
 }
 
-const NAMES: &[(&str, Algorithm)] = &[
-    ("SHA-1", Algorithm::Hash(Hash::Sha1)),
-    ("SHA-256", Algorithm::Hash(Hash::Sha256)),
-    ("SHA-384", Algorithm::Hash(Hash::Sha384)),
-    ("SHA-512", Algorithm::Hash(Hash::Sha512)),
-    ("HMAC", Algorithm::Hmac),
-    ("AES-CTR", Algorithm::Aes),
-    ("AES-CBC", Algorithm::Aes),
-    ("AES-GCM", Algorithm::Aes),
-    ("AES-KW", Algorithm::AesKw),
-    ("PBKDF2", Algorithm::Derivation),
-    ("HKDF", Algorithm::Derivation),
-    ("RSASSA-PKCS1-v1_5", Algorithm::Rsa { pss: false }),
-    ("RSA-PSS", Algorithm::Rsa { pss: true }),
-    ("RSA-OAEP", Algorithm::Rsa { pss: false }),
-    ("ECDSA", Algorithm::Ec),
-    ("ECDH", Algorithm::Ec),
-    ("P-256", Algorithm::Curve(Named::P256)),
-    ("P-384", Algorithm::Curve(Named::P384)),
-    ("P-521", Algorithm::Curve(Named::P521)),
-    ("Ed25519", Algorithm::Okp(Curve::Ed25519)),
-    ("X25519", Algorithm::Okp(Curve::X25519)),
-    ("ML-DSA-44", Algorithm::Lattice(Lattice::Dsa(Dsa::L44))),
-    ("ML-DSA-65", Algorithm::Lattice(Lattice::Dsa(Dsa::L65))),
-    ("ML-DSA-87", Algorithm::Lattice(Lattice::Dsa(Dsa::L87))),
-    ("ML-KEM-512", Algorithm::Lattice(Lattice::Kem(Kem::K512))),
-    ("ML-KEM-768", Algorithm::Lattice(Lattice::Kem(Kem::K768))),
-    ("ML-KEM-1024", Algorithm::Lattice(Lattice::Kem(Kem::K1024))),
-    (
-        "MLKEM768-P256",
-        Algorithm::Lattice(Lattice::Hybrid(Hybrid::P256)),
-    ),
-    (
-        "MLKEM768-X25519",
-        Algorithm::Lattice(Lattice::Hybrid(Hybrid::X25519)),
-    ),
-    (
-        "MLKEM1024-P384",
-        Algorithm::Lattice(Lattice::Hybrid(Hybrid::P384)),
-    ),
+impl Row {
+    const fn new(name: &'static str, family: Option<&'static str>, algorithm: Algorithm) -> Self {
+        Self {
+            name,
+            family,
+            algorithm,
+        }
+    }
+}
+
+#[rustfmt::skip]
+const NAMES: &[Row] = &[
+    Row::new("SHA-1", Some("hash"), Algorithm::Hash(Hash::Sha1)),
+    Row::new("SHA-256", Some("hash"), Algorithm::Hash(Hash::Sha256)),
+    Row::new("SHA-384", Some("hash"), Algorithm::Hash(Hash::Sha384)),
+    Row::new("SHA-512", Some("hash"), Algorithm::Hash(Hash::Sha512)),
+    Row::new("HMAC", Some("hmac"), Algorithm::Keyed(&Mac)),
+    Row::new("AES-CTR", Some("aes"), Algorithm::Keyed(&Unkeyed)),
+    Row::new("AES-CBC", Some("aes"), Algorithm::Keyed(&Unkeyed)),
+    Row::new("AES-GCM", Some("aes"), Algorithm::Keyed(&Unkeyed)),
+    Row::new("AES-KW", Some("aes-kw"), Algorithm::Keyed(&Unkeyed)),
+    Row::new("PBKDF2", Some("derivation"), Algorithm::Keyed(&Unkeyed)),
+    Row::new("HKDF", Some("derivation"), Algorithm::Keyed(&Unkeyed)),
+    Row::new("RSASSA-PKCS1-v1_5", Some("rsa"), Algorithm::Keyed(&rsa::PKCS1)),
+    Row::new("RSA-PSS", Some("rsa"), Algorithm::Keyed(&rsa::PSS)),
+    Row::new("RSA-OAEP", Some("rsa"), Algorithm::Keyed(&rsa::PKCS1)),
+    Row::new("ECDSA", Some("ec"), Algorithm::Keyed(&Unkeyed)),
+    Row::new("ECDH", Some("ec"), Algorithm::Keyed(&Unkeyed)),
+    Row::new("P-256", None, Algorithm::Keyed(&curve::P256)),
+    Row::new("P-384", None, Algorithm::Keyed(&curve::P384)),
+    Row::new("P-521", None, Algorithm::Keyed(&curve::P521)),
+    Row::new("Ed25519", Some("okp"), Algorithm::Keyed(&edwards::ED25519)),
+    Row::new("X25519", Some("okp"), Algorithm::Keyed(&edwards::X25519_KEYS)),
+    Row::new("ML-DSA-44", Some("dsa"), Algorithm::Keyed(&lattice::DSA_44)),
+    Row::new("ML-DSA-65", Some("dsa"), Algorithm::Keyed(&lattice::DSA_65)),
+    Row::new("ML-DSA-87", Some("dsa"), Algorithm::Keyed(&lattice::DSA_87)),
+    Row::new("ML-KEM-512", Some("kem"), Algorithm::Keyed(&lattice::KEM_512)),
+    Row::new("ML-KEM-768", Some("kem"), Algorithm::Keyed(&lattice::KEM_768)),
+    Row::new("ML-KEM-1024", Some("kem"), Algorithm::Keyed(&lattice::KEM_1024)),
+    Row::new("MLKEM768-P256", Some("hybrid"), Algorithm::Keyed(&lattice::HYBRID_P256)),
+    Row::new("MLKEM768-X25519", Some("hybrid"), Algorithm::Keyed(&lattice::HYBRID_X25519)),
+    Row::new("MLKEM1024-P384", Some("hybrid"), Algorithm::Keyed(&lattice::HYBRID_P384)),
 ];
 
 #[cold]
@@ -113,49 +132,21 @@ pub(super) fn unnamed() -> Fault {
     Fault::kind("an algorithm the shim does not name")
 }
 
-impl Algorithm {
-    pub(super) fn decode(call: &Call<'_>, at: usize) -> Result<Self, Fault> {
-        let text = call.text(at)?;
-        NAMES
-            .iter()
-            .find(|(name, _)| *name == text.str())
-            .map(|&(_, algorithm)| algorithm)
-            .ok_or_else(unnamed)
-    }
-
-    fn family(self) -> Option<&'static str> {
-        Some(match self {
-            Self::Hash(_) => "hash",
-            Self::Hmac => "hmac",
-            Self::Aes => "aes",
-            Self::AesKw => "aes-kw",
-            Self::Derivation => "derivation",
-            Self::Rsa { .. } => "rsa",
-            Self::Ec => "ec",
-            Self::Curve(_) => return None,
-            Self::Okp(_) => "okp",
-            Self::Lattice(Lattice::Dsa(_)) => "dsa",
-            Self::Lattice(Lattice::Kem(_)) => "kem",
-            Self::Lattice(Lattice::Hybrid(_)) => "hybrid",
-        })
-    }
-}
-
 /// docs/spec/runtime/engine.yaml, Crypto
 pub(super) fn named<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let text = call.text(0)?;
-    let found = NAMES.iter().find(|(name, _)| {
-        name.bytes()
+    let found = NAMES.iter().find(|row| {
+        row.name
+            .bytes()
             .map(|byte| byte.to_ascii_lowercase())
             .eq(text.bytes().iter().copied())
     });
-    let Some((name, family)) =
-        found.and_then(|&(name, algorithm)| Some((name, algorithm.family()?)))
-    else {
+    let Some((name, family)) = found.and_then(|row| Some((row.name, row.family?))) else {
         return Ok(call.ctx.null());
     };
-    let answer = call.ctx.object()?;
-    answer.set(c"family", call.ctx.string(family)?);
-    answer.set(c"name", call.ctx.string(name)?);
-    Ok(answer)
+    let members = [
+        (c"family", Member::Text(family)),
+        (c"name", Member::Text(name)),
+    ];
+    record(call, &mut members.into_iter())
 }

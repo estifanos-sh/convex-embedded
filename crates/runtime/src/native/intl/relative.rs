@@ -12,8 +12,7 @@ pub(super) fn relative<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .relative
-        .open(tag.str(), style)
+        .relative_open(tag.str(), style)
         .map_err(fault)?;
     Ok(call.ctx.number(f64::from(at)))
 }
@@ -28,8 +27,7 @@ pub(super) fn format<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .relative
-        .format(at, value, unit, automatic)
+        .relative_format(at, value, unit, automatic)
         .map_err(fault)?;
     array(call, None, answer.strings())
 }

@@ -19,7 +19,7 @@ const ENTRY: &str = "entry";
 pub(crate) const ATOMS: &str = "atoms";
 
 /// docs/spec/runtime/engine.yaml, Registered
-const FUNCTIONS: &str = "functions";
+pub(crate) const FUNCTIONS: &str = "functions";
 
 /// docs/spec/runtime/engine.yaml, Sections
 fn item(name: &str) -> Option<Name> {
@@ -75,12 +75,8 @@ pub(crate) fn encode(
     entry: &str,
     modules: Vec<(String, Vec<u8>)>,
     items: Vec<(String, Vec<u8>)>,
-    functions: Option<Vec<u8>>,
 ) -> Result<[(&'static str, Vec<u8>); 2], ScriptError> {
     let mut app = items;
-    if let Some(functions) = functions {
-        app.push((FUNCTIONS.to_owned(), functions));
-    }
     let mut shim = Vec::new();
     for (name, code) in modules {
         match name

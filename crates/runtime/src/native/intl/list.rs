@@ -13,8 +13,7 @@ pub(super) fn list<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .list
-        .open(locale.str(), kind, style)
+        .list_open(locale.str(), kind, style)
         .map_err(fault)?;
     Ok(call.ctx.number(f64::from(at)))
 }
@@ -31,8 +30,7 @@ pub(super) fn format<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .list
-        .format(at, &borrowed)
+        .list_format(at, &borrowed)
         .map_err(fault)?;
     array(call, None, answer.strings())
 }

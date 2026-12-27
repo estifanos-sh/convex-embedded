@@ -9,13 +9,7 @@ use crate::value::Held;
 /// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn zone<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let name = call.text(0)?;
-    let answer = call
-        .state()
-        .natives
-        .intl
-        .date
-        .zone(name.str())
-        .map_err(fault)?;
+    let answer = call.state().natives.intl.zone(name.str()).map_err(fault)?;
     first(call, &answer)
 }
 
@@ -26,7 +20,6 @@ pub(super) fn time_separator<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault>
         .state()
         .natives
         .intl
-        .date
         .time_separator(tag.str())
         .map_err(fault)?;
     first(call, &answer)
@@ -35,13 +28,7 @@ pub(super) fn time_separator<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault>
 /// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn cycle<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let tag = call.text(0)?;
-    let answer = call
-        .state()
-        .natives
-        .intl
-        .date
-        .cycle(tag.str())
-        .map_err(fault)?;
+    let answer = call.state().natives.intl.cycle(tag.str()).map_err(fault)?;
     first(call, &answer)
 }
 
@@ -53,8 +40,7 @@ pub(super) fn date_format<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .date
-        .open(tag.str(), spec.str())
+        .date_open(tag.str(), spec.str())
         .map_err(fault)?;
     let answer = answer.to_vec();
     array(call, Some(call.ctx.number(f64::from(at))), Strings(&answer))
@@ -68,8 +54,7 @@ pub(super) fn format<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .date
-        .format(at, ms)
+        .date_format(at, ms)
         .map_err(fault)?;
     array(call, None, answer.strings())
 }
@@ -83,8 +68,7 @@ pub(super) fn range<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .date
-        .range(at, x, y)
+        .date_range(at, x, y)
         .map_err(fault)?;
     array(call, None, answer.strings())
 }

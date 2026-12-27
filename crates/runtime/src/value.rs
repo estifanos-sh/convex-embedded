@@ -81,18 +81,6 @@ pub(crate) enum PromiseState {
     Rejected,
 }
 
-/// docs/spec/runtime/engine.yaml, Returned
-pub(crate) struct Property<'c> {
-    flags: c_int,
-    pub(crate) value: Held<'c>,
-}
-
-impl Property<'_> {
-    pub(crate) fn accessor(&self) -> bool {
-        self.flags & sys::JS_PROP_GETSET != 0
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum Unbytes {
     Kind,
@@ -149,7 +137,7 @@ impl Context {
     }
 
     pub(crate) fn boolean(&self, value: bool) -> Held<'_> {
-        self.own(if value { JSValue::TRUE } else { JSValue::FALSE })
+        self.own(JSValue::boolean(value))
     }
 
     pub(crate) fn number(&self, value: f64) -> Held<'_> {
@@ -419,10 +407,7 @@ impl Context {
 
     pub(crate) fn resolve(&self, module: &Held<'_>) -> Result<(), Thrown> {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        if unsafe { sys::JS_ResolveModule(self.ptr(), module.raw) } < 0 {
-            return Err(Thrown);
-        }
-        Ok(())
+        unsafe { sys::JS_ResolveModule(self.ptr(), module.raw) }.checked()
     }
 
     pub(crate) fn evaluate(&self, function: Held<'_>) -> Result<Held<'_>, Thrown> {
@@ -586,21 +571,20 @@ impl<'c> Held<'c> {
     pub(crate) fn length(&self) -> Result<i64, Thrown> {
         let mut length = 0;
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        if unsafe { sys::JS_GetLength(self.ctx.ptr(), self.raw, &raw mut length) } < 0 {
-            return Err(Thrown);
-        }
+        unsafe { sys::JS_GetLength(self.ctx.ptr(), self.raw, &raw mut length) }.checked()?;
         Ok(length)
     }
 
-    pub(crate) fn items(&self) -> Vec<Self> {
-        let length = if self.is_array() {
-            self.length().unwrap_or(0)
-        } else {
-            0
-        };
-        (0..u32::try_from(length).unwrap_or(0))
-            .filter_map(|at| self.index(at).ok())
-            .collect()
+    pub(crate) fn items(&self) -> Option<Vec<Self>> {
+        if !self.is_array() {
+            return None;
+        }
+        let length = self.length().unwrap_or(0);
+        Some(
+            (0..u32::try_from(length).unwrap_or(0))
+                .filter_map(|at| self.index(at).ok())
+                .collect(),
+        )
     }
 
     fn defined(&self, name: &CStr, value: Held<'_>, flags: c_int) {
@@ -630,7 +614,7 @@ impl<'c> Held<'c> {
 
     pub(crate) fn set_atom(&self, atom: &Atom<'_>, value: Held<'_>) -> Result<(), Thrown> {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let defined = unsafe {
+        unsafe {
             sys::JS_DefinePropertyValue(
                 self.ctx.ptr(),
                 self.raw,
@@ -638,8 +622,8 @@ impl<'c> Held<'c> {
                 value.into_raw(),
                 sys::JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE,
             )
-        };
-        if defined < 0 { Err(Thrown) } else { Ok(()) }
+        }
+        .checked()
     }
 
     pub(crate) fn accessor(
@@ -649,7 +633,7 @@ impl<'c> Held<'c> {
         setter: Held<'_>,
     ) -> Result<(), Thrown> {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let defined = unsafe {
+        unsafe {
             sys::JS_DefinePropertyGetSet(
                 self.ctx.ptr(),
                 self.raw,
@@ -658,8 +642,8 @@ impl<'c> Held<'c> {
                 setter.into_raw(),
                 sys::JS_PROP_CONFIGURABLE_ENUMERABLE,
             )
-        };
-        if defined < 0 { Err(Thrown) } else { Ok(()) }
+        }
+        .checked()
     }
 
     pub(crate) fn delete(&self, name: &str) {
@@ -715,6 +699,14 @@ impl<'c> Held<'c> {
         self.construct(new_target, &args.map(|value| value.raw))
     }
 
+    /// docs/spec/runtime/engine.yaml, Encoded
+    pub(crate) fn lent_string(&self) -> Option<Text<'c>> {
+        if !self.is_string() {
+            return None;
+        }
+        self.text()
+    }
+
     pub(crate) fn text(&self) -> Option<Text<'c>> {
         let text = self.try_text().ok();
         if text.is_none() {
@@ -740,18 +732,14 @@ impl<'c> Held<'c> {
     pub(crate) fn to_number(&self) -> Result<f64, Thrown> {
         let mut out = 0.0;
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        if unsafe { sys::JS_ToFloat64(self.ctx.ptr(), &raw mut out, self.raw) } < 0 {
-            return Err(Thrown);
-        }
+        unsafe { sys::JS_ToFloat64(self.ctx.ptr(), &raw mut out, self.raw) }.checked()?;
         Ok(out)
     }
 
     pub(crate) fn to_int32(&self) -> Result<i32, Thrown> {
         let mut out = 0;
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        if unsafe { sys::JS_ToInt32(self.ctx.ptr(), &raw mut out, self.raw) } < 0 {
-            return Err(Thrown);
-        }
+        unsafe { sys::JS_ToInt32(self.ctx.ptr(), &raw mut out, self.raw) }.checked()?;
         Ok(out)
     }
 
@@ -760,7 +748,8 @@ impl<'c> Held<'c> {
         unsafe { sys::JS_ToBool(self.ctx.ptr(), self.raw) > 0 }
     }
 
-    pub(crate) fn with_bytes_mut(&self, work: &mut dyn FnMut(&mut [u8])) -> bool {
+    /// docs/spec/runtime/engine.yaml, Freed; docs/spec/mutations/nested.yaml, Random
+    pub(crate) fn with_word(&self, work: &mut dyn FnMut(&mut [u8; 4])) -> bool {
         if !self.is_array_buffer() {
             return false;
         }
@@ -768,10 +757,10 @@ impl<'c> Held<'c> {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
             let data = sys::JS_GetArrayBuffer(self.ctx.ptr(), &raw mut len, self.raw);
-            if data.is_null() {
+            if data.is_null() || len != 4 {
                 return false;
             }
-            work(std::slice::from_raw_parts_mut(data, len));
+            work(&mut *data.cast::<[u8; 4]>());
         }
         true
     }
@@ -794,7 +783,8 @@ impl<'c> Held<'c> {
             .checked(unsafe { sys::JS_ToObject(self.ctx.ptr(), self.raw) })
     }
 
-    pub(crate) fn own_property(&self, atom: &Atom<'_>) -> Result<Option<Property<'c>>, Thrown> {
+    /// docs/spec/runtime/engine.yaml, Returned
+    pub(crate) fn own_property(&self, atom: &Atom<'_>) -> Result<Option<Self>, Thrown> {
         let mut descriptor = MaybeUninit::<sys::JSPropertyDescriptor>::uninit();
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let found = unsafe {
@@ -808,10 +798,7 @@ impl<'c> Held<'c> {
                 let descriptor = unsafe { descriptor.assume_init() };
                 drop(self.ctx.own(descriptor.getter));
                 drop(self.ctx.own(descriptor.setter));
-                Ok(Some(Property {
-                    flags: descriptor.flags,
-                    value: self.ctx.own(descriptor.value),
-                }))
+                Ok(Some(self.ctx.own(descriptor.value)))
             }
         }
     }
@@ -852,7 +839,7 @@ impl<'c> Held<'c> {
 
     pub(crate) fn define_lazy(&self, atom: &Atom<'_>, lazy: &Lazy) -> Result<(), Thrown> {
         // SAFETY: docs/spec/runtime/engine.yaml, Chunks
-        let defined = unsafe {
+        unsafe {
             sys::JS_DefineLazyProperty(
                 self.ctx.ptr(),
                 self.raw,
@@ -860,45 +847,41 @@ impl<'c> Held<'c> {
                 ptr::from_ref(&lazy.lazy).cast_mut(),
                 sys::JS_PROP_CONFIGURABLE_WRITABLE,
             )
-        };
-        if defined < 0 { Err(Thrown) } else { Ok(()) }
+        }
+        .checked()
     }
 }
 
 /// # Safety
 /// docs/spec/runtime/engine.yaml, Freed
 unsafe fn bytes_of<'a>(ctx: &Context, raw: JSValue) -> Result<&'a [u8], Unbytes> {
-    let mut len = 0;
+    let (mut offset, mut length, mut width, mut len) = (0, 0, 0, 0);
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe {
-        if sys::JS_IsArrayBuffer(raw) {
+        let data = if sys::JS_IsArrayBuffer(raw) {
             let data = sys::JS_GetArrayBuffer(ctx.ptr(), &raw mut len, raw);
-            return Ok(if data.is_null() {
-                &[]
-            } else {
-                std::slice::from_raw_parts(data, len)
-            });
-        }
-        if sys::JS_GetTypedArrayType(raw) < 0 {
+            length = len;
+            data
+        } else if sys::JS_GetTypedArrayType(raw) < 0 {
             return Err(Unbytes::Kind);
-        }
-        let (mut offset, mut length, mut width) = (0, 0, 0);
-        let buffer = sys::JS_GetTypedArrayBuffer(
-            ctx.ptr(),
-            raw,
-            &raw mut offset,
-            &raw mut length,
-            &raw mut width,
-        );
-        if buffer.is_exception() {
-            return Err(Unbytes::Thrown);
-        }
-        let data = sys::JS_GetArrayBuffer(ctx.ptr(), &raw mut len, buffer);
-        sys::JS_FreeValue(ctx.ptr(), buffer);
-        if data.is_null() || offset + length > len {
+        } else {
+            let buffer = ctx
+                .checked(sys::JS_GetTypedArrayBuffer(
+                    ctx.ptr(),
+                    raw,
+                    &raw mut offset,
+                    &raw mut length,
+                    &raw mut width,
+                ))
+                .map_err(|Thrown| Unbytes::Thrown)?;
+            sys::JS_GetArrayBuffer(ctx.ptr(), &raw mut len, buffer.raw)
+        };
+        if data.is_null() {
             return Ok(&[]);
         }
-        Ok(std::slice::from_raw_parts(data.add(offset), length))
+        Ok(std::slice::from_raw_parts(data, len)
+            .get(offset..offset + length)
+            .unwrap_or_default())
     }
 }
 
@@ -1192,9 +1175,7 @@ fn instance<'c>(
             sys::JS_NewClassID(runtime, &raw mut class);
             sys::JS_NewClass(runtime, class, &raw const definition)
         };
-        if registered != 0 {
-            return Err(unregistered(name));
-        }
+        registered.checked().map_err(|Thrown| unregistered(name))?;
         *id = Some(class);
         class
     };
@@ -1403,9 +1384,13 @@ impl<T> Drop for Leaked<T> {
     }
 }
 
+/// docs/spec/runtime/engine.yaml, Freed
+pub(crate) struct Runtime(NonNull<JSRuntime>);
+
+/// docs/spec/runtime/engine.yaml, Freed
 pub(crate) struct Vm {
-    rt: NonNull<JSRuntime>,
-    ctx: Option<NonNull<JSContext>>,
+    ctx: NonNull<JSContext>,
+    rt: Runtime,
 }
 
 pub(crate) enum Job {
@@ -1414,68 +1399,65 @@ pub(crate) enum Job {
     Threw,
 }
 
-impl Vm {
+impl Runtime {
     /// docs/spec/storage/arenas.md, Regions
     pub(crate) fn open(heap: &Heap) -> Option<Self> {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let rt = unsafe {
             sys::JS_NewRuntime2(&raw const sys::HOOKS, ptr::from_ref(heap).cast_mut().cast())
         };
-        NonNull::new(rt).map(|rt| Self { rt, ctx: None })
+        NonNull::new(rt).map(Self)
     }
 
     pub(crate) fn install_atoms(&self, atoms: &'static [u8]) -> bool {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_InstallPackAtoms(self.rt.as_ptr(), atoms.as_ptr(), atoms.len()) == 0 }
+        unsafe { sys::JS_InstallPackAtoms(self.0.as_ptr(), atoms.as_ptr(), atoms.len()) == 0 }
     }
 
     /// docs/spec/runtime/engine.yaml, Intrinsics
-    pub(crate) fn context(&mut self, state: NonNull<State>) -> Option<&'static Context> {
-        let rt = self.rt.as_ptr();
+    pub(crate) fn context(self, state: NonNull<State>) -> Option<(Vm, &'static Context)> {
+        let rt = self.0.as_ptr();
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let ctx = unsafe {
+        unsafe {
             let ctx = NonNull::new(sys::JS_NewContextRaw(rt))?;
             let at = ctx.as_ptr();
-            self.ctx = Some(ctx);
-            let failed = sys::JS_AddIntrinsicBaseObjects(at) != 0
-                || sys::JS_AddIntrinsicDate(at) != 0
-                || sys::JS_AddIntrinsicRegExp(at) != 0
-                || sys::JS_AddIntrinsicJSON(at) != 0
-                || sys::JS_AddIntrinsicProxy(at) != 0
-                || sys::JS_AddIntrinsicMapSet(at) != 0
-                || sys::JS_AddIntrinsicTypedArrays(at) != 0
-                || sys::JS_AddIntrinsicPromise(at) != 0
-                || sys::JS_AddIntrinsicDOMException(at) != 0
-                || sys::JS_AddIntrinsicAToB(at) != 0;
-            if failed {
-                return None;
-            }
+            let vm = Vm { ctx, rt: self };
+            sys::JS_AddIntrinsicBaseObjects(at).checked().ok()?;
+            sys::JS_AddIntrinsicDate(at).checked().ok()?;
+            sys::JS_AddIntrinsicRegExp(at).checked().ok()?;
+            sys::JS_AddIntrinsicJSON(at).checked().ok()?;
+            sys::JS_AddIntrinsicProxy(at).checked().ok()?;
+            sys::JS_AddIntrinsicMapSet(at).checked().ok()?;
+            sys::JS_AddIntrinsicTypedArrays(at).checked().ok()?;
+            sys::JS_AddIntrinsicPromise(at).checked().ok()?;
+            sys::JS_AddIntrinsicDOMException(at).checked().ok()?;
+            sys::JS_AddIntrinsicAToB(at).checked().ok()?;
             let opaque: *mut c_void = state.as_ptr().cast();
             sys::JS_SetContextOpaque(at, opaque);
             sys::JS_SetModuleLoaderFunc(rt, None, Some(load), ptr::null_mut());
             sys::JS_SetInterruptHandler(rt, Some(interrupt), opaque);
             sys::JS_SetPackRefusal(rt, Some(unreadable));
             sys::JS_SetHostPromiseRejectionTracker(rt, Some(track), opaque);
-            ctx
-        };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        Some(unsafe { Context::lent(ctx.as_ptr()) })
+            Some((vm, Context::lent(at)))
+        }
     }
+}
 
+impl Vm {
     pub(crate) fn update_stack_top(&self) {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_UpdateStackTop(self.rt.as_ptr()) };
+        unsafe { sys::JS_UpdateStackTop(self.rt.0.as_ptr()) };
     }
 
     pub(crate) fn run_gc(&self) {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_RunGC(self.rt.as_ptr()) };
+        unsafe { sys::JS_RunGC(self.rt.0.as_ptr()) };
     }
 
     pub(crate) fn run_job(&self) -> Job {
         let mut ctx = ptr::null_mut();
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        match unsafe { sys::JS_ExecutePendingJob(self.rt.as_ptr(), &raw mut ctx) } {
+        match unsafe { sys::JS_ExecutePendingJob(self.rt.0.as_ptr(), &raw mut ctx) } {
             0 => Job::Idle,
             1.. => Job::Ran,
             ..0 => Job::Threw,
@@ -1486,12 +1468,14 @@ impl Vm {
 impl Drop for Vm {
     fn drop(&mut self) {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            if let Some(ctx) = self.ctx.take() {
-                sys::JS_FreeContext(ctx.as_ptr());
-            }
-            sys::JS_FreeRuntime(self.rt.as_ptr());
-        }
+        unsafe { sys::JS_FreeContext(self.ctx.as_ptr()) };
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { sys::JS_FreeRuntime(self.0.as_ptr()) };
     }
 }
 

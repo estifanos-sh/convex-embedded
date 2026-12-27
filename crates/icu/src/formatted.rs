@@ -2,7 +2,8 @@
 
 use std::marker::PhantomData;
 
-use crate::{Error, Owned, Status, UBool, UChar, check, failed, opaque};
+use crate::ffi::{Lazy, Owned, Status, UBool, UChar, opaque};
+use crate::{Error, Writer, check, failed};
 
 opaque!(UConstrainedFieldPosition, UFormattedValue);
 
@@ -80,53 +81,70 @@ impl Span {
         text.get(start..limit).unwrap_or_default()
     }
 
-    pub(crate) const fn within(self, (start, limit): (i32, i32)) -> bool {
+    const fn within(self, (start, limit): (i32, i32)) -> bool {
         start <= self.start && self.limit <= limit
     }
 }
 
 /// docs/spec/runtime/icu.yaml, Flattened
-type Walked<'a> = (&'a [Span], [(i32, i32); 2]);
+#[derive(Clone, Copy)]
+pub(crate) struct Ranges {
+    category: i32,
+    ends: [(i32, i32); 2],
+}
 
+impl Ranges {
+    pub(crate) const fn new(category: i32) -> Self {
+        Self {
+            category,
+            ends: [(0, 0); 2],
+        }
+    }
+
+    fn source(&self, part: Span) -> &'static [u8] {
+        let [start, end] = self.ends;
+        if part.within(start) {
+            b"startRange"
+        } else if part.within(end) {
+            b"endRange"
+        } else {
+            b"shared"
+        }
+    }
+}
+
+/// docs/spec/runtime/icu.yaml, Flattened
 pub(crate) struct Fields {
-    position: Option<Owned<UConstrainedFieldPosition>>,
-    /// docs/spec/runtime/icu.yaml, Flattened
-    pub(crate) regions: Vec<Span>,
-    stack: Vec<usize>,
+    position: Lazy<(), Owned<UConstrainedFieldPosition>>,
+    regions: Vec<Span>,
+    stack: Vec<Span>,
     parts: Vec<Span>,
 }
 
 impl Fields {
     pub(crate) const fn new() -> Self {
         Self {
-            position: None,
+            position: Lazy::Unmade(()),
             regions: Vec::new(),
             stack: Vec::new(),
             parts: Vec::new(),
         }
     }
 
-    fn position(&mut self) -> Result<*mut UConstrainedFieldPosition, Error> {
-        if let Some(position) = &self.position {
-            return Ok(position.ptr());
-        }
-        let mut status = 0;
-        // SAFETY: docs/spec/runtime/icu.yaml, Called
-        let made = unsafe { ucfpos_open(&raw mut status) };
-        Ok(self
-            .position
-            .insert(Owned::new(made, status, ucfpos_close)?)
-            .ptr())
-    }
-
     /// docs/spec/runtime/icu.yaml, Flattened
-    pub(crate) fn each(
+    fn each(
         &mut self,
         value: Formatted<'_>,
         category: Option<i32>,
-        mut each: impl FnMut(i32, Span),
+        each: &mut dyn FnMut(i32, Span),
     ) -> Result<(), Error> {
-        let position = self.position()?;
+        let position = self
+            .position
+            .get(|()| {
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
+                Owned::opened(ucfpos_close, |status| unsafe { ucfpos_open(status) })
+            })?
+            .ptr();
         let mut status = 0;
         // SAFETY: docs/spec/runtime/icu.yaml, Called
         unsafe { ucfpos_reset(position, &raw mut status) };
@@ -163,9 +181,8 @@ impl Fields {
         value: Formatted<'_>,
         text: &[UChar],
         category: Option<i32>,
-        spans: Option<i32>,
-    ) -> Result<Walked<'_>, Error> {
-        let mut ends = [(0, 0); 2];
+        mut ranges: Option<&mut Ranges>,
+    ) -> Result<&[Span], Error> {
         let mut regions = std::mem::take(&mut self.regions);
         regions.clear();
         regions.push(Span {
@@ -173,47 +190,45 @@ impl Fields {
             start: 0,
             limit: i32::try_from(text.len()).map_err(|_| failed(-1))?,
         });
-        let constraint = if spans.is_none() { category } else { None };
-        let walked = self.each(value, constraint, |found, span| {
-            if Some(found) == spans {
-                if let Some(end) = usize::try_from(span.field)
-                    .ok()
-                    .and_then(|at| ends.get_mut(at))
-                {
-                    *end = (span.start, span.limit);
+        let constraint = category.filter(|_| ranges.is_none());
+        let walked = self.each(
+            value,
+            constraint,
+            &mut |found, span| match ranges.as_deref_mut() {
+                Some(ranges) if ranges.category == found => {
+                    if let Some(end) = usize::try_from(span.field)
+                        .ok()
+                        .and_then(|at| ranges.ends.get_mut(at))
+                    {
+                        *end = (span.start, span.limit);
+                    }
                 }
-            } else if category.is_none_or(|kept| kept == found) {
-                regions.push(span);
-            }
-        });
+                _ if category.is_none_or(|kept| kept == found) => regions.push(span),
+                _ => {}
+            },
+        );
         self.regions = regions;
         walked?;
         flatten(&mut self.regions, &mut self.stack, &mut self.parts);
-        Ok((&self.parts, ends))
+        Ok(&self.parts)
     }
-}
 
-impl Fields {
     /// docs/spec/runtime/icu.yaml, Flattened
-    pub(crate) fn flattened(
-        &mut self,
-        length: i32,
-        collect: impl FnOnce(&mut Vec<Span>),
-    ) -> &[Span] {
+    pub(crate) fn flattened(&mut self, length: i32, spans: impl Iterator<Item = Span>) -> &[Span] {
         self.regions.clear();
         self.regions.push(Span {
             field: -1,
             start: 0,
             limit: length,
         });
-        collect(&mut self.regions);
+        self.regions.extend(spans);
         flatten(&mut self.regions, &mut self.stack, &mut self.parts);
         &self.parts
     }
 }
 
 /// docs/spec/runtime/icu.yaml, Flattened
-pub(crate) fn flatten(regions: &mut [Span], stack: &mut Vec<usize>, out: &mut Vec<Span>) {
+fn flatten(regions: &mut [Span], stack: &mut Vec<Span>, out: &mut Vec<Span>) {
     out.clear();
     stack.clear();
     regions.sort_unstable_by(|a, b| {
@@ -225,7 +240,7 @@ pub(crate) fn flatten(regions: &mut [Span], stack: &mut Vec<usize>, out: &mut Ve
     let Some(&first) = regions.first() else {
         return;
     };
-    stack.push(0);
+    stack.push(first);
     let mut top = first;
     let mut next = 1;
     let size = top.limit;
@@ -243,7 +258,7 @@ pub(crate) fn flatten(regions: &mut [Span], stack: &mut Vec<usize>, out: &mut Ve
                     climber = top.limit;
                 }
                 stack.pop();
-                let Some(&found) = stack.last().and_then(|&at| regions.get(at)) else {
+                let Some(&found) = stack.last() else {
                     return;
                 };
                 top = found;
@@ -258,9 +273,25 @@ pub(crate) fn flatten(regions: &mut [Span], stack: &mut Vec<usize>, out: &mut Ve
             }
         }
         if let Some(&region) = regions.get(next) {
-            stack.push(next);
+            stack.push(region);
             top = region;
             next += 1;
+        }
+    }
+}
+
+/// docs/spec/runtime/icu.yaml, Flattened
+pub(crate) fn emit(
+    out: &mut Writer<'_>,
+    text: &[UChar],
+    parts: &[Span],
+    ranges: Option<&Ranges>,
+    each: &mut dyn FnMut(&mut Writer<'_>, Span, &[UChar]),
+) {
+    for &part in parts {
+        each(out, part, part.of(text));
+        if let Some(ranges) = ranges {
+            out.text(ranges.source(part));
         }
     }
 }

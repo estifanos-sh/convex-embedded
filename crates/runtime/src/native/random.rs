@@ -45,14 +45,11 @@ fn uuid<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     draw(call.ctx, &mut |random| random.fill(&mut raw));
     raw[6] = (raw[6] & 0x0f) | 0x40;
     raw[8] = (raw[8] & 0x3f) | 0x80;
-    let mut text = String::with_capacity(36);
-    for (at, byte) in raw.iter().enumerate() {
-        if matches!(at, 4 | 6 | 8 | 10) {
-            text.push('-');
-        }
-        text.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
-        text.push(char::from(b"0123456789abcdef"[usize::from(byte & 0x0f)]));
-    }
+    let mut text = ::value::Hex::encode(&raw);
+    text.insert(8, '-');
+    text.insert(13, '-');
+    text.insert(18, '-');
+    text.insert(23, '-');
     Ok(call.ctx.string(&text)?)
 }
 

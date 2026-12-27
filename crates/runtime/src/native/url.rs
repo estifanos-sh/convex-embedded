@@ -112,19 +112,6 @@ fn mime<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
 }
 
 /// docs/spec/runtime/engine.yaml, Urls
-struct FormPart {
-    name: String,
-    text: Option<String>,
-    file: Option<FormFile>,
-}
-
-struct FormFile {
-    content_type: Option<String>,
-    file_name: String,
-    data: multer::bytes::Bytes,
-}
-
-/// docs/spec/runtime/engine.yaml, Urls
 fn multipart<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let content_type = call.text(0)?;
     let content_type = content_type.str();
@@ -138,9 +125,10 @@ fn multipart<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let constraints = multer::Constraints::new()
         .size_limit(multer::SizeLimit::new().whole_stream(MULTIPART_LIMIT));
     let mut form = multer::Multipart::with_constraints(stream, boundary, constraints);
+    let ctx = call.ctx;
     // docs/spec/runtime/engine.yaml, Urls
-    let mut parts = pin!(async {
-        let mut parts = Vec::new();
+    let mut built = pin!(async {
+        let mut items = Stack::new(ctx, Spare::default());
         while let Some(field) = form
             .next_field()
             .await
@@ -151,70 +139,43 @@ fn multipart<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
                     "multi-part form entry missing 'name'".to_owned(),
                 ));
             };
-            let part = match field.file_name().map(str::to_owned) {
-                None => FormPart {
-                    name,
-                    text: Some(
-                        field
-                            .text()
-                            .await
-                            .map_err(|error| multipart_fault(&error))?,
-                    ),
-                    file: None,
-                },
+            let item = ctx.object()?;
+            item.set(c"name", ctx.string(&name)?);
+            let (text, file) = match field.file_name().map(str::to_owned) {
+                None => {
+                    let text = field
+                        .text()
+                        .await
+                        .map_err(|error| multipart_fault(&error))?;
+                    (ctx.string(&text)?, ctx.null())
+                }
                 Some(file_name) => {
                     let content_type = field.content_type().map(ToString::to_string);
                     let data = field
                         .bytes()
                         .await
                         .map_err(|error| multipart_fault(&error))?;
-                    FormPart {
-                        name,
-                        text: None,
-                        file: Some(FormFile {
-                            content_type,
-                            file_name,
-                            data,
-                        }),
-                    }
+                    let out = ctx.object()?;
+                    let content_type = content_type
+                        .map_or_else(|| Ok(ctx.null()), |content_type| ctx.string(&content_type))?;
+                    out.set(c"contentType", content_type);
+                    out.set(c"fileName", ctx.string(&file_name)?);
+                    out.set(c"data", ctx.buffer(&data)?);
+                    (ctx.null(), out)
                 }
             };
-            parts.push(part);
+            item.set(c"text", text);
+            item.set(c"file", file);
+            items.push(item);
         }
-        Ok(parts)
+        Ok(items.array(0)?)
     });
-    let Poll::Ready(parts) = parts.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+    let Poll::Ready(built) = built.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
         return Err(Fault::Error(
             "a multi-part body was not all in memory".to_owned(),
         ));
     };
-    let parts = parts?;
-    let ctx = call.ctx;
-    let mut items = Stack::new(ctx, Spare::default());
-    for part in parts {
-        let item = ctx.object()?;
-        item.set(c"name", ctx.string(&part.name)?);
-        let text = part
-            .text
-            .map_or_else(|| Ok(ctx.null()), |text| ctx.string(&text))?;
-        item.set(c"text", text);
-        let file = match part.file {
-            None => ctx.null(),
-            Some(file) => {
-                let out = ctx.object()?;
-                let content_type = file
-                    .content_type
-                    .map_or_else(|| Ok(ctx.null()), |content_type| ctx.string(&content_type))?;
-                out.set(c"contentType", content_type);
-                out.set(c"fileName", ctx.string(&file.file_name)?);
-                out.set(c"data", ctx.buffer(&file.data)?);
-                out
-            }
-        };
-        item.set(c"file", file);
-        items.push(item);
-    }
-    Ok(items.array(0)?)
+    built
 }
 
 /// docs/spec/runtime/engine.yaml, Urls

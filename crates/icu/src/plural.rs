@@ -1,17 +1,11 @@
 //! docs/spec/runtime/icu.yaml, Plural
 
-use std::cell::OnceCell;
-use std::rc::Rc;
-
-use crate::data::Reader;
+use crate::ffi::{Id, Owned, Status, UChar, UEnumeration, enumerate, opaque, uenum_close};
 use crate::number::{
-    Options, Results, Skeleton, UFormattedNumber, UFormattedNumberRange, UNumberFormatter,
-    UNumberRangeFormatter, Value,
+    Ends, Ranged, Results, Skeleton, UFormattedNumber, UFormattedNumberRange, UNumberFormatter,
+    Value,
 };
-use crate::{
-    Bytes, Cache, Error, Id, Owned, Status, UChar, UEnumeration, Writer, check, enumerate, failed,
-    opaque,
-};
+use crate::{Bytes, Cache, Error, Icu, Spec, Writer, check};
 
 opaque!(UPluralRules);
 
@@ -47,156 +41,133 @@ unsafe extern "C" {
 }
 
 /// docs/spec/runtime/icu.yaml, Plural, Kept
-struct Plural {
+pub(crate) struct Plural {
     rules: Owned<UPluralRules>,
     formatter: Owned<UNumberFormatter>,
-    range: OnceCell<Owned<UNumberRangeFormatter>>,
-}
-
-/// docs/spec/runtime/icu.yaml, Kept
-pub struct Plurals {
-    cache: Cache<Plural>,
-    results: Results,
-    reader: Rc<Reader>,
-}
-
-impl Plurals {
-    pub(crate) fn new(reader: Rc<Reader>) -> Self {
-        Self {
-            reader,
-            cache: Cache::new(),
-            results: Results::new(),
-        }
-    }
-
-    /// docs/spec/runtime/icu.yaml, Plural
-    #[inline(never)]
-    pub fn open(&mut self, locale: &str, ordinal: bool, spec: &str) -> Result<(u32, &[u8]), Error> {
-        let reader = &self.reader;
-        let kind: &[u8] = if ordinal { b"o" } else { b"c" };
-        let at = self
-            .cache
-            .index(&[locale.as_bytes(), kind, spec.as_bytes()], |out| {
-                reader.with(|| Plural::open(locale, ordinal, &Options::of(spec), out))?
-            })?;
-        Ok((at, self.cache.answer(at)?))
-    }
-
-    /// docs/spec/runtime/icu.yaml, Plural
-    #[inline(never)]
-    pub fn select(&self, rules: u32, value: f64) -> Result<Bytes, Error> {
-        let plural = self.cache.get(rules)?;
-        self.reader.with(|| {
-            self.results
-                .format(&plural.formatter, Value::Double(value), |result| {
-                    keyword(|out, capacity, status| {
-                        // SAFETY: docs/spec/runtime/icu.yaml, Called
-                        unsafe {
-                            uplrules_selectFormatted(
-                                plural.rules.ptr(),
-                                result.ptr(),
-                                out,
-                                capacity,
-                                status,
-                            )
-                        }
-                    })
-                })
-        })?
-    }
-
-    /// docs/spec/runtime/icu.yaml, Plural
-    #[inline(never)]
-    pub fn range(&self, rules: u32, start: f64, end: f64) -> Result<Bytes, Error> {
-        let plural = self.cache.get(rules)?;
-        self.reader.with(|| {
-            let range = crate::lazily(&plural.range, || {
-                let mut key = self.cache.key(rules)?;
-                let tag = key.next().unwrap_or_default();
-                let spec = key.nth(1).unwrap_or_default();
-                let made = Plural::skeleton(&Options::of(spec)).range(&Id::tag(tag)?)?;
-                Ok(made)
-            })?;
-            let unreached = |_| Err(failed(-1));
-            self.results.range(
-                range,
-                Value::Double(start),
-                Value::Double(end),
-                unreached,
-                |result| {
-                    keyword(|out, capacity, status| {
-                        // SAFETY: docs/spec/runtime/icu.yaml, Called
-                        unsafe {
-                            uplrules_selectForRange(
-                                plural.rules.ptr(),
-                                result.ptr(),
-                                out,
-                                capacity,
-                                status,
-                            )
-                        }
-                    })
-                },
-            )
-        })?
-    }
+    ranged: Ranged,
 }
 
 impl Plural {
-    fn open(
-        tag: &str,
-        ordinal: bool,
-        spec: &Options<'_>,
-        out: &mut Writer<'_>,
-    ) -> Result<Self, Error> {
-        let kind = if ordinal { ORDINAL } else { CARDINAL };
-        let mut resolved = Id::tag(tag)?;
-        let rules = if let Ok(rules) = Self::rules(&resolved, kind) {
-            rules
+    fn open(tag: &str, kind: i32, spec: Spec<'_>, out: &mut Writer<'_>) -> Result<Self, Error> {
+        let id = Id::tag(tag)?;
+        let base;
+        let (rules, resolved) = if let Ok(rules) = Self::rules(&id, kind) {
+            (rules, &id)
         } else {
-            resolved = resolved.base()?;
-            Self::rules(&resolved, kind)?
+            base = id.base()?;
+            (Self::rules(&base, kind)?, &base)
         };
-        let mut status = 0;
-        // SAFETY: docs/spec/runtime/icu.yaml, Called
-        let keywords = unsafe { uplrules_getKeywords(rules.ptr(), &raw mut status) };
+        let keywords = Owned::opened(uenum_close, |status| {
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
+            unsafe { uplrules_getKeywords(rules.ptr(), status) }
+        })?;
         let mut found = 0u8;
-        enumerate(
-            &Owned::new(keywords, status, crate::uenum_close)?,
-            &mut |keyword| {
-                if let Some(at) = CATEGORIES
-                    .iter()
-                    .position(|category| category.as_bytes() == keyword)
-                {
-                    found |= 1 << at;
-                }
-            },
-        )?;
+        enumerate(&keywords, &mut |keyword| {
+            if let Some(at) = CATEGORIES
+                .iter()
+                .position(|category| category.as_bytes() == keyword)
+            {
+                found |= 1 << at;
+            }
+        })?;
         for (at, category) in CATEGORIES.iter().enumerate() {
             if found & (1 << at) != 0 {
                 out.text(category.as_bytes());
             }
         }
+        let skeleton = Self::skeleton(spec);
+        let formatter = skeleton.formatter(resolved)?;
         Ok(Self {
             rules,
-            formatter: Self::skeleton(spec).formatter(&resolved)?,
-            range: OnceCell::new(),
+            formatter,
+            ranged: Ranged::new(id, skeleton),
         })
     }
 
     fn rules(id: &Id, kind: i32) -> Result<Owned<UPluralRules>, Error> {
-        let mut status = 0;
-        // SAFETY: docs/spec/runtime/icu.yaml, Called
-        let made = unsafe { uplrules_openForType(id.ptr(), kind, &raw mut status) };
-        Owned::new(made, status, uplrules_close)
+        Owned::opened(uplrules_close, |status| {
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
+            unsafe { uplrules_openForType(id.ptr(), kind, status) }
+        })
     }
 
     /// docs/spec/runtime/icu.yaml, Plural
-    fn skeleton(spec: &Options<'_>) -> Skeleton {
+    fn skeleton(spec: Spec<'_>) -> Skeleton {
         let mut skeleton = Skeleton::new();
         skeleton.digits(spec);
         skeleton.notation(spec);
         skeleton
+    }
+}
+
+/// docs/spec/runtime/icu.yaml, Kept
+pub(crate) struct Plurals {
+    cache: Cache<Plural>,
+    results: Results,
+}
+
+impl Plurals {
+    pub(crate) fn new() -> Self {
+        Self {
+            cache: Cache::new(),
+            results: Results::new(),
+        }
+    }
+}
+
+impl Icu {
+    /// docs/spec/runtime/icu.yaml, Plural
+    #[inline(never)]
+    pub fn plural_open(
+        &mut self,
+        locale: &str,
+        ordinal: bool,
+        spec: &str,
+    ) -> Result<(u32, &[u8]), Error> {
+        let reader = &self.reader;
+        let cache = &mut self.plural.cache;
+        let kind = if ordinal { ORDINAL } else { CARDINAL };
+        let key = kind.to_le_bytes();
+        let at = cache.index(&[locale.as_bytes(), &key[..1], spec.as_bytes()], |out| {
+            reader.with(|| Plural::open(locale, kind, Spec(spec), out))?
+        })?;
+        Ok((at, cache.answer(at)?))
+    }
+
+    /// docs/spec/runtime/icu.yaml, Plural
+    #[inline(never)]
+    pub fn plural_select(&mut self, at: u32, value: f64) -> Result<Bytes, Error> {
+        let Plurals { cache, results } = &mut self.plural;
+        let plural = cache.get(at)?;
+        self.reader.with(|| {
+            let result = results.format(&plural.formatter, Value::Double(value))?;
+            keyword(|out, capacity, status| {
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
+                unsafe {
+                    uplrules_selectFormatted(
+                        plural.rules.ptr(),
+                        result.ptr(),
+                        out,
+                        capacity,
+                        status,
+                    )
+                }
+            })
+        })?
+    }
+
+    /// docs/spec/runtime/icu.yaml, Plural
+    #[inline(never)]
+    pub fn plural_range(&mut self, at: u32, start: f64, end: f64) -> Result<Bytes, Error> {
+        let Plurals { cache, results } = &mut self.plural;
+        let Plural { rules, ranged, .. } = cache.get(at)?;
+        self.reader.with(|| {
+            let result = results.range(ranged.get()?, &Ends::Doubles(start, end))?;
+            keyword(|out, capacity, status| {
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
+                unsafe { uplrules_selectForRange(rules.ptr(), result.ptr(), out, capacity, status) }
+            })
+        })?
     }
 }
 

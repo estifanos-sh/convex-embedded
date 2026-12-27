@@ -15,6 +15,50 @@ pub(super) enum Parameters<'a> {
     Curve(&'a [u8]),
 }
 
+/// docs/spec/runtime/engine.yaml, Crypto
+pub(super) struct Refusals {
+    pub(super) refuse: fn(&str) -> Fault,
+    pub(super) algorithm: &'static str,
+    pub(super) parameters: &'static str,
+}
+
+macro_rules! refusals {
+    ($refuse:expr, $document:literal, $algorithm:expr) => {
+        $crate::native::crypto::document::Refusals {
+            refuse: $refuse,
+            algorithm: concat!($document, " algorithm ", $algorithm),
+            parameters: concat!($document, " parameters must not be present"),
+        }
+    };
+}
+pub(super) use refusals;
+
+/// docs/spec/runtime/engine.yaml, Crypto
+pub(super) fn identified(
+    found: &AlgorithmIdentifierRef<'_>,
+    arcs: &[u8],
+    refuse: fn(&str) -> Fault,
+    message: &str,
+) -> Result<(), Fault> {
+    if found.oid.as_bytes() != arcs {
+        return Err(refuse(message));
+    }
+    Ok(())
+}
+
+/// docs/spec/runtime/engine.yaml, Crypto
+pub(super) fn checked(
+    found: &AlgorithmIdentifierRef<'_>,
+    arcs: &[u8],
+    refusals: &Refusals,
+) -> Result<(), Fault> {
+    identified(found, arcs, refusals.refuse, refusals.algorithm)?;
+    if found.parameters.is_some() {
+        return Err((refusals.refuse)(refusals.parameters));
+    }
+    Ok(())
+}
+
 pub(super) fn refused<E>(_: E) -> Fault {
     failed("OperationError", "the key does not encode")
 }

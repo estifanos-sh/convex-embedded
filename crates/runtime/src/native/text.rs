@@ -182,31 +182,24 @@ fn run(decoder: &mut Decoder, fatal: bool, bytes: &[u8], last: bool) -> Result<S
         return Err(Fault::kind(TOO_LARGE));
     };
     let mut output = vec![0u8; length];
-    let written = if fatal {
+    let (drained, written) = if fatal {
         let (result, _, written) =
             decoder.decode_to_utf8_without_replacement(bytes, &mut output, last);
-        if !matches!(result, DecoderResult::InputEmpty) {
-            return Err(Fault::kind(MALFORMED));
-        }
-        written
+        (matches!(result, DecoderResult::InputEmpty), written)
     } else {
         let (result, _, written, _) = decoder.decode_to_utf8(bytes, &mut output, last);
-        if !matches!(result, CoderResult::InputEmpty) {
-            return Err(Fault::kind(MALFORMED));
-        }
-        written
+        (matches!(result, CoderResult::InputEmpty), written)
     };
+    if !drained {
+        return Err(Fault::kind(MALFORMED));
+    }
     output.truncate(written);
     String::from_utf8(output).map_err(|_| Fault::kind(MALFORMED))
 }
 
 /// docs/spec/runtime/engine.yaml, Texts, Natives
 fn string(call: &Call<'_>, at: usize) -> Result<String, Fault> {
-    let value = call.arg(at);
-    if !value.is_string() {
-        return Err(Fault::kind("a native takes a string argument"));
-    }
-    let text = value.try_text()?;
+    let text = call.string_arg(at)?.try_text()?;
     let mut rest = text.bytes();
     let mut out = String::with_capacity(rest.len());
     loop {

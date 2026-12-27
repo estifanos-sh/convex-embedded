@@ -86,22 +86,14 @@ impl Speller {
 
     /// docs/spec/runtime/engine.yaml, Returned
     fn erroneous(&self, value: &Held<'_>) -> bool {
-        if !value.is_object() || value.is_proxy() {
-            return false;
-        }
-        let mut at = value.prototype();
-        loop {
-            if !at.is_object() {
-                return false;
-            }
+        let mut at = value.dup();
+        while at.is_object() && !at.is_proxy() {
+            at = at.prototype();
             if at.strict_equals(&self.error_prototype) {
                 return true;
             }
-            if at.is_proxy() {
-                return false;
-            }
-            at = at.prototype();
         }
+        false
     }
 
     /// docs/spec/runtime/engine.yaml, Returned
@@ -198,12 +190,10 @@ impl Speller {
         }
         if object {
             let constructor = named(receiver, "constructor");
-            let name = if constructor.is_function() {
-                string(&named(&constructor, "name")).unwrap_or_default()
-            } else {
-                String::new()
-            };
-            if !name.is_empty() {
+            if constructor.is_function()
+                && let Some(name) = string(&named(&constructor, "name"))
+                && !name.is_empty()
+            {
                 return format!("#<{name}>");
             }
         }
@@ -297,13 +287,7 @@ fn data<'c>(object: &Held<'c>, atom: &Atom<'_>) -> Held<'c> {
                 ctx.swallow();
                 return ctx.undefined();
             }
-            Ok(Some(property)) => {
-                return if property.accessor() {
-                    ctx.undefined()
-                } else {
-                    property.value
-                };
-            }
+            Ok(Some(value)) => return value,
             Ok(None) => at = at.prototype(),
         }
     }
@@ -311,9 +295,6 @@ fn data<'c>(object: &Held<'c>, atom: &Atom<'_>) -> Held<'c> {
 
 /// docs/spec/runtime/engine.yaml, Returned
 pub(crate) fn string(value: &Held<'_>) -> Option<String> {
-    if !value.is_string() {
-        return None;
-    }
-    let text = value.text()?;
+    let text = value.lent_string()?;
     std::str::from_utf8(text.bytes()).ok().map(str::to_owned)
 }

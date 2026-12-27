@@ -81,8 +81,7 @@ impl Manifest {
         mut sections: Vec<Section>,
     ) -> Result<Self, Error> {
         sections.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        let twice = sections.array_windows().any(|[a, b]| a.name == b.name);
-        if sections.is_empty() || sections.len() > usize::from(u8::MAX) || twice {
+        if sections.is_empty() || sections.len() > usize::from(u8::MAX) || !ordered(&sections) {
             return Err(malformed());
         }
         Ok(Self {
@@ -98,13 +97,7 @@ impl Manifest {
     pub fn sign(&mut self, secret: &[u8; 32]) {
         let signing = SigningKey::from_bytes(secret);
         let key = Key(signing.verifying_key().to_bytes());
-        self.signed = None;
-        let mut body = self.encode();
-        if let Some(flag) = body.last_mut() {
-            *flag = 1;
-        }
-        body.extend_from_slice(&key.0);
-        let signature = signing.sign(&body).to_bytes();
+        let signature = signing.sign(&self.body(&key)).to_bytes();
         self.signed = Some(Signed { key, signature });
     }
 
@@ -120,15 +113,40 @@ impl Manifest {
             return Err(unsigned());
         };
         let verifying = VerifyingKey::from_bytes(&key.0).map_err(|_| unsigned())?;
-        let mut body = self.encode();
-        body.truncate(body.len().saturating_sub(signed.signature.len()));
         verifying
-            .verify_strict(&body, &Signature::from_bytes(&signed.signature))
+            .verify_strict(
+                &self.body(&signed.key),
+                &Signature::from_bytes(&signed.signature),
+            )
             .map_err(|_| unsigned())
     }
 
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
+        match &self.signed {
+            None => {
+                let mut out = self.listed();
+                out.push(0);
+                out
+            }
+            Some(signed) => {
+                let mut out = self.body(&signed.key);
+                out.extend_from_slice(&signed.signature);
+                out
+            }
+        }
+    }
+
+    /// docs/spec/runtime/pack/signature.yaml, Signed
+    fn body(&self, key: &Key) -> Vec<u8> {
+        let mut out = self.listed();
+        out.push(1);
+        out.extend_from_slice(&key.0);
+        out
+    }
+
+    /// docs/spec/runtime/pack/manifest.yaml, Layout
+    fn listed(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(98 + self.sections.len() * 50 + 96);
         for digest in [&self.engine, &self.graph, &self.schema] {
             out.extend_from_slice(&digest.0);
@@ -139,14 +157,6 @@ impl Manifest {
             out.extend_from_slice(section.name.as_bytes());
             out.extend_from_slice(&section.digest.0);
             out.extend_from_slice(&section.size.to_le_bytes());
-        }
-        match &self.signed {
-            None => out.push(0),
-            Some(signed) => {
-                out.push(1);
-                out.extend_from_slice(&signed.key.0);
-                out.extend_from_slice(&signed.signature);
-            }
         }
         out
     }
@@ -173,14 +183,7 @@ impl Manifest {
                 let name = std::str::from_utf8(reader.take(usize::from(length))?).ok()?;
                 let digest = Digest(reader.array()?);
                 let size = u64::from_le_bytes(reader.array()?);
-                let section = Section::new(name, digest, size)?;
-                if sections
-                    .last()
-                    .is_some_and(|last| last.name >= section.name)
-                {
-                    return None;
-                }
-                sections.push(section);
+                sections.push(Section::new(name, digest, size)?);
             }
             let signed = match reader.array()? {
                 [0] => None,
@@ -190,7 +193,7 @@ impl Manifest {
                 }),
                 _ => return None,
             };
-            (reader.0.is_empty() && !sections.is_empty()).then_some(Self {
+            (reader.0.is_empty() && !sections.is_empty() && ordered(&sections)).then_some(Self {
                 engine: *engine,
                 graph,
                 schema,
@@ -217,6 +220,11 @@ impl Manifest {
             .binary_search_by(|section| section.name.as_str().cmp(name))
             .ok()
     }
+}
+
+/// docs/spec/runtime/pack/manifest.yaml, Layout
+fn ordered(sections: &[Section]) -> bool {
+    sections.array_windows().all(|[a, b]| a.name < b.name)
 }
 
 #[cold]
@@ -273,7 +281,7 @@ impl Source for Box<dyn Source> {
 
 /// docs/spec/runtime/pack/place.yaml, Placed, Copied
 pub struct Verifier {
-    file: String,
+    pub(crate) file: String,
     digest: Digest,
     hash: Sha256,
 }
@@ -283,11 +291,15 @@ impl Verifier {
     pub fn new(file: &str) -> Result<Self, Error> {
         let stem = file.split('.').next().unwrap_or_default();
         let digest = Digest::decode(stem).ok_or_else(|| unverified(file))?;
-        Ok(Self {
+        Ok(Self::expecting(file, digest))
+    }
+
+    pub(crate) fn expecting(file: &str, digest: Digest) -> Self {
+        Self {
             file: file.to_owned(),
             digest,
             hash: Sha256::new(),
-        })
+        }
     }
 
     /// docs/spec/runtime/pack/place.yaml, Copied
@@ -297,7 +309,11 @@ impl Verifier {
 
     /// docs/spec/runtime/pack/place.yaml, Copied
     pub fn finish(self) -> Result<(), Error> {
-        if Digest(self.hash.finalize().into()) == self.digest {
+        self.verified()
+    }
+
+    pub(crate) fn verified(&self) -> Result<(), Error> {
+        if Digest(self.hash.clone().finalize().into()) == self.digest {
             Ok(())
         } else {
             Err(unverified(&self.file))
@@ -355,26 +371,19 @@ impl Installed {
 impl Pack for Installed {
     fn read(&mut self, name: &Name) -> Result<Lease, Error> {
         let section = name.as_str().split('/').next().unwrap_or_default();
-        let at = self
+        let missing = || Error::Incomplete(format!("section of {name}"));
+        let at = self.manifest.at(section).ok_or_else(missing)?;
+        let (named, slot) = self
             .manifest
-            .at(section)
-            .ok_or_else(|| Error::Incomplete(format!("section of {name}")))?;
-        let slot = self
-            .open
-            .get_mut(at)
-            .ok_or_else(|| Error::Incomplete(format!("section of {name}")))?;
+            .sections
+            .get(at)
+            .zip(self.open.get_mut(at))
+            .ok_or_else(missing)?;
         if slot.is_none() {
-            let named = self
-                .manifest
-                .sections()
-                .get(at)
-                .ok_or_else(|| Error::Incomplete(format!("section of {name}")))?;
             let source = self.place.open(&named.file(), named.size)?;
             *slot = Some(Dat::open(section, source)?);
         }
-        let dat = slot
-            .as_mut()
-            .ok_or_else(|| Error::Incomplete(format!("section of {name}")))?;
+        let dat = slot.as_mut().ok_or_else(missing)?;
         dat.read(name)
     }
 }

@@ -92,15 +92,11 @@ impl<'c> Build<'_, 'c> {
     }
 
     fn array(&mut self, depth: usize) -> Result<Result<Held<'c>, Thrown>, Refusal> {
-        let at = self.input.at();
         let count = self.input.count()?;
         let base = self.values.len();
         for _ in 0..count {
             let item = self.value(depth + 1)?;
             self.values.push(item);
-        }
-        if c_int::try_from(count).is_err() {
-            return Err(self.input.refusal_at(at, "an array QuickJS can hold"));
         }
         Ok(self.values.array(base))
     }

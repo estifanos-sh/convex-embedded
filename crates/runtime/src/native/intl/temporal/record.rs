@@ -210,12 +210,12 @@ impl<'a, 'c> Record<'a, 'c> {
             })
             .transpose()?;
         Ok(CalendarFields {
-            year: self.ranged("year", constrain, int32)?,
-            month: self.ranged("month", constrain, small)?,
+            year: self.ranged("year", constrain, &INTEGER, int32)?,
+            month: self.ranged("month", constrain, &SMALL, small)?,
             month_code,
-            day: self.ranged("day", constrain, small)?,
+            day: self.ranged("day", constrain, &SMALL, small)?,
             era,
-            era_year: self.ranged("eraYear", constrain, int32)?,
+            era_year: self.ranged("eraYear", constrain, &INTEGER, int32)?,
         })
     }
 
@@ -223,47 +223,24 @@ impl<'a, 'c> Record<'a, 'c> {
         &self,
         name: &str,
         constrain: bool,
-        check: fn(f64, bool) -> Result<T, Fault>,
+        bounds: &Bounds,
+        cast: fn(f64) -> T,
     ) -> Result<Option<T>, Fault> {
         self.number(name)
-            .map(|value| check(value, constrain))
+            .map(|value| bounds.check(value, constrain).map(cast))
             .transpose()
     }
 
     /// docs/spec/runtime/globals.yaml, Temporal
     pub(super) fn time(&self, overflow: Overflow) -> Result<PartialTime, Fault> {
-        let fields = [
-            "hour",
-            "minute",
-            "second",
-            "millisecond",
-            "microsecond",
-            "nanosecond",
-        ]
-        .map(|name| self.number(name));
-        let maxima = [23.0, 59.0, 59.0, 999.0, 999.0, 999.0];
-        if overflow == Overflow::Reject
-            && fields
-                .iter()
-                .zip(maxima)
-                .any(|(field, max)| !(0.0..=max).contains(&field.unwrap_or(0.0)))
-        {
-            return Err(range("Invalid time provided"));
-        }
-        let [hour, minute, second, millisecond, microsecond, nanosecond] =
-            fields.map(|field| field.map(|value| clamp(value, 0.0, 999.0)));
-        let byte = |value: Option<u16>, max: u16| {
-            value
-                .map(|value| value.min(max))
-                .and_then(|value| u8::try_from(value).ok())
-        };
+        let constrain = overflow == Overflow::Constrain;
         Ok(PartialTime {
-            hour: byte(hour, 23),
-            minute: byte(minute, 59),
-            second: byte(second, 59),
-            millisecond: millisecond.map(|value| value.min(999)),
-            microsecond: microsecond.map(|value| value.min(999)),
-            nanosecond: nanosecond.map(|value| value.min(999)),
+            hour: self.ranged("hour", constrain, &HOUR, small)?,
+            minute: self.ranged("minute", constrain, &SIXTY, small)?,
+            second: self.ranged("second", constrain, &SIXTY, small)?,
+            millisecond: self.ranged("millisecond", constrain, &THOUSAND, short)?,
+            microsecond: self.ranged("microsecond", constrain, &THOUSAND, short)?,
+            nanosecond: self.ranged("nanosecond", constrain, &THOUSAND, short)?,
         })
     }
 
@@ -316,47 +293,69 @@ pub(super) fn calendar_of(id: &str) -> Option<Calendar> {
         })
 }
 
-fn clamp(value: f64, min: f64, max: f64) -> u16 {
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "an integral value clamped into [0, 999]"
-    )]
-    let out = value.clamp(min, max) as u16;
-    out
+/// docs/spec/runtime/globals.yaml, Temporal
+struct Bounds {
+    ranges: [(f64, f64); 2],
+    refusal: &'static str,
+}
+
+impl Bounds {
+    const fn time(max: f64) -> Self {
+        Self {
+            ranges: [(0.0, max); 2],
+            refusal: "Invalid time provided",
+        }
+    }
+
+    fn check(&self, value: f64, constrain: bool) -> Result<f64, Fault> {
+        let (min, max) = self.ranges[usize::from(constrain)];
+        if !constrain && !(min..=max).contains(&value) {
+            return Err(range(self.refusal));
+        }
+        Ok(value.clamp(min, max))
+    }
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal
-fn int32(value: f64, constrain: bool) -> Result<i32, Fault> {
-    let (min, max) = (f64::from(i32::MIN), f64::from(i32::MAX));
-    if !constrain && !(min..=max).contains(&value) {
-        return Err(range("Integer out of range."));
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "an integral value clamped into the i32 range"
-    )]
-    let out = value.clamp(min, max) as i32;
-    Ok(out)
-}
+const INTEGER: Bounds = Bounds {
+    ranges: [(i32::MIN as f64, i32::MAX as f64); 2],
+    refusal: "Integer out of range.",
+};
 
 /// docs/spec/runtime/globals.yaml, Temporal
-fn small(value: f64, constrain: bool) -> Result<u8, Fault> {
-    let (min, max) = if constrain {
-        (0.0, 127.0)
-    } else {
-        (0.0, 255.0)
-    };
-    if !constrain && !(min..=max).contains(&value) {
-        return Err(range("Integer out of range."));
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "an integral value clamped into the u8 range"
-    )]
-    let out = value.clamp(min, max) as u8;
-    Ok(out)
+const SMALL: Bounds = Bounds {
+    ranges: [(0.0, 255.0), (0.0, 127.0)],
+    refusal: "Integer out of range.",
+};
+
+const HOUR: Bounds = Bounds::time(23.0);
+const SIXTY: Bounds = Bounds::time(59.0);
+const THOUSAND: Bounds = Bounds::time(999.0);
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "an integral value, bounded or cast as V8 casts it"
+)]
+fn int32(value: f64) -> i32 {
+    value as i32
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "an integral value, bounded or cast as V8 casts it"
+)]
+fn small(value: f64) -> u8 {
+    value as u8
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "an integral value, bounded or cast as V8 casts it"
+)]
+fn short(value: f64) -> u16 {
+    value as u16
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal

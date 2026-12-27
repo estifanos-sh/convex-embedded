@@ -12,8 +12,7 @@ pub(super) fn segmenter<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .segment
-        .open(locale.str(), granularity)
+        .segmenter_open(locale.str(), granularity)
         .map_err(fault)?;
     Ok(call.ctx.number(f64::from(at)))
 }
@@ -32,14 +31,8 @@ pub(super) fn segments<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .segment
         .segments(at, &units)
         .map_err(fault)?;
     let ctx = call.ctx;
-    Ok(ctx.array(
-        answer
-            .strings()
-            .filter_map(|number| number.parse::<u32>().ok())
-            .map(|value| ctx.number(f64::from(value))),
-    )?)
+    Ok(ctx.array(answer.into_iter().map(|value| ctx.number(f64::from(value))))?)
 }

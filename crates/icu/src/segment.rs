@@ -1,16 +1,12 @@
 //! docs/spec/runtime/icu.yaml, Segmented
 
 use std::ffi::c_char;
-use std::rc::Rc;
 
-use crate::data::Reader;
-use crate::{Bytes, Cache, Error, Id, Owned, Status, UChar, check, failed, opaque};
+use crate::ffi::{Id, Owned, Status, UChar, opaque};
+use crate::{Error, Icu, check, failed};
 
 opaque!(UBreakIterator);
 
-const CHARACTER: i32 = 0;
-const WORD: i32 = 1;
-const SENTENCE: i32 = 3;
 const DONE: i32 = -1;
 const WORD_NONE_LIMIT: i32 = 100;
 
@@ -37,45 +33,47 @@ unsafe extern "C" {
     fn ubrk_getRuleStatus(iterator: *mut UBreakIterator) -> i32;
 }
 
-struct Segmenter {
-    iterator: Owned<UBreakIterator>,
-    words: bool,
+/// docs/spec/runtime/icu.yaml, Segmented
+#[derive(Clone, Copy)]
+pub(crate) enum Granularity {
+    Character = 0,
+    Word = 1,
+    Sentence = 3,
 }
 
-/// docs/spec/runtime/icu.yaml, Kept
-pub struct Segmenters {
-    cache: Cache<Segmenter>,
-    reader: Rc<Reader>,
-}
-
-impl Segmenters {
-    pub(crate) fn new(reader: Rc<Reader>) -> Self {
-        Self {
-            reader,
-            cache: Cache::new(),
+impl Granularity {
+    const fn decode(granularity: i32) -> Self {
+        match granularity {
+            1 => Self::Word,
+            2 => Self::Sentence,
+            _ => Self::Character,
         }
     }
+}
 
+pub(crate) struct Segmenter {
+    iterator: Owned<UBreakIterator>,
+    granularity: Granularity,
+}
+
+impl Icu {
     /// docs/spec/runtime/icu.yaml, Segmented
     #[inline(never)]
-    pub fn open(&mut self, locale: &str, granularity: i32) -> Result<u32, Error> {
+    pub fn segmenter_open(&mut self, locale: &str, granularity: i32) -> Result<u32, Error> {
         let reader = &self.reader;
-        let kind = match granularity {
-            1 => WORD,
-            2 => SENTENCE,
-            _ => CHARACTER,
-        };
+        let granularity = Granularity::decode(granularity);
+        let kind = granularity as i32;
         let key = kind.to_le_bytes();
-        self.cache.index(&[locale.as_bytes(), &key[..1]], |_| {
+        self.segment.index(&[locale.as_bytes(), &key[..1]], |_| {
             reader.with(|| {
                 let id = Id::tag(locale)?;
-                let mut status = 0;
-                // SAFETY: docs/spec/runtime/icu.yaml, Called
-                let made =
-                    unsafe { ubrk_open(kind, id.ptr(), std::ptr::null(), 0, &raw mut status) };
+                let iterator = Owned::opened(ubrk_close, |status| {
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
+                    unsafe { ubrk_open(kind, id.ptr(), std::ptr::null(), 0, status) }
+                })?;
                 Ok(Segmenter {
-                    iterator: Owned::new(made, status, ubrk_close)?,
-                    words: kind == WORD,
+                    iterator,
+                    granularity,
                 })
             })?
         })
@@ -83,17 +81,20 @@ impl Segmenters {
 
     /// docs/spec/runtime/icu.yaml, Segmented
     #[inline(never)]
-    pub fn segments(&self, segmenter: u32, units: &[u16]) -> Result<Bytes, Error> {
-        let Segmenter { iterator, words } = self.cache.get(segmenter)?;
+    pub fn segments(&mut self, at: u32, units: &[u16]) -> Result<Vec<u32>, Error> {
+        let Segmenter {
+            iterator,
+            granularity,
+        } = self.segment.get(at)?;
         let length = i32::try_from(units.len()).map_err(|_| failed(-1))?;
         let it = iterator.ptr();
+        let words = matches!(granularity, Granularity::Word);
         self.reader.with(|| {
             let mut status = 0;
             // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { ubrk_setText(it, units.as_ptr(), length, &raw mut status) };
             check(status)?;
-            let mut answer = Bytes::default();
-            let mut out = answer.writer();
+            let mut answer = Vec::new();
             // SAFETY: docs/spec/runtime/icu.yaml, Called
             let mut start = unsafe { ubrk_first(it) };
             loop {
@@ -102,13 +103,12 @@ impl Segmenters {
                 if end == DONE {
                     break;
                 }
-                out.number(i64::from(start));
                 // SAFETY: docs/spec/runtime/icu.yaml, Called
-                let word = *words && unsafe { ubrk_getRuleStatus(it) } >= WORD_NONE_LIMIT;
-                out.text(if word { b"1" } else { b"0" });
+                let word = words && unsafe { ubrk_getRuleStatus(it) } >= WORD_NONE_LIMIT;
+                answer.extend([start.cast_unsigned(), u32::from(word)]);
                 start = end;
             }
-            out.number(i64::from(length));
+            answer.push(length.cast_unsigned());
             // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { ubrk_setText(it, EMPTY.as_ptr(), 0, &raw mut status) };
             Ok(answer)

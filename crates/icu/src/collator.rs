@@ -1,10 +1,9 @@
 //! docs/spec/runtime/icu.yaml, Collated
 
 use std::ffi::c_char;
-use std::rc::Rc;
 
-use crate::data::Reader;
-use crate::{Cache, Error, Id, Owned, Spec, Status, Writer, check, opaque};
+use crate::ffi::{Id, Owned, Status, opaque};
+use crate::{Error, Icu, Spec, Writer, check};
 
 opaque!(UCollator);
 
@@ -42,35 +41,25 @@ unsafe extern "C" {
 }
 
 /// docs/spec/runtime/icu.yaml, Kept
-pub struct Collators {
-    cache: Cache<Owned<UCollator>>,
-    reader: Rc<Reader>,
-}
+pub(crate) struct Collator(Owned<UCollator>);
 
-impl Collators {
-    pub(crate) fn new(reader: Rc<Reader>) -> Self {
-        Self {
-            reader,
-            cache: Cache::new(),
-        }
-    }
-
+impl Icu {
     /// docs/spec/runtime/icu.yaml, Collated
     #[inline(never)]
-    pub fn open(&mut self, tag: &str, spec: &str) -> Result<(u32, &[u8]), Error> {
+    pub fn collator_open(&mut self, tag: &str, spec: &str) -> Result<(u32, &[u8]), Error> {
         let reader = &self.reader;
         let at = self
-            .cache
+            .collator
             .index(&[tag.as_bytes(), spec.as_bytes()], |out| {
                 reader.with(|| open(tag, Spec(spec), out))?
             })?;
-        Ok((at, self.cache.answer(at)?))
+        Ok((at, self.collator.answer(at)?))
     }
 
     /// docs/spec/runtime/icu.yaml, Collated
     #[inline(never)]
-    pub fn compare(&self, collator: u32, left: &str, right: &str) -> Result<i32, Error> {
-        let collator = self.cache.get(collator)?;
+    pub fn compare(&mut self, at: u32, left: &str, right: &str) -> Result<i32, Error> {
+        let Collator(collator) = self.collator.get(at)?;
         let (Ok(left_length), Ok(right_length)) =
             (i32::try_from(left.len()), i32::try_from(right.len()))
         else {
@@ -95,13 +84,11 @@ impl Collators {
 }
 
 fn collator(locale: *const c_char) -> Result<Owned<UCollator>, Error> {
-    let mut status = 0;
     // SAFETY: docs/spec/runtime/icu.yaml, Called
-    let made = unsafe { ucol_open(locale, &raw mut status) };
-    Owned::new(made, status, ucol_close)
+    Owned::opened(ucol_close, |status| unsafe { ucol_open(locale, status) })
 }
 
-fn open(tag: &str, spec: Spec<'_>, out: &mut Writer<'_>) -> Result<Owned<UCollator>, Error> {
+fn open(tag: &str, spec: Spec<'_>, out: &mut Writer<'_>) -> Result<Collator, Error> {
     let id = Id::tag(tag)?;
     let collator = collator(id.ptr()).or_else(|_| collator(c"".as_ptr()))?;
     let it = collator.ptr();
@@ -150,5 +137,5 @@ fn open(tag: &str, spec: Spec<'_>, out: &mut Writer<'_>) -> Result<Owned<UCollat
         SECONDARY => b"accent",
         _ => b"variant",
     });
-    Ok(collator)
+    Ok(Collator(collator))
 }

@@ -13,7 +13,6 @@ pub(super) fn canonical<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .locale
         .canonical(tag.str())
         .map_err(fault)?;
     first(call, &answer)
@@ -27,7 +26,6 @@ pub(super) fn available<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .locale
         .available(service.str(), tag.str())
         .map_err(fault)?;
     Ok(call.ctx.string(found)?)
@@ -42,7 +40,6 @@ pub(super) fn valid<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .locale
         .valid(key.str(), value.str(), base.str())
         .map_err(fault)?;
     Ok(call.ctx.boolean(valid))
@@ -64,7 +61,6 @@ fn likely<'c>(call: &mut Call<'c>, minimize: bool) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .locale
         .likely(tag.str(), minimize)
         .map_err(fault)?;
     first(call, &answer)
@@ -86,7 +82,6 @@ fn keywords<'c>(call: &mut Call<'c>, kind: Keywords) -> Result<Held<'c>, Fault> 
         .state()
         .natives
         .intl
-        .locale
         .keywords(kind, tag.str())
         .map_err(fault)?;
     array(call, None, found.strings())
@@ -99,7 +94,6 @@ pub(super) fn numbering<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .locale
         .numbering(tag.str())
         .map_err(fault)?;
     first(call, &found)
@@ -112,7 +106,6 @@ pub(super) fn zones<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .locale
         .zones(region.str())
         .map_err(fault)?;
     array(call, None, found.strings())
@@ -125,7 +118,6 @@ pub(super) fn direction<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .locale
         .right_to_left(tag.str())
         .map_err(fault)?;
     Ok(call.ctx.string(if rtl { "rtl" } else { "ltr" })?)
@@ -134,35 +126,27 @@ pub(super) fn direction<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn week<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let tag = call.text(0)?;
-    let days = call
-        .state()
-        .natives
-        .intl
-        .locale
-        .week(tag.str())
-        .map_err(fault)?;
+    let days = call.state().natives.intl.week(tag.str()).map_err(fault)?;
     let ctx = call.ctx;
     Ok(ctx.array(days.iter().map(|day| ctx.number(f64::from(*day))))?)
 }
 
+/// docs/spec/runtime/icu.yaml, Locales
+const VALUES: &[(&str, Values)] = &[
+    ("calendar", Values::Calendar),
+    ("collation", Values::Collation),
+    ("currency", Values::Currency),
+    ("numberingSystem", Values::NumberingSystem),
+    ("timeZone", Values::TimeZone),
+    ("unit", Values::Unit),
+];
+
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn values<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let key = call.text(0)?;
-    let kind = match key.str() {
-        "calendar" => Values::Calendar,
-        "collation" => Values::Collation,
-        "currency" => Values::Currency,
-        "numberingSystem" => Values::NumberingSystem,
-        "timeZone" => Values::TimeZone,
-        "unit" => Values::Unit,
-        _ => return Ok(call.ctx.null()),
+    let Some(&(_, kind)) = VALUES.iter().find(|(name, _)| *name == key.str()) else {
+        return Ok(call.ctx.null());
     };
-    let found = call
-        .state()
-        .natives
-        .intl
-        .locale
-        .values(kind)
-        .map_err(fault)?;
+    let found = call.state().natives.intl.values(kind).map_err(fault)?;
     array(call, None, found.strings())
 }

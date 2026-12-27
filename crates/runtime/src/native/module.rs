@@ -2,7 +2,7 @@
 
 use super::{Call, Entry, Fault, entry};
 use crate::engine::{self, Abort, Failed};
-use crate::value::{Context, Held, PromiseState};
+use crate::value::{Context, Held, PromiseState, Thrown};
 
 pub(crate) const ENTRIES: &[Entry] = &[entry(c"evaluate", 1, evaluate)];
 
@@ -12,77 +12,79 @@ pub(super) const MISSING: &str = "EMBEDDED_INVARIANT";
 /// docs/spec/runtime/modules.yaml, Await
 const AWAITS: &str = "Top-level awaits in source files are unsupported";
 
+/// docs/spec/runtime/modules.yaml, Lazy, Failed; docs/spec/runtime/pack/manifest.yaml, Absent
+enum Linked<'c> {
+    Unlinked(Fault),
+    Evaluated(Option<Held<'c>>),
+}
+
 /// docs/spec/runtime/modules.yaml, Lazy, Import, Failed, Await
 fn evaluate<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let ctx = call.ctx;
     let name = call.text(0)?;
     linkable(ctx)?;
-    match ctx.state().failed.get(name.str()) {
-        Some(Failed::Exceeded(message)) => return Err(Fault::Exceeded(message)),
-        Some(Failed::Ended(ending)) => return Err(Fault::Failed(ending.clone())),
-        Some(Failed::Rejected(reason)) => return Err(ctx.throw(reason.dup()).into()),
-        None => {}
+    if let Some(failed) = ctx.state().failed(name.str()) {
+        return Err(failed.fault(ctx));
     }
     let definition = engine::module(ctx, name.str()).ok_or(Fault::Thrown)?;
     let module = definition.value(ctx);
     let caller = ctx.state().import(ctx);
     // docs/spec/runtime/engine.yaml, Unhandled
-    let (linked, evaluated) = if ctx.resolve(&module).is_err() {
-        (Err(unlinked(ctx)), None)
-    } else {
-        let evaluated = ctx.evaluate(module.dup()).ok();
-        if let Some(evaluated) = &evaluated {
-            ctx.state().handled(evaluated);
+    let linked = match ctx.resolve(&module) {
+        Ok(()) => {
+            let evaluated = ctx.evaluate(module.dup()).ok();
+            if let Some(evaluated) = &evaluated {
+                ctx.state().handled(evaluated);
+            }
+            Linked::Evaluated(evaluated)
         }
-        (Ok(()), evaluated)
+        Err(Thrown) => Linked::Unlinked(unlinked(ctx)),
     };
     // docs/spec/runtime/modules.yaml, Failed
-    let (ended, rejected) = match ctx.state().resume(ctx, caller) {
-        Some(Failed::Exceeded(message)) => (
-            Some((Failed::Exceeded(message), Fault::Exceeded(message))),
-            None,
-        ),
-        Some(Failed::Ended(ending)) => {
-            let fault = Fault::Failed(ending.clone());
-            (Some((Failed::Ended(ending), fault)), None)
+    let ended = ctx.state().resume(ctx, caller);
+    let settled = match linked {
+        Linked::Unlinked(fault) => return Err(fault),
+        Linked::Evaluated(evaluated) => {
+            evaluated.map(|evaluated| (evaluated.promise_state(), evaluated.promise_result()))
         }
-        Some(Failed::Rejected(reason)) => (None, Some(reason)),
-        None => (None, None),
     };
-    linked?;
-    let Some(evaluated) = evaluated else {
-        if let Some((failed, fault)) = ended {
+    match (settled, ended) {
+        (None, Some(failed @ (Failed::Exceeded(_) | Failed::Ended(_)))) => {
             ctx.swallow();
-            ctx.state().failed.insert(name.str().into(), failed);
-            return Err(fault);
+            Err(failing(ctx, name.str(), failed))
         }
-        return Err(Fault::Thrown);
-    };
-    let settled = evaluated.promise_state();
-    let result = evaluated.promise_result();
-    drop(evaluated);
-    if let Some((failed, fault)) = ended {
-        ctx.state().failed.insert(name.str().into(), failed);
-        return Err(fault);
+        (None, _) => Err(Fault::Thrown),
+        (Some(_), Some(failed @ (Failed::Exceeded(_) | Failed::Ended(_)))) => {
+            Err(failing(ctx, name.str(), failed))
+        }
+        (Some((PromiseState::Unsettled, _)), _) => Err(Fault::Error(AWAITS.to_owned())),
+        (Some((PromiseState::Rejected, reason)), _) => Err(ctx.throw(reason).into()),
+        (Some((PromiseState::Fulfilled, _)), Some(failed)) => Err(failing(ctx, name.str(), failed)),
+        (Some((PromiseState::Fulfilled, _)), None) => Ok(ctx.namespace(definition)?),
     }
-    match settled {
-        PromiseState::Unsettled => return Err(Fault::Error(AWAITS.to_owned())),
-        PromiseState::Fulfilled => {}
-        PromiseState::Rejected => return Err(ctx.throw(result).into()),
+}
+
+/// docs/spec/runtime/modules.yaml, Failed
+fn failing(ctx: &Context, name: &str, failed: Failed) -> Fault {
+    let fault = failed.fault(ctx);
+    ctx.state().fail(name, failed);
+    fault
+}
+
+impl Failed {
+    /// docs/spec/runtime/modules.yaml, Failed
+    fn fault(&self, ctx: &Context) -> Fault {
+        match self {
+            Self::Exceeded(message) => Fault::Exceeded(message),
+            Self::Ended(ending) => Fault::Failed(ending.clone()),
+            Self::Rejected(reason) => ctx.throw(reason.dup()).into(),
+        }
     }
-    if let Some(reason) = rejected {
-        let thrown = ctx.throw(reason.dup());
-        ctx.state()
-            .failed
-            .insert(name.str().into(), Failed::Rejected(reason));
-        return Err(thrown.into());
-    }
-    Ok(ctx.namespace(definition)?)
 }
 
 /// docs/spec/runtime/pack/manifest.yaml, Absent
 pub(super) fn linkable(ctx: &Context) -> Result<(), Fault> {
-    match &ctx.state().unlinked {
+    match ctx.state().unlinked() {
         Some(ending) => Err(Fault::Failed(ending.clone())),
         None => Ok(()),
     }
@@ -98,6 +100,6 @@ pub(super) fn unlinked(ctx: &Context) -> Fault {
         code: Some(MISSING),
         message,
     };
-    ctx.state().unlinked = Some(ending.clone());
+    ctx.state().unlink(ending.clone());
     Fault::Failed(ending)
 }

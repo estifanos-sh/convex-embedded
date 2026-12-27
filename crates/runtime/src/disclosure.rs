@@ -1,6 +1,6 @@
 //! docs/spec/fields/disclosure.yaml, Accessors, Unbuilt, Released
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ffi::CStr;
 
 use ::value::{Tag, Writer};
@@ -19,6 +19,9 @@ pub(crate) struct Disclosure {
     run: Run,
 }
 
+/// docs/spec/fields/disclosure.yaml, Accessors
+type Marked = Vec<(Box<str>, Box<str>)>;
+
 #[derive(Default)]
 enum Run {
     #[default]
@@ -26,22 +29,37 @@ enum Run {
     Open(Open),
 }
 
+impl Run {
+    /// docs/spec/fields/disclosure.yaml, Unbuilt
+    fn batch(&mut self, at: At) -> Option<(&mut Batch, &mut Marked)> {
+        let Self::Open(open) = self else {
+            return None;
+        };
+        Some((open.batches.get_mut(at.batch)?, &mut open.marked))
+    }
+}
+
 struct Open {
     /// docs/spec/fields/disclosure.yaml, Lazy
     mutation: bool,
     /// docs/spec/fields/disclosure.yaml, Accessors
-    marked: Vec<(Box<str>, Box<str>)>,
+    marked: Marked,
     batches: Vec<Batch>,
 }
 
 /// docs/spec/fields/disclosure.yaml, Unbuilt
 struct Batch {
     table: Box<str>,
-    rows: Vec<Held<'static>>,
-    ids: Vec<Box<str>>,
-    times: Vec<f64>,
+    rows: Vec<Row>,
     places: FxHashMap<usize, u32>,
     roots: Vec<Option<Unread>>,
+}
+
+/// docs/spec/fields/disclosure.yaml, Unbuilt
+struct Row {
+    held: Held<'static>,
+    id: Box<str>,
+    time: f64,
 }
 
 /// docs/spec/fields/disclosure.yaml, Unbuilt
@@ -50,10 +68,48 @@ struct Unread {
     names: Box<[Box<str>]>,
     getter: Held<'static>,
     setter: Held<'static>,
-    rows: BTreeSet<u32>,
-    carried: FxHashMap<u32, Held<'static>>,
-    assigned: FxHashSet<u32>,
+    cells: BTreeMap<u32, Cell>,
     asked: bool,
+}
+
+/// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
+enum Cell {
+    Unbuilt,
+    Carried(Held<'static>),
+    Assigned(Option<Held<'static>>),
+}
+
+/// docs/spec/fields/disclosure.yaml, Accessors
+#[derive(Clone, Copy)]
+struct At {
+    batch: usize,
+    root: usize,
+}
+
+/// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
+struct Deed {
+    key: Atom<'static>,
+    table: Box<str>,
+    disclose: Vec<Box<str>>,
+    then: Then,
+}
+
+/// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
+enum Then {
+    Hand(Held<'static>),
+    Ask {
+        names: Box<[Box<str>]>,
+        asking: Vec<u32>,
+        ids: Vec<Box<str>>,
+        times: Vec<f64>,
+        reader: Option<Box<str>>,
+    },
+}
+
+/// docs/spec/fields/disclosure.yaml, Unbuilt
+struct Reply<'c> {
+    read: FxHashMap<u32, Held<'c>>,
+    pending: FxHashSet<u32>,
 }
 
 impl Disclosure {
@@ -104,83 +160,170 @@ impl Disclosure {
         let mut made = Batch {
             table: handed.table.as_str().into(),
             rows: Vec::new(),
-            ids: Vec::new(),
-            times: Vec::new(),
             places: FxHashMap::default(),
             roots: (0..width).map(|_| None).collect(),
         };
-        let mut failed = false;
-        for (index, row) in documents.iter().enumerate() {
-            if failed {
-                break;
-            }
-            let Some((id, time)) = identity(row) else {
-                continue;
-            };
-            let Ok(place) = u32::try_from(made.rows.len()) else {
-                failed = true;
-                break;
-            };
-            let mut held = false;
-            for (at, root) in handed.roots.iter().enumerate() {
-                let stands = handed
-                    .stands
-                    .get(index * width + at)
-                    .copied()
-                    .unwrap_or(Stands::Absent);
-                if stands == Stands::Absent {
-                    continue;
-                }
-                held = true;
-                let Some(unread) = made.roots.get_mut(at) else {
-                    continue;
-                };
-                if unread.is_none() {
-                    let Some(new) = Unread::new(ctx, generation, batch, at, &handed.table, root)
-                    else {
-                        failed = true;
-                        break;
-                    };
-                    *unread = Some(new);
-                }
-                let Some(unread) = unread.as_mut() else {
-                    continue;
-                };
-                unread.rows.insert(place);
-                if (stands == Stands::Held && carry(row, unread, place).is_err())
-                    || row
-                        .accessor(&unread.key, unread.getter.dup(), unread.setter.dup())
-                        .is_err()
-                {
-                    failed = true;
-                    break;
-                }
-            }
-            if held {
-                made.places.insert(row.address(), place);
-                made.rows.push(row.dup().keep());
-                made.ids.push(id);
-                made.times.push(time);
-            }
-        }
+        let laid = made.lay(ctx, generation, batch, handed, &documents);
         if let Run::Open(open) = &mut ctx.state().disclosure.run {
             open.batches.push(made);
         }
-        if failed { Err(()) } else { Ok(()) }
+        laid
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Released
+    fn holds(&self, generation: usize, batch: usize) -> bool {
+        usize::try_from(self.generation).ok() == Some(generation)
+            && matches!(&self.run, Run::Open(open) if open.batches.len() > batch)
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Accessors
+    fn place(&self, at: At, address: usize) -> Option<u32> {
+        match &self.run {
+            Run::Open(open) => open.batches.get(at.batch)?.places.get(&address).copied(),
+            Run::Closed => None,
+        }
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Unbuilt
+    fn assign(&mut self, at: At, address: usize) -> Option<Atom<'static>> {
+        let (batch, _) = self.run.batch(at)?;
+        let unread = batch.roots.get_mut(at.root)?.as_mut()?;
+        if let Some(&place) = batch.places.get(&address) {
+            unread.assign(place);
+        }
+        Some(unread.key.dup())
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
+    fn take(&mut self, at: At, place: Option<u32>, own: Option<Box<str>>) -> Option<Deed> {
+        let (batch, marked) = self.run.batch(at)?;
+        let unread = batch.roots.get_mut(at.root)?.as_mut()?;
+        let table = batch.table.clone();
+        let disclose = unmarked(marked, &table, &unread.names);
+        let key = unread.key.dup();
+        let then = if let Some(value) = place.and_then(|place| unread.carried(place)) {
+            Then::Hand(value)
+        } else {
+            let reader = place
+                .and_then(|place| batch.rows.get(place as usize))
+                .map(|row| row.id.clone())
+                .or(own);
+            let asking = unread.asking(&batch.rows, reader.as_deref());
+            let (ids, times) = asking
+                .iter()
+                .map(|&at| {
+                    batch
+                        .rows
+                        .get(at as usize)
+                        .map_or_default(|row| (row.id.clone(), row.time))
+                })
+                .unzip();
+            Then::Ask {
+                names: unread.names.clone(),
+                asking,
+                ids,
+                times,
+                reader,
+            }
+        };
+        Some(Deed {
+            key,
+            table,
+            disclose,
+            then,
+        })
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Unbuilt
+    fn fill(
+        &mut self,
+        ctx: &Context,
+        at: At,
+        place: Option<u32>,
+        asking: &[u32],
+        mut reply: Reply<'_>,
+    ) -> Option<bool> {
+        let (batch, _) = self.run.batch(at)?;
+        let unread = batch.roots.get_mut(at.root)?.as_mut()?;
+        for (at, cell) in std::mem::take(&mut unread.cells) {
+            let built = asking.binary_search(&at).is_ok() && !reply.pending.contains(&at);
+            let value = match (cell, built) {
+                (Cell::Carried(value), _) => value,
+                (Cell::Unbuilt, true) => reply
+                    .read
+                    .remove(&at)
+                    .map_or_else(|| ctx.undefined().keep(), Held::keep),
+                (cell @ (Cell::Unbuilt | Cell::Assigned(_)), _) => {
+                    unread.cells.insert(at, cell);
+                    continue;
+                }
+            };
+            if place.is_some_and(|place| place != at) {
+                unread.cells.insert(at, Cell::Carried(value));
+            } else if let Some(row) = batch.rows.get(at as usize) {
+                give(&row.held, &unread.key, value);
+            }
+        }
+        let left = place.and_then(|place| unread.cells.get(&place));
+        Some(!matches!(left, Some(Cell::Unbuilt | Cell::Carried(_))))
+    }
+}
+
+impl Batch {
+    /// docs/spec/fields/disclosure.yaml, Accessors
+    fn lay(
+        &mut self,
+        ctx: &Context,
+        generation: i32,
+        batch: usize,
+        handed: &Handed,
+        documents: &[Held<'_>],
+    ) -> Result<(), ()> {
+        let width = handed.roots.len();
+        for (index, row) in documents.iter().enumerate() {
+            let Some((id, time)) = identity(row) else {
+                continue;
+            };
+            let place = u32::try_from(self.rows.len()).map_err(|_| ())?;
+            let stands = |at: usize| {
+                handed
+                    .stands
+                    .get(index * width + at)
+                    .copied()
+                    .unwrap_or(Stands::Absent)
+            };
+            if (0..width).all(|at| stands(at) == Stands::Absent) {
+                continue;
+            }
+            self.places.insert(row.address(), place);
+            self.rows.push(Row {
+                held: row.dup().keep(),
+                id,
+                time,
+            });
+            for (at, (root, slot)) in handed.roots.iter().zip(&mut self.roots).enumerate() {
+                let stands = stands(at);
+                if stands == Stands::Absent {
+                    continue;
+                }
+                let unread = match slot {
+                    Some(unread) => unread,
+                    None => slot.insert(
+                        Unread::new(ctx, generation, At { batch, root: at }, &handed.table, root)
+                            .ok_or(())?,
+                    ),
+                };
+                unread.lay(row, place, stands)?;
+            }
+        }
+        Ok(())
     }
 }
 
 impl Unread {
-    fn new(
-        ctx: &Context,
-        generation: i32,
-        batch: usize,
-        at: usize,
-        table: &str,
-        root: &Root,
-    ) -> Option<Self> {
-        let at_batch = i32::try_from(batch).ok()?;
-        let at_root = i32::try_from(at).ok()?;
+    fn new(ctx: &Context, generation: i32, at: At, table: &str, root: &Root) -> Option<Self> {
+        let at_batch = i32::try_from(at.batch).ok()?;
+        let at_root = i32::try_from(at.root).ok()?;
         let key = ctx.atom(&root.key)?;
         let data = [
             ctx.number(f64::from(generation)),
@@ -197,11 +340,50 @@ impl Unread {
             names: root.names.iter().map(|name| name.as_str().into()).collect(),
             getter: getter.keep(),
             setter: setter.keep(),
-            rows: BTreeSet::new(),
-            carried: FxHashMap::default(),
-            assigned: FxHashSet::default(),
+            cells: BTreeMap::new(),
             asked: false,
         })
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Accessors
+    fn lay(&mut self, row: &Held<'_>, place: u32, stands: Stands) -> Result<(), ()> {
+        self.cells.insert(place, Cell::Unbuilt);
+        if stands == Stands::Held {
+            let value = row.get_atom(&self.key).map_err(|Thrown| ())?;
+            self.cells.insert(place, Cell::Carried(value.keep()));
+        }
+        row.accessor(&self.key, self.getter.dup(), self.setter.dup())
+            .map_err(|Thrown| ())
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Unbuilt
+    fn assign(&mut self, place: u32) {
+        let kept = self.carried(place);
+        self.cells.insert(place, Cell::Assigned(kept));
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Accessors
+    fn carried(&mut self, place: u32) -> Option<Held<'static>> {
+        let (value, left) = match self.cells.remove(&place)? {
+            Cell::Carried(value) => (Some(value), None),
+            Cell::Assigned(kept) => (kept, Some(Cell::Assigned(None))),
+            Cell::Unbuilt => (None, Some(Cell::Unbuilt)),
+        };
+        self.cells.extend(left.map(|cell| (place, cell)));
+        value
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Unbuilt
+    fn asking(&mut self, rows: &[Row], reader: Option<&str>) -> Vec<u32> {
+        let mut asking = Vec::new();
+        for (&at, cell) in &self.cells {
+            let id = rows.get(at as usize).map_or_default(|row| &*row.id);
+            if matches!(cell, Cell::Unbuilt) && (!self.asked || Some(id) == reader) {
+                asking.push(at);
+            }
+        }
+        self.asked = true;
+        asking
     }
 }
 
@@ -213,18 +395,7 @@ fn documents<'c>(value: &Held<'c>, under: &str) -> Vec<Held<'c>> {
     else {
         return Vec::new();
     };
-    if held.is_array() {
-        held.items()
-    } else {
-        vec![held]
-    }
-}
-
-/// docs/spec/fields/disclosure.yaml, Accessors
-fn carry(row: &Held<'_>, unread: &mut Unread, place: u32) -> Result<(), Thrown> {
-    let value = row.get_atom(&unread.key)?;
-    unread.carried.insert(place, value.keep());
-    Ok(())
+    held.items().unwrap_or_else(|| vec![held])
 }
 
 fn identity(row: &Held<'_>) -> Option<(Box<str>, f64)> {
@@ -254,35 +425,41 @@ fn give(row: &Held<'_>, key: &Atom<'_>, value: Held<'_>) {
     }
 }
 
-pub(crate) fn access<'c>(
-    ctx: &'c Context,
-    set: bool,
-    this: &Held<'c>,
-    args: Args<'c>,
-    data: Args<'c>,
-) -> Result<Held<'c>, Thrown> {
+/// docs/spec/fields/disclosure.yaml, Accessors, Released
+struct Accessed {
+    live: Option<At>,
+}
+
+/// docs/spec/fields/disclosure.yaml, Accessors, Released
+fn accessed(ctx: &Context, this: &Held<'_>, data: Args<'_>) -> Option<Accessed> {
     if !this.is_object() {
-        return Ok(ctx.undefined());
+        return None;
     }
     let (Some(generation), Some(batch), Some(root)) =
         (int(&data.get(0)), int(&data.get(1)), int(&data.get(2)))
     else {
+        return None;
+    };
+    let live = ctx
+        .state()
+        .disclosure
+        .holds(generation, batch)
+        .then_some(At { batch, root });
+    Some(Accessed { live })
+}
+
+/// docs/spec/fields/disclosure.yaml, Accessors
+pub(crate) fn get<'c>(
+    ctx: &'c Context,
+    this: &Held<'c>,
+    data: Args<'c>,
+) -> Result<Held<'c>, Thrown> {
+    let Some(Accessed { live }) = accessed(ctx, this, data) else {
         return Ok(ctx.undefined());
     };
-    let current = {
-        let disclosure = &ctx.state().disclosure;
-        usize::try_from(disclosure.generation).ok() == Some(generation)
-            && matches!(&disclosure.run, Run::Open(open) if open.batches.len() > batch)
-    };
-    if set {
-        let value = args.get(0).dup();
-        assign(this, value, current.then_some((batch, root)), &data.get(4));
-        return Ok(ctx.undefined());
-    }
-    let taken = if current {
-        take(ctx, this, batch, root)
-    } else {
-        kept(this, &data.get(3), &data.get(4), &data.get(5))
+    let taken = match live {
+        Some(at) => take(ctx, this, at),
+        None => kept(this, &data.get(3), &data.get(4), &data.get(5)),
     };
     match taken {
         Ok(Some(key)) => this.get_atom(&key),
@@ -292,150 +469,67 @@ pub(crate) fn access<'c>(
 }
 
 /// docs/spec/fields/disclosure.yaml, Unbuilt
-fn assign(this: &Held<'_>, value: Held<'_>, current: Option<(usize, usize)>, key: &Held<'_>) {
-    let ctx = this.ctx();
-    let unread = current.and_then(|(batch, root)| {
-        let Run::Open(open) = &mut ctx.state().disclosure.run else {
-            return None;
-        };
-        let batch = open.batches.get_mut(batch)?;
-        let unread = batch.roots.get_mut(root)?.as_mut()?;
-        if let Some(&place) = batch.places.get(&this.address()) {
-            unread.assigned.insert(place);
-        }
-        Some(unread.key.dup())
-    });
-    if let Some(key) = unread {
-        give(this, &key, value);
-    } else if let Some(key) = ctx.atom_of(key) {
+pub(crate) fn set<'c>(
+    ctx: &'c Context,
+    this: &Held<'c>,
+    args: Args<'c>,
+    data: Args<'c>,
+) -> Held<'c> {
+    let Some(Accessed { live }) = accessed(ctx, this, data) else {
+        return ctx.undefined();
+    };
+    let value = args.get(0).dup();
+    let key = live
+        .and_then(|at| ctx.state().disclosure.assign(at, this.address()))
+        .or_else(|| ctx.atom_of(&data.get(4)));
+    if let Some(key) = key {
         give(this, &key, value);
     }
+    ctx.undefined()
 }
 
 /// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
-fn take(
-    ctx: &Context,
-    this: &Held<'_>,
-    batch: usize,
-    root: usize,
-) -> Result<Option<Atom<'static>>, ()> {
-    let place = match &ctx.state().disclosure.run {
-        Run::Open(open) => open
-            .batches
-            .get(batch)
-            .and_then(|batch| batch.places.get(&this.address()).copied()),
-        Run::Closed => None,
+fn take(ctx: &Context, this: &Held<'_>, at: At) -> Result<Option<Atom<'static>>, ()> {
+    let place = ctx.state().disclosure.place(at, this.address());
+    let own = match place {
+        Some(_) => None,
+        None => identity(this).map(|(id, _)| id),
     };
-    let own = if place.is_none() {
-        identity(this).map(|(id, _)| id)
-    } else {
-        None
-    };
-    let Run::Open(open) = &mut ctx.state().disclosure.run else {
+    let Some(Deed {
+        key,
+        table,
+        disclose: names,
+        then,
+    }) = ctx.state().disclosure.take(at, place, own)
+    else {
         return Ok(None);
     };
-    let Some(handed) = open.batches.get_mut(batch) else {
-        return Ok(None);
-    };
-    let Some(Some(unread)) = handed.roots.get_mut(root) else {
-        return Ok(None);
-    };
-    let table = handed.table.clone();
-    let names = unread.names.clone();
-    let key = unread.key.dup();
-    let unmarked = unmarked(&mut open.marked, &table, &names);
-    if let Some(place) = place
-        && let Some(carried) = unread.carried.remove(&place)
-    {
-        unread.rows.remove(&place);
-        hand_over(&handed.rows, place, &key, carried);
-        for name in &unmarked {
-            disclose(ctx, &table, name)?;
+    match then {
+        Then::Hand(value) => {
+            give(this, &key, value);
+            disclose(ctx, &table, &names)?;
+            Ok(Some(key))
         }
-        return Ok(Some(key));
-    }
-    let reader: Option<Box<str>> = place
-        .and_then(|place| handed.ids.get(place as usize).cloned())
-        .or(own);
-    let (asking, unasked) = asking(unread, &handed.ids, reader.as_deref());
-    let ids: Vec<Box<str>> = asking
-        .iter()
-        .map(|&at| handed.ids.get(at as usize).cloned().unwrap_or_default())
-        .collect();
-    let times: Vec<f64> = asking
-        .iter()
-        .map(|&at| handed.times.get(at as usize).copied().unwrap_or_default())
-        .collect();
-    for name in &unmarked {
-        disclose(ctx, &table, name)?;
-    }
-    let (mut read, pending) = if asking.is_empty() {
-        Default::default()
-    } else {
-        let answer = built(ctx, &table, &ids, &times, &names, reader.as_deref())?;
-        answered(&answer, &asking)
-    };
-    let mut reading = None;
-    if let Run::Open(open) = &mut ctx.state().disclosure.run
-        && let Some(handed) = open.batches.get_mut(batch)
-        && let Some(Some(unread)) = handed.roots.get_mut(root)
-    {
-        let mut left = BTreeSet::new();
-        for at in std::mem::take(&mut unread.rows) {
-            if unread.assigned.contains(&at) {
-                continue;
-            }
-            if pending.contains(&at) || unasked.contains(&at) {
-                left.insert(at);
-                continue;
-            }
-            let carried = match read.remove(&at) {
-                Some(value) => value,
-                None => unread
-                    .carried
-                    .remove(&at)
-                    .unwrap_or_else(|| ctx.undefined().keep()),
-            };
-            if place.is_some_and(|place| place != at) {
-                unread.carried.insert(at, carried.keep());
-                left.insert(at);
+        Then::Ask {
+            names: fields,
+            asking,
+            ids,
+            times,
+            reader,
+        } => {
+            disclose(ctx, &table, &names)?;
+            let reply = if asking.is_empty() {
+                Reply {
+                    read: FxHashMap::default(),
+                    pending: FxHashSet::default(),
+                }
             } else {
-                hand_over(&handed.rows, at, &key, carried);
-            }
+                let answer = built(ctx, &table, &ids, &times, &fields, reader.as_deref())?;
+                answered(&answer, &asking)
+            };
+            let reading = ctx.state().disclosure.fill(ctx, at, place, &asking, reply);
+            Ok((reading == Some(true)).then_some(key))
         }
-        reading = Some(place.is_none_or(|place| !left.contains(&place)));
-        unread.rows = left;
-    }
-    Ok((reading == Some(true)).then_some(key))
-}
-
-/// docs/spec/fields/disclosure.yaml, Unbuilt
-fn asking(
-    unread: &mut Unread,
-    ids: &[Box<str>],
-    reader: Option<&str>,
-) -> (Vec<u32>, FxHashSet<u32>) {
-    let mut asking = Vec::new();
-    let mut unasked = FxHashSet::default();
-    for &at in &unread.rows {
-        if unread.assigned.contains(&at) || unread.carried.contains_key(&at) {
-            continue;
-        }
-        let id = ids.get(at as usize).map_or_default(|id| &**id);
-        if unread.asked && Some(id) != reader {
-            unasked.insert(at);
-            continue;
-        }
-        asking.push(at);
-    }
-    unread.asked = true;
-    (asking, unasked)
-}
-
-/// docs/spec/fields/disclosure.yaml, Accessors
-fn hand_over(rows: &[Held<'_>], at: u32, key: &Atom<'_>, value: Held<'_>) {
-    if let Some(row) = rows.get(at as usize) {
-        give(row, key, value);
     }
 }
 
@@ -472,12 +566,11 @@ fn kept<'c>(
     };
     let names: Vec<Box<str>> = names
         .items()
+        .unwrap_or_default()
         .iter()
         .filter_map(|name| string(name).map(String::into_boxed_str))
         .collect();
-    for name in &names {
-        disclose(ctx, &table, name)?;
-    }
+    disclose(ctx, &table, &names)?;
     let Some((id, time)) = identity(this) else {
         return Ok(None);
     };
@@ -489,7 +582,7 @@ fn kept<'c>(
         &names,
         Some(&id),
     )?;
-    let (mut read, _) = answered(&answer, &[0]);
+    let mut read = answered(&answer, &[0]).read;
     let Some(value) = read.remove(&0) else {
         return Ok(None);
     };
@@ -501,19 +594,20 @@ fn kept<'c>(
 }
 
 /// docs/spec/fields/disclosure.yaml, Accessors
-fn disclose(ctx: &Context, table: &str, field: &str) -> Result<(), ()> {
-    let mut out = Writer::new();
-    out.byte(Tag::OBJECT);
-    out.count(2);
-    out.str("field");
-    out.byte(Tag::STRING);
-    out.str(field);
-    out.str("table");
-    out.byte(Tag::STRING);
-    out.str(table);
-    asked(ctx, op::DISCLOSE, &out.finish())
-        .map(drop)
-        .map_err(|Thrown| ())
+fn disclose(ctx: &Context, table: &str, fields: &[Box<str>]) -> Result<(), ()> {
+    for field in fields {
+        let mut out = Writer::new();
+        out.byte(Tag::OBJECT);
+        out.count(2);
+        out.str("field");
+        out.byte(Tag::STRING);
+        out.str(field);
+        out.str("table");
+        out.byte(Tag::STRING);
+        out.str(table);
+        asked(ctx, op::DISCLOSE, &out.finish()).map_err(|Thrown| ())?;
+    }
+    Ok(())
 }
 
 /// docs/spec/fields/disclosure.yaml, Unbuilt
@@ -558,11 +652,12 @@ fn built<'c>(
     asked(ctx, op::BUILT, &out.finish()).map_err(|Thrown| ())
 }
 
-fn answered<'c>(answer: &Held<'c>, asking: &[u32]) -> (FxHashMap<u32, Held<'c>>, FxHashSet<u32>) {
+fn answered<'c>(answer: &Held<'c>, asking: &[u32]) -> Reply<'c> {
     let listed = |key: &CStr| {
         answer
             .get(key)
-            .map_or_else(|Thrown| Vec::new(), |list| list.items())
+            .map_or_else(|Thrown| None, |list| list.items())
+            .unwrap_or_default()
     };
     let place = |value: Held<'c>| int(&value).and_then(|at| asking.get(at).copied());
     let at: Vec<Option<u32>> = listed(c"at").into_iter().map(place).collect();
@@ -573,5 +668,5 @@ fn answered<'c>(answer: &Held<'c>, asking: &[u32]) -> (FxHashMap<u32, Held<'c>>,
         }
     }
     let pending = listed(c"pending").into_iter().filter_map(place).collect();
-    (read, pending)
+    Reply { read, pending }
 }

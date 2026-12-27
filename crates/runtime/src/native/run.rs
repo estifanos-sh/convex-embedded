@@ -17,7 +17,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
 ];
 
 fn kind<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
-    let kind = match call.state().segment.kind {
+    let kind = match call.state().kind() {
         Kind::Query => "query",
         Kind::Mutation => "mutation",
         Kind::Action => "action",
@@ -31,7 +31,7 @@ fn kind<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
 )]
 fn importing<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let ctx = call.ctx;
-    Ok(ctx.boolean(call.state().segment.body == Body::Import))
+    Ok(ctx.boolean(call.state().body() == Body::Import))
 }
 
 /// docs/spec/runtime/engine.yaml, Ended
@@ -83,13 +83,13 @@ fn release<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
 
 /// docs/spec/runtime/engine.yaml, Ended
 pub(crate) fn fail(ctx: &Context, ending: Abort) -> Thrown {
-    ctx.state().segment.end(Failed::Ended(ending));
+    ctx.state().end(Failed::Ended(ending));
     ctx.throw_uncatchable()
 }
 
 /// docs/spec/runtime/engine.yaml, Ended
 pub(crate) fn exceed(ctx: &Context, message: &'static str) -> Thrown {
-    ctx.state().segment.end(Failed::Exceeded(message));
+    ctx.state().end(Failed::Exceeded(message));
     ctx.throw_uncatchable()
 }
 

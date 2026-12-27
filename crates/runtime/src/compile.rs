@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -15,9 +16,15 @@ use value::Value;
 pub struct Compiler;
 
 struct Graph<'a> {
-    sources: &'a [(String, String)],
+    units: Vec<Unit<'a>>,
     at: HashMap<&'a str, usize>,
-    compiled: Vec<Cell<Option<Module>>>,
+}
+
+/// docs/spec/runtime/engine.yaml, Compiled
+struct Unit<'a> {
+    name: &'a str,
+    source: &'a str,
+    module: Cell<Option<Module>>,
 }
 
 /// docs/spec/runtime/engine.yaml, Compiled
@@ -29,11 +36,12 @@ impl Imports for Graph<'_> {
             ));
             return None;
         };
-        if let Some(module) = self.compiled[index].get() {
+        let unit = &self.units[index];
+        if let Some(module) = unit.module.get() {
             return Some(module);
         }
-        let module = ctx.compile(name, &self.sources[index].1)?;
-        self.compiled[index].set(Some(module));
+        let module = ctx.compile(name, unit.source)?;
+        unit.module.set(Some(module));
         Some(module)
     }
 }
@@ -82,10 +90,12 @@ impl Compiler {
         if !modules.iter().any(|(name, _)| name == entry) {
             return Err(ScriptError::load(format!("no entry module {entry}")));
         }
-        let staged = modules::encode(entry, modules.clone(), items.clone(), None)?;
+        let staged = modules::encode(entry, modules.clone(), items.clone())?;
         let functions = Self::functions(staged, icu)?;
         Self::validators(&functions)?;
-        modules::encode(entry, modules, items, Some(functions))
+        let mut items = items;
+        items.push((modules::FUNCTIONS.to_owned(), functions));
+        modules::encode(entry, modules, items)
     }
 
     /// docs/spec/runtime/engine.yaml, Registered
@@ -143,25 +153,27 @@ impl Compiler {
 
     /// docs/spec/runtime/engine.yaml, Compiled
     pub fn compile(sources: &[(String, String)]) -> Result<Vec<(String, Vec<u8>)>, ScriptError> {
-        let mut at = HashMap::with_capacity(sources.len());
-        for (index, (name, _)) in sources.iter().enumerate() {
-            at.entry(name.as_str()).or_insert(index);
-        }
-        let graph = Graph {
-            sources,
-            at,
-            compiled: vec![Cell::new(None); sources.len()],
+        let mut graph = Graph {
+            units: Vec::with_capacity(sources.len()),
+            at: HashMap::with_capacity(sources.len()),
         };
+        for (name, source) in sources {
+            if let Entry::Vacant(at) = graph.at.entry(name) {
+                at.insert(graph.units.len());
+                graph.units.push(Unit {
+                    name,
+                    source,
+                    module: Cell::new(None),
+                });
+            }
+        }
         compiling(&graph, |ctx| Self::write(ctx, &graph))
             .ok_or_else(|| ScriptError::engine("no runtime"))?
     }
 
     fn write(ctx: &Context, graph: &Graph<'_>) -> Result<Vec<(String, Vec<u8>)>, ScriptError> {
-        for (index, (name, _)) in graph.sources.iter().enumerate() {
-            if graph.compiled[index].get().is_some() || graph.at[name.as_str()] != index {
-                continue;
-            }
-            if graph.import(ctx, name).is_none() {
+        for unit in &graph.units {
+            if graph.import(ctx, unit.name).is_none() {
                 return Err(ScriptError::load(message(ctx)));
             }
         }
@@ -169,20 +181,19 @@ impl Compiler {
             name.strip_prefix(modules::SHIM)
                 .is_some_and(|rest| rest.starts_with('/'))
         };
-        let mut order: Vec<usize> = (0..graph.sources.len()).collect();
-        order.sort_by_key(|at| !shim(&graph.sources[*at].0));
+        let mut order: Vec<&Unit<'_>> = graph.units.iter().collect();
+        order.sort_by_key(|unit| !shim(unit.name));
         let mut writer =
             PackWriter::open(ctx).ok_or_else(|| ScriptError::engine("no pack writer"))?;
         let mut modules = Vec::with_capacity(order.len() + 1);
-        for at in order {
-            let (name, _) = &graph.sources[at];
-            let Some(module) = graph.compiled[at].get() else {
+        for unit in order {
+            let Some(module) = unit.module.get() else {
                 continue;
             };
-            let Some(bytes) = writer.module(module, shim(name)) else {
+            let Some(bytes) = writer.module(module, shim(unit.name)) else {
                 return Err(ScriptError::load(message(ctx)));
             };
-            modules.push((name.clone(), bytes));
+            modules.push((unit.name.to_owned(), bytes));
         }
         let atoms = writer
             .atoms()

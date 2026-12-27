@@ -58,10 +58,9 @@ impl Origin for Renamed {
 
 /// docs/spec/runtime/pack/place.yaml, Copied
 pub struct Part {
-    file: String,
     path: PathBuf,
     out: File,
-    verifier: Option<Verifier>,
+    verifier: Verifier,
 }
 
 impl Part {
@@ -70,9 +69,7 @@ impl Part {
         self.out
             .write_all(piece)
             .map_err(|error| unwritten(&self.path, &error))?;
-        if let Some(verifier) = self.verifier.as_mut() {
-            verifier.update(piece);
-        }
+        self.verifier.update(piece);
         Ok(())
     }
 }
@@ -115,16 +112,15 @@ impl Install {
 
     /// docs/spec/runtime/pack/place.yaml, Copied
     pub fn part(&self, file: &str) -> Result<Part, Error> {
-        self.begin(file, Some(Verifier::new(file)?))
+        self.begin(Verifier::new(file)?)
     }
 
-    fn begin(&self, file: &str, verifier: Option<Verifier>) -> Result<Part, Error> {
-        let mut path = self.dir.join(file).into_os_string();
+    fn begin(&self, verifier: Verifier) -> Result<Part, Error> {
+        let mut path = self.dir.join(&verifier.file).into_os_string();
         path.push(PART);
         let path = PathBuf::from(path);
         let out = File::create(&path).map_err(|error| unwritten(&path, &error))?;
         Ok(Part {
-            file: file.to_owned(),
             path,
             out,
             verifier,
@@ -132,15 +128,15 @@ impl Install {
     }
 
     /// docs/spec/runtime/pack/place.yaml, Copied
-    pub fn seal(&self, mut part: Part) -> Result<(), Error> {
+    pub fn seal(&self, part: Part) -> Result<(), Error> {
         part.out
             .sync_all()
             .map_err(|error| unwritten(&part.path, &error))?;
-        if let Some(verifier) = part.verifier.take() {
-            verifier.finish()?;
-        }
-        let path = self.dir.join(&part.file);
-        std::fs::rename(&part.path, &path).map_err(|error| unwritten(&path, &error))
+        part.verifier.verified()?;
+        let path = self.dir.join(&part.verifier.file);
+        std::fs::rename(&part.path, &path).map_err(|error| unwritten(&path, &error))?;
+        drop(part);
+        Ok(())
     }
 
     /// docs/spec/runtime/pack/place.yaml, Origin, Bundled
@@ -151,12 +147,7 @@ impl Install {
             .read_to_end(&mut bytes)
             .map_err(|_| Error::Incomplete(MANIFEST.to_owned()))?;
         let manifest = Manifest::decode(&bytes, engine)?;
-        let root = self.root();
-        let held = match std::fs::read(&root) {
-            Ok(held) => Some(held),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => return Err(unwritten(&root, &error)),
-        };
+        let held = held(&self.root())?;
         let previous = held
             .as_deref()
             .filter(|held| *held != bytes.as_slice())
@@ -170,7 +161,7 @@ impl Install {
                     self.seal(part)?;
                 }
             }
-            let mut part = self.begin(MANIFEST, None)?;
+            let mut part = self.begin(Verifier::expecting(MANIFEST, Digest::of(&bytes)))?;
             part.write(&bytes)?;
             self.seal(part)?;
         }
@@ -186,14 +177,7 @@ impl Install {
         previous: Option<&str>,
         engine: &Digest,
     ) -> Result<Kept, Error> {
-        let read = |file: &str| {
-            let path = self.dir.join(file);
-            match std::fs::read(&path) {
-                Ok(bytes) => Ok(Some(bytes)),
-                Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(unwritten(&path, &error)),
-            }
-        };
+        let read = |file: &str| held(&self.dir.join(file));
         let other = |file: &str| match read(file)? {
             Some(bytes) => match Manifest::decode(&bytes, engine) {
                 Ok(manifest) => Ok(Some(manifest)),
@@ -203,10 +187,10 @@ impl Install {
             None => Ok(None),
         };
         let bundled = other(MANIFEST)?;
-        let placed = match read(current)? {
-            Some(bytes) => Manifest::decode(&bytes, engine)?,
-            None => return Err(Error::Incomplete(current.to_owned())),
+        let Some(placed) = read(current)? else {
+            return Err(Error::Incomplete(current.to_owned()));
         };
+        let placed = Manifest::decode(&placed, engine)?;
         let previous = match previous {
             Some(file) => other(file)?,
             None => None,
@@ -269,6 +253,14 @@ impl Kept {
     }
 }
 
+fn held(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(unwritten(path, &error)),
+    }
+}
+
 fn copy(from: &mut dyn Read, part: &mut Part) -> Result<(), Error> {
     let mut chunk = vec![0; CHUNK];
     loop {
@@ -276,7 +268,7 @@ fn copy(from: &mut dyn Read, part: &mut Part) -> Result<(), Error> {
             Ok(0) => return Ok(()),
             Ok(read) => read,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => return Err(Error::Incomplete(part.file.clone())),
+            Err(_) => return Err(Error::Incomplete(part.verifier.file.clone())),
         };
         part.write(chunk.get(..read).unwrap_or_default())?;
     }

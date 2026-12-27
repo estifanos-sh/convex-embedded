@@ -14,8 +14,7 @@ pub(super) fn collator<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .collator
-        .open(tag.str(), spec.str())
+        .collator_open(tag.str(), spec.str())
         .map_err(fault)?;
     let answer = answer.to_vec();
     array(call, Some(call.ctx.number(f64::from(at))), Strings(&answer))
@@ -30,7 +29,6 @@ pub(super) fn compare<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
         .state()
         .natives
         .intl
-        .collator
         .compare(at, left.str(), right.str())
         .map_err(fault)?;
     Ok(call.ctx.number(f64::from(order)))
