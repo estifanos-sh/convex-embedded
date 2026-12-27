@@ -695,7 +695,7 @@ type Seats = FxHashMap<String, FxHashMap<String, (usize, bool)>>;
 
 /// docs/spec/mutations/nested.yaml, Seated
 #[derive(Default)]
-struct Replay {
+struct Foresees {
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     prefixes: FxHashSet<u64>,
     /// docs/spec/fields/lineage.yaml, Filed
@@ -928,7 +928,7 @@ impl Tally {
     }
 }
 
-impl Replay {
+impl Foresees {
     /// docs/spec/fields/lineage.yaml, Shared
     fn bind(&mut self, tally: &mut Tally, texts: &[&str]) -> Result<(), StorageError> {
         let tables = texts.iter().filter_map(|&text| {
@@ -1239,7 +1239,8 @@ enum Mode {
     Plain,
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
     Page([u64; COUNT]),
-    Replay(Replay),
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
+    Pushed(Foresees),
 }
 
 /// docs/spec/runtime/meta.yaml, Nested
@@ -1362,25 +1363,35 @@ impl Meter {
                 ),
             ],
         );
-        let mut replay = Replay::default();
-        let bound = replay.bind(&mut self.tally, &texts(args));
-        self.mode = Mode::Replay(replay);
+        let mut foresees = Foresees::default();
+        let bound = foresees.bind(&mut self.tally, &texts(args));
+        self.mode = Mode::Pushed(foresees);
         bound
     }
 
     /// docs/spec/sync/keys.yaml, Borne
     pub(crate) fn born(&self) -> Option<(&Born, &[crate::sealer::Seat])> {
         match &self.mode {
-            Mode::Replay(replay) => Some((&replay.born, replay.sittings.as_slice())),
+            Mode::Pushed(foresees) => Some((&foresees.born, foresees.sittings.as_slice())),
             Mode::Plain | Mode::Page(_) => None,
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
+    fn foreseen<T>(
+        &mut self,
+        otherwise: T,
+        forecast: impl FnOnce(&mut Foresees, &mut Tally) -> T,
+    ) -> T {
+        match &mut self.mode {
+            Mode::Pushed(foresees) => forecast(foresees, &mut self.tally),
+            Mode::Plain | Mode::Page(_) => otherwise,
         }
     }
 
     /// docs/spec/sync/keys.yaml, Borne
     pub(crate) fn seated(&mut self, seat: crate::sealer::Seat) {
-        if let Mode::Replay(replay) = &mut self.mode {
-            replay.sittings.push(seat);
-        }
+        self.foreseen((), |foresees, _| foresees.sittings.push(seat));
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/sync/keys.yaml, Borne
@@ -1404,12 +1415,12 @@ impl Meter {
         size: usize,
         named: bool,
     ) -> Result<(), StorageError> {
-        match &mut self.mode {
-            Mode::Replay(replay) if !table.starts_with('_') => {
-                replay.inserted(&mut self.tally, (table, id), size, named)
-            }
-            Mode::Replay(_) | Mode::Plain | Mode::Page(_) => Ok(()),
+        if table.starts_with('_') {
+            return Ok(());
         }
+        self.foreseen(Ok(()), |foresees, tally| {
+            foresees.inserted(tally, (table, id), size, named)
+        })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -1422,19 +1433,18 @@ impl Meter {
         deferred: bool,
         fenced: bool,
     ) -> Result<(), StorageError> {
-        let Mode::Replay(replay) = &mut self.mode else {
-            return Ok(());
-        };
         if table.starts_with('_') {
             return Ok(());
         }
-        if fenced && !deferred {
-            replay.fence(&mut self.tally, table, id)?;
-        }
-        if !deferred {
-            replay.mixed(&mut self.tally)?;
-        }
-        replay.merged(&mut self.tally, (table, id), size, merged, deferred)
+        self.foreseen(Ok(()), |foresees, tally| {
+            if fenced && !deferred {
+                foresees.fence(tally, table, id)?;
+            }
+            if !deferred {
+                foresees.mixed(tally)?;
+            }
+            foresees.merged(tally, (table, id), size, merged, deferred)
+        })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -1446,12 +1456,9 @@ impl Meter {
         merged: &[RunMerged],
         deferred: bool,
     ) -> Result<(), StorageError> {
-        match &mut self.mode {
-            Mode::Replay(replay) => {
-                replay.merged(&mut self.tally, (table, id), size, merged, deferred)
-            }
-            Mode::Plain | Mode::Page(_) => Ok(()),
-        }
+        self.foreseen(Ok(()), |foresees, tally| {
+            foresees.merged(tally, (table, id), size, merged, deferred)
+        })
     }
 
     /// docs/spec/fields/log.yaml, Collected; docs/spec/sync/keys.yaml, Gone
@@ -1462,74 +1469,73 @@ impl Meter {
         fields: usize,
         audience: bool,
     ) -> Result<(), StorageError> {
-        let Mode::Replay(replay) = &mut self.mode else {
-            return Ok(());
-        };
-        replay.mixed(&mut self.tally)?;
-        if fields == 0 && !audience {
-            return Ok(());
-        }
-        if fields > 0 {
-            replay.fence(&mut self.tally, table, id)?;
-        }
-        let entry = 2
-            + field("table", string(table.len()))
-            + field("rowId", string(id.len()))
-            + field("fields", 2 + fields * string(64));
-        let (rows, bytes) = replay.frame.pass;
-        let first = rows == 0
-            || rows >= Limits::ARRAY_ITEMS
-            || bytes + entry > Limits::DOCUMENT_BYTES - Limits::COMPONENT_ROW_BYTES;
-        let (rows, bytes) = if first { (0, 0) } else { (rows, bytes) };
-        replay.frame.pass = (rows + 1, bytes + entry);
-        let first = usize::from(first);
-        self.tally.guarded(self.tally.fields)?;
-        self.tally.predict(&[
-            (Metric::DocumentsWritten, first),
-            (
-                Metric::BytesWritten,
-                first * Limits::COMPONENT_ROW_BYTES + entry,
-            ),
-            (Metric::FunctionsScheduled, first),
-            (
-                Metric::ScheduledFunctionArgsBytes,
-                first * Limits::STEP_ARGUMENT_BYTES,
-            ),
-        ])
+        self.foreseen(Ok(()), |foresees, tally| {
+            foresees.mixed(tally)?;
+            if fields == 0 && !audience {
+                return Ok(());
+            }
+            if fields > 0 {
+                foresees.fence(tally, table, id)?;
+            }
+            let entry = 2
+                + field("table", string(table.len()))
+                + field("rowId", string(id.len()))
+                + field("fields", 2 + fields * string(64));
+            let (rows, bytes) = foresees.frame.pass;
+            let first = rows == 0
+                || rows >= Limits::ARRAY_ITEMS
+                || bytes + entry > Limits::DOCUMENT_BYTES - Limits::COMPONENT_ROW_BYTES;
+            let (rows, bytes) = if first { (0, 0) } else { (rows, bytes) };
+            foresees.frame.pass = (rows + 1, bytes + entry);
+            let first = usize::from(first);
+            tally.guarded(tally.fields)?;
+            tally.predict(&[
+                (Metric::DocumentsWritten, first),
+                (
+                    Metric::BytesWritten,
+                    first * Limits::COMPONENT_ROW_BYTES + entry,
+                ),
+                (Metric::FunctionsScheduled, first),
+                (
+                    Metric::ScheduledFunctionArgsBytes,
+                    first * Limits::STEP_ARGUMENT_BYTES,
+                ),
+            ])
+        })
     }
 
     /// docs/spec/fields/log.yaml, Snapshot; docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) fn credit(&mut self, table: &str, id: &str) -> bool {
-        let Mode::Replay(replay) = &mut self.mode else {
-            return false;
-        };
-        let row = (table.to_owned(), id.to_owned());
-        let hold = match replay.settled.insert(row.clone(), Settled::Written) {
-            Some(Settled::Written) => return false,
-            None => None,
-            Some(Settled::Held(at)) => {
-                let taken = replay.holds.get_mut(at).and_then(|hold| {
-                    let read = hold.row();
-                    hold.settles.take().map(|settles| (read, settles))
-                });
-                let Some((read, settles)) = taken else {
-                    return false;
-                };
-                take(&mut self.tally.predicted, &row_read(read));
-                Some((at, settles))
-            }
-        };
-        replay.credits.push(Credit { row, hold });
-        true
+        self.foreseen(false, |foresees, tally| {
+            let row = (table.to_owned(), id.to_owned());
+            let hold = match foresees.settled.insert(row.clone(), Settled::Written) {
+                Some(Settled::Written) => return false,
+                None => None,
+                Some(Settled::Held(at)) => {
+                    let taken = foresees.holds.get_mut(at).and_then(|hold| {
+                        let read = hold.row();
+                        hold.settles.take().map(|settles| (read, settles))
+                    });
+                    let Some((read, settles)) = taken else {
+                        return false;
+                    };
+                    take(&mut tally.predicted, &row_read(read));
+                    Some((at, settles))
+                }
+            };
+            foresees.credits.push(Credit { row, hold });
+            true
+        })
     }
 
     /// docs/spec/fields/log.yaml, Snapshot
     pub(crate) fn debit(&mut self) {
-        if let Mode::Replay(replay) = &mut self.mode
-            && let Some(credit) = replay.credits.pop()
-        {
-            replay.undo(&mut self.tally, credit);
-        }
+        self.foreseen((), |foresees, tally| {
+            let Some(credit) = foresees.credits.pop() else {
+                return;
+            };
+            foresees.undo(tally, credit);
+        });
     }
 
     /// docs/spec/fields/lineage.yaml, Filed
@@ -1541,44 +1547,43 @@ impl Meter {
         checkpointed: bool,
         references: &[Reference],
     ) -> Result<(), StorageError> {
-        let Mode::Replay(replay) = &mut self.mode else {
-            return Ok(());
-        };
-        let frame = &mut replay.frame;
-        let named =
-            checkpointed && matches!(value::RowId::decode(id), Some(value::RowId::Minted { .. }));
-        let asked: FxHashMap<&str, bool> = (kept && !named)
-            .then_some((id, moved))
-            .into_iter()
-            .chain(references.iter().map(|held| (held.id.as_str(), held.moved)))
-            .filter(|&(id, _)| !frame.named.contains(id) && !frame.unnamed.contains(id))
-            .collect();
-        if named {
-            frame.named.insert(id.to_owned());
-        }
-        let rows = asked.len();
-        if rows == 0 {
-            return Ok(());
-        }
-        let mut ranges = 0;
-        for (asked, moved) in asked {
-            ranges += usize::from(replay.looked.insert(asked.to_owned()));
-            match (moved, checkpointed) {
-                (true, _) => frame.named.insert(asked.to_owned()),
-                (false, false) => frame.unnamed.insert(asked.to_owned()),
-                (false, true) => false,
-            };
-        }
-        let load = self.tally.lookup(LINEAGES);
-        self.tally.guarded(self.tally.fields)?;
-        self.tally.predict(&[
-            (
-                Metric::DatabaseQueries,
-                load + ranges * Limits::ADDRESS_INDEX_RANGES,
-            ),
-            (Metric::DocumentsRead, rows),
-            (Metric::BytesRead, rows * Limits::LINEAGE_BYTES_READ),
-        ])
+        self.foreseen(Ok(()), |foresees, tally| {
+            let frame = &mut foresees.frame;
+            let named = checkpointed
+                && matches!(value::RowId::decode(id), Some(value::RowId::Minted { .. }));
+            let asked: FxHashMap<&str, bool> = (kept && !named)
+                .then_some((id, moved))
+                .into_iter()
+                .chain(references.iter().map(|held| (held.id.as_str(), held.moved)))
+                .filter(|&(id, _)| !frame.named.contains(id) && !frame.unnamed.contains(id))
+                .collect();
+            if named {
+                frame.named.insert(id.to_owned());
+            }
+            let rows = asked.len();
+            if rows == 0 {
+                return Ok(());
+            }
+            let mut ranges = 0;
+            for (asked, moved) in asked {
+                ranges += usize::from(foresees.looked.insert(asked.to_owned()));
+                match (moved, checkpointed) {
+                    (true, _) => frame.named.insert(asked.to_owned()),
+                    (false, false) => frame.unnamed.insert(asked.to_owned()),
+                    (false, true) => false,
+                };
+            }
+            let load = tally.lookup(LINEAGES);
+            tally.guarded(tally.fields)?;
+            tally.predict(&[
+                (
+                    Metric::DatabaseQueries,
+                    load + ranges * Limits::ADDRESS_INDEX_RANGES,
+                ),
+                (Metric::DocumentsRead, rows),
+                (Metric::BytesRead, rows * Limits::LINEAGE_BYTES_READ),
+            ])
+        })
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Carried
@@ -1603,47 +1608,47 @@ impl Meter {
             let load = self.tally.load(name).saturating_sub(usize::from(turned));
             self.tally
                 .predict(&[(Metric::DatabaseQueries, load + context)])?;
-            match &mut self.mode {
-                Mode::Replay(replay) if !name.starts_with(COMPONENT) => {
-                    let caller = mem::take(&mut replay.frame);
-                    replay.callers.push(caller);
+            self.foreseen(Ok(()), |foresees, tally| {
+                if !name.starts_with(COMPONENT) {
+                    let caller = mem::take(&mut foresees.frame);
+                    foresees.callers.push(caller);
+                } else if mutation {
+                    return tally.predict(&[
+                        (Metric::DocumentsRead, 1),
+                        (Metric::BytesRead, Limits::COMPONENT_ROW_BYTES),
+                        (Metric::DocumentsWritten, 1),
+                        (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
+                    ]);
                 }
-                Mode::Replay(_) if mutation => self.tally.predict(&[
-                    (Metric::DocumentsRead, 1),
-                    (Metric::BytesRead, Limits::COMPONENT_ROW_BYTES),
-                    (Metric::DocumentsWritten, 1),
-                    (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
-                ])?,
-                Mode::Replay(_) | Mode::Plain | Mode::Page(_) => {}
-            }
+                Ok(())
+            })?;
         }
         Ok(self.within(budget))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
     pub(crate) fn attempted(&mut self) {
-        if let Mode::Replay(replay) = &mut self.mode {
-            replay.frame.unnamed.clear();
-        }
+        self.foreseen((), |foresees, _| foresees.frame.unnamed.clear());
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen; docs/spec/runtime/meta.yaml, Nested
     pub(crate) fn close(&mut self, name: &str, handed: [u64; COUNT]) {
         self.tally.handed = handed;
-        if let Mode::Replay(replay) = &mut self.mode
-            && !name.starts_with(COMPONENT)
-            && let Some(caller) = replay.callers.pop()
-        {
-            replay.frame = caller;
-        }
+        self.foreseen((), |foresees, _| {
+            if !name.starts_with(COMPONENT)
+                && let Some(caller) = foresees.callers.pop()
+            {
+                foresees.frame = caller;
+            }
+        });
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
     pub(crate) fn answered(&mut self, name: &str) -> Result<(), StorageError> {
-        match &mut self.mode {
-            Mode::Replay(replay) if !name.starts_with(COMPONENT) => replay.seat(&mut self.tally),
-            Mode::Replay(_) | Mode::Plain | Mode::Page(_) => Ok(()),
+        if name.starts_with(COMPONENT) {
+            return Ok(());
         }
+        self.foreseen(Ok(()), Foresees::seat)
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Carried
@@ -1654,7 +1659,7 @@ impl Meter {
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) const fn replaying(&self) -> bool {
-        matches!(self.mode, Mode::Replay(_))
+        matches!(self.mode, Mode::Pushed(_))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
@@ -1662,13 +1667,10 @@ impl Meter {
         self.tally.bounds
     }
 
-    pub(crate) fn mark(&self) -> Mark {
+    pub(crate) fn mark(&mut self) -> Mark {
         Mark {
             used: self.tally.used,
-            replay: match &self.mode {
-                Mode::Replay(replay) => replay.depth(),
-                Mode::Plain | Mode::Page(_) => Depth::default(),
-            },
+            replay: self.foreseen(Depth::default(), |foresees, _| foresees.depth()),
         }
     }
 
@@ -1676,9 +1678,7 @@ impl Meter {
     pub(crate) fn rewind(&mut self, mark: Mark) {
         let written = Metric::DocumentsWritten.at()..Metric::FilesRead.at();
         self.tally.used[written.clone()].copy_from_slice(&mark.used[written]);
-        if let Mode::Replay(replay) = &mut self.mode {
-            replay.rewind(&mut self.tally, mark.replay);
-        }
+        self.foreseen((), |foresees, tally| foresees.rewind(tally, mark.replay));
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
@@ -1812,9 +1812,11 @@ impl Meter {
         if name.starts_with(COMPONENT) {
             return Ok(false);
         }
-        if !stale && let Mode::Replay(replay) = &mut self.mode {
-            replay.seat(&mut self.tally)?;
-            replay.mixed(&mut self.tally)?;
+        if !stale {
+            self.foreseen(Ok(()), |foresees, tally| {
+                foresees.seat(tally)?;
+                foresees.mixed(tally)
+            })?;
         }
         self.loads(caller, name)
     }
@@ -1902,9 +1904,7 @@ impl Meter {
         id: &str,
         args: &Value,
     ) -> Result<(), StorageError> {
-        if let Mode::Replay(replay) = &mut self.mode {
-            replay.mixed(&mut self.tally)?;
-        }
+        self.foreseen(Ok(()), Foresees::mixed)?;
         let size = args.size() + 2;
         // docs/spec/runtime/meta.yaml, Nested
         let read = self.scans(SCHEDULED, module(name));
@@ -1924,15 +1924,14 @@ impl Meter {
     pub(crate) fn stored(&mut self, size: usize) -> Result<(), StorageError> {
         self.tally
             .spend(&[(Metric::FilesWritten, 1), (Metric::FileWriteBytes, size)])?;
-        let Mode::Replay(replay) = &mut self.mode else {
-            return Ok(());
-        };
-        replay.mixed(&mut self.tally)?;
-        self.tally.predict(&[
-            (Metric::DocumentsRead, 1),
-            (Metric::BytesRead, Limits::UPLOAD_BYTES_READ),
-            (Metric::DatabaseQueries, 1),
-        ])
+        self.foreseen(Ok(()), |foresees, tally| {
+            foresees.mixed(tally)?;
+            tally.predict(&[
+                (Metric::DocumentsRead, 1),
+                (Metric::BytesRead, Limits::UPLOAD_BYTES_READ),
+                (Metric::DatabaseQueries, 1),
+            ])
+        })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
