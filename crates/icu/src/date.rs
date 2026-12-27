@@ -757,45 +757,30 @@ fn cased(input: &str) -> Option<String> {
         "W-SU",
     ];
     let up = input.to_ascii_uppercase();
-    let found = if up.len() == 3 {
-        Some(if up == "GMT" {
-            "UTC".to_owned()
-        } else {
-            up.clone()
-        })
-    } else if up.len() == 7 && up.as_bytes().get(3).is_some_and(u8::is_ascii_digit) {
-        Some(up.clone())
-    } else if let Some(rest) = up.strip_prefix("ETC/") {
-        if matches!(rest, "UTC" | "GMT" | "UCT") {
+    match up.as_bytes() {
+        b"GMT" | b"GMT0" | b"GMT+0" | b"GMT-0" | b"ETC/UTC" | b"ETC/GMT" | b"ETC/UCT" => {
             Some("UTC".to_owned())
-        } else if rest.starts_with("GMT") {
+        }
+        [_, _, _] | [_, _, _, b'0'..=b'9', _, _, _] => Some(up),
+        [b'E', b'T', b'C', b'/', b'G', b'M', b'T', ..] => {
             let tail = input.get(7..).unwrap_or_default();
-            let valid = matches!(
+            matches!(
                 tail.as_bytes(),
                 [b'0'] | [b'+' | b'-', b'0'..=b'9'] | [b'+' | b'-', b'1', b'0'..=b'4']
-            );
-            return valid.then(|| format!("Etc/GMT{tail}"));
-        } else {
-            None
+            )
+            .then(|| format!("Etc/GMT{tail}"))
         }
-    } else if up.starts_with("GMT") {
-        matches!(up.as_str(), "GMT0" | "GMT+0" | "GMT-0").then(|| "UTC".to_owned())
-    } else if up.starts_with("US/") {
-        let mut out = title(input)?;
-        out.replace_range(1..2, "S");
-        return Some(out);
-    } else {
-        up.strip_prefix("SYSTEMV/")
-            .map(|rest| format!("SystemV/{rest}"))
-    };
-    if found.is_some() {
-        return found;
+        [b'U', b'S', b'/', ..] => title(input).map(|mut out| {
+            out.replace_range(1..2, "S");
+            out
+        }),
+        [b'S', b'Y', b'S', b'T', b'E', b'M', b'V', b'/', ..] => {
+            Some(format!("SystemV/{}", up.get(8..).unwrap_or_default()))
+        }
+        _ => SPECIAL
+            .iter()
+            .find(|special| special.eq_ignore_ascii_case(&up))
+            .map(|&special| special.to_owned())
+            .or_else(|| title(input).filter(|out| !out.is_empty())),
     }
-    if let Some(special) = SPECIAL
-        .iter()
-        .find(|special| special.eq_ignore_ascii_case(&up))
-    {
-        return Some((*special).to_owned());
-    }
-    title(input).filter(|out| !out.is_empty())
 }
