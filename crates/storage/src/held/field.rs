@@ -5,16 +5,15 @@ use sequence::chunk::fold::Edited;
 use sequence::{Kind, Writer};
 use value::{Domain, Hasher, Value};
 
-use super::containers::Origin;
 use super::containers::{Unkeyed, again};
-use super::flush::{Flush, Stored, Tip};
+use super::flush::{Flush, Stored};
 use super::record::{Answer, Dot, Emptied, Mutation, Pair, Phase, Stage, Version};
-use super::{Chars, Containers, Saved, Shows};
+use super::{Containers, Shows};
 use crate::error::StorageError;
 
-pub enum Field {
-    Text(Box<Chars>),
-    Kinds(Box<Containers>),
+/// docs/spec/fields/log.yaml, Viewed
+pub struct Field {
+    containers: Box<Containers>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -41,156 +40,102 @@ pub struct Rendition {
 impl Field {
     /// docs/spec/fields/log.yaml, Raw
     pub fn seed(kind: &Kind, value: Option<&Value>) -> Result<Self, StorageError> {
-        let origin = |value: Option<&Value>| match value {
-            Some(value) => digest(value),
-            None => digest(&kind.empty().unwrap_or(Value::Null)),
-        };
-        match (kind, value) {
-            (Kind::Text, Some(Value::String(text))) => {
-                let mut chars = Chars::seed(text)?;
-                chars.origin = Some(origin(value));
-                Ok(Self::Text(Box::new(chars)))
-            }
-            (Kind::Text, raw) => {
-                let mut chars = Chars::seed("")?;
-                chars.raw_as(raw.cloned().map(Box::new));
-                chars.origin = Some(origin(raw));
-                Ok(Self::Text(Box::new(chars)))
-            }
-            (_, Some(value)) => Ok(Self::Kinds(Box::new(Containers::seed(
-                kind.clone(),
-                value,
-            )?))),
-            (_, None) => {
-                let mut empty = Containers::empty(kind.clone())?;
-                empty.seed = crate::held::containers::Seed::Own;
-                empty.origin = Some(Origin {
-                    digest: origin(None),
-                    named: false,
-                });
-                Ok(Self::Kinds(Box::new(empty)))
-            }
-        }
+        let empty = kind.empty().unwrap_or(Value::Null);
+        Ok(Self {
+            containers: Box::new(Containers::seed(kind.clone(), value.unwrap_or(&empty))?),
+        })
+    }
+
+    pub fn open(kind: &Kind, stored: &Stored) -> Result<Self, StorageError> {
+        Ok(Self {
+            containers: Box::new(Containers::open(kind.clone(), stored)?),
+        })
+    }
+
+    #[must_use]
+    pub fn containers(&self) -> &Containers {
+        &self.containers
+    }
+
+    pub fn containers_mut(&mut self) -> &mut Containers {
+        &mut self.containers
+    }
+
+    /// docs/spec/sync/peers.yaml, Enrolled
+    fn roomed(&mut self) -> Option<&mut Containers> {
+        (!matches!(self.containers.kind, Kind::Text)).then_some(&mut *self.containers)
     }
 
     /// docs/spec/fields/log.yaml, Digested
     #[must_use]
     pub const fn origin(&self) -> Option<u128> {
-        match self {
-            Self::Text(chars) => chars.origin,
-            Self::Kinds(containers) => match containers.origin {
-                Some(origin) => Some(origin.digest),
-                None => None,
-            },
+        match self.containers.origin {
+            Some(origin) => Some(origin.digest),
+            None => None,
         }
     }
 
     /// docs/spec/fields/log.yaml, Rekeyed
     #[must_use]
     pub fn foreign(&self, born: u128) -> bool {
-        match self {
-            Self::Text(chars) => chars.origin.is_some_and(|origin| origin != born),
-            Self::Kinds(containers) => containers
-                .origin
-                .is_some_and(|origin| !origin.named && origin.digest != born),
-        }
+        self.containers
+            .origin
+            .is_some_and(|origin| !origin.named && origin.digest != born)
     }
 
     /// docs/spec/fields/log.yaml, Flipped
     pub const fn started(&mut self) {
-        match self {
-            Self::Text(chars) => chars.origin = None,
-            Self::Kinds(containers) => containers.origin = None,
-        }
+        self.containers.origin = None;
     }
 
     /// docs/spec/fields/log.yaml, Reseeded
     pub fn stood(&mut self, control: Version) {
-        match self {
-            Self::Text(chars) => chars.control = Some(control),
-            Self::Kinds(containers) if containers.control != Some(control) => {
-                containers.control = Some(control);
-                containers.unsaved_token = true;
-            }
-            Self::Kinds(_) => {}
-        }
+        let containers = &mut self.containers;
+        containers.unsaved_token |= containers.control != Some(control);
+        containers.control = Some(control);
     }
 
     /// docs/spec/fields/log.yaml, Reseeded
     #[must_use]
     pub const fn control(&self) -> Option<Version> {
-        match self {
-            Self::Text(chars) => chars.control,
-            Self::Kinds(containers) => containers.control,
-        }
+        self.containers.control
     }
 
     /// docs/spec/fields/log.yaml, Sown
     #[must_use]
     pub const fn seeded(&self) -> bool {
-        match self {
-            Self::Text(_) => false,
-            Self::Kinds(containers) => containers.seeded(),
-        }
+        self.containers.seeded()
+    }
+
+    /// docs/spec/fields/log.yaml, Sown
+    #[must_use]
+    pub fn sown(&self) -> bool {
+        matches!(self.containers.kind, Kind::Text)
+            && self.origin().is_some()
+            && self.control().is_none()
     }
 
     /// docs/spec/fields/log.yaml, Sown
     pub fn stand(&mut self) {
-        if let Self::Kinds(containers) = self {
-            containers.stand();
-        }
-    }
-
-    pub fn open(kind: &Kind, stored: &Stored) -> Result<Self, StorageError> {
-        if Tip::decode(&stored.head)?.containers {
-            return Ok(Self::Kinds(Box::new(Containers::open(
-                kind.clone(),
-                stored,
-            )?)));
-        }
-        Ok(Self::Text(Box::new(Chars::open(&Saved::decode(stored)?)?)))
-    }
-
-    #[must_use]
-    pub const fn chars(&self) -> Option<&Chars> {
-        match self {
-            Self::Text(chars) => Some(chars),
-            Self::Kinds(_) => None,
-        }
-    }
-
-    pub const fn chars_mut(&mut self) -> Option<&mut Chars> {
-        match self {
-            Self::Text(chars) => Some(chars),
-            Self::Kinds(_) => None,
-        }
+        self.containers.stand();
     }
 
     /// docs/spec/fields/kinds.yaml, Unwritten
     #[must_use]
     pub fn unwritten(&self) -> Option<Value> {
-        match self {
-            Self::Text(_) => Kind::Text.empty(),
-            Self::Kinds(containers) => containers.kind.empty(),
-        }
+        self.containers.kind.empty()
     }
 
     /// docs/spec/fields/base.yaml, Restart
     #[must_use]
     pub const fn sequence(&self) -> u64 {
-        match self {
-            Self::Text(chars) => chars.sequence,
-            Self::Kinds(containers) => containers.sequence,
-        }
+        self.containers.sequence
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
     #[must_use]
     pub const fn own(&self) -> Option<u32> {
-        match self {
-            Self::Text(chars) => chars.own,
-            Self::Kinds(containers) => containers.own,
-        }
+        self.containers.own
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate
@@ -200,16 +145,9 @@ impl Field {
         }
         let minted = self.unanswered_minted(i64::MIN, i64::MAX);
         for counter in &minted {
-            self.release(*counter)?;
+            self.containers.release(*counter);
         }
-        let unkeyed = match self {
-            Self::Text(chars) => {
-                chars.disown(fresh)?;
-                Vec::new()
-            }
-            Self::Kinds(containers) => containers.rotate(fresh)?,
-        };
-        Ok((minted, unkeyed))
+        Ok((minted, self.containers.rotate(fresh)?))
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate; docs/spec/fields/log.yaml, Removed
@@ -295,16 +233,9 @@ impl Field {
             .unwrap_or(floor);
         let minted = self.unanswered_minted(through, last);
         for counter in &minted {
-            self.release(*counter)?;
+            self.containers.release(*counter);
         }
-        let unkeyed = match self {
-            Self::Text(chars) => {
-                chars.retake(through);
-                Vec::new()
-            }
-            Self::Kinds(containers) => containers.retake(through)?,
-        };
-        Ok((minted, unkeyed))
+        Ok((minted, self.containers.retake(through)?))
     }
 
     fn unanswered_minted(&self, from: i64, to: i64) -> Vec<i64> {
@@ -364,17 +295,6 @@ impl Field {
         refusal: &StorageError,
     ) -> Result<Vec<Unkeyed>, StorageError> {
         let mut unkeyed = Vec::with_capacity(counters.len());
-        if let Self::Text(chars) = self {
-            let first = counters
-                .iter()
-                .copied()
-                .filter(|counter| chars.records.get(counter).is_some())
-                .min();
-            if let Some(first) = first {
-                chars.freeze(first);
-            }
-        }
-        let text = matches!(self, Self::Text(_));
         let mut seen = FxHashSet::default();
         for &counter in counters {
             if !seen.insert(counter) {
@@ -384,18 +304,13 @@ impl Field {
                 continue;
             };
             let shown = self.image(counter)?;
-            if !text {
-                self.refuse(&[counter])?;
-            }
+            self.containers.refuse(counter);
             unkeyed.push(Unkeyed {
                 counter,
                 mutation,
                 shown,
                 refusal: again(refusal),
             });
-        }
-        if text {
-            self.refuse(counters)?;
         }
         Ok(unkeyed)
     }
@@ -411,34 +326,23 @@ impl Field {
 
     /// docs/spec/sync/reclaim.yaml, Owners
     pub fn write_as(&mut self, writer: Writer) -> Result<(), StorageError> {
-        match self {
-            Self::Text(chars) => chars.write_as(writer),
-            Self::Kinds(containers) => containers.write_as(writer),
-        }
+        self.containers.write_as(writer)
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
     pub fn named_as(&mut self, writer: Writer, index: u32) -> Result<(), StorageError> {
-        match self {
-            Self::Text(chars) => chars.named_as(writer, index),
-            Self::Kinds(containers) => containers.named_as(writer, index),
-        }
+        self.containers.named_as(writer, index)
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
     pub const fn whole(&mut self) {
-        if let Self::Kinds(containers) = self {
-            containers.whole();
-        }
+        self.containers.whole();
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
     #[must_use]
-    pub const fn owners(&self) -> &super::Owners {
-        match self {
-            Self::Text(chars) => &chars.owners,
-            Self::Kinds(containers) => &containers.owners,
-        }
+    pub fn owners(&self) -> &super::Owners {
+        &self.containers.owners
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
@@ -465,50 +369,35 @@ impl Field {
         {
             return;
         }
-        match self {
-            Self::Text(chars) => chars.unlist(writer),
-            Self::Kinds(containers) => containers.unlist(writer),
-        }
+        self.containers.unlist(writer);
     }
 
     /// docs/spec/fields/log.yaml, Raw
     #[must_use]
     pub fn raw(&self) -> Option<&Value> {
-        match self {
-            Self::Text(chars) => chars.raw.as_deref(),
-            Self::Kinds(containers) => containers.raw.as_deref(),
-        }
+        self.containers.raw.as_deref()
     }
 
     /// docs/spec/fields/log.yaml, Raw
     pub fn raw_as(&mut self, raw: Option<Box<Value>>) {
-        match self {
-            Self::Text(chars) => chars.raw_as(raw),
-            Self::Kinds(containers) => containers.raw_as(raw),
-        }
+        self.containers.raw_as(raw);
     }
 
     /// docs/spec/fields/log.yaml, Removed
     #[must_use]
     pub fn empty(&self) -> Value {
-        match self {
-            Self::Text(_) => Value::String(String::new()),
-            Self::Kinds(containers) => containers.kind.empty().unwrap_or(Value::Null),
-        }
+        self.containers.kind.empty().unwrap_or(Value::Null)
     }
 
     /// docs/spec/fields/log.yaml, Removed
     #[must_use]
     pub fn keyed(&self) -> Option<bool> {
-        match self {
-            Self::Text(chars) => chars.presence(),
-            Self::Kinds(containers) => containers
-                .records
-                .values()
-                .next_back()
-                .filter(|record| !record.stage.answered())
-                .map(|record| record.emptied != Emptied::Removed),
-        }
+        self.containers
+            .records
+            .values()
+            .next_back()
+            .filter(|record| !record.stage.answered())
+            .map(|record| record.emptied != Emptied::Removed)
     }
 
     /// docs/spec/fields/log.yaml, Removed
@@ -520,71 +409,42 @@ impl Field {
     /// docs/spec/fields/log.yaml, Removed
     #[must_use]
     pub fn began(&self) -> Option<bool> {
-        match self {
-            Self::Text(chars) => chars
-                .records
-                .values()
-                .next_back()
-                .filter(|record| !record.stage.answered())
-                .map(|record| record.began),
-            Self::Kinds(containers) => containers
-                .records
-                .values()
-                .next_back()
-                .into_iter()
-                .chain(containers.foreign.values())
-                .find(|record| !record.stage.answered())
-                .map(|record| record.began),
-        }
+        let containers = &self.containers;
+        containers
+            .records
+            .values()
+            .next_back()
+            .into_iter()
+            .chain(containers.foreign.values())
+            .find(|record| !record.stage.answered())
+            .map(|record| record.began)
     }
 
     /// docs/spec/fields/log.yaml, Removed; docs/spec/sync/peers.yaml, Placed
     pub fn begun(&mut self, dot: Dot, began: bool) {
-        if let Self::Kinds(containers) = self
-            && let Some(record) = containers.foreign.get_mut(&dot)
-        {
+        if let Some(record) = self.containers.foreign.get_mut(&dot) {
             record.began = began;
         }
     }
 
     /// docs/spec/sync/peers.yaml, Placed, Dropped
     fn unreleased(&self) -> bool {
-        match self {
-            Self::Text(_) => false,
-            Self::Kinds(containers) => containers
-                .foreign
-                .values()
-                .any(|record| !record.stage.answered()),
-        }
+        self.containers
+            .foreign
+            .values()
+            .any(|record| !record.stage.answered())
     }
 
     /// docs/spec/fields/log.yaml, Removed
     pub fn answered(&mut self, counter: i64) {
-        match self {
-            Self::Text(chars) => {
-                if let Some(record) = chars.records.get_mut(&counter) {
-                    record.stage.settle(Answer::Answered);
-                }
-            }
-            Self::Kinds(containers) => {
-                if let Some(record) = containers.records.get_mut(counter) {
-                    record.stage.settle(Answer::Answered);
-                }
-            }
+        if let Some(record) = self.containers.records.get_mut(counter) {
+            record.stage.settle(Answer::Answered);
         }
     }
 
     /// docs/spec/fields/log.yaml, Prepared
     pub fn retracted(&mut self, counter: i64) {
-        match self {
-            Self::Text(chars) => {
-                if let Some(record) = chars.records.get_mut(&counter) {
-                    record.stage.settle(Answer::Retracted);
-                    chars.unsaved.record(counter);
-                }
-            }
-            Self::Kinds(containers) => containers.retracted(counter),
-        }
+        self.containers.retracted(counter);
     }
 
     /// docs/spec/fields/log.yaml, Raw, Removed
@@ -592,10 +452,7 @@ impl Field {
         if let Some(raw) = self.raw() {
             return Ok(raw.clone());
         }
-        let value = match self {
-            Self::Text(chars) => chars.read(),
-            Self::Kinds(containers) => containers.read()?,
-        };
+        let value = self.containers.read()?;
         Ok(self.shown(value, self.keyed()))
     }
 
@@ -607,10 +464,7 @@ impl Field {
         if let Some(raw) = self.raw() {
             return Ok(raw.clone());
         }
-        let value = match self {
-            Self::Text(chars) => Value::String(chars.base(at, 0)),
-            Self::Kinds(containers) => containers.based(at, 0)?,
-        };
+        let value = self.containers.based(at, 0)?;
         Ok(self.shown(value, self.keyed()))
     }
 
@@ -646,12 +500,10 @@ impl Field {
             _ => {
                 let mut view = self.view(at)?;
                 local(&mut view)?;
-                if matches!(self, Self::Kinds(_)) {
-                    *rendering = (!self.holding()).then(|| Rendition {
-                        stamp,
-                        value: view.clone(),
-                    });
-                }
+                *rendering = (!self.holding()).then(|| Rendition {
+                    stamp,
+                    value: view.clone(),
+                });
                 view
             }
         };
@@ -673,95 +525,57 @@ impl Field {
 
     /// docs/spec/fields/held.yaml, Moved
     pub fn moved(&mut self, since: u64) -> Result<bool, StorageError> {
-        match self {
-            Self::Text(chars) => Ok(chars.view.moved()),
-            Self::Kinds(containers) => Ok(containers.moved()? || containers.sequence != since),
-        }
+        self.containers.moved(since)
     }
 
     /// docs/spec/storage/durability.md, Cached
     pub fn stale(&self) {
-        match self {
-            Self::Text(chars) => chars.view.stale(),
-            Self::Kinds(containers) => containers.stale(),
-        }
+        self.containers.stale();
     }
 
     #[must_use]
     pub fn pending(&self) -> bool {
-        match self {
-            Self::Text(chars) => !chars.records.is_empty(),
-            Self::Kinds(containers) => !containers.records.is_empty(),
-        }
+        !self.containers.records.is_empty()
     }
 
     #[must_use]
     pub fn holding(&self) -> bool {
-        self.pending()
-            || match self {
-                Self::Text(_) => false,
-                Self::Kinds(containers) => !containers.foreign.is_empty(),
-            }
+        self.pending() || !self.containers.foreign.is_empty()
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait
     #[must_use]
     pub const fn counter(&self) -> i64 {
-        match self {
-            Self::Text(chars) => chars.counter,
-            Self::Kinds(containers) => containers.counter,
-        }
+        self.containers.counter
     }
 
     /// docs/spec/sync/reclaim.yaml, Ahead
     pub fn copied(&mut self, folded: i64, index: Option<u32>) {
-        match self {
-            Self::Text(chars) => chars.counter = chars.counter.max(folded),
-            Self::Kinds(containers) => containers.copied(folded, index),
-        }
+        self.containers.copied(folded, index);
     }
 
     /// docs/spec/sync/reclaim.yaml, Ahead
     #[must_use]
     pub const fn copy(&self) -> Option<u32> {
-        match self {
-            Self::Text(_) => None,
-            Self::Kinds(containers) => containers.copied,
-        }
+        self.containers.copied
     }
 
-    pub fn recorded(&self) -> Box<dyn Iterator<Item = Recorded<'_>> + '_> {
+    pub fn recorded(&self) -> impl Iterator<Item = Recorded<'_>> + '_ {
         self.recorded_from(i64::MIN)
     }
 
-    pub fn recorded_from(&self, from: i64) -> Box<dyn Iterator<Item = Recorded<'_>> + '_> {
-        match self {
-            Self::Text(chars) => {
-                Box::new(
-                    chars
-                        .records
-                        .range(from..)
-                        .map(|(counter, record)| Recorded {
-                            counter,
-                            mutation: record.mutation(),
-                            stage: record.stage,
-                            writer: record.writer(),
-                            pair: record.pair(),
-                            emptied: record.emptied != Emptied::No,
-                        }),
-                )
-            }
-            Self::Kinds(containers) => Box::new(containers.records.range(from..).map(
-                |(_, record)| Recorded {
-                    counter: record.counter,
-                    mutation: &record.mutation,
-                    stage: record.stage,
-                    writer: record.writer,
-                    pair: record.pair,
-                    emptied: record.emptied != Emptied::No,
-                },
-            )),
-        }
+    pub fn recorded_from(&self, from: i64) -> impl Iterator<Item = Recorded<'_>> + '_ {
+        self.containers
+            .records
+            .range(from..)
+            .map(|(_, record)| Recorded {
+                counter: record.counter,
+                mutation: &record.mutation,
+                stage: record.stage,
+                writer: record.writer,
+                pair: record.pair,
+                emptied: record.emptied != Emptied::No,
+            })
     }
 
     #[must_use]
@@ -774,36 +588,22 @@ impl Field {
     /// docs/spec/fields/kinds.yaml, Commands
     #[must_use]
     pub fn commands(&self, counter: i64) -> usize {
-        match self {
-            Self::Text(chars) => chars
-                .records
-                .get(&counter)
-                .map_or_default(|record| record.inserts().len() + record.deletes().len()),
-            Self::Kinds(containers) => containers
-                .records
-                .get(&counter)
-                .map_or_default(|record| record.edits.iter().map(|edited| edited.ops.len()).sum()),
-        }
+        self.containers
+            .records
+            .get(&counter)
+            .map_or_default(|record| record.edits.iter().map(|edited| edited.ops.len()).sum())
     }
 
     /// docs/spec/fields/base.yaml, Device
     #[must_use]
     pub fn window(&self, version: u64, client: u32) -> usize {
-        match self {
-            Self::Text(chars) => chars.window(version, client),
-            Self::Kinds(containers) => containers.window(version, client),
-        }
+        self.containers.window(version, client)
     }
 
     /// docs/spec/storage/fields/cost.md, Rendered
     #[must_use]
     pub fn writes_view(&self, written: &Value, version: u64) -> bool {
-        match (self, written) {
-            (Self::Text(chars), Value::String(text)) => {
-                !text.is_empty() && chars.raw.is_none() && chars.sees_view(version, 0)
-            }
-            _ => false,
-        }
+        self.containers.writes_view(written, version)
     }
 
     /// docs/spec/fields/log.yaml, Removed; docs/spec/fields/base.yaml, Declared
@@ -827,112 +627,57 @@ impl Field {
             Some(began) => began,
             None => !row()?,
         };
-        let made = match self {
-            Self::Text(chars) => chars.write(written, version, client, mutation)?,
-            Self::Kinds(containers) => containers.write(written, version, client, mutation)?,
-        };
+        let made = self.containers.write(written, version, client, mutation)?;
         let moved = match spare {
             Some(mutation) if made.is_none() => {
                 (argued || removed == self.keyed().map_or_else(&mut *row, Ok)?).then_some(mutation)
             }
             _ => None,
         };
-        let counter = match self {
-            Self::Text(chars) => match (made, moved) {
-                (Some(counter), _) => Some(counter),
-                (None, Some(mutation)) => {
-                    let (counter, record) = chars.commit(client, mutation);
-                    chars.records.push(counter, record)?;
-                    Some(counter)
-                }
-                (None, None) => None,
-            },
-            Self::Kinds(containers) => match (made, moved) {
-                (Some(counter), _) => Some(counter),
-                (None, Some(mutation)) => Some(containers.commit(Vec::new(), client, mutation)?),
-                (None, None) => None,
-            },
+        let counter = match (made, moved) {
+            (Some(counter), _) => Some(counter),
+            (None, Some(mutation)) => Some(self.containers.commit(Vec::new(), client, mutation)?),
+            (None, None) => None,
         };
-        if let Some(counter) = counter {
-            match self {
-                Self::Text(chars) => {
-                    if let Some(record) = chars.records.get_mut(&counter) {
-                        (record.emptied, record.began) = (emptied, began);
-                    }
-                }
-                Self::Kinds(containers) => {
-                    if let Some(record) = containers.records.get_mut(counter) {
-                        (record.emptied, record.began) = (emptied, began);
-                    }
-                }
-            }
+        if let Some(record) = counter.and_then(|counter| self.containers.records.get_mut(counter)) {
+            (record.emptied, record.began) = (emptied, began);
         }
         Ok(counter)
     }
 
     pub fn named(&self, written: &Value, doc: &Value) -> Result<Option<Value>, StorageError> {
-        match self {
-            Self::Text(_) => Ok(None),
-            Self::Kinds(containers) => containers.named(written, doc),
-        }
+        self.containers.named(written, doc)
     }
 
     /// docs/spec/mutations/scheduler.yaml, Unreplicated
     pub fn fold(&mut self, counter: i64) -> Result<(), StorageError> {
-        match self {
-            Self::Text(chars) => chars.fold(counter),
-            Self::Kinds(containers) => containers.fold(counter),
-        }
+        self.containers.fold(counter)
     }
 
     /// docs/spec/sync/peers.yaml, Left
-    pub fn forget(&mut self, dot: Dot) -> Result<(), StorageError> {
-        match self {
-            Self::Text(chars) => match dot.owned() {
-                Some(counter) => chars.forget(counter),
-                None => Ok(()),
-            },
-            Self::Kinds(containers) => {
-                containers.forget(dot);
-                Ok(())
-            }
-        }
+    pub fn forget(&mut self, dot: Dot) {
+        self.containers.forget(dot);
     }
 
     /// docs/spec/mutations/revisions.yaml, Archive
-    pub fn refuse(&mut self, counters: &[i64]) -> Result<(), StorageError> {
-        match self {
-            Self::Text(chars) => chars.refuse(counters),
-            Self::Kinds(containers) => {
-                for counter in counters {
-                    containers.refuse(*counter);
-                }
-                Ok(())
-            }
+    pub fn refuse(&mut self, counters: &[i64]) {
+        for counter in counters {
+            self.containers.refuse(*counter);
         }
     }
 
     /// docs/spec/mutations/revisions.yaml, Shown
     pub(crate) fn images(&mut self, counters: &[i64]) -> Result<Vec<Value>, StorageError> {
-        if self.raw().is_none() {
-            match self {
-                Self::Text(chars) => {
-                    if let Some(&first) = counters.first() {
-                        chars.freeze(first);
-                    }
-                }
-                Self::Kinds(containers) => {
-                    let images = containers.images(counters)?.into_iter().zip(counters);
-                    return Ok(images
-                        .map(|(value, &counter)| self.imaged(value, counter))
-                        .collect());
-                }
-            }
+        if self.raw().is_some() {
+            return counters
+                .iter()
+                .map(|&counter| self.image(counter))
+                .collect();
         }
-        counters
-            .iter()
-            .map(|&counter| self.image(counter))
-            .collect()
+        let images = self.containers.images(counters)?.into_iter().zip(counters);
+        Ok(images
+            .map(|(value, &counter)| self.imaged(value, counter))
+            .collect())
     }
 
     /// docs/spec/mutations/revisions.yaml, Shown
@@ -941,79 +686,35 @@ impl Field {
         if let Some(raw) = self.raw() {
             return Ok(raw.clone());
         }
-        let value = match self {
-            Self::Text(chars) => Value::String(chars.image(counter)),
-            Self::Kinds(containers) => containers.image(counter)?,
-        };
+        let value = self.containers.image(counter)?;
         Ok(self.imaged(value, counter))
     }
 
     fn imaged(&self, value: Value, counter: i64) -> Value {
-        let keyed = self.record_removed(counter).map(|removed| !removed);
+        let keyed = self
+            .containers
+            .records
+            .get(&counter)
+            .map(|record| record.emptied != Emptied::Removed);
         self.shown(value, keyed)
     }
 
-    fn record_removed(&self, counter: i64) -> Option<bool> {
-        match self {
-            Self::Text(chars) => chars
-                .records
-                .get(&counter)
-                .map(|record| record.emptied == Emptied::Removed),
-            Self::Kinds(containers) => containers
-                .records
-                .get(&counter)
-                .map(|record| record.emptied == Emptied::Removed),
-        }
-    }
-
     /// docs/spec/fields/held.yaml, Minted
-    pub fn mint(
-        &mut self,
-        from: i64,
-        limit: usize,
-        writer: Writer,
-        pair: Pair,
-    ) -> Result<Vec<i64>, StorageError> {
+    pub fn mint(&mut self, from: i64, limit: usize, writer: Writer, pair: Pair) -> Vec<i64> {
         #[cfg(feature = "counters")]
         let _phase = crate::Phase::enter("held mint");
-        let minted = match self {
-            Self::Text(chars) => chars.mint(from, limit, Some(writer))?.minted,
-            Self::Kinds(containers) => containers.mint(from, limit),
-        };
-        match self {
-            Self::Text(chars) => {
-                for counter in &minted {
-                    if let Some(record) = chars.records.get_mut(counter) {
-                        let carried = record.carried();
-                        carried.writer = Some(writer);
-                        carried.pair = carried.pair.minted(pair);
-                    }
-                }
-            }
-            Self::Kinds(containers) => containers.stamp(&minted, writer, pair),
-        }
-        Ok(minted)
+        let minted = self.containers.mint(from, limit);
+        self.containers.stamp(&minted, writer, pair);
+        minted
     }
 
     /// docs/spec/mutations/revisions.yaml, Patch
     pub fn frame(&mut self, after: i64, framed: Pair) -> i64 {
         let mut last = after;
-        match self {
-            Self::Text(chars) => {
-                for (counter, record) in chars.records.range_mut(after.saturating_add(1)..) {
-                    last = counter;
-                    if record.stage.phase() == Phase::Local {
-                        record.carried().pair = framed;
-                    }
-                }
-            }
-            Self::Kinds(containers) => {
-                for (counter, record) in containers.records.range_mut(after.saturating_add(1)..) {
-                    last = *counter;
-                    if record.stage.phase() == Phase::Local {
-                        record.pair = framed;
-                    }
-                }
+        for (counter, record) in self.containers.records.range_mut(after.saturating_add(1)..) {
+            last = *counter;
+            if record.stage.phase() == Phase::Local {
+                record.pair = framed;
             }
         }
         last
@@ -1021,168 +722,87 @@ impl Field {
 
     #[must_use]
     pub fn rows(&self, counter: i64) -> Option<Vec<Edited>> {
-        match self {
-            Self::Text(chars) => chars
-                .records
-                .get(&counter)
-                .filter(|record| record.stage.phase() != Phase::Local)
-                .map(|record| {
-                    vec![Edited {
-                        address: Vec::new(),
-                        ops: record.row().to_vec(),
-                    }]
-                }),
-            Self::Kinds(containers) => containers
-                .records
-                .get(&counter)
-                .filter(|record| record.stage.phase() != Phase::Local)
-                .map(|record| record.edits.clone()),
-        }
+        self.containers
+            .records
+            .get(&counter)
+            .filter(|record| record.stage.phase() != Phase::Local)
+            .map(|record| record.edits.clone())
     }
 
     /// docs/spec/fields/log.yaml, Issued
-    pub fn sent(&mut self, counter: i64, through: i64) {
-        match self {
-            Self::Text(chars) => {
-                if let Some(record) = chars.records.get_mut(&counter)
-                    && record.stage.phase() == Phase::Minted
-                {
-                    record.stage.send();
-                    if let Some(pushed) = record.carried_mut() {
-                        pushed.through = through;
-                    }
-                }
-            }
-            Self::Kinds(containers) => {
-                if let Some(record) = containers.records.get_mut(counter)
-                    && record.stage.phase() == Phase::Minted
-                {
-                    record.stage.send();
-                }
-            }
-        }
+    pub fn sent(&mut self, counter: i64) {
+        self.containers.sent(counter);
     }
 
     /// docs/spec/fields/held.yaml, Reissued
     pub fn keep(&mut self, counter: i64) {
-        match self {
-            Self::Text(chars) => chars.keep(counter),
-            Self::Kinds(containers) => containers.keep(counter),
-        }
+        self.containers.keep(counter);
     }
 
     /// docs/spec/mutations/admission.yaml, Reminted
     pub fn reminted(&mut self, counter: i64, rows: Vec<Edited>) -> Result<(), StorageError> {
-        match self {
-            Self::Text(chars) => chars.reminted(counter, &rows),
-            Self::Kinds(containers) => containers.reminted(counter, rows),
-        }
+        self.containers.reminted(counter, rows)
     }
 
     /// docs/spec/fields/held.yaml, Released
-    pub fn release(&mut self, counter: i64) -> Result<(), StorageError> {
-        match self {
-            Self::Text(chars) => chars.release(counter),
-            Self::Kinds(containers) => {
-                containers.release(counter);
-                Ok(())
-            }
-        }
+    pub fn release(&mut self, counter: i64) {
+        self.containers.release(counter);
     }
 
     /// docs/spec/fields/held.yaml, Floored
     #[must_use]
     pub fn trailing(&self) -> usize {
-        match self {
-            Self::Text(chars) => chars.trailing(),
-            Self::Kinds(containers) => containers.trailing(),
-        }
+        self.containers.trailing()
     }
 
     /// docs/spec/fields/base.yaml, Restart, Trailed
     #[must_use]
     pub const fn stands(&self) -> Shows {
-        match self {
-            Self::Text(chars) => chars.stands,
-            Self::Kinds(containers) => containers.stands(),
-        }
+        self.containers.stands()
     }
 
     /// docs/spec/fields/base.yaml, Restart
     #[must_use]
     pub const fn opened(&self) -> u64 {
-        match self {
-            Self::Text(chars) => chars.opened,
-            Self::Kinds(containers) => containers.opened(),
-        }
+        self.containers.opened()
     }
 
     /// docs/spec/fields/base.yaml, Restart
     #[must_use]
     pub const fn carried(&self, since: u64) -> bool {
-        since
-            < match self {
-                Self::Text(chars) => chars.carried,
-                Self::Kinds(containers) => containers.carried(),
-            }
+        since < self.containers.carried()
     }
 
     /// docs/spec/fields/base.yaml, Restart
     #[must_use]
     pub const fn rekeyed_past(&self, version: u64) -> bool {
-        match self {
-            Self::Text(_) => false,
-            Self::Kinds(containers) => containers.rekeyed_past(version),
-        }
+        self.containers.rekeyed_past(version)
     }
 
     /// docs/spec/fields/base.yaml, Restart
     pub fn landed_at(&mut self, token: u64) {
-        match self {
-            Self::Text(chars) => chars.token = token,
-            Self::Kinds(containers) => containers.landed_at(token),
-        }
+        self.containers.landed_at(token);
     }
 
     /// docs/spec/fields/base.yaml, Restart
-    pub fn show(&mut self, stands: Shows) -> Result<(), StorageError> {
-        match self {
-            Self::Text(chars) => chars.show(stands),
-            Self::Kinds(containers) => {
-                containers.show(stands);
-                Ok(())
-            }
-        }
+    pub fn show(&mut self, stands: Shows) {
+        self.containers.show(stands);
     }
 
     /// docs/spec/fields/held.yaml, Floored
-    pub fn ack(&mut self, client: u32, sequence: u64) -> Result<(), StorageError> {
-        match self {
-            Self::Text(chars) => chars.ack(client, sequence),
-            Self::Kinds(containers) => {
-                containers.ack(client, sequence);
-                Ok(())
-            }
-        }
+    pub fn ack(&mut self, client: u32, sequence: u64) {
+        self.containers.ack(client, sequence);
     }
 
     /// docs/spec/fields/held.yaml, Floored
-    pub fn leave(&mut self, client: u32) -> Result<(), StorageError> {
-        match self {
-            Self::Text(chars) => chars.leave(client),
-            Self::Kinds(containers) => {
-                containers.leave(client);
-                Ok(())
-            }
-        }
+    pub fn leave(&mut self, client: u32) {
+        self.containers.leave(client);
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
     pub fn framed(&mut self, counter: i64) -> Result<Option<Vec<u8>>, StorageError> {
-        match self {
-            Self::Text(_) => Ok(None),
-            Self::Kinds(containers) => containers.framed(counter),
-        }
+        self.roomed()
+            .map_or(Ok(None), |containers| containers.framed(counter))
     }
 
     /// docs/spec/sync/peers.yaml, Enrolled
@@ -1193,36 +813,28 @@ impl Field {
         room: crate::held::Roomed,
         framed: (&[u8], Option<u32>),
     ) -> Result<Option<Dot>, StorageError> {
-        let Self::Kinds(containers) = self else {
-            return Ok(None);
-        };
-        containers.place_room(writer, counter, room, framed)
+        self.roomed().map_or(Ok(None), |containers| {
+            containers.place_room(writer, counter, room, framed)
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Placed
     pub fn fed(&mut self, writer: Writer, counter: i64) -> bool {
-        match self {
-            Self::Text(_) => false,
-            Self::Kinds(containers) => containers.fed(writer, counter),
-        }
+        self.containers.fed(writer, counter)
     }
 
     /// docs/spec/sync/peers.yaml, Enrolled
     #[must_use]
     pub fn room_dot(&self, writer: Writer, counter: i64) -> Option<Dot> {
-        match self {
-            Self::Text(_) => None,
-            Self::Kinds(containers) => containers.roomed(writer, counter),
-        }
+        self.containers.roomed(writer, counter)
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
     #[must_use]
     pub fn dictionary_of(&self, counter: i64) -> Option<u32> {
-        match self {
-            Self::Text(_) => None,
-            Self::Kinds(containers) => containers.dictionary_of(counter),
-        }
+        self.containers
+            .dictionary_of(counter)
+            .filter(|_| !matches!(self.containers.kind, Kind::Text))
     }
 
     /// docs/spec/sync/peers.yaml, Folded
@@ -1231,84 +843,55 @@ impl Field {
         counters: &[i64],
         room: crate::held::Roomed,
     ) -> Result<(), StorageError> {
-        match self {
-            Self::Kinds(containers) => containers.room_ranked(counters, room),
-            Self::Text(_) => Ok(()),
-        }
+        self.roomed()
+            .map_or(Ok(()), |containers| containers.room_ranked(counters, room))
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
     pub fn index(&mut self, place: u32, writer: Writer, index: u32) -> Result<(), StorageError> {
-        match self {
-            Self::Kinds(containers) => containers.index(place, writer.tie(), index),
-            Self::Text(_) => Ok(()),
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Indexed
-    #[must_use]
-    pub fn indexed(&self, place: u32, writer: Writer) -> bool {
-        match self {
-            Self::Text(_) => true,
-            Self::Kinds(containers) => containers.indexed(place, writer.tie()),
-        }
+        self.containers.index(place, writer.tie(), index)
     }
 
     /// docs/spec/sync/peers.yaml, Placed
     #[must_use]
     pub fn placed(&self) -> Vec<(Dot, Writer)> {
-        match self {
-            Self::Text(_) => Vec::new(),
-            Self::Kinds(containers) => {
-                let mut placed: Vec<_> = containers
-                    .foreign
-                    .iter()
-                    .filter_map(|(dot, record)| Some((*dot, record.writer?)))
-                    .collect();
-                placed.sort_unstable_by_key(|(dot, _)| *dot);
-                placed
-            }
-        }
+        let mut placed: Vec<_> = self
+            .containers
+            .foreign
+            .iter()
+            .filter_map(|(dot, record)| Some((*dot, record.writer?)))
+            .collect();
+        placed.sort_unstable_by_key(|(dot, _)| *dot);
+        placed
     }
 
     /// docs/spec/sync/peers.yaml, Dropped
     #[must_use]
     pub fn decided(&self) -> Vec<Dot> {
-        match self {
-            Self::Text(_) => Vec::new(),
-            Self::Kinds(containers) => containers
-                .foreign
-                .iter()
-                .filter(|(_, record)| record.stage.answered())
-                .map(|(dot, _)| *dot)
-                .collect(),
-        }
+        self.containers
+            .foreign
+            .iter()
+            .filter(|(_, record)| record.stage.answered())
+            .map(|(dot, _)| *dot)
+            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Dropped
     pub fn landed_room(&mut self, dot: Dot) {
-        if let Self::Kinds(containers) = self {
-            containers.landed_room(dot);
-        }
+        self.containers.landed_room(dot);
     }
 
     /// docs/spec/fields/held.yaml, Flushed
     #[must_use]
     pub fn flushed(&self) -> bool {
-        match self {
-            Self::Text(chars) => chars.flushed(),
-            Self::Kinds(containers) => containers.flushed(),
-        }
+        self.containers.flushed()
     }
 
     /// docs/spec/fields/held.yaml, Flushed
     pub fn flush(&mut self) -> Result<Flush, StorageError> {
         #[cfg(feature = "counters")]
         let _phase = crate::Phase::enter("held flush");
-        match self {
-            Self::Text(chars) => chars.flush(),
-            Self::Kinds(containers) => containers.flush(),
-        }
+        self.containers.flush()
     }
 }
 

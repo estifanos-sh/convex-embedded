@@ -28,7 +28,7 @@ use remote::held::{
 };
 use sequence::Writer;
 use sequence::chunk::op::Landed;
-use storage::held::{Answered, Doc, Field, Mutation, Phase, Remnant, Tip};
+use storage::held::{Field, Mutation, Phase};
 use storage::{EmbeddedStore, FieldAt, StorageError, StoreSchema};
 use value::Value;
 
@@ -219,8 +219,6 @@ struct Device {
     /// and the opens so far, each drawing its entropy from its own seed.
     replica: [u8; 16],
     opens: u8,
-    /// The landing spans its store kept at its last open, which the open placed again.
-    kept: u64,
     /// The records the deployment's folds took by its last landing.
     landed: u64,
     db: String,
@@ -412,7 +410,6 @@ impl Device {
             indexes: vec![(writer, index)],
             replica,
             opens: 0,
-            kept: 0,
             landed: 0,
             store: Some(store),
             db,
@@ -499,10 +496,8 @@ impl Device {
     /// The containers its field's seeded re-keys mapped so far, which a landing that re-keys
     /// moves.
     fn rekeyed(&mut self) -> u64 {
-        match self.field() {
-            Ok(Field::Kinds(held)) => held.folds.aligned,
-            _ => 0,
-        }
+        self.field()
+            .map_or(0, |field| field.containers().folds.aligned)
     }
 
     /// Whether the field's seed is of another value than the one of digest `first` the field was
@@ -635,14 +630,6 @@ impl Device {
             .read(at())
             .map_err(held)?
             .ok_or("no held field stored")?;
-        self.kept = 0;
-        let text = !Tip::decode(&stored.head).map_err(held)?.containers;
-        for (_, doc, _, bytes) in &stored.docs {
-            if text && *doc == Doc::Landed {
-                let landing = Remnant::decode(bytes).map_err(|refusal| refusal.to_string())?;
-                self.kept += (landing.placed.len() + landing.removed.len()) as u64;
-            }
-        }
         let mut field = Field::open(kind, &stored).map_err(held)?;
         field.write_as(self.writer).map_err(held)?;
         let mut resumed = Vec::new();
@@ -954,8 +941,8 @@ impl<'a> System<'a> {
     /// Each device's re-key work since the last step, taken from its field.
     fn count(&mut self) {
         for device in &mut self.devices {
-            if let Ok(Field::Kinds(held)) = device.field() {
-                let folds = &mut held.folds;
+            if let Ok(field) = device.field() {
+                let folds = &mut field.containers_mut().folds;
                 self.aligned.add(Aligned {
                     texts: std::mem::take(&mut folds.aligned),
                     keyed: std::mem::take(&mut folds.keyed),
@@ -1133,7 +1120,7 @@ impl<'a> System<'a> {
         let dropped: Out<()> = (|| {
             let field = device.field()?;
             for dot in &dots {
-                field.forget(*dot).map_err(held)?;
+                field.forget(*dot);
             }
             device.persist()
         })();
@@ -1407,7 +1394,6 @@ impl<'a> System<'a> {
             indexes: source.indexes.clone(),
             replica: source.replica,
             opens: source.opens,
-            kept: source.kept,
             landed: source.landed,
             db: into,
             store: None,
@@ -2140,7 +2126,7 @@ impl<'a> System<'a> {
         let reopened = self.reopened(d, &kind, close)?;
         probe.add(None);
         let device = self.device(d)?;
-        self.carried = device.unsettled() + device.kept;
+        self.carried = device.unsettled();
         if let Some(lost) = self.guard(reopened)? {
             return Err(self.fail(
                 "lost",
@@ -2506,7 +2492,6 @@ fn retired() -> bool {
         && reversed()
         && text()
         && texts()
-        && ties()
         && cursor()
         && flushes()
         && spents()
@@ -2754,9 +2739,7 @@ fn spent_flushed(n: u64) -> Out<u64> {
         field.named_as(*writer, index).map_err(held)?;
     }
     for (_, counter) in retired {
-        field
-            .forget(storage::held::Dot::own(*counter))
-            .map_err(held)?;
+        field.forget(storage::held::Dot::own(*counter));
     }
     let parent = std::env::temp_dir().join("device-harness");
     std::fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
@@ -2897,9 +2880,7 @@ fn unasked() -> Out<usize> {
         return Err("not three records".to_owned());
     };
     let waiting = *waiting;
-    field
-        .forget(storage::held::Dot::own(*first))
-        .map_err(held)?;
+    field.forget(storage::held::Dot::own(*first));
     let a = Writer::replica("twin cursor a");
     if field.owners().unnamed_writers().collect::<Vec<_>>() != [a, Writer::replica("twin cursor b")]
     {
@@ -3736,33 +3717,14 @@ fn named_in(n: u64) -> Out<u64> {
     }
     let counters: Vec<i64> = field.recorded().map(|record| record.counter).collect();
     for counter in counters {
-        field
-            .forget(storage::held::Dot::own(counter))
-            .map_err(held)?;
+        field.forget(storage::held::Dot::own(counter));
     }
     if field.owners().unnamed_writers().count() != 1 {
         return Err("not one retired writer unnamed".to_owned());
     }
-    let records = [Landed {
-        writer: Writer::replica("twin named 0"),
-        index: 1,
-        counter: 1,
-        edits: Vec::new(),
-        rank: None,
-    }];
-    let Field::Text(chars) = &mut field else {
-        return Err("a text seeded another kind".to_owned());
-    };
     let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
-    chars
-        .followed(
-            &[Answered {
-                records: &records,
-                entries: &[],
-                version: 1,
-            }],
-            None,
-        )
+    field
+        .named_as(Writer::replica("twin named 0"), 1)
         .map_err(held)?;
     let read = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
     if field.owners().unnamed_writers().count() != 0 {
@@ -3802,53 +3764,6 @@ fn texts() -> bool {
     held
 }
 
-/// The retired writers `n` laid chunks naming none of them read beside `n` unnamed retired writers:
-/// a laying looks up only the ties its chunks name (docs/spec/sync/reclaim.yaml, Owners;
-/// docs/spec/principles.yaml, Cost).
-fn ties() -> bool {
-    let mut read = Vec::new();
-    for n in [100_u64, 1000] {
-        match laid_beside(n) {
-            Ok(count) => {
-                println!(
-                    "retired ties: n {n}: {count} retired writers read laying {n} chunks naming none of {n} unnamed retired writers"
-                );
-                read.push(count / n);
-            }
-            Err(error) => {
-                println!("retired ties: RED n {n}: {error}");
-                return false;
-            }
-        }
-    }
-    let [small, large] = read.as_slice() else {
-        return false;
-    };
-    let held = *large <= 2 * small.max(&1);
-    if !held {
-        println!(
-            "retired ties: RED one laying's retired writers read grew more than 2x as the unnamed writers grew from 100 to 1000"
-        );
-    }
-    held
-}
-
-fn laid_beside(n: u64) -> Out<u64> {
-    let mut field = unnamed_field(n)?;
-    let Field::Text(chars) = &mut field else {
-        return Err("a text seeded another kind".to_owned());
-    };
-    let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
-    for _ in 0..n {
-        chars.name_ties(&[]).map_err(held)?;
-    }
-    let read = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
-    if field.owners().unnamed_writers().count() as u64 != n {
-        return Err("a retired writer was named".to_owned());
-    }
-    Ok(read)
-}
-
 /// A text field `n` retired unnamed writers typed one character each into, before a named one.
 fn unnamed_field(n: u64) -> Out<Field> {
     let mut field =
@@ -3885,29 +3800,10 @@ fn named_each(n: u64) -> Out<u64> {
     let unnamed: Vec<Writer> = (0..n)
         .map(|at| Writer::replica(&format!("twin unnamed {at}")))
         .collect();
-    let counters: Vec<i64> = field.recorded().map(|record| record.counter).collect();
-    let Field::Text(chars) = &mut field else {
-        return Err("a text seeded another kind".to_owned());
-    };
     let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
-    for (at, (writer, counter)) in unnamed.iter().zip(&counters).enumerate() {
-        let records = [Landed {
-            writer: *writer,
-            index: u32::try_from(at).map_err(|error| error.to_string())? + 10,
-            counter: *counter,
-            edits: Vec::new(),
-            rank: None,
-        }];
-        chars
-            .followed(
-                &[Answered {
-                    records: &records,
-                    entries: &[],
-                    version: 1,
-                }],
-                None,
-            )
-            .map_err(held)?;
+    for (at, writer) in unnamed.iter().enumerate() {
+        let index = u32::try_from(at).map_err(|error| error.to_string())? + 10;
+        field.named_as(*writer, index).map_err(held)?;
     }
     let read = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
     if field.owners().unnamed_writers().count() != 0 {
@@ -3972,9 +3868,7 @@ fn delivered_retired(n: u64) -> Out<u64> {
     let mut field = retired_field(n)?;
     let counters: Vec<i64> = field.recorded().map(|record| record.counter).collect();
     for counter in counters {
-        field
-            .forget(storage::held::Dot::own(counter))
-            .map_err(held)?;
+        field.forget(storage::held::Dot::own(counter));
     }
     if field.recorded().next().is_some() || field.owners().retired().len() as u64 != n {
         return Err("the retired writers' records stay queued, or their writers left".to_owned());
@@ -4050,20 +3944,14 @@ fn followed_retired(n: u64, (pairs, named): (u64, bool)) -> Out<u64> {
             })
         })
         .collect::<Out<Vec<Landed>>>()?;
-    let Field::Text(chars) = &mut field else {
-        return Err("a text seeded another kind".to_owned());
-    };
     let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
-    chars
-        .followed(
-            &[Answered {
-                records: &records,
-                entries: &[],
-                version: 1,
-            }],
-            None,
-        )
-        .map_err(held)?;
+    let retired: Vec<&Landed> = records
+        .iter()
+        .filter(|record| field.owners().retires(record.writer))
+        .collect();
+    for record in retired {
+        field.named_as(record.writer, record.index).map_err(held)?;
+    }
     let read = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
     let unnamed = field.owners().unnamed_writers().count() as u64;
     let left = if named { n - pairs } else { n };

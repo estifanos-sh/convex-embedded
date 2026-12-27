@@ -1,21 +1,25 @@
 //! docs/spec/fields/held.yaml, Flushed
 
 use crate::error::StorageError;
-use crate::held::Shows;
 use crate::held::flush::{
     Doc, Flush, Stored, Tip, addressed, laid, landing_number, mapped, relaid, retired, shape,
     shown_doc, shown_of, token_doc, token_of, unaddressed, unlaid, unmapped, unshape,
 };
 use crate::held::record::{Answer, Dot, Mutation};
 use crate::held::view::lost;
+use crate::held::{BOUND, Shows};
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::Content;
-use sequence::chunk::key::{Inc, Tie};
+use sequence::chunk::fold::{Content, Fold};
+use sequence::chunk::key::{El, Inc, Tie};
 use sequence::chunk::keyed::Slots;
+use sequence::chunk::map::Maps;
+use sequence::chunk::router::{Entry, Router};
+use sequence::chunk::text::{Seg, Text};
 use sequence::chunk::values::{Valued, Values};
 use sequence::{Kind, Writer};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use value::{Domain, Hasher, Hex, Reader, Refusal, Value};
 
 use super::folds::Cut;
@@ -49,22 +53,107 @@ impl Containers {
         next: &mut Inc,
     ) -> Result<Self, StorageError> {
         let mut seeded = Self::first(kind, next)?;
+        match (&seeded.kind, value) {
+            (Kind::Text, Value::String(text)) => seeded.born(text, next)?,
+            (Kind::Text, raw) => seeded.raw_as(Some(Box::new(raw.clone()))),
+            _ => seeded.adopted(value, adopter, next)?,
+        }
+        seeded.unsaved_shapes = seeded.containers.keys().copied().collect();
+        seeded.unsaved_directories = seeded.containers.keys().copied().collect();
+        Ok(seeded)
+    }
+
+    /// docs/spec/fields/merge.yaml, Born
+    fn born(&mut self, text: &str, next: &mut Inc) -> Result<(), StorageError> {
+        let inc = *next;
+        let segs = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![Seg::new(
+                Rc::from([El::inc(inc)].as_slice()),
+                0,
+                text.to_owned(),
+            )]
+        };
+        let chunk = Chunk::new(inc, Text::new(segs));
+        let chars = u32::try_from(chunk.text.chars()).map_err(|_| lost("length"))?;
+        let router = Router::new(vec![Entry {
+            inc,
+            version: 0,
+            chars,
+        }]);
+        let mut docs = Docs::default();
+        docs.chunks.insert(inc, chunk);
+        let maps = Maps::default();
+        let mut fold = Fold::new(Content::Text, router, &maps, &mut docs);
+        fold.chunk(inc).map_err(crate::fields::engine)?;
+        let folded = fold
+            .finish(&BOUND, next, 0)
+            .map_err(crate::fields::engine)?;
+        let head = &mut self
+            .containers
+            .get_mut(&0)
+            .ok_or_else(|| lost("container"))?
+            .head;
+        head.router = folded.router;
+        for chunk in folded
+            .chunks
+            .into_iter()
+            .filter(|chunk| head.router.holds(chunk.inc))
+        {
+            self.unsaved_docs.insert((0, Doc::Chunk, chunk.inc));
+            head.chunks.insert(chunk.inc, chunk);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/merge.yaml, Born
+    fn adopted(
+        &mut self,
+        value: &Value,
+        adopter: (Tie, u32),
+        next: &mut Inc,
+    ) -> Result<(), StorageError> {
         let mut counter = sequence::chunk::fold::APART;
-        let edits = match seeded.adopting(value, adopter, &mut counter) {
+        let edits = match self.adopting(value, adopter, &mut counter) {
             Ok(edits) => edits,
             Err(StorageError::InvalidArgument(_)) => {
-                seeded.raw_as(Some(Box::new(value.clone())));
+                self.raw_as(Some(Box::new(value.clone())));
                 Vec::new()
             }
             Err(error) => return Err(error),
         };
         if !edits.is_empty() {
-            seeded.headed(&Draft::new(0, Mutation::default(), 0, 0, edits), Some(next))?;
+            self.headed(&Draft::new(0, Mutation::default(), 0, 0, edits), Some(next))?;
         }
-        seeded.unsaved_shapes = seeded.containers.keys().copied().collect();
-        seeded.unsaved_directories = seeded.containers.keys().copied().collect();
-        seeded.seed = Seed::Own;
-        Ok(seeded)
+        self.seed = Seed::Own;
+        Ok(())
+    }
+
+    /// docs/spec/fields/merge.yaml, Floor; docs/spec/fields/log.yaml, Repointed
+    pub fn unmap(&mut self, floor: Option<Inc>) {
+        let (Some(floor), true) = (floor, self.records.is_empty()) else {
+            return;
+        };
+        for (at, held) in &mut self.containers {
+            let docs = &mut held.head;
+            let unheld: Vec<Inc> = docs
+                .maps
+                .below(floor)
+                .into_iter()
+                .filter(|inc| {
+                    !docs.router.holds(*inc)
+                        || docs
+                            .chunks
+                            .get(inc)
+                            .is_none_or(|chunk| chunk.text.chars() == 0)
+                })
+                .collect();
+            for inc in unheld {
+                docs.maps.remove(inc);
+                self.unsaved_docs.insert((*at, Doc::Map, inc));
+            }
+        }
     }
 
     /// docs/spec/fields/log.yaml, Raw
@@ -366,7 +455,6 @@ impl Containers {
             && self.unsaved_shapes.is_empty()
             && self.unsaved_directories.is_empty()
             && self.unsaved_records.is_empty()
-            && self.unsaved_maps.is_empty()
             && self.unsaved_landings.is_empty()
             && !self.unsaved_raw
             && !self.unsaved_owners
@@ -389,7 +477,6 @@ impl Containers {
         self.unsaved_owners = false;
         let mut flush = Flush {
             head: Tip {
-                containers: true,
                 own: self.own,
                 owners: self.owners.head(),
                 members: self.members.clone(),
@@ -464,8 +551,8 @@ impl Containers {
                 )],
                 Doc::Slots => vec![(doc, number, docs.slots.get(&number).map(Slots::encode))],
                 Doc::Values => vec![(doc, number, docs.values.get(&number).map(Values::encode))],
-                Doc::Map
-                | Doc::Container
+                Doc::Map => vec![(doc, number, docs.maps.get(number).map(mapped).transpose()?)],
+                Doc::Container
                 | Doc::Page
                 | Doc::Directory
                 | Doc::Raw
@@ -489,11 +576,6 @@ impl Containers {
             flush
                 .docs
                 .push((0, Doc::Raw, 0, self.raw.as_deref().map(Value::encode)));
-        }
-        for (at, map) in std::mem::take(&mut self.unsaved_maps) {
-            flush
-                .docs
-                .push((ordinal(at)?, Doc::Map, map.inc, Some(mapped(&map)?)));
         }
         self.flush_landings(&mut flush)?;
         let mut dots = std::mem::take(&mut self.unsaved_records);

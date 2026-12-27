@@ -12,13 +12,10 @@ use sequence::chunk::items::{Ids, Index};
 use sequence::chunk::key::{Inc, Run};
 use sequence::chunk::keyed::{Directory, Slots};
 use sequence::chunk::map::Map;
-use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
-use storage::held::{
-    Chars, Containers, Dot, Field, Handle, Head, Mutation, Phase, Place, State, Unkeyed,
-};
+use storage::held::{Containers, Dot, Field, Head, Mutation, Phase, Place, Unkeyed};
 pub use storage::held::{Pair, Version};
 use value::{Hex, Reader, Value};
 
@@ -1325,10 +1322,7 @@ impl Held {
     /// docs/spec/fields/log.yaml, Sown, Flipped
     #[must_use]
     pub fn sown(&self, fields: &Fields, name: &str) -> bool {
-        let seeded = fields.get(name).is_some_and(|field| {
-            matches!(field, Field::Text(_)) && field.origin().is_some() && field.control().is_none()
-        });
-        seeded
+        fields.get(name).is_some_and(Field::sown)
             && self.fields.get(name).is_some_and(|holding| {
                 holding.answered.is_none() && holding.seeded == Seeded::Landed
             })
@@ -1393,7 +1387,7 @@ impl Held {
                     holding.pending.remove(&Dot::own(*counter));
                 }
             }
-            field(fields, name)?.refuse(&counters)?;
+            field(fields, name)?.refuse(&counters);
         }
         Ok(settled)
     }
@@ -1542,7 +1536,7 @@ impl Held {
             let Some(held) = fields.get_mut(name) else {
                 continue;
             };
-            held.refuse(&counters)?;
+            held.refuse(&counters);
             if let Some(holding) = self.fields.get(name)
                 && holding.rebirth(held)?
             {
@@ -1596,7 +1590,7 @@ impl Held {
         *cursor = Some(counter);
         let writer = held.writer_of(counter).unwrap_or(self.writer);
         let pair = self.holding(name)?.pair(held);
-        let minted = held.mint(from, limit, writer, pair)?;
+        let minted = held.mint(from, limit, writer, pair);
         let pair = held
             .record(counter)
             .map(|record| record.pair)
@@ -1861,7 +1855,7 @@ impl Held {
             self.verdict(fields, ts, record, verdict, &mut verdicted, &mut leaving)?;
         }
         for (name, counters) in leaving {
-            field(fields, &name)?.refuse(&counters)?;
+            field(fields, &name)?.refuse(&counters);
         }
         verdicted.decided.records = records.len();
         Ok(verdicted)
@@ -2057,7 +2051,7 @@ impl Held {
             }
             Answer::Rekeyed => {
                 for (_, name, counter) in flight.iter().skip(verdicted) {
-                    field(fields, name)?.release(*counter)?;
+                    field(fields, name)?.release(*counter);
                     let holding = self.holding(name)?;
                     holding.answered = None;
                     holding.seeded = Seeded::Owed;
@@ -2654,7 +2648,7 @@ impl Held {
             .iter()
             .take_while(|(ts, _)| next.refused || *ts <= next.fresh)
         {
-            field(fields, name)?.forget(*dot)?;
+            field(fields, name)?.forget(*dot);
             left.push((name.to_owned(), *dot));
         }
         Ok(())
@@ -2813,14 +2807,13 @@ impl Held {
 /// docs/spec/sync/link.yaml, Called
 fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edited>)> {
     let mut out = Vec::new();
-    let through = counters.last().copied().unwrap_or(i64::MIN);
     for counter in counters {
         if field
             .record(*counter)
             .is_some_and(|record| record.stage.phase() == Phase::Minted)
             && let Some(rows) = field.rows(*counter)
         {
-            field.sent(*counter, through);
+            field.sent(*counter);
             out.push((*counter, rows));
         }
     }
@@ -2878,23 +2871,16 @@ fn land(
                     retired,
                     raw: None,
                 } => {
-                    unkeyed = match field {
-                        Field::Text(chars) => {
-                            land_text(chars, own, (containers, &docs), maps, (foreign, seeded))?;
-                            chars.retire(retired)?;
-                            Vec::new()
-                        }
-                        Field::Kinds(kinds) => {
-                            kinds.floored(floor)?;
-                            land_containers(
-                                kinds,
-                                own,
-                                (containers, docs),
-                                maps,
-                                (seed, foreign, seeded),
-                            )?
-                        }
-                    };
+                    let kinds = field.containers_mut();
+                    kinds.floored(floor)?;
+                    unkeyed = land_containers(
+                        kinds,
+                        own,
+                        (containers, docs),
+                        maps,
+                        (seed, foreign, seeded),
+                    )?;
+                    kinds.unmap(retired);
                     None
                 }
                 Delivery::Held => None,
@@ -2969,11 +2955,7 @@ impl Held {
         let mut weighed = Weighed::default();
         let mut heads = Vec::with_capacity(containers.len());
         for shape in containers {
-            let content = match field {
-                Field::Text(_) => Some(Content::Text),
-                Field::Kinds(kinds) => kinds.content_at(&shape.address),
-            };
-            let Some(content) = content else {
+            let Some(content) = field.containers().content_at(&shape.address) else {
                 continue;
             };
             let mut head = Head::default();
@@ -3057,7 +3039,7 @@ impl Hold {
         if field.pending() {
             return Ok(false);
         }
-        let Some((digest, value, bare)) = self
+        let Some((_, value, bare)) = self
             .row
             .as_ref()
             .filter(|(digest, _, _)| *digest == answered.digest)
@@ -3065,15 +3047,7 @@ impl Hold {
             return Ok(false);
         };
         let own = field.own();
-        match field {
-            Field::Text(chars) => {
-                let (Value::String(text), None) = (&**value, &chars.raw) else {
-                    return Ok(true);
-                };
-                seed_text(chars, own, text, *digest)?;
-            }
-            Field::Kinds(containers) => containers.rebirth(value, (own, *bare))?,
-        }
+        field.containers_mut().rebirth(value, (own, *bare))?;
         Ok(true)
     }
 }
@@ -3094,14 +3068,13 @@ fn bare(
         .map(|(dot, _)| dot)
         .collect();
     let last = done.iter().filter_map(|dot| dot.owned()).max();
-    let bare = match (&*field, bare.zip(last)) {
-        (Field::Kinds(containers), Some((index, last))) => Some((containers.held_of(last), index)),
-        _ => None,
-    };
+    let bare = bare
+        .zip(last)
+        .map(|(index, last)| (field.containers().held_of(last), index));
     let left = match last.map(|counter| field.image(counter)).transpose()? {
         Some(mut left) => {
-            if let (Field::Kinds(containers), Some(bare)) = (&*field, bare) {
-                containers.spell(&mut left, bare);
+            if let Some(bare) = bare {
+                field.containers().spell(&mut left, bare);
             }
             let mut hasher = value::Hasher::new(value::Domain::PLAIN);
             hasher.value(&left);
@@ -3129,7 +3102,7 @@ fn bare(
             });
         }
     }
-    field.refuse(&refused)?;
+    field.refuse(&refused);
     let Some((rendered, left)) = left else {
         return Ok((settled, Vec::new()));
     };
@@ -3139,9 +3112,9 @@ fn bare(
     let own = field.own();
     if rendered != digest {
         let pending = field.pending();
-        return match (field, bare) {
-            (Field::Kinds(containers), Some(bare)) if pending => {
-                let unkeyed = containers.reborn_spelled((own, bare))?;
+        return match bare {
+            Some(bare) if pending => {
+                let unkeyed = field.containers_mut().reborn_spelled((own, bare))?;
                 Ok((settled, unkeyed))
             }
             _ => Ok((settled, Vec::new())),
@@ -3151,16 +3124,7 @@ fn bare(
         holding.row = Some((digest, Arc::new(left), bare));
         return Ok((settled, Vec::new()));
     }
-    let unkeyed = match field {
-        Field::Text(chars) => {
-            let (Value::String(text), None) = (&left, &chars.raw) else {
-                return Ok((settled, Vec::new()));
-            };
-            seed_text(chars, own, text, digest)?;
-            Vec::new()
-        }
-        Field::Kinds(containers) => containers.reborn(&left, (own, bare))?,
-    };
+    let unkeyed = field.containers_mut().reborn(&left, (own, bare))?;
     Ok((settled, unkeyed))
 }
 
@@ -3232,9 +3196,6 @@ fn issued(
     let (Some(to), Seeded::Landed, None) = (page.row, holding.seeded, &holding.row) else {
         return Ok(false);
     };
-    let Field::Text(chars) = &mut *field else {
-        return Ok(false);
-    };
     let (pending, issued) = (&holding.pending, &holding.issued);
     let folded = |counter: i64| {
         issued.contains_key(&counter)
@@ -3245,7 +3206,7 @@ fn issued(
     if answered == page {
         return Ok(false);
     }
-    let landed = chars.issued((from, to), writer, &folded)?;
+    let landed = field.containers_mut().issued((from, to), writer, &folded)?;
     if landed.is_empty() {
         return Ok(false);
     }
@@ -3326,217 +3287,25 @@ fn fold_answered(holding: &mut Hold, answered: BTreeSet<Writer>, (at, ts): (u64,
     }
 }
 
-/// docs/spec/sync/link.yaml, Folded; docs/spec/fields/log.yaml, Unstarted
+/// docs/spec/sync/link.yaml, Folded; docs/spec/fields/log.yaml, Unstarted, Leftover
 fn forget_folded(name: &str, holding: &mut Hold, held: &mut Field) -> Out<Vec<Settled>> {
     let done = holding.pending.done(holding.chunked);
-    let own: Vec<i64> = done.iter().filter_map(|dot| dot.owned()).collect();
-    if let Some(chars) = held.chars_mut().filter(|_| !own.is_empty()) {
-        chars.unlanded(&own)?;
-        chars.unhead_folded(&own)?;
-    }
-    let mut settled = Vec::with_capacity(own.len());
-    for dot in done {
+    for &dot in &done {
         holding.pending.remove(&dot);
-        held.forget(dot)?;
-        if let Some(counter) = dot.owned() {
-            settled.push(Settled::Folded {
-                field: name.to_owned(),
-                counter,
-            });
-        }
+        held.forget(dot);
     }
+    let settled = done
+        .iter()
+        .filter_map(|dot| dot.owned())
+        .map(|counter| Settled::Folded {
+            field: name.to_owned(),
+            counter,
+        })
+        .collect();
     if holding.rebirth(held)? {
         holding.row = None;
     }
     Ok(settled)
-}
-
-/// docs/spec/fields/log.yaml, Rekeyed, Born
-fn land_text(
-    field: &mut Chars,
-    own: Option<u32>,
-    (containers, docs): (Vec<Shape>, &[(u32, Vec<u8>)]),
-    maps: Vec<Map>,
-    (foreign, seeded): (bool, Option<Version>),
-) -> Out<()> {
-    let [root] =
-        <[Shape; 1]>::try_from(containers).map_err(|_| broken("a text answered as containers"))?;
-    let mut chunks = Vec::with_capacity(docs.len());
-    for (inc, bytes) in docs {
-        chunks.push(Chunk::decode(bytes, *inc).map_err(|_| broken("a chunk"))?);
-    }
-    if foreign || field.unmapped(&root.router, &maps) {
-        field.realign(&root.router, &chunks, seeded)?;
-    }
-    lay_text(field, own, root.router, &chunks, maps)
-}
-
-/// docs/spec/fields/log.yaml, Born
-fn seed_text(field: &mut Chars, own: Option<u32>, text: &str, digest: u128) -> Out<()> {
-    let (router, chunks, maps) = Chars::first(text, &storage::held::BOUND)?;
-    field.realign(&router, &chunks, None)?;
-    lay_text(field, own, router, &chunks, maps)?;
-    field.origin = Some(digest);
-    Ok(())
-}
-
-/// docs/spec/fields/log.yaml, Rekeyed, Born
-fn lay_text(
-    field: &mut Chars,
-    own: Option<u32>,
-    router: Router,
-    chunks: &[Chunk],
-    maps: Vec<Map>,
-) -> Out<()> {
-    let born = field.sequence == 0;
-    field.name_ties(chunks)?;
-    field.apply(&[], maps, router.clone(), own)?;
-    let mut ops = Vec::new();
-    for chunk in chunks {
-        relay(field, chunk, &mut ops)?;
-    }
-    if ops.is_empty() {
-        return Ok(());
-    }
-    if born {
-        // docs/spec/fields/base.yaml, Landed
-        let index = own.unwrap_or(0);
-        field.apply(&[(index, None, ops.as_slice())], Vec::new(), router, own)?;
-    } else {
-        field.relayed(ops, router)?;
-    }
-    Ok(())
-}
-
-/// docs/spec/fields/log.yaml, Mapped, Born
-fn relay(field: &mut Chars, chunk: &Chunk, ops: &mut Vec<Op>) -> Out<()> {
-    let mut runs: HashMap<Run, u32> = HashMap::new();
-    let mut held: Vec<(u32, i64, u32, State, Handle)> = Vec::new();
-    let mut heads: Vec<(u32, Run, i64, u32)> = Vec::new();
-    for (handle, run, off, len) in field.view.of(chunk.inc)? {
-        let state = field.view.piece(handle)?.0.state();
-        let next = u32::try_from(runs.len()).map_err(|_| broken("runs"))?;
-        let group = *runs.entry(Run::clone(&run)).or_insert(next);
-        if state == State::Head {
-            heads.push((group, run, off, len));
-        }
-        held.push((group, off, len, state, handle));
-    }
-    held.sort_unstable_by_key(|(group, off, ..)| (*group, *off));
-    let view = &field.view;
-    let mut landed: Vec<(u32, i64, i64)> = Vec::new();
-    let mut inserts: Vec<(Span, String)> = Vec::new();
-    for seg in &chunk.text.segs {
-        let group = runs.get(&seg.run).copied();
-        let pieces = group.map_or(&[][..], |group| {
-            let from = held.partition_point(|piece| piece.0 < group);
-            let to = held.partition_point(|piece| piece.0 <= group);
-            held.get(from..to).unwrap_or_default()
-        });
-        let mut at = pieces.partition_point(|(_, off, len, ..)| off + i64::from(*len) <= seg.off);
-        let mut shown: Option<(usize, i64, std::str::Chars<'_>)> = None;
-        let mut off = seg.off;
-        for c in seg.text.chars() {
-            while pieces
-                .get(at)
-                .is_some_and(|(_, first, len, ..)| first + i64::from(*len) <= off)
-            {
-                at += 1;
-            }
-            // docs/spec/fields/log.yaml, Mapped, Born
-            let stands = match pieces.get(at) {
-                Some(&(_, first, len, state, handle)) if first <= off => match state {
-                    State::Head => {
-                        if shown
-                            .as_ref()
-                            .is_none_or(|(was, next, _)| *was != at || *next != off)
-                        {
-                            let k = u32::try_from(off - first).map_err(|_| broken("offset"))?;
-                            let (piece, item) = view.piece(handle)?;
-                            shown = Some((at, off, piece.chars(item + k, len - k).chars()));
-                        }
-                        shown.as_mut().and_then(|(_, next, chars)| {
-                            *next += 1;
-                            chars.next()
-                        }) == Some(c)
-                    }
-                    state => state != State::Own,
-                },
-                _ => false,
-            };
-            if !stands {
-                match inserts.last_mut() {
-                    Some((span, text))
-                        if span.run == seg.run
-                            && span.off + i64::try_from(span.len).unwrap_or(i64::MAX) == off =>
-                    {
-                        span.len += 1;
-                        text.push(c);
-                    }
-                    _ => inserts.push((
-                        Span {
-                            run: Run::clone(&seg.run),
-                            off,
-                            len: 1,
-                        },
-                        c.to_string(),
-                    )),
-                }
-            }
-            off += 1;
-        }
-        if let Some(group) = group {
-            landed.push((group, seg.off, off));
-        }
-    }
-    landed.sort_unstable();
-    let deletes = dropped(heads, &landed)?;
-    if !deletes.is_empty() {
-        ops.push(Op::Delete { spans: deletes });
-    }
-    for (span, text) in inserts {
-        ops.push(Op::Insert {
-            spans: vec![span],
-            text,
-        });
-    }
-    Ok(())
-}
-
-/// docs/spec/sync/link.yaml, Folded
-fn dropped(heads: Vec<(u32, Run, i64, u32)>, landed: &[(u32, i64, i64)]) -> Out<Vec<Span>> {
-    let mut deletes: Vec<Span> = Vec::new();
-    for (group, run, first, len) in heads {
-        let from = landed.partition_point(|span| span.0 < group);
-        let to = landed.partition_point(|span| span.0 <= group);
-        let spans = landed.get(from..to).unwrap_or_default();
-        let end = first + i64::from(len);
-        let mut at = spans.partition_point(|(_, _, until)| *until <= first);
-        let mut off = first;
-        while off < end {
-            let (_, from, until) = spans.get(at).copied().unwrap_or((group, end, end));
-            let gone = from.clamp(off, end);
-            if gone > off {
-                let n = u32::try_from(gone - off).map_err(|_| broken("length"))?;
-                match deletes.last_mut() {
-                    Some(last)
-                        if last.run == run
-                            && last.off + i64::try_from(last.len).unwrap_or(i64::MAX) == off =>
-                    {
-                        last.len += n as usize;
-                    }
-                    _ => deletes.push(Span {
-                        run: Run::clone(&run),
-                        off,
-                        len: n as usize,
-                    }),
-                }
-            }
-            off = until.max(gone);
-            at += 1;
-        }
-    }
-    Ok(deletes)
 }
 
 /// docs/spec/sync/link.yaml, Folded

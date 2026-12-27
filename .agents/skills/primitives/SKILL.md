@@ -1,6 +1,6 @@
 ---
 name: primitives
-description: The map of Convex Embedded's core primitives -- the Txn guard and store views, process state as one enum with its waits and lifecycle inside it, keyspaces and their key layouts, Origin records, the frozen outbox, the one document commit, the field log, the held engine (Containers, Chars, the fold, Rank), the driver's held state, the sequence engine in both ports, events and moved flags in Rust, Signal<T> in TypeScript, and the component's indexed tables -- each with what it is for, what one operation costs, its file, and a "use this for X, never build Y" line. Load before designing or writing any feature that keeps state, renders rows, syncs peers, or adds a keyspace, Origin kind, in-memory index, report, component table, flag or lifecycle, in crates/, packages/embedded/src, packages/swift or packages/kotlin, and before reviewing such a change.
+description: The map of Convex Embedded's core primitives -- the Txn guard and store views, process state as one enum with its waits and lifecycle inside it, keyspaces and their key layouts, Origin records, the frozen outbox, the one document commit, the field log, the held engine (Containers, the fold, Rank), the driver's held state, the sequence engine in both ports, events and moved flags in Rust, Signal<T> in TypeScript, and the component's indexed tables -- each with what it is for, what one operation costs, its file, and a "use this for X, never build Y" line. Load before designing or writing any feature that keeps state, renders rows, syncs peers, or adds a keyspace, Origin kind, in-memory index, report, component table, flag or lifecycle, in crates/, packages/embedded/src, packages/swift or packages/kotlin, and before reviewing such a change.
 ---
 
 # Primitives map
@@ -111,8 +111,8 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 
 ### The held engine (held collaborative fields)
 
-- **Files:** `crates/storage/src/held/` (`field.rs` `Field`; `mod.rs` `Chars`; `containers/`
-  `Containers`, the fold, `Rank`; `readers.rs`, `records.rs`, `owners.rs`, `paged.rs`);
+- **Files:** `crates/storage/src/held/` (`field.rs` `Field`; `containers/`
+  `Containers`, the fold, `Rank`; `readers.rs`, `record.rs`, `owners.rs`, `paged.rs`);
   `store/held.rs` (`held_with`); keys `FieldHeld`, `FieldHeldDocs`, `FieldHeldRecords`.
 - **For:** the view is the head plus the pending records folded in rank order.
   - A record is own, a session member's (`MEMBER + slot`) or a room's (`ROOMED`, ranked by room
@@ -121,7 +121,7 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
   - `refresh` re-folds the closure of what moved.
   - Rank is a pure function of the record, never stored.
 - **Cost:**
-  - an insert is O(log n) (counted tree);
+  - a text write diffs the written value once, a scan of the text;
   - a write is 1 head write plus 1 per changed doc and record;
   - a reader note is O(log R);
   - a record ranked below folded ones costs the records above it.

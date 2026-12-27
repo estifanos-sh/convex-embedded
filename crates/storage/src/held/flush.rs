@@ -1,22 +1,19 @@
 //! docs/spec/fields/held.yaml, Flushed
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use rustc_hash::FxHashMap;
-use sequence::chunk::codec::Chunk;
 use sequence::chunk::items::Index;
 use sequence::chunk::key::Inc;
 use sequence::chunk::keyed::{Directory, Shelf};
-use sequence::chunk::map::{Map, Maps};
+use sequence::chunk::map::Map;
 use sequence::chunk::router::Router;
-use value::{Reader, Refusal, Value, Writer as Bytes};
+use value::{Reader, Refusal, Writer as Bytes};
 
+use super::Shows;
 use super::owners::Owners;
 use super::record::{Dot, Version};
-use super::saved::{Kept, Remnant, Saved};
 use super::session::Members;
 use super::view::lost;
-use super::{Chars, Shows};
 use crate::error::StorageError;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
@@ -143,7 +140,6 @@ pub(super) fn landing_number(sequence: u64) -> Result<Inc, StorageError> {
 /// docs/spec/fields/log.yaml, Unlanded
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Tip {
-    pub containers: bool,
     pub own: Option<u32>,
     /// docs/spec/sync/reclaim.yaml, Owners
     pub owners: Owners,
@@ -167,7 +163,6 @@ impl Tip {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
-        out.byte(u8::from(self.containers));
         out.option(self.own.as_ref(), &mut |out, own| out.u32(*own));
         self.owners.encode(&mut out);
         self.members.encode(&mut out);
@@ -192,7 +187,6 @@ impl Tip {
     pub fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut reader = Reader::new(bytes);
         let read = |reader: &mut Reader<'_>| -> Result<Self, Refusal> {
-            let containers = reader.bool()?;
             let own = reader.option(&mut |reader| reader.u32())?;
             let owners = Owners::decode(reader)?;
             let members = Members::decode(reader)?;
@@ -211,7 +205,6 @@ impl Tip {
             let floor = reader.u32()?;
             reader.finish()?;
             Ok(Self {
-                containers,
                 own,
                 owners,
                 members,
@@ -339,321 +332,4 @@ pub struct Stored {
     pub head: Vec<u8>,
     pub docs: Vec<(u32, Doc, Inc, Vec<u8>)>,
     pub records: Vec<(Dot, Vec<u8>)>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Unsaved {
-    chunks: BTreeMap<Inc, Option<Chunk>>,
-    maps: BTreeMap<Inc, Option<Map>>,
-    routed: bool,
-    raw: bool,
-    records: BTreeSet<i64>,
-    saved: i64,
-    refs: FxHashMap<i64, Vec<i64>>,
-    arrived: BTreeSet<u64>,
-    /// docs/spec/sync/reclaim.yaml, Owners
-    owned: bool,
-    /// docs/spec/fields/log.yaml, Reseeded
-    stood: Option<Version>,
-    /// docs/spec/fields/base.yaml, Restart
-    shown: Shows,
-    token: u64,
-}
-
-impl Unsaved {
-    pub(super) const fn routed(&mut self) {
-        self.routed = true;
-    }
-
-    pub(super) fn received(&mut self, chunk: &Chunk) {
-        self.chunks.insert(chunk.inc, Some(chunk.clone()));
-    }
-
-    pub(super) fn changed(&mut self, inc: Inc) {
-        self.chunks.insert(inc, None);
-    }
-
-    pub(super) fn mapped(&mut self, map: &Map) {
-        self.maps.insert(map.inc, Some(map.clone()));
-    }
-
-    /// docs/spec/fields/merge.yaml, Floor
-    pub(super) fn unmapped(&mut self, inc: Inc) {
-        self.maps.insert(inc, None);
-    }
-
-    pub(super) const fn owned(&mut self) {
-        self.owned = true;
-    }
-
-    pub(super) fn record(&mut self, counter: i64) {
-        if counter <= self.saved {
-            self.records.insert(counter);
-        }
-    }
-
-    pub(super) fn records_from(&mut self, counters: impl Iterator<Item = i64>) {
-        self.records.extend(counters);
-    }
-
-    /// docs/spec/fields/held.yaml, Flushed
-    pub(super) fn left(&mut self, counter: i64) {
-        self.records.insert(counter);
-        if let Some(refs) = self.refs.remove(&counter) {
-            self.records.extend(refs);
-        }
-    }
-
-    pub(super) fn arrived(&mut self, sequence: u64) {
-        self.arrived.insert(sequence);
-    }
-
-    /// docs/spec/fields/held.yaml, Flushed
-    pub(super) fn unarrived(&mut self, sequence: u64) {
-        if !self.arrived.remove(&sequence) {
-            self.arrived.insert(sequence);
-        }
-    }
-
-    pub(super) fn named(&mut self, kept: &Kept) {
-        for local in kept.locals() {
-            if local != kept.counter {
-                self.refs.entry(local).or_default().push(kept.counter);
-            }
-        }
-    }
-
-    /// docs/spec/fields/held.yaml, Flushed
-    pub(super) fn records(&self) -> impl Iterator<Item = i64> + '_ {
-        self.records.iter().copied()
-    }
-
-    pub(super) fn clean(
-        &self,
-        counter: i64,
-        (shown, token, stood): (Shows, u64, Option<Version>),
-    ) -> bool {
-        self.chunks.is_empty()
-            && self.maps.is_empty()
-            && self.records.is_empty()
-            && self.arrived.is_empty()
-            && !self.routed
-            && !self.raw
-            && !self.owned
-            && self.stood == stood
-            && self.shown == shown
-            && self.token == token
-            && counter <= self.saved
-    }
-
-    pub(super) fn stored(
-        &mut self,
-        counter: i64,
-        (shown, token, stood): (Shows, u64, Option<Version>),
-    ) {
-        self.chunks.clear();
-        self.maps.clear();
-        self.routed = false;
-        self.raw = false;
-        self.records.clear();
-        self.arrived.clear();
-        self.owned = false;
-        self.stood = stood;
-        self.shown = shown;
-        self.token = token;
-        self.saved = counter;
-    }
-}
-
-impl Chars {
-    /// docs/spec/fields/log.yaml, Raw
-    pub fn raw_as(&mut self, raw: Option<Box<Value>>) {
-        if self.raw != raw {
-            self.unsaved.raw = true;
-            self.view.stale();
-        }
-        self.raw = raw;
-    }
-
-    fn head_bytes(&self) -> Vec<u8> {
-        Tip {
-            containers: false,
-            own: self.own,
-            owners: self.owners.head(),
-            members: Members::default(),
-            counter: self.counter,
-            offs: self.offs,
-            seeded: false,
-            origin: self.origin,
-            named: false,
-            sequence: self.sequence,
-            fed: BTreeMap::new(),
-            copied: None,
-            floor: 0,
-        }
-        .encode()
-    }
-
-    /// docs/spec/fields/held.yaml, Flushed
-    #[must_use]
-    pub fn flushed(&self) -> bool {
-        self.unsaved
-            .clean(self.counter, (self.stands, self.token, self.control))
-            && self.owners.flushed()
-    }
-
-    /// docs/spec/fields/held.yaml, Flushed
-    pub fn flush(&mut self) -> Result<Flush, StorageError> {
-        self.retire_spent();
-        let mut flush = Flush {
-            head: self.head_bytes(),
-            ..Flush::default()
-        };
-        self.owners.flush(&mut flush.docs)?;
-        self.unsaved.owned = false;
-        if (
-            std::mem::replace(&mut self.unsaved.token, self.token),
-            std::mem::replace(&mut self.unsaved.stood, self.control),
-        ) != (self.token, self.control)
-        {
-            flush.docs.push(token_doc(self.token, self.control));
-        }
-        if std::mem::replace(&mut self.unsaved.shown, self.stands) != self.stands {
-            flush.docs.push(shown_doc(self.stands));
-        }
-        if std::mem::take(&mut self.unsaved.routed) {
-            flush.docs.push((
-                0,
-                Doc::Container,
-                0,
-                Some(shape(&self.view.router, &Index::default())?),
-            ));
-        }
-        if std::mem::take(&mut self.unsaved.raw) {
-            flush
-                .docs
-                .push((0, Doc::Raw, 0, self.raw.as_deref().map(Value::encode)));
-        }
-        let chunks = std::mem::take(&mut self.unsaved.chunks);
-        for (inc, chunk) in chunks {
-            let bytes = if self.view.router.holds(inc) {
-                let chunk = match chunk {
-                    Some(chunk) => chunk,
-                    None => self.view.chunk(inc)?,
-                };
-                Some(chunk.store().map_err(crate::fields::engine)?)
-            } else {
-                None
-            };
-            flush.docs.push((0, Doc::Chunk, inc, bytes));
-        }
-        for (inc, map) in std::mem::take(&mut self.unsaved.maps) {
-            let bytes = map.as_ref().map(mapped).transpose()?;
-            flush.docs.push((0, Doc::Map, inc, bytes));
-        }
-        for sequence in std::mem::take(&mut self.unsaved.arrived) {
-            let bytes = match self.arrived.get(sequence) {
-                Some(arrived) => Some(self.landing(sequence, arrived).encode()?),
-                None => None,
-            };
-            flush
-                .docs
-                .push((0, Doc::Landed, landing_number(sequence)?, bytes));
-        }
-        let mut counters: Vec<i64> = std::mem::take(&mut self.unsaved.records)
-            .into_iter()
-            .collect();
-        counters.extend(
-            self.records
-                .range(self.unsaved.saved + 1..)
-                .map(|(counter, _)| counter),
-        );
-        counters.sort_unstable();
-        counters.dedup();
-        self.unsaved.saved = self.counter;
-        for counter in counters {
-            let bytes = match self.records.get(&counter) {
-                Some(record) => {
-                    let kept = self.kept(counter, record)?;
-                    self.unsaved.named(&kept);
-                    Some(kept.encode()?)
-                }
-                None => None,
-            };
-            flush.records.push((Dot::own(counter), bytes));
-        }
-        Ok(flush)
-    }
-}
-
-impl Saved {
-    pub fn decode(stored: &Stored) -> Result<Self, StorageError> {
-        let mut writing = Tip::decode(&stored.head)?;
-        writing.owners.restore(retired(stored))?;
-        let mut router = Router::default();
-        let mut maps = Maps::default();
-        let mut by_inc: FxHashMap<Inc, Chunk> = FxHashMap::default();
-        let mut raw = None;
-        let mut landings = Vec::new();
-        let mut shown = Shows::Head;
-        let mut token = 0;
-        let mut control = None;
-        for (_, doc, number, bytes) in &stored.docs {
-            match doc {
-                Doc::Shown => shown = shown_of(bytes)?,
-                Doc::Token => (token, control) = token_of(bytes)?,
-                Doc::Landed => landings.push(
-                    Remnant::decode(bytes)
-                        .map_err(|refusal| StorageError::unread("a held landing", &refusal))?,
-                ),
-                Doc::Raw => {
-                    raw =
-                        Some(Value::decode(bytes).map_err(|refusal| {
-                            StorageError::unread("a held raw value", &refusal)
-                        })?);
-                }
-                Doc::Container => router = unshape(bytes)?.0,
-                Doc::Chunk => {
-                    let chunk = Chunk::stored(bytes, *number)
-                        .map_err(|refusal| StorageError::unread("a held chunk", &refusal))?;
-                    by_inc.insert(*number, chunk);
-                }
-                Doc::Map => maps.insert(unmapped(bytes)?),
-                Doc::Retired | Doc::Spent => {}
-                Doc::Ids | Doc::Slots | Doc::Page | Doc::Directory | Doc::Values | Doc::Address => {
-                    return Err(lost("text field's index"));
-                }
-            }
-        }
-        let mut chunks = Vec::new();
-        for entry in router.entries() {
-            if let Some(chunk) = by_inc.remove(&entry.inc) {
-                chunks.push(chunk);
-            }
-        }
-        let mut records = Vec::with_capacity(stored.records.len());
-        for (_, bytes) in &stored.records {
-            records.push(
-                Kept::decode(bytes)
-                    .map_err(|refusal| StorageError::unread("a held record", &refusal))?,
-            );
-        }
-        Ok(Self {
-            router,
-            chunks,
-            maps,
-            records,
-            offs: writing.offs,
-            counter: writing.counter,
-            own: writing.own,
-            owners: writing.owners,
-            raw,
-            origin: writing.origin,
-            control,
-            sequence: writing.sequence,
-            token,
-            shown,
-            landings,
-        })
-    }
 }

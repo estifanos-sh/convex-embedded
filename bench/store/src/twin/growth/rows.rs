@@ -175,7 +175,7 @@ impl RemoteVerdicts for Applied {
                     time: mutation.time,
                     archived: Archived::Refused(Rejection::Rejected, None),
                 });
-                field.refuse(&[counter])?;
+                field.refuse(&[counter]);
             }
         }
         Ok((self.0.iter().cloned().collect(), rejected))
@@ -295,7 +295,7 @@ fn sampled(
     work().map_err(|error| error.to_string())?;
     probe.add(Some(store));
     spend(&[(
-        13,
+        12,
         storage::COMPARED
             .load(Ordering::Relaxed)
             .saturating_sub(compared),

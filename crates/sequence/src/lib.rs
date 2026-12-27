@@ -4,12 +4,9 @@ pub mod chunk;
 pub mod codec;
 #[cfg(feature = "component")]
 pub mod component;
-mod diff;
-mod dir;
 #[cfg(feature = "component")]
 mod doc;
 mod error;
-mod fits;
 pub mod flat;
 #[cfg(feature = "component")]
 mod fold;
@@ -17,20 +14,16 @@ mod id;
 mod key;
 pub mod room;
 mod schema;
-pub mod shared;
-pub mod tree;
 mod values;
 pub mod windows;
 
 pub use chunk::key::{Inc, Tie};
 pub use chunk::op::{Addressed, Op, Row};
 pub use chunk::rank::Rank;
-pub use diff::Diff;
 pub use error::Error;
 pub use id::{SAFE, WRITER, Writer};
 pub use key::Key;
 pub use schema::Kind;
-pub use tree::Tree;
 pub use values::Values;
 
 #[cfg(feature = "counters")]

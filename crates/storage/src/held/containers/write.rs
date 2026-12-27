@@ -899,10 +899,14 @@ impl Containers {
                     self.added.insert((at, Read::Slots(number)));
                 }
             }
+            // docs/spec/fields/log.yaml, Carried
             for map in head.maps {
+                if docs.maps.holds(map.inc) {
+                    continue;
+                }
                 self.retired.insert((at, map.inc));
                 self.unsaved_docs.insert((at, Doc::Chunk, map.inc));
-                self.unsaved_maps.push((at, map.clone()));
+                self.unsaved_docs.insert((at, Doc::Map, map.inc));
                 if let Some(old) = docs.chunks.remove(&map.inc) {
                     if !self.added.contains(&(at, Read::Chunk(map.inc))) {
                         before.chunks.entry(old.inc).or_insert_with(|| old.clone());

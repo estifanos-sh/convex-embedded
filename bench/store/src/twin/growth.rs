@@ -16,6 +16,8 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use storage::EmbeddedStore;
@@ -104,7 +106,7 @@ const ANSWERED: usize = 8;
 const PUSH: &str = "push";
 /// A held device's push answered refused and the landing of that answer, which keeps the value
 /// the record showed (docs/spec/mutations/revisions.yaml, Shown) and so is judged against the
-/// row's value too; its chars walked judged by [`SPLITS`] as a push's.
+/// row's value too.
 const REFUSE: &str = "refuse";
 /// A held device's close before its reopen, its counts judged by `twin tails` per byte of what it
 /// closes: the entry bytes held unfolded and the bytes the merges under way owe
@@ -143,21 +145,7 @@ const FILE_BYTES: &str = "file bytes";
 /// An operation's wall time in nanoseconds on this machine: reported, never judged
 /// (`spike-method`: counted work is the truth).
 const WALL: &str = "wall ns";
-/// The chars a held text's split walks to find its cut, which a reopen counts a unit.
-const WALKED: &str = "chars walked";
-/// A reopen's chars walked a unit, a pending record or kept landing span it places again, a
-/// push's or a refusal's, each record it carries placed as its answer lands, and a held write's
-/// ([`WRITTEN`]), are judged by their bound, not their growth: a unit placed cuts at most the two
-/// pieces at its ends, and each cut walks from the nearer end of a piece that holds at most a
-/// chunk's chars (docs/spec/fields/log.yaml, Paged), half of them. A write's count is a few
-/// characters whatever the axis, so a growth judged from a count of 0 is no signal.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a chunk's chars, far below 2^52"
-)]
-const SPLITS: f64 = 2.0 * (storage::held::BOUND.chars / 2) as f64;
-
-const COUNTERS: [&str; 17] = [
+const COUNTERS: [&str; 16] = [
     "allocations",
     "allocated",
     "engine ops",
@@ -169,7 +157,6 @@ const COUNTERS: [&str; 17] = [
     "answer bytes",
     FETCHED,
     WALL,
-    WALKED,
     "keys compared",
     "rows compared",
     SEGMENT,
@@ -222,12 +209,9 @@ pub(super) fn wire(ops: u64, answer: u64) {
     spend(&[(7, ops), (ANSWERED, answer)]);
 }
 
-/// The chars stepped over to find a byte offset in a held text's piece
-/// (`storage::held::WALKED`), and the keys a held view's searches compared
-/// (`storage::held::LOOKED`).
-fn walked() -> [u64; 2] {
-    [&storage::held::WALKED, &storage::held::LOOKED]
-        .map(|counter| counter.load(std::sync::atomic::Ordering::Relaxed))
+/// The keys a held view's searches compared (`storage::held::LOOKED`).
+fn looked() -> u64 {
+    storage::held::LOOKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What the product's work began at, to be added to the spent counts once it ends.
@@ -235,7 +219,7 @@ pub(super) struct Probe {
     heap: heap::Usage,
     engine: [u64; 2],
     files: [u64; 5],
-    walked: [u64; 2],
+    looked: u64,
     spanned: u64,
     refetched: u64,
     began: Instant,
@@ -277,14 +261,14 @@ impl Probe {
             heap: bench_trace::HEAP.thread(),
             engine: Self::engine(store),
             files: Self::files(),
-            walked: walked(),
+            looked: looked(),
             spanned: Self::spanned(),
             refetched: lsm::counted::SPANS.refetched(),
             began: Instant::now(),
         }
     }
 
-    fn since(&self, store: Option<&EmbeddedStore>) -> [(usize, u64); 14] {
+    fn since(&self, store: Option<&EmbeddedStore>) -> [(usize, u64); 13] {
         let wall = u64::try_from(self.began.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let heap = bench_trace::HEAP.thread();
         let engine = Self::engine(store);
@@ -299,12 +283,11 @@ impl Probe {
             (6, files[2].saturating_sub(self.files[2])),
             (9, files[3].saturating_sub(self.files[3])),
             (10, wall),
-            (11, walked()[0].saturating_sub(self.walked[0])),
-            (12, walked()[1].saturating_sub(self.walked[1])),
-            (14, files[4].saturating_sub(self.files[4])),
-            (15, Self::spanned().saturating_sub(self.spanned)),
+            (11, looked().saturating_sub(self.looked)),
+            (13, files[4].saturating_sub(self.files[4])),
+            (14, Self::spanned().saturating_sub(self.spanned)),
             (
-                16,
+                15,
                 lsm::counted::SPANS
                     .refetched()
                     .saturating_sub(self.refetched),
@@ -333,7 +316,7 @@ impl Probe {
             spent[at] = count;
         }
         lsm::counted::SPANS.end();
-        if spent[2..7].iter().all(|count| *count == 0) && spent[9] == 0 && spent[14] == 0 {
+        if spent[2..7].iter().all(|count| *count == 0) && spent[9] == 0 && spent[13] == 0 {
             return;
         }
         STEPPED.with(|stepped| {
@@ -615,7 +598,7 @@ struct Judged {
     big: f64,
     units: [f64; 2],
     growth: f64,
-    /// For a pair judged by its bound ([`SPLITS`]) instead of its growth: the most any sample
+    /// For a pair judged by its bound instead of its growth: the most any sample
     /// counted a unit, and the bound.
     bound: Option<(f64, f64)>,
 }
@@ -735,21 +718,7 @@ fn judge(
                 .map(|input| Judged::new(&pick(at, *input), &pick(grown, *input)))
                 .min_by(|a, b| a.growth.total_cmp(&b.growth))
                 .unwrap_or_else(|| Judged::new(&pick(at, records), &pick(grown, records)));
-            let judged = if (*op == REOPEN || *op == WRITTEN || *op == PUSH || *op == REFUSE)
-                && *counter == WALKED
-            {
-                let placed: Vec<(f64, f64)> = at
-                    .iter()
-                    .chain(grown)
-                    .map(|sample| {
-                        (
-                            sample.counts.get(index).copied().unwrap_or(0) as f64,
-                            sample.records.max(1) as f64,
-                        )
-                    })
-                    .collect();
-                judged.within(&placed, SPLITS)
-            } else if *counter == SEGMENT && !judged.red() {
+            let judged = if *counter == SEGMENT && !judged.red() {
                 judged.within(&reached(at.iter().chain(grown)), 1.0)
             } else {
                 judged
@@ -1039,6 +1008,48 @@ fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
     red
 }
 
+/// docs/spec/storage/maintenance.md, Backpressure; docs/spec/storage/lsm.yaml, Backlog: with a step
+/// handed out and never run, commits alone pay, so the logs' backlogs pass three backlogs by at
+/// most what one commit adds to the live log and one to the frozen. Answers whether the live log
+/// grew past that, or no step was handed out to leave unrun.
+fn backpressure() -> bool {
+    let (handed, peak, bound) = match unstepped() {
+        Ok(ran) => ran,
+        Err(error) => {
+            println!("tails: RED backpressure failed: {error}");
+            return true;
+        }
+    };
+    let red = !handed || peak > bound;
+    println!(
+        "tails: {}backpressure with a step handed out ({handed}) and never run: the live log peaked at {peak} bytes of {bound}",
+        if red { "RED " } else { "" },
+    );
+    red
+}
+
+/// Whether a step was handed out, the live log's peak and its bound, over commits of eight
+/// backlogs of values whose handed step never runs.
+fn unstepped() -> Result<(bool, u64, u64), lsm::Error> {
+    let options = lsm::Options {
+        backlog: 1 << 20,
+        ..lsm::Options::default()
+    };
+    let io = Arc::new(lsm::MemoryIo::new());
+    let engine = Rc::new(lsm::Engine::spooled(io, "backpressure", options)?);
+    let (mut handed, mut log, mut peak, mut added) = (false, 0, 0, 0);
+    for at in 0..8 * 1024_u32 {
+        let mut txn = engine.transaction();
+        txn.write(at.to_be_bytes(), [7; 1024]);
+        txn.commit(false)?;
+        let now = engine.maintenance().read()?.log;
+        added = added.max(now.saturating_sub(log));
+        (log, peak) = (now, peak.max(now));
+        handed = handed || engine.maintenance().wake(lsm::Wake::Commit)? != lsm::Next::None;
+    }
+    Ok((handed, peak, 3 * options.backlog + 2 * added))
+}
+
 /// `twin tails [kind] [rounds]`: the tail gate's rule over the growth sweep's histories, `rounds`
 /// probe rounds at the items axis's `s`, every round the same size (`neutral` writes), so an
 /// operation's counts are judged as they are, not by units: the held device's unsent records grow
@@ -1052,11 +1063,12 @@ fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
 /// A maintenance step ([`MAINTAIN`]) is judged by its bound, one `lsm::STEP` write of what it
 /// builds (docs/spec/storage/maintenance.md, Bounded): most steps only buffer, and the one that
 /// writes a block writes it whole, so its p50 says nothing of its bound. An idle wake's step
-/// ([`IDLE`]) is judged so too. Wall time ([`WALL`]) is reported, never judged.
+/// ([`IDLE`]) is judged so too. Wall time ([`WALL`]) is reported, never judged. Beside the kinds,
+/// a step handed out and never run leaves commits to hold the log ([`backpressure`]).
 /// Answers whether none was.
 #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
 pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> bool {
-    let mut reds = usize::from(!controls::held());
+    let mut reds = usize::from(!controls::held()) + usize::from(backpressure());
     for kind in KINDS
         .into_iter()
         .filter(|each| kind.is_none_or(|name| name == each.name()))

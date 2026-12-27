@@ -5,6 +5,7 @@ use crate::held::fine::Lookup;
 use crate::held::record::{Dot, Mutation, Place};
 use crate::held::session;
 use crate::held::view::lost;
+use sequence::Kind;
 use sequence::chunk::fold::{self, Edited};
 use sequence::chunk::items::Index;
 use sequence::chunk::key::Who;
@@ -149,9 +150,17 @@ impl Containers {
     }
 
     /// docs/spec/fields/held.yaml, Moved
-    pub fn moved(&mut self) -> Result<bool, StorageError> {
+    pub fn moved(&mut self, since: u64) -> Result<bool, StorageError> {
         self.fresh()?;
-        Ok(self.shifted.take())
+        Ok(self.shifted.take() || (!matches!(self.kind, Kind::Text) && self.sequence != since))
+    }
+
+    /// docs/spec/storage/fields/cost.md, Rendered
+    #[must_use]
+    pub fn writes_view(&self, written: &Value, version: u64) -> bool {
+        matches!(written, Value::String(text) if !text.is_empty())
+            && self.raw.is_none()
+            && self.window(version, 0) == 0
     }
 
     /// docs/spec/fields/held.yaml, Moved

@@ -364,17 +364,16 @@ impl Holds {
         }
     }
 
-    fn unwrite(&mut self, written: &[(String, i64)]) -> Result<(), StorageError> {
+    fn unwrite(&mut self, written: &[(String, i64)]) {
         let mut by: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
         for (name, counter) in written {
             by.entry(name.as_str()).or_default().push(*counter);
         }
         for (name, counters) in by {
             if let Some(field) = self.fields.get_mut(name) {
-                field.refuse(&counters)?;
+                field.refuse(&counters);
             }
         }
-        Ok(())
     }
 
     /// docs/spec/fields/base.yaml, Restart
@@ -475,7 +474,7 @@ impl Holds {
         Some((shown.map_or(version, |shown| version.min(shown)), shown))
     }
 
-    fn collect(&mut self, names: &[&String]) -> Result<(), StorageError> {
+    fn collect(&mut self, names: &[&String]) {
         for name in names {
             self.retire(name);
             let version = self.replaced.floor().map(|floor| self.floored(name, floor));
@@ -483,8 +482,8 @@ impl Holds {
                 continue;
             };
             match version {
-                Some(version) => field.ack(0, version)?,
-                None => field.leave(0)?,
+                Some(version) => field.ack(0, version),
+                None => field.leave(0),
             }
             if field.trailing() == 0 {
                 self.trailing.remove(*name);
@@ -492,7 +491,6 @@ impl Holds {
                 self.trailing.insert((*name).clone());
             }
         }
-        Ok(())
     }
 
     fn retire(&mut self, name: &str) {
@@ -514,14 +512,13 @@ impl Holds {
     }
 
     /// docs/spec/fields/held.yaml, Unborn
-    fn showing(&mut self, before: &BTreeMap<String, u64>) -> Result<(), StorageError> {
+    fn showing(&mut self, before: &BTreeMap<String, u64>) {
         for (name, sequence) in before {
             if let Some(field) = self.fields.get_mut(name) {
                 let shown = field.stands().at().unwrap_or(*sequence);
-                field.ack(SHOWN, shown)?;
+                field.ack(SHOWN, shown);
             }
         }
-        Ok(())
     }
 
     fn states(&self, names: &[String]) -> BTreeMap<String, u64> {
@@ -696,7 +693,7 @@ impl Txn<'_> {
             return Ok(());
         };
         let token = self.fields_landed_next()?;
-        field.show(field.stands().folded())?;
+        field.show(field.stands().folded());
         field.landed_at(token);
         let fold = Landed::Fold(field.sequence());
         holds
@@ -794,7 +791,7 @@ impl Txn<'_> {
         holds.dropped(kept);
         let mut seeded = Field::seed(&kind, seed.as_ref())?;
         seeded.landed_at(from);
-        seeded.show(stands)?;
+        seeded.show(stands);
         holds.hold(name, from, seeded);
         holds.places.insert(
             name.to_owned(),
@@ -840,7 +837,7 @@ impl Txn<'_> {
             if argument.is_some()
                 && (handed == crate::Handed::Lost || holds.rewound(&name, handed.at()))
             {
-                holds.unwrite(&written)?;
+                holds.unwrite(&written);
                 return Err(rewound(&table, &document_id, &field));
             }
             let handed = handed.at().filter(|_| argument.is_some());
@@ -852,7 +849,7 @@ impl Txn<'_> {
                 if argument.is_none() && typed {
                     continue;
                 }
-                holds.unwrite(&written)?;
+                holds.unwrite(&written);
                 return Err(pending(&table, &document_id, &field));
             };
             if !before.contains_key(&name) {
@@ -880,7 +877,7 @@ impl Txn<'_> {
             }
             // docs/spec/fields/kinds.yaml, Commands
             if commands > value::Limits::RECORD_COMMANDS {
-                holds.unwrite(&written)?;
+                holds.unwrite(&written);
                 return Err(StorageError::crowded());
             }
             let Some(held) = holds.fields.get_mut(&name) else {
@@ -914,7 +911,7 @@ impl Txn<'_> {
             self.held_folded(&mut holds, name, true)?;
         }
         self.held_landed(&mut holds, &before, mutation.is_none())?;
-        holds.collect(&before.keys().collect::<Vec<_>>())?;
+        holds.collect(&before.keys().collect::<Vec<_>>());
         self.held_flush(&mut holds, before.keys())?;
         // docs/spec/storage/fields/cost.md, Resident
         let left = std::mem::replace(&mut holds.written, before.into_keys().collect());
@@ -1017,7 +1014,7 @@ impl Txn<'_> {
             holds.touch(name);
         }
         let before = holds.states(names);
-        holds.showing(&before)?;
+        holds.showing(&before);
         let began = holds.began(&before);
         let passed = work(&mut holds)?;
         let withdrawn = passed.withdrawn(began);
@@ -1025,7 +1022,7 @@ impl Txn<'_> {
             rejected, unborn, ..
         } = passed;
         self.held_landed(&mut holds, &before, true)?;
-        holds.collect(&before.keys().collect::<Vec<_>>())?;
+        holds.collect(&before.keys().collect::<Vec<_>>());
         let (moved, filed) = holds.moved(&before, &unborn, &withdrawn)?;
         #[cfg(feature = "counters")]
         let refused = rejected
@@ -1118,18 +1115,18 @@ impl Txn<'_> {
             if field.stands().at().is_none()
                 && let Some(sequence) = before.get(name)
             {
-                field.show(field.stands().behind(*sequence))?;
+                field.show(field.stands().behind(*sequence));
             }
         }
         for name in rendered {
             self.held_folded(&mut holds, name, false)?;
             if let Some(field) = holds.fields.get_mut(name) {
-                field.show(Shows::Head)?;
+                field.show(Shows::Head);
             }
         }
         for name in before.keys() {
             if let Some(field) = holds.fields.get_mut(name) {
-                field.leave(SHOWN)?;
+                field.leave(SHOWN);
             }
         }
         self.held_flush(&mut holds, names)
@@ -1189,7 +1186,7 @@ impl Txn<'_> {
                     let at = (place.table.clone(), place.row.clone(), place.name.clone());
                     shows.entry(mutation_id).or_default().push((at, image));
                 }
-                field.refuse(&counters)?;
+                field.refuse(&counters);
             }
             Ok(())
         })?;
@@ -1313,9 +1310,8 @@ impl Txn<'_> {
         let renamed: rustc_hash::FxHashMap<&str, &str> =
             settled.iter().map(|row| (row.minted, row.hosted)).collect();
         let rename = |text: &str| renamed.get(text).map(|hosted| (*hosted).to_owned());
-        self.held_unkeying(&names, &mut |_, field| match field {
-            Field::Kinds(containers) => containers.respelled(&rename),
-            Field::Text(_) => Ok(Vec::new()),
+        self.held_unkeying(&names, &mut |_, field| {
+            field.containers_mut().respelled(&rename)
         })
     }
 
@@ -1736,7 +1732,7 @@ impl Txn<'_> {
                 if landed {
                     held.landed_room(dot);
                 } else {
-                    held.forget(dot)?;
+                    held.forget(dot);
                     passed.withdrawn.insert(name.clone());
                 }
                 rendered.left.push(LeftHeld {
@@ -1862,7 +1858,7 @@ impl Txn<'_> {
                     held.show(Shows::Ahead {
                         since,
                         fold: stands.at(),
-                    })?;
+                    });
                 }
                 self.held_flush(&mut holds, [&name])?;
             }

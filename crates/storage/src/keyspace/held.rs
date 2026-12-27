@@ -10,7 +10,7 @@ use super::key::Fields;
 use super::names::Kind;
 use super::table::Table;
 use crate::error::StorageError;
-use crate::held::{Doc, Dot, Draft, Flush, Kept, Place as Author, Stored, Tip};
+use crate::held::{Doc, Dot, Draft, Flush, Place as Author, Stored, Tip};
 
 pub(crate) type Placed<'p> =
     dyn FnMut(FieldPlace, &[u8], Fields<'_>) -> Result<(), StorageError> + 'p;
@@ -274,13 +274,9 @@ impl Keys<'_> {
                         if key.int()? > through {
                             return Ok(false);
                         }
-                        let writer = if tip.containers {
-                            Draft::decode(bytes).map(|record| record.writer)
-                        } else {
-                            Kept::decode(bytes)
-                                .map(|record| record.minted.and_then(|minted| minted.writer))
-                        }
-                        .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
+                        let writer = Draft::decode(bytes)
+                            .map(|record| record.writer)
+                            .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
                         if writer == Some(owner) {
                             holding.push(owner);
                             return Ok(false);

@@ -31,7 +31,7 @@ use std::rc::Rc;
 
 use remote::held::{Chunks, Code, Delivery, Page, Pair, Shape, Verdict, Version};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{self as folds, Bound, Content, Edited, Fold, View};
+use sequence::chunk::fold::{self as folds, Bound, Content, Edited, Fold, Split, View};
 use sequence::chunk::items::Ids;
 use sequence::chunk::key::{Author, El, Inc, Run, Tie, Who};
 use sequence::chunk::keyed::Slots;
@@ -952,7 +952,13 @@ impl Deployment {
             let folded = &mut self.folded;
             let written = docs.fold(
                 (*content, kind),
-                (&BOUND, &mut self.next, version),
+                (
+                    &mut Split::Past {
+                        bound: &BOUND,
+                        next: &mut self.next,
+                    },
+                    version,
+                ),
                 &mut |fold| {
                     for (writer, counter, edited, rank) in &ops {
                         if let Err(why) = admitted(

@@ -1772,40 +1772,36 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     reason = "one held field's every doc kind, side by side"
 )]
 fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
-    use sequence::chunk::map::{Map, Moved};
+    use sequence::chunk::map::Map;
     use std::rc::Rc;
 
-    let mut field = crate::held::Chars::seed("abc")?;
+    let mut field = crate::held::Field::seed(
+        &sequence::Kind::Text,
+        Some(&value::Value::String("abc".to_owned())),
+    )?;
     field.write_as(sequence::Writer([1; sequence::WRITER]))?;
-    field.insert(0, "x")?;
-    field.insert(3, "y")?;
-    field.insert(1, "z")?;
-    field.delete(0, 1)?;
-    field.delete(1, 1)?;
-    field.mint(i64::MIN, 1, None)?;
+    for text in ["xabc", "xaybc", "zaybc"] {
+        written(&mut field, text)?;
+    }
+    field.mint(
+        i64::MIN,
+        1,
+        sequence::Writer([1; sequence::WRITER]),
+        crate::held::Pair::default(),
+    );
     field.show(crate::held::Shows::Ahead {
         since: 1,
         fold: Some(1),
-    })?;
+    });
     retiring(&mut field)?;
-    branched(&mut field)?;
-    let local = field.insert(0, "pq")?;
-    field.insert(1, "r")?;
-    field.delete(0, 1)?;
-    field.images.insert(local, "image".to_owned());
+    field.stood(VERSION);
+    for text in ["pqzaybc", "przaybc"] {
+        written(&mut field, text)?;
+    }
     let mut flush = field.flush()?;
     retired(&flush)?;
-    let map = Map {
-        inc: 1,
-        at: 1,
-        entries: vec![Moved {
-            run: Rc::from([sequence::chunk::key::El::inc(1)].as_slice()),
-            off: 0,
-            len: 3,
-            inc: 2,
-            to: 0,
-        }],
-    };
+    let mut map = Map::new(1, 1);
+    map.push(&[sequence::chunk::key::El::inc(1)], 0, 3, 2, 0);
     flush.docs.push((
         0,
         crate::held::Doc::Map,
@@ -1966,19 +1962,32 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
 }
 
 /// docs/spec/sync/reclaim.yaml, Owners
-fn retiring(field: &mut crate::held::Chars) -> Result<(), StorageError> {
+fn retiring(field: &mut crate::held::Field) -> Result<(), StorageError> {
     let writer = |at: u8| sequence::Writer([at; sequence::WRITER]);
-    field.owners.frame();
+    field.containers_mut().owners.frame();
     field.write_as(writer(7))?;
-    field.owners.name(writer(1), 6);
-    field.owners.spend(writer(1));
-    field.owners.frame();
+    field.containers_mut().owners.name(writer(1), 6);
+    field.containers_mut().owners.spend(writer(1));
+    field.containers_mut().owners.frame();
     field.write_as(writer(2))?;
-    field.owners.name(writer(7), 5);
-    field.insert(0, "w")?;
-    field.mint(i64::MIN, 2, None)?;
+    field.containers_mut().owners.name(writer(7), 5);
+    written(field, "wzaybc")?;
+    field.mint(i64::MIN, 2, writer(2), crate::held::Pair::default());
     field.write_as(writer(3))?;
     Ok(())
+}
+
+/// docs/spec/storage/layout.md, Samples
+fn written(field: &mut crate::held::Field, text: &str) -> Result<(), StorageError> {
+    let version = field.sequence();
+    field
+        .write(
+            &value::Value::String(text.to_owned()),
+            (version, false),
+            (0, crate::held::Mutation::default()),
+            &mut || Ok(true),
+        )
+        .map(drop)
 }
 
 /// docs/spec/storage/layout.md, Samples
@@ -2033,11 +2042,10 @@ fn composed_sample(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     field.fold(2)?;
     let peer = sequence::Writer([2; sequence::WRITER]);
     field.index(1, peer, 0)?;
-    if let crate::held::Field::Kinds(containers) = &mut field {
-        containers.fed.insert(peer, 3);
-        containers.rebirth(&recomposed(1, composed(0))?, (None, None))?;
-    }
-    field.refuse(&[3])?;
+    let containers = field.containers_mut();
+    containers.fed.insert(peer, 3);
+    containers.rebirth(&recomposed(1, composed(0))?, (None, None))?;
+    field.refuse(&[3]);
     field.copied(1, Some(0));
     keys.held_write(
         crate::keyspace::fields::Place {
@@ -2195,25 +2203,6 @@ fn value_of(at: u8) -> value::Value {
     } else {
         value::Value::Bytes(vec![at])
     }
-}
-
-/// docs/spec/storage/layout.md, Samples
-fn branched(field: &mut crate::held::Chars) -> Result<(), StorageError> {
-    field.raw_as(Some(Box::new(value())));
-    (field.token, field.control) = (3, Some(VERSION));
-    (field.own, field.origin) = (Some(2), Some(5));
-    field.images.insert(1, "image".to_owned());
-    let record = field
-        .records
-        .get_mut(&1)
-        .ok_or_else(|| StorageError::Invariant("the held sample holds no record 1".to_owned()))?;
-    (record.emptied, record.began) = (crate::held::Emptied::Removed, true);
-    record.stage.settle(crate::held::Answer::Retracted);
-    let pushed = record.carried();
-    pushed.mutation.push = Some(1);
-    pushed.writer = Some(sequence::Writer([1; sequence::WRITER]));
-    pushed.pair = PAIR;
-    Ok(())
 }
 
 const VERSION: crate::held::Version = crate::held::Version {

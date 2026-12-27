@@ -261,18 +261,6 @@ impl StorageError {
         }
     }
 
-    /// docs/spec/runtime/limits/documents.yaml, Document
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    #[must_use]
-    pub(crate) fn chars() -> Self {
-        Self::Inadmissible(
-            crate::types::Refusal::LimitExceeded,
-            "a record holds more than 268435455 chars".to_owned(),
-        )
-    }
-
     /// docs/spec/fields/kinds.yaml, Commands
     #[cold]
     #[optimize(size)]

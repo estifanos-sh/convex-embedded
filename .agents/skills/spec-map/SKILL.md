@@ -108,7 +108,7 @@ Rules:
 
 ### Engine ports: `crates/sequence/` and `packages/embedded/src/sequence/`
 
-- `diff.rs` / `diff.ts`, `fits.rs` / `fits.ts`: `docs/spec/fields/kinds.yaml`;
+- `diff.ts`, `fits.ts`: `docs/spec/fields/kinds.yaml`;
   `docs/spec/runtime/limits/fields.yaml`.
 - `chunk/` (plain kinds) and `fold/` (rich text, lists and trees of objects): `docs/spec/fields/conflicts.yaml`,
   `docs/spec/fields/merge.yaml`.

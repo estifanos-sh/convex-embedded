@@ -14,7 +14,7 @@ use super::items::{Ids, Index, Item, ItemId, Items, Shelf};
 use super::key::{El, Inc, Key, Run};
 use super::keyed::{Directory, Slots};
 use super::list::{self, Identity};
-use super::map::{Map, Maps, Moved};
+use super::map::{Map, Maps};
 use super::marks::{self, Frame, Marks, Shown, Stretch};
 use super::mint::{Hand, Minted};
 use super::op::Op;
@@ -921,7 +921,7 @@ fn rekey(
     }
     let mut texts = vec![String::new(); parts];
     let mut lens = vec![0usize; parts];
-    let mut entries = Vec::new();
+    let mut map = Map::new(chunk.inc, version);
     let mut done = 0usize;
     for seg in &chunk.text.segs {
         let mut from = 0;
@@ -935,13 +935,13 @@ fn rekey(
             let inc = *incs
                 .get(part)
                 .ok_or_else(|| Error::mismatch("a re-key's part"))?;
-            entries.push(Moved {
-                run: Run::clone(&seg.run),
-                off: seg.off + count(from),
-                len: n,
+            map.push(
+                &seg.run,
+                seg.off + count(from),
+                n,
                 inc,
-                to: count(if part == 0 { done } else { done - cut }),
-            });
+                count(if part == 0 { done } else { done - cut }),
+            );
             let piece = seg.part(from, from + n);
             if let Some(text) = texts.get_mut(part) {
                 text.push_str(&piece.text);
@@ -989,11 +989,6 @@ fn rekey(
             ahead: Text::default(),
         });
     }
-    let map = Map {
-        inc: chunk.inc,
-        at: version,
-        entries,
-    };
     file(&chunk.ahead, &map, &mut made, router)?;
     Ok((made, map))
 }

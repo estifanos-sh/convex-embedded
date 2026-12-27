@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::ops::Range;
 use std::rc::Rc;
 
 use super::{Chosen, ChosenSet};
@@ -6,52 +7,35 @@ use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::error::Error;
 
+use super::codec::{Names, next_run};
 use super::key::{El, Inc, Key, Part, Run};
 use super::router::Router;
 use super::text::{Chars, Seg, Span, count};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Moved {
-    pub run: Run,
+    run: Range<usize>,
     pub off: i64,
     pub len: usize,
     pub inc: Inc,
     pub to: i64,
 }
 
-impl Moved {
-    fn key(&self) -> Key<'_> {
-        Key::char(&self.run, self.off)
-    }
+impl Moved {}
 
-    fn below(&self, key: &Key<'_>) -> usize {
-        let seg = Seg {
-            run: Run::clone(&self.run),
-            off: self.off,
-            len: self.len,
-            text: Chars::default(),
-        };
-        below(&seg, key)
-    }
-}
-
-fn below(seg: &Seg, key: &Key<'_>) -> usize {
-    if !super::key::within(key, &seg.run) {
-        return if seg.key().raw(key) == Ordering::Less {
-            seg.len
+fn below((run, off, len): (&[El], i64, usize), key: &Key<'_>) -> usize {
+    if !super::key::within(key, run) {
+        return if Key::char(run, off).raw(key) == Ordering::Less {
+            len
         } else {
             0
         };
     }
-    let Some(Part::Off(x)) = key.at(seg.run.len()).as_ref().map(El::part) else {
+    let Some(Part::Off(x)) = key.at(run.len()).as_ref().map(El::part) else {
         return 0;
     };
-    let most = if key.len() > seg.run.len() + 1 {
-        x
-    } else {
-        x - 1
-    };
-    usize::try_from((most - seg.off + 1).clamp(0, count(seg.len))).unwrap_or(0)
+    let most = if key.len() > run.len() + 1 { x } else { x - 1 };
+    usize::try_from((most - off + 1).clamp(0, count(len))).unwrap_or(0)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -59,13 +43,55 @@ pub struct Map {
     pub inc: Inc,
     pub at: u32,
     pub entries: Vec<Moved>,
+    /// docs/spec/principles.yaml, Cost
+    runs: Vec<El>,
 }
 
 impl Map {
+    #[must_use]
+    pub fn new(inc: Inc, at: u32) -> Self {
+        Self {
+            inc,
+            at,
+            entries: Vec::new(),
+            runs: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, run: &[El], off: i64, len: usize, inc: Inc, to: i64) {
+        let shared = self.entries.last().map(|last| last.run.clone());
+        let run = shared
+            .filter(|held| self.runs.get(held.clone()) == Some(run))
+            .unwrap_or_else(|| {
+                let from = self.runs.len();
+                self.runs.extend_from_slice(run);
+                from..self.runs.len()
+            });
+        self.entries.push(Moved {
+            run,
+            off,
+            len,
+            inc,
+            to,
+        });
+    }
+
+    fn run(&self, entry: &Moved) -> &[El] {
+        self.runs.get(entry.run.clone()).unwrap_or_default()
+    }
+
+    fn from(&self, entry: &Moved) -> Key<'_> {
+        Key::char(self.run(entry), entry.off)
+    }
+
+    fn under(&self, entry: &Moved, key: &Key<'_>) -> usize {
+        below((self.run(entry), entry.off, entry.len), key)
+    }
+
     fn part(&self, key: &Key<'_>) -> Result<Inc, Error> {
         let below = self
             .entries
-            .partition_point(|entry| entry.key().raw(key) != Ordering::Greater);
+            .partition_point(|entry| self.from(entry).raw(key) != Ordering::Greater);
         below
             .checked_sub(1)
             .and_then(|at| self.entries.get(at))
@@ -79,16 +105,16 @@ impl Map {
         let key = Key::char(run, off);
         let below = self
             .entries
-            .partition_point(|entry| entry.key().raw(&key) != Ordering::Greater);
+            .partition_point(|entry| self.from(entry).raw(&key) != Ordering::Greater);
         let at = below.checked_sub(1).and_then(|at| self.entries.get(at));
-        if let Some(at) = at.filter(|at| *at.run == *run && off < at.off + count(at.len)) {
+        if let Some(at) = at.filter(|at| self.run(at) == run && off < at.off + count(at.len)) {
             run.clear();
             run.push(El::inc(at.inc));
             return Some(at.to + off - at.off);
         }
         let (inc, under) = match at {
             None => (first.inc, -1),
-            Some(at) => (at.inc, at.to + count(at.below(&key)) - 1),
+            Some(at) => (at.inc, at.to + count(self.under(at, &key)) - 1),
         };
         run.splice(
             ..1.min(run.len()),
@@ -115,14 +141,16 @@ impl Map {
                 let Some(entry) = self.entries.get(mid) else {
                     break;
                 };
-                if entry.key().raw(&key) == Ordering::Greater {
+                if self.from(entry).raw(&key) == Ordering::Greater {
                     hi = mid;
                 } else {
                     lo = mid + 1;
                 }
             }
             let at = lo.checked_sub(1).and_then(|index| self.entries.get(index));
-            if let Some(at) = at.filter(|at| at.run == span.run && o < at.off + count(at.len)) {
+            if let Some(at) =
+                at.filter(|at| self.run(at) == &*span.run && o < at.off + count(at.len))
+            {
                 let n = (end.min(at.off + count(at.len))) - o;
                 out.push(Span {
                     run: Rc::from([El::inc(at.inc)].as_slice()),
@@ -132,19 +160,14 @@ impl Map {
                 o += n;
                 continue;
             }
-            let rest = Seg {
-                run: Run::clone(&span.run),
-                off: o,
-                len: usize::try_from(end - o).unwrap_or(0),
-                text: Chars::default(),
-            };
+            let rest = (&*span.run, o, usize::try_from(end - o).unwrap_or(0));
             let n = match self.entries.get(lo) {
                 None => end - o,
-                Some(next) => count(below(&rest, &next.key()).max(1)),
+                Some(next) => count(below(rest, &self.from(next)).max(1)),
             };
             let (inc, under) = match at {
                 None => (first.inc, -1),
-                Some(at) => (at.inc, at.to + count(at.below(&key)) - 1),
+                Some(at) => (at.inc, at.to + count(self.under(at, &key)) - 1),
             };
             let run: Run = [El::inc(inc), El::off(under), El::escape(self.inc)]
                 .into_iter()
@@ -167,7 +190,7 @@ impl Map {
             .entries
             .iter()
             .map(|entry| Seg {
-                run: Run::clone(&entry.run),
+                run: Run::from(self.run(entry)),
                 off: entry.off,
                 len: entry.len,
                 text: Chars::default(),
@@ -186,21 +209,33 @@ impl Map {
         let inc = reader.u32()?;
         let at = reader.u32()?;
         let start = reader.at();
-        let segs = super::codec::read_segments(reader, inc)?;
-        if segs.is_empty() {
+        let entries = reader.count()?;
+        if entries == 0 {
             return Err(reader.refusal_at(start, "a re-key map with an entry"));
         }
-        let mut entries = Vec::with_capacity(segs.len());
-        for seg in segs {
-            entries.push(Moved {
-                run: seg.run,
-                off: seg.off,
-                len: seg.len,
-                inc: reader.u32()?,
-                to: reader.i64()?,
-            });
+        let mut map = Self {
+            inc,
+            at,
+            entries: Vec::with_capacity(entries),
+            runs: Vec::with_capacity(entries),
+        };
+        let mut names = Names::indexed();
+        let mut run = vec![El::inc(inc)];
+        for _ in 0..entries {
+            let same = next_run(reader, !map.entries.is_empty(), 1, &mut names, &mut run)?;
+            let raw = reader.i64()?;
+            let off = match map.entries.last().filter(|_| same) {
+                Some(prev) => prev.off + count(prev.len) + raw,
+                None => raw,
+            };
+            let len = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
+            map.push(&run, off, len, 0, 0);
         }
-        Ok(Self { inc, at, entries })
+        for entry in &mut map.entries {
+            entry.inc = reader.u32()?;
+            entry.to = reader.i64()?;
+        }
+        Ok(map)
     }
 }
 
@@ -243,6 +278,11 @@ impl Maps {
     #[must_use]
     pub fn holds(&self, inc: Inc) -> bool {
         self.maps.contains_key(&inc)
+    }
+
+    #[must_use]
+    pub fn get(&self, inc: Inc) -> Option<&Map> {
+        self.maps.get(&inc).map(|map| &**map)
     }
 
     /// docs/spec/fields/merge.yaml, Floor

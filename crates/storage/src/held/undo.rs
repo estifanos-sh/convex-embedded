@@ -49,16 +49,53 @@ const fn inc(chunk: &&Chunk) -> Inc {
 }
 
 fn spans(chunk: &Chunk) -> Vec<Span> {
-    chunk
-        .text
-        .segs
-        .iter()
-        .map(|seg| Span {
-            run: Run::clone(&seg.run),
-            off: seg.off,
-            len: seg.len,
-        })
-        .collect()
+    chunk.text.segs.iter().map(span_of).collect()
+}
+
+fn span_of(seg: &Seg) -> Span {
+    Span {
+        run: Run::clone(&seg.run),
+        off: seg.off,
+        len: seg.len,
+    }
+}
+
+/// docs/spec/fields/held.yaml, Undone
+fn lacking(chunks: &[&Chunk], against: &[&Chunk]) -> Vec<Seg> {
+    let mut held: FxHashMap<&Run, Vec<&Seg>> = FxHashMap::default();
+    for seg in segs_forward(against) {
+        held.entry(&seg.run).or_default().push(seg);
+    }
+    for segs in held.values_mut() {
+        segs.sort_by_key(|seg| seg.off);
+    }
+    let part = |seg: &Seg, from: i64, to: i64| {
+        let at = |off: i64| usize::try_from(off - seg.off).unwrap_or(0);
+        seg.part(at(from), at(to))
+    };
+    let mut out = Vec::new();
+    for seg in segs_forward(chunks) {
+        let mut from = seg.off;
+        let others = held.get(&seg.run).map_or(&[][..], Vec::as_slice);
+        let first = others.partition_point(|other| other.end() <= seg.off);
+        for other in others
+            .iter()
+            .skip(first)
+            .take_while(|other| other.off < seg.end())
+        {
+            let (low, high) = (other.off.max(from), other.end().min(seg.end()));
+            if low < high && part(seg, low, high).text == part(other, low, high).text {
+                if low > from {
+                    out.push(part(seg, from, low));
+                }
+                from = high;
+            }
+        }
+        if from < seg.end() {
+            out.push(part(seg, from, seg.end()));
+        }
+    }
+    out
 }
 
 fn chars(
@@ -68,43 +105,20 @@ fn chars(
     was: &Docs,
 ) -> Result<Vec<Op>, StorageError> {
     let mut ops = Vec::new();
-    let (lo, ln) = (segs_forward(olds).count(), segs_forward(news).count());
-    let (prefix, suffix) = if content == Content::Marks {
-        (0, 0)
+    let (added, removed) = if content == Content::Marks {
+        (lacking(news, &[]), lacking(olds, &[]))
     } else {
-        let prefix = segs_forward(olds)
-            .zip(segs_forward(news))
-            .take_while(|(was, now)| was == now)
-            .count();
-        let suffix = segs_forward(olds)
-            .rev()
-            .zip(segs_forward(news).rev())
-            .take(lo.min(ln) - prefix)
-            .take_while(|(was, now)| was == now)
-            .count();
-        (prefix, suffix)
+        (lacking(news, olds), lacking(olds, news))
     };
-    let held: Vec<Span> = segs_forward(news)
-        .skip(prefix)
-        .take(ln - prefix - suffix)
-        .map(|seg| Span {
-            run: Run::clone(&seg.run),
-            off: seg.off,
-            len: seg.len,
-        })
-        .collect();
-    if !held.is_empty() {
-        ops.push(Op::Delete { spans: held });
+    if !added.is_empty() {
+        ops.push(Op::Delete {
+            spans: added.iter().map(span_of).collect(),
+        });
     }
-    let replaced = segs_forward(olds).skip(prefix).take(lo - prefix - suffix);
-    for seg in replaced {
+    if !removed.is_empty() {
         ops.push(Op::Insert {
-            spans: vec![Span {
-                run: Run::clone(&seg.run),
-                off: seg.off,
-                len: seg.len,
-            }],
-            text: String::from(&*seg.text),
+            spans: removed.iter().map(span_of).collect(),
+            text: removed.iter().map(|seg| &*seg.text).collect(),
         });
     }
     if content != Content::Marks {

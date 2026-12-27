@@ -186,7 +186,7 @@ impl Engine {
         !running.merges.is_empty() || Self::called(phase, running).is_some()
     }
 
-    /// docs/spec/storage/lsm.yaml, Planned
+    /// docs/spec/storage/lsm.yaml, Planned, Bounded
     pub(super) fn advance(
         &self,
         phase: Phase,
@@ -194,16 +194,14 @@ impl Engine {
         budget: usize,
     ) -> Result<usize, Error> {
         self.plan(phase, running)?;
-        let mut left = budget;
-        while left > 0 && !running.merges.is_empty() {
-            let (written, done) = self.slice(running, left)?;
-            left = left.saturating_sub(written.max(1));
-            if !done {
-                break;
-            }
+        if budget == 0 || running.merges.is_empty() {
+            return Ok(0);
+        }
+        let (written, done) = self.slice(running, budget)?;
+        if done {
             self.plan(phase, running)?;
         }
-        Ok(budget - left)
+        Ok(written.clamp(1, budget))
     }
 
     /// docs/spec/storage/lsm.yaml, Planned

@@ -79,15 +79,27 @@ impl Engine {
     fn pay(&self, running: &mut Opened, pay: Pay) -> Result<usize, Error> {
         let _wait = Probe::phase("lsm backpressure");
         match pay {
-            Pay::Share(budget) => self.run(Phase::Open, running, budget),
+            Pay::Share(budget) => self.spend(running, budget),
             // docs/spec/storage/lsm.yaml, Backlog
             Pay::Whole(budget) => {
                 let generation = running.fold.generation();
-                let done = self.run(Phase::Open, running, budget)?;
+                let done = self.spend(running, budget)?;
                 if running.fold.generation() != generation {
                     return Ok(done);
                 }
                 Ok(done + self.fold_step(Phase::Open, running, usize::MAX)?.0)
+            }
+        }
+    }
+
+    /// docs/spec/storage/maintenance.md, Backpressure
+    fn spend(&self, running: &mut Opened, budget: usize) -> Result<usize, Error> {
+        let mut done = 0;
+        loop {
+            let piece = self.run(Phase::Open, running, budget - done)?;
+            done += piece;
+            if piece == 0 || done >= budget {
+                return Ok(done);
             }
         }
     }
@@ -248,10 +260,10 @@ impl Engine {
         budget: usize,
     ) -> Result<usize, Error> {
         let (done, progress) = self.fold_step(phase, running, budget)?;
-        if progress == Progress::Unfolded || done >= budget {
+        if progress == Progress::Unfolded || done > 0 {
             return Ok(done);
         }
-        Ok(done + self.advance(phase, running, budget - done)?)
+        self.advance(phase, running, budget)
     }
 
     /// docs/spec/storage/maintenance.md, Owed

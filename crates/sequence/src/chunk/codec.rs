@@ -101,6 +101,8 @@ pub struct Names {
     ties: Chosen<u64, Tie>,
     weighed: bool,
     run: Vec<El>,
+    /// docs/spec/principles.yaml, Cost
+    bare: Option<Run>,
 }
 
 impl Names {
@@ -113,6 +115,7 @@ impl Names {
             ties: Chosen::default(),
             weighed: false,
             run: Vec::new(),
+            bare: None,
         }
     }
 
@@ -125,6 +128,7 @@ impl Names {
             ties: Chosen::default(),
             weighed: false,
             run: Vec::new(),
+            bare: None,
         }
     }
 
@@ -154,6 +158,7 @@ impl Names {
             ties: Chosen::default(),
             weighed: false,
             run: Vec::new(),
+            bare: None,
         }
     }
 
@@ -270,33 +275,49 @@ pub(super) fn read_run(
     head: &[El],
     names: &mut Names,
 ) -> Result<(Run, bool), Refusal> {
+    let mut run = std::mem::take(&mut names.run);
+    run.clear();
+    run.extend_from_slice(prev.map_or(head, |prev| prev));
+    let same = next_run(reader, prev.is_some(), head.len(), names, &mut run)?;
+    if let Some(prev) = prev.filter(|_| same) {
+        names.run = run;
+        return Ok((Run::clone(prev), true));
+    }
+    let read: Run = match &names.bare {
+        Some(bare) if **bare == *run => Run::clone(bare),
+        _ => Rc::from(run.as_slice()),
+    };
+    if read.len() == 1 {
+        names.bare = Some(Run::clone(&read));
+    }
+    names.run = run;
+    Ok((read, false))
+}
+
+pub(super) fn next_run(
+    reader: &mut Reader<'_>,
+    follows: bool,
+    from: usize,
+    names: &mut Names,
+    run: &mut Vec<El>,
+) -> Result<bool, Refusal> {
     let at = reader.at();
     let shared = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
     let more = reader.count()?;
-    let from = head.len();
-    let before = prev.map_or(&[][..], |prev| prev.get(from..).unwrap_or_default());
-    if shared > before.len() {
+    let before = run.len().saturating_sub(from);
+    if shared > before {
         return Err(reader.refusal_at(at, "a run sharing what the one before it holds"));
     }
-    if prev.is_some()
-        && more == 0
-        && shared == before.len()
-        && let Some(prev) = prev
-    {
-        return Ok((Run::clone(prev), true));
+    if follows && more == 0 && shared == before {
+        return Ok(true);
     }
-    let mut run = std::mem::take(&mut names.run);
-    run.clear();
-    run.reserve(head.len() + shared + more);
-    run.extend_from_slice(head);
-    run.extend(before.iter().take(shared).cloned());
+    run.truncate(from + shared);
+    run.reserve(more);
     for _ in 0..more {
         let element = read_element(reader, run.len(), names)?;
         run.push(element);
     }
-    let read = Rc::from(run.as_slice());
-    names.run = run;
-    Ok((read, false))
+    Ok(false)
 }
 
 pub fn segments(out: &mut Bytes, segs: &[Seg]) -> Result<(), crate::Error> {

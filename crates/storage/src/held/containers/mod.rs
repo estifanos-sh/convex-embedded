@@ -53,7 +53,6 @@ mod rerank;
 mod send;
 mod stored;
 mod write;
-pub(crate) use write::respelled;
 
 pub use follow::Written;
 pub use write::Unkeyed;
@@ -811,7 +810,6 @@ pub struct Containers {
     unsaved_shapes: BTreeSet<usize>,
     unsaved_directories: BTreeSet<usize>,
     unsaved_records: Vec<Dot>,
-    unsaved_maps: Vec<(usize, Map)>,
     /// docs/spec/mutations/revisions.yaml, Shown
     unsaved_landings: BTreeSet<u64>,
     stored_landings: BTreeSet<u64>,
@@ -1069,7 +1067,6 @@ impl Containers {
             unsaved_shapes: (0..roots).collect(),
             unsaved_directories: (0..roots).collect(),
             unsaved_records: Vec::new(),
-            unsaved_maps: Vec::new(),
             unsaved_landings: BTreeSet::new(),
             stored_landings: BTreeSet::new(),
             unsaved_raw: false,
@@ -1253,7 +1250,6 @@ impl Containers {
         };
         self.slots.remove(&gone.address);
         self.view.remove(&at);
-        self.unsaved_maps.retain(|(each, _)| *each != at);
         let docs = &gone.head;
         let chunks = docs.chunks.keys().map(|inc| (at, Doc::Chunk, *inc));
         let ids = docs.ids.keys().map(|number| (at, Doc::Ids, *number));

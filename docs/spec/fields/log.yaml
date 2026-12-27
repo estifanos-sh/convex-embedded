@@ -399,8 +399,8 @@ Issued:
     index the fold applied the records under, then in turn the digest of each record's rows of the
     field as the push carried them, keyed by that record's seed, then their count and the chunks the
     fold wrote in incarnation order, each by its incarnation and length. A fold that made a key map
-    issues random bits, as every other fold does (fields/merge.yaml, Versioned). A sent record keeps
-    the last record of the field the push carrying it carries, written each time it is sent. A
+    issues random bits, as every other fold does (fields/merge.yaml, Versioned). A push
+    carries one mutation, so the records it carried are the sent ones of that mutation. A
     device whose page answer names a held text at the version its own sent records would issue, one
     fold for each version from the one it holds, in counter order, each fold but the last of the
     records of one push and the last of the next push's, compared after each record through that
@@ -829,21 +829,11 @@ Refused:
     field with it, each keyed over it.
   from: [Rekeyed, fields/kinds.Commands, principles.NoLoss]
 
-Rewritten:
-  rule: >-
-    A seed's key and the answer's key can be one key naming different chars, so each record the
-    alignment re-keys has its row written again with the head, its anchors and deletes naming the
-    answer's keys, for a reopen to place them on the chars the view held (principles.NoLoss). A
-    record minted on the seed and unsent goes back to its anchors, one on the wire keeps its row for
-    the push to judge, and a gap's key leaves as a char the alignment does not keep, so no key of
-    the seed stays and every key the view holds is of an incarnation its router ranks.
-  from: [Reminted, principles.NoLoss]
-
 Leftover:
   rule: >-
     A record sent keyed on a seed of another value than the one the field was born from, which the
-    push ran at head with its ops dropped, leaves as folded with its chars still local, as a refused
-    one does, never standing in for a write the field did not take (principles.Deterministic); the
+    push ran at head with its ops dropped, leaves as folded, the head holding none of its ops, as a
+    refused one does, never standing in for a write the field did not take (principles.Deterministic); the
     records so leaving leave as one refusal of them all.
   from: [Outrun, principles.Deterministic]
 
