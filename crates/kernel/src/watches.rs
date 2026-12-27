@@ -163,6 +163,18 @@ fn ran_shown(
     Shown::Run(ran.result.answer.clone())
 }
 
+/// docs/spec/queries/watches.yaml, Stood
+fn stood(run: &mut Option<Run>, first: Option<CommitSeq>) -> bool {
+    let Some(held) = run
+        .as_mut()
+        .filter(|run| first.is_some_and(|first| run.through >= first))
+    else {
+        return false;
+    };
+    held.own = false;
+    true
+}
+
 /// docs/spec/queries/pagination.yaml, Pin
 fn localize(entry: &mut Watched, result: Arc<FunctionResult>) -> Shown {
     entry.end = continued(&result.answer);
@@ -935,6 +947,7 @@ impl Watches {
             answer: crate::runs::answer_of(done),
         });
         let through = self.unreleased.last().copied().unwrap_or_default();
+        let first = self.unreleased.first().copied();
         // docs/spec/mutations/revisions.yaml, Own
         let own = (reads.set.rows())
             .any(|(table, id)| self.store.own_revision(table, id).unwrap_or(false));
@@ -954,16 +967,18 @@ impl Watches {
                 let barred = !stands && (upgraded || forbids(copy, &reads));
                 if barred {
                     *basis = Basis::Barred;
-                    *run = None;
                 } else {
                     *basis = Basis::Reads(Arc::new(reads.walked));
                 }
                 if stands {
                     Some(ran_shown(run, &result, through, own))
+                } else if barred && stood(run, first) {
+                    None
                 } else if !barred && (*ahead || !self.unreleased.is_empty()) {
                     self.queued.insert(due.watch, Over::Store);
                     None
                 } else {
+                    *run = None;
                     Some(Shown::Copy(Arc::clone(copy)))
                 }
             }
@@ -987,13 +1002,7 @@ impl Watches {
                     let stands = runs && !upgraded && within.unwrap_or(false);
                     if stands || own && !kept {
                         Some(ran_shown(run, &result, through, own))
-                    } else if let Some(held) = run.as_mut().filter(|run| {
-                        // docs/spec/queries/watches.yaml, Stood
-                        self.unreleased
-                            .first()
-                            .is_some_and(|&first| run.through >= first)
-                    }) {
-                        held.own = false;
+                    } else if stood(run, first) {
                         None
                     } else {
                         *run = None;
@@ -1107,13 +1116,19 @@ impl Watches {
             return;
         };
         self.queued.remove(&watch);
+        let now = self.unreleased.is_empty() && !ahead && !self.store.keeps_own().unwrap_or(false);
+        // docs/spec/queries/watches.yaml, Stood
+        let run = match std::mem::replace(&mut entry.state, State::Unanswered) {
+            State::Landed { run, .. } if !now => run,
+            _ => None,
+        };
         entry.state = State::Landed {
             copy: Arc::clone(copy),
             basis: Basis::Unrun,
-            run: None,
+            run,
             ahead,
         };
-        if self.unreleased.is_empty() && !ahead && !self.store.keeps_own().unwrap_or(false) {
+        if now {
             self.show(watch, copy, (outbox, broken, sealer));
         } else {
             self.overlay(watch);
