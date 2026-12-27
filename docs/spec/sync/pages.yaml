@@ -80,9 +80,10 @@ Rewritten:
     Whatever writes a row but a page's landing of it drops what is kept of it for every page: a
     commit, a write beginning to stand over it, a room frame standing over it, and a page leaving
     it. A mapping that names a row otherwise than by its hosted id drops the kept rows showing
-    either id; a file's such mapping, a rollback and an identity switch drop every row kept. A row a write stands over is never kept, for its landing is what
-    releases an applied write (Applied; `lean/Embedded/Unchanged.lean`,
-    `standing_unmarked_never_releases`, `unmarked_keeps_another`).
+    either id, and one that takes a hosted id from another local id those showing that one; a file's
+    such mapping, a rollback and an identity switch drop every row kept. A row a write stands over
+    is never kept, for its landing is what releases an applied write (Applied;
+    `lean/Embedded/Unchanged.lean`, `standing_unmarked_never_releases`, `unmarked_keeps_another`).
   from: [Applied, sync/peers.Switched, principles.Deterministic]
 
 Caller:

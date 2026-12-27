@@ -27,6 +27,10 @@ impl EmbeddedStore {
     }
 }
 
+/// docs/spec/storage/ids.md, First
+type FileRows<'f> =
+    dyn Fn(&mut Keys<'_>, &str, &IdMap) -> Result<Option<String>, StorageError> + 'f;
+
 impl Txn<'_> {
     pub(super) fn id_write(&self, mapping: &IdMap) -> Result<(), StorageError> {
         self.refs_file(mapping)?;
@@ -34,19 +38,22 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Rewritten
-    fn id_renames(&self, mapping: &IdMap) {
-        let Some(hosted) = mapping.mapping.hosted() else {
-            return;
-        };
-        if hosted == mapping.local_id {
+    fn id_renames(&self, mapping: &IdMap, holder: Option<&str>) {
+        let renamed = (mapping.mapping.hosted()).filter(|hosted| *hosted != mapping.local_id);
+        if renamed.is_none() && holder.is_none() {
             return;
         }
         let mut printed = self.store().printed.lock();
         if mapping.table == STORAGE {
             printed.clear();
-        } else {
+            return;
+        }
+        if let Some(hosted) = renamed {
             printed.renamed(hosted);
             printed.renamed(&mapping.local_id);
+        }
+        if let Some(holder) = holder {
+            printed.renamed(holder);
         }
     }
 
@@ -59,18 +66,17 @@ impl Txn<'_> {
 
     pub(super) fn id_minted(&self, mapping: &IdMap) -> Result<(), StorageError> {
         self.id_filed(mapping, &|keys, identity, mapping| {
-            keys.id_mapping_fresh(identity, mapping)
+            keys.id_mapping_fresh(identity, mapping).map(|()| None)
         })
     }
 
-    fn id_filed(
-        &self,
-        mapping: &IdMap,
-        file: &dyn Fn(&mut Keys<'_>, &str, &IdMap) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
-        self.id_renames(mapping);
+    fn id_filed(&self, mapping: &IdMap, file: &FileRows<'_>) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| file(keys, &identity, mapping))
+        let holder = self
+            .driver
+            .keys(&mut |keys| file(keys, &identity, mapping))?;
+        self.id_renames(mapping, holder.as_deref());
+        Ok(())
     }
 
     pub(super) fn hosted_number_note(

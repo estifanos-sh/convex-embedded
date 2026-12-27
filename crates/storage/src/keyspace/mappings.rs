@@ -284,7 +284,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         mapping: &IdMap,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Option<String>, StorageError> {
         let record = self.mapping_record(identity, &mapping.table, &mapping.local_id)?;
         let mut placed = None;
         if let Some(bytes) = &record
@@ -307,6 +307,7 @@ impl Keys<'_> {
             self.unfind(identity, &stored)?;
         }
         let mapping = placed.as_ref().unwrap_or(mapping);
+        let mut displaced = None;
         if let Some(convex_id) = mapping.mapping.hosted() {
             let holder = if own(mapping) {
                 match record.as_deref() {
@@ -321,16 +322,17 @@ impl Keys<'_> {
                     .map(|other| other.local_id)
                     .filter(|local_id| *local_id != mapping.local_id)
             };
-            if let Some(local_id) = holder {
-                self.id_mapping_delete(identity, &mapping.table, &local_id)?;
+            if let Some(local_id) = &holder {
+                self.id_mapping_delete(identity, &mapping.table, local_id)?;
             }
+            displaced = holder;
             self.held_file(identity, mapping, convex_id)?;
         }
         self.mapping_file(identity, mapping)?;
         if let Some(entry) = self.deleted_key(identity, mapping)? {
             self.write(entry, Vec::new());
         }
-        Ok(())
+        Ok(displaced)
     }
 
     fn held_file(
