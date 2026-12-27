@@ -958,7 +958,12 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
       const row = await this.#current(table, rowId);
       for (const field of fields.keys()) {
         const declared = this.installation.sealed.get(table)?.get(field);
-        if (declared !== undefined && row?.[field] !== undefined) audiences.add(declared.table);
+        if (declared === undefined || row?.[field] === undefined) continue;
+        const audience: unknown = row[declared.audience];
+        const id =
+          typeof audience === "string" ? this.#db.normalizeId(declared.table, audience) : null;
+        if (id !== null && (await this.audiences.keyless(declared.table, id))) continue;
+        audiences.add(declared.table);
       }
     }
     return [...audiences];
