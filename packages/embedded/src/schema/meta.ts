@@ -28,6 +28,16 @@ export type EmbeddedAnnotatedValidator<Value extends GenericValidator> = Value &
     asOptional(): EmbeddedAnnotatedValidator<VOptional<Value>>;
   };
 
+export const markValidator = v.object({
+  from: v.number(),
+  to: v.number(),
+  key: v.string(),
+  value: v.any(),
+});
+
+/** docs/spec/fields/kinds.yaml, Rich */
+export const richValidator = () => v.object({ text: v.string(), marks: v.array(markValidator) });
+
 export type EmbeddedMergeMeta =
   | { kind: "text" }
   | { kind: "rich" }

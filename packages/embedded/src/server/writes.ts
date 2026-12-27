@@ -3,6 +3,7 @@ import type { ValidatorJSON, Value } from "convex/values";
 import { EmbeddedInadmissibleError, hostedError, inadmissible } from "../lib/error";
 import { worded, validateJson, type HostedIds } from "../client/validate";
 import { checkFits } from "../sequence/fits";
+import { encodeValidator, richValidator } from "../schema/meta";
 import { reach } from "../contract/reach";
 import { Veiled } from "./veiled";
 import type { Installation } from "./installation";
@@ -55,6 +56,7 @@ export class Writes {
     )
       valid(definition.validator);
     else if (definition?.kind === "count") valid({ type: "number" });
+    else if (definition?.kind === "rich") valid(encodeValidator(richValidator()));
     this.#fits(table, field, value);
   }
 

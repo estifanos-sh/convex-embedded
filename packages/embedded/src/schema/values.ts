@@ -26,6 +26,8 @@ import {
   type EmbeddedAnnotatedValidator,
   type EmbeddedFieldMeta,
   encodeValidator,
+  type markValidator,
+  richValidator,
 } from "./meta";
 import type { SealedValidator } from "./sealed";
 import { Veil } from "./veil";
@@ -57,13 +59,6 @@ function annotate<T extends GenericValidator>(
   return fieldMeta.write(validator, meta);
 }
 
-const markValidator = v.object({
-  from: v.number(),
-  to: v.number(),
-  key: v.string(),
-  value: v.any(),
-});
-
 /** {@link Kinds} */
 export type RichText = {
   text: string;
@@ -82,9 +77,7 @@ function text(): EmbeddedValue<VString> {
 
 /** {@link Kinds} */
 function rich(): EmbeddedValue<RichValidator> {
-  return annotate(v.object({ text: v.string(), marks: v.array(markValidator) }), {
-    merge: { kind: "rich" },
-  });
+  return annotate(richValidator(), { merge: { kind: "rich" } });
 }
 
 /** {@link Kinds} */
