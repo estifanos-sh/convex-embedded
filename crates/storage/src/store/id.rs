@@ -1,5 +1,6 @@
 pub(crate) mod view;
 
+use crate::keyspace::Keys;
 use crate::store::id::view::{HOSTED_NUMBER_META, HOSTED_TABLE_META};
 use crate::types::{KeptIds, LocalDocumentId, Locus};
 
@@ -31,21 +32,34 @@ impl Txn<'_> {
         self.id_rewrite(mapping)
     }
 
-    /// docs/spec/storage/ids.md, Unnamed
-    pub(super) fn id_rewrite(&self, mapping: &IdMap) -> Result<(), StorageError> {
-        // docs/spec/sync/pages.yaml, Rewritten
-        if mapping.mapping.hosted() != Some(mapping.local_id.as_str()) {
+    /// docs/spec/sync/pages.yaml, Rewritten
+    fn id_renames(&self, mapping: &IdMap) {
+        if (mapping.mapping.hosted()).is_some_and(|hosted| hosted != mapping.local_id) {
             self.store().printed.lock().clear();
         }
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
+    pub(super) fn id_rewrite(&self, mapping: &IdMap) -> Result<(), StorageError> {
+        self.id_filed(mapping, &|keys, identity, mapping| {
+            keys.id_mapping_write(identity, mapping)
+        })
     }
 
     pub(super) fn id_minted(&self, mapping: &IdMap) -> Result<(), StorageError> {
+        self.id_filed(mapping, &|keys, identity, mapping| {
+            keys.id_mapping_fresh(identity, mapping)
+        })
+    }
+
+    fn id_filed(
+        &self,
+        mapping: &IdMap,
+        file: &dyn Fn(&mut Keys<'_>, &str, &IdMap) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        self.id_renames(mapping);
         let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.id_mapping_fresh(&identity, mapping))
+        self.driver.keys(&mut |keys| file(keys, &identity, mapping))
     }
 
     pub(super) fn hosted_number_note(

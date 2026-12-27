@@ -70,6 +70,11 @@ inductive Step where
   | write (v : Nat)
   /-- The deployment applies the standing write. -/
   | answered
+  /-- The store writes the row over outside a landing, nothing standing anew: a rename of an id it
+  names. -/
+  | rewrite (v : Nat)
+  /-- The store empties its documents and keeps running. -/
+  | emptied
 
 def State.step (s : State) : Step → State
   | .land p a => s.land p a
@@ -79,6 +84,8 @@ def State.step (s : State) : Step → State
     match s.over with
     | .unanswered => { s with over := .applied }
     | _ => s
+  | .rewrite v => { s with doc := some v, pages := marks none s.pages }
+  | .emptied => ⟨none, none, .none, marks none s.pages⟩
 
 def State.run (s : State) (steps : List Step) : State := steps.foldl State.step s
 
@@ -124,6 +131,12 @@ theorem step_inv (s : State) (o : Step) (h : Inv s) : Inv (s.step o) := by
       have := (h q hq).1
       simp [over] at this
     · exact h
+  | rewrite v =>
+    intro q hq
+    simp [State.step, marks] at hq
+  | emptied =>
+    intro q hq
+    simp [State.step, marks] at hq
 
 theorem run_inv (steps : List Step) (s : State) (h : Inv s) : Inv (s.run steps) := by
   induction steps generalizing s with
@@ -174,6 +187,21 @@ theorem unmarked_keeps_another :
     let s := empty.run [.land 0 1, .land 1 2]
     let unmarked := { s with pages := fun _ => (⟨some 1, false⟩ : Page) }
     (unmarked.land 0 1).doc = some 2 ∧ (s.land 0 1).doc = some 1 := by
+  decide
+
+/-- Were a rename to leave the row unmarked, its page's repeated answer would keep the old id. -/
+theorem renamed_unmarked_keeps_old :
+    let s := empty.run [.land 0 1, .rewrite 2]
+    let unmarked := { s with pages := fun _ => (⟨some 1, false⟩ : Page) }
+    (unmarked.land 0 1).doc = some 2 ∧ (s.land 0 1).doc = some 1 := by
+  decide
+
+/-- Were emptying the store to keep its marks clear, the next answer would list a row no document
+holds. -/
+theorem emptied_unmarked_holds_nothing :
+    let s := empty.run [.land 0 1, .emptied]
+    let unmarked := { s with pages := fun _ => (⟨some 1, false⟩ : Page) }
+    (unmarked.land 0 1).doc = none ∧ (s.land 0 1).doc = some 1 := by
   decide
 
 example : (empty.run [.land 0 1, .land 0 1]).skipped 0 1 = true := by decide

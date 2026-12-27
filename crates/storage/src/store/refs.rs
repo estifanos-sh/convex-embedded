@@ -413,6 +413,7 @@ impl Txn<'_> {
         if !rekeyed {
             return Ok(None);
         }
+        self.store().printed.lock().clear();
         self.refs_take(STORAGE, file.minted).map(Some)
     }
 

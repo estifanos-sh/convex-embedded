@@ -1,4 +1,5 @@
 use crate::held::{Flush, Stored};
+use crate::keyspace::Keys;
 use crate::keyspace::fields::Place;
 use crate::store::StorageError;
 use crate::store::receivers::{FieldAt, scoped};
@@ -18,13 +19,7 @@ fn place<'a>(identity: &'a str, at: FieldAt<'a>) -> Place<'a> {
 
 impl Held<'_> {
     pub fn write(&self, at: FieldAt<'_>, flush: &Flush) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.atomic(|| {
-                txn.driver
-                    .keys(&mut |keys| keys.held_write(place(&identity, at), flush))
-            })
-        })
+        self.change(at, &|keys, place| keys.held_write(place, flush))
     }
 
     pub fn read(&self, at: FieldAt<'_>) -> Result<Option<Stored>, StorageError> {
@@ -36,11 +31,22 @@ impl Held<'_> {
     }
 
     pub fn clear(&self, at: FieldAt<'_>) -> Result<(), StorageError> {
+        self.change(at, &|keys, place| keys.held_clear(place))
+    }
+
+    /// docs/spec/sync/pages.yaml, Rewritten
+    fn change(
+        &self,
+        at: FieldAt<'_>,
+        change: &dyn Fn(&mut Keys<'_>, Place<'_>) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.atomic(|| {
+                txn.writes()
+                    .rewritten(std::iter::once((at.table, at.row_id)))?;
                 txn.driver
-                    .keys(&mut |keys| keys.held_clear(place(&identity, at)))
+                    .keys(&mut |keys| change(keys, place(&identity, at)))
             })
         })
     }

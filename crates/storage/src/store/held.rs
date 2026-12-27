@@ -1755,6 +1755,9 @@ impl Txn<'_> {
             if field.flushed() {
                 continue;
             }
+            // docs/spec/sync/pages.yaml, Rewritten
+            self.writes()
+                .rewritten(std::iter::once((&*place.table, &*place.row)))?;
             let flush = field.flush()?;
             let at = Place {
                 identity: &identity,

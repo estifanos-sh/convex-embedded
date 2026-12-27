@@ -86,7 +86,6 @@ impl Identity<'_> {
                 return Ok(());
             };
             txn.identity_key.write(identity_key.into());
-            txn.store().printed.lock().clear();
             *txn.store().replica_id.lock() = replica_id;
             txn.store().partition_forget();
             let mut clock = txn.store().clock.lock();
