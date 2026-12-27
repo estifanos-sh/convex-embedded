@@ -970,8 +970,8 @@ Collected:
     seeds, root, kept clock (sync/reset.md, Ids) and control documents, and the row control last, so a concurrent
     wake finds it (Control), and for a held field its control, kept records, chunks, maps and
     names. A row deleted by a plain mutation has no event of its own: the next push of a
-    device's edit of one of its held fields, whose record folds nothing, or the next settle of
-    another of its fields finds it gone and starts the pass. A push appends without holding
+    device's edit of one of its held fields that the deployment applies finds it gone and starts
+    the pass. A push appends without holding
     the row (Hold), so each of its rows was logged before or after the delete and both are answered
     by it, as a Convex write committed before a delete goes with the row; the pass reads none of
     them in a push's transaction, so a collection meets no push.

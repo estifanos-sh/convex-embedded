@@ -185,7 +185,7 @@ export class Replay {
     };
     const run = await this.#ran(served, record, pushed, authored, unbound);
     try {
-      const { fields, hosted, housed, images, gone } = await this.#fields(run, record);
+      const { fields, hosted, housed, images, gone, collected } = await this.#fields(run, record);
       const { ran, taken } = run;
       const members = ran.inserts.some(({ table }) =>
         this.mutation.installation.memberships.has(table),
@@ -252,11 +252,12 @@ export class Replay {
         files: ran.files,
         fields: Paged.encode(fields),
       };
+      const dropped = [...ran.dropped, ...collected];
       const answered = await this.#cross({
         push: crossed,
         audiences: ran.audiences.map(({ root }) => root),
         held: Paged.encode(hosted),
-        ...(ran.dropped.length === 0 ? {} : { dropped: Dropped.encode(ran.dropped) }),
+        ...(dropped.length === 0 ? {} : { dropped: Dropped.encode(dropped) }),
         ...(ran.senders.length === 0 ? {} : { senders: ran.senders }),
         ...(ran.attached.length === 0 ? {} : { attached: ran.attached }),
         ...(caller?.principal === undefined ? {} : { principal: caller.principal.name }),
@@ -422,6 +423,7 @@ export class Replay {
     housed: Housed[];
     images: Image[];
     gone: NonNullable<PushedRecord["effects"]["gone"]>;
+    collected: Ran["dropped"];
   }> {
     const { installation } = this.mutation;
     const sent = Paged.decode(record.held ?? []);
@@ -451,6 +453,7 @@ export class Replay {
     const housed: Housed[] = [];
     const images = new Rows<Image>();
     const gone = new Rows<true>();
+    const collected = new Rows<Ran["dropped"][number]>();
     for (const [at, entry] of named.entries()) {
       const { table, rowId, name } = entry;
       const kind = installation.kinds.get(table)?.get(name);
@@ -481,7 +484,15 @@ export class Replay {
       const argument = passed === undefined ? undefined : bound[passed];
       /** docs/spec/mutations/revisions.yaml, Unwritten; docs/spec/fields/log.yaml, Collected */
       if (seen === null) {
-        if (!entry.born) gone.set(table, sent[at]?.rowId ?? rowId, true);
+        if (entry.born) continue;
+        gone.set(table, sent[at]?.rowId ?? rowId, true);
+        /** docs/spec/fields/log.yaml, Collected */
+        const fields = [...(installation.kinds.get(table)?.keys() ?? [])];
+        collected.set(table, rowId, {
+          table,
+          rowId,
+          fields: fields.map((each) => Lineage.ref(table, rowId, each)),
+        });
         continue;
       }
       const { row, room } = seen;
@@ -555,6 +566,7 @@ export class Replay {
       housed,
       images: [...images.entries()].map(([, , image]) => image),
       gone: [...gone.entries()].map(([table, rowId]) => ({ table, rowId })),
+      collected: [...collected.entries()].map(([, , row]) => row),
     };
   }
 
