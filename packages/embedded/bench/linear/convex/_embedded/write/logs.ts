@@ -7,6 +7,10 @@ import * as $app from "../../logs.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "logs").writes(["write"]);
+// prettier-ignore
+const $writes = new Transports($app, "logs").writes([
+  "write"
+]);
 
+// prettier-ignore
 export const { write } = $writes;

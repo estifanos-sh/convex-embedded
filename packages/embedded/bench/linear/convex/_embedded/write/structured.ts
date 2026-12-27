@@ -7,6 +7,7 @@ import * as $app from "../../structured.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $writes = new Transports($app, "structured").writes([
   "add",
   "append",
@@ -16,7 +17,8 @@ const $writes = new Transports($app, "structured").writes([
   "remove",
   "rename",
   "retitle",
-  "type",
+  "type"
 ]);
 
+// prettier-ignore
 export const { add, append, create, move, place, remove, rename, retitle, type } = $writes;

@@ -7,6 +7,7 @@ import * as $app from "../../watch.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "watch").reads([
   "beside",
   "body",
@@ -34,35 +35,8 @@ const $reads = new Transports($app, "watch").reads([
   "signed",
   "statused",
   "window",
-  "wrapped",
+  "wrapped"
 ]);
 
-export const {
-  beside,
-  body,
-  boxed,
-  brief,
-  flagged,
-  gated,
-  get,
-  guarded,
-  heads,
-  idPaged,
-  idRange,
-  inserted,
-  joined,
-  labeled,
-  marked,
-  mine,
-  mixed,
-  padded,
-  paged,
-  points,
-  reversed,
-  saves,
-  shown,
-  signed,
-  statused,
-  window,
-  wrapped,
-} = $reads;
+// prettier-ignore
+export const { beside, body, boxed, brief, flagged, gated, get, guarded, heads, idPaged, idRange, inserted, joined, labeled, marked, mine, mixed, padded, paged, points, reversed, saves, shown, signed, statused, window, wrapped } = $reads;

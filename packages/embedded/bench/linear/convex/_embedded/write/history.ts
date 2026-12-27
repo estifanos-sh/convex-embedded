@@ -7,6 +7,12 @@ import * as $app from "../../history.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "history").writes(["drop", "restore", "save"]);
+// prettier-ignore
+const $writes = new Transports($app, "history").writes([
+  "drop",
+  "restore",
+  "save"
+]);
 
+// prettier-ignore
 export const { drop, restore, save } = $writes;

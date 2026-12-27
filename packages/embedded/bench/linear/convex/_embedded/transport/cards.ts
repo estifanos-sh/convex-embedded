@@ -7,6 +7,7 @@ import * as $app from "../../cards.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "cards").register([
   "collated",
   "note",
@@ -14,7 +15,8 @@ const $transports = new Transports($app, "cards").register([
   "page",
   "seed",
   "tag",
-  "tagged",
+  "tagged"
 ]);
 
+// prettier-ignore
 export const { collated, note, one, page, seed, tag, tagged } = $transports;

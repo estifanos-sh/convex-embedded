@@ -7,13 +7,15 @@ import * as $app from "../../kinds.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "kinds").reads([
   "get",
   "labeled",
   "listed",
   "notes",
   "paged",
-  "slots",
+  "slots"
 ]);
 
+// prettier-ignore
 export const { get, labeled, listed, notes, paged, slots } = $reads;

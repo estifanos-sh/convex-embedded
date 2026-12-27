@@ -7,6 +7,10 @@ import * as $app from "../../comments.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "comments").reads(["list"]);
+// prettier-ignore
+const $reads = new Transports($app, "comments").reads([
+  "list"
+]);
 
+// prettier-ignore
 export const { list } = $reads;

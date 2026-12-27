@@ -701,41 +701,28 @@ function writeScalar(out: Writer, value: Scalar): void {
 function readScalar(input: Reader): Scalar {
   switch (input.tag(8)) {
     case 0: {
-      const result: Extract<Scalar, { kind: "null" }> = { kind: "null" };
-      return result;
+      return { kind: "null" };
     }
     case 1: {
-      const result: Extract<Scalar, { kind: "undefined" }> = { kind: "undefined" };
-      return result;
+      return { kind: "undefined" };
     }
     case 2: {
-      const $value = input.str();
-      const result: Extract<Scalar, { kind: "text" }> = { kind: "text", value: $value };
-      return result;
+      return { kind: "text", value: input.str() };
     }
     case 3: {
-      const $value = input.f64();
-      const result: Extract<Scalar, { kind: "real" }> = { kind: "real", value: $value };
-      return result;
+      return { kind: "real", value: input.f64() };
     }
     case 4: {
-      const $value = input.bigint();
-      const result: Extract<Scalar, { kind: "int" }> = { kind: "int", value: $value };
-      return result;
+      return { kind: "int", value: input.bigint() };
     }
     case 5: {
-      const $value = input.bool();
-      const result: Extract<Scalar, { kind: "bool" }> = { kind: "bool", value: $value };
-      return result;
+      return { kind: "bool", value: input.bool() };
     }
     case 6: {
-      const result: Extract<Scalar, { kind: "commitTs" }> = { kind: "commitTs" };
-      return result;
+      return { kind: "commitTs" };
     }
     default: {
-      const $value = input.value();
-      const result: Extract<Scalar, { kind: "compound" }> = { kind: "compound", value: $value };
-      return result;
+      return { kind: "compound", value: input.value() };
     }
   }
 }
@@ -852,26 +839,17 @@ function readScheduledState(input: Reader): ScheduledState {
   }
 }
 function readScheduledJob(input: Reader): ScheduledJob {
-  const $jobId = input.str();
-  const $kind = readFunctionKind(input);
-  const $name = input.str();
-  const $args = input.value();
-  const $dueTime = input.i64();
-  const $state = readScheduledState(input);
-  const $createdTime = input.i64();
-  const $updatedTime = input.i64();
-  const $error = input.bool() ? input.str() : undefined;
   const result: ScheduledJob = {
-    jobId: $jobId,
-    kind: $kind,
-    name: $name,
-    args: $args,
-    dueTime: $dueTime,
-    state: $state,
-    createdTime: $createdTime,
-    updatedTime: $updatedTime,
+    jobId: input.str(),
+    kind: readFunctionKind(input),
+    name: input.str(),
+    args: input.value(),
+    dueTime: input.i64(),
+    state: readScheduledState(input),
+    createdTime: input.i64(),
+    updatedTime: input.i64(),
   };
-  if ($error !== undefined) result.error = $error;
+  if (input.bool()) result.error = input.str();
   return result;
 }
 function writeWalk(out: Writer, value: Walk): void {
@@ -927,86 +905,57 @@ function writeRead(out: Writer, value: Read): void {
   }
 }
 function readReadCounts(input: Reader): ReadCounts {
-  const $reads = input.i64();
-  const $pages = input.i64();
-  const $decoded = input.i64();
-  const $operations = input.i64();
-  const $steps = input.i64();
-  const $hits = input.i64();
-  const $misses = input.i64();
-  const $rereads = input.i64();
-  const result: ReadCounts = {
-    reads: $reads,
-    pages: $pages,
-    decoded: $decoded,
-    operations: $operations,
-    steps: $steps,
-    hits: $hits,
-    misses: $misses,
-    rereads: $rereads,
+  return {
+    reads: input.i64(),
+    pages: input.i64(),
+    decoded: input.i64(),
+    operations: input.i64(),
+    steps: input.i64(),
+    hits: input.i64(),
+    misses: input.i64(),
+    rereads: input.i64(),
   };
-  return result;
 }
 function readReadAnswer(input: Reader): ReadAnswer {
   switch (input.tag(9)) {
     case 0: {
-      const $docs = input.value();
-      const $next = input.bool() ? input.list(() => readScalar(input)) : undefined;
-      const result: Extract<ReadAnswer, { kind: "page" }> = { kind: "page", docs: $docs };
-      if ($next !== undefined) result.next = $next;
+      const result: Extract<ReadAnswer, { kind: "page" }> = { kind: "page", docs: input.value() };
+      if (input.bool()) result.next = input.list(() => readScalar(input));
       return result;
     }
     case 1: {
-      const $value = input.bool() ? input.value() : undefined;
       const result: Extract<ReadAnswer, { kind: "value" }> = { kind: "value" };
-      if ($value !== undefined) result.value = $value;
+      if (input.bool()) result.value = input.value();
       return result;
     }
     case 2: {
-      const $flag = input.bool();
-      const result: Extract<ReadAnswer, { kind: "flag" }> = { kind: "flag", flag: $flag };
-      return result;
+      return { kind: "flag", flag: input.bool() };
     }
     case 3: {
-      const $file = input.bool() ? readFileMetadata(input) : undefined;
       const result: Extract<ReadAnswer, { kind: "file" }> = { kind: "file" };
-      if ($file !== undefined) result.file = $file;
+      if (input.bool()) result.file = readFileMetadata(input);
       return result;
     }
     case 4: {
-      const $uploads = input.list(() => readPendingUpload(input));
-      const result: Extract<ReadAnswer, { kind: "uploads" }> = {
-        kind: "uploads",
-        uploads: $uploads,
-      };
-      return result;
+      return { kind: "uploads", uploads: input.list(() => readPendingUpload(input)) };
     }
     case 5: {
-      const $counts = readReadCounts(input);
-      const result: Extract<ReadAnswer, { kind: "counts" }> = { kind: "counts", counts: $counts };
-      return result;
+      return { kind: "counts", counts: readReadCounts(input) };
     }
     case 6: {
-      const $serves = input.bool();
-      const $moves = input.u32();
-      const $identity = input.bool() ? input.value() : undefined;
       const result: Extract<ReadAnswer, { kind: "stood" }> = {
         kind: "stood",
-        serves: $serves,
-        moves: $moves,
+        serves: input.bool(),
+        moves: input.u32(),
       };
-      if ($identity !== undefined) result.identity = $identity;
+      if (input.bool()) result.identity = input.value();
       return result;
     }
     case 7: {
-      const $jobs = input.list(() => readScheduledJob(input));
-      const result: Extract<ReadAnswer, { kind: "jobs" }> = { kind: "jobs", jobs: $jobs };
-      return result;
+      return { kind: "jobs", jobs: input.list(() => readScheduledJob(input)) };
     }
     default: {
-      const $failure = readFailure(input);
-      const result: Extract<ReadAnswer, { kind: "failed" }> = { kind: "failed", failure: $failure };
-      return result;
+      return { kind: "failed", failure: readFailure(input) };
     }
   }
 }
@@ -1177,10 +1126,8 @@ export function writeSchema(out: Writer, value: Schema): void {
   }
 }
 function readIdentityState(input: Reader): IdentityState {
-  const $identityKey = input.str();
-  const $identity = input.bool() ? input.value() : undefined;
-  const result: IdentityState = { identityKey: $identityKey };
-  if ($identity !== undefined) result.identity = $identity;
+  const result: IdentityState = { identityKey: input.str() };
+  if (input.bool()) result.identity = input.value();
   return result;
 }
 function readFileMetadata(input: Reader): FileMetadata {
@@ -1216,12 +1163,8 @@ function writeFileStoreInput(out: Writer, value: FileStoreInput): void {
   out.i64(value.updatedTime);
 }
 function readTransfer(input: Reader): Transfer {
-  const $op = input.u32();
-  const $size = input.i64();
-  const $chunk = input.u32();
-  const $contentType = input.bool() ? input.str() : undefined;
-  const result: Transfer = { op: $op, size: $size, chunk: $chunk };
-  if ($contentType !== undefined) result.contentType = $contentType;
+  const result: Transfer = { op: input.u32(), size: input.i64(), chunk: input.u32() };
+  if (input.bool()) result.contentType = input.str();
   return result;
 }
 function readUploadState(input: Reader): UploadState {
@@ -1273,11 +1216,7 @@ function writeRemoteOptions(out: Writer, value: RemoteOptions): void {
   out.str(value.label);
 }
 function readReroot(input: Reader): Reroot {
-  const $table = input.str();
-  const $id = input.str();
-  const $revId = input.str();
-  const result: Reroot = { table: $table, id: $id, revId: $revId };
-  return result;
+  return { table: input.str(), id: input.str(), revId: input.str() };
 }
 function writeWatchedDoc(out: Writer, value: WatchedDoc): void {
   out.str(value.table);
@@ -1309,42 +1248,28 @@ function writeWatchChange(out: Writer, value: WatchChange): void {
 function readWatchEdit(input: Reader): WatchEdit {
   switch (input.tag(4)) {
     case 0: {
-      const $path = input.list(() => input.name());
-      const result: Extract<WatchEdit, { kind: "set" }> = { kind: "set", path: $path };
-      return result;
+      return { kind: "set", path: input.list(() => input.name()) };
     }
     case 1: {
-      const $path = input.list(() => input.name());
-      const result: Extract<WatchEdit, { kind: "remove" }> = { kind: "remove", path: $path };
-      return result;
+      return { kind: "remove", path: input.list(() => input.name()) };
     }
     case 2: {
-      const $path = input.list(() => input.name());
-      const $at = input.u32();
-      const $cut = input.u32();
-      const $put = input.u32();
-      const result: Extract<WatchEdit, { kind: "splice" }> = {
+      return {
         kind: "splice",
-        path: $path,
-        at: $at,
-        cut: $cut,
-        put: $put,
+        path: input.list(() => input.name()),
+        at: input.u32(),
+        cut: input.u32(),
+        put: input.u32(),
       };
-      return result;
     }
     default: {
-      const $path = input.list(() => input.name());
-      const $at = input.u32();
-      const $cut = input.u32();
-      const $put = input.str();
-      const result: Extract<WatchEdit, { kind: "text" }> = {
+      return {
         kind: "text",
-        path: $path,
-        at: $at,
-        cut: $cut,
-        put: $put,
+        path: input.list(() => input.name()),
+        at: input.u32(),
+        cut: input.u32(),
+        put: input.str(),
       };
-      return result;
     }
   }
 }
@@ -1352,15 +1277,12 @@ function readFailure(input: Reader): Failure {
   const $code = input.bool() ? input.str() : undefined;
   const $refusal = input.bool() ? input.str() : undefined;
   const $message = input.str();
-  const $name = input.bool() ? input.str() : undefined;
-  const $data = input.bool() ? input.value() : undefined;
-  const $path = input.bool() ? input.str() : undefined;
   const result: Failure = { message: $message };
   if ($code !== undefined) result.code = $code;
   if ($refusal !== undefined) result.refusal = $refusal;
-  if ($name !== undefined) result.name = $name;
-  if ($data !== undefined) result.data = $data;
-  if ($path !== undefined) result.path = $path;
+  if (input.bool()) result.name = input.str();
+  if (input.bool()) result.data = input.value();
+  if (input.bool()) result.path = input.str();
   return result;
 }
 function writeHostFailureKind(out: Writer, value: HostFailureKind): void {
@@ -1388,16 +1310,11 @@ function writePackFile(out: Writer, value: PackFile): void {
   out.str(value.url);
 }
 function readQueryRefusal(input: Reader): QueryRefusal {
-  const $resultCacheKey = input.str();
-  const $message = input.bool() ? input.str() : undefined;
-  const $code = input.bool() ? input.str() : undefined;
-  const $refusal = input.bool() ? input.str() : undefined;
-  const $data = input.bool() ? input.value() : undefined;
-  const result: QueryRefusal = { resultCacheKey: $resultCacheKey };
-  if ($message !== undefined) result.message = $message;
-  if ($code !== undefined) result.code = $code;
-  if ($refusal !== undefined) result.refusal = $refusal;
-  if ($data !== undefined) result.data = $data;
+  const result: QueryRefusal = { resultCacheKey: input.str() };
+  if (input.bool()) result.message = input.str();
+  if (input.bool()) result.code = input.str();
+  if (input.bool()) result.refusal = input.str();
+  if (input.bool()) result.data = input.value();
   return result;
 }
 function writeStand(out: Writer, value: Stand): void {
@@ -1455,22 +1372,15 @@ function readSettlement(input: Reader): Settlement {
   return result;
 }
 function readBacklog(input: Reader): Backlog {
-  const $inflight = input.u32();
-  const $mutations = input.u32();
-  const $refused = input.u32();
-  const $scope = input.u32();
-  const $settlements = input.u32();
-  const $uploads = input.u32();
-  const $paused = input.bool() ? readPaused(input) : undefined;
   const result: Backlog = {
-    inflight: $inflight,
-    mutations: $mutations,
-    refused: $refused,
-    scope: $scope,
-    settlements: $settlements,
-    uploads: $uploads,
+    inflight: input.u32(),
+    mutations: input.u32(),
+    refused: input.u32(),
+    scope: input.u32(),
+    settlements: input.u32(),
+    uploads: input.u32(),
   };
-  if ($paused !== undefined) result.paused = $paused;
+  if (input.bool()) result.paused = readPaused(input);
   return result;
 }
 function readPaused(input: Reader): Paused {
@@ -1492,87 +1402,49 @@ function readLogFunction(input: Reader): LogFunction {
   }
 }
 function readLogged(input: Reader): Logged {
-  const $function = readLogFunction(input);
-  const $path = input.str();
-  const $lines = input.list(() => input.str());
-  const result: Logged = { function: $function, path: $path, lines: $lines };
-  return result;
+  return {
+    function: readLogFunction(input),
+    path: input.str(),
+    lines: input.list(() => input.str()),
+  };
 }
 function readTickEvent(input: Reader): TickEvent {
   switch (input.tag(6)) {
     case 0: {
-      const $key = input.str();
-      const result: Extract<TickEvent, { kind: "result" }> = { kind: "result", key: $key };
-      return result;
+      return { kind: "result", key: input.str() };
     }
     case 1: {
-      const $refusal = readQueryRefusal(input);
-      const result: Extract<TickEvent, { kind: "refusal" }> = {
-        kind: "refusal",
-        refusal: $refusal,
-      };
-      return result;
+      return { kind: "refusal", refusal: readQueryRefusal(input) };
     }
     case 2: {
-      const $reroot = readReroot(input);
-      const $cause = input.str();
-      const result: Extract<TickEvent, { kind: "revision" }> = {
-        kind: "revision",
-        reroot: $reroot,
-        cause: $cause,
-      };
-      return result;
+      return { kind: "revision", reroot: readReroot(input), cause: input.str() };
     }
     case 3: {
-      const $settlement = readSettlement(input);
-      const result: Extract<TickEvent, { kind: "settlement" }> = {
-        kind: "settlement",
-        settlement: $settlement,
-      };
-      return result;
+      return { kind: "settlement", settlement: readSettlement(input) };
     }
     case 4: {
-      const $cause = readCause(input);
-      const result: Extract<TickEvent, { kind: "diagnostic" }> = {
-        kind: "diagnostic",
-        cause: $cause,
-      };
-      return result;
+      return { kind: "diagnostic", cause: readCause(input) };
     }
     default: {
-      const $cause = input.str();
-      const result: Extract<TickEvent, { kind: "pushError" }> = {
-        kind: "pushError",
-        cause: $cause,
-      };
-      return result;
+      return { kind: "pushError", cause: input.str() };
     }
   }
 }
 function readPeersLink(input: Reader): PeersLink {
-  const $link = input.u32();
-  const $key = input.bytes();
-  const $dialed = input.bool();
-  const $state = input.str();
-  const result: PeersLink = { link: $link, key: $key, dialed: $dialed, state: $state };
-  return result;
+  return { link: input.u32(), key: input.bytes(), dialed: input.bool(), state: input.str() };
 }
 function readPeersMember(input: Reader): PeersMember {
   const $key = input.bytes();
   const $relay = input.bool() ? input.str() : undefined;
   const $v4 = input.u32();
   const $v6 = input.u32();
-  const $link = input.bool() ? readPeersLink(input) : undefined;
   const result: PeersMember = { key: $key, v4: $v4, v6: $v6 };
   if ($relay !== undefined) result.relay = $relay;
-  if ($link !== undefined) result.link = $link;
+  if (input.bool()) result.link = readPeersLink(input);
   return result;
 }
 function readPeersPlace(input: Reader): PeersPlace {
-  const $account = input.u32();
-  const $device = input.u32();
-  const result: PeersPlace = { account: $account, device: $device };
-  return result;
+  return { account: input.u32(), device: input.u32() };
 }
 function readPeersRoute(input: Reader): PeersRoute {
   const $link = input.bool() ? input.u32() : undefined;
@@ -1585,27 +1457,15 @@ function readPeersRoute(input: Reader): PeersRoute {
   return result;
 }
 function readPeersRemoval(input: Reader): PeersRemoval {
-  const $table = input.str();
-  const $row = input.str();
-  const $account = input.u32();
-  const $holders = input.u32();
-  const result: PeersRemoval = { table: $table, row: $row, account: $account, holders: $holders };
-  return result;
+  return { table: input.str(), row: input.str(), account: input.u32(), holders: input.u32() };
 }
 function readPeersUser(input: Reader): PeersUser {
-  const $user = input.str();
-  const $held = input.i64();
-  const $heard = input.i64();
-  const $via = input.bool() ? input.str() : undefined;
-  const result: PeersUser = { user: $user, held: $held, heard: $heard };
-  if ($via !== undefined) result.via = $via;
+  const result: PeersUser = { user: input.str(), held: input.i64(), heard: input.i64() };
+  if (input.bool()) result.via = input.str();
   return result;
 }
 function readPeersDevice(input: Reader): PeersDevice {
-  const $user = input.str();
-  const $device = input.str();
-  const result: PeersDevice = { user: $user, device: $device };
-  return result;
+  return { user: input.str(), device: input.str() };
 }
 function readPeersRoom(input: Reader): PeersRoom {
   const $audience = input.str();
@@ -1647,25 +1507,22 @@ function readPeersScope(input: Reader): PeersScope {
   return result;
 }
 function readPeersPart(input: Reader): PeersPart {
-  const $scope = readPeersScope(input);
-  const $routes = input.list(() => readPeersRoute(input));
-  const $removals = input.list(() => readPeersRemoval(input));
-  const $room = input.bool() ? readPeersRoom(input) : undefined;
-  const result: PeersPart = { scope: $scope, routes: $routes, removals: $removals };
-  if ($room !== undefined) result.room = $room;
+  const result: PeersPart = {
+    scope: readPeersScope(input),
+    routes: input.list(() => readPeersRoute(input)),
+    removals: input.list(() => readPeersRemoval(input)),
+  };
+  if (input.bool()) result.room = readPeersRoom(input);
   return result;
 }
 function readPeersReport(input: Reader): PeersReport {
   switch (input.tag(2)) {
     case 0: {
-      const $head = readPeersHead(input);
-      const $parts = input.list(() => readPeersPart(input));
-      const result: Extract<PeersReport, { kind: "whole" }> = {
+      return {
         kind: "whole",
-        head: $head,
-        parts: $parts,
+        head: readPeersHead(input),
+        parts: input.list(() => readPeersPart(input)),
       };
-      return result;
     }
     default: {
       const $head = input.bool() ? readPeersHead(input) : undefined;
@@ -1684,40 +1541,32 @@ function readPeersReport(input: Reader): PeersReport {
 function readKeysState(input: Reader): KeysState {
   switch (input.tag(6)) {
     case 0: {
-      const result: Extract<KeysState, { kind: "keyless" }> = { kind: "keyless" };
-      return result;
+      return { kind: "keyless" };
     }
     case 1: {
-      const result: Extract<KeysState, { kind: "loading" }> = { kind: "loading" };
-      return result;
+      return { kind: "loading" };
     }
     case 2: {
-      const result: Extract<KeysState, { kind: "pending" }> = { kind: "pending" };
-      return result;
+      return { kind: "pending" };
     }
     case 3: {
-      const $code = input.str();
-      const $refusal = input.bool() ? input.str() : undefined;
-      const result: Extract<KeysState, { kind: "refused" }> = { kind: "refused", code: $code };
-      if ($refusal !== undefined) result.refusal = $refusal;
+      const result: Extract<KeysState, { kind: "refused" }> = {
+        kind: "refused",
+        code: input.str(),
+      };
+      if (input.bool()) result.refusal = input.str();
       return result;
     }
     case 4: {
-      const result: Extract<KeysState, { kind: "locked" }> = { kind: "locked" };
-      return result;
+      return { kind: "locked" };
     }
     default: {
-      const result: Extract<KeysState, { kind: "unlocked" }> = { kind: "unlocked" };
-      return result;
+      return { kind: "unlocked" };
     }
   }
 }
 function readKeysDevice(input: Reader): KeysDevice {
-  const $key = input.bytes();
-  const $label = input.str();
-  const $current = input.bool();
-  const result: KeysDevice = { key: $key, label: $label, current: $current };
-  return result;
+  return { key: input.bytes(), label: input.str(), current: input.bool() };
 }
 function readKeysRing(input: Reader): KeysRing {
   const $principal = input.str();
@@ -1745,90 +1594,58 @@ function readKeysRing(input: Reader): KeysRing {
   return result;
 }
 function readKeysReport(input: Reader): KeysReport {
-  const $state = readKeysState(input);
-  const $devices = input.list(() => readKeysDevice(input));
-  const $keyrings = input.list(() => readKeysRing(input));
-  const $waiting = input.u32();
-  const $withheld = input.u32();
-  const $forged = input.i64();
-  const $shape = input.i64();
-  const $unopened = input.i64();
-  const result: KeysReport = {
-    state: $state,
-    devices: $devices,
-    keyrings: $keyrings,
-    waiting: $waiting,
-    withheld: $withheld,
-    forged: $forged,
-    shape: $shape,
-    unopened: $unopened,
+  return {
+    state: readKeysState(input),
+    devices: input.list(() => readKeysDevice(input)),
+    keyrings: input.list(() => readKeysRing(input)),
+    waiting: input.u32(),
+    withheld: input.u32(),
+    forged: input.i64(),
+    shape: input.i64(),
+    unopened: input.i64(),
   };
-  return result;
 }
 function readSpanValue(input: Reader): SpanValue {
   switch (input.tag(4)) {
     case 0: {
-      const $value = input.str();
-      const result: Extract<SpanValue, { kind: "text" }> = { kind: "text", value: $value };
-      return result;
+      return { kind: "text", value: input.str() };
     }
     case 1: {
-      const $value = input.f64();
-      const result: Extract<SpanValue, { kind: "number" }> = { kind: "number", value: $value };
-      return result;
+      return { kind: "number", value: input.f64() };
     }
     case 2: {
-      const $value = input.bool();
-      const result: Extract<SpanValue, { kind: "flag" }> = { kind: "flag", value: $value };
-      return result;
+      return { kind: "flag", value: input.bool() };
     }
     default: {
-      const $value = input.list(() => input.str());
-      const result: Extract<SpanValue, { kind: "texts" }> = { kind: "texts", value: $value };
-      return result;
+      return { kind: "texts", value: input.list(() => input.str()) };
     }
   }
 }
 function readSpanAttribute(input: Reader): SpanAttribute {
-  const $key = input.str();
-  const $value = readSpanValue(input);
-  const result: SpanAttribute = { key: $key, value: $value };
-  return result;
+  return { key: input.str(), value: readSpanValue(input) };
 }
 function readSpanEvent(input: Reader): SpanEvent {
-  const $name = input.str();
-  const $at = input.f64();
-  const $attributes = input.list(() => readSpanAttribute(input));
-  const result: SpanEvent = { name: $name, at: $at, attributes: $attributes };
-  return result;
+  return {
+    name: input.str(),
+    at: input.f64(),
+    attributes: input.list(() => readSpanAttribute(input)),
+  };
 }
 function readSpanPhase(input: Reader): SpanPhase {
   switch (input.tag(3)) {
     case 0: {
-      const result: Extract<SpanPhase, { kind: "open" }> = { kind: "open" };
-      return result;
+      return { kind: "open" };
     }
     case 1: {
-      const $end = input.f64();
-      const $events = input.list(() => readSpanEvent(input));
-      const result: Extract<SpanPhase, { kind: "closed" }> = {
-        kind: "closed",
-        end: $end,
-        events: $events,
-      };
-      return result;
+      return { kind: "closed", end: input.f64(), events: input.list(() => readSpanEvent(input)) };
     }
     default: {
-      const $end = input.f64();
-      const $events = input.list(() => readSpanEvent(input));
-      const $failure = readFailure(input);
-      const result: Extract<SpanPhase, { kind: "failed" }> = {
+      return {
         kind: "failed",
-        end: $end,
-        events: $events,
-        failure: $failure,
+        end: input.f64(),
+        events: input.list(() => readSpanEvent(input)),
+        failure: readFailure(input),
       };
-      return result;
     }
   }
 }
@@ -1850,46 +1667,27 @@ function readSpan(input: Reader): Span {
   return result;
 }
 function readTick(input: Reader): Tick {
-  const $tables = input.list(() => input.str());
-  const $rowsChanged = input.u32();
-  const $events = input.list(() => readTickEvent(input));
-  const $rowsApplied = input.u32();
-  const $pullAttempted = input.u32();
-  const $pullChangesApplied = input.u32();
-  const $pullSnapshots = input.u32();
-  const $pullDiagnostics = input.u32();
-  const $pushAccepted = input.u32();
-  const $pushAttempted = input.u32();
-  const $pushRebases = input.u32();
-  const $pushFailed = input.u32();
-  const $pushed = input.u32();
-  const $received = input.u32();
-  const $sent = input.u32();
-  const $storeJobs = input.u32();
-  const $pushHostedMsMax = input.f64();
-  const $stale = input.u32();
-  const $pending = input.bool() ? readBacklog(input) : undefined;
   const result: Tick = {
-    tables: $tables,
-    rowsChanged: $rowsChanged,
-    events: $events,
-    rowsApplied: $rowsApplied,
-    pullAttempted: $pullAttempted,
-    pullChangesApplied: $pullChangesApplied,
-    pullSnapshots: $pullSnapshots,
-    pullDiagnostics: $pullDiagnostics,
-    pushAccepted: $pushAccepted,
-    pushAttempted: $pushAttempted,
-    pushRebases: $pushRebases,
-    pushFailed: $pushFailed,
-    pushed: $pushed,
-    received: $received,
-    sent: $sent,
-    storeJobs: $storeJobs,
-    pushHostedMsMax: $pushHostedMsMax,
-    stale: $stale,
+    tables: input.list(() => input.str()),
+    rowsChanged: input.u32(),
+    events: input.list(() => readTickEvent(input)),
+    rowsApplied: input.u32(),
+    pullAttempted: input.u32(),
+    pullChangesApplied: input.u32(),
+    pullSnapshots: input.u32(),
+    pullDiagnostics: input.u32(),
+    pushAccepted: input.u32(),
+    pushAttempted: input.u32(),
+    pushRebases: input.u32(),
+    pushFailed: input.u32(),
+    pushed: input.u32(),
+    received: input.u32(),
+    sent: input.u32(),
+    storeJobs: input.u32(),
+    pushHostedMsMax: input.f64(),
+    stale: input.u32(),
   };
-  if ($pending !== undefined) result.pending = $pending;
+  if (input.bool()) result.pending = readBacklog(input);
   return result;
 }
 function readReplicationPhase(input: Reader): ReplicationPhase {
@@ -1931,8 +1729,6 @@ function readStatus(input: Reader): Status {
   const $inflightMutations = input.u32();
   const $inflightActions = input.u32();
   const $upgrade = readUpgrade(input);
-  const $ended = input.bool() ? readFailure(input) : undefined;
-  const $paused = input.bool() ? readPaused(input) : undefined;
   const result: Status = {
     phase: $phase,
     queued: $queued,
@@ -1948,8 +1744,8 @@ function readStatus(input: Reader): Status {
   if ($failure !== undefined) result.failure = $failure;
   if ($timeOfOldestInflightRequest !== undefined)
     result.timeOfOldestInflightRequest = $timeOfOldestInflightRequest;
-  if ($ended !== undefined) result.ended = $ended;
-  if ($paused !== undefined) result.paused = $paused;
+  if (input.bool()) result.ended = readFailure(input);
+  if (input.bool()) result.paused = readPaused(input);
   return result;
 }
 function readUpload(input: Reader): Upload {
@@ -2047,17 +1843,10 @@ function writeSourced(out: Writer, value: Sourced): void {
 function readReported(input: Reader): Reported {
   switch (input.tag(2)) {
     case 0: {
-      const $authenticated = input.bool();
-      const result: Extract<Reported, { kind: "signed" }> = {
-        kind: "signed",
-        authenticated: $authenticated,
-      };
-      return result;
+      return { kind: "signed", authenticated: input.bool() };
     }
     default: {
-      const $waits = input.bool();
-      const result: Extract<Reported, { kind: "account" }> = { kind: "account", waits: $waits };
-      return result;
+      return { kind: "account", waits: input.bool() };
     }
   }
 }
@@ -2088,18 +1877,15 @@ function writeHeader(out: Writer, value: Header): void {
   out.str(value.value);
 }
 function readHeader(input: Reader): Header {
-  const $name = input.str();
-  const $value = input.str();
-  const result: Header = { name: $name, value: $value };
-  return result;
+  return { name: input.str(), value: input.str() };
 }
 function readFetchRequest(input: Reader): FetchRequest {
-  const $url = input.str();
-  const $method = input.str();
-  const $headers = input.list(() => readHeader(input));
-  const $body = input.bool() ? input.bytes() : undefined;
-  const result: FetchRequest = { url: $url, method: $method, headers: $headers };
-  if ($body !== undefined) result.body = $body;
+  const result: FetchRequest = {
+    url: input.str(),
+    method: input.str(),
+    headers: input.list(() => readHeader(input)),
+  };
+  if (input.bool()) result.body = input.bytes();
   return result;
 }
 function writeFetchReply(out: Writer, value: FetchReply): void {
@@ -2519,253 +2305,132 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
 function readCoreAnswer(input: Reader): CoreAnswer {
   switch (input.tag(12)) {
     case 0: {
-      const result: Extract<CoreAnswer, { kind: "done" }> = { kind: "done" };
-      return result;
+      return { kind: "done" };
     }
     case 1: {
-      const $fence = input.str();
-      const result: Extract<CoreAnswer, { kind: "fenced" }> = { kind: "fenced", fence: $fence };
-      return result;
+      return { kind: "fenced", fence: input.str() };
     }
     case 2: {
-      const $canceled = input.bool();
-      const result: Extract<CoreAnswer, { kind: "canceled" }> = {
-        kind: "canceled",
-        canceled: $canceled,
-      };
-      return result;
+      return { kind: "canceled", canceled: input.bool() };
     }
     case 3: {
-      const $at = input.i64();
-      const result: Extract<CoreAnswer, { kind: "committed" }> = { kind: "committed", at: $at };
-      return result;
+      return { kind: "committed", at: input.i64() };
     }
     case 4: {
-      const $value = input.bytes();
-      const result: Extract<CoreAnswer, { kind: "returned" }> = { kind: "returned", value: $value };
-      return result;
+      return { kind: "returned", value: input.bytes() };
     }
     case 5: {
-      const $failure = readFailure(input);
-      const result: Extract<CoreAnswer, { kind: "threw" }> = { kind: "threw", failure: $failure };
-      return result;
+      return { kind: "threw", failure: readFailure(input) };
     }
     case 6: {
-      const result: Extract<CoreAnswer, { kind: "left" }> = { kind: "left" };
-      return result;
+      return { kind: "left" };
     }
     case 7: {
-      const $provider = input.u32();
-      const result: Extract<CoreAnswer, { kind: "provider" }> = {
-        kind: "provider",
-        provider: $provider,
-      };
-      return result;
+      return { kind: "provider", provider: input.u32() };
     }
     case 8: {
-      const $provider = input.u32();
-      const $fates = input.list(() => readFate(input));
-      const result: Extract<CoreAnswer, { kind: "attached" }> = {
-        kind: "attached",
-        provider: $provider,
-        fates: $fates,
-      };
-      return result;
+      return { kind: "attached", provider: input.u32(), fates: input.list(() => readFate(input)) };
     }
     case 9: {
-      const $transfer = input.bool() ? readTransfer(input) : undefined;
       const result: Extract<CoreAnswer, { kind: "transfer" }> = { kind: "transfer" };
-      if ($transfer !== undefined) result.transfer = $transfer;
+      if (input.bool()) result.transfer = readTransfer(input);
       return result;
     }
     case 10: {
-      const $file = readFileMetadata(input);
-      const result: Extract<CoreAnswer, { kind: "written" }> = { kind: "written", file: $file };
-      return result;
+      return { kind: "written", file: readFileMetadata(input) };
     }
     default: {
-      const $failure = readFailure(input);
-      const result: Extract<CoreAnswer, { kind: "failed" }> = { kind: "failed", failure: $failure };
-      return result;
+      return { kind: "failed", failure: readFailure(input) };
     }
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
   switch (input.tag(43)) {
     case 0: {
-      const $call = input.u32();
-      const $answer = readCoreAnswer(input);
-      const result: Extract<CoreEffect, { kind: "settle" }> = {
-        kind: "settle",
-        call: $call,
-        answer: $answer,
-      };
-      return result;
+      return { kind: "settle", call: input.u32(), answer: readCoreAnswer(input) };
     }
     case 1: {
-      const $socket = input.u32();
-      const $url = input.str();
-      const $convexClientHeader = input.str();
-      const result: Extract<CoreEffect, { kind: "connect" }> = {
+      return {
         kind: "connect",
-        socket: $socket,
-        url: $url,
-        convexClientHeader: $convexClientHeader,
+        socket: input.u32(),
+        url: input.str(),
+        convexClientHeader: input.str(),
       };
-      return result;
     }
     case 2: {
-      const $socket = input.u32();
-      const $message = input.str();
-      const result: Extract<CoreEffect, { kind: "send" }> = {
-        kind: "send",
-        socket: $socket,
-        message: $message,
-      };
-      return result;
+      return { kind: "send", socket: input.u32(), message: input.str() };
     }
     case 3: {
-      const $socket = input.u32();
-      const result: Extract<CoreEffect, { kind: "taken" }> = { kind: "taken", socket: $socket };
-      return result;
+      return { kind: "taken", socket: input.u32() };
     }
     case 4: {
-      const $socket = input.u32();
-      const result: Extract<CoreEffect, { kind: "close" }> = { kind: "close", socket: $socket };
-      return result;
+      return { kind: "close", socket: input.u32() };
     }
     case 5: {
-      const $op = input.u32();
-      const $provider = input.u32();
-      const $forceRefreshToken = input.bool();
-      const result: Extract<CoreEffect, { kind: "auth" }> = {
+      return {
         kind: "auth",
-        op: $op,
-        provider: $provider,
-        forceRefreshToken: $forceRefreshToken,
+        op: input.u32(),
+        provider: input.u32(),
+        forceRefreshToken: input.bool(),
       };
-      return result;
     }
     case 6: {
-      const $op = input.u32();
-      const $upload = readUpload(input);
-      const result: Extract<CoreEffect, { kind: "upload" }> = {
-        kind: "upload",
-        op: $op,
-        upload: $upload,
-      };
-      return result;
+      return { kind: "upload", op: input.u32(), upload: readUpload(input) };
     }
     case 7: {
-      const $op = input.u32();
-      const $url = input.str();
-      const $chunk = input.u32();
-      const result: Extract<CoreEffect, { kind: "download" }> = {
-        kind: "download",
-        op: $op,
-        url: $url,
-        chunk: $chunk,
-      };
-      return result;
+      return { kind: "download", op: input.u32(), url: input.str(), chunk: input.u32() };
     }
     case 8: {
-      const $op = input.u32();
-      const result: Extract<CoreEffect, { kind: "cancel" }> = { kind: "cancel", op: $op };
-      return result;
+      return { kind: "cancel", op: input.u32() };
     }
     case 9: {
-      const $provider = input.u32();
-      const $reported = readReported(input);
-      const result: Extract<CoreEffect, { kind: "identity" }> = {
-        kind: "identity",
-        provider: $provider,
-        reported: $reported,
-      };
-      return result;
+      return { kind: "identity", provider: input.u32(), reported: readReported(input) };
     }
     case 10: {
-      const $provider = input.bool() ? input.u32() : undefined;
       const result: Extract<CoreEffect, { kind: "holder" }> = { kind: "holder" };
-      if ($provider !== undefined) result.provider = $provider;
+      if (input.bool()) result.provider = input.u32();
       return result;
     }
     case 11: {
-      const $client = input.str();
-      const result: Extract<CoreEffect, { kind: "attend" }> = { kind: "attend", client: $client };
-      return result;
+      return { kind: "attend", client: input.str() };
     }
     case 12: {
-      const $failure = readFailure(input);
-      const result: Extract<CoreEffect, { kind: "deposed" }> = {
-        kind: "deposed",
-        failure: $failure,
-      };
-      return result;
+      return { kind: "deposed", failure: readFailure(input) };
     }
     case 13: {
-      const $key = input.str();
-      const result: Extract<CoreEffect, { kind: "moved" }> = { kind: "moved", key: $key };
-      return result;
+      return { kind: "moved", key: input.str() };
     }
     case 14: {
-      const $span = input.str();
-      const $failure = readFailure(input);
-      const result: Extract<CoreEffect, { kind: "trace" }> = {
-        kind: "trace",
-        span: $span,
-        failure: $failure,
-      };
-      return result;
+      return { kind: "trace", span: input.str(), failure: readFailure(input) };
     }
     case 15: {
-      const $span = readSpan(input);
-      const result: Extract<CoreEffect, { kind: "span" }> = { kind: "span", span: $span };
-      return result;
+      return { kind: "span", span: readSpan(input) };
     }
     case 16: {
-      const $at = input.i64();
-      const result: Extract<CoreEffect, { kind: "landed" }> = { kind: "landed", at: $at };
-      return result;
+      return { kind: "landed", at: input.i64() };
     }
     case 17: {
-      const $watch = input.u32();
-      const $subscribers = input.list(() => input.u32());
-      const $at = input.i64();
-      const $answer = input.bool() ? readCoreAnswer(input) : undefined;
-      const $edits = input.bool() ? input.list(() => readWatchEdit(input)) : undefined;
-      const $puts = input.bool() ? input.bytes() : undefined;
-      const $owed = input.bool() ? input.u32() : undefined;
       const result: Extract<CoreEffect, { kind: "publish" }> = {
         kind: "publish",
-        watch: $watch,
-        subscribers: $subscribers,
-        at: $at,
+        watch: input.u32(),
+        subscribers: input.list(() => input.u32()),
+        at: input.i64(),
       };
-      if ($answer !== undefined) result.answer = $answer;
-      if ($edits !== undefined) result.edits = $edits;
-      if ($puts !== undefined) result.puts = $puts;
-      if ($owed !== undefined) result.owed = $owed;
+      if (input.bool()) result.answer = readCoreAnswer(input);
+      if (input.bool()) result.edits = input.list(() => readWatchEdit(input));
+      if (input.bool()) result.puts = input.bytes();
+      if (input.bool()) result.owed = input.u32();
       return result;
     }
     case 18: {
-      const $held = input.list(() => input.str());
-      const $released = input.list(() => input.str());
-      const result: Extract<CoreEffect, { kind: "urls" }> = {
+      return {
         kind: "urls",
-        held: $held,
-        released: $released,
+        held: input.list(() => input.str()),
+        released: input.list(() => input.str()),
       };
-      return result;
     }
     case 19: {
-      const $op = input.u32();
-      const $request = readFetchRequest(input);
-      const result: Extract<CoreEffect, { kind: "fetch" }> = {
-        kind: "fetch",
-        op: $op,
-        request: $request,
-      };
-      return result;
+      return { kind: "fetch", op: input.u32(), request: readFetchRequest(input) };
     }
     case 20: {
       const $provider = input.bool() ? input.u32() : undefined;
@@ -2775,194 +2440,95 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 21: {
-      const $tick = readTick(input);
-      const result: Extract<CoreEffect, { kind: "tick" }> = { kind: "tick", tick: $tick };
-      return result;
+      return { kind: "tick", tick: readTick(input) };
     }
     case 22: {
-      const $status = readStatus(input);
-      const result: Extract<CoreEffect, { kind: "status" }> = { kind: "status", status: $status };
-      return result;
+      return { kind: "status", status: readStatus(input) };
     }
     case 23: {
-      const $phase = input.str();
-      const $records = input.u32();
-      const result: Extract<CoreEffect, { kind: "migrated" }> = {
-        kind: "migrated",
-        phase: $phase,
-        records: $records,
-      };
-      return result;
+      return { kind: "migrated", phase: input.str(), records: input.u32() };
     }
     case 24: {
-      const $failure = readFailure(input);
-      const result: Extract<CoreEffect, { kind: "ended" }> = { kind: "ended", failure: $failure };
-      return result;
+      return { kind: "ended", failure: readFailure(input) };
     }
     case 25: {
-      const $failure = readFailure(input);
-      const result: Extract<CoreEffect, { kind: "terminal" }> = {
-        kind: "terminal",
-        failure: $failure,
-      };
-      return result;
+      return { kind: "terminal", failure: readFailure(input) };
     }
     case 26: {
-      const $writes = input.u32();
-      const result: Extract<CoreEffect, { kind: "took" }> = { kind: "took", writes: $writes };
-      return result;
+      return { kind: "took", writes: input.u32() };
     }
     case 27: {
-      const $add = input.bytes();
-      const $drop = input.bytes();
-      const result: Extract<CoreEffect, { kind: "browse" }> = {
-        kind: "browse",
-        add: $add,
-        drop: $drop,
-      };
-      return result;
+      return { kind: "browse", add: input.bytes(), drop: input.bytes() };
     }
     case 28: {
-      const $op = input.u32();
-      const $name = input.str();
-      const $synced = input.bool();
-      const $count = input.bool() ? input.u32() : undefined;
       const result: Extract<CoreEffect, { kind: "slot" }> = {
         kind: "slot",
-        op: $op,
-        name: $name,
-        synced: $synced,
+        op: input.u32(),
+        name: input.str(),
+        synced: input.bool(),
       };
-      if ($count !== undefined) result.count = $count;
+      if (input.bool()) result.count = input.u32();
       return result;
     }
     case 29: {
-      const $op = input.u32();
-      const $name = input.str();
-      const $secret = input.bytes();
-      const $synced = input.bool();
-      const $count = input.bool() ? input.u32() : undefined;
       const result: Extract<CoreEffect, { kind: "fill" }> = {
         kind: "fill",
-        op: $op,
-        name: $name,
-        secret: $secret,
-        synced: $synced,
+        op: input.u32(),
+        name: input.str(),
+        secret: input.bytes(),
+        synced: input.bool(),
       };
-      if ($count !== undefined) result.count = $count;
+      if (input.bool()) result.count = input.u32();
       return result;
     }
     case 30: {
-      const $op = input.u32();
-      const $name = input.str();
-      const $synced = input.bool();
-      const result: Extract<CoreEffect, { kind: "empty" }> = {
-        kind: "empty",
-        op: $op,
-        name: $name,
-        synced: $synced,
-      };
-      return result;
+      return { kind: "empty", op: input.u32(), name: input.str(), synced: input.bool() };
     }
     case 31: {
-      const $op = input.u32();
-      const $name = input.str();
-      const $count = input.u32();
-      const result: Extract<CoreEffect, { kind: "mark" }> = {
-        kind: "mark",
-        op: $op,
-        name: $name,
-        count: $count,
-      };
-      return result;
+      return { kind: "mark", op: input.u32(), name: input.str(), count: input.u32() };
     }
     case 32: {
-      const $key = input.bool() ? input.bytes() : undefined;
       const result: Extract<CoreEffect, { kind: "keyed" }> = { kind: "keyed" };
-      if ($key !== undefined) result.key = $key;
+      if (input.bool()) result.key = input.bytes();
       return result;
     }
     case 33: {
-      const $link = input.str();
-      const $token = input.str();
-      const result: Extract<CoreEffect, { kind: "share" }> = {
-        kind: "share",
-        link: $link,
-        token: $token,
-      };
-      return result;
+      return { kind: "share", link: input.str(), token: input.str() };
     }
     case 34: {
-      const $contract = input.str();
-      const $schema = input.str();
-      const $relay = input.bool() ? input.str() : undefined;
       const result: Extract<CoreEffect, { kind: "listen" }> = {
         kind: "listen",
-        contract: $contract,
-        schema: $schema,
+        contract: input.str(),
+        schema: input.str(),
       };
-      if ($relay !== undefined) result.relay = $relay;
+      if (input.bool()) result.relay = input.str();
       return result;
     }
     case 35: {
-      const result: Extract<CoreEffect, { kind: "unlisten" }> = { kind: "unlisten" };
-      return result;
+      return { kind: "unlisten" };
     }
     case 36: {
-      const $key = input.bytes();
-      const $addresses = input.bytes();
-      const $relay = input.bool();
-      const result: Extract<CoreEffect, { kind: "dial" }> = {
-        kind: "dial",
-        key: $key,
-        addresses: $addresses,
-        relay: $relay,
-      };
-      return result;
+      return { kind: "dial", key: input.bytes(), addresses: input.bytes(), relay: input.bool() };
     }
     case 37: {
-      const $link = input.u32();
-      const $channel = input.u32();
-      const $bytes = input.bytes();
-      const result: Extract<CoreEffect, { kind: "transmit" }> = {
-        kind: "transmit",
-        link: $link,
-        channel: $channel,
-        bytes: $bytes,
-      };
-      return result;
+      return { kind: "transmit", link: input.u32(), channel: input.u32(), bytes: input.bytes() };
     }
     case 38: {
-      const $link = input.u32();
-      const result: Extract<CoreEffect, { kind: "channel" }> = { kind: "channel", link: $link };
-      return result;
+      return { kind: "channel", link: input.u32() };
     }
     case 39: {
-      const $link = input.u32();
-      const $refusal = input.bool() ? input.str() : undefined;
-      const result: Extract<CoreEffect, { kind: "unlink" }> = { kind: "unlink", link: $link };
-      if ($refusal !== undefined) result.refusal = $refusal;
+      const result: Extract<CoreEffect, { kind: "unlink" }> = { kind: "unlink", link: input.u32() };
+      if (input.bool()) result.refusal = input.str();
       return result;
     }
     case 40: {
-      const $key = input.bytes();
-      const $port = input.u32();
-      const result: Extract<CoreEffect, { kind: "advertise" }> = {
-        kind: "advertise",
-        key: $key,
-        port: $port,
-      };
-      return result;
+      return { kind: "advertise", key: input.bytes(), port: input.u32() };
     }
     case 41: {
-      const $report = readPeersReport(input);
-      const result: Extract<CoreEffect, { kind: "peers" }> = { kind: "peers", report: $report };
-      return result;
+      return { kind: "peers", report: readPeersReport(input) };
     }
     default: {
-      const $report = readKeysReport(input);
-      const result: Extract<CoreEffect, { kind: "keys" }> = { kind: "keys", report: $report };
-      return result;
+      return { kind: "keys", report: readKeysReport(input) };
     }
   }
 }

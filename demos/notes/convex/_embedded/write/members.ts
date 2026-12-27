@@ -7,6 +7,13 @@ import * as $app from "../../members.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "members").writes(["create", "dismiss", "remove", "update"]);
+// prettier-ignore
+const $writes = new Transports($app, "members").writes([
+  "create",
+  "dismiss",
+  "remove",
+  "update"
+]);
 
+// prettier-ignore
 export const { create, dismiss, remove, update } = $writes;

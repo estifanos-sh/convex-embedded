@@ -7,6 +7,13 @@ import * as $app from "../../parts.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "parts").writes(["grow", "poke", "rewrite", "seed"]);
+// prettier-ignore
+const $writes = new Transports($app, "parts").writes([
+  "grow",
+  "poke",
+  "rewrite",
+  "seed"
+]);
 
+// prettier-ignore
 export const { grow, poke, rewrite, seed } = $writes;

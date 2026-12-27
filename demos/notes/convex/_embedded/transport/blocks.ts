@@ -7,6 +7,7 @@ import * as $app from "../../blocks.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "blocks").register([
   "cell",
   "convert",
@@ -23,24 +24,8 @@ const $transports = new Transports($app, "blocks").register([
   "search",
   "set",
   "split",
-  "type",
+  "type"
 ]);
 
-export const {
-  cell,
-  convert,
-  edit,
-  get,
-  image,
-  indent,
-  insert,
-  mark,
-  merge,
-  move,
-  outdent,
-  remove,
-  search,
-  set,
-  split,
-  type,
-} = $transports;
+// prettier-ignore
+export const { cell, convert, edit, get, image, indent, insert, mark, merge, move, outdent, remove, search, set, split, type } = $transports;

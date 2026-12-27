@@ -104,7 +104,7 @@ Written:
     queries alone builds on an entry that loads no write path), and `schema.ts`, whose module id only a
     `schema.tsx`, `.mjs`, `.cjs` or `.jsx` takes, since the CLI deploys no `schema.ts`. A write
     leaves the directory holding the pack and exactly the files the bundle names, each replaced
-    atomically, rendered in the shape the formatter leaves it so `vp check --fix` keeps it, and
+    atomically, each printed value marked so the formatter leaves it and `vp check --fix` keeps it, and
     every module exports `experimental_reuseContext`. So does every replicated module of the
     application and `convex/embedded.ts`: a write appends the export to one that declares none, the
     module graph hash counting it as written, and leaves one that declares it, either way, as it

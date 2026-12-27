@@ -7,6 +7,10 @@ import * as $app from "../../refused.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "refused").reads(["rows"]);
+// prettier-ignore
+const $reads = new Transports($app, "refused").reads([
+  "rows"
+]);
 
+// prettier-ignore
 export const { rows } = $reads;

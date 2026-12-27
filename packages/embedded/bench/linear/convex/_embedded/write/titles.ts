@@ -7,6 +7,7 @@ import * as $app from "../../titles.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $writes = new Transports($app, "titles").writes([
   "annotate",
   "caught",
@@ -25,26 +26,8 @@ const $writes = new Transports($app, "titles").writes([
   "seedMany",
   "stagedSearch",
   "stand",
-  "twice",
+  "twice"
 ]);
 
-export const {
-  annotate,
-  caught,
-  clear,
-  cut,
-  edit,
-  exhaust,
-  found,
-  guarded,
-  mark,
-  move,
-  noted,
-  remove,
-  retitle,
-  seed,
-  seedMany,
-  stagedSearch,
-  stand,
-  twice,
-} = $writes;
+// prettier-ignore
+export const { annotate, caught, clear, cut, edit, exhaust, found, guarded, mark, move, noted, remove, retitle, seed, seedMany, stagedSearch, stand, twice } = $writes;

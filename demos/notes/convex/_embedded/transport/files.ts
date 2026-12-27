@@ -7,12 +7,14 @@ import * as $app from "../../files.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "files").register([
   "attach",
   "generateUploadUrl",
   "list",
   "remove",
-  "resolve",
+  "resolve"
 ]);
 
+// prettier-ignore
 export const { attach, generateUploadUrl, list, remove, resolve } = $transports;

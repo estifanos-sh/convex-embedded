@@ -7,13 +7,15 @@ import * as $app from "../../entries.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "entries").register([
   "amounted",
   "forge",
   "list",
   "named",
   "post",
-  "voided",
+  "voided"
 ]);
 
+// prettier-ignore
 export const { amounted, forge, list, named, post, voided } = $transports;

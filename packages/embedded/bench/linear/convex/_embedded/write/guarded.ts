@@ -7,6 +7,13 @@ import * as $app from "../../guarded.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "guarded").writes(["create", "give", "set", "short"]);
+// prettier-ignore
+const $writes = new Transports($app, "guarded").writes([
+  "create",
+  "give",
+  "set",
+  "short"
+]);
 
+// prettier-ignore
 export const { create, give, set, short } = $writes;

@@ -7,6 +7,7 @@ import * as $app from "../../spaces.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "spaces").register([
   "create",
   "get",
@@ -14,7 +15,8 @@ const $transports = new Transports($app, "spaces").register([
   "list",
   "remove",
   "seat",
-  "sweep",
+  "sweep"
 ]);
 
+// prettier-ignore
 export const { create, get, join, list, remove, seat, sweep } = $transports;

@@ -7,6 +7,12 @@ import * as $app from "../../deferred.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "deferred").writes(["cancel", "defer", "plain"]);
+// prettier-ignore
+const $writes = new Transports($app, "deferred").writes([
+  "cancel",
+  "defer",
+  "plain"
+]);
 
+// prettier-ignore
 export const { cancel, defer, plain } = $writes;

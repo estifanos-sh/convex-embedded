@@ -8,217 +8,615 @@ import schema from "../schema.js";
 
 export { schema };
 
+// prettier-ignore
 const entries = {
-  auth: {
-    createUser: { kind: "mutation", placement: "remote", visibility: "internal" },
-    finishSignInWithUsernamePasskey: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
+  "auth": {
+    "createUser": {
+      "kind": "mutation",
+      "placement": "remote",
+      "visibility": "internal"
     },
-    finishSignUpWithUsernamePasskey: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
+    "finishSignInWithUsernamePasskey": {
+      "kind": "mutation",
+      "placement": "remote",
+      "visibility": "public"
     },
-    isAuthenticated: { kind: "query", placement: "remote", visibility: "public" },
-    named: { kind: "action", placement: "remote", visibility: "internal" },
-    refreshSession: { kind: "mutation", placement: "remote", visibility: "public" },
-    signOut: { kind: "mutation", placement: "remote", visibility: "public" },
-    startAutofillSignInWithUsernamePasskey: {
-      kind: "mutation",
-      placement: "remote",
-      visibility: "public",
+    "finishSignUpWithUsernamePasskey": {
+      "kind": "mutation",
+      "placement": "remote",
+      "visibility": "public"
     },
-    startSignInWithUsernamePasskey: { kind: "mutation", placement: "remote", visibility: "public" },
-  },
-  blocks: {
-    cell: { kind: "mutation", placement: "replicated", visibility: "public" },
-    convert: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-      audiences: { space: "spaces" },
+    "isAuthenticated": {
+      "kind": "query",
+      "placement": "remote",
+      "visibility": "public"
     },
-    edit: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-      audiences: { space: "spaces" },
+    "named": {
+      "kind": "action",
+      "placement": "remote",
+      "visibility": "internal"
     },
-    get: { kind: "query", placement: "replicated", visibility: "public" },
-    image: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-      audiences: { space: "spaces" },
+    "refreshSession": {
+      "kind": "mutation",
+      "placement": "remote",
+      "visibility": "public"
     },
-    indent: { kind: "mutation", placement: "replicated", visibility: "public" },
-    insert: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-      audiences: { space: "spaces" },
+    "signOut": {
+      "kind": "mutation",
+      "placement": "remote",
+      "visibility": "public"
     },
-    mark: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-      audiences: { space: "spaces" },
+    "startAutofillSignInWithUsernamePasskey": {
+      "kind": "mutation",
+      "placement": "remote",
+      "visibility": "public"
     },
-    merge: { kind: "mutation", placement: "replicated", visibility: "public" },
-    move: { kind: "mutation", placement: "replicated", visibility: "public" },
-    outdent: { kind: "mutation", placement: "replicated", visibility: "public" },
-    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-    search: { kind: "query", placement: "replicated", visibility: "public" },
-    set: { kind: "mutation", placement: "replicated", visibility: "public" },
-    split: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-      audiences: { space: "spaces" },
+    "startSignInWithUsernamePasskey": {
+      "kind": "mutation",
+      "placement": "remote",
+      "visibility": "public"
+    }
+  },
+  "blocks": {
+    "cell": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
     },
-    type: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-      audiences: { space: "spaces" },
+    "convert": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public",
+      "audiences": {
+        "space": "spaces"
+      }
     },
-  },
-  comments: {
-    create: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-      audiences: { space: "spaces" },
+    "edit": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public",
+      "audiences": {
+        "space": "spaces"
+      }
     },
-    edit: { kind: "mutation", placement: "replicated", visibility: "public" },
-    list: { kind: "query", placement: "replicated", visibility: "public" },
-    react: { kind: "mutation", placement: "replicated", visibility: "public" },
-    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-  },
-  files: {
-    attach: { kind: "mutation", placement: "replicated", visibility: "public" },
-    generateUploadUrl: { kind: "mutation", placement: "replicated", visibility: "public" },
-    list: { kind: "query", placement: "replicated", visibility: "public" },
-    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-    resolve: { kind: "query", placement: "replicated", visibility: "public" },
-  },
-  invites: {
-    create: { kind: "mutation", placement: "replicated", visibility: "public" },
-    get: { kind: "query", placement: "replicated", visibility: "public" },
-    list: { kind: "query", placement: "replicated", visibility: "public" },
-    members: { kind: "query", placement: "replicated", visibility: "public" },
-    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-  },
-  members: {
-    create: { kind: "mutation", placement: "replicated", visibility: "public" },
-    dismiss: { kind: "mutation", placement: "replicated", visibility: "public" },
-    list: { kind: "query", placement: "replicated", visibility: "public" },
-    named: { kind: "query", placement: "replicated", visibility: "public" },
-    refused: { kind: "query", placement: "replicated", visibility: "public" },
-    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-    update: { kind: "mutation", placement: "replicated", visibility: "public" },
-  },
-  pages: {
-    ancestors: { kind: "query", placement: "replicated", visibility: "public" },
-    blocks: { kind: "query", placement: "replicated", visibility: "public" },
-    cascade: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    children: { kind: "query", placement: "replicated", visibility: "public" },
-    create: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-      audiences: { space: "spaces" },
+    "get": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
     },
-    editTitle: {
-      kind: "mutation",
-      placement: "replicated",
-      visibility: "public",
-      audiences: { space: "spaces" },
+    "image": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public",
+      "audiences": {
+        "space": "spaces"
+      }
     },
-    edited: { kind: "query", placement: "replicated", visibility: "public" },
-    edits: { kind: "query", placement: "replicated", visibility: "public" },
-    expire: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    get: { kind: "query", placement: "replicated", visibility: "public" },
-    list: { kind: "query", placement: "replicated", visibility: "public" },
-    lock: { kind: "mutation", placement: "replicated", visibility: "public" },
-    move: { kind: "mutation", placement: "replicated", visibility: "public" },
-    purge: { kind: "mutation", placement: "replicated", visibility: "public" },
-    restore: { kind: "mutation", placement: "replicated", visibility: "public" },
-    search: { kind: "query", placement: "replicated", visibility: "public" },
-    sweep: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    tag: { kind: "mutation", placement: "replicated", visibility: "public" },
-    trash: { kind: "mutation", placement: "replicated", visibility: "public" },
-    trashed: { kind: "query", placement: "replicated", visibility: "public" },
-    update: { kind: "mutation", placement: "replicated", visibility: "public" },
-    visit: { kind: "mutation", placement: "replicated", visibility: "public" },
+    "indent": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "insert": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public",
+      "audiences": {
+        "space": "spaces"
+      }
+    },
+    "mark": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public",
+      "audiences": {
+        "space": "spaces"
+      }
+    },
+    "merge": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "move": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "outdent": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "remove": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "search": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "set": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "split": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public",
+      "audiences": {
+        "space": "spaces"
+      }
+    },
+    "type": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public",
+      "audiences": {
+        "space": "spaces"
+      }
+    }
   },
-  people: {
-    me: { kind: "query", placement: "replicated", visibility: "public" },
-    name: { kind: "mutation", placement: "replicated", visibility: "internal" },
+  "comments": {
+    "create": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public",
+      "audiences": {
+        "space": "spaces"
+      }
+    },
+    "edit": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "list": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "react": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "remove": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    }
   },
-  remote: {
-    hostedUrl: { kind: "query", placement: "remote", visibility: "public" },
-    serve: { kind: "query", placement: "remote", visibility: "internal" },
+  "files": {
+    "attach": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "generateUploadUrl": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "list": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "remove": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "resolve": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    }
   },
-  rev: {
-    block: { kind: "query", placement: "replicated", visibility: "public" },
-    blocks: { kind: "query", placement: "replicated", visibility: "public" },
-    create: { kind: "mutation", placement: "replicated", visibility: "public" },
-    discarded: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    dismiss: { kind: "mutation", placement: "replicated", visibility: "public" },
-    get: { kind: "query", placement: "replicated", visibility: "public" },
-    list: { kind: "query", placement: "replicated", visibility: "public" },
-    newest: { kind: "query", placement: "replicated", visibility: "public" },
-    notice: { kind: "query", placement: "replicated", visibility: "public" },
-    page: { kind: "query", placement: "replicated", visibility: "public" },
-    refused: { kind: "query", placement: "replicated", visibility: "public" },
-    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-    restore: { kind: "mutation", placement: "replicated", visibility: "public" },
-    unsaved: { kind: "query", placement: "replicated", visibility: "public" },
+  "invites": {
+    "create": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "get": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "list": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "members": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "remove": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    }
   },
-  samples: {
-    appended: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    filled: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    lock: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    malformed: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    oversized: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    roundTrip: { kind: "mutation", placement: "replicated", visibility: "internal" },
-    workspace: { kind: "mutation", placement: "replicated", visibility: "internal" },
+  "members": {
+    "create": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "dismiss": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "list": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "named": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "refused": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "remove": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "update": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    }
   },
-  seed: {
-    run: { kind: "action", placement: "remote", visibility: "internal" },
+  "pages": {
+    "ancestors": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "blocks": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "cascade": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    },
+    "children": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "create": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public",
+      "audiences": {
+        "space": "spaces"
+      }
+    },
+    "editTitle": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public",
+      "audiences": {
+        "space": "spaces"
+      }
+    },
+    "edited": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "edits": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "expire": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    },
+    "get": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "list": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "lock": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "move": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "purge": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "restore": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "search": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "sweep": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    },
+    "tag": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "trash": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "trashed": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "update": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "visit": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    }
   },
-  spaces: {
-    create: { kind: "mutation", placement: "replicated", visibility: "public" },
-    get: { kind: "query", placement: "replicated", visibility: "public" },
-    join: { kind: "mutation", placement: "replicated", visibility: "public" },
-    list: { kind: "query", placement: "replicated", visibility: "public" },
-    remove: { kind: "mutation", placement: "replicated", visibility: "public" },
-    seat: { kind: "mutation", placement: "replicated", visibility: "public" },
-    sweep: { kind: "mutation", placement: "replicated", visibility: "internal" },
+  "people": {
+    "me": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "name": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    }
   },
-  telemetry: {
-    executed: { kind: "mutation", placement: "remote", visibility: "internal" },
-    executions: { kind: "query", placement: "remote", visibility: "internal" },
-    record: { kind: "mutation", placement: "remote", visibility: "internal" },
-    spans: { kind: "query", placement: "remote", visibility: "internal" },
-    summary: { kind: "action", placement: "remote", visibility: "internal" },
+  "remote": {
+    "hostedUrl": {
+      "kind": "query",
+      "placement": "remote",
+      "visibility": "public"
+    },
+    "serve": {
+      "kind": "query",
+      "placement": "remote",
+      "visibility": "internal"
+    }
   },
+  "rev": {
+    "block": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "blocks": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "create": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "discarded": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    },
+    "dismiss": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "get": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "list": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "newest": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "notice": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "page": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "refused": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "remove": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "restore": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "unsaved": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    }
+  },
+  "samples": {
+    "appended": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    },
+    "filled": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    },
+    "lock": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    },
+    "malformed": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    },
+    "oversized": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    },
+    "roundTrip": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    },
+    "workspace": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    }
+  },
+  "seed": {
+    "run": {
+      "kind": "action",
+      "placement": "remote",
+      "visibility": "internal"
+    }
+  },
+  "spaces": {
+    "create": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "get": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "join": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "list": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "remove": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "seat": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "sweep": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
+    }
+  },
+  "telemetry": {
+    "executed": {
+      "kind": "mutation",
+      "placement": "remote",
+      "visibility": "internal"
+    },
+    "executions": {
+      "kind": "query",
+      "placement": "remote",
+      "visibility": "internal"
+    },
+    "record": {
+      "kind": "mutation",
+      "placement": "remote",
+      "visibility": "internal"
+    },
+    "spans": {
+      "kind": "query",
+      "placement": "remote",
+      "visibility": "internal"
+    },
+    "summary": {
+      "kind": "action",
+      "placement": "remote",
+      "visibility": "internal"
+    }
+  }
 } as const;
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "d5d0374c17d6c1f01dcab8b6e9a69239deed70fa41e035a5461d3877139ebe28";
+export const moduleGraphHash = "0a8fb8a8d1f8d7ba2c24ab7491ac5ef8455dbe6a667f213395dff9d31a14c5dd";
 
 export const schemaHash = "511984713917ae71c6bc0d321b19555ea1a1b338c2932bcbf53e93c61600eb7b";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
 // deployment's bundle, where device-only code never goes.
+// prettier-ignore
 export const localModules = {
   "local/comments": "../../local/comments.js",
   "local/pins": "../../local/pins.js",
-  "local/recent": "../../local/recent.js",
+  "local/recent": "../../local/recent.js"
 };

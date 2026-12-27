@@ -8,10 +8,5 @@ import { analysis, contexts } from "./schema.js";
 
 export const experimental_reuseContext = true;
 
-const writers = new Writers({
-  component: components.embedded,
-  analysis,
-  contexts,
-});
-
-export const { ask } = writers;
+// prettier-ignore
+export const { ask } = new Writers({ component: components.embedded, analysis, contexts });

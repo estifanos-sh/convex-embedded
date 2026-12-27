@@ -7,6 +7,12 @@ import * as $app from "../../deferred.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "deferred").reads(["logged", "read", "state"]);
+// prettier-ignore
+const $reads = new Transports($app, "deferred").reads([
+  "logged",
+  "read",
+  "state"
+]);
 
+// prettier-ignore
 export const { logged, read, state } = $reads;

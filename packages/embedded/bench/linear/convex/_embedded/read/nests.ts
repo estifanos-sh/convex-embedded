@@ -7,6 +7,12 @@ import * as $app from "../../nests.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "nests").reads(["get", "list", "rangedQuery"]);
+// prettier-ignore
+const $reads = new Transports($app, "nests").reads([
+  "get",
+  "list",
+  "rangedQuery"
+]);
 
+// prettier-ignore
 export const { get, list, rangedQuery } = $reads;

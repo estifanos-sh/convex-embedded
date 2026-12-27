@@ -7,6 +7,7 @@ import * as $app from "../../pages.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $writes = new Transports($app, "pages").writes([
   "create",
   "editTitle",
@@ -17,7 +18,8 @@ const $writes = new Transports($app, "pages").writes([
   "tag",
   "trash",
   "update",
-  "visit",
+  "visit"
 ]);
 
+// prettier-ignore
 export const { create, editTitle, lock, move, purge, restore, tag, trash, update, visit } = $writes;

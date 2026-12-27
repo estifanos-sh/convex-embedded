@@ -7,6 +7,7 @@ import * as $app from "../../borns.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $writes = new Transports($app, "borns").writes([
   "clear",
   "insert",
@@ -20,21 +21,8 @@ const $writes = new Transports($app, "borns").writes([
   "unset",
   "unsetAll",
   "unsetPage",
-  "unsetRequired",
+  "unsetRequired"
 ]);
 
-export const {
-  clear,
-  insert,
-  insertUnset,
-  pad,
-  put,
-  seedMany,
-  spend,
-  spread,
-  typed,
-  unset,
-  unsetAll,
-  unsetPage,
-  unsetRequired,
-} = $writes;
+// prettier-ignore
+export const { clear, insert, insertUnset, pad, put, seedMany, spend, spread, typed, unset, unsetAll, unsetPage, unsetRequired } = $writes;

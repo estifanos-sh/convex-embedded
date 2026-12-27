@@ -7,6 +7,7 @@ import * as $app from "../../settled.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "settled").reads([
   "feed",
   "followed",
@@ -14,7 +15,8 @@ const $reads = new Transports($app, "settled").reads([
   "notes",
   "one",
   "parents",
-  "shown",
+  "shown"
 ]);
 
+// prettier-ignore
 export const { feed, followed, kin, notes, one, parents, shown } = $reads;

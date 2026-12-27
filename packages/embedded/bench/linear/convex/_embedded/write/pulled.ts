@@ -7,6 +7,11 @@ import * as $app from "../../pulled.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "pulled").writes(["seed", "set"]);
+// prettier-ignore
+const $writes = new Transports($app, "pulled").writes([
+  "seed",
+  "set"
+]);
 
+// prettier-ignore
 export const { seed, set } = $writes;

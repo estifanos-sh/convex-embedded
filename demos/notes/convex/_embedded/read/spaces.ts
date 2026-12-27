@@ -7,6 +7,11 @@ import * as $app from "../../spaces.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "spaces").reads(["get", "list"]);
+// prettier-ignore
+const $reads = new Transports($app, "spaces").reads([
+  "get",
+  "list"
+]);
 
+// prettier-ignore
 export const { get, list } = $reads;

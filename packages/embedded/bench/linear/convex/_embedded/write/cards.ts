@@ -7,6 +7,13 @@ import * as $app from "../../cards.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "cards").writes(["note", "seed", "tag", "tagged"]);
+// prettier-ignore
+const $writes = new Transports($app, "cards").writes([
+  "note",
+  "seed",
+  "tag",
+  "tagged"
+]);
 
+// prettier-ignore
 export const { note, seed, tag, tagged } = $writes;

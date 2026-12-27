@@ -7,6 +7,7 @@ import * as $app from "../../rev.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "rev").register([
   "block",
   "blocks",
@@ -21,22 +22,8 @@ const $transports = new Transports($app, "rev").register([
   "refused",
   "remove",
   "restore",
-  "unsaved",
+  "unsaved"
 ]);
 
-export const {
-  block,
-  blocks,
-  create,
-  discarded,
-  dismiss,
-  get,
-  list,
-  newest,
-  notice,
-  page,
-  refused,
-  remove,
-  restore,
-  unsaved,
-} = $transports;
+// prettier-ignore
+export const { block, blocks, create, discarded, dismiss, get, list, newest, notice, page, refused, remove, restore, unsaved } = $transports;

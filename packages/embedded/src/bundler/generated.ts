@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 import path from "node:path";
 
 import { EmbeddedDefinitionError } from "../lib/error";
-import { encodeAnalysis, type SerializedAnalysis } from "../schema/analysis";
+import { encodeAnalysis } from "../schema/analysis";
 import { RuntimeSchema } from "../schema/runtime";
 import type { Placed } from "../server/mounted";
 import { Transport } from "../server/transport";
@@ -107,11 +107,10 @@ export class Generated {
     const { graph } = this;
     const localModules = Object.entries(graph.localModules)
       .sort(([left], [right]) => compare(left, right))
-      .map(([moduleId, { file }]) => `  ${key(moduleId)}: "${this.specifier(file)}",`)
-      .join("\n");
+      .map(([moduleId, { file }]) => [moduleId, this.specifier(file)]);
     const stamped = this.#replicated().length > 0;
     // docs/spec/mutations/replay.yaml, Manifest
-    const manifest = `${literal(graph.manifest)} as const`;
+    const manifest = `${printed(graph.manifest)} as const`;
     return `${HEADER}
 ${
   stamped
@@ -126,10 +125,12 @@ export { schema };
 
 ${
   stamped
-    ? `const entries = ${manifest};
+    ? `${KEPT}
+const entries = ${manifest};
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);`
-    : `export const embeddedManifest = ${manifest};`
+    : `${KEPT}
+export const embeddedManifest = ${manifest};`
 }
 
 export const moduleGraphHash = ${JSON.stringify(graph.moduleGraphHash)};
@@ -139,7 +140,8 @@ export const schemaHash = ${JSON.stringify(this.schemaHash)};
 // Device-only modules by their specifiers from this module, never as \`import()\`: a bundler
 // follows a literal \`import()\` even where nothing calls it, and this module is in the
 // deployment's bundle, where device-only code never goes.
-export const localModules = {${localModules === "" ? "" : `\n${localModules}\n`}};
+${KEPT}
+export const localModules = ${printed(Object.fromEntries(localModules))};
 `;
   }
 
@@ -160,17 +162,6 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
   /** {@link Written} */
   private specifier(file: string): string {
     return Generated.#specifier(this.project.generatedPath, file);
-  }
-
-  /** {@link Written} {@link Analysis} */
-  static #analysis(this: void, analysis: SerializedAnalysis): string {
-    const tables = Object.entries(analysis.tables)
-      .map(([name, table]) => {
-        const named = key(name);
-        return `    ${named}:${named.length < 5 ? " " : "\n      "}${quoted(table)},\n`;
-      })
-      .join("");
-    return `{\n  placements:\n    ${quoted(analysis.placements)},\n  tables: {\n${tables}  },\n}`;
   }
 
   /** {@link Written} */
@@ -242,11 +233,10 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
     method: "register" | "reads" | "writes",
   ): [string, string] {
     const named = names.filter((name) => name !== "default");
-    const call = `const $${local} = new Transports($app, ${JSON.stringify(moduleId)}).${method}(`;
     const exported = [
       REUSE,
-      `${call}${literal(names, 0, call.length + 1)});`,
-      ...(named.length === 0 ? [] : [exports(named, `$${local}`)]),
+      `${KEPT}\nconst $${local} = new Transports($app, ${JSON.stringify(moduleId)}).${method}(${printed(names)});`,
+      ...(named.length === 0 ? [] : [`${KEPT}\nexport const { ${named.join(", ")} } = $${local};`]),
       ...(named.length === names.length ? [] : [`export default $${local}.default;`]),
     ];
     return [
@@ -268,7 +258,6 @@ ${exported.join("\n\n")}
     const analysis = this.project.buildersPath(ANALYSIS);
     for (const moduleId of this.#replicated()) {
       const at = this.project.buildersPath(moduleId);
-      const prefix = "  manifest: ";
       // docs/spec/runtime/bundler.yaml, Written
       const queries = Object.values(this.graph.manifest[moduleId] ?? {}).every(
         ({ kind }) => kind === "query",
@@ -291,86 +280,35 @@ export type DataModel = ReplicatedDataModel<typeof schema>;
 export type QueryCtx = QueryCtxOf<typeof schema>;
 export type MutationCtx = MutationCtxOf<typeof schema>;
 
+${KEPT}
 export const { replicated, revisions } = new Module<typeof schema>({
   component: ${mount.reference},
   analysis,
   contexts,
-${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
+  manifest: ${printed(this.#placed(moduleId, index))},
 });
 `,
       );
     }
     const generated = sources.size;
-    for (const [name, taken] of Object.entries(PULLS)) {
-      const at = this.project.buildersPath(name);
-      sources.set(
-        at,
-        `${HEADER}
-import { Pull } from "@estifanos-sh/convex-embedded/internal/pull";
-
-import { components } from "${mount.specifier(at)}";
-
-${REUSE}
-
-export const { ${taken.join(", ")} } = new Pull(${mount.reference});
-`,
-      );
-    }
+    for (const [name, taken] of Object.entries(PULLS))
+      sources.set(...this.#service(this.project.buildersPath(name), mount, "Pull", "pull", taken));
     if (generated === 0) return sources;
-    const settle = path.join(this.project.transportDir, `${SETTLE}.ts`);
     sources.set(
-      settle,
-      `${HEADER}
-import { Settle } from "@estifanos-sh/convex-embedded/internal/settle";
-
-import { components } from "${mount.specifier(settle)}";
-import { analysis, contexts } from "${Generated.#specifier(settle, analysis)}";
-
-${REUSE}
-
-const settled = new Settle({
-  component: ${mount.reference},
-  analysis,
-  contexts,
-});
-
-export const { rows, remint, loads } = settled;
-`,
+      ...this.#service(
+        path.join(this.project.transportDir, `${SETTLE}.ts`),
+        mount,
+        "Settle",
+        "settle",
+        ["rows", "remint", "loads"],
+        true,
+      ),
     );
     const writer = this.project.buildersPath(WRITER);
-    sources.set(
-      writer,
-      `${HEADER}
-import { Writers } from "@estifanos-sh/convex-embedded/internal/transport";
-
-import { components } from "${mount.specifier(writer)}";
-import { analysis, contexts } from "${Generated.#specifier(writer, analysis)}";
-
-${REUSE}
-
-const writers = new Writers({
-  component: ${mount.reference},
-  analysis,
-  contexts,
-});
-
-export const { ask } = writers;
-`,
-    );
+    sources.set(...this.#service(writer, mount, "Writers", "transport", ["ask"], true));
     const keyrings = this.project.buildersPath(KEYRINGS);
     sources.set(
-      keyrings,
-      `${HEADER}
-import { Keyrings } from "@estifanos-sh/convex-embedded/internal/keyrings";
-
-import { components } from "${mount.specifier(keyrings)}";
-
-${REUSE}
-
-const keyrings = new Keyrings(${mount.reference});
-
-export const { append, join, reads } = keyrings;
-`,
+      ...this.#service(keyrings, mount, "Keyrings", "keyrings", ["append", "join", "reads"]),
     );
     sources.set(
       this.project.buildersPath(KEYS),
@@ -429,15 +367,48 @@ export const invite = makeFunctionReference<
     return sources;
   }
 
+  /** {@link Written} */
+  #service(
+    at: string,
+    mount: Mount,
+    service: string,
+    entry: string,
+    taken: readonly string[],
+    analyzed = false,
+  ): [string, string] {
+    const analysis = Generated.#specifier(at, this.project.buildersPath(ANALYSIS));
+    const [imports, argument] = analyzed
+      ? [
+          `\nimport { analysis, contexts } from "${analysis}";`,
+          `{ component: ${mount.reference}, analysis, contexts }`,
+        ]
+      : ["", mount.reference];
+    return [
+      at,
+      `${HEADER}
+import { ${service} } from "@estifanos-sh/convex-embedded/internal/${entry}";
+
+import { components } from "${mount.specifier(at)}";${imports}
+
+${REUSE}
+
+${KEPT}
+export const { ${taken.join(", ")} } = new ${service}(${argument});
+`,
+    ];
+  }
+
   /** {@link Counted} {@link Analysis} */
   #schema(): string {
     const contexts = Object.fromEntries(
       Object.entries(this.#contexts).sort(([left], [right]) => compare(left, right)),
     );
     return `${HEADER}
-export const analysis = ${Generated.#analysis(encodeAnalysis(this.project.analysis))};
+${KEPT}
+export const analysis = ${printed(encodeAnalysis(this.project.analysis))};
 
-${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
+${KEPT}
+${CONTEXTS}${printed(contexts)};
 `;
   }
 
@@ -591,11 +562,12 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
   }
 }
 
-const PRINT_WIDTH = 100;
-
 const HEADER = `/* eslint-disable */
 // Generated by @estifanos-sh/convex-embedded. Do not edit.
 `;
+
+/** {@link Written} */
+const KEPT = "// prettier-ignore";
 
 /** {@link Counted} */
 const CONTEXTS = "export const contexts: Readonly<Record<string, number>> = ";
@@ -612,52 +584,6 @@ function replicated({ kind, placement }: EmbeddedFunctionManifestEntry): boolean
 }
 
 /** {@link Written} */
-function exports(names: readonly string[], from: string): string {
-  const pattern = `export const { ${names.join(", ")} } =`;
-  if (pattern.length + ` ${from};`.length <= PRINT_WIDTH) return `${pattern} ${from};`;
-  if (pattern.length <= PRINT_WIDTH) return `${pattern}\n  ${from};`;
-  return `export const {\n${names.map((name) => `  ${name},`).join("\n")}\n} = ${from};`;
-}
-
-/** {@link Written} */
-function quoted(text: string): string {
-  const doubled = JSON.stringify(text);
-  if (text.split('"').length <= text.split("'").length) return doubled;
-  return `'${doubled.slice(1, -1).replaceAll('\\"', '"').replaceAll("'", "\\'")}'`;
-}
-
-function key(value: string): string {
-  return /^[$A-Z_a-z][$\w]*$/.test(value) ? value : JSON.stringify(value);
-}
-
-/** {@link Written} */
-function literal(value: unknown, indentation = 0, column = indentation): string {
-  if (Array.isArray(value)) {
-    if (value.length === 0) return "[]";
-    const nested = indentation + 2;
-    if (value.every((entry) => entry === null || typeof entry !== "object")) {
-      const inline = `[${value.map((entry) => literal(entry)).join(", ")}]`;
-      if (column + inline.length + 1 <= PRINT_WIDTH) return inline;
-    }
-    return `[\n${value
-      .map((entry) => `${" ".repeat(nested)}${literal(entry, nested)},`)
-      .join("\n")}\n${" ".repeat(indentation)}]`;
-  }
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value);
-    if (entries.length === 0) return "{}";
-    if (entries.every(([, entry]) => entry === null || typeof entry !== "object")) {
-      const inline = `{ ${entries.map(([name, entry]) => `${key(name)}: ${literal(entry)}`).join(", ")} }`;
-      if (column + inline.length + 1 <= PRINT_WIDTH) return inline;
-    }
-    const nested = indentation + 2;
-    return `{\n${entries
-      .map(([key, entry]) => {
-        const name = /^[$A-Z_a-z][$\w]*$/.test(key) ? key : JSON.stringify(key);
-        const prefix = `${" ".repeat(nested)}${name}: `;
-        return `${prefix}${literal(entry, nested, prefix.length)},`;
-      })
-      .join("\n")}\n${" ".repeat(indentation)}}`;
-  }
-  return JSON.stringify(value) ?? "null";
+function printed(value: unknown): string {
+  return JSON.stringify(value, null, 2);
 }

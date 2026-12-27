@@ -7,12 +7,14 @@ import * as $app from "../../pulled.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "pulled").register([
   "gated",
   "pieces",
   "rows",
   "seed",
-  "set",
+  "set"
 ]);
 
+// prettier-ignore
 export const { gated, pieces, rows, seed, set } = $transports;

@@ -7,6 +7,7 @@ import * as $app from "../../titles.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "titles").register([
   "above",
   "admitted",
@@ -46,47 +47,8 @@ const $transports = new Transports($app, "titles").register([
   "tagged",
   "titled",
   "twice",
-  "window",
+  "window"
 ]);
 
-export const {
-  above,
-  admitted,
-  annotate,
-  archive,
-  caught,
-  clear,
-  counted,
-  cut,
-  edit,
-  exhaust,
-  found,
-  guarded,
-  ids,
-  kept,
-  labeled,
-  list,
-  mark,
-  move,
-  named,
-  noted,
-  one,
-  open,
-  paged,
-  pair,
-  refs,
-  remove,
-  retitle,
-  search,
-  seed,
-  seedMany,
-  shown,
-  stagedSearch,
-  stand,
-  stripped,
-  stubs,
-  tagged,
-  titled,
-  twice,
-  window,
-} = $transports;
+// prettier-ignore
+export const { above, admitted, annotate, archive, caught, clear, counted, cut, edit, exhaust, found, guarded, ids, kept, labeled, list, mark, move, named, noted, one, open, paged, pair, refs, remove, retitle, search, seed, seedMany, shown, stagedSearch, stand, stripped, stubs, tagged, titled, twice, window } = $transports;

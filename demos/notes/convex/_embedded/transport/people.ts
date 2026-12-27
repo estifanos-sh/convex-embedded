@@ -7,6 +7,11 @@ import * as $app from "../../people.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "people").register(["me", "name"]);
+// prettier-ignore
+const $transports = new Transports($app, "people").register([
+  "me",
+  "name"
+]);
 
+// prettier-ignore
 export const { me, name } = $transports;

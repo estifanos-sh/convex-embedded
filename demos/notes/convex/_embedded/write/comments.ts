@@ -7,6 +7,13 @@ import * as $app from "../../comments.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "comments").writes(["create", "edit", "react", "remove"]);
+// prettier-ignore
+const $writes = new Transports($app, "comments").writes([
+  "create",
+  "edit",
+  "react",
+  "remove"
+]);
 
+// prettier-ignore
 export const { create, edit, react, remove } = $writes;

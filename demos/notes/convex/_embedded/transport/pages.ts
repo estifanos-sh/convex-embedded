@@ -7,6 +7,7 @@ import * as $app from "../../pages.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "pages").register([
   "ancestors",
   "blocks",
@@ -29,30 +30,8 @@ const $transports = new Transports($app, "pages").register([
   "trash",
   "trashed",
   "update",
-  "visit",
+  "visit"
 ]);
 
-export const {
-  ancestors,
-  blocks,
-  cascade,
-  children,
-  create,
-  editTitle,
-  edited,
-  edits,
-  expire,
-  get,
-  list,
-  lock,
-  move,
-  purge,
-  restore,
-  search,
-  sweep,
-  tag,
-  trash,
-  trashed,
-  update,
-  visit,
-} = $transports;
+// prettier-ignore
+export const { ancestors, blocks, cascade, children, create, editTitle, edited, edits, expire, get, list, lock, move, purge, restore, search, sweep, tag, trash, trashed, update, visit } = $transports;

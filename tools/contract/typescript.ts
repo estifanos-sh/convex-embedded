@@ -255,24 +255,37 @@ export class TypeScript {
     }
   }
 
-  /** The statements reading `fields` into `result`, leaving out absent options. */
-  build(fields: Fields, typed: string, head = ""): string {
-    const lines = fields.map(([name, e]) => `const $${name} = ${this.read(e, "undefined")};`);
-    const required = [
-      ...(head ? [head] : []),
-      ...fields.filter(([, e]) => !optional(e)).map(([name]) => `${name}: $${name}`),
+  /**
+   * The statements answering `fields` read in wire order, leaving out absent options. A field is
+   * held in a local only where an option comes before a required field.
+   */
+  build(fields: Fields, typed: string, head: string[] = []): string {
+    const end = fields.findLastIndex(([, e]) => !optional(e)) + 1;
+    const leading = fields.slice(0, end);
+    const held = leading.some(([, e]) => optional(e));
+    const literal = [
+      ...head,
+      ...leading
+        .filter(([, e]) => !optional(e))
+        .map(([name, e]) => `${name}: ${held ? `$${name}` : this.read(e, "undefined")}`),
     ];
-    lines.push(`const result: ${typed} = { ${required.join(", ")} };`);
-    lines.push(
-      ...fields
-        .filter(([, e]) => e.kind === "option")
-        .map(([name]) => `if ($${name} !== undefined) result.${name} = $${name};`),
-    );
-    lines.push(
-      ...fields
-        .filter(([, e]) => e.name === "flag")
-        .map(([name]) => `if ($${name}) result.${name} = true;`),
-    );
+    const object = `{ ${literal.join(", ")} }`;
+    if (!fields.some(([, e]) => optional(e))) return `return ${object};`;
+    const lines = held
+      ? leading.map(([name, e]) => {
+          const read = e.name === "flag" ? "input.bool() || undefined" : this.read(e, "undefined");
+          return `const $${name} = ${read};`;
+        })
+      : [];
+    lines.push(`const result: ${typed} = ${object};`);
+    fields.forEach(([name, e], at) => {
+      if (!optional(e)) return;
+      if (at < end) lines.push(`if ($${name} !== undefined) result.${name} = $${name};`);
+      else {
+        const value = e.name === "flag" ? "true" : this.read(e.wrapped);
+        lines.push(`if (input.bool()) result.${name} = ${value};`);
+      }
+    });
     lines.push("return result;");
     return lines.join("\n");
   }
@@ -330,7 +343,7 @@ export class TypeScript {
         const label = index === last ? "default" : `case ${index}`;
         const tag = quote(variant);
         const typed = `Extract<${shape.name}, { ${shape.tag}: ${tag} }>`;
-        return `${label}: {\n${this.build(fields, typed, `${shape.tag}: ${tag}`)}\n}`;
+        return `${label}: {\n${this.build(fields, typed, [`${shape.tag}: ${tag}`])}\n}`;
       })
       .join("\n");
   }

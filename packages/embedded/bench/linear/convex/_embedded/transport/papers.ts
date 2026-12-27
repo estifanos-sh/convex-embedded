@@ -7,6 +7,7 @@ import * as $app from "../../papers.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "papers").register([
   "arrange",
   "bold",
@@ -24,25 +25,8 @@ const $transports = new Transports($app, "papers").register([
   "seed",
   "split",
   "trim",
-  "type",
+  "type"
 ]);
 
-export const {
-  arrange,
-  bold,
-  clear,
-  copy,
-  create,
-  fleeting,
-  get,
-  insert,
-  merge,
-  order,
-  outline,
-  page,
-  rename,
-  seed,
-  split,
-  trim,
-  type,
-} = $transports;
+// prettier-ignore
+export const { arrange, bold, clear, copy, create, fleeting, get, insert, merge, order, outline, page, rename, seed, split, trim, type } = $transports;

@@ -7,6 +7,7 @@ import * as $app from "../../joined.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "joined").reads([
   "beside",
   "counted",
@@ -18,19 +19,8 @@ const $reads = new Transports($app, "joined").reads([
   "pairs",
   "ranked",
   "records",
-  "tallied",
+  "tallied"
 ]);
 
-export const {
-  beside,
-  counted,
-  held,
-  kinds,
-  listed,
-  naming,
-  pairing,
-  pairs,
-  ranked,
-  records,
-  tallied,
-} = $reads;
+// prettier-ignore
+export const { beside, counted, held, kinds, listed, naming, pairing, pairs, ranked, records, tallied } = $reads;

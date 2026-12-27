@@ -7,13 +7,15 @@ import * as $app from "../../structured.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "structured").reads([
   "block",
   "held",
   "listing",
   "outline",
   "page",
-  "snapshot",
+  "snapshot"
 ]);
 
+// prettier-ignore
 export const { block, held, listing, outline, page, snapshot } = $reads;

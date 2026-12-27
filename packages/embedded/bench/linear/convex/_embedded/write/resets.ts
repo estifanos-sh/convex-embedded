@@ -7,6 +7,7 @@ import * as $app from "../../resets.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $writes = new Transports($app, "resets").writes([
   "append",
   "blocks",
@@ -18,7 +19,8 @@ const $writes = new Transports($app, "resets").writes([
   "put",
   "remove",
   "seed",
-  "touch",
+  "touch"
 ]);
 
+// prettier-ignore
 export const { append, blocks, edit, link, mark, move, nest, put, remove, seed, touch } = $writes;

@@ -7,6 +7,7 @@ import * as $app from "../../watch.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $writes = new Transports($app, "watch").writes([
   "bump",
   "drop",
@@ -15,7 +16,8 @@ const $writes = new Transports($app, "watch").writes([
   "scanned",
   "seed",
   "set",
-  "unpad",
+  "unpad"
 ]);
 
+// prettier-ignore
 export const { bump, drop, move, save, scanned, seed, set, unpad } = $writes;

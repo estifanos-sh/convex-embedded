@@ -7,6 +7,11 @@ import * as $app from "../../lates.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "lates").writes(["seed", "set"]);
+// prettier-ignore
+const $writes = new Transports($app, "lates").writes([
+  "seed",
+  "set"
+]);
 
+// prettier-ignore
 export const { seed, set } = $writes;

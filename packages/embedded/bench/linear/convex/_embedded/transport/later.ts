@@ -7,6 +7,12 @@ import * as $app from "../../later.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "later").register(["edit", "jobs", "put"]);
+// prettier-ignore
+const $transports = new Transports($app, "later").register([
+  "edit",
+  "jobs",
+  "put"
+]);
 
+// prettier-ignore
 export const { edit, jobs, put } = $transports;

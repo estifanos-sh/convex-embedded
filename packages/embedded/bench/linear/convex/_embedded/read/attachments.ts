@@ -7,12 +7,14 @@ import * as $app from "../../attachments.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "attachments").reads([
   "bare",
   "link",
   "list",
   "peeked",
-  "urls",
+  "urls"
 ]);
 
+// prettier-ignore
 export const { bare, link, list, peeked, urls } = $reads;

@@ -1,4 +1,3 @@
-import { EmbeddedDefinitionError } from "../lib/error";
 import {
   decodeMerged,
   decodePlaced,
@@ -23,12 +22,12 @@ export class Serialized implements Analyzed {
   constructor(private readonly analysis: SerializedAnalysis) {}
 
   get placed(): Placed {
-    this.#placed ??= this.#placements ?? decodePlaced(this.#placing) ?? Serialized.#unread();
+    this.#placed ??= this.#placements ?? decodePlaced(this.#placing);
     return this.#placed;
   }
 
   get placements(): EmbeddedSchemaPlacements {
-    this.#placements ??= decodePlacements(this.#placing) ?? Serialized.#unread();
+    this.#placements ??= decodePlacements(this.#placing);
     return this.#placements;
   }
 
@@ -46,7 +45,7 @@ export class Serialized implements Analyzed {
     if (held !== undefined) return held;
     const json = this.#parse(name);
     if (json === undefined) return undefined;
-    const table = decodeTable(json) ?? Serialized.#unread();
+    const table = decodeTable(json);
     this.#tables.set(name, table);
     return table;
   }
@@ -56,7 +55,7 @@ export class Serialized implements Analyzed {
     if (held !== undefined) return held;
     const json = this.#parse(name);
     if (json === undefined) return undefined;
-    const merged = decodeMerged(json) ?? Serialized.#unread();
+    const merged = decodeMerged(json);
     this.#merged.set(name, merged);
     return merged;
   }
@@ -69,11 +68,5 @@ export class Serialized implements Analyzed {
     const json: unknown = JSON.parse(raw);
     this.#json.set(name, json);
     return json;
-  }
-
-  static #unread(this: void): never {
-    throw new EmbeddedDefinitionError(
-      "_embedded/schema.ts holds no schema analysis this package reads: regenerate it.",
-    );
   }
 }

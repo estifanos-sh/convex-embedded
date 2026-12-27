@@ -7,6 +7,7 @@ import * as $app from "../../pages.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "pages").reads([
   "ancestors",
   "blocks",
@@ -16,7 +17,8 @@ const $reads = new Transports($app, "pages").reads([
   "get",
   "list",
   "search",
-  "trashed",
+  "trashed"
 ]);
 
+// prettier-ignore
 export const { ancestors, blocks, children, edited, edits, get, list, search, trashed } = $reads;

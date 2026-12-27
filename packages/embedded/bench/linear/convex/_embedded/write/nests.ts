@@ -7,6 +7,7 @@ import * as $app from "../../nests.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $writes = new Transports($app, "nests").writes([
   "chained",
   "dangling",
@@ -40,41 +41,8 @@ const $writes = new Transports($app, "nests").writes([
   "text",
   "together",
   "touch",
-  "wide",
+  "wide"
 ]);
 
-export const {
-  chained,
-  dangling,
-  drawn,
-  echo,
-  fan,
-  fifo,
-  floating,
-  handed,
-  job,
-  keeps,
-  large,
-  metadata,
-  nears,
-  overflow,
-  overlapped,
-  pads,
-  peek,
-  pending,
-  poisoned,
-  rolls,
-  saves,
-  scoped,
-  second,
-  seed,
-  seen,
-  siblings,
-  size,
-  spread,
-  stale,
-  text,
-  together,
-  touch,
-  wide,
-} = $writes;
+// prettier-ignore
+export const { chained, dangling, drawn, echo, fan, fifo, floating, handed, job, keeps, large, metadata, nears, overflow, overlapped, pads, peek, pending, poisoned, rolls, saves, scoped, second, seed, seen, siblings, size, spread, stale, text, together, touch, wide } = $writes;

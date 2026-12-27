@@ -7,6 +7,13 @@ import * as $app from "../../rev.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "rev").writes(["create", "dismiss", "remove", "restore"]);
+// prettier-ignore
+const $writes = new Transports($app, "rev").writes([
+  "create",
+  "dismiss",
+  "remove",
+  "restore"
+]);
 
+// prettier-ignore
 export const { create, dismiss, remove, restore } = $writes;

@@ -7,6 +7,7 @@ import * as $app from "../../joined.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "joined").register([
   "balloted",
   "barred",
@@ -37,38 +38,8 @@ const $transports = new Transports($app, "joined").register([
   "swapped",
   "swung",
   "tallied",
-  "unread",
+  "unread"
 ]);
 
-export const {
-  balloted,
-  barred,
-  beside,
-  copied,
-  counted,
-  denied,
-  discarded,
-  got,
-  held,
-  keyed,
-  kinded,
-  kinds,
-  listed,
-  named,
-  naming,
-  paired,
-  pairing,
-  pairs,
-  ranked,
-  recorded,
-  records,
-  reinstated,
-  rejoined,
-  reversed,
-  revised,
-  saved,
-  swapped,
-  swung,
-  tallied,
-  unread,
-} = $transports;
+// prettier-ignore
+export const { balloted, barred, beside, copied, counted, denied, discarded, got, held, keyed, kinded, kinds, listed, named, naming, paired, pairing, pairs, ranked, recorded, records, reinstated, rejoined, reversed, revised, saved, swapped, swung, tallied, unread } = $transports;

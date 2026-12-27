@@ -7,6 +7,7 @@ import * as $app from "../../history.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "history").register([
   "drop",
   "get",
@@ -14,7 +15,8 @@ const $transports = new Transports($app, "history").register([
   "page",
   "restore",
   "save",
-  "whole",
+  "whole"
 ]);
 
+// prettier-ignore
 export const { drop, get, list, page, restore, save, whole } = $transports;

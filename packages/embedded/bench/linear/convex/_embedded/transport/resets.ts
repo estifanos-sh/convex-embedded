@@ -7,6 +7,7 @@ import * as $app from "../../resets.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "resets").register([
   "append",
   "blocks",
@@ -24,25 +25,8 @@ const $transports = new Transports($app, "resets").register([
   "sizes",
   "texts",
   "touch",
-  "whole",
+  "whole"
 ]);
 
-export const {
-  append,
-  blocks,
-  edit,
-  items,
-  link,
-  mark,
-  move,
-  nest,
-  put,
-  rejected,
-  remove,
-  rows,
-  seed,
-  sizes,
-  texts,
-  touch,
-  whole,
-} = $transports;
+// prettier-ignore
+export const { append, blocks, edit, items, link, mark, move, nest, put, rejected, remove, rows, seed, sizes, texts, touch, whole } = $transports;

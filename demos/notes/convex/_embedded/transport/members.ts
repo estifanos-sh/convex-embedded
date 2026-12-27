@@ -7,6 +7,7 @@ import * as $app from "../../members.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "members").register([
   "create",
   "dismiss",
@@ -14,7 +15,8 @@ const $transports = new Transports($app, "members").register([
   "named",
   "refused",
   "remove",
-  "update",
+  "update"
 ]);
 
+// prettier-ignore
 export const { create, dismiss, list, named, refused, remove, update } = $transports;

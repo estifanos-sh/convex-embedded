@@ -7,12 +7,14 @@ import * as $app from "../../invites.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "invites").register([
   "create",
   "get",
   "list",
   "members",
-  "remove",
+  "remove"
 ]);
 
+// prettier-ignore
 export const { create, get, list, members, remove } = $transports;

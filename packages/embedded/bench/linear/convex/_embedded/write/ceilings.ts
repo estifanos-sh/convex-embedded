@@ -7,6 +7,7 @@ import * as $app from "../../ceilings.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $writes = new Transports($app, "ceilings").writes([
   "bare",
   "ends",
@@ -20,21 +21,8 @@ const $writes = new Transports($app, "ceilings").writes([
   "saves",
   "sorts",
   "spends",
-  "trio",
+  "trio"
 ]);
 
-export const {
-  bare,
-  ends,
-  fences,
-  fill,
-  keeps,
-  mixes,
-  narrow,
-  own,
-  patch,
-  saves,
-  sorts,
-  spends,
-  trio,
-} = $writes;
+// prettier-ignore
+export const { bare, ends, fences, fill, keeps, mixes, narrow, own, patch, saves, sorts, spends, trio } = $writes;

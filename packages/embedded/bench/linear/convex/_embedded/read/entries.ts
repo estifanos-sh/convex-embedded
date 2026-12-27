@@ -7,6 +7,12 @@ import * as $app from "../../entries.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "entries").reads(["amounted", "list", "named"]);
+// prettier-ignore
+const $reads = new Transports($app, "entries").reads([
+  "amounted",
+  "list",
+  "named"
+]);
 
+// prettier-ignore
 export const { amounted, list, named } = $reads;

@@ -1,6 +1,21 @@
 import path from "node:path";
 
-import { parseSync, type ExportExportName, type ParseResult } from "oxc-parser";
+import {
+  parseSync,
+  Visitor,
+  type ArrowFunctionExpression,
+  type ExportExportName,
+  type ForInStatement,
+  type ForOfStatement,
+  type Function as FunctionNode,
+  type Node,
+  type ParseResult,
+  type PrivateFieldExpression,
+  type Program,
+  type Statement,
+  type StaticMemberExpression,
+  type VisitorObject,
+} from "oxc-parser";
 import type {
   Evaluated,
   Reached,
@@ -147,32 +162,60 @@ const ITERATORS: ReadonlySet<string> = new Set([
   "sort",
 ]);
 /** {@link Stateless} */
-const FUNCTIONS: ReadonlySet<unknown> = new Set([
-  "ArrowFunctionExpression",
-  "FunctionDeclaration",
-  "FunctionExpression",
-]);
-/** {@link Stateless} */
-const WRAPPERS: ReadonlySet<unknown> = new Set([
+const WRAPPERS: ReadonlySet<string> = new Set([
   "ParenthesizedExpression",
   "TSAsExpression",
   "TSNonNullExpression",
   "TSSatisfiesExpression",
 ]);
 /** {@link Spelled} */
-const TYPE_KEYS = new Set([
-  "returnType",
-  "superTypeArguments",
-  "typeAnnotation",
-  "typeArguments",
-  "typeParameters",
-]);
-const TYPE_DECLARATIONS = new Set([
+const TYPED = [
+  "ImportDeclaration",
+  "TSClassImplements",
+  "TSConstructorType",
+  "TSDeclareFunction",
+  "TSFunctionType",
+  "TSInterfaceDeclaration",
+  "TSTypeAliasDeclaration",
+  "TSTypeAnnotation",
+  "TSTypeLiteral",
+  "TSTypeParameterDeclaration",
+  "TSTypeParameterInstantiation",
+  "TSTypeQuery",
+  "TSTypeReference",
+] as const;
+const TYPE_DECLARATIONS: ReadonlySet<string> = new Set([
   "ImportDeclaration",
   "TSDeclareFunction",
   "TSInterfaceDeclaration",
   "TSTypeAliasDeclaration",
 ]);
+
+/** {@link Spelled} */
+function values(
+  program: Program,
+  read: Set<object>,
+  named: (name: string) => void,
+  handlers: VisitorObject,
+): void {
+  const typed = { end: 0 };
+  const skip = (node: { end: number }): void => {
+    typed.end = Math.max(typed.end, node.end);
+  };
+  const keyed = (node: { computed: boolean; key: object }): void => {
+    if (!node.computed) read.add(node.key);
+  };
+  new Visitor({
+    ...Object.fromEntries(TYPED.map((type) => [type, skip])),
+    Property: keyed,
+    PropertyDefinition: keyed,
+    MethodDefinition: keyed,
+    Identifier(node) {
+      if (node.start >= typed.end && !read.has(node)) named(node.name);
+    },
+    ...handlers,
+  }).visit(program);
+}
 
 function references(
   { staticExports, staticImports }: ParseResult["module"],
@@ -203,70 +246,41 @@ function references(
     )
       found.push([]);
   if (roots.size === 0 && named.size === 0) return found;
-  const visit = (value: unknown): void => {
-    for (const node of nodes(value)) enter(node);
+  const read = new Set<object>();
+  const bare = (name: string): void => {
+    if (roots.has(name) || named.has(name)) found.push([]);
   };
-  const enter = (node: object): void => {
-    const type: unknown = Reflect.get(node, "type");
-    if (type === "Identifier") {
-      const name = String(Reflect.get(node, "name"));
-      if (roots.has(name) || named.has(name)) found.push([]);
-      return;
-    }
-    if (type === "CallExpression" && named.has(identifier(Reflect.get(node, "callee")) ?? "")) {
-      const args: unknown = Reflect.get(node, "arguments");
-      const [first, ...rest]: unknown[] = Array.isArray(args) ? args : [];
+  values(program, read, bare, {
+    CallExpression({ callee, arguments: [first] }) {
+      if (callee.type !== "Identifier" || !named.has(callee.name)) return;
+      read.add(callee);
       const name = literal(first);
       if (name === undefined) {
         found.push([]);
-        visit(first);
-      } else {
-        const at = name.indexOf(":");
-        found.push([
-          ...(at < 0 ? name : name.slice(0, at)).split("/"),
-          at < 0 ? "default" : name.slice(at + 1),
-        ]);
+        return;
       }
-      visit(rest);
-      return;
-    }
-    if (type === "MemberExpression") {
-      member(node);
-      return;
-    }
-    visit(children(node));
-  };
-  // docs/spec/runtime/bundler.yaml, Spelled
-  const member = (outer: object): void => {
-    const chain: object[] = [];
-    let at: unknown = outer;
-    while (
-      typeof at === "object" &&
-      at !== null &&
-      Reflect.get(at, "type") === "MemberExpression"
-    ) {
-      chain.unshift(at);
-      at = Reflect.get(at, "object");
-    }
-    const root =
-      typeof at === "object" && at !== null && Reflect.get(at, "type") === "Identifier"
-        ? String(Reflect.get(at, "name"))
-        : undefined;
-    if (root === undefined || !roots.has(root)) visit(at);
-    const path: string[] = [];
-    let cut = root === undefined || !roots.has(root);
-    for (const link of chain) {
-      const property: unknown = Reflect.get(link, "property");
-      const computed = Reflect.get(link, "computed") === true;
-      if (computed) visit(property);
-      if (cut) continue;
-      const segment = computed ? literal(property) : identifier(property);
-      if (segment === undefined) cut = true;
-      else path.push(segment);
-    }
-    if (root !== undefined && roots.has(root)) found.push(path);
-  };
-  visit(program);
+      const at = name.indexOf(":");
+      found.push([
+        ...(at < 0 ? name : name.slice(0, at)).split("/"),
+        at < 0 ? "default" : name.slice(at + 1),
+      ]);
+    },
+    // docs/spec/runtime/bundler.yaml, Spelled
+    MemberExpression(node) {
+      if (!node.computed) read.add(node.property);
+      if (read.has(node)) return;
+      const segments: Array<string | undefined> = [];
+      let at: Node = node;
+      for (; at.type === "MemberExpression"; at = at.object) {
+        read.add(at);
+        segments.unshift(at.computed ? literal(at.property) : at.property.name);
+      }
+      if (at.type !== "Identifier" || !roots.has(at.name)) return;
+      read.add(at);
+      const cut = segments.indexOf(undefined);
+      found.push(segments.slice(0, cut < 0 ? segments.length : cut).map(String));
+    },
+  });
   return found;
 }
 
@@ -314,61 +328,61 @@ function calls(
         exported.set(name, binding);
       }
     }
-  const declared: Array<[string[], unknown]> = [];
-  const evaluated: unknown[] = [];
+  const declared: Array<[string[], Statement]> = [];
+  const evaluated: Statement[] = [];
   for (const statement of program.body) {
-    const type: unknown = Reflect.get(statement, "type");
-    const declaration: unknown =
-      type === "ExportNamedDeclaration" || type === "ExportDefaultDeclaration"
-        ? Reflect.get(statement, "declaration")
+    const declaration =
+      statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration"
+        ? statement.declaration
         : statement;
-    if (typeof declaration !== "object" || declaration === null) continue;
-    const kind: unknown = Reflect.get(declaration, "type");
-    if (typeof kind === "string" && TYPE_DECLARATIONS.has(kind)) continue;
-    const id = identifier(Reflect.get(declaration, "id"));
-    if (kind === "VariableDeclaration") {
-      const declarators: unknown = Reflect.get(declaration, "declarations");
-      for (const declarator of Array.isArray(declarators) ? declarators : [])
-        declared.push([bound(Reflect.get(Object(declarator), "id")), declarator]);
-    } else if (type === "ExportDefaultDeclaration")
-      declared.push([id === undefined ? ["default"] : ["default", id], declaration]);
-    else if ((kind === "FunctionDeclaration" || kind === "ClassDeclaration") && id !== undefined)
-      declared.push([[id], declaration]);
-    else evaluated.push(declaration);
+    if (declaration === null || TYPE_DECLARATIONS.has(declaration.type)) continue;
+    const id = "id" in declaration ? identifier(declaration.id) : undefined;
+    if (declaration.type === "VariableDeclaration") {
+      for (const declarator of declaration.declarations)
+        declared.push([bound(declarator.id), { ...declaration, declarations: [declarator] }]);
+    } else if (statement.type === "ExportDefaultDeclaration")
+      declared.push([id === undefined ? ["default"] : ["default", id], statement]);
+    else if (
+      (declaration.type === "FunctionDeclaration" || declaration.type === "ClassDeclaration") &&
+      id !== undefined
+    )
+      declared.push([[id], statement]);
+    else evaluated.push(statement);
   }
   const known = new Set([...imported.keys(), ...declared.flatMap(([names]) => names)]);
   const uses = new Map<string, string[]>();
   const names = new Map<string, string[]>();
-  const walk = (bindings: readonly string[], root: unknown): void => {
+  const walk = (bindings: readonly string[], body: Statement[]): void => {
     const used = new Set<string>();
     const reached = new Set<string>();
-    const visit = (value: unknown): void => {
-      for (const node of nodes(value)) {
-        const name = identifier(node);
-        if (Reflect.get(node, "type") === "Identifier" && name !== undefined) {
-          if (handles.has(name)) used.add("createFunctionHandle");
-          if (known.has(name)) reached.add(name);
-          continue;
-        }
-        const path =
-          Reflect.get(node, "type") === "MemberExpression" && Reflect.get(node, "computed") !== true
-            ? chain(node)
-            : undefined;
-        const uses = path === undefined ? undefined : deployed(path, logs, components);
-        if (uses !== undefined) {
-          for (const use of uses) used.add(use);
-          continue;
-        }
-        visit(path === undefined ? children(node) : Reflect.get(node, "object"));
-      }
+    const read = new Set<object>();
+    const reach = (name: string): void => {
+      if (handles.has(name)) used.add("createFunctionHandle");
+      if (known.has(name)) reached.add(name);
     };
-    visit(root);
+    values({ ...program, body }, read, reach, {
+      MemberExpression(node) {
+        if (read.has(node)) return;
+        const links: Array<StaticMemberExpression | PrivateFieldExpression> = [];
+        let at: Node = node;
+        for (; at.type === "MemberExpression" && !at.computed; at = at.object) links.push(at);
+        const [outermost] = links;
+        if (at.type !== "Identifier" || outermost === undefined) return;
+        read.add(outermost.property);
+        const path = [at, ...links.reverse().map((link) => link.property)].map(({ name }) => name);
+        const answered = deployed(path, logs, components);
+        if (answered === undefined) return;
+        for (const use of answered) used.add(use);
+        for (const link of links) read.add(link).add(link.property);
+        read.add(at);
+      },
+    });
     for (const binding of bindings) {
       uses.set(binding, [...(uses.get(binding) ?? []), ...used].sort());
       names.set(binding, [...(names.get(binding) ?? []), ...reached]);
     }
   };
-  for (const [bindings, root] of declared) walk(bindings, root);
+  for (const [bindings, statement] of declared) walk(bindings, [statement]);
   walk([EVALUATION], evaluated);
   return { exported, imported, names, uses };
 }
@@ -376,158 +390,143 @@ function calls(
 /** {@link Stateless} */
 function writes(
   { staticImports }: ParseResult["module"],
-  program: ParseResult["program"],
+  program: Program,
   source: string,
 ): { name: string; line: number }[] {
   const outer = new Map<string, ReadonlySet<string> | undefined>([["globalThis", undefined]]);
   for (const { entries } of staticImports)
     for (const { isType, localName } of entries) if (!isType) outer.set(localName.value, undefined);
   for (const statement of program.body) {
-    const declaration: unknown = Reflect.get(statement, "declaration") ?? statement;
-    const id = identifier(Reflect.get(Object(declaration), "id"));
+    const declaration =
+      "declaration" in statement ? (statement.declaration ?? statement) : statement;
+    const id = "id" in declaration ? identifier(declaration.id) : undefined;
     if (id !== undefined) outer.set(id, undefined);
-    const declarators: unknown = Reflect.get(Object(declaration), "declarations");
-    for (const declarator of nodes(declarators)) {
-      const held = bare(Reflect.get(declarator, "init"));
-      const type: unknown = Reflect.get(Object(held), "type");
+    if (declaration.type !== "VariableDeclaration") continue;
+    for (const declarator of declaration.declarations) {
+      const held = declarator.init === null ? undefined : bare(declarator.init);
       const made =
-        type === "ArrayExpression"
+        held?.type === "ArrayExpression"
           ? "Array"
-          : type === "NewExpression"
-            ? identifier(Reflect.get(Object(held), "callee"))
+          : held?.type === "NewExpression"
+            ? identifier(held.callee)
             : undefined;
-      for (const name of bound(Reflect.get(declarator, "id")))
-        outer.set(name, MUTATORS.get(made ?? ""));
+      for (const name of bound(declarator.id)) outer.set(name, MUTATORS.get(made ?? ""));
     }
   }
-  const found: { name: string; line: number }[] = [];
-  const visit = (value: unknown, own: ReadonlySet<string>, called: boolean): void => {
-    for (const node of nodes(value)) enter(node, own, called);
+  const found: { name: string; line: number; scopes: ReadonlySet<string>[] }[] = [];
+  const scopes: Set<string>[] = [];
+  const hoisting: Set<string>[] = [];
+  const called: boolean[] = [false];
+  const now = new Set<object>();
+  const open = (names: readonly string[]): Set<string> => {
+    const scope = new Set(names);
+    scopes.push(scope);
+    return scope;
   };
-  const enter = (node: object, outside: ReadonlySet<string>, called: boolean): void => {
-    const type: unknown = Reflect.get(node, "type");
-    const names = scoped(node);
-    const own = names.length === 0 ? outside : new Set([...outside, ...names]);
-    const field = type === "PropertyDefinition" && Reflect.get(node, "static") !== true;
-    if (FUNCTIONS.has(type) || (field && !called)) return visit(children(node), own, true);
-    if (type === "CallExpression" && !called) {
-      const callee = bare(Reflect.get(node, "callee"));
-      const property = identifier(Reflect.get(Object(callee), "property"));
-      // docs/spec/runtime/bundler.yaml, Stateless
-      const now = [
-        callee,
-        ...(ITERATORS.has(property ?? "") ? nodes(Reflect.get(node, "arguments")) : []),
-      ].filter((each) => FUNCTIONS.has(Reflect.get(Object(each), "type")));
-      for (const child of nodes(children(node))) {
-        const held = bare(child);
-        if (now.includes(held)) visit(children(held), new Set([...own, ...scoped(held)]), false);
-        else enter(child, own, false);
+  const close = (): void => {
+    scopes.pop();
+  };
+  const enter = (node: FunctionNode | ArrowFunctionExpression): void => {
+    called.push(called.at(-1) === true || !now.has(node));
+    hoisting.push(open([...node.params.flatMap(bound), ...bound("id" in node ? node.id : null)]));
+  };
+  const leave = (): void => {
+    called.pop();
+    hoisting.pop();
+    close();
+  };
+  // docs/spec/runtime/bundler.yaml, Stateless
+  const write = (node: Node, names: readonly string[]): void => {
+    if (called.at(-1) !== true) return;
+    for (const name of names)
+      if (outer.has(name))
+        found.push({
+          name,
+          line: source.slice(0, node.start).split("\n").length,
+          scopes: [...scopes],
+        });
+  };
+  const looped = (node: ForInStatement | ForOfStatement): void => {
+    open(declared([node.left]));
+    write(node, bound(node.left));
+  };
+  new Visitor({
+    FunctionDeclaration: enter,
+    "FunctionDeclaration:exit": leave,
+    FunctionExpression: enter,
+    "FunctionExpression:exit": leave,
+    ArrowFunctionExpression: enter,
+    "ArrowFunctionExpression:exit": leave,
+    PropertyDefinition(node) {
+      called.push(called.at(-1) === true || !node.static);
+    },
+    "PropertyDefinition:exit": () => void called.pop(),
+    ClassExpression: (node) => void open(bound(node.id)),
+    "ClassExpression:exit": close,
+    CatchClause: (node) => void open(bound(node.param)),
+    "CatchClause:exit": close,
+    ForStatement: (node) => void open(declared([node.init])),
+    "ForStatement:exit": close,
+    ForInStatement: looped,
+    "ForInStatement:exit": close,
+    ForOfStatement: looped,
+    "ForOfStatement:exit": close,
+    SwitchStatement: (node) => void open(node.cases.flatMap((each) => declared(each.consequent))),
+    "SwitchStatement:exit": close,
+    BlockStatement: (node) => void open(declared(node.body)),
+    "BlockStatement:exit": close,
+    StaticBlock: (node) => void open(declared(node.body)),
+    "StaticBlock:exit": close,
+    VariableDeclaration(node) {
+      if (node.kind !== "var") return;
+      for (const name of declared([node])) hoisting.at(-1)?.add(name);
+    },
+    AssignmentExpression: (node) => write(node, bound(node.left)),
+    UpdateExpression: (node) => write(node, bound(node.argument)),
+    UnaryExpression(node) {
+      if (node.operator === "delete") write(node, bound(node.argument));
+    },
+    CallExpression(node) {
+      const callee = bare(node.callee);
+      const member = callee.type === "MemberExpression" && !callee.computed ? callee : undefined;
+      const method = member?.property.name ?? "";
+      if (called.at(-1) !== true) {
+        now.add(callee);
+        if (ITERATORS.has(method)) for (const each of node.arguments) now.add(bare(each));
+        return;
       }
-      return;
-    }
-    if (called)
-      for (const name of written(node, outer))
-        if (outer.has(name) && !own.has(name))
-          found.push({
-            name,
-            line: source.slice(0, Number(Reflect.get(node, "start"))).split("\n").length,
-          });
-    visit(children(node), own, called);
-  };
-  visit(program, new Set(), false);
-  return found;
-}
-
-/** {@link Stateless} */
-function written(
-  node: object,
-  outer: ReadonlyMap<string, ReadonlySet<string> | undefined>,
-): string[] {
-  const type: unknown = Reflect.get(node, "type");
-  if (type === "AssignmentExpression") return targets(Reflect.get(node, "left"));
-  if (type === "UpdateExpression") return targets(Reflect.get(node, "argument"));
-  if (type === "ForOfStatement" || type === "ForInStatement")
-    return targets(Reflect.get(node, "left"));
-  if (type === "UnaryExpression" && Reflect.get(node, "operator") === "delete")
-    return targets(Reflect.get(node, "argument"));
-  if (type !== "CallExpression") return [];
-  const callee = Object(bare(Reflect.get(node, "callee")));
-  const name = identifier(bare(Reflect.get(callee, "object")));
-  const method = identifier(Reflect.get(callee, "property"));
-  if (name === "Object" && method === "assign")
-    return nodes(Reflect.get(node, "arguments")).slice(0, 1).flatMap(rooted);
-  return name !== undefined && outer.get(name)?.has(method ?? "") === true ? [name] : [];
-}
-
-/** {@link Stateless} */
-function targets(pattern: unknown): string[] {
-  const target = bare(pattern);
-  const type: unknown = Reflect.get(target, "type");
-  if (type === "Identifier" || type === "MemberExpression") return rooted(target);
-  if (type === "AssignmentPattern") return targets(Reflect.get(target, "left"));
-  if (type === "RestElement") return targets(Reflect.get(target, "argument"));
-  if (type === "ArrayPattern") return nodes(Reflect.get(target, "elements")).flatMap(targets);
-  if (type !== "ObjectPattern") return [];
-  return nodes(Reflect.get(target, "properties")).flatMap((property) =>
-    targets(Reflect.get(property, "value") ?? property),
+      const name = member === undefined ? undefined : identifier(bare(member.object));
+      if (name === "Object" && method === "assign")
+        write(node, node.arguments.slice(0, 1).flatMap(rooted));
+      else if (outer.get(name ?? "")?.has(method) === true) write(node, [String(name)]);
+    },
+  }).visit(program);
+  return found.flatMap(({ name, line, scopes }) =>
+    scopes.some((scope) => scope.has(name)) ? [] : [{ name, line }],
   );
 }
 
 /** {@link Stateless} */
-function rooted(expression: unknown): string[] {
+function rooted(expression: Node): string[] {
   let at = bare(expression);
-  while (Reflect.get(at, "type") === "MemberExpression") at = bare(Reflect.get(at, "object"));
-  const name = Reflect.get(at, "type") === "Identifier" ? identifier(at) : undefined;
-  return name === undefined ? [] : [name];
+  while (at.type === "MemberExpression") at = bare(at.object);
+  return at.type === "Identifier" ? [at.name] : [];
 }
 
 /** {@link Stateless} */
-function bare(expression: unknown): object {
-  let at: object = Object(expression);
-  while (WRAPPERS.has(Reflect.get(at, "type"))) at = Object(Reflect.get(at, "expression"));
+function bare(expression: Node): Node {
+  let at = expression;
+  while ("expression" in at && typeof at.expression === "object" && WRAPPERS.has(at.type))
+    at = at.expression;
   return at;
 }
 
 /** {@link Stateless} */
-function scoped(node: object): string[] {
-  const type: unknown = Reflect.get(node, "type");
-  if (FUNCTIONS.has(type))
-    return [
-      ...nodes(Reflect.get(node, "params")).flatMap(bound),
-      ...bound(Reflect.get(node, "id")),
-      ...hoisted(Reflect.get(node, "body")),
-    ];
-  if (type === "ClassExpression") return bound(Reflect.get(node, "id"));
-  if (type === "CatchClause") return bound(Reflect.get(node, "param"));
-  if (type === "ForStatement") return declared(Reflect.get(node, "init"));
-  if (type === "ForInStatement" || type === "ForOfStatement")
-    return declared(Reflect.get(node, "left"));
-  if (type === "SwitchStatement")
-    return nodes(Reflect.get(node, "cases")).flatMap((each) =>
-      declared(Reflect.get(each, "consequent")),
-    );
-  return type === "BlockStatement" || type === "StaticBlock"
-    ? declared(Reflect.get(node, "body"))
-    : [];
-}
-
-/** {@link Stateless} */
-function declared(statements: unknown): string[] {
-  return nodes(statements).flatMap((statement) =>
-    Reflect.get(statement, "type") === "VariableDeclaration"
-      ? nodes(Reflect.get(statement, "declarations")).flatMap((each) =>
-          bound(Reflect.get(each, "id")),
-        )
-      : bound(Reflect.get(statement, "id")),
-  );
-}
-
-/** {@link Stateless} */
-function hoisted(body: unknown): string[] {
-  return nodes(body).flatMap((node) => {
-    if (FUNCTIONS.has(Reflect.get(node, "type"))) return [];
-    const inner = hoisted(children(node));
-    return Reflect.get(node, "kind") === "var" ? [...declared(node), ...inner] : inner;
+function declared(statements: ReadonlyArray<Node | null>): string[] {
+  return statements.flatMap((statement) => {
+    if (statement?.type === "VariableDeclaration")
+      return statement.declarations.flatMap((each) => bound(each.id));
+    return statement !== null && "id" in statement ? bound(statement.id) : [];
   });
 }
 
@@ -549,76 +548,35 @@ function deployed(
   return answered ? [] : [`components.${mount}`];
 }
 
-/** {@link Spelled} */
-function nodes(value: unknown): object[] {
-  if (Array.isArray(value)) return value.flatMap(nodes);
-  if (typeof value !== "object" || value === null) return [];
-  const type: unknown = Reflect.get(value, "type");
-  return typeof type === "string" && TYPE_DECLARATIONS.has(type) ? [] : [value];
-}
-
-/** {@link Spelled} */
-function children(node: object): unknown[] {
-  const type: unknown = Reflect.get(node, "type");
-  const keyed =
-    (type === "Property" || type === "PropertyDefinition" || type === "MethodDefinition") &&
-    Reflect.get(node, "computed") !== true;
-  return Object.entries(node).flatMap(([key, child]) =>
-    TYPE_KEYS.has(key) || (keyed && key === "key") ? [] : [child],
-  );
-}
-
-/** {@link Bundled} */
-function bound(pattern: unknown): string[] {
-  if (typeof pattern !== "object" || pattern === null) return [];
-  const type: unknown = Reflect.get(pattern, "type");
-  if (type === "Identifier") return [String(Reflect.get(pattern, "name"))];
-  if (type === "AssignmentPattern") return bound(Reflect.get(pattern, "left"));
-  if (type === "RestElement") return bound(Reflect.get(pattern, "argument"));
-  if (type === "ArrayPattern") {
-    const elements: unknown = Reflect.get(pattern, "elements");
-    return (Array.isArray(elements) ? elements : []).flatMap(bound);
+/** {@link Bundled} {@link Stateless} */
+function bound(pattern: Node | null): string[] {
+  const target = pattern && bare(pattern);
+  switch (target?.type) {
+    case "Identifier":
+      return [target.name];
+    case "MemberExpression":
+      return rooted(target);
+    case "AssignmentPattern":
+      return bound(target.left);
+    case "RestElement":
+      return bound(target.argument);
+    case "ArrayPattern":
+      return target.elements.flatMap(bound);
+    case "ObjectPattern":
+      return target.properties.flatMap((property) =>
+        bound(property.type === "RestElement" ? property : property.value),
+      );
+    default:
+      return [];
   }
-  if (type === "ObjectPattern") {
-    const properties: unknown = Reflect.get(pattern, "properties");
-    return (Array.isArray(properties) ? properties : []).flatMap((property: unknown) =>
-      Reflect.get(Object(property), "type") === "RestElement"
-        ? bound(property)
-        : bound(Reflect.get(Object(property), "value")),
-    );
-  }
-  return [];
 }
 
-/** {@link Bundled} */
-function chain(outer: object): string[] | undefined {
-  const path: string[] = [];
-  let at: unknown = outer;
-  while (typeof at === "object" && at !== null && Reflect.get(at, "type") === "MemberExpression") {
-    if (Reflect.get(at, "computed") === true) return undefined;
-    const property = identifier(Reflect.get(at, "property"));
-    if (property === undefined) return undefined;
-    path.unshift(property);
-    at = Reflect.get(at, "object");
-  }
-  const root =
-    typeof at === "object" && at !== null && Reflect.get(at, "type") === "Identifier"
-      ? identifier(at)
-      : undefined;
-  return root === undefined ? undefined : [root, ...path];
+function identifier(node: Node | null): string | undefined {
+  return node?.type === "Identifier" ? node.name : undefined;
 }
 
-function identifier(node: unknown): string | undefined {
-  if (typeof node !== "object" || node === null) return undefined;
-  const name: unknown = Reflect.get(node, "name");
-  return typeof name === "string" ? name : undefined;
-}
-
-function literal(node: unknown): string | undefined {
-  if (typeof node !== "object" || node === null || Reflect.get(node, "type") !== "Literal")
-    return undefined;
-  const value: unknown = Reflect.get(node, "value");
-  return typeof value === "string" ? value : undefined;
+function literal(node: Node | undefined): string | undefined {
+  return node?.type === "Literal" && typeof node.value === "string" ? node.value : undefined;
 }
 
 function named(name: ExportExportName): string | undefined {

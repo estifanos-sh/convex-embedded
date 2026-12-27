@@ -7,6 +7,13 @@ import * as $app from "../../history.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "history").reads(["get", "list", "page", "whole"]);
+// prettier-ignore
+const $reads = new Transports($app, "history").reads([
+  "get",
+  "list",
+  "page",
+  "whole"
+]);
 
+// prettier-ignore
 export const { get, list, page, whole } = $reads;

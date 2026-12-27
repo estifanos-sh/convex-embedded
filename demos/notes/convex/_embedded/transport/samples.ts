@@ -7,6 +7,7 @@ import * as $app from "../../samples.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "samples").register([
   "appended",
   "filled",
@@ -14,7 +15,8 @@ const $transports = new Transports($app, "samples").register([
   "malformed",
   "oversized",
   "roundTrip",
-  "workspace",
+  "workspace"
 ]);
 
+// prettier-ignore
 export const { appended, filled, lock, malformed, oversized, roundTrip, workspace } = $transports;

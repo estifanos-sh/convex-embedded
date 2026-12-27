@@ -7,6 +7,13 @@ import * as $app from "../../spaces.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "spaces").writes(["create", "join", "remove", "seat"]);
+// prettier-ignore
+const $writes = new Transports($app, "spaces").writes([
+  "create",
+  "join",
+  "remove",
+  "seat"
+]);
 
+// prettier-ignore
 export const { create, join, remove, seat } = $writes;

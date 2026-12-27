@@ -7,6 +7,11 @@ import * as $app from "../../owned.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "owned").reads(["mine", "whoami"]);
+// prettier-ignore
+const $reads = new Transports($app, "owned").reads([
+  "mine",
+  "whoami"
+]);
 
+// prettier-ignore
 export const { mine, whoami } = $reads;

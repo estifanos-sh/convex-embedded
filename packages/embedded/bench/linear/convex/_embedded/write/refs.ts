@@ -7,6 +7,11 @@ import * as $app from "../../refs.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "refs").writes(["insert", "keep"]);
+// prettier-ignore
+const $writes = new Transports($app, "refs").writes([
+  "insert",
+  "keep"
+]);
 
+// prettier-ignore
 export const { insert, keep } = $writes;

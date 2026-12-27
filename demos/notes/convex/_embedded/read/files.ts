@@ -7,6 +7,11 @@ import * as $app from "../../files.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "files").reads(["list", "resolve"]);
+// prettier-ignore
+const $reads = new Transports($app, "files").reads([
+  "list",
+  "resolve"
+]);
 
+// prettier-ignore
 export const { list, resolve } = $reads;

@@ -7,6 +7,7 @@ import * as $app from "../../attachments.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "attachments").register([
   "attach",
   "bare",
@@ -21,22 +22,8 @@ const $transports = new Transports($app, "attachments").register([
   "storeNested",
   "storeThenThrow",
   "storeWalked",
-  "urls",
+  "urls"
 ]);
 
-export const {
-  attach,
-  bare,
-  jot,
-  link,
-  list,
-  peeked,
-  read,
-  renumber,
-  sign,
-  store,
-  storeNested,
-  storeThenThrow,
-  storeWalked,
-  urls,
-} = $transports;
+// prettier-ignore
+export const { attach, bare, jot, link, list, peeked, read, renumber, sign, store, storeNested, storeThenThrow, storeWalked, urls } = $transports;

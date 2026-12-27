@@ -16,29 +16,30 @@ export type DataModel = ReplicatedDataModel<typeof schema>;
 export type QueryCtx = QueryCtxOf<typeof schema>;
 export type MutationCtx = MutationCtxOf<typeof schema>;
 
+// prettier-ignore
 export const { replicated, revisions } = new Module<typeof schema>({
   component: components.embedded,
   analysis,
   contexts,
   manifest: {
-    resets: {
-      append: "mutation",
-      blocks: "mutation",
-      edit: "mutation",
-      items: "query",
-      link: "mutation",
-      mark: "mutation",
-      move: "mutation",
-      nest: "mutation",
-      put: "mutation",
-      rejected: "query",
-      remove: "mutation",
-      rows: "query",
-      seed: "mutation",
-      sizes: "query",
-      texts: "query",
-      touch: "mutation",
-      whole: "query",
-    },
-  },
+  "resets": {
+    "append": "mutation",
+    "blocks": "mutation",
+    "edit": "mutation",
+    "items": "query",
+    "link": "mutation",
+    "mark": "mutation",
+    "move": "mutation",
+    "nest": "mutation",
+    "put": "mutation",
+    "rejected": "query",
+    "remove": "mutation",
+    "rows": "query",
+    "seed": "mutation",
+    "sizes": "query",
+    "texts": "query",
+    "touch": "mutation",
+    "whole": "query"
+  }
+},
 });

@@ -7,6 +7,7 @@ import * as $app from "../../titles.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "titles").reads([
   "above",
   "admitted",
@@ -28,29 +29,8 @@ const $reads = new Transports($app, "titles").reads([
   "stubs",
   "tagged",
   "titled",
-  "window",
+  "window"
 ]);
 
-export const {
-  above,
-  admitted,
-  archive,
-  counted,
-  ids,
-  kept,
-  labeled,
-  list,
-  named,
-  one,
-  open,
-  paged,
-  pair,
-  refs,
-  search,
-  shown,
-  stripped,
-  stubs,
-  tagged,
-  titled,
-  window,
-} = $reads;
+// prettier-ignore
+export const { above, admitted, archive, counted, ids, kept, labeled, list, named, one, open, paged, pair, refs, search, shown, stripped, stubs, tagged, titled, window } = $reads;

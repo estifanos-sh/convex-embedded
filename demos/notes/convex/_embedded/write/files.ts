@@ -7,6 +7,12 @@ import * as $app from "../../files.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "files").writes(["attach", "generateUploadUrl", "remove"]);
+// prettier-ignore
+const $writes = new Transports($app, "files").writes([
+  "attach",
+  "generateUploadUrl",
+  "remove"
+]);
 
+// prettier-ignore
 export const { attach, generateUploadUrl, remove } = $writes;

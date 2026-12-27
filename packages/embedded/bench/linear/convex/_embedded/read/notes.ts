@@ -7,6 +7,7 @@ import * as $app from "../../notes.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "notes").reads([
   "adopted",
   "archive",
@@ -43,44 +44,8 @@ const $reads = new Transports($app, "notes").reads([
   "unnamed",
   "whole",
   "wholeOpen",
-  "wrapped",
+  "wrapped"
 ]);
 
-export const {
-  adopted,
-  archive,
-  assigned,
-  boxed,
-  bytes,
-  disowned,
-  dropped,
-  first,
-  flagged,
-  flipped,
-  getter,
-  ids,
-  included,
-  installed,
-  list,
-  literal,
-  nested,
-  owned,
-  pair,
-  proxied,
-  pruned,
-  redacted,
-  removals,
-  replaced,
-  revised,
-  rows,
-  sibling,
-  subclassed,
-  text,
-  titled,
-  twice,
-  unlisted,
-  unnamed,
-  whole,
-  wholeOpen,
-  wrapped,
-} = $reads;
+// prettier-ignore
+export const { adopted, archive, assigned, boxed, bytes, disowned, dropped, first, flagged, flipped, getter, ids, included, installed, list, literal, nested, owned, pair, proxied, pruned, redacted, removals, replaced, revised, rows, sibling, subclassed, text, titled, twice, unlisted, unnamed, whole, wholeOpen, wrapped } = $reads;

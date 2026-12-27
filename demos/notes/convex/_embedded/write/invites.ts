@@ -7,6 +7,11 @@ import * as $app from "../../invites.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "invites").writes(["create", "remove"]);
+// prettier-ignore
+const $writes = new Transports($app, "invites").writes([
+  "create",
+  "remove"
+]);
 
+// prettier-ignore
 export const { create, remove } = $writes;

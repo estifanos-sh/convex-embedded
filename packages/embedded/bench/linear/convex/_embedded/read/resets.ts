@@ -7,13 +7,15 @@ import * as $app from "../../resets.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "resets").reads([
   "items",
   "rejected",
   "rows",
   "sizes",
   "texts",
-  "whole",
+  "whole"
 ]);
 
+// prettier-ignore
 export const { items, rejected, rows, sizes, texts, whole } = $reads;

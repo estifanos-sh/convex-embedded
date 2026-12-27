@@ -7,6 +7,14 @@ import * as $app from "../../borns.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "borns").reads(["history", "masked", "row", "rows", "shown"]);
+// prettier-ignore
+const $reads = new Transports($app, "borns").reads([
+  "history",
+  "masked",
+  "row",
+  "rows",
+  "shown"
+]);
 
+// prettier-ignore
 export const { history, masked, row, rows, shown } = $reads;

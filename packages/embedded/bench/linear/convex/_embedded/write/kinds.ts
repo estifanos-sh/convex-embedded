@@ -7,6 +7,7 @@ import * as $app from "../../kinds.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $writes = new Transports($app, "kinds").writes([
   "branch",
   "edit",
@@ -19,7 +20,8 @@ const $writes = new Transports($app, "kinds").writes([
   "put",
   "seed",
   "staff",
-  "stand",
+  "stand"
 ]);
 
+// prettier-ignore
 export const { branch, edit, fill, grow, lay, mark, own, press, put, seed, staff, stand } = $writes;

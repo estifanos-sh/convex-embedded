@@ -7,6 +7,13 @@ import * as $app from "../../spreads.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "spreads").register(["place", "rows", "seed", "spread"]);
+// prettier-ignore
+const $transports = new Transports($app, "spreads").register([
+  "place",
+  "rows",
+  "seed",
+  "spread"
+]);
 
+// prettier-ignore
 export const { place, rows, seed, spread } = $transports;

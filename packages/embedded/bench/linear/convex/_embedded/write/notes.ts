@@ -7,6 +7,7 @@ import * as $app from "../../notes.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $writes = new Transports($app, "notes").writes([
   "adopt",
   "adoption",
@@ -35,36 +36,8 @@ const $writes = new Transports($app, "notes").writes([
   "type",
   "typeAll",
   "write",
-  "writeRun",
+  "writeRun"
 ]);
 
-export const {
-  adopt,
-  adoption,
-  append,
-  beside,
-  born,
-  create,
-  createWith,
-  dropBeside,
-  edit,
-  flag,
-  keyed,
-  move,
-  pad,
-  remove,
-  rerun,
-  retitle,
-  retitleLoud,
-  retitleOpen,
-  retitleWith,
-  seed,
-  sessioned,
-  set,
-  setRun,
-  suffix,
-  type,
-  typeAll,
-  write,
-  writeRun,
-} = $writes;
+// prettier-ignore
+export const { adopt, adoption, append, beside, born, create, createWith, dropBeside, edit, flag, keyed, move, pad, remove, rerun, retitle, retitleLoud, retitleOpen, retitleWith, seed, sessioned, set, setRun, suffix, type, typeAll, write, writeRun } = $writes;

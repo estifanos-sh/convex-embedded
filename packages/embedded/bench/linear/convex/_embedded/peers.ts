@@ -7,4 +7,5 @@ import { components } from "../mount";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 export const { status, markers, directory, homes } = new Pull(components.embedded);

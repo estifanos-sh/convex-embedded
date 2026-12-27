@@ -61,32 +61,36 @@ export function extracted(
   thrown: unknown,
 ): { name: string; message: string; stack: string; frames?: unknown; data?: Value } | undefined {
   if (!erroneous(thrown)) return undefined;
-  const got = (key: PropertyKey): { value: unknown } | undefined => {
+  const got = (key: PropertyKey): unknown => {
     try {
-      return { value: Reflect.get(thrown, key) };
+      return Reflect.get(thrown, key);
     } catch {
       return undefined;
     }
   };
-  const text = (read: { value: unknown } | undefined, absent: string): string => {
-    if (read === undefined || read.value === undefined) return absent;
+  const text = (key: string, absent: string): string => {
+    const value = got(key);
     try {
       // oxlint-disable-next-line typescript/no-base-to-string -- docs/spec/errors/codes.yaml, Forged
-      return typeof read.value === "symbol" ? absent : String(read.value);
+      return value === undefined || typeof value === "symbol" ? absent : String(value);
     } catch {
       return absent;
     }
   };
-  const name = text(got("name"), "Error");
-  const message = text(got("message"), "");
-  const stack = got("stack")?.value;
+  const name = text("name", "Error");
+  const message = text("message", "");
+  const stack = got("stack");
   if (typeof stack !== "string") return undefined;
-  const frames = got("__frameData")?.value;
+  const frames = got("__frameData");
   if (frames !== undefined && typeof frames !== "string") return undefined;
   const read = { name, message, stack, ...(frames === undefined ? {} : { frames }) };
-  const key = propertyKey(got("ConvexErrorSymbol"));
-  if (key === undefined || got(key)?.value !== true) return read;
-  const data = got("data")?.value;
+  try {
+    const flag: unknown = Reflect.get(thrown, "ConvexErrorSymbol");
+    if (got(typeof flag === "symbol" ? flag : String(flag)) !== true) return read;
+  } catch {
+    return read;
+  }
+  const data = got("data");
   if (typeof data !== "string") return undefined;
   try {
     return { ...read, data: jsonToConvex(JSON.parse(data)) };
@@ -96,24 +100,8 @@ export function extracted(
 }
 
 /** {@link Forged} */
-function propertyKey(read: { value: unknown } | undefined): PropertyKey | undefined {
-  if (read === undefined) return undefined;
-  const value = read.value;
-  if (typeof value === "symbol" || typeof value === "string" || typeof value === "number")
-    return value;
-  try {
-    return String(value);
-  } catch {
-    return undefined;
-  }
-}
-
-/** {@link Forged} */
 function erroneous(value: unknown): value is object {
-  if (!native(value)) return false;
-  for (let at = Reflect.getPrototypeOf(value); at !== null; at = Reflect.getPrototypeOf(at))
-    if (at === Error.prototype) return true;
-  return false;
+  return native(value) && Object.prototype.isPrototypeOf.call(Error.prototype, value);
 }
 
 /** {@link Forged} */
@@ -213,8 +201,9 @@ export type EmbeddedData = {
 const BUILT = Symbol("ConvexEmbeddedBuilt");
 
 /** {@link Forged} {@link Hosted} */
-function built<E extends Error>(error: E): E {
+function built<E extends Error>(error: E, named?: { name: string }): E {
   Object.defineProperty(error, BUILT, { value: true });
+  Object.assign(error, named);
   const words: unknown =
     error instanceof ConvexError ? Reflect.get(Object(error.data), "message") : undefined;
   if (typeof words === "string") error.message = words;
@@ -284,13 +273,7 @@ export function uncaught(error: unknown): unknown {
 
 /** {@link Argument} {@link Convex} */
 export function mistaken(message: string): ReturnType<typeof hostedError> {
-  return named(hostedError("EMBEDDED_INVALID_ARGUMENT", message), "Error");
-}
-
-/** {@link Convex} */
-function named<E extends Error>(error: E, name: string | undefined): E {
-  if (name === "Error") error.name = name;
-  return error;
+  return Object.assign(hostedError("EMBEDDED_INVALID_ARGUMENT", message), { name: "Error" });
 }
 
 /** {@link Recorded} {@link Convex} */
@@ -315,7 +298,7 @@ export function embeddedFailure(
 function coded(failure: Failure, code: EmbeddedErrorCode, cause: unknown): EmbeddedError {
   const { message, data } = failure;
   const refusal = [...ADMISSION_CODES, ...STORAGE_CODES].find((known) => known === failure.refusal);
-  const options = { cause, ...(data === undefined ? {} : { data }) };
+  const options = { cause, data };
   if (code === "EMBEDDED_COMMIT_INDETERMINATE")
     return new IndeterminateMutationError(message, options);
   if (code === "EMBEDDED_STORE_ENDED") return new StoreEndedError(message, options);
@@ -325,15 +308,12 @@ function coded(failure: Failure, code: EmbeddedErrorCode, cause: unknown): Embed
   const admission = ADMISSION_CODES.find((known) => known === refusal);
   if (code === "EMBEDDED_INADMISSIBLE" && admission !== undefined)
     return new EmbeddedInadmissibleError(admission, { cause, message });
-  return new EmbeddedError(code, message, {
-    ...options,
-    ...(refusal === undefined ? {} : { refusal }),
-  });
+  return new EmbeddedError(code, message, { ...options, refusal });
 }
 
 /** {@link Recorded} {@link Bridged} */
 export function storageError(error: unknown): Error {
-  if (error instanceof EmbeddedError || error instanceof ConvexError) return error;
+  if (error instanceof ConvexError) return error;
   if (!(error instanceof Error)) return new EmbeddedError("EMBEDDED_STORAGE", String(error));
   const failure = bridgeFailure(error.message);
   if (failure !== undefined) return embeddedFailure(failure, error);
@@ -371,13 +351,7 @@ function bridgeFailure(text: string): Failure | undefined {
     };
     const message = field("message");
     if (message === undefined) return undefined;
-    const code = field("code");
-    const refusal = field("refusal");
-    return {
-      message,
-      ...(code === undefined ? {} : { code }),
-      ...(refusal === undefined ? {} : { refusal }),
-    };
+    return { message, code: field("code"), refusal: field("refusal") };
   } catch {
     return undefined;
   }
@@ -407,8 +381,7 @@ export class IndeterminateMutationError extends EmbeddedError {
     options?: ErrorOptions,
   ) {
     super("EMBEDDED_COMMIT_INDETERMINATE", message, options);
-    this.name = "ConvexEmbeddedMutationIndeterminateError";
-    built(this);
+    built(this, { name: "ConvexEmbeddedMutationIndeterminateError" });
   }
 }
 
@@ -416,8 +389,7 @@ export class IndeterminateMutationError extends EmbeddedError {
 export class StoreEndedError extends EmbeddedError {
   constructor(message: string = EMBEDDED_ERROR_CODES.EMBEDDED_STORE_ENDED, options?: ErrorOptions) {
     super("EMBEDDED_STORE_ENDED", message, options);
-    this.name = "ConvexEmbeddedStoreEndedError";
-    built(this);
+    built(this, { name: "ConvexEmbeddedStoreEndedError" });
   }
 }
 
@@ -429,8 +401,7 @@ export class StorageUnavailableError extends EmbeddedError {
     options?: ErrorOptions,
   ) {
     super("EMBEDDED_UNSUPPORTED", message, options);
-    this.name = "ConvexEmbeddedStorageUnavailableError";
-    built(this);
+    built(this, { name: "ConvexEmbeddedStorageUnavailableError" });
   }
 }
 
@@ -444,8 +415,7 @@ export class StoreHeldError extends EmbeddedError {
       "ConvexEmbeddedClient browser storage is still held by a worker that has ended; the store opens again on the application's next call or the page's next network, visibility or focus event.",
       options,
     );
-    this.name = STORE_HELD;
-    built(this);
+    built(this, { name: STORE_HELD });
   }
 
   static decode(this: void, error: unknown): EmbeddedError | undefined {
@@ -461,8 +431,7 @@ export class StoreHeldError extends EmbeddedError {
 export class EmbeddedClosedError extends EmbeddedError {
   constructor(message = "ConvexEmbeddedClient has already been closed.") {
     super("EMBEDDED_CLOSED", message);
-    this.name = "ConvexEmbeddedClosedError";
-    built(this);
+    built(this, { name: "ConvexEmbeddedClosedError" });
   }
 }
 
@@ -470,8 +439,7 @@ export class EmbeddedClosedError extends EmbeddedError {
 export class EmbeddedOfflineError extends EmbeddedError {
   constructor(message = "This Convex function requires a configured hosted deployment.") {
     super("EMBEDDED_OFFLINE", message);
-    this.name = "ConvexEmbeddedOfflineError";
-    built(this);
+    built(this, { name: "ConvexEmbeddedOfflineError" });
   }
 }
 
@@ -479,8 +447,7 @@ export class EmbeddedOfflineError extends EmbeddedError {
 export class EmbeddedUnsupportedError extends EmbeddedError {
   constructor(message: string = EMBEDDED_ERROR_CODES.EMBEDDED_UNSUPPORTED) {
     super("EMBEDDED_UNSUPPORTED", message);
-    this.name = "ConvexEmbeddedUnsupportedError";
-    built(this);
+    built(this, { name: "ConvexEmbeddedUnsupportedError" });
   }
 }
 
@@ -489,8 +456,7 @@ export class EmbeddedInvalidArgumentError extends EmbeddedError {
   /** {@link Convex} */
   constructor(message: string, convex = false) {
     super("EMBEDDED_INVALID_ARGUMENT", message);
-    this.name = convex ? "Error" : "ConvexEmbeddedInvalidArgumentError";
-    built(this);
+    built(this, { name: convex ? "Error" : "ConvexEmbeddedInvalidArgumentError" });
   }
 }
 
@@ -507,8 +473,7 @@ export class EmbeddedInadmissibleError extends EmbeddedError {
       ...rest
     } = options ?? {};
     super("EMBEDDED_INADMISSIBLE", message, { ...rest, refusal });
-    this.name = convex ? "Error" : "ConvexEmbeddedInadmissibleError";
-    built(this);
+    built(this, { name: convex ? "Error" : "ConvexEmbeddedInadmissibleError" });
   }
 }
 
@@ -516,8 +481,7 @@ export class EmbeddedInadmissibleError extends EmbeddedError {
 export class EmbeddedInvariantError extends EmbeddedError {
   constructor(message: string, options?: ErrorOptions) {
     super("EMBEDDED_INVARIANT", message, options);
-    this.name = "ConvexEmbeddedInvariantError";
-    built(this);
+    built(this, { name: "ConvexEmbeddedInvariantError" });
   }
 }
 
@@ -538,8 +502,7 @@ export function spent(): ReserveSpentError {
 export class EmbeddedDefinitionError extends EmbeddedError {
   constructor(message: string, options?: ErrorOptions) {
     super("EMBEDDED_DEFINITION", message, options);
-    this.name = "ConvexEmbeddedDefinitionError";
-    built(this);
+    built(this, { name: "ConvexEmbeddedDefinitionError" });
   }
 }
 
@@ -619,10 +582,7 @@ export function senderRefused(
 }
 
 /** {@link Hosted} */
-export function replicaRefused(): ConvexError<{
-  code: EmbeddedErrorCode | typeof EMBEDDED_SNAPSHOT_STALE;
-  message: string;
-}> {
+export function replicaRefused(): ReturnType<typeof hostedError> {
   return hostedError(
     "EMBEDDED_INVALID_ARGUMENT",
     "Replica ID must be a nonzero lowercase 32-hex value.",
@@ -664,7 +624,7 @@ export function unheldAudience(): EmbeddedError {
   );
 }
 
-/** {@link Hosted} {@link Embedded} */
+/** {@link Hosted} {@link Embedded} {@link Convex} */
 export function hostedFailure({
   message,
   name,
@@ -678,7 +638,8 @@ export function hostedFailure({
     message,
     ...(refusal === undefined ? {} : { refusal }),
   });
-  return named(built(failure), name);
+  if (name === "Error") failure.name = name;
+  return built(failure);
 }
 
 /** {@link Recorded} {@link Bridged} */

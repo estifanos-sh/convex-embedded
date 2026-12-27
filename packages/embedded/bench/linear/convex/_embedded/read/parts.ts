@@ -7,6 +7,10 @@ import * as $app from "../../parts.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "parts").reads(["get"]);
+// prettier-ignore
+const $reads = new Transports($app, "parts").reads([
+  "get"
+]);
 
+// prettier-ignore
 export const { get } = $reads;

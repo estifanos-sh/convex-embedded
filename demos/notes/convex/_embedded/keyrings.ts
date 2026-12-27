@@ -7,6 +7,5 @@ import { components } from "../_generated/api";
 
 export const experimental_reuseContext = true;
 
-const keyrings = new Keyrings(components.embedded);
-
-export const { append, join, reads } = keyrings;
+// prettier-ignore
+export const { append, join, reads } = new Keyrings(components.embedded);

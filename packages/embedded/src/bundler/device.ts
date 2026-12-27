@@ -3,7 +3,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { build, type BuildOptions, type Plugin } from "esbuild";
-import { parseSync } from "oxc-parser";
+import { parseSync, Visitor } from "oxc-parser";
 
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Wasm } from "../../../../docs/spec/runtime/globals.yaml";
@@ -222,22 +222,22 @@ function refuseWasm(imports: string[]): Plugin {
 /** {@link Bundled} {@link Wasm} */
 function readsWebAssembly(file: string, source: string): boolean {
   if (!source.includes("WebAssembly")) return false;
-  const pending: Array<[unknown, string]> = [[parseSync(file, source).program, ""]];
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const [node, key] = next;
-    if (node === null || typeof node !== "object") continue;
-    if (Array.isArray(node)) {
-      for (const child of node) pending.push([child, key]);
-      continue;
-    }
-    const fields = Object.entries(node);
-    const named = fields.some(([field, value]) => field === "name" && value === "WebAssembly");
-    const type = fields.some(([field, value]) => field === "type" && value === "Identifier");
-    if (named && type && key !== "key" && key !== "property") return true;
-    const computed = fields.some(([field, value]) => field === "computed" && value === true);
-    for (const [field, value] of fields) {
-      pending.push([value, computed && (field === "key" || field === "property") ? "" : field]);
-    }
-  }
-  return false;
+  const found = new Set<object>();
+  const keys = new Set<object>();
+  const keyed = (node: { computed: boolean; key: object }): void => {
+    if (!node.computed) keys.add(node.key);
+  };
+  new Visitor({
+    Identifier(node) {
+      if (node.name === "WebAssembly") found.add(node);
+    },
+    Property: keyed,
+    PropertyDefinition: keyed,
+    MethodDefinition: keyed,
+    AccessorProperty: keyed,
+    MemberExpression(node) {
+      if (!node.computed) keys.add(node.property);
+    },
+  }).visit(parseSync(file, source).program);
+  return [...found].some((node) => !keys.has(node));
 }

@@ -7,6 +7,11 @@ import * as $app from "../../blocks.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "blocks").reads(["get", "search"]);
+// prettier-ignore
+const $reads = new Transports($app, "blocks").reads([
+  "get",
+  "search"
+]);
 
+// prettier-ignore
 export const { get, search } = $reads;

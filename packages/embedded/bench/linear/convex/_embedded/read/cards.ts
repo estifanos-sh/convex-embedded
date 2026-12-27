@@ -7,6 +7,12 @@ import * as $app from "../../cards.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "cards").reads(["collated", "one", "page"]);
+// prettier-ignore
+const $reads = new Transports($app, "cards").reads([
+  "collated",
+  "one",
+  "page"
+]);
 
+// prettier-ignore
 export const { collated, one, page } = $reads;

@@ -7,6 +7,7 @@ import * as $app from "../../ceilings.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "ceilings").reads([
   "all",
   "fenced",
@@ -14,7 +15,8 @@ const $reads = new Transports($app, "ceilings").reads([
   "kept",
   "owners",
   "peek",
-  "rows",
+  "rows"
 ]);
 
+// prettier-ignore
 export const { all, fenced, joined, kept, owners, peek, rows } = $reads;

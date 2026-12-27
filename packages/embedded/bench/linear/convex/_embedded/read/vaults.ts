@@ -7,6 +7,7 @@ import * as $app from "../../vaults.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "vaults").reads([
   "attached",
   "called",
@@ -40,41 +41,8 @@ const $reads = new Transports($app, "vaults").reads([
   "secret",
   "shelf",
   "swapped",
-  "turned",
+  "turned"
 ]);
 
-export const {
-  attached,
-  called,
-  fileRevisions,
-  files,
-  forgiven,
-  history,
-  holds,
-  leafed,
-  ledgerCaught,
-  ledgerHeld,
-  ledgerRevisions,
-  ledgersRead,
-  lines,
-  link,
-  linked,
-  marks,
-  members,
-  memoAt,
-  memoGet,
-  memoRevisions,
-  memos,
-  named,
-  opened,
-  paid,
-  placed,
-  racked,
-  refused,
-  refusedCount,
-  refusedPays,
-  secret,
-  shelf,
-  swapped,
-  turned,
-} = $reads;
+// prettier-ignore
+export const { attached, called, fileRevisions, files, forgiven, history, holds, leafed, ledgerCaught, ledgerHeld, ledgerRevisions, ledgersRead, lines, link, linked, marks, members, memoAt, memoGet, memoRevisions, memos, named, opened, paid, placed, racked, refused, refusedCount, refusedPays, secret, shelf, swapped, turned } = $reads;

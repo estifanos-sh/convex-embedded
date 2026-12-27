@@ -16,33 +16,34 @@ export type DataModel = ReplicatedDataModel<typeof schema>;
 export type QueryCtx = QueryCtxOf<typeof schema>;
 export type MutationCtx = MutationCtxOf<typeof schema>;
 
+// prettier-ignore
 export const { replicated, revisions } = new Module<typeof schema>({
   component: components.embedded,
   analysis,
   contexts,
   manifest: {
-    borns: {
-      born: "internal mutation",
-      clear: "mutation",
-      history: "query",
-      insert: "mutation",
-      insertUnset: "mutation",
-      masked: "query",
-      pad: "mutation",
-      put: "mutation",
-      row: "query",
-      rows: "query",
-      seedMany: "mutation",
-      shown: "query",
-      spend: "mutation",
-      spread: "mutation",
-      spreadIn: "internal mutation",
-      typed: "mutation",
-      unset: "mutation",
-      unsetAll: "mutation",
-      unsetPage: "mutation",
-      unsetRequired: "mutation",
-      write: "internal mutation",
-    },
-  },
+  "borns": {
+    "born": "internal mutation",
+    "clear": "mutation",
+    "history": "query",
+    "insert": "mutation",
+    "insertUnset": "mutation",
+    "masked": "query",
+    "pad": "mutation",
+    "put": "mutation",
+    "row": "query",
+    "rows": "query",
+    "seedMany": "mutation",
+    "shown": "query",
+    "spend": "mutation",
+    "spread": "mutation",
+    "spreadIn": "internal mutation",
+    "typed": "mutation",
+    "unset": "mutation",
+    "unsetAll": "mutation",
+    "unsetPage": "mutation",
+    "unsetRequired": "mutation",
+    "write": "internal mutation"
+  }
+},
 });

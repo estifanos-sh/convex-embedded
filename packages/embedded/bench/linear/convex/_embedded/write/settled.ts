@@ -7,6 +7,7 @@ import * as $app from "../../settled.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $writes = new Transports($app, "settled").writes([
   "adopt",
   "approve",
@@ -16,7 +17,8 @@ const $writes = new Transports($app, "settled").writes([
   "note",
   "publish",
   "seed",
-  "unpublish",
+  "unpublish"
 ]);
 
+// prettier-ignore
 export const { adopt, approve, create, crowd, mark, note, publish, seed, unpublish } = $writes;

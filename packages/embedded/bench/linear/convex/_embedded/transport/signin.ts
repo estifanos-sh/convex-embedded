@@ -7,6 +7,12 @@ import * as $app from "../../signin.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "signin").register(["enroll", "read", "require"]);
+// prettier-ignore
+const $transports = new Transports($app, "signin").register([
+  "enroll",
+  "read",
+  "require"
+]);
 
+// prettier-ignore
 export const { enroll, read, require } = $transports;

@@ -7,4 +7,5 @@ import { components } from "../_generated/api";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 export const { identity: read } = new Pull(components.embedded);

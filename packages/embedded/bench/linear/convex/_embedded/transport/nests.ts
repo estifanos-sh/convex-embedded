@@ -7,6 +7,7 @@ import * as $app from "../../nests.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "nests").register([
   "carry",
   "chained",
@@ -57,58 +58,8 @@ const $transports = new Transports($app, "nests").register([
   "together",
   "touch",
   "wide",
-  "write",
+  "write"
 ]);
 
-export const {
-  carry,
-  chained,
-  counted,
-  dangling,
-  draw,
-  drawn,
-  echo,
-  fan,
-  fifo,
-  floating,
-  get,
-  handed,
-  heavy,
-  job,
-  keeps,
-  kept,
-  large,
-  late,
-  list,
-  metadata,
-  named,
-  nears,
-  overflow,
-  overlapped,
-  pads,
-  peek,
-  pending,
-  poisoned,
-  ranged,
-  rangedQuery,
-  refuse,
-  rolls,
-  saves,
-  scoped,
-  second,
-  seed,
-  seen,
-  sibling,
-  siblings,
-  size,
-  spread,
-  stale,
-  stamp,
-  text,
-  thrown,
-  tick,
-  together,
-  touch,
-  wide,
-  write,
-} = $transports;
+// prettier-ignore
+export const { carry, chained, counted, dangling, draw, drawn, echo, fan, fifo, floating, get, handed, heavy, job, keeps, kept, large, late, list, metadata, named, nears, overflow, overlapped, pads, peek, pending, poisoned, ranged, rangedQuery, refuse, rolls, saves, scoped, second, seed, seen, sibling, siblings, size, spread, stale, stamp, text, thrown, tick, together, touch, wide, write } = $transports;

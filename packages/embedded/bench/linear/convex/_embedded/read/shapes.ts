@@ -7,6 +7,10 @@ import * as $app from "../../shapes.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "shapes").reads(["page"]);
+// prettier-ignore
+const $reads = new Transports($app, "shapes").reads([
+  "page"
+]);
 
+// prettier-ignore
 export const { page } = $reads;

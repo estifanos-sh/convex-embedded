@@ -7,6 +7,10 @@ import * as $app from "../../refs.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "refs").reads(["list"]);
+// prettier-ignore
+const $reads = new Transports($app, "refs").reads([
+  "list"
+]);
 
+// prettier-ignore
 export const { list } = $reads;

@@ -7,6 +7,11 @@ import * as $app from "../../guarded.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "guarded").reads(["hidden", "read"]);
+// prettier-ignore
+const $reads = new Transports($app, "guarded").reads([
+  "hidden",
+  "read"
+]);
 
+// prettier-ignore
 export const { hidden, read } = $reads;

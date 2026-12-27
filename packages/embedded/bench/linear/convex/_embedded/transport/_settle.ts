@@ -8,10 +8,5 @@ import { analysis, contexts } from "../schema.js";
 
 export const experimental_reuseContext = true;
 
-const settled = new Settle({
-  component: components.embedded,
-  analysis,
-  contexts,
-});
-
-export const { rows, remint, loads } = settled;
+// prettier-ignore
+export const { rows, remint, loads } = new Settle({ component: components.embedded, analysis, contexts });

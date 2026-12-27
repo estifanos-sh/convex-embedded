@@ -7,6 +7,11 @@ import * as $app from "../../mistakes.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "mistakes").reads(["asked", "large"]);
+// prettier-ignore
+const $reads = new Transports($app, "mistakes").reads([
+  "asked",
+  "large"
+]);
 
+// prettier-ignore
 export const { asked, large } = $reads;

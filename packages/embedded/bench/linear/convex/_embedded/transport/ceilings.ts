@@ -7,6 +7,7 @@ import * as $app from "../../ceilings.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $transports = new Transports($app, "ceilings").register([
   "all",
   "bare",
@@ -33,34 +34,8 @@ const $transports = new Transports($app, "ceilings").register([
   "spends",
   "texts",
   "trio",
-  "write",
+  "write"
 ]);
 
-export const {
-  all,
-  bare,
-  ends,
-  fails,
-  fenced,
-  fences,
-  fill,
-  joined,
-  keeps,
-  kept,
-  mixed,
-  mixes,
-  narrow,
-  narrowed,
-  own,
-  owners,
-  patch,
-  peek,
-  revise,
-  rows,
-  saves,
-  sorts,
-  spends,
-  texts,
-  trio,
-  write,
-} = $transports;
+// prettier-ignore
+export const { all, bare, ends, fails, fenced, fences, fill, joined, keeps, kept, mixed, mixes, narrow, narrowed, own, owners, patch, peek, revise, rows, saves, sorts, spends, texts, trio, write } = $transports;

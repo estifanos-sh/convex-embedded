@@ -121,10 +121,7 @@ export function writeMember(out: Writer, value: Member): void {
   out.raw(value.key);
 }
 export function readMember(input: Reader): Member {
-  const $kind = readKind(input);
-  const $key = input.take(32);
-  const result: Member = { kind: $kind, key: $key };
-  return result;
+  return { kind: readKind(input), key: input.take(32) };
 }
 export function writeName(out: Writer, value: Name): void {
   switch (value.kind) {
@@ -143,21 +140,10 @@ export function writeName(out: Writer, value: Name): void {
 export function readName(input: Reader): Name {
   switch (input.tag(2)) {
     case 0: {
-      const $user = input.str();
-      const result: Extract<Name, { kind: "account" }> = { kind: "account", user: $user };
-      return result;
+      return { kind: "account", user: input.str() };
     }
     default: {
-      const $table = input.str();
-      const $row = input.str();
-      const $keyed = input.bool();
-      const result: Extract<Name, { kind: "row" }> = {
-        kind: "row",
-        table: $table,
-        row: $row,
-        keyed: $keyed,
-      };
-      return result;
+      return { kind: "row", table: input.str(), row: input.str(), keyed: input.bool() };
     }
   }
 }
@@ -166,20 +152,14 @@ export function writePublic(out: Writer, value: Public): void {
   out.bytes(value.key);
 }
 export function readPublic(input: Reader): Public {
-  const $suite = input.u32();
-  const $key = input.bytes();
-  const result: Public = { suite: $suite, key: $key };
-  return result;
+  return { suite: input.u32(), key: input.bytes() };
 }
 export function writeLink(out: Writer, value: Link): void {
   out.raw(value.nonce);
   out.raw(value.sealed);
 }
 export function readLink(input: Reader): Link {
-  const $nonce = input.take(12);
-  const $sealed = input.take(48);
-  const result: Link = { nonce: $nonce, sealed: $sealed };
-  return result;
+  return { nonce: input.take(12), sealed: input.take(48) };
 }
 export function writeOp(out: Writer, value: Op): void {
   switch (value.op) {
@@ -288,144 +268,90 @@ export function writeOp(out: Writer, value: Op): void {
 export function readOp(input: Reader): Op {
   switch (input.tag(14)) {
     case 0: {
-      const $name = readName(input);
-      const $member = readMember(input);
-      const $public = input.bool() ? readPublic(input) : undefined;
-      const result: Extract<Op, { op: "root" }> = { op: "root", name: $name, member: $member };
-      if ($public !== undefined) result.public = $public;
+      const result: Extract<Op, { op: "root" }> = {
+        op: "root",
+        name: readName(input),
+        member: readMember(input),
+      };
+      if (input.bool()) result.public = readPublic(input);
       return result;
     }
     case 1: {
       const $member = readMember(input);
       const $recipient = input.bool() ? input.take(32) : undefined;
       const $via = input.list(() => input.take(32));
-      const $public = input.bool() ? readPublic(input) : undefined;
       const result: Extract<Op, { op: "add" }> = { op: "add", member: $member, via: $via };
       if ($recipient !== undefined) result.recipient = $recipient;
-      if ($public !== undefined) result.public = $public;
+      if (input.bool()) result.public = readPublic(input);
       return result;
     }
     case 2: {
-      const $member = readMember(input);
-      const result: Extract<Op, { op: "remove" }> = { op: "remove", member: $member };
-      return result;
+      return { op: "remove", member: readMember(input) };
     }
     case 3: {
-      const $id = input.take(16);
-      const $recipient = readPublic(input);
-      const $members = input.take(32);
-      const $prev = input.bool() ? readLink(input) : undefined;
       const result: Extract<Op, { op: "key" }> = {
         op: "key",
-        id: $id,
-        recipient: $recipient,
-        members: $members,
+        id: input.take(16),
+        recipient: readPublic(input),
+        members: input.take(32),
       };
-      if ($prev !== undefined) result.prev = $prev;
+      if (input.bool()) result.prev = readLink(input);
       return result;
     }
     case 4: {
-      const $root = input.take(32);
-      const result: Extract<Op, { op: "pin" }> = { op: "pin", root: $root };
-      return result;
+      return { op: "pin", root: input.take(32) };
     }
     case 5: {
-      const $keep = input.take(32);
-      const $public = readPublic(input);
-      const result: Extract<Op, { op: "reset" }> = { op: "reset", keep: $keep, public: $public };
-      return result;
+      return { op: "reset", keep: input.take(32), public: readPublic(input) };
     }
     case 6: {
-      const $key = input.take(32);
-      const $nonce = input.take(12);
-      const $sealed = input.take(32);
-      const $public = readPublic(input);
-      const result: Extract<Op, { op: "linked" }> = {
+      return {
         op: "linked",
-        key: $key,
-        nonce: $nonce,
-        sealed: $sealed,
-        public: $public,
+        key: input.take(32),
+        nonce: input.take(12),
+        sealed: input.take(32),
+        public: readPublic(input),
       };
-      return result;
     }
     case 7: {
-      const $nonce = input.take(12);
-      const $sealed = input.bytes();
-      const result: Extract<Op, { op: "labeled" }> = {
-        op: "labeled",
-        nonce: $nonce,
-        sealed: $sealed,
-      };
-      return result;
+      return { op: "labeled", nonce: input.take(12), sealed: input.bytes() };
     }
     case 8: {
-      const $root = input.take(32);
-      const $length = input.u32();
-      const $tip = input.take(32);
-      const $successions = input.u32();
-      const $generations = input.u32();
-      const result: Extract<Op, { op: "succeeds" }> = {
+      return {
         op: "succeeds",
-        root: $root,
-        length: $length,
-        tip: $tip,
-        successions: $successions,
-        generations: $generations,
+        root: input.take(32),
+        length: input.u32(),
+        tip: input.take(32),
+        successions: input.u32(),
+        generations: input.u32(),
       };
-      return result;
     }
     case 9: {
-      const $member = input.take(32);
-      const $proof = input.take(32);
-      const $public = readPublic(input);
-      const result: Extract<Op, { op: "approved" }> = {
+      return {
         op: "approved",
-        member: $member,
-        proof: $proof,
-        public: $public,
+        member: input.take(32),
+        proof: input.take(32),
+        public: readPublic(input),
       };
-      return result;
     }
     case 10: {
-      const $key = input.take(32);
-      const $recipient = readPublic(input);
-      const result: Extract<Op, { op: "invite" }> = {
-        op: "invite",
-        key: $key,
-        recipient: $recipient,
-      };
-      return result;
+      return { op: "invite", key: input.take(32), recipient: readPublic(input) };
     }
     case 11: {
-      const $member = input.take(32);
-      const $recipient = input.take(32);
-      const $invite = input.take(32);
-      const $proof = input.take(64);
-      const $inviter = readAnchor(input);
-      const result: Extract<Op, { op: "invited" }> = {
+      return {
         op: "invited",
-        member: $member,
-        recipient: $recipient,
-        invite: $invite,
-        proof: $proof,
-        inviter: $inviter,
+        member: input.take(32),
+        recipient: input.take(32),
+        invite: input.take(32),
+        proof: input.take(64),
+        inviter: readAnchor(input),
       };
-      return result;
     }
     case 12: {
-      const result: Extract<Op, { op: "anchor" }> = { op: "anchor" };
-      return result;
+      return { op: "anchor" };
     }
     default: {
-      const $nonce = input.take(12);
-      const $sealed = input.take(112);
-      const result: Extract<Op, { op: "joined" }> = {
-        op: "joined",
-        nonce: $nonce,
-        sealed: $sealed,
-      };
-      return result;
+      return { op: "joined", nonce: input.take(12), sealed: input.take(112) };
     }
   }
 }
@@ -434,10 +360,7 @@ export function writeAnchor(out: Writer, value: Anchor): void {
   out.raw(value.tip);
 }
 export function readAnchor(input: Reader): Anchor {
-  const $length = input.u32();
-  const $tip = input.take(32);
-  const result: Anchor = { length: $length, tip: $tip };
-  return result;
+  return { length: input.u32(), tip: input.take(32) };
 }
 export function writeBody(out: Writer, value: Body): void {
   out.u32(value.suite);
@@ -461,10 +384,9 @@ export function readBody(input: Reader): Body {
   const $signer = input.take(32);
   const $anchor = input.bool() ? readAnchor(input) : undefined;
   const $op = readOp(input);
-  const $from = input.bool() ? readAnchor(input) : undefined;
   const result: Body = { suite: $suite, prev: $prev, signer: $signer, op: $op };
   if ($anchor !== undefined) result.anchor = $anchor;
-  if ($from !== undefined) result.from = $from;
+  if (input.bool()) result.from = readAnchor(input);
   return result;
 }
 export function writeEntry(out: Writer, value: Entry): void {
@@ -472,10 +394,7 @@ export function writeEntry(out: Writer, value: Entry): void {
   out.raw(value.signature);
 }
 export function readEntry(input: Reader): Entry {
-  const $body = readBody(input);
-  const $signature = input.take(64);
-  const result: Entry = { body: $body, signature: $signature };
-  return result;
+  return { body: readBody(input), signature: input.take(64) };
 }
 export function writeWrap(out: Writer, value: Wrap): void {
   out.u32(value.suite);
@@ -483,11 +402,7 @@ export function writeWrap(out: Writer, value: Wrap): void {
   out.bytes(value.sealed);
 }
 export function readWrap(input: Reader): Wrap {
-  const $suite = input.u32();
-  const $enc = input.bytes();
-  const $sealed = input.bytes();
-  const result: Wrap = { suite: $suite, enc: $enc, sealed: $sealed };
-  return result;
+  return { suite: input.u32(), enc: input.bytes(), sealed: input.bytes() };
 }
 export function writeSender(out: Writer, value: Sender): void {
   writeWrap(out, value.wrap);
@@ -496,30 +411,24 @@ export function writeSender(out: Writer, value: Sender): void {
   out.raw(value.signature);
 }
 export function readSender(input: Reader): Sender {
-  const $wrap = readWrap(input);
-  const $signer = input.take(32);
-  const $writer = input.take(16);
-  const $signature = input.take(64);
-  const result: Sender = { wrap: $wrap, signer: $signer, writer: $writer, signature: $signature };
-  return result;
+  return {
+    wrap: readWrap(input),
+    signer: input.take(32),
+    writer: input.take(16),
+    signature: input.take(64),
+  };
 }
 export function writeHeader(out: Writer, value: Header): void {
   out.u32(value.suite);
   out.u32(value.generation);
 }
 export function readHeader(input: Reader): Header {
-  const $suite = input.u32();
-  const $generation = input.u32();
-  const result: Header = { suite: $suite, generation: $generation };
-  return result;
+  return { suite: input.u32(), generation: input.u32() };
 }
 export function writeNamed(out: Writer, value: Named): void {
   out.raw(value.sender);
   out.raw(value.nonce);
 }
 export function readNamed(input: Reader): Named {
-  const $sender = input.take(8);
-  const $nonce = input.take(12);
-  const result: Named = { sender: $sender, nonce: $nonce };
-  return result;
+  return { sender: input.take(8), nonce: input.take(12) };
 }

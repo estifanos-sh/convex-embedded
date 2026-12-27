@@ -7,6 +7,7 @@ import * as $app from "../../reads.js";
 
 export const experimental_reuseContext = true;
 
+// prettier-ignore
 const $reads = new Transports($app, "reads").reads([
   "agreed",
   "all",
@@ -47,48 +48,8 @@ const $reads = new Transports($app, "reads").reads([
   "topped",
   "under",
   "view",
-  "wide",
+  "wide"
 ]);
 
-export const {
-  agreed,
-  all,
-  any,
-  blocked,
-  bodies,
-  chained,
-  counted,
-  counting,
-  doubled,
-  exists,
-  flagged,
-  found,
-  gated,
-  headed,
-  heavy,
-  labelled,
-  listed,
-  looked,
-  matched,
-  named,
-  nested,
-  opened,
-  paged,
-  permitted,
-  pointed,
-  present,
-  refusals,
-  row,
-  saved,
-  shaped,
-  single,
-  spaced,
-  straying,
-  strays,
-  streamed,
-  thrown,
-  topped,
-  under,
-  view,
-  wide,
-} = $reads;
+// prettier-ignore
+export const { agreed, all, any, blocked, bodies, chained, counted, counting, doubled, exists, flagged, found, gated, headed, heavy, labelled, listed, looked, matched, named, nested, opened, paged, permitted, pointed, present, refusals, row, saved, shaped, single, spaced, straying, strays, streamed, thrown, topped, under, view, wide } = $reads;

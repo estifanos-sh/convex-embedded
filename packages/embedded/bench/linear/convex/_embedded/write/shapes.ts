@@ -7,6 +7,11 @@ import * as $app from "../../shapes.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "shapes").writes(["seed", "set"]);
+// prettier-ignore
+const $writes = new Transports($app, "shapes").writes([
+  "seed",
+  "set"
+]);
 
+// prettier-ignore
 export const { seed, set } = $writes;

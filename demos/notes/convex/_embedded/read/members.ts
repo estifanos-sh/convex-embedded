@@ -7,6 +7,12 @@ import * as $app from "../../members.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "members").reads(["list", "named", "refused"]);
+// prettier-ignore
+const $reads = new Transports($app, "members").reads([
+  "list",
+  "named",
+  "refused"
+]);
 
+// prettier-ignore
 export const { list, named, refused } = $reads;

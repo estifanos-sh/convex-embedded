@@ -7,6 +7,13 @@ import * as $app from "../../owned.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "owned").register(["add", "mine", "seed", "whoami"]);
+// prettier-ignore
+const $transports = new Transports($app, "owned").register([
+  "add",
+  "mine",
+  "seed",
+  "whoami"
+]);
 
+// prettier-ignore
 export const { add, mine, seed, whoami } = $transports;

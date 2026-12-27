@@ -7,8 +7,13 @@ import * as $app from "../../secrets.js";
 
 export const experimental_reuseContext = true;
 
-const $writes = new Transports($app, "secrets").writes(["default", "named"]);
+// prettier-ignore
+const $writes = new Transports($app, "secrets").writes([
+  "default",
+  "named"
+]);
 
+// prettier-ignore
 export const { named } = $writes;
 
 export default $writes.default;
