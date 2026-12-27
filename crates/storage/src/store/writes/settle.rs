@@ -1,6 +1,6 @@
 //! docs/spec/mutations/settlement.yaml, Atomic
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use value::{DocId, Object, Value};
 
@@ -42,6 +42,7 @@ impl Writes<'_, '_> {
         let mutation_id = record.push.mutation_id.clone();
         let mut applied: Box<[DocId]> = Box::default();
         let refused = matches!(outcome, WriteOutcome::Refused(_));
+        let mut unmade = None;
         match outcome {
             // docs/spec/sync/push.yaml, Resent
             WriteOutcome::Heard(failure) => {
@@ -64,6 +65,7 @@ impl Writes<'_, '_> {
                 )?;
             }
             WriteOutcome::Applied { at, receipt } => {
+                unmade = Some(self.unmade(&record, &receipt)?);
                 if !receipt.gone.is_empty() {
                     settled.kept = self.unwritten(seq, &record, &receipt.gone, now_ms)?;
                 }
@@ -77,7 +79,11 @@ impl Writes<'_, '_> {
                 })?;
             }
         }
-        settled.framed = self.txn.push_frames_settle(&mutation_id)?;
+        // docs/spec/sync/peers.yaml, Unsigned
+        settled.framed = self.txn.push_frames_settle(&mutation_id, &|table, row| {
+            (unmade.as_ref())
+                .is_none_or(|unmade| unmade.contains(&(table.to_owned(), row.to_owned())))
+        })?;
         self.settled(&mutation_id)?;
         let mut released = match session {
             Some(session) => self.release(session, now_ms)?,
@@ -101,6 +107,25 @@ impl Writes<'_, '_> {
         }
         settled.released = released;
         Ok(settled)
+    }
+
+    /// docs/spec/sync/peers.yaml, Unmade
+    fn unmade(
+        &self,
+        record: &Record,
+        receipt: &Receipt,
+    ) -> Result<BTreeSet<(String, String)>, StorageError> {
+        let mut unmade: BTreeSet<_> = (record.push.inserts.iter())
+            .enumerate()
+            .filter(|(at, _)| receipt.ids.get(*at).and_then(Option::as_ref).is_none())
+            .map(|(_, insert)| (insert.table.clone(), insert.local_id.clone()))
+            .collect();
+        for &doc in &record.docs {
+            if matches!(self.copy(doc)?, Some(Copy::Unmade)) {
+                unmade.insert(self.names(doc)?);
+            }
+        }
+        Ok(unmade)
     }
 
     /// docs/spec/storage/layout.md, `PendingKeys`

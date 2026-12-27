@@ -23,7 +23,7 @@ impl Txn<'_> {
             mutation_id: op_id.to_owned(),
             room: first.room,
             header: first.header,
-            rooms: self.push_frames_settle(op_id)?,
+            rooms: self.push_frames_settle(op_id, &|_, _| true)?,
         }))
     }
 
@@ -31,6 +31,7 @@ impl Txn<'_> {
     pub(in crate::store) fn push_frames_settle(
         &self,
         op_id: &str,
+        takes: &dyn Fn(&str, &str) -> bool,
     ) -> Result<Vec<(String, Vec<u32>)>, StorageError> {
         let frames = self.queued_frames(op_id)?;
         let mut settled = Vec::with_capacity(frames.len());
@@ -46,7 +47,7 @@ impl Txn<'_> {
                 let (author, turn) = placed(pushed)?;
                 let (units, record) =
                     keys.room_answered(&identity, &pushed.room, (author, turn), &mut |frame| {
-                        crate::room::listed(frame, &pushed.room, &|_, _| true)
+                        crate::room::listed(frame, &pushed.room, takes)
                     })?;
                 settled.push((pushed.room.clone(), units));
                 if let Some(record) = record {
