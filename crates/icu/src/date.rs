@@ -129,46 +129,40 @@ unsafe extern "C" {
 
 /// docs/spec/runtime/icu.yaml, Dated
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cycle {
-    H11,
-    H12,
-    H23,
-    H24,
+pub(crate) struct Cycle {
+    name: &'static str,
+    unit: UChar,
 }
 
-/// docs/spec/runtime/icu.yaml, Dated
-const CYCLES: [Cycle; 4] = [Cycle::H11, Cycle::H12, Cycle::H23, Cycle::H24];
-
-/// docs/spec/runtime/icu.yaml, Dated
-const QUOTE: UChar = b'\'' as UChar;
-
 impl Cycle {
-    fn decode(input: &str) -> Option<Self> {
-        CYCLES.into_iter().find(|cycle| cycle.name() == input)
-    }
+    const H23: Self = Self::new("h23", b'H');
 
-    fn hourly(unit: UChar) -> Option<Self> {
-        CYCLES.into_iter().find(|cycle| cycle.unit() == unit)
-    }
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::H11 => "h11",
-            Self::H12 => "h12",
-            Self::H23 => "h23",
-            Self::H24 => "h24",
+    const fn new(name: &'static str, unit: u8) -> Self {
+        Self {
+            name,
+            unit: unit as UChar,
         }
     }
 
-    const fn unit(self) -> UChar {
-        (match self {
-            Self::H11 => b'K',
-            Self::H12 => b'h',
-            Self::H23 => b'H',
-            Self::H24 => b'k',
-        }) as UChar
+    fn decode(input: &str) -> Option<Self> {
+        CYCLES.into_iter().find(|cycle| cycle.name == input)
+    }
+
+    fn hourly(unit: UChar) -> Option<Self> {
+        CYCLES.into_iter().find(|cycle| cycle.unit == unit)
     }
 }
+
+/// docs/spec/runtime/icu.yaml, Dated
+const CYCLES: [Cycle; 4] = [
+    Cycle::new("h11", b'K'),
+    Cycle::new("h12", b'h'),
+    Cycle::H23,
+    Cycle::new("h24", b'k'),
+];
+
+/// docs/spec/runtime/icu.yaml, Dated
+const QUOTE: UChar = b'\'' as UChar;
 
 /// docs/spec/runtime/icu.yaml, Dated
 pub(crate) enum Request {
@@ -307,7 +301,7 @@ impl Icu {
                 .copied()
                 .unwrap_or(Cycle::H23);
             let mut answer = Bytes::default();
-            answer.writer().text(cycle.name().as_bytes());
+            answer.writer().text(cycle.name.as_bytes());
             Ok(answer)
         })?
     }
@@ -607,7 +601,7 @@ fn skeleton(pattern: &[UChar]) -> Result<Vec<UChar>, Error> {
 
 /// docs/spec/runtime/icu.yaml, Dated
 fn replace_cycle(pattern: &[UChar], cycle: Option<Cycle>) -> Vec<UChar> {
-    let Some(to) = cycle.map(Cycle::unit) else {
+    let Some(Cycle { unit: to, .. }) = cycle else {
         return pattern.to_vec();
     };
     let mut replace = true;
@@ -642,7 +636,7 @@ fn replace_skeleton(skeleton: &[UChar], cycle: Cycle) -> Vec<UChar> {
     skeleton
         .iter()
         .filter(|&&unit| !matches!(u8::try_from(unit), Ok(b'a' | b'b' | b'B')))
-        .map(|&unit| Cycle::hourly(unit).map_or(unit, |_| cycle.unit()))
+        .map(|&unit| Cycle::hourly(unit).map_or(unit, |_| cycle.unit))
         .collect()
 }
 
