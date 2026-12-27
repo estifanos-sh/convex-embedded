@@ -11,10 +11,6 @@ use crate::index::Part;
 use crate::probe::Probe;
 use crate::segment::Block;
 
-/// docs/spec/storage/lsm.yaml, Clock
-const PART: usize = 1 << (usize::BITS - 1);
-const FILTER: usize = 1 << (usize::BITS - 2);
-
 /// docs/spec/storage/lsm.yaml, Clock; docs/spec/storage/segments.md, Admission;
 /// docs/spec/storage/fields/cost.md, Blocks
 pub(crate) struct Cache {
@@ -28,8 +24,26 @@ pub(crate) struct Cache {
 }
 
 /// docs/spec/storage/lsm.yaml, Clock
-trait Unit: Any + Send + Sync {
+pub(crate) trait Unit: Any + Send + Sync {
     fn size(&self) -> usize;
+}
+
+/// docs/spec/storage/lsm.yaml, Clock
+pub(crate) trait Cached: Unit + Sized {
+    /// docs/spec/storage/lsm.yaml, Clock
+    const BASE: usize;
+}
+
+impl Cached for Block {
+    const BASE: usize = 0;
+}
+
+impl Cached for Part {
+    const BASE: usize = 1 << (usize::BITS - 1);
+}
+
+impl Cached for Filter {
+    const BASE: usize = 1 << (usize::BITS - 2);
 }
 
 impl Unit for Block {
@@ -343,16 +357,13 @@ impl Cache {
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
-    pub(crate) fn part(&self, segment: u64, part: usize, touch: bool) -> Option<Arc<Part>> {
-        self.looked((segment, PART | part), touch)
-    }
-
-    pub(crate) fn filter(&self, segment: u64, part: usize, touch: bool) -> Option<Arc<Filter>> {
-        self.looked((segment, FILTER | part), touch)
-    }
-
-    fn looked<T: Unit>(&self, key: Key, touch: bool) -> Option<Arc<T>> {
-        let unit = typed(self.find(key, touch)?)?;
+    pub(crate) fn looked<T: Cached>(
+        &self,
+        segment: u64,
+        number: usize,
+        touch: bool,
+    ) -> Option<Arc<T>> {
+        let unit = typed(self.find((segment, T::BASE | number), touch)?)?;
         self.hits.set(self.hits.get() + u64::from(touch));
         Some(unit)
     }
@@ -410,21 +421,16 @@ impl Cache {
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
-    pub(crate) fn write(&self, segment: u64, block: usize, decoded: &Arc<Block>, cold: bool) {
+    pub(crate) fn write<T: Cached>(
+        &self,
+        segment: u64,
+        number: usize,
+        decoded: &Arc<T>,
+        cold: bool,
+    ) {
         let unit = Arc::clone(decoded);
         let end = if cold { FRONT } else { BACK };
-        self.insert((segment, block), unit, Mark::Cold, end);
-    }
-
-    /// docs/spec/storage/lsm.yaml, Clock
-    pub(crate) fn write_part(&self, segment: u64, part: usize, decoded: &Arc<Part>) {
-        let unit = Arc::clone(decoded);
-        self.insert((segment, PART | part), unit, Mark::Cold, BACK);
-    }
-
-    pub(crate) fn write_filter(&self, segment: u64, part: usize, decoded: &Arc<Filter>) {
-        let unit = Arc::clone(decoded);
-        self.insert((segment, FILTER | part), unit, Mark::Cold, BACK);
+        self.insert((segment, T::BASE | number), unit, Mark::Cold, end);
     }
 
     fn insert(&self, key: Key, unit: Arc<dyn Unit>, mark: Mark, end: usize) {
@@ -528,31 +534,14 @@ impl Cache {
     }
 
     /// docs/spec/storage/segments.md, Admission
-    pub(crate) fn held_part(&self, segment: u64, part: usize) -> Option<Arc<Part>> {
-        typed(self.held().stepped((segment, PART | part))?)
+    pub(crate) fn stepped<T: Cached>(&self, segment: u64, number: usize) -> Option<Arc<T>> {
+        typed(self.held().stepped((segment, T::BASE | number))?)
     }
 
     /// docs/spec/storage/segments.md, Admission
-    pub(crate) fn held_filter(&self, segment: u64, part: usize) -> Option<Arc<Filter>> {
-        typed(self.held().stepped((segment, FILTER | part))?)
-    }
-
-    /// docs/spec/storage/segments.md, Admission
-    pub(crate) fn keep_block(&self, segment: u64, block: usize, decoded: &Arc<Block>) {
+    pub(crate) fn keep<T: Cached>(&self, segment: u64, number: usize, decoded: &Arc<T>) {
         let unit = Arc::clone(decoded);
-        self.held().keep((segment, block), unit);
-    }
-
-    /// docs/spec/storage/segments.md, Admission
-    pub(crate) fn keep_part(&self, segment: u64, part: usize, decoded: &Arc<Part>) {
-        let unit = Arc::clone(decoded);
-        self.held().keep((segment, PART | part), unit);
-    }
-
-    /// docs/spec/storage/segments.md, Admission
-    pub(crate) fn keep_filter(&self, segment: u64, part: usize, decoded: &Arc<Filter>) {
-        let unit = Arc::clone(decoded);
-        self.held().keep((segment, FILTER | part), unit);
+        self.held().keep((segment, T::BASE | number), unit);
     }
 
     /// docs/spec/storage/lsm.yaml, Clock

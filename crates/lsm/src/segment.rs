@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::block::{self, RESTART, bisect, common};
-use crate::cache::Cache;
+use crate::cache::{Cache, Cached};
 use crate::cipher::{Cipher, Data, Kind, NONCE, TAG};
 use crate::engine::Admit;
 use crate::filter::{self, Filter};
@@ -291,12 +291,12 @@ impl Builder {
             &mut self.unit,
         );
         let decoded = Part::decode(self.unit.clone(), self.id)?;
-        self.cache.write_part(self.id, part, &Arc::new(decoded));
+        self.cache.write(self.id, part, &Arc::new(decoded), false);
         let (at, size) = self.seal_unit(Kind::Part, PARTS + part as u64)?;
         self.unit.clear();
         Filter::build(&self.hashes, &mut self.bits, &mut self.unit);
         let decoded = Filter::decode(self.unit.clone(), self.id, part)?;
-        self.cache.write_filter(self.id, part, &Arc::new(decoded));
+        self.cache.write(self.id, part, &Arc::new(decoded), false);
         let (filtered, filter) = self.seal_unit(Kind::Filter, FILTERS + part as u64)?;
         self.parts.push(
             self.blocks.first(0),
@@ -1252,12 +1252,8 @@ fn beyond() -> Error {
     Error::corrupt("segment", "a block its partitions do not index")
 }
 
-trait Paged: Sized {
+trait Paged: Cached {
     const REACH: fn(&Probe, u64, usize);
-    const CACHED: fn(&Cache, u64, usize, bool) -> Option<Arc<Self>>;
-    const HELD: fn(&Cache, u64, usize) -> Option<Arc<Self>>;
-    const WRITE: fn(&Cache, u64, usize, &Arc<Self>);
-    const KEEP: fn(&Cache, u64, usize, &Arc<Self>);
 
     fn of(&self, segment: &Segment, part: usize) -> bool;
 
@@ -1266,10 +1262,6 @@ trait Paged: Sized {
 
 impl Paged for Part {
     const REACH: fn(&Probe, u64, usize) = Probe::reach_part;
-    const CACHED: fn(&Cache, u64, usize, bool) -> Option<Arc<Self>> = Cache::part;
-    const HELD: fn(&Cache, u64, usize) -> Option<Arc<Self>> = Cache::held_part;
-    const WRITE: fn(&Cache, u64, usize, &Arc<Self>) = Cache::write_part;
-    const KEEP: fn(&Cache, u64, usize, &Arc<Self>) = Cache::keep_part;
 
     fn of(&self, segment: &Segment, part: usize) -> bool {
         self.segment == segment.id && self.number == segment.table.number(part)
@@ -1291,10 +1283,6 @@ impl Paged for Part {
 
 impl Paged for Filter {
     const REACH: fn(&Probe, u64, usize) = Probe::reach_filter;
-    const CACHED: fn(&Cache, u64, usize, bool) -> Option<Arc<Self>> = Cache::filter;
-    const HELD: fn(&Cache, u64, usize) -> Option<Arc<Self>> = Cache::held_filter;
-    const WRITE: fn(&Cache, u64, usize, &Arc<Self>) = Cache::write_filter;
-    const KEEP: fn(&Cache, u64, usize, &Arc<Self>) = Cache::keep_filter;
 
     fn of(&self, segment: &Segment, part: usize) -> bool {
         self.segment == segment.id && self.part == part
@@ -1422,15 +1410,18 @@ impl Segment {
     fn paged<U: Paged>(&self, part: usize, admit: Admit) -> Result<Arc<U>, Error> {
         (U::REACH)(&self.cache.probe, self.id, part);
         let pass = admit == Admit::Pass;
-        if let Some(unit) = (U::CACHED)(&self.cache, self.id, part, !pass) {
+        if let Some(unit) = self.cache.looked(self.id, part, !pass) {
             return Ok(unit);
         }
-        if pass && let Some(unit) = (U::HELD)(&self.cache, self.id, part) {
+        if pass && let Some(unit) = self.cache.stepped(self.id, part) {
             return Ok(unit);
         }
         let unit = Arc::new(U::load(self, part)?);
-        let admitted = if pass { U::KEEP } else { U::WRITE };
-        admitted(&self.cache, self.id, part, &unit);
+        if pass {
+            self.cache.keep(self.id, part, &unit);
+        } else {
+            self.cache.write(self.id, part, &unit, false);
+        }
         Ok(unit)
     }
 
@@ -1642,7 +1633,7 @@ impl Segment {
             return false;
         };
         (low..=high)
-            .filter_map(|part| self.cache.part(self.id, part, false))
+            .filter_map(|part| self.cache.looked::<Part>(self.id, part, false))
             .flat_map(|part| {
                 let block = |key| part.bound(key, true).saturating_sub(1);
                 block(first).max(part.number)..=block(last).min(part.last())
@@ -1826,7 +1817,7 @@ impl Segment {
         let long = scanned >= CACHED;
         match admit {
             Admit::Cache => self.cache.write(self.id, number, &block, long),
-            Admit::Pass => self.cache.keep_block(self.id, number, &block),
+            Admit::Pass => self.cache.keep(self.id, number, &block),
             Admit::Index => {
                 self.cache.holding(self.id, number, scanned);
                 self.cache.keep_used(self.id, number, &block, long);
