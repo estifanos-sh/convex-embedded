@@ -26,6 +26,11 @@ interface Keyring {
   Keyrings: new (component: object) => object;
 }
 
+interface Ask {
+  askValidator: () => { json: unknown };
+  askedValidator: () => { json: unknown };
+}
+
 interface Read {
   readValidator: () => { json: unknown };
   readAnswerValidator: () => { json: unknown };
@@ -105,6 +110,10 @@ for (const [module, endpoint] of [
   validators[`${path}Args`] = exported(pulls, endpoint);
   validators[`${path}Returns`] = exported(pulls, endpoint, "exportReturns");
 }
+// docs/spec/mutations/admission.yaml, Asked
+const { askValidator, askedValidator } = await load<Ask>("src/lib/write.ts");
+validators["_embedded/writer:askArgs"] = JSON.stringify(askValidator().json);
+validators["_embedded/writer:askReturns"] = JSON.stringify(askedValidator().json);
 // docs/spec/sync/pages.yaml, Transport: every query's read takes and answers these beside its own
 // arguments, so the wire digests them as an endpoint's.
 validators.readArgs = JSON.stringify(readValidator().json);

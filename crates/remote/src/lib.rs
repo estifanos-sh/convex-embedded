@@ -33,7 +33,7 @@ pub use driver::{
     Operations, Output, Refusal, Ridden, Route, Sends, unfiled,
 };
 pub use error::{Behind, Halt, RemoteError, RemoteExit, Said};
-pub use protocol::PULLS;
+pub use protocol::{ASK, PULLS};
 pub use push::{Hosted, Removal, Reseal, RuntimeWireIdentity};
 pub use sync::AuthenticationToken;
 pub use tick::{

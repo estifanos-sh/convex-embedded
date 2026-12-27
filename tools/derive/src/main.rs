@@ -58,7 +58,7 @@ fn groups() {
 fn called() {
     let endpoints = remote::PULLS
         .into_iter()
-        .chain([storage::WIRE_ENDPOINT_PUSH]);
+        .chain([storage::WIRE_ENDPOINT_PUSH, remote::ASK]);
     let writes: [KeyringWrite; std::mem::variant_count::<KeyringWrite>()] =
         [KeyringWrite::Append, KeyringWrite::Join];
     for path in endpoints

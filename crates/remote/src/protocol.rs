@@ -15,7 +15,7 @@ pub(crate) const IDENTITY: &str = "_embedded/identity:read";
 pub(crate) const WRITE_MODULE: &str = "_embedded/write";
 
 /// docs/spec/mutations/admission.yaml, Asked
-pub(crate) const ASK: &str = "_embedded/writer:ask";
+pub const ASK: &str = "_embedded/writer:ask";
 
 /// docs/spec/sync/contracts.yaml, Said
 pub(crate) const WIRE: &str = "_embedded/wire:read";
