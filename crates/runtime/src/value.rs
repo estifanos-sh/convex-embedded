@@ -26,6 +26,21 @@ macro_rules! predicates {
     )*};
 }
 
+macro_rules! throwers {
+    ($($(#[$only:meta])? $name:ident: $throws:ident,)*) => {$(
+        $(#[$only])?
+        #[cold]
+        #[optimize(size)]
+        #[inline(never)]
+        pub(crate) fn $name(&self, message: &str) -> Thrown {
+            let message = c_string(message);
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::$throws(self.ptr(), c"%s".as_ptr(), message.as_ptr()) };
+            Thrown
+        }
+    )*};
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Thrown;
 
@@ -225,40 +240,13 @@ impl Context {
         Thrown
     }
 
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(crate) fn throw_type(&self, message: &str) -> Thrown {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_ThrowTypeError(self.ptr(), c"%s".as_ptr(), c_string(message).as_ptr()) };
-        Thrown
-    }
-
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(crate) fn throw_range(&self, message: &str) -> Thrown {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_ThrowRangeError(self.ptr(), c"%s".as_ptr(), c_string(message).as_ptr()) };
-        Thrown
-    }
-
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(crate) fn throw_syntax(&self, message: &str) -> Thrown {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_ThrowSyntaxError(self.ptr(), c"%s".as_ptr(), c_string(message).as_ptr()) };
-        Thrown
-    }
-
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(crate) fn throw_plain(&self, message: &str) -> Thrown {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_ThrowPlainError(self.ptr(), c"%s".as_ptr(), c_string(message).as_ptr()) };
-        Thrown
+    throwers! {
+        throw_type: JS_ThrowTypeError,
+        throw_range: JS_ThrowRangeError,
+        throw_syntax: JS_ThrowSyntaxError,
+        throw_plain: JS_ThrowPlainError,
+        #[cfg(feature = "compile")]
+        throw_reference: JS_ThrowReferenceError,
     }
 
     #[cold]
@@ -296,18 +284,6 @@ impl Context {
         let error = self.checked(unsafe { sys::JS_NewError(self.ptr()) })?;
         error.define(c"message", self.string(message)?);
         Ok(error)
-    }
-
-    #[cfg(feature = "compile")]
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(crate) fn throw_reference(&self, message: &str) -> Thrown {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            sys::JS_ThrowReferenceError(self.ptr(), c"%s".as_ptr(), c_string(message).as_ptr())
-        };
-        Thrown
     }
 
     /// docs/spec/runtime/engine.yaml, Compiled

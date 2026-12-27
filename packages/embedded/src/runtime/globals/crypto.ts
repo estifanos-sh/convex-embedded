@@ -1,16 +1,8 @@
 import { Subtle } from "./crypto/subtle";
+import { required } from "./events/target";
 import type { Globals } from "./globals";
 import { Uncatchable } from "./uncatchable";
 import type { Keyed, Uncaught } from "../../../../../docs/spec/runtime/shim.yaml";
-
-/** {@link Keyed} */
-const required = (length: number, needed: number, prefix: string): void => {
-  if (length < needed) {
-    throw new TypeError(
-      `${prefix}: ${needed} argument${needed === 1 ? "" : "s"} required, but only ${length} present.`,
-    );
-  }
-};
 
 const INTEGER_ARRAYS = [
   Int8Array,

@@ -15,6 +15,17 @@ export interface NumberPart {
 }
 
 /** {@link Located} */
+export const parted = (flat: readonly string[], width: 2 | 3): NumberPart[] => {
+  const out: NumberPart[] = [];
+  for (let at = 0; at + width - 1 < flat.length; at += width) {
+    const part: NumberPart = { type: flat[at] ?? "", value: flat[at + 1] ?? "" };
+    if (width === 3) part.source = flat[at + 2] ?? "";
+    out.push(part);
+  }
+  return out;
+};
+
+/** {@link Located} */
 const UNITS = [
   "acre",
   "bit",
@@ -226,11 +237,7 @@ export class NumberFormat {
 
   /** {@link Located} */
   static parts(format: NumberFormat, value: Mathematical): NumberPart[] {
-    const flat = format.#icu.natives.format(format.#index, value);
-    const out: NumberPart[] = [];
-    for (let at = 0; at + 1 < flat.length; at += 2)
-      out.push({ type: flat[at] ?? "", value: flat[at + 1] ?? "" });
-    return out;
+    return parted(format.#icu.natives.format(format.#index, value), 2);
   }
 
   /** {@link Located} */
@@ -280,12 +287,7 @@ export class NumberFormat {
       throw new RangeError("Invalid start : NaN");
     if (y === "NaN" || (typeof y === "number" && Number.isNaN(y)))
       throw new RangeError("Invalid end : NaN");
-    const flat = self.#icu.natives.range(self.#index, x, y);
-    const out: NumberPart[] = [];
-    for (let at = 0; at + 2 < flat.length; at += 3) {
-      out.push({ type: flat[at] ?? "", value: flat[at + 1] ?? "", source: flat[at + 2] ?? "" });
-    }
-    return out;
+    return parted(self.#icu.natives.range(self.#index, x, y), 3);
   }
 }
 

@@ -1,7 +1,7 @@
 import { TemporalFields, type TemporalKind, type TemporalSlots } from "../temporal/fields";
 import { Builtins } from "./builtins";
 import { Caller, Icu, Service } from "./icu";
-import { NumberFormat } from "./number";
+import { NumberFormat, parted } from "./number";
 import { Options } from "./options";
 import type { Located, Timed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
@@ -379,11 +379,7 @@ export class DateTimeFormat {
 
   /** {@link Located} */
   static parts(format: DateTimeFormat, value: unknown): DatePart[] {
-    const flat = DateTimeFormat.flat(format, value);
-    const out: DatePart[] = [];
-    for (let at = 0; at + 1 < flat.length; at += 2)
-      out.push({ type: flat[at] ?? "", value: flat[at + 1] ?? "" });
-    return out;
+    return parted(DateTimeFormat.flat(format, value), 2);
   }
 
   /** {@link Located} */
@@ -565,12 +561,7 @@ export class DateTimeFormat {
     }
     const first = self.#value(from);
     const second = self.#value(to);
-    const flat = self.#icu.natives.formatDateRange(first.index, first.ms, second.ms);
-    const out: DatePart[] = [];
-    for (let at = 0; at + 2 < flat.length; at += 3) {
-      out.push({ type: flat[at] ?? "", value: flat[at + 1] ?? "", source: flat[at + 2] ?? "" });
-    }
-    return out;
+    return parted(self.#icu.natives.formatDateRange(first.index, first.ms, second.ms), 3);
   }
 }
 
