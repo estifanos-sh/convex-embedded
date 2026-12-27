@@ -43,7 +43,7 @@ import { type ForwardAsk, type Kept, keptCrossing } from "./batch";
 import { Clones } from "./clones";
 import { callable, Declared } from "./declared";
 import { HeldKind } from "./held";
-import { componentPath, installedPath } from "./hosted";
+import { applicationName, componentPath, installedPath } from "./hosted";
 import type { Installation } from "./installation";
 import { Nest } from "./nest";
 import { Opens } from "./opens";
@@ -382,15 +382,18 @@ export class Write {
           return await queries(reference, args, options, drawn);
         }),
       ),
-      runMutation: mutationCall((reference, args, options) =>
-        turn.queue(async () => {
+      runMutation: mutationCall((reference, args, options) => {
+        /** docs/spec/mutations/nested.yaml, Random */
+        const seed =
+          applicationName(reference) === undefined ? undefined : pushed?.evaluation.stream.word();
+        return turn.queue(async () => {
           const path = componentPath(reference);
           if (path !== undefined) return await revisions.call(path, reference, args);
           if (installedPath(reference) !== undefined)
             return await ctx.runMutation(reference, args, options);
           ensureReplicated(installation.manifest, reference, "mutation");
           const name = getFunctionName(reference);
-          const nested = pushed?.nested(name);
+          const nested = seed === undefined ? undefined : pushed?.nested(name, seed);
           await writer.flushed();
           const places = [...writer.places].map(([table, count]) => ({ table, count }));
           const target = new Transport(name).reference<"mutation">();
@@ -415,8 +418,8 @@ export class Write {
           if (stored !== undefined) pushed?.absorb({ stored, taken: taken ?? [] });
           if (unreturned !== undefined) throw mistaken(unreturned);
           return value;
-        }),
-      ),
+        });
+      }),
       scheduler: turn.through(
         new Scheduled(ctx.scheduler, writer.effects),
         new Set(["runAfter", "runAt", "cancel"]),

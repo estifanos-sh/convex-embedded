@@ -111,13 +111,13 @@ export class Pushed {
   }
 
   /** {@link Framed}, {@link Random} */
-  nested(name: string): PushedRun {
+  nested(name: string, entropy: number): PushedRun {
     const index = this.#counted.get(name) ?? 0;
     this.#counted.set(name, index + 1);
     const key = Frames.key(Frames.function(name), index);
     return {
       ...this.run,
-      entropy: this.evaluation.stream.word(),
+      entropy,
       checkpoints: this.#checkpoints.within(key),
       files: this.stored.within(key),
       stored: this.stored.count,
