@@ -201,10 +201,6 @@ impl Cursor {
             Value::String(text) => Some(text),
             _ => None,
         };
-        let col = |raw: Option<&storage::json::Raw>| match raw {
-            None => Some(ColValue::Undefined),
-            Some(raw) => Some(ColValue::from(Some(storage::json::value(raw.get()).ok()?))),
-        };
         let scope = match body.scope {
             None => None,
             Some(held) => Some(string(held)?),
@@ -230,13 +226,7 @@ impl Cursor {
             if scope.is_some() {
                 return None;
             }
-            storage::json::items(held.get(), &mut |entry| {
-                leading(entry)
-                    .and_then(|([first, _], _)| col(first))
-                    .map(|col| stand.push(col))
-                    .is_some()
-            })
-            .ok()?;
+            stands(held, &mut stand)?;
         }
         let mut past = Vec::new();
         if let Some(held) = body.past {
@@ -425,6 +415,34 @@ impl Answer {
             None => exhausted,
             Some(end) => end.is_end() && exhausted,
         }
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+pub(crate) fn hosted(ended: &str) -> Option<(String, Option<&storage::json::Raw>)> {
+    let body = storage::json::object(ended).ok()?;
+    let Value::String(sealed) = storage::json::value(body.get("e")?.get()).ok()? else {
+        return None;
+    };
+    Some((sealed, body.get("k").copied()))
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+pub(crate) fn stands(held: &storage::json::Raw, into: &mut Vec<ColValue>) -> Option<()> {
+    storage::json::items(held.get(), &mut |entry| {
+        leading(entry)
+            .and_then(|([first, _], _)| col(first))
+            .map(|col| into.push(col))
+            .is_some()
+    })
+    .ok()
+}
+
+/// docs/spec/runtime/dispatch.yaml, Cursored
+fn col(raw: Option<&storage::json::Raw>) -> Option<ColValue> {
+    match raw {
+        None => Some(ColValue::Undefined),
+        Some(raw) => Some(ColValue::from(Some(storage::json::value(raw.get()).ok()?))),
     }
 }
 

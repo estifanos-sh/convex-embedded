@@ -5,9 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use storage::{Bound, ColValue};
-use value::Value;
 
-use super::cursor::{Cursor, Place};
+use super::cursor::{self, Cursor, Place};
 
 use super::meter::Interval;
 
@@ -240,37 +239,20 @@ pub(crate) struct Paged {
 impl Paged {
     /// docs/spec/sync/pages.yaml, Stand
     pub(crate) fn split_at(&self, split: &str) -> Option<Cursor> {
-        match opened(split)? {
-            (sealed, Some(key)) => self.stood(key, sealed),
-            (sealed, None) => Some(Cursor::sealed(&self.scope, Place::Unplaced, sealed)),
-        }
+        let (sealed, key) = cursor::hosted(split)?;
+        let position = match key {
+            Some(key) => Place::At(self.stood(key)?),
+            None => Place::Unplaced,
+        };
+        Some(Cursor::sealed(&self.scope, position, sealed))
     }
 
-    fn stood(&self, key: &storage::json::Raw, sealed: String) -> Option<Cursor> {
-        let key = storage::json::array(key.get()).ok()?;
-        if self.equal.len() + key.len() != self.fields.len() {
-            return None;
-        }
+    fn stood(&self, key: &storage::json::Raw) -> Option<cursor::Position> {
         let mut values = self.equal.clone();
-        for entry in key {
-            let entry = storage::json::array(entry.get()).ok()?;
-            values.push(match entry.first() {
-                None => ColValue::Undefined,
-                Some(value) => ColValue::from(Some(storage::json::value(value.get()).ok()?)),
-            });
-        }
-        let position = self.fields.iter().cloned().zip(values).collect();
-        Some(Cursor::sealed(&self.scope, Place::At(position), sealed))
+        cursor::stands(key, &mut values)?;
+        (values.len() == self.fields.len())
+            .then(|| self.fields.iter().cloned().zip(values).collect())
     }
-}
-
-/// docs/spec/sync/pages.yaml, Stand
-fn opened(ended: &str) -> Option<(String, Option<&storage::json::Raw>)> {
-    let body = storage::json::object(ended).ok()?;
-    let Value::String(sealed) = storage::json::value(body.get("e")?.get()).ok()? else {
-        return None;
-    };
-    Some((sealed, body.get("k").copied()))
 }
 
 /// docs/spec/runtime/dispatch.yaml, Tracked

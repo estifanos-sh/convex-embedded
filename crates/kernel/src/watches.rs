@@ -14,7 +14,7 @@ use storage::{Changed, CommitSeq, EmbeddedStore, Released};
 use value::{QueryKey, Value};
 
 use crate::broken::Broken;
-use crate::handlers::cursor::{Cursor, Place};
+use crate::handlers::cursor::{self, Cursor, Place};
 use crate::handlers::meter::Walked;
 use crate::handlers::{Done, Ends, Pins, ReadSet, Reads, Split, device_url, gone};
 use crate::outbox::Outbox;
@@ -283,32 +283,15 @@ fn rendered(shape: &Value, rows: &[Arc<value::Object>]) -> Value {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Stand
-fn copied(ended: &str) -> Option<(String, Vec<storage::ColValue>)> {
-    let body = storage::json::object(ended).ok()?;
-    let Value::String(sealed) = storage::json::value(body.get("e")?.get()).ok()? else {
-        return None;
-    };
-    let mut stand = Vec::new();
-    if let Some(key) = body.get("k") {
-        for entry in storage::json::array(key.get()).ok()? {
-            let entry = storage::json::array(entry.get()).ok()?;
-            stand.push(match entry.first() {
-                None => storage::ColValue::Undefined,
-                Some(raw) => storage::ColValue::from(Some(storage::json::value(raw.get()).ok()?)),
-            });
-        }
-    }
-    Some((sealed, stand))
-}
-
 /// docs/spec/queries/pagination.yaml, Cursors; docs/spec/sync/pages.yaml, Stand
 fn device(name: &str, ended: &str) -> Option<String> {
-    let (sealed, stand) = copied(ended)?;
+    let (sealed, key) = cursor::hosted(ended)?;
+    let mut stand = Vec::new();
+    if let Some(key) = key {
+        cursor::stands(key, &mut stand)?;
+    }
     let mut at = Cursor::copied(sealed, Vec::new(), stand);
-    if name == "splitCursor"
-        && !storage::json::object(ended).is_ok_and(|body| body.contains_key("k"))
-    {
+    if name == "splitCursor" && key.is_none() {
         at.position = Place::Unplaced;
     }
     Some(at.encode())
