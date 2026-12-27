@@ -43,17 +43,8 @@ pub(crate) fn between(
     shape: &mut Shape,
     next: &[u8],
 ) -> Option<(Vec<WatchEdit>, Vec<u8>, Vec<String>)> {
-    let (out, _) = edit(previous, shape, next)?;
-    match out.made.first() {
-        Some(WatchEdit::Set { path }) if path.is_empty() => None,
-        _ => Some((out.made, array(&out.puts), out.dropped)),
-    }
-}
-
-fn edit<'a>(previous: &[u8], shape: &mut Shape, next: &'a [u8]) -> Option<(Edits<'a>, usize)> {
-    let mut pair = Pair::new(previous, next);
     let mut out = Edits::default();
-    let end = pair
+    let end = Pair::new(previous, next)
         .at(
             (0, previous.len()),
             &mut shape.0,
@@ -62,7 +53,10 @@ fn edit<'a>(previous: &[u8], shape: &mut Shape, next: &'a [u8]) -> Option<(Edits
             &mut out,
         )
         .ok()?;
-    (end == next.len()).then_some((out, pair.walked))
+    match out.made.first() {
+        Some(WatchEdit::Set { path }) if path.is_empty() => None,
+        _ => (end == next.len()).then(|| (out.made, array(&out.puts), out.dropped)),
+    }
 }
 
 fn offset(input: &Reader<'_>, at: usize) -> Result<u32, Refusal> {
@@ -124,8 +118,6 @@ struct Pair<'p, 'a> {
     previous: &'p [u8],
     next: &'a [u8],
     tail: usize,
-    /// docs/spec/runtime/kernel.yaml, Diffed, Gauged
-    walked: usize,
 }
 
 impl<'p, 'a> Pair<'p, 'a> {
@@ -134,12 +126,7 @@ impl<'p, 'a> Pair<'p, 'a> {
             previous,
             next,
             tail: suffix(previous, next),
-            walked: 0,
         }
-    }
-
-    const fn walk(&mut self, bytes: usize) {
-        self.walked += bytes;
     }
 
     /// docs/spec/runtime/kernel.yaml, Diffed
@@ -165,7 +152,6 @@ impl<'p, 'a> Pair<'p, 'a> {
             }
             (node, _) => {
                 let value = Value::span(&mut Reader::new(rest))?;
-                self.walk(value.len());
                 leaf(held, value, path, edits)?;
                 *node = index(value)?.0;
                 Ok(to + value.len())
@@ -216,7 +202,7 @@ impl<'p, 'a> Pair<'p, 'a> {
             if right == after {
                 break;
             }
-            self.walk(item(&mut input)?.len());
+            item(&mut input)?;
             walked.push(offset(&input, input.at())?);
         }
         let next = self.next;
@@ -288,10 +274,8 @@ impl<'p, 'a> Pair<'p, 'a> {
             let field = input.text()?;
             let at = input.at();
             while let Some(gone) = held.next_if(|slot| name(slot).is_ok_and(|left| left < field)) {
-                edits.took(&previous[from + gone.at as usize..from + gone.end as usize])?;
-                path.push(name(&gone)?.to_owned());
-                edits.made.push(WatchEdit::Remove { path: path.clone() });
-                path.pop();
+                let old = &previous[from + gone.at as usize..from + gone.end as usize];
+                edits.removed(name(&gone)?, old, path)?;
             }
             path.push(field.to_owned());
             let (end, node) = if let Some(mut slot) =
@@ -302,9 +286,7 @@ impl<'p, 'a> Pair<'p, 'a> {
                 (end - to, slot.node)
             } else {
                 let value = Value::span(&mut Reader::new(input.rest()))?;
-                self.walk(value.len());
-                edits.made.push(WatchEdit::Set { path: path.clone() });
-                edits.puts.push(value);
+                edits.set(path, value);
                 (at + value.len(), index(value)?.0)
             };
             path.pop();
@@ -317,10 +299,8 @@ impl<'p, 'a> Pair<'p, 'a> {
             });
         }
         for gone in held {
-            edits.took(&previous[from + gone.at as usize..from + gone.end as usize])?;
-            path.push(name(&gone)?.to_owned());
-            edits.made.push(WatchEdit::Remove { path: path.clone() });
-            path.pop();
+            let old = &previous[from + gone.at as usize..from + gone.end as usize];
+            edits.removed(name(&gone)?, old, path)?;
         }
         *fields = shaped;
         Ok(to + input.at())
@@ -372,10 +352,7 @@ fn leaf<'a>(
         }
         _ => {
             edits.took(previous)?;
-            edits.made.push(WatchEdit::Set {
-                path: path.to_vec(),
-            });
-            edits.puts.push(next);
+            edits.set(path, next);
         }
     }
     Ok(())
@@ -389,10 +366,27 @@ struct Edits<'a> {
     dropped: Vec<String>,
 }
 
-impl Edits<'_> {
+impl<'a> Edits<'a> {
     /// docs/spec/runtime/kernel.yaml, Diffed
     fn took(&mut self, gone: &[u8]) -> Result<(), Refusal> {
         files(&mut Reader::new(gone), &mut self.dropped)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Diffed
+    fn set(&mut self, path: &[String], value: &'a [u8]) {
+        self.made.push(WatchEdit::Set {
+            path: path.to_vec(),
+        });
+        self.puts.push(value);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Diffed
+    fn removed(&mut self, name: &str, old: &[u8], path: &mut Vec<String>) -> Result<(), Refusal> {
+        self.took(old)?;
+        path.push(name.to_owned());
+        self.made.push(WatchEdit::Remove { path: path.clone() });
+        path.pop();
+        Ok(())
     }
 }
 
@@ -519,25 +513,18 @@ fn fields<'a>(
     let mut gone = before.iter().peekable();
     for &(name, value) in after {
         while let Some((left, old)) = gone.next_if(|(left, _)| *left < name) {
-            edits.took(old)?;
-            path.push((*left).to_owned());
-            edits.made.push(WatchEdit::Remove { path: path.clone() });
-            path.pop();
+            edits.removed(left, old, path)?;
         }
         path.push(name.to_owned());
         if let Some((_, held)) = gone.next_if(|(left, _)| *left == name) {
             diff(held, value, path, edits)?;
         } else {
-            edits.made.push(WatchEdit::Set { path: path.clone() });
-            edits.puts.push(value);
+            edits.set(path, value);
         }
         path.pop();
     }
     for (left, old) in gone {
-        edits.took(old)?;
-        path.push((*left).to_owned());
-        edits.made.push(WatchEdit::Remove { path: path.clone() });
-        path.pop();
+        edits.removed(left, old, path)?;
     }
     Ok(())
 }
@@ -591,17 +578,7 @@ fn rows<'a>(
             right += 1;
         }
         if left == gone && right == from {
-            for old in &before[left..] {
-                edits.took(old)?;
-            }
-            edits.made.push(WatchEdit::Splice {
-                path: path.clone(),
-                at: count(at + from),
-                cut: count(cut - left),
-                put: count(put - from),
-            });
-            edits.puts.extend_from_slice(&after[from..]);
-            return Ok(());
+            (left, right) = (cut, put);
         }
         for old in &before[gone..left] {
             edits.took(old)?;

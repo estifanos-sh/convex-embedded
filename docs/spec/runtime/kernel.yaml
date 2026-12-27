@@ -907,7 +907,7 @@ Gauged:
   rule: >-
     The counters and meters the bench reads off a core (the visits of each judged queue, the runs
     and causes of the watches, the store's operations, steps, renders and spare buffers, the
-    engine's and store's memory, a record's predicted spend, the edits' walked bytes, the fan's
+    engine's and store's memory, a record's predicted spend, the fan's
     URL accounting over seeded histories) are plain integers no product decision reads, so a
     measured run behaves as a shipped one.
   from: [principles.Typed, principles.Cost]
