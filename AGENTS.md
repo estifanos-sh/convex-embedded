@@ -143,6 +143,10 @@ rest is **review**: only a reader checks it. The skills show each rule in real c
   one factory `static open(...)` for I/O; `noun.noun.verb`; builders are the only higher-order
   functions; a long-lived process is a class with a `state` union; one observable, `Signal<T>`;
   lifecycle is `open`/`close`; no other module state or side tables.
+- **States, not branches** (review; `docs/engineering/shape.yaml`, Machines): a transition is a pure
+  function from state and input to the next state and an effect. A case that seems to need an `if`,
+  a flag or a guard means the state type is wrong: change the type. A rebuild lands with no more
+  loops or decision points than the code it replaces, and reports both counts.
 - **Decoders, not predicates**: `X.decode(input)` returns the value or `undefined`; no `is*`,
   `normalize*`, `to*`, `from*`. **No casts**: no `any`, `!` or value `as`.
 - **Reuse, never copy** (principle 2; enforced): the per-edit hook reports a copy, and `vp run dupes`

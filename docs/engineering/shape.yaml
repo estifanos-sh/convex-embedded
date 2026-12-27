@@ -38,9 +38,11 @@ Builders:
 
 Machines:
   rule: >-
-    A long-lived process is a class with a `state` union and transition methods (Rust: an `enum`),
-    never a closure holding locals.
-  from: [Records]
+    A long-lived process is a class with a `state` union (Rust: an `enum`), never a closure holding
+    locals. A transition is a pure function of the state and one input, returning the next state and
+    the effect to perform; only the effect's performer does I/O. A new case is a new state or a
+    transition that already covers it, never a flag, an `Option` or a guard beside the state.
+  from: [Records, principles.Explicit]
 
 Decoders:
   rule: >-
