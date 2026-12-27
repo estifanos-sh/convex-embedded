@@ -1342,6 +1342,7 @@ enum Then {
     Edited {
         block: usize,
         letter: Option<char>,
+        over: Vec<char>,
     },
     Remove {
         block: usize,
@@ -4784,7 +4785,26 @@ impl Rooms {
                     self.pried.push((at, key, of, text, shown, forge));
                 }
             }
-            Then::Edited { block, letter } => {
+            Then::Edited {
+                block,
+                letter,
+                over,
+            } => {
+                // Only a save that returned replaces them: one refused leaves them owed.
+                for pending in &mut self.pending {
+                    if pending.at == at
+                        && let Then::Edited {
+                            block: of, letter, ..
+                        } = &mut pending.then
+                        && *of == block
+                        && letter.is_some_and(|letter| over.contains(&letter))
+                    {
+                        *letter = None;
+                    }
+                }
+                self.edited.retain(|&(device, of, letter)| {
+                    device != at || of != block || !over.contains(&letter)
+                });
                 if self.formatted.contains_key(&block) {
                     self.formatted.insert(block, Formatted::Contested);
                 }
@@ -7500,14 +7520,17 @@ impl Rooms {
                 }
                 // docs/spec/mutations/online.yaml, Woken: an edit still waiting on the deployment is
                 // not on screen, and a whole value made meanwhile replaces it, as Convex's would.
-                for pending in self.pending.iter_mut().filter(|pending| pending.at == at) {
-                    if let Then::Edited { block: of, letter } = &mut pending.then
-                        && *of == block
-                        && letter.is_some_and(|letter| !base.contains(letter))
-                    {
-                        *letter = None;
-                    }
-                }
+                let over = self
+                    .pending
+                    .iter()
+                    .filter(|pending| pending.at == at)
+                    .filter_map(|pending| match pending.then {
+                        Then::Edited {
+                            block: of, letter, ..
+                        } if of == block => letter.filter(|&letter| !base.contains(letter)),
+                        _ => None,
+                    })
+                    .collect();
                 let excused = self.away(block);
                 self.call(
                     at,
@@ -7527,7 +7550,11 @@ impl Rooms {
                         ),
                     ]),
                     excused,
-                    Then::Edited { block, letter },
+                    Then::Edited {
+                        block,
+                        letter,
+                        over,
+                    },
                 )?;
             }
             Act::Mark { at, block, paint } => {
