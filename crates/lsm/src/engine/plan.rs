@@ -111,7 +111,7 @@ impl Engine {
             ranges,
             builder,
             file,
-            resume: Resume::Start,
+            resume: Resume::From(Bound::Unbounded),
             total,
             read: 0,
             carried: Carried::new(),
@@ -194,9 +194,8 @@ impl Engine {
         asked: &mut Asked,
         budget: usize,
     ) -> Result<(usize, Option<Ranges>), Error> {
-        let after = match std::mem::replace(&mut job.resume, Resume::Start) {
-            Resume::Start => None,
-            Resume::After(key) => Some(key),
+        let mut from = match std::mem::replace(&mut job.resume, Resume::From(Bound::Unbounded)) {
+            Resume::From(from) => from,
             Resume::Drained(kept) => return Ok((0, Some(kept))),
         };
         let Job {
@@ -223,8 +222,7 @@ impl Engine {
             read,
         };
         let (exhausted, cleared, shadowed) = {
-            let from = after.as_deref();
-            let lower = from.map_or(Bound::Unbounded, Bound::Excluded);
+            let lower = from.as_ref().map(Vec::as_slice);
             let mut whole = std::iter::once((lower, Bound::Unbounded));
             let mut spanned;
             let (mem, cleared, shadowed, bounds): (
@@ -236,7 +234,7 @@ impl Engine {
                 Purpose::Fold(mem) => (Some(&*mem), ranges, older, &mut whole),
                 Purpose::Merge => (None, ranges, older, &mut whole),
                 Purpose::Spans(spans) => {
-                    spanned = Self::spanned(spans, from);
+                    spanned = Self::spanned(spans, lower);
                     (None, spans, &members[..], &mut spanned)
                 }
             };
@@ -257,8 +255,10 @@ impl Engine {
         } else {
             None
         };
-        let last = if written > 0 { Some(last) } else { after };
-        *resume = last.map_or(Resume::Start, Resume::After);
+        if written > 0 {
+            from = Bound::Excluded(last);
+        }
+        *resume = Resume::From(from);
         if builder.flushed_to() == flushed && asked.failed() {
             builder.spill()?;
         }
@@ -277,11 +277,11 @@ impl Engine {
         }
     }
 
-    fn spanned<'a>(spans: &'a Ranges, from: Option<&'a [u8]>) -> impl Iterator<Item = Bounds<'a>> {
+    fn spanned<'a>(spans: &'a Ranges, from: Bound<&'a [u8]>) -> impl Iterator<Item = Bounds<'a>> {
         spans.iter().filter_map(move |(lower, upper)| {
             let lower = match from {
-                Some(after) if after >= upper => return None,
-                Some(after) if after >= lower => Bound::Excluded(after),
+                Bound::Excluded(after) if after >= upper => return None,
+                Bound::Excluded(after) if after >= lower => from,
                 _ => Bound::Included(lower),
             };
             Some((lower, Bound::Excluded(upper)))

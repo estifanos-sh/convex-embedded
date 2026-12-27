@@ -1,6 +1,7 @@
 //! docs/spec/storage/lsm.yaml, Engine
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -198,8 +199,7 @@ pub(crate) enum Purpose {
 }
 
 pub(crate) enum Resume {
-    Start,
-    After(Vec<u8>),
+    From(Bound<Vec<u8>>),
     Drained(Ranges),
 }
 
