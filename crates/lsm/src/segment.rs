@@ -938,8 +938,6 @@ enum Place<'a> {
     Ahead(Arc<Block>, usize),
     Below(Arc<Block>, usize),
     Over,
-    /// docs/spec/storage/reads.md
-    Failed(Error),
 }
 
 /// docs/spec/storage/lsm.yaml, Scanned
@@ -964,15 +962,6 @@ fn step(unread: &mut Range<usize>, descending: bool) -> Option<usize> {
 }
 
 impl<'a> Entries<'a> {
-    fn failed(&mut self) -> Result<(), Error> {
-        if let Place::Failed(_) = self.place
-            && let Place::Failed(error) = std::mem::replace(&mut self.place, Place::Over)
-        {
-            return Err(error);
-        }
-        Ok(())
-    }
-
     /// docs/spec/storage/lsm.yaml, Scanned
     fn bound(&mut self) -> Result<(), Error> {
         let Place::Unread(seek) = self.place else {
@@ -1085,7 +1074,6 @@ impl<'a> Entries<'a> {
         stop: Option<&[u8]>,
         visit: &mut Taken<'_>,
     ) -> Result<bool, Error> {
-        self.failed()?;
         while let Some(current) = &self.current
             && let Some(at) = self.unread.clone().next()
         {
@@ -1097,14 +1085,10 @@ impl<'a> Entries<'a> {
                 return Ok(true);
             }
         }
-        while self.ready()? {
-            let (block, at) = match std::mem::replace(&mut self.place, Place::Between(None)) {
-                Place::Ahead(block, at) => (block, at),
-                place => {
-                    self.place = place;
-                    break;
-                }
-            };
+        while self.ready()?
+            && let Place::Ahead(block, at) = &self.place
+        {
+            let (block, at) = (Arc::clone(block), *at);
             let entries = block.view().entries();
             let scanned = block.view().scan(
                 at..block.end,
@@ -1132,16 +1116,12 @@ impl<'a> Entries<'a> {
             Ok::<_, Infallible>(current.key(unread.start + middle) < key)
         });
         let split = unread.start + below;
-        let kept = if self.blocks.descending {
+        self.unread = if self.blocks.descending {
             unread.start..split
         } else {
             split..unread.end
         };
-        let reached = !kept.is_empty();
-        if reached {
-            self.unread = kept;
-        }
-        reached
+        !self.unread.is_empty()
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
@@ -1169,13 +1149,11 @@ impl<'a> Entries<'a> {
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
-    pub(crate) fn seek(&mut self, key: &'a [u8]) {
-        if matches!(self.place, Place::Over | Place::Failed(_)) || self.within(key) {
-            return;
+    pub(crate) fn seek(&mut self, key: &'a [u8]) -> Result<(), Error> {
+        if matches!(self.place, Place::Over) || self.within(key) {
+            return Ok(());
         }
-        if let Err(error) = self.narrow(key) {
-            self.place = Place::Failed(error);
-        }
+        self.narrow(key)
     }
 
     fn narrow(&mut self, key: &'a [u8]) -> Result<(), Error> {
@@ -1183,9 +1161,7 @@ impl<'a> Entries<'a> {
         let blocks = &mut self.blocks;
         let resumed = match self.place {
             Place::Ahead(..) | Place::Below(..) => blocks.last..blocks.last + 1,
-            Place::Unread(_) | Place::Between(_) | Place::Over | Place::Failed(_) => {
-                blocks.left.clone()
-            }
+            Place::Unread(_) | Place::Between(_) | Place::Over => blocks.left.clone(),
         };
         if blocks.descending {
             if past(key, self.upper) {
@@ -1210,7 +1186,6 @@ impl<'a> Entries<'a> {
     }
 
     fn advance(&mut self) -> Result<Option<Item<'a>>, Error> {
-        self.failed()?;
         loop {
             if let Some(current) = &self.current
                 && let Some(at) = step(&mut self.unread, self.blocks.descending)

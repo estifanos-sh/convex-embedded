@@ -87,10 +87,11 @@ pub(crate) enum Source<'a> {
 
 impl<'a> Source<'a> {
     /// docs/spec/storage/lsm.yaml, Scanned
-    pub(crate) fn seek(&mut self, key: &'a [u8]) {
+    pub(crate) fn seek(&mut self, key: &'a [u8]) -> Result<(), Error> {
         if let Self::Segment(entries) = self {
-            entries.seek(key);
+            entries.seek(key)?;
         }
+        Ok(())
     }
 
     /// docs/spec/storage/segments.md, Partitions

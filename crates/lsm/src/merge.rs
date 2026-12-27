@@ -250,7 +250,7 @@ impl<'a> Merge<'a> {
                 return Ok(Some(item));
             };
             self.hidden += 1;
-            self.members[index].source.seek(edge);
+            self.members[index].source.seek(edge)?;
         }
     }
 }
