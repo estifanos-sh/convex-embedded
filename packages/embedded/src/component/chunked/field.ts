@@ -313,7 +313,7 @@ export class Field {
     const origin: Origin = { kind: "seeded", first };
     const field = new Field(first.control, kind, store, origin, first.state);
     field.#documents.clear();
-    for (const { ref, bytes } of first.docs) field.#hold(ref, bytes, undefined, false);
+    for (const { ref, bytes } of first.docs) field.#hold(ref, bytes, bytes, false);
     field.#first = first.docs.find(
       ({ ref }) => ref.address.length === 0 && ref.tag === DOC.chunk,
     )?.ref.number;
