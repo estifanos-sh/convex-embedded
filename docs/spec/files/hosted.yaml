@@ -21,10 +21,11 @@ Dated:
 
 Gone:
   rule: >-
-    An answer says a file is gone only where its run asked for the file, the deployment held none and
-    the result names its id; this tells the device one bit Convex keeps from a client whose handler
-    hid the `null` it was handed, without which the device could not run the query, as a withheld row
-    does (queries/watches.yaml, Unreturned).
+    An answer says a file is gone only where its run asked for the file's URL or document, was handed
+    `null`, and the result holds the id as a string, at any depth: one yes/no fact for each such id,
+    that the deployment holds no file by it, deleted or never stored. Convex keeps it from a client
+    whose handler hid the `null`, but without it the device could not run the query, as without a
+    withheld row's mark (queries/watches.yaml, Unreturned).
   from: [Rows]
 
 Install:
