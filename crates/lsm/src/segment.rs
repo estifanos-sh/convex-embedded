@@ -1454,15 +1454,7 @@ impl Segment {
         held: &'h mut Option<Arc<Part>>,
         admit: Admit,
     ) -> Result<&'h Part, Error> {
-        let part = match held
-            .take()
-            .filter(|kept| kept.segment == self.id && kept.has(number))
-        {
-            Some(kept) => kept,
-            None if number < self.table.blocks => self.paged(self.table.holding(number), admit)?,
-            None => return Err(beyond()),
-        };
-        Some(&**held.insert(part))
+        Some(self.kept(self.table.holding(number), held, admit)?)
             .filter(|part| part.has(number))
             .ok_or_else(beyond)
     }
@@ -1475,10 +1467,11 @@ impl Segment {
         held: &mut Option<Arc<Part>>,
         admit: Admit,
     ) -> Result<Ordering, Error> {
-        match self.table.order(number, key) {
-            Some(order) => Ok(order),
-            None => Ok(self.holding(number, held, admit)?.order(number, key)),
+        let part = self.table.holding(number);
+        if self.table.number(part) == number {
+            return Ok(self.table.order(part, key));
         }
+        Ok(self.kept::<Part>(part, held, admit)?.order(number, key))
     }
 
     /// docs/spec/storage/lsm.yaml, Point
@@ -1586,7 +1579,7 @@ impl Segment {
         (held, kept): (&mut Option<Arc<Part>>, &mut Option<Arc<Filter>>),
         admit: Admit,
     ) -> Result<Option<(usize, Site)>, Error> {
-        if !self.table.within(key) {
+        if key > self.table.last() {
             return Ok(None);
         }
         let Some(part) = self.table.containing(key) else {

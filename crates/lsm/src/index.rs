@@ -655,9 +655,8 @@ impl Table {
     }
 
     /// docs/spec/storage/lsm.yaml, Firsts
-    pub(crate) fn order(&self, number: usize, key: &[u8]) -> Option<Ordering> {
-        let part = self.holding(number);
-        (self.number(part) == number).then(|| self.firsts.order(&self.bytes, part, key))
+    pub(crate) fn order(&self, part: usize, key: &[u8]) -> Ordering {
+        self.firsts.order(&self.bytes, part, key)
     }
 
     /// docs/spec/storage/lsm.yaml, Firsts
@@ -668,13 +667,6 @@ impl Table {
     /// docs/spec/storage/lsm.yaml, Firsts
     pub(crate) fn bound(&self, key: &[u8], inclusive: bool) -> usize {
         self.firsts.bound(&self.bytes, key, inclusive)
-    }
-
-    /// docs/spec/storage/lsm.yaml, Firsts
-    pub(crate) fn within(&self, key: &[u8]) -> bool {
-        self.firsts.count > 0
-            && self.firsts.order(&self.bytes, 0, key) != Ordering::Greater
-            && key <= &self.bytes[self.last]
     }
 
     pub(crate) fn first(&self) -> &[u8] {
