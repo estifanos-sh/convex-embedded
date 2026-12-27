@@ -5,6 +5,7 @@ use std::ops::Bound;
 use std::range::Range;
 
 use crate::Error;
+use crate::block::common;
 use crate::frame::length;
 use crate::pages::Pages;
 use crate::range::Ranges;
@@ -159,11 +160,6 @@ impl<P> Closed<P> {
             out.extend_from_slice(suffix);
         }
     }
-}
-
-/// docs/spec/storage/lsm.yaml, Firsts
-pub(crate) fn common(a: &[u8], b: &[u8]) -> usize {
-    a.iter().zip(b).take_while(|(a, b)| a == b).count()
 }
 
 /// docs/spec/storage/lsm.yaml, Firsts

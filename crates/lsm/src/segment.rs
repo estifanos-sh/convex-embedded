@@ -1,16 +1,17 @@
 //! docs/spec/storage/lsm.yaml, Format; docs/spec/storage/cipher.md, Units, Nonce; docs/spec/storage/segments.md, Partitions
 
 use std::cmp::Ordering;
+use std::convert::Infallible;
 use std::ops::{Bound, ControlFlow};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::block;
+use crate::block::{self, RESTART, bisect, common};
 use crate::cache::Cache;
 use crate::cipher::{Cipher, Data, Kind, NONCE, TAG};
 use crate::engine::Admit;
 use crate::filter::{self, Filter};
-use crate::frame::{Item, Source, length, varint};
+use crate::frame::{Item, Source, length};
 use crate::index::{Closed, Ended, PART, Part, Placed, Table};
 use crate::range::Ranges;
 use crate::{Error, File, Io};
@@ -38,9 +39,6 @@ const TABLE: u64 = u64::MAX;
 const PARTS: u64 = 1 << 63;
 /// docs/spec/storage/cipher.md, Nonce
 const FILTERS: u64 = PARTS | 1 << 62;
-/// docs/spec/storage/lsm.yaml, Format
-pub(crate) const RESTART: usize = 16;
-
 /// docs/spec/storage/lsm.yaml, Format
 type Site = (u64, u32);
 
@@ -92,15 +90,9 @@ pub(crate) struct Builder {
     /// docs/spec/storage/lsm.yaml, Built
     closed_first: Vec<u8>,
     closed_last: Vec<u8>,
-    block: Vec<u8>,
+    open: block::Open,
     /// docs/spec/storage/lsm.yaml, Built
     first: Vec<u8>,
-    /// docs/spec/storage/lsm.yaml, Built
-    last: Vec<u8>,
-    /// docs/spec/storage/lsm.yaml, Built
-    restarts: Vec<u32>,
-    /// docs/spec/storage/lsm.yaml, Built
-    entries: usize,
     filtered: fn(&[u8]) -> bool,
     work: u64,
     values: u64,
@@ -167,11 +159,11 @@ impl Builder {
             unit: Vec::new(),
             closed_first: Vec::new(),
             closed_last: Vec::new(),
-            block: Vec::with_capacity(writes.min(BLOCK + 1024)),
+            open: block::Open {
+                bytes: Vec::with_capacity(writes.min(BLOCK + 1024)),
+                ..block::Open::default()
+            },
             first: Vec::new(),
-            last: Vec::new(),
-            restarts: Vec::new(),
-            entries: 0,
             filtered,
             work: 0,
             values: 0,
@@ -228,57 +220,34 @@ impl Builder {
     /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
         let entry = key.len() + value.map_or_default(<[u8]>::len) + ENTRY;
-        if !self.block.is_empty() && self.block.len() + entry > BLOCK {
+        if !self.open.bytes.is_empty() && self.open.bytes.len() + entry > BLOCK {
             self.close_block()?;
         }
-        self.block.reserve(entry + 4 * (self.restarts.len() + 2));
+        let block = &mut self.open.bytes;
+        block.reserve(entry + 4 * (self.open.restarts.len() + 2));
         if (self.filtered)(key) {
             self.hashes.push(filter::hash(key));
         }
         self.work += (key.len() + value.map_or_default(<[u8]>::len) + 9) as u64;
         self.values += u64::from(value.is_some());
-        let before = self.block.len();
-        if before == 0 {
+        if self.open.bytes.is_empty() {
             self.first.clear();
             self.first.extend_from_slice(key);
         }
-        let shared = if self.entries.is_multiple_of(RESTART) {
-            self.restarts.push(length(before));
-            0
-        } else {
-            common(&self.last, key)
-        };
-        self.entries += 1;
-        varint(&mut self.block, shared);
-        varint(&mut self.block, key.len() - shared);
-        self.block.extend_from_slice(&key[shared..]);
-        self.last.clear();
-        self.last.extend_from_slice(key);
-        match value {
-            Some(value) => {
-                varint(&mut self.block, value.len() + 1);
-                self.block.extend_from_slice(value);
-            }
-            None => varint(&mut self.block, 0),
-        }
-        if self.block.len() >= BLOCK {
+        self.open.push(key, value);
+        if self.open.bytes.len() >= BLOCK {
             self.close_block()?;
         }
         Ok(())
     }
 
     fn close_block(&mut self) -> Result<(), Error> {
-        if self.block.is_empty() {
+        if self.open.bytes.is_empty() {
             return Ok(());
         }
-        for restart in &self.restarts {
-            self.block.extend_from_slice(&restart.to_le_bytes());
-        }
-        self.block
-            .extend_from_slice(&length(self.restarts.len()).to_le_bytes());
-        self.restarts.clear();
-        self.entries = 0;
-        self.packer.pack(&self.block, &mut self.packed)?;
+        self.open
+            .close(&mut |block| std::mem::swap(block, &mut self.last_block));
+        self.packer.pack(&self.last_block, &mut self.packed)?;
         let size = self.packed.len() + HEADER + TAG;
         self.fit(size)?;
         let packed = &self.packed;
@@ -295,10 +264,10 @@ impl Builder {
         self.closed_first.clear();
         self.closed_first.extend_from_slice(&self.first);
         self.closed_last.clear();
-        self.closed_last.extend_from_slice(&self.last);
+        self.closed_last.extend_from_slice(&self.open.last);
         let mut head = [0u8; 8];
         head[..4].copy_from_slice(&length(packed.len()).to_le_bytes());
-        head[4..].copy_from_slice(&length(self.block.len()).to_le_bytes());
+        head[4..].copy_from_slice(&length(self.last_block.len()).to_le_bytes());
         #[cfg(feature = "counters")]
         crate::counted::AEAD.seal(&nonce);
         Self::room(&mut self.out, size);
@@ -310,8 +279,6 @@ impl Builder {
         self.out.extend_from_slice(&tag);
         self.fresh = true;
         self.buffered += packed.len();
-        std::mem::swap(&mut self.block, &mut self.last_block);
-        self.block.clear();
         if Part::encoded(&self.blocks) + Filter::bytes(self.hashes.len()) >= PART {
             self.close_part()?;
         }
@@ -437,15 +404,15 @@ impl Builder {
 
     /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn sealing(&self) -> u64 {
-        let part = if !self.blocks.is_empty() || !self.block.is_empty() {
+        let part = if !self.blocks.is_empty() || !self.open.bytes.is_empty() {
             Part::encoded(&self.blocks) + Filter::bytes(self.hashes.len())
         } else {
             0
         };
         (self.out.len()
-            + self.block.len()
+            + self.open.bytes.len()
             + part
-            + Table::encoded(&self.parts, 0, self.last.len())
+            + Table::encoded(&self.parts, 0, self.open.last.len())
             + FOOTER) as u64
     }
 
@@ -462,10 +429,11 @@ impl Builder {
             .iter()
             .map(|(lower, upper)| 8 + lower.len() + upper.len())
             .sum();
-        let mut table = Vec::with_capacity(Table::encoded(&self.parts, deleted, self.last.len()));
+        let mut table =
+            Vec::with_capacity(Table::encoded(&self.parts, deleted, self.open.last.len()));
         Table::encode(
             &self.parts,
-            (self.count, &self.last),
+            (self.count, &self.open.last),
             ranges,
             [self.work, self.values, self.hidden, self.id],
             &mut table,
@@ -582,18 +550,6 @@ fn footer_fields(footer: &[u8; FOOTER]) -> Option<(u64, u32, [u8; NONCE], [u8; T
             *tag,
         )
     })
-}
-
-/// docs/spec/storage/lsm.yaml, Format
-pub(crate) fn common(a: &[u8], b: &[u8]) -> usize {
-    let (left, _) = a.as_chunks::<8>();
-    let (right, _) = b.as_chunks::<8>();
-    let at = 8 * left.iter().zip(right).take_while(|(a, b)| a == b).count();
-    at + a[at..]
-        .iter()
-        .zip(&b[at..])
-        .take_while(|(a, b)| a == b)
-        .count()
 }
 
 impl Block {
@@ -861,16 +817,10 @@ impl<'a> View<'a> {
 
     /// docs/spec/storage/lsm.yaml, Point
     pub(crate) fn run(self, bound: &[u8]) -> Result<Option<usize>, Error> {
-        let (mut low, mut high) = (0, self.restarts);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if self.restart_key(middle)? <= bound {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        Ok(low.checked_sub(1))
+        let runs = bisect(self.restarts, |middle| {
+            Ok::<_, Error>(self.restart_key(middle)? <= bound)
+        })?;
+        Ok(runs.checked_sub(1))
     }
 
     /// docs/spec/storage/lsm.yaml, Point
@@ -1239,16 +1189,10 @@ impl Entries<'_> {
             start < end && current.key(end - 1) >= key
         };
         if reached {
-            let (mut low, mut high) = (start, end);
-            while low < high {
-                let middle = low + (high - low) / 2;
-                if current.key(middle) < key {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
-            self.slot = low;
+            let Ok(passed) = bisect(end - start, |middle| {
+                Ok::<_, Infallible>(current.key(start + middle) < key)
+            });
+            self.slot = start + passed;
         }
         reached
     }

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::Error;
+use crate::block::RESTART;
 use crate::cache::Numbered;
 use crate::engine::{Admit, Order, Visit};
 use crate::filter;
@@ -13,7 +14,7 @@ use crate::memtable::Memtable;
 use crate::merge::{Member, Merge};
 use crate::notes::Notes;
 use crate::ranged::Ranged;
-use crate::segment::{Lane, Near, RESTART, Reach, Segment};
+use crate::segment::{Lane, Near, Reach, Segment};
 use crate::sorted::{Draft, Kept, Sorted};
 use crate::staged::{Layer, Staged};
 

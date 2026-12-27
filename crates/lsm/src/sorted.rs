@@ -1,13 +1,15 @@
 //! docs/spec/storage/lsm.yaml, Slabs; docs/spec/storage/segments.md, Sorted
 
 use std::cmp::Ordering;
+use std::convert::Infallible;
 use std::ops::{Bound, ControlFlow};
 
 use crate::Error;
-use crate::frame::{length, varint};
+use crate::block::{Open, RESTART, bisect};
+use crate::frame::length;
 use crate::memtable::Memtable;
 use crate::ranged::Ranged;
-use crate::segment::{RESTART, View, common, past, rebuild, short};
+use crate::segment::{View, past, rebuild, short};
 
 /// docs/spec/storage/lsm.yaml, Slabs
 const BLOCK: usize = 4 * 1024;
@@ -62,13 +64,7 @@ struct Writer {
     blocks: Vec<(u32, u32)>,
     index: Vec<Restart>,
     /// docs/spec/storage/lsm.yaml, Slabs
-    block: Vec<u8>,
-    /// docs/spec/storage/lsm.yaml, Slabs
-    restarts: Vec<u32>,
-    /// docs/spec/storage/lsm.yaml, Slabs
-    last: Vec<u8>,
-    /// docs/spec/storage/lsm.yaml, Slabs
-    entries: usize,
+    block: Open,
     open: Tally,
     tally: Tally,
     /// docs/spec/storage/lsm.yaml, Backlog
@@ -91,60 +87,38 @@ impl Writer {
 
     fn push(&mut self, key: &[u8], value: Option<&[u8]>) {
         // docs/spec/storage/segments.md, Sorted
-        if self.block.capacity() == 0 {
-            self.block.reserve_exact(self.left.min(2 * BLOCK));
+        if self.block.bytes.capacity() == 0 {
+            self.block.bytes.reserve_exact(self.left.min(2 * BLOCK));
         }
-        let shared = if self.entries.is_multiple_of(RESTART) {
-            self.restarts.push(length(self.block.len()));
+        if let Some(at) = self.block.push(key, value) {
             self.index.push(Restart {
                 block: length(self.blocks.len()),
-                at: length(self.block.len()),
+                at,
             });
-            0
-        } else {
-            common(&self.last, key)
-        };
-        self.entries += 1;
-        let suffix = key.get(shared..).unwrap_or_default();
-        varint(&mut self.block, shared);
-        varint(&mut self.block, suffix.len());
-        self.block.extend_from_slice(suffix);
-        self.last.truncate(shared);
-        self.last.extend_from_slice(suffix);
+        }
         let own = key.len() as u64 + 9;
         self.open.len += 1;
         if let Some(value) = value {
-            varint(&mut self.block, value.len() + 1);
-            self.block.extend_from_slice(value);
             self.open.work += own + value.len() as u64;
         } else {
-            varint(&mut self.block, 0);
             self.open.work += own;
             self.open.deleted += 1;
             self.open.deleted_work += own;
         }
-        if self.block.len() >= BLOCK {
+        if self.block.bytes.len() >= BLOCK {
             self.close();
         }
     }
 
     /// docs/spec/storage/lsm.yaml, Slabs
     fn close(&mut self) {
-        if self.entries == 0 {
+        if self.block.entries == 0 {
             return;
         }
-        for restart in &self.restarts {
-            self.block.extend_from_slice(&restart.to_le_bytes());
-        }
-        self.block
-            .extend_from_slice(&length(self.restarts.len()).to_le_bytes());
-        let block = std::mem::take(&mut self.block);
+        let mut block = std::mem::take(&mut self.block);
         let tally = std::mem::take(&mut self.open);
-        self.lay(&block, tally);
+        block.close(&mut |bytes| self.lay(bytes, tally));
         self.block = block;
-        self.block.clear();
-        self.restarts.clear();
-        self.entries = 0;
     }
 
     /// docs/spec/storage/segments.md, Sorted
@@ -399,16 +373,10 @@ impl Sorted {
 
     /// docs/spec/storage/lsm.yaml, Slabs
     fn block(&self, key: &[u8]) -> Result<Option<usize>, Error> {
-        let (mut low, mut high) = (0, self.blocks());
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if self.view(middle).restart_key(0)? <= key {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        Ok(low.checked_sub(1))
+        let blocks = bisect(self.blocks(), |middle| {
+            Ok::<_, Error>(self.view(middle).restart_key(0)? <= key)
+        })?;
+        Ok(blocks.checked_sub(1))
     }
 
     /// docs/spec/storage/lsm.yaml, Slabs
@@ -426,18 +394,13 @@ impl Sorted {
     /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) fn get(&self, key: &[u8]) -> Result<Option<Kept<'_>>, Error> {
         let restarts = &*self.restarts;
-        let (mut low, mut high) = (0, restarts.len());
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let below = restarts
-                .get(middle)
-                .is_some_and(|&restart| self.restart_key(restart) <= key);
-            if below {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
+        let Ok(low) = bisect(restarts.len(), |middle| {
+            Ok::<_, Infallible>(
+                restarts
+                    .get(middle)
+                    .is_some_and(|&restart| self.restart_key(restart) <= key),
+            )
+        });
         let Some(&restart) = low.checked_sub(1).and_then(|run| restarts.get(run)) else {
             return Ok(None);
         };
