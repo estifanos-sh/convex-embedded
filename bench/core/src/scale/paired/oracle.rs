@@ -4043,10 +4043,19 @@ impl Rooms {
             {
                 Expect::Either(vec![(UNHELD, "docs/spec/fields/sealed.yaml, Unkeyed")])
             }
-            Then::Seated if self.lock(at) == Lock::New => Expect::Refuses {
-                codes: UNHELD,
-                rule: "docs/spec/sync/keys.yaml, Loaded",
-            },
+            // An approval unlocks its device once the deployment takes it, which may be before the
+            // approving device's call returns.
+            Then::Seated
+                if self.lock(at) == Lock::New
+                    && !self.pending.iter().any(
+                        |pending| matches!(pending.then, Then::Approved { at: of } if of == at),
+                    ) =>
+            {
+                Expect::Refuses {
+                    codes: UNHELD,
+                    rule: "docs/spec/sync/keys.yaml, Loaded",
+                }
+            }
             // A rewound device's core holds its account key until it reads the log that dropped it.
             Then::Seated if self.lock(at) != Lock::Open => {
                 Expect::Either(vec![(UNHELD, "docs/spec/sync/keys.yaml, Loaded")])
