@@ -24,6 +24,7 @@ import { Rows } from "../lib/rows";
 import { DocumentSize } from "../lib/size";
 import { Abreast, type Text } from "./abreast";
 import { Bounds } from "./bounds";
+import type { Disclosed } from "./asked";
 import { Files } from "./files";
 import { Lineages } from "./lineage";
 import { Paged } from "./paged";
@@ -49,6 +50,7 @@ interface Ran {
   readonly text: string;
   readonly withheld: Result["withheld"];
   readonly beside: Beside;
+  readonly disclosed: readonly Disclosed[];
   readonly held: readonly Held[];
 }
 
@@ -76,20 +78,20 @@ export class Read {
     try {
       let ran: Ran;
       try {
-        ran = await this.#ran(bounds, authored);
+        ran = await this.#ran(authored);
       } catch (thrown) {
         const error = uncaught(thrown);
         /** {@link Replaced} */
         return this.#refused((await new Meter(this.ctx).refuse(error)) ?? error);
       }
-      return await this.#answered(ran);
+      return await this.#answered(bounds, ran);
     } finally {
       syscalls.close();
     }
   }
 
   /** {@link Reduced}, {@link Unreturned} */
-  async #ran(bounds: Bounds, authored: unknown): Promise<Ran> {
+  async #ran(authored: unknown): Promise<Ran> {
     const { installation, declared } = this.query;
     const { ctx } = this;
     const lineages: Lineages = new Lineages(ctx, installation, {
@@ -144,14 +146,13 @@ export class Read {
     if (declared.returns !== undefined)
       validateJson(value, declared.returns, worded.returned, lineages);
     const { rows, withheld, held, stand } = reader.returned(value);
-    const files = await new Files(ctx, installation, bounds).read(reader.asked.disclosed(value));
     return {
+      disclosed: reader.asked.disclosed(value),
       text,
       withheld,
       held,
       beside: {
         ...(rows.length === 0 ? {} : { rows: Paged.encode(rows) }),
-        ...(files.length === 0 ? {} : { files }),
         ...(stand.length === 0 ? {} : { stand }),
       },
     };
@@ -167,10 +168,15 @@ export class Read {
   }
 
   /** {@link Transport}, {@link Results} */
-  async #answered({ text, withheld, beside, held }: Ran): Promise<ReadAnswer> {
+  async #answered(
+    bounds: Bounds,
+    { text, withheld, beside, disclosed, held }: Ran,
+  ): Promise<ReadAnswer> {
     const { named } = this.request;
     let brought: Text[];
+    let files: Awaited<ReturnType<Files["read"]>>;
     try {
+      files = await new Files(this.ctx, this.query.installation, bounds).read(disclosed);
       brought =
         named === undefined
           ? []
@@ -186,6 +192,7 @@ export class Read {
       text,
       ...(withheld === undefined ? {} : { withheld }),
       ...beside,
+      ...(files.length === 0 ? {} : { files }),
       ...(brought.length === 0 ? {} : { texts: Paged.encode<unknown>(brought) }),
     };
     const bytes = DocumentSize.value(answer);

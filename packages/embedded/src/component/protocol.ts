@@ -1,5 +1,7 @@
 import { v } from "convex/values";
 
+import { stateRefused } from "../contract/wire";
+import { Contract } from "./contract";
 import { epochValidator } from "./sequenced/answers";
 import { sealValidator } from "./seal";
 import { Uploads, bindRequestValidator, reserveRequestValidator } from "./uploads";
@@ -38,15 +40,23 @@ export const bind = mutation({
   },
 });
 
-/** {@link Named} */
+/** {@link Named}; docs/spec/sync/reset.md, Refused */
 export const seals = query({
   get args() {
-    return { caller: v.optional(v.string()), storageIds: v.array(v.string()) };
+    return {
+      caller: v.optional(v.string()),
+      storageIds: v.array(v.string()),
+      page: v.optional(v.literal(true)),
+    };
   },
   get returns() {
     return v.array(sealValidator());
   },
-  handler: async (ctx, args) => await Uploads.seals(ctx, args.caller, args.storageIds),
+  handler: async (ctx, { caller, storageIds, page }) => {
+    if (page === true && (await (await Contract.open(ctx.db)).stance()) !== "current")
+      throw stateRefused();
+    return await Uploads.seals(ctx, caller, storageIds);
+  },
 });
 
 /** {@link Provenance} */

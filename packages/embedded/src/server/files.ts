@@ -77,6 +77,7 @@ export class Files {
     const read = await this.ctx.runQuery(this.installation.component.protocol.seals, {
       ...(caller === undefined ? {} : { caller }),
       storageIds: [...storageIds],
+      page: true,
     });
     return new Map(storageIds.map((storageId, at) => [storageId, read[at] ?? "sealed"]));
   }

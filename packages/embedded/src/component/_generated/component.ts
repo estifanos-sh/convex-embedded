@@ -359,7 +359,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       seals: FunctionReference<
         "query",
         "internal",
-        { caller?: string; storageIds: Array<string> },
+        { caller?: string; page?: true; storageIds: Array<string> },
         Array<"plain" | "sealed" | { row: string; table: string }>,
         Name
       >;
