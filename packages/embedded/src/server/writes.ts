@@ -37,7 +37,7 @@ export class Writes {
   }
 
   /** {@link FitsLaw} */
-  fits(table: string, field: string, value: Value): void {
+  #fits(table: string, field: string, value: Value): void {
     const kind = this.installation.kinds.get(table)?.get(field);
     if (kind !== undefined) Writes.#limited(() => checkFits(kind, value));
   }
@@ -55,7 +55,7 @@ export class Writes {
     )
       valid(definition.validator);
     else if (definition?.kind === "count") valid({ type: "number" });
-    this.fits(table, field, value);
+    this.#fits(table, field, value);
   }
 
   static #limited(this: void, fits: () => void): void {

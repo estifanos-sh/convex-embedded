@@ -548,8 +548,8 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
       const held = value[field];
       this.#writes.present(table, field, held, optional === true);
       if (held !== undefined && !this.#writes.veils(value, null, field)) {
+        this.#writes.check(table, field, held);
         value[field] = this.#named(table, field, held);
-        this.#writes.fits(table, field, value[field]);
       }
     }
     const place = this.#places.get(table) ?? 0;
