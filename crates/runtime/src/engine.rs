@@ -414,10 +414,7 @@ impl Engine {
     /// docs/spec/runtime/engine.yaml, Settled
     fn settle_pending(&mut self, again: RunId) {
         let ctx = self.ctx;
-        for run in ctx.state().runs.ready(again) {
-            let Some(Unsettled { promise, .. }) = ctx.state().runs.take_pending(run) else {
-                continue;
-            };
+        for (run, promise) in ctx.state().runs.ready(again) {
             let verdict = self.observe(promise).unwrap_or_else(|promise| {
                 drop(promise);
                 Verdict::Stalled

@@ -228,17 +228,17 @@ impl Runs {
     }
 
     /// docs/spec/runtime/engine.yaml, Settled
-    pub(super) fn ready(&mut self, again: RunId) -> Vec<RunId> {
+    pub(super) fn ready(&mut self, again: RunId) -> Vec<(RunId, Held<'static>)> {
         self.ready.insert(again);
         std::mem::take(&mut self.ready)
             .into_iter()
-            .filter(|run| {
-                self.records.get(run).is_some_and(|record| {
-                    record.pending.as_ref().is_some_and(|held| {
-                        held.promise.promise_state() != PromiseState::Unsettled
-                            || record.waiting == 0
-                    })
-                })
+            .filter_map(|run| {
+                let record = self.records.get_mut(&run)?;
+                let waiting = record.waiting;
+                let held = record.pending.take_if(|held| {
+                    held.promise.promise_state() != PromiseState::Unsettled || waiting == 0
+                })?;
+                Some((run, held.promise))
             })
             .collect()
     }
