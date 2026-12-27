@@ -60,6 +60,15 @@ pub(super) fn item_id((who, counter): ItemKey) -> ItemId {
     }
 }
 
+fn above(readers: Option<&Readers>, rank: Rank) -> impl Iterator<Item = Dot> + '_ {
+    readers.into_iter().flat_map(move |readers| {
+        readers
+            .range((rank, LAST_DOT)..)
+            .filter(move |(held, _)| *held > rank)
+            .map(|(_, dot)| *dot)
+    })
+}
+
 type NameKey = (u64, u8);
 
 const fn touched(touch: Touch) -> u8 {
@@ -325,12 +334,12 @@ impl Fine {
 
     /// docs/spec/fields/conflicts.yaml, Framed
     pub(super) fn strippers_above(&self, at: usize, rank: Rank) -> impl Iterator<Item = Dot> + '_ {
-        self.scans.get(&at).into_iter().flat_map(move |scans| {
-            scans
-                .range((rank, LAST_DOT)..)
-                .filter(move |(held, _)| *held > rank)
-                .map(|(_, dot)| *dot)
-        })
+        above(self.scans.get(&at), rank)
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed
+    pub(super) fn touchers_above(&self, at: usize, rank: Rank) -> impl Iterator<Item = Dot> + '_ {
+        above(self.all.get(&at), rank)
     }
 
     pub(super) fn read(&self, at: usize, name: &[u8]) -> bool {

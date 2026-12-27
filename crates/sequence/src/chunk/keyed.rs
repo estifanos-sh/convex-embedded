@@ -663,10 +663,6 @@ pub fn names(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<Arc
     Ok(Some(out))
 }
 
-pub fn strips(kind: &Kind, path: &[String], edit: &Edit) -> Result<bool, Error> {
-    Ok(matches!(spots(kind, path, edit)?.act, Act::Strip(_)))
-}
-
 pub fn touches(
     kind: &Kind,
     path: &[String],

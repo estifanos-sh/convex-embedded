@@ -470,21 +470,13 @@ impl Containers {
             return Ok(false);
         };
         for edited in &record.edits {
-            let Some((_, kind)) = self.keyed_at(&edited.address)? else {
+            if self.keyed_at(&edited.address)?.is_none()
+                || !edited
+                    .ops
+                    .iter()
+                    .all(|op| matches!(op, Op::Keyed { item: None, .. }))
+            {
                 return Ok(false);
-            };
-            for op in &edited.ops {
-                let Op::Keyed {
-                    item: None,
-                    path,
-                    edit,
-                } = op
-                else {
-                    return Ok(false);
-                };
-                if keyed::strips(kind, path, edit).map_err(crate::fields::engine)? {
-                    return Ok(false);
-                }
             }
         }
         let rank = self.rank(record);
@@ -505,6 +497,14 @@ impl Containers {
                 let Op::Keyed { path, edit, .. } = op else {
                     return Ok(false);
                 };
+                if let Some((prefix, true)) =
+                    keyed::resets(kind, path, edit).map_err(crate::fields::engine)?
+                {
+                    if self.stripped(at, kind, &prefix, (rank, dot), spelling)? {
+                        return Ok(true);
+                    }
+                    continue;
+                }
                 let summed =
                     match keyed::reaches(kind, path, edit).map_err(crate::fields::engine)? {
                         Some((name, Some(_))) if self.fine.sums(at, &name) => Some(name),
@@ -523,6 +523,55 @@ impl Containers {
                     .map_err(crate::fields::engine)?
                 {
                     return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed: a pending record ranked above a strip that wrote
+    /// under its prefix unframed, or summed there, left no floor the strip meets.
+    fn stripped(
+        &self,
+        at: usize,
+        kind: &Kind,
+        prefix: &[u8],
+        (rank, dot): (Rank, Dot),
+        spelling: &mut Vec<u8>,
+    ) -> Result<bool, StorageError> {
+        let under = &mut |name: &[u8]| name.starts_with(prefix);
+        for other in self
+            .fine
+            .touchers_above(at, rank)
+            .filter(|other| *other != dot)
+        {
+            let Some(record) = self.pending(other) else {
+                continue;
+            };
+            let unframed = record.framing().is_none();
+            for edited in &record.edits {
+                if self.slot(&edited.address) != Some(at) {
+                    continue;
+                }
+                for op in &edited.ops {
+                    let Op::Keyed {
+                        item: None,
+                        path,
+                        edit,
+                    } = op
+                    else {
+                        continue;
+                    };
+                    let sums = matches!(
+                        keyed::reaches(kind, path, edit).map_err(crate::fields::engine)?,
+                        Some((_, Some(_)))
+                    );
+                    if (unframed || sums)
+                        && keyed::touches(kind, path, edit, spelling, under)
+                            .map_err(crate::fields::engine)?
+                    {
+                        return Ok(true);
+                    }
                 }
             }
         }
