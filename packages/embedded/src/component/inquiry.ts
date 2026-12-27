@@ -11,7 +11,6 @@ import {
 import { Admission } from "./admission";
 import { Carrier, stoodValidator } from "./carrier";
 import { Keyrings, appendValidator } from "./keyring";
-import { Outcome } from "./outcome";
 import { Room } from "./room";
 import { Paged } from "../server/paged";
 import { type Answered, callerValidator, epochValidator, unstarted } from "./sequenced/answers";
@@ -75,7 +74,9 @@ export class Inquiry {
         this.#answer(told);
         continue;
       }
-      await replicas.settle(Outcome.ran(Outcome.thrown(error)), undefined, error);
+      // docs/spec/sync/push.yaml, Refused
+      const outcome = error.code === "EMBEDDED_REJECTED" ? "rejected" : "limitExceeded";
+      await replicas.settle(outcome, undefined, error);
       await room.release(writer.hex, counter);
       await room.pass(writer.hex, claims);
       this.#answers.push({

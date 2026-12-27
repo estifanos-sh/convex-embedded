@@ -24,7 +24,6 @@ import { Ancestry, type Move } from "./ancestry";
 import { Skips } from "./skips";
 import { Receipts } from "./receipts";
 import type { Admissions, Settled as SettledRow, Viewed } from "./admissions";
-import { type Admit, type Admitted as Decided, Outcome } from "../outcome";
 import { hostedError } from "../../lib/error";
 import type { internal } from "../_generated/api";
 import { Reference } from "../../lib/reference";
@@ -200,15 +199,12 @@ export class Replicas {
       found.push(counter <= readyThrough ? await receipts.find(counter, row?.acked) : null);
     const answers = asked.records.map(({ counter, seed }, at): Answered => {
       const receipt = found[at];
-      const admit = Replicas.#admit(
+      return Replicas.#told(
+        "asked",
         counter,
         readyThrough,
         receipt,
         new TextEncoder().encode(seed),
-        { sealed: row?.ended !== undefined },
-      );
-      return (
-        Replicas.#answered(Outcome.admit({ kind: "asked" }, admit), readyThrough) ?? Replicas.#ran()
       );
     });
     return { bound: true, answers, admission };
@@ -302,52 +298,57 @@ export class Replicas {
 
   /** {@link Bound} */
   static unbound(this: void): Answered {
-    return { outcome: Outcome.told({ kind: "unbound" }), readyThrough: -1 };
+    return { outcome: "unbound", readyThrough: -1 };
   }
 
-  /** {@link Counter} {@link Gap} {@link Resend} {@link Clock} {@link Taken} {@link Sealed} */
-  static #admit(
+  /** {@link Counter} {@link Gap} {@link Resend} {@link Clock} {@link Taken} {@link Sealed} {@link Asked} */
+  static #told(
     this: void,
+    entry: "asked",
     counter: number,
     readyThrough: number,
     receipt: Receipt | null | undefined,
     seed: Uint8Array,
-    { behind = false, sealed = false, settled = false } = {},
-  ): Admit<Receipt> {
-    if (counter > readyThrough && sealed) return { kind: "sealed" };
-    if (counter > readyThrough + 1 && !settled) return { kind: "past" };
-    if (counter > readyThrough) return { kind: behind ? "behind" : "next" };
-    if (receipt === null || receipt === undefined) return { kind: "retired" };
-    return Replicas.#claims(receipt, seed) ? { kind: "receipted", receipt } : { kind: "taken" };
+  ): Answered;
+  static #told(
+    this: void,
+    entry: "pushed" | "asked",
+    counter: number,
+    readyThrough: number,
+    receipt: Receipt | null | undefined,
+    seed: Uint8Array,
+    facts: { behind?: number | undefined; sealed: boolean; settled: boolean },
+  ): Answered | undefined;
+  static #told(
+    this: void,
+    entry: "pushed" | "asked",
+    counter: number,
+    readyThrough: number,
+    receipt: Receipt | null | undefined,
+    seed: Uint8Array,
+    {
+      behind,
+      sealed = false,
+      settled = false,
+    }: { behind?: number | undefined; sealed?: boolean; settled?: boolean } = {},
+  ): Answered | undefined {
+    if (counter <= readyThrough) {
+      if (receipt === null || receipt === undefined) return { outcome: "acked", readyThrough };
+      if (!Replicas.#claims(receipt, seed)) return { outcome: "taken", readyThrough };
+      // docs/spec/sync/push.yaml, Refused
+      return entry === "pushed"
+        ? { outcome: "filed", readyThrough }
+        : Replicas.#resent(receipt, readyThrough);
+    }
+    if (entry === "asked") return { outcome: "out-of-order", readyThrough };
+    if (sealed) return { outcome: "reclaimed", readyThrough };
+    if (counter > readyThrough + 1 && !settled) return { outcome: "out-of-order", readyThrough };
+    return behind === undefined ? undefined : { outcome: "clock", readyThrough, clock: behind };
   }
 
   /** {@link Claim} */
   static #claims(this: void, receipt: Receipt, seed: Uint8Array): boolean {
     return Hex.encode(new Uint8Array(receipt.seed)) === Hex.encode(seed);
-  }
-
-  static #answered(
-    this: void,
-    admitted: Decided<Receipt>,
-    readyThrough: number,
-    clock = 0,
-  ): Answered | undefined {
-    switch (admitted.kind) {
-      case "answer":
-        return { outcome: admitted.answer, readyThrough };
-      case "receipted":
-        return Replicas.#resent(admitted.receipt, readyThrough);
-      case "clocked":
-        return { outcome: "clock", readyThrough, clock };
-      case "admitted":
-        return undefined;
-      case "refuse":
-        return Replicas.#ran();
-    }
-  }
-
-  static #ran(this: void): never {
-    throw hostedError("EMBEDDED_INVARIANT", "A record its admission answers was admitted to run.");
   }
 
   /** {@link Admitted} {@link Held} */
@@ -398,12 +399,11 @@ export class Replicas {
     const readyThrough = this.row?.readyThrough ?? -1;
     const { counter, seed, clock, gap } = this.claimed;
     const held = this.row?.clock ?? 0;
-    const admit = Replicas.#admit(counter, readyThrough, this.receipt, new Uint8Array(seed), {
-      behind: clock !== undefined && clock < held,
+    return Replicas.#told(entry, counter, readyThrough, this.receipt, new Uint8Array(seed), {
+      behind: clock !== undefined && clock < held ? held : undefined,
       sealed: this.row?.ended !== undefined,
       settled: gap === true,
     });
-    return Replicas.#answered(Outcome.admit({ kind: entry }, admit), readyThrough, held);
   }
 
   /** docs/spec/sync/keys.yaml, Borne */
@@ -502,7 +502,7 @@ export class Replicas {
     const { error: _, ...rest } = receipt;
     return {
       ...rest,
-      outcome: Outcome.ran({ kind: "oversized" }),
+      outcome: "limitExceeded",
       error: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", reason: crossed },
     };
   }

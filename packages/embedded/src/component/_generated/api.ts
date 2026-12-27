@@ -68,7 +68,6 @@ import type * as loads from "../loads.js";
 import type * as meter from "../meter.js";
 import type * as model from "../model.js";
 import type * as named from "../named.js";
-import type * as outcome from "../outcome.js";
 import type * as overrun from "../overrun.js";
 import type * as pass from "../pass.js";
 import type * as peeked from "../peeked.js";
@@ -191,7 +190,6 @@ const fullApi: ApiFromModules<{
   meter: typeof meter;
   model: typeof model;
   named: typeof named;
-  outcome: typeof outcome;
   overrun: typeof overrun;
   pass: typeof pass;
   peeked: typeof peeked;

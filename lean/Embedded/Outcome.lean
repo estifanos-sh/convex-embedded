@@ -2,8 +2,8 @@
 # A record's outcome
 
 What becomes of one device record from the moment it is sent until it is applied, refused typed
-and kept, or replayed: one state union (`State`) and one total step (`step`), the machine the
-deployment's port (`packages/embedded/src/component/outcome.ts`) is; the device's
+and kept, or replayed: one state union (`State`) and one total step (`step`). The deployment
+answers its admission in `packages/embedded/src/component/sequenced/replicas.ts`; the device's port
 (`crates/remote/src/driver/outcome.rs`) is its steps from the answer on, without the admission
 and run the deployment alone takes, or the close and lost answer Convex's client absorbs by
 sending the call again as it was (`docs/spec/sync/remote.yaml`, Stepped). The deployment takes
