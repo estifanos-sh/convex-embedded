@@ -476,6 +476,7 @@ impl Engine {
     fn end(&self, life: &mut Life) {
         drop(self.current.replace(Published::Ended));
         if let Ok(Some((_, running))) = life.running() {
+            running.forsake();
             self.sweep(&mut running.files);
         }
         *life = Life::Ended;
@@ -785,6 +786,15 @@ impl Transaction {
         }
         let ops = std::mem::take(&mut self.overlay);
         self.engine.commit(Batch { ops }, durable)
+    }
+}
+
+/// docs/spec/storage/lsm.yaml, Opened
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if let Ok(Some((_, running))) = self.life.get_mut().running() {
+            running.forsake();
+        }
     }
 }
 

@@ -70,6 +70,17 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
+    /// docs/spec/storage/lsm.yaml, Opened
+    pub(crate) fn forsake(&mut self) {
+        let fold = match &mut self.fold {
+            Fold::Planned(_, job) => Some(&mut **job),
+            Fold::Rest | Fold::Frozen(_) => None,
+        };
+        for job in self.merges.iter_mut().chain(fold) {
+            job.file.0 = Claim::Kept;
+        }
+    }
+
     /// docs/spec/storage/lsm.yaml, Versioned
     pub(crate) fn version(&self, filtered: fn(&[u8]) -> bool) -> Version {
         Version {
