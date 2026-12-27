@@ -148,11 +148,9 @@ impl Install {
             .map_err(|_| Error::Incomplete(MANIFEST.to_owned()))?;
         let manifest = Manifest::decode(&bytes, engine)?;
         let held = held(&self.root())?;
-        let previous = held
-            .as_deref()
-            .filter(|held| *held != bytes.as_slice())
-            .and_then(|held| Manifest::decode(held, engine).ok());
-        if held.as_deref() != Some(bytes.as_slice()) {
+        let previous = if held.as_deref() == Some(bytes.as_slice()) {
+            None
+        } else {
             for section in manifest.sections() {
                 let file = section.file();
                 if !self.holds(&file) {
@@ -164,7 +162,8 @@ impl Install {
             let mut part = self.begin(Verifier::expecting(MANIFEST, Digest::of(&bytes)))?;
             part.write(&bytes)?;
             self.seal(part)?;
-        }
+            held.and_then(|held| Manifest::decode(&held, engine).ok())
+        };
         let kept = Kept::new(Some(&manifest), &manifest, previous.as_ref());
         self.prune(&|file| kept.holds(file));
         Ok(manifest)
