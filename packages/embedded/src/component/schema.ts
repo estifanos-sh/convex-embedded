@@ -247,6 +247,8 @@ export default defineSchema({
       v.object({
         ...revisionRow,
         ...revisionRefusal,
+        /** docs/spec/mutations/revisions.yaml, Patch */
+        clears: v.array(v.string()).optional(),
         /** docs/spec/mutations/revisions.yaml, Called */
         call: revisionCalledValidator.optional(),
       }),

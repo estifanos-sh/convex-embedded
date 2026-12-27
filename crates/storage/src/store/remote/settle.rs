@@ -84,7 +84,7 @@ impl Txn<'_> {
         (table, local_id): (&str, &str),
         accepted: Option<&value::Value>,
         (own, left): (Option<&Image>, &super::super::revision::Left),
-    ) -> Result<Image, StorageError> {
+    ) -> Result<(Image, Option<Vec<String>>), StorageError> {
         let wrote = written.get(table, local_id);
         let deleted = matches!(wrote, Some(super::super::revision::Wrote::Deleted));
         // docs/spec/mutations/revisions.yaml, Archive
@@ -99,11 +99,17 @@ impl Txn<'_> {
         };
         let accepted = accepted.or(removed.as_ref());
         if deleted || (wrote.is_none() && accepted.is_none()) {
-            return Ok(Image::Deleted {
+            let image = Image::Deleted {
                 table: table.to_owned(),
                 row_id: local_id.to_owned(),
-            });
+            };
+            return Ok((image, None));
         }
+        // docs/spec/mutations/revisions.yaml, Patch
+        let clears = match (accepted, wrote) {
+            (None, Some(super::super::revision::Wrote::Set { unset, .. })) => Some(unset.clone()),
+            _ => None,
+        };
         let mut row = match accepted {
             Some(value::Value::Object(row)) => row.clone(),
             _ => value::Object::new(),
@@ -121,13 +127,17 @@ impl Txn<'_> {
             _ => made,
         };
         row.remove("_id");
-        if let Some(super::super::revision::Wrote::Set { set, unset }) = wrote {
-            for field in unset {
-                row.remove(field);
-            }
-            for (field, value) in set.iter().filter(|(field, _)| !field.starts_with('_')) {
-                row.insert(field, value.clone());
-            }
+        let (set, unset) = match wrote {
+            Some(super::super::revision::Wrote::Set { set, unset }) => (Some(set), &unset[..]),
+            Some(super::super::revision::Wrote::Made(set)) => (Some(set), Default::default()),
+            Some(super::super::revision::Wrote::Deleted) | None => (None, Default::default()),
+        };
+        for field in unset {
+            row.remove(field);
+        }
+        let plain = set.into_iter().flat_map(value::Object::iter);
+        for (field, value) in plain.filter(|(field, _)| !field.starts_with('_')) {
+            row.insert(field, value.clone());
         }
         // docs/spec/mutations/revisions.yaml, Named;
         // docs/spec/mutations/revisions.yaml, Shown
@@ -146,12 +156,13 @@ impl Txn<'_> {
             own,
             &left,
         );
-        Ok(Image::Value {
+        let image = Image::Value {
             table: table.to_owned(),
             row_id: local_id.to_owned(),
             value: value::Value::Object(row),
             collaborative,
             creation_time,
-        })
+        };
+        Ok((image, clears))
     }
 }

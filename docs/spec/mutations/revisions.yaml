@@ -9,7 +9,9 @@ Archive:
     record's push framed for a room, which an emptied store renders no longer, the revision is the
     row's landed copy with what the record's run wrote of the row over it, its write set
     (sync/peers.yaml, Effects), which a replayed push's frames name: never the rendered row, so it
-    holds no value another account's write rendered there. An applied record keeps none on its
+    holds no value another account's write rendered there. Where the row has no landed copy and the
+    record did not insert it, the revision is that write set alone and its `clears` names the fields
+    the run unset. An applied record keeps none on its
     device: where the value its device showed does not stand, the deployment keeps it (Displaced).
   from: [principles.NoLoss, fields/merge.Head]
 
@@ -274,7 +276,8 @@ Restore:
 Patch:
   rule: >-
     A restore patches the value over the row, or deletes it: plain fields it lacks are cleared,
-    collaborative fields it lacks left, and each collaborative value it holds is the record's write,
+    or, where it names `clears` (Archive), only those, so another writer's stay
+    (`lean/Embedded/Partial.lean`, `others_kept`), collaborative fields it lacks left, and each collaborative value it holds is the record's write,
     diffed against `B`, merging with what landed since. A record's replay runs at head
     (fields/merge.yaml, Reads), and its run marks each collaborative field the restore's own patch
     writes, unmarking it at any later write of the field, whatever the value; a nested mutation

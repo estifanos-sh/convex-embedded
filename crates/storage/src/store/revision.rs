@@ -224,6 +224,8 @@ impl Left {
 /// docs/spec/mutations/revisions.yaml, Archive
 pub(super) enum Wrote {
     Deleted,
+    /// docs/spec/mutations/revisions.yaml, Patch
+    Made(value::Object),
     Set {
         set: value::Object,
         unset: Vec<String>,
@@ -244,10 +246,7 @@ impl Written {
             let (table, row) = image.row();
             let wrote = match wrote {
                 crate::room::Wrote::Deleted => Wrote::Deleted,
-                crate::room::Wrote::Inserted => Wrote::Set {
-                    set: image.plain(),
-                    unset: Vec::new(),
-                },
+                crate::room::Wrote::Inserted => Wrote::Made(image.plain()),
                 crate::room::Wrote::Patched { set, unset } => Wrote::Set {
                     set: set.clone(),
                     unset: unset.to_vec(),
@@ -847,12 +846,18 @@ impl Txn<'_> {
             let accepted = writes
                 .advanced(writes.doc(table, local_id)?)?
                 .map(value::Value::Object);
-            Some(self.room_archive(
+            let (image, clears) = self.room_archive(
                 archive.written,
                 (table, local_id),
                 accepted.as_ref(),
                 (images.get(table, local_id), archive.left),
-            )?)
+            )?;
+            // docs/spec/mutations/revisions.yaml, Patch
+            if let Some(clears) = clears {
+                let names = clears.into_iter().map(value::Value::String).collect();
+                row.insert("clears".to_owned(), value::Value::Array(names));
+            }
+            Some(image)
         } else {
             None
         };

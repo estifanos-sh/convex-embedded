@@ -137,12 +137,11 @@ export class Revisions<
     }
     /** {@link Patch} */
     const merged = this.installation.mergeFields.get(this.table);
+    const cleared = revision.clears ?? Object.keys(current).filter((key) => !key.startsWith("_"));
     if (revision.value !== undefined)
       await ctx.db.patch(id, {
         ...Object.fromEntries(
-          Object.keys(current)
-            .filter((key) => !key.startsWith("_") && !merged?.has(key))
-            .map((key) => [key, undefined]),
+          cleared.filter((key) => !merged?.has(key)).map((key) => [key, undefined]),
         ),
         ...revision.value,
         ...new Restored(current, new Set(merged?.keys())).fields(revision.value),

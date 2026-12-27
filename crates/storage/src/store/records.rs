@@ -1718,10 +1718,11 @@ fn write_samples(keys: &mut Keys<'_>, table: Table) {
         for effect in [
             Effect::Inserted,
             Effect::Wrote {
-                set: row,
+                set: row.clone(),
                 unset: Box::new(["body".into()]),
+                held: None,
             },
-            Effect::Deleted,
+            Effect::Deleted { held: Some(row) },
         ] {
             keys.put::<PendingByDoc>(&(0, doc, 3), &effect);
         }

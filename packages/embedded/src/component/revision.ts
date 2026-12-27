@@ -385,6 +385,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       deleted: row.deleted,
       scope: row.scope,
       value: row.value === undefined ? undefined : Revisions.decoded(row.value),
+      clears: row.origin === "rejected" ? row.clears : undefined,
       call: row.origin === "rejected" ? row.call : undefined,
       code: row.code,
       data: row.data,

@@ -62,6 +62,11 @@ impl Residue {
         self.rowed.is_some() || self.switched
     }
 
+    /// docs/spec/sync/peers.yaml, Overlaid, Landed
+    pub(crate) const fn framed(self) -> bool {
+        matches!(self.rowed, Some(Rowed::Shown(_) | Rowed::Deleted(_)))
+    }
+
     /// docs/spec/sync/peers.yaml, Waited
     pub(crate) const fn foreign(self) -> bool {
         !self.switched

@@ -174,11 +174,15 @@ impl Writes<'_> {
             .read(|txn| txn.atomic(|| txn.writes().resealed(mutation_id, swaps)))
     }
 
-    /// docs/spec/sync/pages.yaml, Applied
+    /// docs/spec/sync/pages.yaml, Applied; docs/spec/sync/keys.yaml, Removed
     pub fn base(self, table: &str, id: &str) -> Result<Option<Object>, StorageError> {
         self.store.read(|txn| {
             let writes = txn.writes();
-            writes.advanced(writes.doc(table, id)?)
+            let doc = writes.doc(table, id)?;
+            match writes.advanced(doc)? {
+                Some(row) => Ok(Some(row)),
+                None => writes.held(doc),
+            }
         })
     }
 

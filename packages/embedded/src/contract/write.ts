@@ -142,6 +142,7 @@ export const WRITE_DECLARATION = {
         deleted: "bool",
         scope: "str?",
         value: "value?",
+        clears: "str[]?",
         call: "RevisionCall?",
       },
     },

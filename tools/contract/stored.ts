@@ -487,6 +487,7 @@ const PLAIN: Record<string, readonly string[]> = {
     "table",
     "rowId",
     "scope",
+    "clears",
     "place",
     "call.path",
     "path",

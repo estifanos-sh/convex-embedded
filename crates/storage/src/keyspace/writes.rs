@@ -24,8 +24,23 @@ pub(crate) enum Effect {
     Wrote {
         set: value::Object,
         unset: Box<[Box<str>]>,
+        /// docs/spec/sync/keys.yaml, Removed
+        held: Option<value::Object>,
     },
-    Deleted,
+    Deleted {
+        /// docs/spec/sync/keys.yaml, Removed
+        held: Option<value::Object>,
+    },
+}
+
+impl Effect {
+    /// docs/spec/sync/keys.yaml, Removed
+    pub(crate) fn hold(&mut self, row: value::Object) {
+        match self {
+            Self::Inserted => {}
+            Self::Wrote { held, .. } | Self::Deleted { held } => *held = Some(row),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,11 +68,14 @@ impl Record for Effect {
         let columns = Columns::extending(std::mem::take(out));
         let columns = match self {
             Self::Inserted => columns.int(INSERTED),
-            Self::Wrote { set, unset } => unset.iter().fold(
-                object(columns.int(WROTE), set).count(unset.len()),
-                |columns, field| columns.text(field),
+            Self::Wrote { set, unset, held } => held.iter().fold(
+                unset.iter().fold(
+                    object(columns.int(WROTE), set).count(unset.len()),
+                    |columns, field| columns.text(field),
+                ),
+                object,
             ),
-            Self::Deleted => columns.int(DELETED),
+            Self::Deleted { held } => held.iter().fold(columns.int(DELETED), object),
         };
         *out = columns.into_bytes();
     }
@@ -72,9 +90,12 @@ impl Record for Effect {
                 let unset = (0..count)
                     .map(|_| values.text_ref().map(Box::from))
                     .collect::<Result<_, _>>()?;
-                Self::Wrote { set, unset }
+                let held = last(&mut values)?;
+                Self::Wrote { set, unset, held }
             }
-            DELETED => Self::Deleted,
+            DELETED => Self::Deleted {
+                held: last(&mut values)?,
+            },
             _ => return Err(unframed()),
         };
         values.end()?;
@@ -118,6 +139,10 @@ fn object(columns: Columns, object: &value::Object) -> Columns {
     columns.nested(&|columns| {
         columns.written(&|out| value::Value::object(out, object.len(), object.iter()))
     })
+}
+
+fn last(values: &mut Values<'_>) -> Result<Option<value::Object>, StorageError> {
+    (values.remaining() > 0).then(|| fields(values)).transpose()
 }
 
 fn fields(values: &mut Values<'_>) -> Result<value::Object, StorageError> {

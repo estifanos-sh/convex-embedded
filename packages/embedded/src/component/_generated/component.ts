@@ -379,6 +379,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           call?: { args: any; path: string };
+          clears?: Array<string>;
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"
@@ -432,6 +433,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { revId: string; rowId: string; table: string },
         {
           call?: { args: any; path: string };
+          clears?: Array<string>;
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"
@@ -496,6 +498,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           isDone: boolean;
           page: Array<{
             call?: { args: any; path: string };
+            clears?: Array<string>;
             code?:
               | "EMBEDDED_CLOSED"
               | "EMBEDDED_OFFLINE"
@@ -545,6 +548,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { rowIds: Array<string>; table: string },
         Array<{
           call?: { args: any; path: string };
+          clears?: Array<string>;
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"
@@ -594,6 +598,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           refusal:
             | {
                 call?: { args: any; path: string };
+                clears?: Array<string>;
                 code?:
                   | "EMBEDDED_CLOSED"
                   | "EMBEDDED_OFFLINE"
@@ -700,6 +705,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           page: Array<
             | {
                 call?: { args: any; path: string };
+                clears?: Array<string>;
                 code?:
                   | "EMBEDDED_CLOSED"
                   | "EMBEDDED_OFFLINE"
@@ -808,6 +814,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             refusal:
               | {
                   call?: { args: any; path: string };
+                  clears?: Array<string>;
                   code?:
                     | "EMBEDDED_CLOSED"
                     | "EMBEDDED_OFFLINE"
@@ -908,6 +915,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { revId: string; rowId: string; table: string },
         {
           call?: { args: any; path: string };
+          clears?: Array<string>;
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"
@@ -963,6 +971,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           call?: { args: any; path: string };
+          clears?: Array<string>;
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"
@@ -1009,6 +1018,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { scope: string; table: string },
         {
           call?: { args: any; path: string };
+          clears?: Array<string>;
           code?:
             | "EMBEDDED_CLOSED"
             | "EMBEDDED_OFFLINE"

@@ -31,7 +31,7 @@ use crate::push::{HeldRow, Image, Push, Unset};
 use crate::types::write::{Record, Uncommitted, Unreleased};
 use crate::types::{
     Answered, AuthoritativeRow, CommitMutation, CommitOptions, CommitPush, CommitResult, CommitSeq,
-    DocWrite, Origin, Patched, Queued, REVISIONS, Released, Rowed, Seals, TablePlacement, Under,
+    DocWrite, Origin, Patched, Queued, REVISIONS, Released, Seals, TablePlacement, Under,
     WriteBatch,
 };
 
@@ -148,7 +148,10 @@ impl Writes<'_, '_> {
                         wrote(&before, &after, patched.get(&(table, id)).copied(), &merged);
                     (Some(before), effect)
                 }
-                None => (self.txn.doc_before(table, id)?, Effect::Deleted),
+                None => (
+                    self.txn.doc_before(table, id)?,
+                    Effect::Deleted { held: None },
+                ),
             };
             touched.push(Touched {
                 doc,
@@ -272,16 +275,23 @@ impl Writes<'_, '_> {
         let Touched {
             doc,
             before,
-            effect,
+            mut effect,
         } = row;
-        // docs/spec/sync/pages.yaml, Applied
-        let kept = match before {
-            Some(before) if self.copy(doc)?.is_none() && !self.unapplied(doc)? => Some(Copy::Row {
-                at: None,
-                row: before,
-            }),
-            _ => None,
-        };
+        let mut kept = None;
+        if let Some(before) = before
+            && self.copy(doc)?.is_none()
+        {
+            // docs/spec/sync/peers.yaml, Overlaid; docs/spec/sync/keys.yaml, Removed
+            if self.framed(doc)? {
+                effect.hold(before);
+            } else if !self.unapplied(doc)? {
+                // docs/spec/sync/pages.yaml, Applied
+                kept = Some(Copy::Row {
+                    at: None,
+                    row: before,
+                });
+            }
+        }
         self.keys(&mut |keys, partition| {
             if let Some(copy) = &kept {
                 keys.put::<Copies>(&(partition, doc), copy);
@@ -629,13 +639,18 @@ impl Writes<'_, '_> {
             image.envelope.clone_from(envelope);
         }
         for &doc in &record.docs {
-            let Some(Effect::Wrote { mut set, unset }) = self.effect(doc, seq)? else {
+            let Some(Effect::Wrote {
+                mut set,
+                unset,
+                held,
+            }) = self.effect(doc, seq)?
+            else {
                 continue;
             };
             for (_, value) in set.iter_mut() {
                 swapped(value, swaps);
             }
-            let effect = Effect::Wrote { set, unset };
+            let effect = Effect::Wrote { set, unset, held };
             self.keys(&mut |keys, partition| {
                 keys.put::<PendingByDoc>(&(partition, doc, seq), &effect);
                 Ok(())
@@ -686,7 +701,7 @@ impl Writes<'_, '_> {
     ) -> Result<crate::types::Writes, StorageError> {
         let mut written = crate::types::Writes::default();
         for &doc in docs {
-            if let Some(Effect::Wrote { set, unset }) = self.effect(doc, seq)? {
+            if let Some(Effect::Wrote { set, unset, .. }) = self.effect(doc, seq)? {
                 let (table, row_id) = self.names(doc)?;
                 written.0.push(Patched {
                     table,
@@ -790,6 +805,21 @@ impl Writes<'_, '_> {
                 self.txn.doc_before(&table, &id)
             }
         }
+    }
+
+    /// docs/spec/sync/keys.yaml, Removed
+    pub(crate) fn held(&self, doc: DocId) -> Result<Option<Object>, StorageError> {
+        for (seq, effect) in self.effects(doc)? {
+            if let Effect::Wrote {
+                held: Some(row), ..
+            }
+            | Effect::Deleted { held: Some(row) } = effect
+                && !matches!(self.pending(seq)?, Some(Unreleased::Applied { .. }))
+            {
+                return Ok(Some(row));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn advanced(&self, doc: DocId) -> Result<Option<Object>, StorageError> {
@@ -979,10 +1009,7 @@ impl Writes<'_, '_> {
 
     /// docs/spec/sync/peers.yaml, Landed
     pub(crate) fn framed_at(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        Ok(matches!(
-            self.txn.origin_standing(table, id)?.rowed,
-            Some(Rowed::Shown(_) | Rowed::Deleted(_))
-        ))
+        Ok(self.txn.origin_standing(table, id)?.framed())
     }
 
     pub(crate) fn doc(&self, table: &str, id: &str) -> Result<DocId, StorageError> {
@@ -1086,7 +1113,11 @@ fn wrote(before: &Object, after: &Object, patched: Option<&Patched>, merged: &[&
         .filter(|(name, value)| !after.contains_key(name) && kept(name, Some(value)))
         .map(|(name, _)| Box::from(name))
         .collect();
-    Effect::Wrote { set, unset }
+    Effect::Wrote {
+        set,
+        unset,
+        held: None,
+    }
 }
 
 #[cold]
@@ -1098,7 +1129,7 @@ fn unqueued() -> StorageError {
 
 fn over(copy: Copy, effect: Effect, at: value::Version) -> Copy {
     match (copy, effect) {
-        (Copy::Row { mut row, .. }, Effect::Wrote { set, unset }) => {
+        (Copy::Row { mut row, .. }, Effect::Wrote { set, unset, .. }) => {
             for field in &unset {
                 row.remove(field);
             }
@@ -1107,7 +1138,7 @@ fn over(copy: Copy, effect: Effect, at: value::Version) -> Copy {
             }
             Copy::Row { at: Some(at), row }
         }
-        (Copy::Row { row, .. }, Effect::Deleted) => Copy::Gone { at, last: row },
+        (Copy::Row { row, .. }, Effect::Deleted { .. }) => Copy::Gone { at, last: row },
         (copy, _) => dated(copy, at),
     }
 }

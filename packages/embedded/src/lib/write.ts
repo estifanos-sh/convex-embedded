@@ -211,6 +211,7 @@ export const revisionRowValidator = () =>
     deleted: v.boolean(),
     scope: v.optional(v.string()),
     value: v.optional(v.any()),
+    clears: v.optional(v.array(v.string())),
     call: v.optional(revisionCallValidator()),
   });
 

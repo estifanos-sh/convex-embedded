@@ -52,6 +52,8 @@ export const revisionRowValidator = v.object({
   /** docs/spec/mutations/revisions.yaml, Scope */
   scope: v.string().optional(),
   value: v.any().optional(),
+  /** docs/spec/mutations/revisions.yaml, Patch */
+  clears: v.array(v.string()).optional(),
   /** docs/spec/mutations/revisions.yaml, Called */
   call: revisionCalledValidator.optional(),
 });

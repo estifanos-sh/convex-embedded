@@ -319,7 +319,10 @@ impl Txn<'_> {
         };
         let landed = self.room_landed_copy(
             (table, id),
-            (layered, before.rowed.is_some() || image.is_some()),
+            (
+                layered && !before.framed(),
+                before.rowed.is_some() || image.is_some(),
+            ),
             held.as_ref(),
         )?;
         let inserted = landed.is_none() && image.is_some();
@@ -477,7 +480,7 @@ impl Txn<'_> {
     fn room_landed_copy(
         &self,
         (table, id): (&str, &str),
-        (layered, brought): (bool, bool),
+        (keeps, brought): (bool, bool),
         document: Option<&(Object, f64)>,
     ) -> Result<Landed, StorageError> {
         let writes = self.writes();
@@ -486,7 +489,7 @@ impl Txn<'_> {
             Some(Copy::Row { row, .. }) => row,
             Some(Copy::Gone { .. } | Copy::Unmade) => return Ok(None),
             None => {
-                if layered && let Some((fields, created)) = document {
+                if keeps && let Some((fields, created)) = document {
                     let mut row = fields.clone();
                     row.insert(CREATED, Value::Float64(*created));
                     writes.hold(doc, &row)?;

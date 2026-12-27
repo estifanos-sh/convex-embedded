@@ -553,8 +553,9 @@ Overlaid:
     `render_view`). The render is what the device's reads see, and a function of two inputs alone,
     never of what it wrote before (`View.fold_history_free`): the row's landed copy, the
     deployment's last answer for it advanced by the applied records its answers did not carry
-    (sync/pages.yaml, Applied), which the store keeps once while any write stands on the row, taken
-    from the row as it stood before the first, and which every landing of the row replaces; and the
+    (sync/pages.yaml, Applied), which the store keeps once while any write stands on the row and
+    every landing of the row replaces, taken from the row as it stood before the first and never
+    from a room's render of it, so a row the deployment sent no answer for has none; and the
     writes standing at its cells, each from its frame, whoever wrote it, this end's own records and
     its own account's other devices' among them. Each plain field shows the value of the write
     standing at its cell, else the landed copy's, and a collaborative field shows the state the
