@@ -529,6 +529,25 @@ fn malformed(detail: &str) -> Error {
     Error::corrupt("segment block", detail.to_owned())
 }
 
+/// An entry's shared prefix length, key suffix and value.
+type Parsed<'a> = (usize, &'a [u8], Option<&'a [u8]>);
+
+/// docs/spec/storage/lsm.yaml, Format
+#[inline]
+fn parse<'a>(cursor: &mut value::Lax<'a>) -> Result<Parsed<'a>, Error> {
+    let parsed = (|| {
+        let shared = cursor.usize()?;
+        let suffix = cursor.usize()?;
+        let suffix = cursor.take(suffix)?;
+        let value = match cursor.usize()? {
+            0 => None,
+            present => Some(cursor.take(present - 1)?),
+        };
+        Some((shared, suffix, value))
+    })();
+    parsed.ok_or_else(|| malformed("entry overruns the block"))
+}
+
 /// docs/spec/storage/lsm.yaml, Format
 fn footer_fields(footer: &[u8; FOOTER]) -> Option<(u64, u32, [u8; NONCE], [u8; TAG])> {
     let (table_at, rest) = footer.split_first_chunk::<8>()?;
@@ -713,26 +732,15 @@ impl<'a> View<'a> {
     pub(crate) fn entry(self, at: usize) -> Result<(Entry<'a>, usize), Error> {
         // docs/spec/storage/lsm.yaml, Format
         let mut cursor = value::Lax::new(self.entries().get(at..).unwrap_or_default());
-        let parsed = (|| {
-            let shared = cursor.usize()?;
-            let suffix = cursor.usize()?;
-            let key = cursor.take(suffix)?;
-            let value = match cursor.usize()? {
-                0 => None,
-                present => {
-                    let from = at + cursor.at();
-                    cursor.take(present - 1)?;
-                    Some(from..at + cursor.at())
-                }
-            };
-            Some(Entry {
-                shared,
-                suffix: key,
-                value,
-            })
-        })();
-        let entry = parsed.ok_or_else(|| malformed("entry overruns the block"))?;
-        Ok((entry, at + cursor.at()))
+        let (shared, suffix, value) = parse(&mut cursor)?;
+        let end = at + cursor.at();
+        let value = value.map(|value| end - value.len()..end);
+        let entry = Entry {
+            shared,
+            suffix,
+            value,
+        };
+        Ok((entry, end))
     }
 
     /// docs/spec/storage/lsm.yaml, Format
@@ -772,18 +780,7 @@ impl<'a> View<'a> {
         // docs/spec/storage/lsm.yaml, Point
         let (mut matched, mut previous) = (0, 0);
         while cursor.at() < run.len() {
-            let parsed = (|| {
-                let shared = cursor.usize()?;
-                let suffix = cursor.usize()?;
-                let suffix = cursor.take(suffix)?;
-                let value = match cursor.usize()? {
-                    0 => None,
-                    present => Some(cursor.take(present - 1)?),
-                };
-                Some((shared, suffix, value))
-            })();
-            let (shared, suffix, value) =
-                parsed.ok_or_else(|| malformed("entry overruns the block"))?;
+            let (shared, suffix, value) = parse(&mut cursor)?;
             if shared > previous {
                 return Err(malformed("a prefix longer than the key before it"));
             }
