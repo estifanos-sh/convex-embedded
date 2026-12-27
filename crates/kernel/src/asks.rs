@@ -114,7 +114,7 @@ impl Open {
                     }
                     .map(|queued| {
                         self.schedule.cleared();
-                        let rereads = self.watches.reread(None);
+                        let rereads = self.watches.cleared();
                         self.tally.reread(rereads);
                         self.restart();
                         turn.out.cleared(queued);

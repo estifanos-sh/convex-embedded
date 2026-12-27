@@ -51,7 +51,9 @@ impl Open {
         );
         for withheld in left {
             match withheld {
-                Withheld::Publish { watch, .. } => self.watches.unshown(watch),
+                Withheld::Publish { watch, .. } => self
+                    .watches
+                    .unlocked(watch, (turn.out, &mut turn.budget.broken, &mut self.sealer)),
                 Withheld::Settle { call, answer } => turn.out.delivered(call, answer),
             }
         }
