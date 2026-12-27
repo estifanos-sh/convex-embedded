@@ -2183,7 +2183,7 @@ Projected:
     A record's room frame is the room's projection of its writes: its writes to rows whose room is
     that room, and to the audience row itself, their sealed fields as envelopes (Sealed), the plain
     fields its run wrote (Effects) with the values they write, an unset with none, never a field of
-    the row it only read, an inserted row's own cell with the row's image, and their field-log rows,
+    the row it only read, an inserted row's own cell with the row's image as its commit stored it, and their field-log rows,
     a count's row as the sum of its differences, which adds over the cell's standing reset
     (Floored),
     any other as a reset of its cell carrying the row's bytes, and nothing of another table or room.

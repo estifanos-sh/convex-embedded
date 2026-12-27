@@ -3246,6 +3246,23 @@ impl Rooms {
                 if at != by.by && (self.lock(at) != Lock::Open || self.lock(by.by) != Lock::Open) {
                     continue;
                 }
+                let content = |device: usize| {
+                    let row = self.listed(device, block)?;
+                    Some((row.get("content").cloned(), row.get("table").cloned()))
+                };
+                if let (Some(theirs), Some(own)) = (content(at), content(by.by))
+                    && lists
+                    && self.shows(at, made.page)
+                    && theirs != own
+                {
+                    self.failed.push((
+                        "local",
+                        format!(
+                            "device {at} shows the content {theirs:?} of a block device {} made by {} holding {own:?} out of the deployment's reach",
+                            by.by, by.call,
+                        ),
+                    ));
+                }
                 if self.shows(at, made.page) && self.listed(at, block).is_some() != lists {
                     // A device no link can reach, its host's endpoint closed, is one defect; a
                     // frame lost between two that can link is another.

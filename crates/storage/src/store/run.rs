@@ -1627,7 +1627,8 @@ impl Txn<'_> {
                 }
             }
         }
-        if let (Some((mutation, written)), Some((project, _))) = (queued, project) {
+        if let (Some((mutation, mut written)), Some((project, _))) = (queued, project) {
+            self.run_born(&run.doc_writes, &mut written)?;
             project(&crate::room::Event::stood(self, &stood), &mutation, written)?;
         }
         Ok(RunFinished {
@@ -1639,6 +1640,41 @@ impl Txn<'_> {
             changed_tables,
             maintenance: 0,
         })
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected
+    #[inline(never)]
+    fn run_born(
+        &self,
+        writes: &[DocWrite<'_>],
+        written: &mut crate::types::Writes,
+    ) -> Result<(), StorageError> {
+        for write in writes.iter().filter(|write| write.insert) {
+            let runtime = self.store().runtime(&write.table)?;
+            if runtime.merged.is_empty() {
+                continue;
+            }
+            let Value::Object(mut row) = Value::decode(&write.data).map_err(crate::data::unread)?
+            else {
+                continue;
+            };
+            let mut set = Object::new();
+            for field in &runtime.merged {
+                // docs/spec/fields/sealed.yaml, Unindexed
+                if let Some(value) = row.remove(field).filter(|value| !veiled(Some(value))) {
+                    set.insert(field.as_ref(), value);
+                }
+            }
+            if !set.is_empty() {
+                written.0.push(crate::types::Patched {
+                    table: write.table.clone(),
+                    row_id: write.id.clone(),
+                    set: Value::Object(set),
+                    unset: Vec::new(),
+                });
+            }
+        }
+        Ok(())
     }
 
     #[inline(never)]

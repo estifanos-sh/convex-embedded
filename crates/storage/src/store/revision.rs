@@ -251,7 +251,7 @@ impl Written {
             let (table, row) = image.row();
             let wrote = match wrote {
                 crate::room::Wrote::Deleted => Wrote::Deleted,
-                crate::room::Wrote::Inserted => Wrote::Made(image.plain()),
+                crate::room::Wrote::Inserted(_) => Wrote::Made(image.plain()),
                 crate::room::Wrote::Patched { set, unset } => Wrote::Set {
                     set: set.clone(),
                     unset: unset.to_vec(),

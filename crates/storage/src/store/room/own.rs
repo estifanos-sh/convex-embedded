@@ -41,7 +41,12 @@ impl Push {
         self.after_images.iter().filter_map(move |image| {
             let wrote = match image {
                 Image::Deleted { .. } => Wrote::Deleted,
-                Image::Value { .. } if inserted.contains(&image.row()) => Wrote::Inserted,
+                Image::Value { .. } if inserted.contains(&image.row()) => {
+                    Wrote::Inserted(match patched.get(&image.row()).map(|born| &born.set) {
+                        Some(Value::Object(born)) => Some(born),
+                        _ => None,
+                    })
+                }
                 Image::Value { .. } => match patched.get(&image.row())? {
                     Patched {
                         set: Value::Object(set),
@@ -60,7 +65,8 @@ impl Push {
 #[derive(Clone, Copy, Debug)]
 pub enum Wrote<'a> {
     Deleted,
-    Inserted,
+    /// docs/spec/sync/peers.yaml, Projected
+    Inserted(Option<&'a Object>),
     Patched {
         set: &'a Object,
         unset: &'a [String],
@@ -116,10 +122,13 @@ impl Named {
             }
             let plain;
             let (set, unset) = match (image, wrote) {
-                (Image::Value { creation_time, .. }, Wrote::Inserted) => {
+                (Image::Value { creation_time, .. }, Wrote::Inserted(born)) => {
                     plain = image.plain();
                     // docs/spec/sync/peers.yaml, Placed
                     let mut placed = plain.clone();
+                    for (field, value) in born.into_iter().flat_map(Object::iter) {
+                        placed.insert(field, value.clone());
+                    }
                     placed.insert("_creationTime", Value::Float64(*creation_time));
                     let mut insert = Self::reset(table, row_id, "", false);
                     insert.value = Some(Value::Object(placed));
@@ -127,7 +136,7 @@ impl Named {
                     (&plain, &[][..])
                 }
                 (_, Wrote::Patched { set, unset }) => (set, unset),
-                (_, Wrote::Deleted | Wrote::Inserted) => {
+                (_, Wrote::Deleted | Wrote::Inserted(_)) => {
                     writes.push(Self::reset(table, row_id, "", false));
                     continue;
                 }

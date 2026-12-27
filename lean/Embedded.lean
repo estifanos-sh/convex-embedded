@@ -41,6 +41,7 @@ import Embedded.Lazy
 import Embedded.Cut
 import Embedded.Approve
 import Embedded.RichBorn
+import Embedded.Imaged
 import Embedded.Paired
 import Embedded.Binding
 import Embedded.Made
