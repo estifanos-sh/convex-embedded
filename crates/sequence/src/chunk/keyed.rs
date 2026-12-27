@@ -492,7 +492,7 @@ pub fn name(path: &[String]) -> Vec<u8> {
     out.finish()
 }
 
-fn named(path: &[String], value: Option<&Value>) -> Arc<[u8]> {
+pub(crate) fn named(path: &[String], value: Option<&Value>) -> Arc<[u8]> {
     let (set, member) = measured(path, value);
     let mut out: Arc<[u8]> = std::iter::repeat_n(0, set + member).collect();
     if let Some(room) = Arc::get_mut(&mut out) {

@@ -6,19 +6,19 @@ use std::rc::Rc;
 
 use value::{Reader, Value, Writer as Bytes};
 
-use crate::chunk::fold::correct::correct;
 use crate::chunk::fold::kept::Residue;
 use crate::chunk::fold::{Content, assign, kind_at};
+use crate::chunk::key::{Author, Minter, Who};
 use crate::chunk::op::Row;
-use crate::fold::{Counter, Field, Finish, Finished, Housed, Part, Ran, Recorded, Settled, Stop};
-use crate::windows::streamed;
+use crate::fold::{
+    By, Counter, Field, Finish, Finished, Housed, Part, Ran, Recorded, Seek, Settled, Stop,
+};
 use crate::{
     Address, Applied, Bound, Doc, DocId, Docs, Edited, Error, Fold, Found, Judged, Kind, Rank,
     Refused,
 };
 
 const CORRECT: u8 = 8;
-const WINDOWS: u8 = 11;
 const ASSIGN: u8 = 13;
 const WRITE: u8 = 14;
 const RENDER: u8 = 15;
@@ -141,8 +141,7 @@ fn answered(input: &[u8]) -> Result<Vec<u8>, Error> {
     let mut out = Bytes::new();
     out.byte(ANSWERED);
     match verb {
-        CORRECT => correct(&kind(&mut reader)?, &mut reader, &mut out)?,
-        WINDOWS => windows(&mut reader, &mut out)?,
+        CORRECT => corrected(&mut reader, &mut out)?,
         WRITE => write(&mut reader, &mut out)?,
         RENDER => render(&mut reader, &mut out)?,
         ASSIGN => {
@@ -152,18 +151,6 @@ fn answered(input: &[u8]) -> Result<Vec<u8>, Error> {
         _ => return Err(unknown()),
     }
     Ok(out.finish())
-}
-
-fn windows(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
-    let (base, written) = (reader.str()?, reader.str()?);
-    let cuts = streamed(&|| Box::new(base.chars()), &written).0;
-    out.count(cuts.len());
-    for cut in cuts {
-        for at in [cut.from, cut.to, cut.at, cut.len] {
-            out.u32(u32::try_from(at).map_err(|_| unknown())?);
-        }
-    }
-    Ok(())
 }
 
 fn kind(reader: &mut Reader<'_>) -> Result<Kind, Error> {
@@ -589,26 +576,102 @@ impl Answer<'_> {
 }
 
 /// docs/spec/fields/kinds.yaml, Unwritten
-fn render(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
-    let (kind, named, floor) = field(reader)?;
-    let mut handed = Handed::read(&kind, reader)?;
-    let field = Field {
-        kind: &kind,
+fn unwritten<'f>(kind: &'f Kind, floor: u32, named: Option<&'f str>) -> Field<'f> {
+    Field {
+        kind,
         bound: Bound {
             bytes: 0,
             chars: 0,
             runs: Bound::RUNS,
         },
         floor,
-        named: named.as_deref(),
+        named,
         bytes: 0,
         items: Housed::Owned,
         parts: Vec::new(),
-    };
-    match Fold::new(field, &mut handed).render() {
+    }
+}
+
+/// docs/spec/fields/kinds.yaml, Unwritten
+fn render(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
+    let (kind, named, floor) = field(reader)?;
+    let mut handed = Handed::read(&kind, reader)?;
+    match Fold::new(unwritten(&kind, floor, named.as_deref()), &mut handed).render() {
         Ok(value) => {
             out.byte(FOLDED);
             value.write(out);
+            Ok(())
+        }
+        Err(stop) => stopped(stop, out),
+    }
+}
+
+/// docs/spec/fields/kinds.yaml, Diff; docs/spec/fields/merge.yaml, Born
+fn corrected(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
+    let kind = kind(reader)?;
+    let floor = reader.u32()?;
+    let minter = if reader.bool()? {
+        Minter::Deployment
+    } else {
+        Minter::Device
+    };
+    let who = if reader.bool()? {
+        Who::Named(reader.u32()?)
+    } else {
+        Who::Index(reader.u32()?)
+    };
+    let tie = reader.u64()?;
+    let mut counter =
+        i64::try_from(reader.u64()?).map_err(|_| Error::mismatch("a counter past its range"))?;
+    let born = reader.bool()?;
+    let mode = reader.byte()?;
+    let address = if mode == 2 {
+        let count = reader.count()?;
+        let mut spelled = Vec::with_capacity(count.min(64));
+        for _ in 0..count {
+            spelled.push(reader.str()?);
+        }
+        spelled
+    } else {
+        Vec::new()
+    };
+    let written = Value::read(reader)?;
+    let mut shown = Vec::new();
+    if mode == 1 {
+        for _ in 0..reader.count()? {
+            shown.push(Value::read(reader)?);
+        }
+    }
+    let seek = match mode {
+        0 => Seek::Whole(&written),
+        1 => Seek::Windowed {
+            written: &written,
+            shown: &shown,
+        },
+        2 => Seek::Born {
+            address,
+            written: &written,
+        },
+        _ => return Err(unknown()),
+    };
+    let mut handed = Handed::read(&kind, reader)?;
+    let field = unwritten(&kind, floor, None);
+    let by = By {
+        author: Author::new(who, minter),
+        tie,
+        born,
+    };
+    match Fold::new(field, &mut handed).correct(seek, by, &mut counter) {
+        Ok(edited) => {
+            out.byte(FOLDED);
+            out.u64(
+                u64::try_from(counter).map_err(|_| Error::mismatch("a counter past its range"))?,
+            );
+            out.count(edited.len());
+            for each in edited {
+                spelled(out, &each.address);
+                out.bytes(&Row { ops: each.ops }.frame(Row::OWN, tie)?);
+            }
             Ok(())
         }
         Err(stop) => stopped(stop, out),

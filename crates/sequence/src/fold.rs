@@ -25,6 +25,11 @@ use crate::error::Error;
 use crate::schema::Kind;
 
 pub use crate::chunk::fold::{Bound, Edited};
+#[cfg(feature = "component")]
+pub(crate) use window::{By, Seek};
+
+#[cfg(feature = "component")]
+mod window;
 
 /// docs/spec/fields/log.yaml, Bounded
 #[derive(Clone, Copy, Debug)]
@@ -182,6 +187,15 @@ impl Wanted {
                 }
                 Ok(None)
             }
+        }
+    }
+
+    /// docs/spec/principles.yaml, Cost
+    #[cfg(feature = "component")]
+    fn marked(&self) -> usize {
+        match self {
+            Self::Docs(docs) => docs.len(),
+            Self::Unnamed => usize::MAX,
         }
     }
 

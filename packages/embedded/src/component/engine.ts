@@ -19,7 +19,6 @@ import type { Typed } from "../../../../docs/spec/principles.yaml";
 
 const VERB = {
   correct: 8,
-  windows: 11,
   assign: 13,
   write: 14,
 } as const;
@@ -48,14 +47,6 @@ export const writeKind = (out: Bytes, kind: Kind): void => {
     writeKind(out, field);
   }
 };
-
-/** {@link Diff} */
-export interface Window {
-  readonly from: number;
-  readonly to: number;
-  readonly at: number;
-  readonly len: number;
-}
 
 export class Engine {
   static #module: WebAssembly.Module | undefined;
@@ -90,23 +81,9 @@ export class Engine {
     return Engine.#stateless("write", write);
   }
 
-  /** {@link Listed} */
+  /** {@link Diff} */
   static correct(this: void, write: (out: Bytes) => void): Reader {
     return Engine.#stateless("correct", write);
-  }
-
-  /** {@link Diff} */
-  static windows(this: void, base: string, written: string): Window[] {
-    const reader = Engine.#stateless("windows", (out) => {
-      out.str(base);
-      out.str(written);
-    });
-    return Array.from({ length: reader.count() }, () => ({
-      from: reader.u32(),
-      to: reader.u32(),
-      at: reader.u32(),
-      len: reader.u32(),
-    }));
   }
 
   /** {@link Assigned} */
@@ -117,10 +94,7 @@ export class Engine {
     }).value();
   }
 
-  static #stateless(
-    verb: "correct" | "write" | "windows" | "assign",
-    write: (out: Bytes) => void,
-  ): Reader {
+  static #stateless(verb: "correct" | "write" | "assign", write: (out: Bytes) => void): Reader {
     const engine = Engine.#kept ?? new Engine();
     Engine.#kept = undefined;
     const answered = engine.call(verb, write);

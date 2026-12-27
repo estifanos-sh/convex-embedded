@@ -52,13 +52,13 @@ type Doc = (typeof DOCS)[number];
 const JUDGE = { none: 0, bytes: 1, held: 2 } as const;
 const REFUSED = [undefined, "held", "over"] as const;
 const ITEMS = { held: 1, unheld: 2 } as const;
-const TAGS = { chunk: 4, ids: 5, slots: 6, values: 7 } as const;
+export const TAGS = { chunk: 4, ids: 5, slots: 6, values: 7 } as const;
 const HOLDING = [undefined, undefined, undefined, undefined, ...DOCS] as const;
 const SHELVES = { text: undefined, keyed: 2, marks: 3, list: 1, tree: 1 } as const;
 const ROUTER = 0;
 const OUTCOME = { folded: 0, unlent: 1, unnamed: 2 } as const;
 
-interface Handed {
+export interface Handed {
   readonly address: Address;
   readonly tag: number;
   readonly number: Inc | undefined;
@@ -175,7 +175,7 @@ class Loan {
     const key = `${holding} ${number}`;
     if (this.#lent.has(key)) return;
     try {
-      this.#lent.set(key, { holding, number, bytes: this.#read(holding, number) });
+      this.#lent.set(key, { holding, number, bytes: this.read(holding, number) });
     } catch (error) {
       this.#unheld ??= { error };
     }
@@ -199,7 +199,7 @@ class Loan {
     }));
   }
 
-  #read(holding: Doc, number: Inc): Uint8Array {
+  read(holding: Doc, number: Inc): Uint8Array {
     const payload = holding === "values" ? "slots" : holding;
     const stored = this.reader.stored?.(number, payload);
     if (stored !== undefined) return stored;
@@ -357,7 +357,7 @@ export class Draft {
     });
     for (const loan of loans) loan.whole();
     const placed = [...call.parts, ...call.beside];
-    const state = Draft.#state(placed);
+    const state = Draft.state(placed);
     const absent: Handed[] = [];
     for (;;) {
       const handed = [
@@ -400,7 +400,7 @@ export class Draft {
   }
 
   /** {@link Cost} */
-  static #state(this: void, placed: readonly Placed[]): Handed[] {
+  static state(this: void, placed: readonly Placed[]): Handed[] {
     const out: Handed[] = [];
     const housings = new Set<string>();
     for (const { draft, address } of placed) {
@@ -464,7 +464,12 @@ export class Draft {
         out.bytes(Bytes.encode((inner) => writeOps(inner, ops, new Names(1, 1))));
       }
     }
-    out.bool(true);
+    Draft.hand(out, handed, true);
+  }
+
+  /** {@link Cost} */
+  static hand(this: void, out: Bytes, handed: readonly Handed[], mapped: boolean): void {
+    out.bool(mapped);
     out.count(handed.length);
     for (const { address, tag, number, bytes } of handed) {
       writeAddress(out, address);
@@ -473,6 +478,16 @@ export class Draft {
       out.bool(bytes !== undefined);
       if (bytes !== undefined) out.bytes(bytes);
     }
+  }
+
+  /** {@link Cost} */
+  document(tag: number, number: Inc | undefined): Uint8Array | undefined {
+    if (tag === ROUTER) return Bytes.encode((out) => this.router.write(out));
+    if (tag === SHELVES[this.content]) return this.#shelves();
+    const holding = HOLDING[tag];
+    return holding === undefined || number === undefined
+      ? undefined
+      : new Loan(this.reader).read(holding, number);
   }
 
   static #outcome(call: Call, loans: readonly Loan[], reader: Reader): Outcome {

@@ -16,8 +16,7 @@ import { type El, type Inc, OWN, type Run } from "../../sequence/chunk/key";
 import { Author } from "../../sequence/chunk/author";
 import { KeyMap } from "../../sequence/chunk/map";
 import { KeyMaps } from "../../sequence/chunk/keymaps";
-import { Marks, type Shown } from "../../sequence/chunk/marks";
-import type { Op } from "../../sequence/chunk/op";
+import { type Op, Row as Ops } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
 import { Router } from "../../sequence/chunk/router";
 import { Transport } from "../../server/transport";
@@ -25,25 +24,22 @@ import { type Span, Text } from "../../sequence/chunk/text";
 import { textSeg } from "../../sequence/chunk/seg";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Kind, emptyValue, fieldKind, unnamedValue } from "../../sequence/schema";
-import { Values, equalValues, valueField } from "../../sequence/values";
+import { valueField } from "../../sequence/values";
 import { Writer } from "../../sequence/writer";
 import type { Kept, Moved } from "./applied";
 import { Asks, type Asked } from "./asks";
 import { Authors } from "./authors";
-import { Correction, type Lent, type Sought, type Take } from "./correction";
-import { Draft, type Folded, type Write } from "./draft";
+import { Draft, type Folded, type Handed, TAGS, type Write } from "./draft";
 import { BOUND, Container, type Payload } from "./container";
 import { Dictionary } from "./dictionary";
 import type { Id } from "../server";
-import { Engine } from "../engine";
+import { Engine, writeKind } from "../engine";
 import { Part } from "./part";
 import { Parts } from "./parts";
 import { type Nested, State } from "./state";
 import { type Fields, type Reads, housed, stored } from "./store";
 import { writerTie } from "./records";
-import { type Hunk, Runs } from "./runs";
 import { Snapshot } from "./snapshot";
-import { Subtrees } from "./subtrees";
 import { FIRST, digest, reseeded } from "./version";
 import type { Composed, Plain, Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Assigned, Born, Floor } from "../../../../../docs/spec/fields/merge.yaml";
@@ -61,6 +57,7 @@ import type {
   Reseeded,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Cost } from "../../../../../docs/spec/principles.yaml";
 
 /** {@link Indexed} */
 export const PENDING = 2 ** 30;
@@ -77,6 +74,36 @@ export interface Adoption {
   readonly value: Value;
   readonly edits: Edited[];
 }
+
+const ROUTER = 0;
+const MAP = 8;
+const NUMBERED = 4;
+const SEEK = { whole: 0, windowed: 1, born: 2 } as const;
+const OUTCOME = { folded: 0, unlent: 1, unnamed: 2 } as const;
+
+/** {@link Diff} {@link Intervals} */
+type Seek =
+  | { readonly kind: "whole"; readonly written: Value }
+  | { readonly kind: "windowed"; readonly written: Value; readonly shown: readonly Value[] }
+  | { readonly kind: "born"; readonly address: Address; readonly written: Value };
+
+/** {@link Born} */
+interface By {
+  readonly author: Author;
+  readonly tie: Tie;
+  readonly born: boolean;
+}
+
+/** {@link Cost} */
+interface Lacked {
+  readonly address: Address;
+  readonly tag: number;
+  readonly number: Inc | undefined;
+}
+
+type Corrected =
+  | { readonly kind: "folded"; readonly next: number; readonly edits: Edited[] }
+  | { readonly kind: "unlent"; readonly lacked: readonly Lacked[] };
 
 const PLACING: ReadonlySet<Op["kind"]> = new Set(["insert", "put", "nest", "move", "hang"]);
 
@@ -156,14 +183,6 @@ export interface First {
   readonly bodies: readonly Body[];
   readonly named: readonly Body[];
   readonly maps: readonly { readonly inc: Inc; readonly map: Uint8Array }[];
-}
-
-/** {@link Composed} */
-/** {@link Intervals} */
-interface Window {
-  readonly entries: readonly { readonly inc: Inc; readonly at: number }[];
-  readonly past: number;
-  readonly hunks: readonly Hunk[];
 }
 
 /** {@link Bounded} {@link Framed} */
@@ -306,20 +325,16 @@ export class Field {
     const { container, draft } = part;
     const kind = container.kind;
     const index = Math.max(this.control.adopted ?? 0, new Fold(kind).reserve(value));
-    const sought: Sought = {
-      address: part.address,
-      written: value,
-      base: Fold.empty(kind, this.control.floor),
-      takes: [{ kind: "whole", view: Fold.empty(kind, this.control.floor) }],
-    };
-    const edits = new Correction(
-      this.kind,
-      Author.device(index),
-      writerTie(Writer.deployment().hex),
-      true,
-      this.control.floor,
-    ).edits([sought], [], { next: 0 }, false);
-    const ops = edits.flatMap((edited) => edited.ops);
+    const tie = writerTie(Writer.deployment().hex);
+    const answer = this.#corrected(
+      { kind: "born", address: part.address, written: value },
+      { author: Author.device(index), tie, born: true },
+      0,
+      [],
+    );
+    if (answer.kind !== "folded")
+      throw new EmbeddedInvariantError("chunked: a born container's correction read documents");
+    const ops = answer.edits.flatMap((edited) => edited.ops);
     if (ops.length === 0) return;
     const outcome = Draft.write({
       kind: this.kind,
@@ -976,18 +991,130 @@ export class Field {
   }
 
   /** {@link Born} */
-  diff(
+  async diff(
     written: Value,
     author: Author,
     tie: Tie,
     counter: { next: number },
     kept = false,
-  ): Edited[] {
-    return new Correction(this.kind, author, tie, kept, this.control.floor).written(
-      this.#views,
-      written,
-      counter,
+  ): Promise<Edited[]> {
+    const seek = { kind: "whole", written } as const;
+    return await new Asks(this.#correcting(seek, { author, tie, born: kept }, counter)).answered();
+  }
+
+  /** {@link Diff} {@link Born} */
+  #seek(out: Bytes, seek: Seek, by: By, counter: number): void {
+    writeKind(out, this.kind);
+    out.u32(this.control.floor ?? 0);
+    out.bool(by.author.minter === "deployment");
+    const who = by.author.who;
+    out.bool(typeof who !== "number");
+    out.u32(typeof who === "number" ? who : who.named);
+    out.u64((BigInt(by.tie.hi) << 32n) | BigInt(by.tie.lo));
+    out.u64(BigInt(counter));
+    out.bool(by.born);
+    out.byte(SEEK[seek.kind]);
+    if (seek.kind === "born") {
+      out.count(seek.address.length);
+      for (const key of seek.address) out.str(key);
+    }
+    out.value(seek.written);
+    if (seek.kind !== "windowed") return;
+    out.count(seek.shown.length);
+    for (const each of seek.shown) out.value(each);
+  }
+
+  /** {@link Diff} {@link Cost} */
+  #corrected(seek: Seek, by: By, counter: number, handed: readonly Handed[]): Corrected {
+    const reader = Engine.correct((out) => {
+      this.#seek(out, seek, by, counter);
+      Draft.hand(out, handed, false);
+    });
+    const outcome = reader.byte();
+    if (outcome === OUTCOME.unnamed) throw Container.UNNAMED();
+    if (outcome === OUTCOME.unlent)
+      return {
+        kind: "unlent",
+        lacked: Array.from({ length: reader.count() }, () => {
+          const address = Array.from({ length: reader.count() }, () => reader.str());
+          const tag = reader.byte();
+          return { address, tag, number: tag < NUMBERED ? undefined : reader.u32() };
+        }),
+      };
+    const next = Number(reader.u64());
+    const edits = Array.from({ length: reader.count() }, () => {
+      const address = Array.from({ length: reader.count() }, () => reader.str());
+      return { address, ops: [...Ops.decode(reader.bytes(), Ops.OWN, by.tie).ops] };
+    });
+    return { kind: "folded", next, edits };
+  }
+
+  /** {@link Diff} {@link Cost} */
+  *#correcting(seek: Seek, by: By, counter: { next: number }): Asked<Edited[]> {
+    const handed = this.#stated(
+      new Fold(this.kind).addresses.map((address) => this.#part(address)),
     );
+    for (;;) {
+      const answer = this.#corrected(seek, by, counter.next, handed);
+      if (answer.kind === "folded") {
+        counter.next = answer.next;
+        return answer.edits;
+      }
+      for (const { address, tag, number } of answer.lacked)
+        if (tag === MAP && number !== undefined) yield* this.#mapping(this.#part(address), number);
+      handed.push(...(yield* this.#loading(() => this.#answered(answer.lacked))));
+    }
+  }
+
+  /** {@link Diff} {@link Cost} */
+  #stated(parts: readonly Part[]): Handed[] {
+    const out = Draft.state(parts);
+    for (const { address, container, draft } of parts)
+      for (const { inc } of draft.router.entries)
+        if (container.holds(inc, "chunk") && container.reader.stored(inc, "chunk") === undefined)
+          out.push({
+            address,
+            tag: TAGS.chunk,
+            number: inc,
+            bytes: draft.document(TAGS.chunk, inc),
+          });
+    return out;
+  }
+
+  /** {@link Cost} */
+  #answered(lacked: readonly Lacked[]): Handed[] {
+    let unheld: { readonly error: unknown } | undefined;
+    const mapped = new Set<Part>();
+    const out = lacked.flatMap((each) => {
+      try {
+        return this.#lent(each, mapped);
+      } catch (error) {
+        unheld ??= { error };
+        return [];
+      }
+    });
+    if (unheld !== undefined) throw unheld.error;
+    return out;
+  }
+
+  /** {@link Cost} */
+  #lent({ address, tag, number }: Lacked, mapped: Set<Part>): Handed[] {
+    const part = this.#part(address);
+    const { draft } = part;
+    if (tag === ROUTER) return this.#stated([part]);
+    if (tag !== MAP) return [{ address, tag, number, bytes: draft.document(tag, number) }];
+    const unmapped = draft.maps.all.some((each) => each.inc === number)
+      ? []
+      : [{ address, tag, number, bytes: undefined }];
+    if (mapped.has(part)) return unmapped;
+    mapped.add(part);
+    const maps = draft.maps.all.map((map) => ({
+      address,
+      tag,
+      number: map.inc,
+      bytes: Bytes.encode((out) => map.write(out)),
+    }));
+    return [...maps, ...unmapped];
   }
 
   /** {@link Raw} */
@@ -1009,7 +1136,7 @@ export class Field {
     const authors = new Authors(this.field);
     for (let again = 0; ; again++) {
       const writer = authors.adopt(this.control.version, held, again);
-      const edits = this.#taken(value, own, writer.tie);
+      const edits = yield* this.#taken(value, own, writer.tie);
       if (edits === undefined) return undefined;
       if (!(yield* this.#loading(() => this.#collides(edits, own, writer.tie))))
         return { writer, edits };
@@ -1017,10 +1144,11 @@ export class Field {
   }
 
   /** {@link Raw} {@link Born} */
-  #taken(value: Value, own: number, tie: Tie): Edited[] | undefined {
+  *#taken(value: Value, own: number, tie: Tie): Asked<Edited[] | undefined> {
     const first = this.#first !== undefined && this.#chain.length === 0;
     try {
-      return this.diff(value, Author.device(own), tie, { next: 0 }, first);
+      const by = { author: Author.device(own), tie, born: first };
+      return yield* this.#correcting({ kind: "whole", written: value }, by, { next: 0 });
     } catch (error) {
       if (error instanceof EmbeddedInvalidArgumentError) return undefined;
       throw error;
@@ -1412,261 +1540,29 @@ export class Field {
     const composed = this.#composed;
     const stale = composed && (this.#adopted || this.#raw);
     if (stale) await this.all();
-    const correction = new Correction(this.kind, author, tie, false, this.control.floor);
-    const sought: Sought[] = [];
-    const lent: Lent[] = [];
+    const shown: Value[] = [];
     for (const address of new Fold(this.kind).addresses) {
       const part = this.#part(address);
-      const kind = part.container.kind;
-      const empty = emptyValue(kind) ?? null;
+      const empty = emptyValue(part.container.kind) ?? null;
       const row = address.length === 0 ? value : (Fold.reached(value, address) ?? empty);
-      const now = address.length === 0 ? written : (Fold.reached(written, address) ?? empty);
-      const [each, shown] = await this.#sought(part, row, now, composed, stale);
-      sought.push(each);
-      if (!composed) continue;
-      const lends = (views: Views): Lent[] =>
-        correction.lent(views, kind, address, each.written, shown);
-      const wanted: Address[] = [];
-      lends({
-        view: (at) => {
-          wanted.push(at);
-          return Fold.empty(declared(this.kind, at), this.control.floor);
-        },
-      });
-      await new Asks(this.#opening(wanted)).answered();
-      lent.push(...(await this.#loaded(() => lends(this.#views))));
+      shown.push(await this.#shown(part, row, composed, stale));
     }
-    return correction.edits(sought, lent, counter, composed);
-  }
-
-  *#opening(addresses: readonly Address[]): Asked<void> {
-    yield* this.#ahead(new Set(addresses.map(named)));
-    for (const address of addresses) yield* this.#filling(this.#part(address));
+    const seek = { kind: "windowed", written, shown } as const;
+    const by = { author, tie, born: false };
+    return await new Asks(this.#correcting(seek, by, counter)).answered();
   }
 
   /** {@link Diff} */
-  async #sought(
-    part: Part,
-    row: Value,
-    now: Value,
-    composed: boolean,
-    stale: boolean,
-  ): Promise<[Sought, shown: Value]> {
-    const container = part.container;
-    const kind = container.kind;
-    const address = part.address;
+  async #shown(part: Part, row: Value, composed: boolean, stale: boolean): Promise<Value> {
+    const { kind, content } = part.container;
     const old =
-      stale || this.#adopted || (composed && container.content === "keyed")
+      stale || this.#adopted || (composed && content === "keyed")
         ? await this.#loaded(() =>
-            new Fold(kind).value(part.view, composed ? [address, this.#views] : undefined),
+            new Fold(kind).value(part.view, composed ? [part.address, this.#views] : undefined),
           )
         : await new Asks(this.#replaced(part, row, this.#touched)).answered();
     if (old === undefined) throw new EmbeddedInvariantError("chunked: a container unspliced");
-    const router = part.draft.router;
-    const maps = part.maps;
-    const base = { router, maps };
-    if (container.content === "keyed") {
-      const slots = new Keyeds(kind).held(old);
-      const view = { router, maps, chunks: [], ids: [], slots, values: [] };
-      return [{ address, written: now, base, takes: [{ kind: "whole", view }] }, old];
-    }
-    if (container.content === "tree") {
-      const subtrees = new Subtrees(old, now);
-      const nodes = await this.#loaded(() => subtrees.standing(part.draft));
-      const wanted = new Map<Inc, Payload>();
-      for (const node of nodes) wanted.set(incOf(node.key.run), "chunk");
-      await this.#read(part, wanted);
-      const chunks = [...wanted.keys()].map((inc) => part.draft.chunk(inc));
-      const takes = [{ kind: "stood", nodes, chunks } as const];
-      return [{ address, written: subtrees.written, base, takes }, old];
-    }
-    const listed = container.content === "list";
-    if (equalValues(old, now))
-      return [{ address, written: listed ? [] : null, base, takes: [] }, old];
-    const units = Field.#units(container.content, old, now);
-    const runs = new Runs(units.old, units.now, units.same);
-    const hunks =
-      Array.isArray(old) && Array.isArray(now)
-        ? runs.changed(old.map(Field.#keyOf), now.map(Field.#keyOf))
-        : typeof old === "string" && typeof now === "string"
-          ? Engine.windows(old, now).map((window) => ({
-              old: [window.from, window.to] as const,
-              now: [window.at, window.at + window.len] as const,
-            }))
-          : [runs.hull];
-    const windows: Window[] = [];
-    for (const hunk of hunks) {
-      const covering = this.#covering(part, Math.max(0, hunk.old[0] - 1), hunk.old[1] + 1);
-      const last = windows[windows.length - 1];
-      const first = covering.entries[0];
-      if (last !== undefined && first !== undefined && first.at <= (last.entries.at(-1)?.at ?? -1))
-        windows[windows.length - 1] = {
-          entries: [
-            ...last.entries,
-            ...covering.entries.filter(
-              (entry) => !last.entries.some((held) => held.inc === entry.inc),
-            ),
-          ],
-          past: covering.past,
-          hunks: [...last.hunks, hunk],
-        };
-      else windows.push({ entries: covering.entries, past: covering.past, hunks: [hunk] });
-    }
-    const wanted = new Map<Inc, Payload>();
-    for (const window of windows)
-      for (const entry of window.entries)
-        if (!container.holds(entry.inc, "chunk")) wanted.set(entry.inc, "chunk");
-    await this.#read(part, wanted);
-    const takes: Take[] = [];
-    for (const window of windows) {
-      const chunks = window.entries.map((entry) => part.draft.chunk(entry.inc));
-      const start = window.entries[0]?.at ?? window.past;
-      let end = window.past;
-      const last = window.entries[window.entries.length - 1];
-      if (last !== undefined) end = last.at + part.draft.chunk(last.inc).text.chars;
-      const [first] = window.hunks;
-      const final = window.hunks[window.hunks.length - 1];
-      if (first === undefined || final === undefined) continue;
-      const view = {
-        router,
-        maps,
-        chunks,
-        ids: [],
-        slots: [],
-        values: await this.#loaded(() => container.named(chunks)),
-      };
-      const from = start + first.now[0] - first.old[0];
-      const to = Math.min(units.now, end + final.now[1] - final.old[1]);
-      if (listed) takes.push({ kind: "items", view, from, to });
-      else
-        takes.push({
-          kind: "written",
-          view,
-          written: units.part(from, to),
-          cut:
-            typeof now === "string"
-              ? window.hunks.map((hunk) => ({
-                  from: hunk.old[0] - start,
-                  to: hunk.old[1] - start,
-                  at: hunk.now[0] - from,
-                  len: hunk.now[1] - hunk.now[0],
-                }))
-              : undefined,
-        });
-    }
-    return [
-      {
-        address,
-        written: listed ? Field.#sparse(old, now, takes, composed) : null,
-        base,
-        takes,
-      },
-      old,
-    ];
-  }
-
-  /** {@link Diff} {@link Composed} */
-  static #sparse(old: Value, now: Value, takes: readonly Take[], composed: boolean): Value {
-    if (!Array.isArray(old) || !Array.isArray(now)) return now;
-    const read = new Set<number>();
-    for (const take of takes)
-      if (take.kind === "items") for (let at = take.from; at < take.to; at++) read.add(at);
-    const held = new Map(composed ? old.map((each) => [valueField(each, "_id"), each]) : []);
-    return now.map((each, at) => {
-      if (read.has(at)) return each;
-      const was = held.get(valueField(each, "_id"));
-      return composed && (was === undefined || !equalValues(was, each)) ? each : null;
-    });
-  }
-
-  /** {@link Intervals} */
-  static #keyOf(this: void, value: Value): string {
-    const id = valueField(value, "_id");
-    return typeof id === "string" ? `$${id}` : Values.encode(value).join(",");
-  }
-
-  static #units(
-    content: string,
-    old: Value,
-    now: Value,
-  ): {
-    old: number;
-    now: number;
-    same: (at: number, to: number) => boolean;
-    part: (from: number, to: number) => Value;
-  } {
-    if (content === "list") {
-      if (!Array.isArray(old) || !Array.isArray(now))
-        throw new EmbeddedInvalidArgumentError("a list's value is an array");
-      return {
-        old: old.length,
-        now: now.length,
-        same: (at, to) => equalValues(old[at] ?? null, now[to] ?? null),
-        part: (from, to) => now.slice(from, to),
-      };
-    }
-    if (content === "text") {
-      if (typeof old !== "string" || typeof now !== "string")
-        throw new EmbeddedInvalidArgumentError("a text's value is a string");
-      const was = Array.from(old);
-      const is = Array.from(now);
-      return {
-        old: was.length,
-        now: is.length,
-        same: (at, to) => was[at] === is[to],
-        part: (from, to) => is.slice(from, to).join(""),
-      };
-    }
-    const [oldText, oldMarks] = Marks.written(old);
-    const [nowText, nowMarks] = Marks.written(now);
-    const was = Field.#styled(oldText, oldMarks);
-    const is = Field.#styled(nowText, nowMarks);
-    const chars = Array.from(nowText);
-    return {
-      old: was.length,
-      now: is.length,
-      same: (at, to) => was[at] === is[to],
-      part: (from, to) => ({
-        marks: nowMarks.flatMap((mark) => {
-          const lo = Math.max(mark.from, from);
-          const hi = Math.min(mark.to, to);
-          return lo < hi
-            ? [{ from: lo - from, key: mark.key, to: hi - from, value: mark.value }]
-            : [];
-        }),
-        text: chars.slice(from, to).join(""),
-      }),
-    };
-  }
-
-  static #styled(text: string, marks: readonly Shown[]): string[] {
-    const chars = Array.from(text);
-    const over: string[][] = chars.map(() => []);
-    for (const mark of marks) {
-      const spelled = `${mark.key}\u0000${Values.encode(mark.value).join(",")}`;
-      for (let at = mark.from; at < mark.to; at++) over[at]?.push(spelled);
-    }
-    return chars.map((char, at) => `${char}\u0001${(over[at] ?? []).sort().join("\u0001")}`);
-  }
-
-  #covering(
-    part: Part,
-    from: number,
-    to: number,
-  ): { entries: { inc: Inc; at: number }[]; past: number } {
-    let at = 0;
-    const entries: { inc: Inc; at: number }[] = [];
-    for (const entry of part.draft.router.entries) {
-      const chars = part.container.holds(entry.inc, "chunk")
-        ? part.draft.chunk(entry.inc).text.chars
-        : entry.chars;
-      const next = at + chars;
-      const covers = next > from && at < Math.max(to, from + 1);
-      const empty = chars === 0 && at >= from && at <= to;
-      if (covers || empty) entries.push({ inc: entry.inc, at });
-      at = next;
-    }
-    return { entries, past: at };
+    return old;
   }
 
   get adopting(): boolean {

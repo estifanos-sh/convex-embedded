@@ -551,7 +551,7 @@ export class System {
     await opened.all();
     const next = Tokens.apply(this.history.kind, await opened.render(), held.intent);
     if (next === undefined) return;
-    const minted = Field.spell(opened.diff(next, Author.device(own), tie, device.offs), own);
+    const minted = Field.spell(await opened.diff(next, Author.device(own), tie, device.offs), own);
     const ops = Addressed.decode(Addressed.encode(minted, tie), tie);
     await opened.write([{ edits: ops, own, judge: "bytes" }]);
   }
@@ -601,7 +601,10 @@ export class System {
       await opened.all();
       const view = await opened.render();
       const { next, intent } = this.#tokens.write(this.history.kind, view, pick, at);
-      const minted = Field.spell(opened.diff(next, Author.device(own), tie, device.offs), own);
+      const minted = Field.spell(
+        await opened.diff(next, Author.device(own), tie, device.offs),
+        own,
+      );
       const ops = Addressed.decode(Addressed.encode(minted, tie), tie);
       await opened.write([{ edits: ops, own, judge: "bytes" }]);
       return {
@@ -1129,7 +1132,10 @@ export class System {
           this.#say(`d${d + 1} #${held.counter} keyed again: refused, its parent gone`);
           continue;
         }
-        const minted = Field.spell(opened.diff(next, Author.device(own), tie, device.offs), own);
+        const minted = Field.spell(
+          await opened.diff(next, Author.device(own), tie, device.offs),
+          own,
+        );
         held.ops = Addressed.decode(Addressed.encode(minted, tie), tie);
         held.intent = model.ids(held.intent);
         held.pair = this.#pair(opened, !unstarted, version);

@@ -152,14 +152,14 @@ fn alike(item: &Item, each: &Value, identity: Identity) -> bool {
 }
 
 #[derive(Default)]
-pub(super) struct Lis {
+pub(crate) struct Lis {
     tails: Vec<usize>,
     back: Vec<Option<usize>>,
     out: Vec<usize>,
 }
 
 impl Lis {
-    pub(super) fn increasing(&mut self, seq: &[usize]) -> &[usize] {
+    pub(crate) fn increasing(&mut self, seq: &[usize]) -> &[usize] {
         let Self { tails, back, out } = self;
         tails.clear();
         back.clear();

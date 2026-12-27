@@ -116,13 +116,6 @@ const oracleBuild = async (): Promise<{ sweep: string; socket: string }> => {
   };
 };
 
-const walkerBuild = async (): Promise<string> => {
-  await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
-    cwd: workspace.package,
-  });
-  return cached("walker-build/walker.mjs");
-};
-
 /**
  * The whole-field oracle: the deployment's growth sweep (the quadratic gate on the deployment's
  * own code, bench/oracle/growth.ts), the device's real held state over --n histories from --seed
@@ -190,10 +183,10 @@ const oracleRace = async (prefix: string): Promise<void> => {
  * search, the hostile span, a mark's documents a check, typing's and the containers' documents a
  * check and a fold, the lists search, the trees' and the keyed values' searches and documents an
  * op, every kind's render and diff through its field's containers, a return by hand, the kinds
- * search in both ports, line for line (`bench/walker/chunk.ts`), and the keyed register of the Lean
- * oracle (`lean/Oracle/Register.lean`). Answers each red gate and each line the ports part on.
+ * search, and the keyed register of the Lean oracle (`lean/Oracle/Register.lean`). Answers each red
+ * gate.
  */
-const chunkParity = async (runner: string, prefix: string, say: string[]): Promise<string[]> => {
+const chunkParity = async (prefix: string, say: string[]): Promise<string[]> => {
   const harness = built("bench-merge");
   const red: string[] = [];
   const gates = [
@@ -206,34 +199,13 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
     ["keyedhostile"],
     ["kinds", "100"],
   ];
-  const parities = [["kinds", "30"]];
   const ran = gates.map((args) => workspace.job(harness, ["merge", "chunk", ...args]));
-  const ported = parities.map((args) => ({
-    rust: workspace.job(harness, ["merge", "chunk", ...args]),
-    typescript: workspace.job("node", [runner, "chunk", ...args]),
-  }));
   for (const [place, args] of gates.entries()) {
     const done = await ran[place];
     if (done === undefined) continue;
     writeFileSync(at(prefix, `chunk-${args.join("-")}.jsonl`), done.output);
     say.push(done.output.trim());
     if (done.code !== 0) red.push(`chunk ${args.join(" ")} exited ${done.code}`);
-  }
-  for (const [place, args] of parities.entries()) {
-    const both = ported[place];
-    if (both === undefined) continue;
-    const [rust, typescript] = await Promise.all([both.rust, both.typescript]);
-    const ours = rust.output.trim().split("\n");
-    const theirs = typescript.output.trim().split("\n");
-    for (let index = 0; index < Math.max(ours.length, theirs.length); index++) {
-      const [a, b] = [ours[index], theirs[index]];
-      if (
-        a === undefined ||
-        b === undefined ||
-        JSON.stringify(JSON.parse(a)) !== JSON.stringify(JSON.parse(b))
-      )
-        red.push(`chunk ${args.join(" ")} line ${index + 1}: rust ${a} typescript ${b}`);
-    }
   }
   // The drawn trace's first sequences are the oracle's `nested` ones: strips under a strip that
   // outranks them.
@@ -260,9 +232,8 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
  * engine's laws, and the outcome's ports against its Lean oracle. */
 const parityRace = async (prefix: string): Promise<string[]> => {
   await workspace.cargo("-p", "bench-merge", "--profile", "trace");
-  const runner = await walkerBuild();
   const chunked: string[] = [];
-  const chunk = await chunkParity(runner, prefix, chunked);
+  const chunk = await chunkParity(prefix, chunked);
   for (const line of chunked) console.log(line);
   return chunk;
 };

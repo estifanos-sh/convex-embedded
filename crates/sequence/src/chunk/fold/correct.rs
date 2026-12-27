@@ -2,19 +2,19 @@
 
 use std::cell::Cell;
 
-use value::{Reader, Refusal, Value, Writer as Bytes};
+use value::Value;
 
 use super::{Edited, Inner, View, Views, identity, joined, kind_at, ops_of, text_diff};
 use crate::chunk::Chosen;
 use crate::chunk::bits::Bits;
-use crate::chunk::codec::{Chunk, Names, read_spans};
+use crate::chunk::codec::Chunk;
 use crate::chunk::items::{Ids, Item, ItemId};
-use crate::chunk::key::{Author, Inc, Minter, Tie, Who};
+use crate::chunk::key::{Author, Inc, Tie};
 use crate::chunk::keyed::Slots;
 use crate::chunk::list;
 use crate::chunk::map::Maps;
 use crate::chunk::mint::Hand;
-use crate::chunk::op::{Op, Row};
+use crate::chunk::op::Op;
 use crate::chunk::router::Router;
 use crate::chunk::text::Span;
 use crate::chunk::tree::{self, Standings, Under};
@@ -23,46 +23,17 @@ use crate::error::Error;
 use crate::schema::Kind;
 use crate::windows::Window;
 
-const WHOLE: u8 = 0;
-const ITEMS: u8 = 1;
-const WRITTEN: u8 = 2;
-const STOOD: u8 = 3;
-
-struct Base {
-    router: Router,
-    maps: Maps,
+pub(crate) struct Base {
+    pub(crate) router: Router,
+    pub(crate) maps: Maps,
 }
 
-impl Base {
-    fn read(reader: &mut Reader<'_>) -> Result<Self, Error> {
-        let router = Reader::whole(reader.slice()?, Router::read)?;
-        let maps = Maps::read(reader)?;
-        Ok(Self { router, maps })
-    }
-}
-
-pub(super) struct Documents {
-    pub(super) chunks: Vec<Chunk>,
-    pub(super) ids: Vec<Ids>,
-    pub(super) slots: Vec<Slots>,
-    pub(super) values: Vec<Values>,
-}
-
-impl Documents {
-    pub(super) fn read(reader: &mut Reader<'_>, listed: bool) -> Result<Self, Error> {
-        let mut chunk: fn(&[u8], u32) -> Result<Chunk, Refusal> = if listed {
-            Chunk::decode_list
-        } else {
-            Chunk::decode
-        };
-        let chunks = numbered(reader, &mut chunk)?;
-        Ok(Self {
-            chunks,
-            ids: numbered(reader, &mut Ids::decode)?,
-            slots: numbered(reader, &mut Slots::decode)?,
-            values: numbered(reader, &mut Values::decode)?,
-        })
-    }
+#[derive(Default)]
+pub(crate) struct Documents {
+    pub(crate) chunks: Vec<Chunk>,
+    pub(crate) ids: Vec<Ids>,
+    pub(crate) slots: Vec<Slots>,
+    pub(crate) values: Vec<Values>,
 }
 
 struct Lent<'a> {
@@ -96,22 +67,10 @@ impl<'a> Lent<'a> {
     }
 }
 
-type Decode<T> = dyn FnMut(&[u8], u32) -> Result<T, Refusal>;
-
-fn numbered<T>(reader: &mut Reader<'_>, decode: &mut Decode<T>) -> Result<Vec<T>, Error> {
-    let count = reader.count()?;
-    let mut out = Vec::with_capacity(count.min(1024));
-    for _ in 0..count {
-        let number = reader.u32()?;
-        out.push(decode(reader.slice()?, number)?);
-    }
-    Ok(out)
-}
-
-struct Node {
-    key: Span,
-    item: Item,
-    parent: Option<ItemId>,
+pub(crate) struct Node {
+    pub(crate) key: Span,
+    pub(crate) item: Item,
+    pub(crate) parent: Option<ItemId>,
 }
 
 /// docs/spec/fields/kinds.yaml, Diff
@@ -191,61 +150,31 @@ impl<'a> Standings<'a> for Reduced<'a> {
     }
 }
 
-enum Take {
+pub(crate) enum Take {
     Whole(Documents),
     Items(Documents, usize, usize),
     Written(Documents, Value, Option<Vec<Window>>),
     Stood(Vec<Node>),
 }
 
-struct Part {
-    address: Vec<String>,
-    written: Value,
-    base: Option<Base>,
-    takes: Vec<Take>,
-}
-
-fn address(reader: &mut Reader<'_>) -> Result<Vec<String>, Error> {
-    let count = reader.count()?;
-    let mut out = Vec::with_capacity(count.min(16));
-    for _ in 0..count {
-        out.push(reader.str()?);
-    }
-    Ok(out)
-}
-
-fn listed(kind: &Kind, address: &[String]) -> Result<bool, Error> {
-    Ok(matches!(
-        kind_at(kind, address)?,
-        Kind::List(_) | Kind::Tree(_)
-    ))
-}
-
-fn id(text: &str) -> Result<ItemId, Error> {
-    ItemId::decode(text).ok_or_else(|| Error::mismatch("a standing node's id"))
-}
-
-fn place(reader: &mut Reader<'_>) -> Result<usize, Error> {
-    usize::try_from(reader.u32()?).map_err(|_| Error::mismatch("a place past the engine"))
+pub(crate) struct Part {
+    pub(crate) address: Vec<String>,
+    pub(crate) written: Value,
+    pub(crate) base: Option<Base>,
+    pub(crate) takes: Vec<Take>,
 }
 
 /// docs/spec/fields/kinds.yaml, Values
-fn stood(reader: &mut Reader<'_>) -> Result<Take, Error> {
-    let chunks = numbered(reader, &mut Chunk::decode_list)?;
+pub(crate) fn standing(
+    chunks: &[Chunk],
+    vertices: Vec<(Span, ItemId, Value, Option<ItemId>)>,
+) -> Result<Take, Error> {
     let chunks: Vec<&Chunk> = chunks.iter().collect();
     let entries: Chosen<ItemId, _> = list::forward(&chunks, 0)
         .map(|(_, item)| (item.id, &item.keyed))
         .collect();
-    let keys = read_spans(reader, &mut Names::indexed())?;
-    let mut nodes = Vec::with_capacity(keys.len());
-    for key in keys {
-        let held = id(&reader.str()?)?;
-        let value = Value::read(reader)?;
-        let parent = if reader.bool()? {
-            Some(id(&reader.str()?)?)
-        } else {
-            None
-        };
+    let mut nodes = Vec::with_capacity(vertices.len());
+    for (key, held, value, parent) in vertices {
         let mut item = Item::new(held, value);
         item.keyed.clone_from(
             entries
@@ -258,38 +187,6 @@ fn stood(reader: &mut Reader<'_>) -> Result<Take, Error> {
     Ok(Take::Stood(nodes))
 }
 
-fn take(reader: &mut Reader<'_>, listed: bool) -> Result<Take, Error> {
-    let tag = reader.byte()?;
-    if tag == STOOD {
-        return stood(reader);
-    }
-    let documents = Documents::read(reader, listed)?;
-    Ok(match tag {
-        WHOLE => Take::Whole(documents),
-        ITEMS => Take::Items(documents, place(reader)?, place(reader)?),
-        WRITTEN => {
-            let written = Value::read(reader)?;
-            let cut = if reader.bool()? {
-                let count = reader.count()?;
-                let mut windows = Vec::with_capacity(count.min(1024));
-                for _ in 0..count {
-                    windows.push(Window {
-                        from: place(reader)?,
-                        to: place(reader)?,
-                        at: place(reader)?,
-                        len: place(reader)?,
-                    });
-                }
-                Some(windows)
-            } else {
-                None
-            };
-            Take::Written(documents, written, cut)
-        }
-        _ => return Err(Error::mismatch("a take the engine does not know")),
-    })
-}
-
 fn array(written: &Value) -> Result<&[Value], Error> {
     match written {
         Value::Array(items) => Ok(items),
@@ -297,57 +194,17 @@ fn array(written: &Value) -> Result<&[Value], Error> {
     }
 }
 
-/// docs/spec/fields/kinds.yaml, Composed
-pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
-    let born = reader.bool()?;
-    let nested = reader.bool()?;
-    let minter = if reader.bool()? {
-        Minter::Deployment
-    } else {
-        Minter::Device
-    };
-    let who = if reader.bool()? {
-        Who::Named(reader.u32()?)
-    } else {
-        Who::Index(reader.u32()?)
-    };
-    let author = (Author::new(who, minter), reader.u64()?);
-    let mut counter =
-        i64::try_from(reader.u64()?).map_err(|_| Error::mismatch("a counter past its range"))?;
-    let floor = reader.u32()?;
-    let count = reader.count()?;
-    let mut parts = Vec::with_capacity(count.min(1024));
-    for _ in 0..count {
-        let address = address(reader)?;
-        let written = Value::read(reader)?;
-        let listed = listed(kind, &address)?;
-        let count = reader.count()?;
-        let base = (count > 0).then(|| Base::read(reader)).transpose()?;
-        let takes = (0..count)
-            .map(|_| take(reader, listed))
-            .collect::<Result<_, _>>()?;
-        parts.push(Part {
-            address,
-            written,
-            base,
-            takes,
-        });
-    }
-    let count = reader.count()?;
-    let mut views = Vec::with_capacity(count.min(1024));
-    for _ in 0..count {
-        let address = address(reader)?;
-        let held = reader
-            .bool()?
-            .then(|| {
-                Ok::<_, Error>((
-                    Base::read(reader)?,
-                    Documents::read(reader, listed(kind, &address)?)?,
-                ))
-            })
-            .transpose()?;
-        views.push((address, held));
-    }
+/// docs/spec/fields/kinds.yaml, Diff, Composed
+pub(crate) type Viewed = (Vec<String>, Option<(Base, Documents)>);
+
+/// docs/spec/fields/kinds.yaml, Diff, Composed
+pub(crate) fn edits(
+    kind: &Kind,
+    parts: &[Part],
+    views: &[Viewed],
+    (author, counter, born): ((Author, Tie), &mut i64, bool),
+    (nested, floor): (bool, Inc),
+) -> Result<Vec<Edited>, Error> {
     let lent: Vec<_> = views
         .iter()
         .map(|(address, held)| {
@@ -370,25 +227,10 @@ pub(crate) fn correct(kind: &Kind, reader: &mut Reader<'_>, out: &mut Bytes) -> 
         }
     }
     let mut edited = Vec::new();
-    for part in &parts {
-        part.edit(
-            kind,
-            (author, &mut counter, born),
-            nested,
-            &views,
-            &mut edited,
-        )?;
+    for part in parts {
+        part.edit(kind, (author, counter, born), nested, &views, &mut edited)?;
     }
-    out.u64(u64::try_from(counter).map_err(|_| Error::mismatch("a counter past its range"))?);
-    out.count(edited.len());
-    for each in edited {
-        out.count(each.address.len());
-        for segment in &each.address {
-            out.str(segment);
-        }
-        out.bytes(&Row { ops: each.ops }.frame(Row::OWN, author.1)?);
-    }
-    Ok(())
+    Ok(edited)
 }
 
 /// docs/spec/principles.yaml, Cost

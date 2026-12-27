@@ -1184,7 +1184,7 @@ fn lodge(at: &mut Value, path: &[String], value: Value, shown: bool) -> Result<(
     lodge(child, rest, value, shown)
 }
 
-fn reached<'a>(written: &'a Value, path: &[String]) -> Option<&'a Value> {
+pub(crate) fn reached<'a>(written: &'a Value, path: &[String]) -> Option<&'a Value> {
     path.iter().try_fold(written, |at, key| at.get(key))
 }
 

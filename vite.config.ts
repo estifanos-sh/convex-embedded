@@ -111,11 +111,6 @@ export default defineConfig({
         },
       },
       {
-        // The walker counts the engine's work by wrapping prototype methods it keeps and restores.
-        files: ["packages/embedded/bench/walker/**"],
-        rules: { "typescript/unbound-method": "off" },
-      },
-      {
         // TypeScript holds unused names in the package's project (`noUnusedLocals`,
         // `noUnusedParameters`), and counts the `{@link}` that cites a spec rule as a use of its
         // import, which this rule does not (oxc-project/oxc#24996).

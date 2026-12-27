@@ -2292,7 +2292,7 @@ export class Replay {
     const pair = viewed.stored
       ? { control: opened.control.version }
       : { seed: digest(viewed.seed) };
-    const minted = Field.spell(opened.diff(value, Author.device(own), tie, this.#offs), own);
+    const minted = Field.spell(await opened.diff(value, Author.device(own), tie, this.#offs), own);
     const ops: Edited[] = Addressed.decode(Addressed.encode(minted, tie), tie);
     await this.#store.read(this.#store.now, async () => {
       await opened.write([{ edits: ops, own, judge: "bytes" }]);

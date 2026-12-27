@@ -52,9 +52,9 @@ Embedded for the first time runs slower until Convex next restarts its process. 
 that: the release audit, on cloud previews, can time a fresh install's first calls beside a later
 deploy's.
 
-The merge engine has two ports, `crates/sequence` and `packages/embedded/src/sequence`, held to one
-output; the TypeScript half of every parity row is `walker.ts` (`walker/chunk*.ts`, `fold.ts`,
-`named.ts`, `layouts.ts`). The native build's profile training is `pgo.ts`.
+The merge engine is `crates/sequence`; what `packages/embedded/src/sequence` still ports of it is
+deleted as the component's calls move to the Rust verbs. The native build's profile training is
+`pgo.ts`.
 
 The bench application (`linear/convex`, `linear/local`) is what the core's rows and the deployment's
 socket run; `tools/generate.ts` generates its `_embedded/`.

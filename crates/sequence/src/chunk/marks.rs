@@ -159,15 +159,15 @@ pub fn written(value: &Value) -> Result<(&str, &[Value]), Error> {
 
 /// docs/spec/fields/kinds.yaml, Diff
 #[derive(Clone, Copy)]
-struct Mark<'a> {
-    from: usize,
-    key: &'a str,
-    to: usize,
-    value: &'a Value,
+pub(crate) struct Mark<'a> {
+    pub(crate) from: usize,
+    pub(crate) key: &'a str,
+    pub(crate) to: usize,
+    pub(crate) value: &'a Value,
 }
 
 impl<'a> Mark<'a> {
-    fn read(mark: &'a Value, chars: usize) -> Result<Self, Error> {
+    pub(crate) fn read(mark: &'a Value, chars: usize) -> Result<Self, Error> {
         let (Some(Value::String(key)), Some(value)) = (mark.get("key"), mark.get("value")) else {
             return Err(unshaped("a mark is { from, to, key, value }"));
         };
