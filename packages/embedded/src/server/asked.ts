@@ -1,5 +1,6 @@
 import { v, type Infer } from "convex/values";
 
+import { Value } from "../client/value";
 import { compare } from "../lib/compare";
 import { record } from "../lib/record";
 import { Returned } from "../lib/returned";
@@ -35,7 +36,8 @@ export class Asked {
 
   document(storageId: string, document: unknown): void {
     const file = this.#file(storageId);
-    if (document !== null) file.documents.push(document);
+    /** {@link Rows} */
+    if (document !== null) file.documents.push(Value.clone(document));
   }
 
   absorb(files: readonly File[]): void {
