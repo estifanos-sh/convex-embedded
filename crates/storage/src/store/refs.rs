@@ -278,7 +278,7 @@ impl Txn<'_> {
     fn refs_carded(&self, places: [String; 2], rows: &mut Vec<RowKey>) -> Result<(), StorageError> {
         let now_ms = self.store().clock.lock().reading.now_ms();
         let places = places.into_iter().map(|place| (place, None)).collect();
-        let mut batch = self.rev_carded(places, &std::collections::BTreeSet::new(), now_ms)?;
+        let mut batch = self.rev_carded(places, &std::collections::BTreeMap::new(), now_ms)?;
         let written = batch.doc_writes.iter().map(|write| &write.id);
         rows.extend(
             (written.chain(batch.deletes.iter().map(|delete| &delete.id))).map(|id| RowKey {
