@@ -15,23 +15,17 @@ Staged:
 Seated:
   rule: >-
     On the deployment the record's handler, and every nested call it makes, runs as a Convex
-    subtransaction of the push (fields/log.yaml, Hold): each reads and writes the run's rows as
-    Convex shares them between a mutation and its subtransactions, and a throw drops its own
-    writes. A plain field is the transaction's. A collaborative field's value in the run is the
-    run's, never patched into the row by the handler: each Convex function holds it in its own
-    memory, so a nested call carries in its arguments the values its caller wrote that it may read,
-    and its answer carries back those it and its own calls wrote, which the caller seats. A call
-    also carries how far its caller has counted and, for a device's record, its counter, clock and
-    seed and the files and revision checkpoints its frame made (Framed), the deployment never
-    holding a write it denied; its answer names the rows, schedules, upload URLs and checkpoints it
-    and its own calls wrote, and each sealed field they wrote with the envelope it is left holding or none, so
-    the record is judged by what its transaction leaves, never by a value a later write cleared or a row it
-    deleted (fields/sealed.yaml, Audience). A call past a function's bytes by its own arguments is
-    refused to its caller, as Convex refuses it; one past them with what it carries, or an answer
-    past them, refuses the record, each `EMBEDDED_INADMISSIBLE` `limitExceeded`
-    (runtime/limits/transactions.yaml, Carried). A run whose transaction refuses
-    to seat a value it wrote starts no later nested call and answers nothing: each fails as the seat
-    did.
+    subtransaction of the push (fields/log.yaml, Hold): each reads and writes the run's rows, their
+    collaborative fields included, as Convex shares them between a mutation and its
+    subtransactions, and a throw drops its own writes. A call carries how far its caller has
+    counted and, for a device's record, its counter, time and seed and the files and revision
+    checkpoints its frame made (Framed), the deployment never holding a write it denied; its answer
+    names the rows, schedules, upload URLs and checkpoints it and its own calls wrote, with what
+    they wrote to collaborative fields and the audience checks they left (fields/sealed.yaml,
+    Rooted), by which the caller's run is judged. A call past a function's bytes by its own
+    arguments is refused to its caller, as Convex refuses it; one past them with what it carries,
+    or an answer past them, refuses the record, each `EMBEDDED_INADMISSIBLE` `limitExceeded`
+    (runtime/limits/transactions.yaml, Carried).
   from: [Staged, principles.Convex, principles.Cost, principles.NoLoss]
 
 Framed:

@@ -10,29 +10,29 @@ Transport:
     query's own validator (queries/watches.yaml, Arguments) and runs the handler itself, in its own
     transaction (Reduced). A device of
     another wire never reads a read's refusal as its query's, for the contract's answer holds it
-    first (sync/contracts.yaml, Said). A query the run calls runs through its transport (Nested),
-    as any run of a replicated mutation (mutations/replay.yaml, Transport)
-    goes through its module's generated internal transport (`_embedded/transport/<module>`), the
-    same handler, whose call holds the run's transport under `embeddedTransport` and the function's
-    own arguments apart under `args`. Either way the handler cannot tell its run from a call:
-    `ctx.meta.getFunctionMetadata()` answers the function's own name and visibility, and the run
-    answers the rows and reads it captured, or its refusal: a read as the text of its result (Text), a mutation's run each list of its answer in pages of at most Convex's 8,192
-    items an array (sync/push.yaml, Sent), so no count of rows a run reads fails its call untyped
-    where plain Convex answers the call.
+    first (sync/contracts.yaml, Said). A query the run calls runs as Nested says. A run of a
+    replicated mutation (mutations/replay.yaml, Transport) goes through its module's generated
+    internal transport (`_embedded/transport/<module>`), the same handler, whose call holds the
+    run's transport under `embeddedTransport` and the function's own arguments apart under `args`.
+    Either way the handler cannot tell its run from a call: `ctx.meta.getFunctionMetadata()` answers
+    the function's own name and visibility, and the run answers the rows and reads it captured, or
+    its refusal: a read as the text of its result (Text), a mutation's run each list of its answer
+    in pages of at most Convex's 8,192 items an array (sync/push.yaml, Sent), so no count of rows a
+    run reads fails its call untyped where plain Convex answers the call.
   from: [sync/contracts.Said, principles.Convex]
 
 Nested:
   rule: >-
-    A replicated query any caller runs is Convex's own `runQuery` of it, save where its caller
-    watches its reads (sync/peers.yaml, Superseded): that call runs through its transport, Convex's
-    `runQuery` of an internal query in its caller's transaction, which runs the handler as any call
-    does, its `transactionLimits` and a stale snapshot Convex's own, and answers the text of its
-    value and the cells its run read (Text), or throws them with its throw, which reaches its caller
-    as Convex spells it. Its arguments cross as Convex's JSON within Convex's argument limit and are
-    held to its validator (runtime/client.yaml, Validated), and its value is held to Convex's return
-    limit by its own Convex size, to its array length and nesting, and to its `returns`,
-    `undefined` as `null`. A value or arguments past a bound are refused `EMBEDDED_INADMISSIBLE`
-    `limitExceeded`.
+    A replicated query any caller runs is Convex's own `runQuery` of it, save where a pushed
+    record's run calls it (runtime/globals.yaml, Drawn) or its caller watches its reads
+    (sync/peers.yaml, Superseded): that call runs through its transport, Convex's `runQuery` of an
+    internal query in its caller's transaction, which runs the handler as any call does, its
+    `transactionLimits` and a stale snapshot Convex's own, and answers the text of its value and the
+    cells its run read (Text), or throws them with its throw, which reaches its caller as Convex
+    spells it. Its arguments cross as Convex's JSON within Convex's argument limit and are held to
+    its validator (runtime/client.yaml, Validated), and its value is held to Convex's return limit
+    by its own Convex size, to its array length and nesting, and to its `returns`, `undefined` as
+    `null`. A value or arguments past a bound are refused `EMBEDDED_INADMISSIBLE` `limitExceeded`.
   from:
     [
       Transport,
@@ -240,27 +240,29 @@ Projected:
 Unreturned:
   rule: >-
     A device holds what its queries return, as a Convex client does. A row the run read or was
-    handed, a nested query's with the rest, is returned when the result holds, at any depth, an
-    object whose `_id` is the row's and that holds every key of the row, system fields included, at
-    the row's value, other keys allowed; a revision is returned the same way by its `revId` and what
-    the run was handed. No value or text is matched and no object's identity used: a projection, a
-    derived value, a redacted stub and a row with a key deleted are not returned, a row one of whose
-    fields the result does not hold is not whole, and neither is one holding a collaborative field
-    the run never read (fields/disclosure.yaml, Lazy, Returned), whatever value the result holds in
-    its place. The test runs once, on the deployment, over the top-level run's joined rows. Every
-    other row is withheld: the answer carries nothing of it, neither its table nor its id, no
-    change, fingerprint, member, body, lineage, manifest or file. Its result's part
+    handed is returned when the result holds, at any depth, an object whose `_id` is the row's and
+    that holds every key of the row, system fields included, at the row's value, other keys allowed;
+    a revision is returned the same way by its `revId` and what the run was handed. No value or text
+    is matched and no object's identity used: a projection, a derived value, a redacted stub and a
+    row with a key deleted are not returned, a row one of whose fields the result does not hold is
+    not whole, and neither is one holding a collaborative field the run never read
+    (fields/disclosure.yaml, Lazy, Returned), whatever value the result holds in its place. The test
+    runs once, on the deployment, over the top-level run's own rows. A nested call of an application
+    query hands back its value alone, Convex's one return having no room for more beside a value it
+    accepts, so it marks `scan` whatever it read, and neither a row nor a file it alone returned
+    replicates. Every other row is withheld: the answer carries nothing of it, neither its table nor
+    its id, no change, fingerprint, member, body, lineage, manifest or file. Its result's part
     carries one mark of how the run came by them (`withheld`): `scan` where a range, a page, a
     search or a revision `list`, `newest` or `scoped` handed the run one, or a `.unique()` threw
     over more than one, though its handler catches the throw, `unique` where a `.unique()` or a
     revision `get` found one alone, `both` where each did, and none otherwise. A row a query's own
-    `.filter` dropped was handed to no run and sets none. A row read by its id sets no mark, for the device's own run names that id
-    (queries/watches.yaml, Unreturned). So an answer tells its caller at most two bits about
-    withheld rows, whatever it asked, with no third mark, and a read names nothing of what a run
-    withheld. A range keyed by a value the caller chose is an existence test for that key, and a
-    `.unique()` one of existence and multiplicity: none, one or many. A change to withheld rows
-    reaches the device only where it flips a mark. The deployment keeps what the run read in
-    Convex's subscription of the read, which runs it again when such a row changes.
+    `.filter` dropped was handed to no run and sets none. A row read by its id sets no mark, for the
+    device's own run names that id (queries/watches.yaml, Unreturned). So an answer tells its caller
+    at most two bits about withheld rows, whatever it asked, with no third mark, and a read names
+    nothing of what a run withheld. A range keyed by a value the caller chose is an existence test
+    for that key, and a `.unique()` one of existence and multiplicity: none, one or many. A change
+    to withheld rows reaches the device only where it flips a mark. The deployment keeps what the
+    run read in Convex's subscription of the read, which runs it again when such a row changes.
   from: [Fingerprint, principles.Authorization, principles.Convex]
   source:
     - name: Convex sync protocol
