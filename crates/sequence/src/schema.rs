@@ -2,8 +2,6 @@
 
 use value::{Object, Value};
 
-use crate::op::Step;
-
 #[derive(Clone, Debug)]
 pub enum Kind {
     Text,
@@ -16,9 +14,6 @@ pub enum Kind {
     Cell,
     Value,
 }
-
-/// docs/spec/fields/log.yaml, Removed
-static PRESENCE: Kind = Kind::Cell;
 
 impl Kind {
     #[must_use]
@@ -85,20 +80,5 @@ impl Kind {
     #[must_use]
     pub const fn plain(&self) -> bool {
         matches!(self, Self::List(item) if matches!(**item, Self::Value))
-    }
-
-    #[must_use]
-    pub fn at<'a>(&'a self, path: &[Step]) -> Option<&'a Self> {
-        if Step::present(path) {
-            return Some(&PRESENCE);
-        }
-        let mut kind = self;
-        for step in path {
-            kind = match step {
-                Step::Key(key) => kind.field(key)?,
-                Step::Item(_) => kind.item()?,
-            };
-        }
-        Some(kind)
     }
 }
