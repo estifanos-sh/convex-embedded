@@ -54,19 +54,19 @@ export class CoreCalls implements CallSurface {
   }
 
   entered(listener: (key: string) => void): () => void {
-    return this.host.entered(listener);
+    return this.host.enters.on(listener);
   }
 
   faulted(listener: (span: string, failure: Failure) => void): () => void {
-    return this.host.faulted(listener);
+    return this.host.faults.on(listener);
   }
 
   spanned(listener: (span: Span) => void): () => void {
-    return this.host.spanned(listener);
+    return this.host.spans.on(listener);
   }
 
   logged(listener: (provider: number | undefined, logged: Logged) => void): () => void {
-    return this.host.logged(listener);
+    return this.host.logs.on(listener);
   }
 
   ended(listener: (error: Error) => void): () => void {

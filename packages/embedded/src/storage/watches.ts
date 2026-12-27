@@ -33,7 +33,7 @@ export class CoreWatches implements WatchSurface {
   }
 
   leased(listener: (held: readonly string[], released: readonly string[]) => void): () => void {
-    return this.host.leased(listener);
+    return this.host.leases.on(listener);
   }
 
   async commit(change: WatchChange): Promise<number> {

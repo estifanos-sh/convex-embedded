@@ -44,25 +44,34 @@ import type {
   Watch,
 } from "../../../../docs/spec/runtime/calls.yaml";
 import type { NativeEndpoints, PeersFrame } from "./peer";
+import { Listeners } from "../lib/listeners";
 
 /** {@link Sourced} */
 export class Host {
   private options: RemoteStartOptions | undefined;
   private readonly watched = new Map<number, WatchHandler>();
-  private readonly enters = new Set<(key: string) => void>();
-  private readonly holders = new Set<(provider: number | undefined) => void>();
-  private readonly leases = new Set<
-    (held: readonly string[], released: readonly string[]) => void
-  >();
+  /** {@link Moved} */
+  readonly enters = new Listeners<[key: string]>();
+  /** {@link Providers} */
+  readonly holders = new Listeners<[provider: number | undefined]>();
+  /** {@link Urls} */
+  readonly leases = new Listeners<[held: readonly string[], released: readonly string[]]>();
   private readonly attends = new Set<(client: string) => void>();
   private readonly unattended: string[] = [];
-  private readonly deposals = new Set<(error: Error) => void>();
-  private readonly faults = new Set<(span: string, failure: Failure) => void>();
-  private readonly spans = new Set<(span: Span) => void>();
-  private readonly logs = new Set<(provider: number | undefined, logged: Logged) => void>();
-  private readonly reports = new Set<(status: Status) => void>();
-  private readonly turns = new Set<(tick: RemoteTick) => void>();
-  private readonly migrations = new Set<(phase: string, records: number) => void>();
+  /** {@link Deposed} */
+  readonly deposals = new Listeners<[error: Error]>();
+  /** {@link Trace} */
+  readonly faults = new Listeners<[span: string, failure: Failure]>();
+  /** docs/spec/sync/status.yaml, Emitted */
+  readonly spans = new Listeners<[span: Span]>();
+  /** {@link Performed} */
+  readonly logs = new Listeners<[provider: number | undefined, logged: Logged]>();
+  /** {@link Phase} */
+  readonly reports = new Listeners<[status: Status]>();
+  /** {@link Ticks} */
+  readonly turns = new Listeners<[tick: RemoteTick]>();
+  /** {@link Migrated} */
+  readonly migrations = new Listeners<[phase: string, records: number]>();
   /** {@link Sourced} */
   private readonly sources = new Map<number, AuthSource | undefined>();
   private watches = 0;
@@ -129,16 +138,6 @@ export class Host {
     return delivering === undefined ? undefined : Promise.all(delivering).then(() => undefined);
   }
 
-  /** {@link Urls} */
-  leased(listener: (held: readonly string[], released: readonly string[]) => void): () => void {
-    this.leases.add(listener);
-    return () => this.leases.delete(listener);
-  }
-
-  lease(held: readonly string[], released: readonly string[]): void {
-    for (const listener of this.leases) listener(held, released);
-  }
-
   /** {@link Ended} */
   ended(listener: (error: Error) => void): () => void {
     if (this.failure !== undefined) {
@@ -161,16 +160,6 @@ export class Host {
     for (const handler of watched) handler.end(error);
   }
 
-  entered(listener: (key: string) => void): () => void {
-    this.enters.add(listener);
-    return () => this.enters.delete(listener);
-  }
-
-  held(listener: (provider: number | undefined) => void): () => void {
-    this.holders.add(listener);
-    return () => this.holders.delete(listener);
-  }
-
   attended(listener: (client: string) => void): () => void {
     this.attends.add(listener);
     for (const client of this.unattended.splice(0)) listener(client);
@@ -180,86 +169,6 @@ export class Host {
   attend(client: string): void {
     if (this.attends.size === 0) this.unattended.push(client);
     for (const listener of this.attends) listener(client);
-  }
-
-  deposed(listener: (error: Error) => void): () => void {
-    this.deposals.add(listener);
-    return () => this.deposals.delete(listener);
-  }
-
-  /** {@link Deposed} */
-  depose(error: Error): void {
-    for (const listener of this.deposals) listener(error);
-  }
-
-  faulted(listener: (span: string, failure: Failure) => void): () => void {
-    this.faults.add(listener);
-    return () => this.faults.delete(listener);
-  }
-
-  /** {@link Trace} */
-  fault(span: string, failure: Failure): void {
-    for (const listener of this.faults) listener(span, failure);
-  }
-
-  spanned(listener: (span: Span) => void): () => void {
-    this.spans.add(listener);
-    return () => this.spans.delete(listener);
-  }
-
-  /** docs/spec/sync/status.yaml, Emitted */
-  span(span: Span): void {
-    for (const listener of this.spans) listener(span);
-  }
-
-  logged(listener: (provider: number | undefined, logged: Logged) => void): () => void {
-    this.logs.add(listener);
-    return () => this.logs.delete(listener);
-  }
-
-  /** {@link Performed} */
-  log(provider: number | undefined, logged: Logged): void {
-    for (const listener of this.logs) listener(provider, logged);
-  }
-
-  reported(listener: (status: Status) => void): () => void {
-    this.reports.add(listener);
-    return () => this.reports.delete(listener);
-  }
-
-  turned(listener: (tick: RemoteTick) => void): () => void {
-    this.turns.add(listener);
-    return () => this.turns.delete(listener);
-  }
-
-  migrated(listener: (phase: string, records: number) => void): () => void {
-    this.migrations.add(listener);
-    return () => this.migrations.delete(listener);
-  }
-
-  /** {@link Phase} */
-  report(status: Status): void {
-    for (const listener of this.reports) listener(status);
-  }
-
-  /** {@link Ticks} */
-  turn(tick: RemoteTick): void {
-    for (const listener of this.turns) listener(tick);
-  }
-
-  /** {@link Migrated} */
-  migrate(phase: string, records: number): void {
-    for (const listener of this.migrations) listener(phase, records);
-  }
-
-  /** {@link Moved} */
-  enter(key: string): void {
-    for (const enter of this.enters) enter(key);
-  }
-
-  /** {@link Providers} */
-  hold(provider: number | undefined): void {
-    for (const listener of this.holders) listener(provider);
   }
 
   /** {@link Providers} */

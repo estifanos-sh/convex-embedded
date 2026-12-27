@@ -52,6 +52,6 @@ export class CoreScope implements ScopeSurface {
   }
 
   deposed(listener: (error: Error) => void): () => void {
-    return this.host.deposed(listener);
+    return this.host.deposals.on(listener);
   }
 }

@@ -18,7 +18,7 @@ export class CoreFunctions implements FunctionsSurface {
   }
 
   migrated(listener: (phase: string, records: number) => void): () => void {
-    return this.host.migrated(listener);
+    return this.host.migrations.on(listener);
   }
 
   async read(): Promise<unknown[]> {

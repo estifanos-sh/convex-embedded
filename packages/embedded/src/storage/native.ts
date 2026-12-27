@@ -120,7 +120,7 @@ export class NativeStore implements StorePort {
       retire: (provider) => installs.retire(provider),
       show: (provider, visible) => installs.show(provider, visible),
       applied: (provider, landed) => installs.applied(provider, landed),
-      held: (listener) => host.held(listener),
+      held: (listener) => host.holders.on(listener),
     };
     this.doc = {
       counts: async () => (await reads.one({ kind: "counts" }, "counts")).counts,
@@ -180,8 +180,8 @@ export class NativeStore implements StorePort {
           this.stopRemote();
         }
       },
-      reported: (listener) => this.host.reported(listener),
-      turned: (listener) => this.host.turned(listener),
+      reported: (listener) => this.host.reports.on(listener),
+      turned: (listener) => this.host.turns.on(listener),
       network: async (online) => remote.network(online),
     };
     this.watch = watches;

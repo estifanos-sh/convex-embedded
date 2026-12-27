@@ -379,31 +379,31 @@ export class Performer {
         this.host.change(effect.provider, effect.reported);
         return;
       case "moved":
-        this.host.enter(effect.key);
+        this.host.enters.tell(effect.key);
         return;
       case "holder":
-        this.host.hold(effect.provider);
+        this.host.holders.tell(effect.provider);
         return;
       case "attend":
         this.host.attend(effect.client);
         return;
       case "deposed":
-        this.host.depose(embeddedFailure(effect.failure));
+        this.host.deposals.tell(embeddedFailure(effect.failure));
         return;
       case "trace":
-        this.host.fault(effect.span, effect.failure);
+        this.host.faults.tell(effect.span, effect.failure);
         return;
       case "span":
-        this.host.span(effect.span);
+        this.host.spans.tell(effect.span);
         return;
       case "log":
-        this.host.log(effect.provider, effect.logged);
+        this.host.logs.tell(effect.provider, effect.logged);
         return;
       case "tick":
-        this.host.turn(decodeTick(effect.tick));
+        this.host.turns.tell(decodeTick(effect.tick));
         return;
       case "status":
-        this.host.report(effect.status);
+        this.host.reports.tell(effect.status);
         return;
       case "publish": {
         transition.defer(hand);
@@ -418,18 +418,18 @@ export class Performer {
         return;
       }
       case "urls": {
-        this.host.lease(effect.held, []);
+        this.host.leases.tell(effect.held, []);
         const { released } = effect;
         if (released.length === 0) return;
-        if (this.delivering === undefined) this.host.lease([], released);
-        else void this.delivering.then(() => this.host.lease([], released));
+        if (this.delivering === undefined) this.host.leases.tell([], released);
+        else void this.delivering.then(() => this.host.leases.tell([], released));
         return;
       }
       case "migrated":
-        this.host.migrate(effect.phase, effect.records);
+        this.host.migrations.tell(effect.phase, effect.records);
         return;
       case "terminal":
-        this.host.fault("replication.ended", effect.failure);
+        this.host.faults.tell("replication.ended", effect.failure);
         return;
       case "keyed":
         this.host.device.write(effect.key);
