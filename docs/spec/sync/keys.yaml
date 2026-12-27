@@ -1266,7 +1266,8 @@ Attributed:
     The deployment admits an entry only when it attributes it to the caller through what it
     authenticates, the caller's user and the members its own index holds joined: an entry of an
     account's log, whose user is the caller, whose signer is a member that log holds joined at its
-    place, the entries before it in the call already written, and which carries no anchor; an
+    place, the entries before it in the call already written, of a kind that may make it as a
+    verifier holds it (sync/seal.yaml, Verifier), and which carries no anchor; an
     entry of an audience, whose caller is a member, or for an `Invited` the user of the account it
     names, whose signer is a device one of the caller's
     account logs holds joined, and whose anchor names that account's log within its length, the

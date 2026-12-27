@@ -6,7 +6,7 @@ import { EmbeddedError, hostedError, removedRefused, senderRefused, unsuited } f
 import { Reader } from "../lib/reader";
 import { Suite, SUITES } from "../lib/suite";
 import type { Decision } from "./carrier";
-import { Joined } from "./joined";
+import { Joined, type Role } from "./joined";
 import { Standings } from "./standings";
 import { Named, type Seat } from "./named";
 import { Filings } from "./filings";
@@ -204,6 +204,7 @@ type Head = Doc<"keyrings">;
 /** {@link Paged} */
 type Known = {
   members: Map<string, boolean>;
+  roles: Map<string, Role | undefined>;
   signers: Map<string, Head | undefined>;
   anchors: Map<string, boolean>;
   fresh: Set<string>;
@@ -352,14 +353,14 @@ export class Keyrings {
       (audience
         ? (await named.seat(Hex.encode(first.entry.body.op.member.key))) ===
           Keyrings.#seated(first.entry.body.op.member)
-        : await this.#added(head._id, first.entry.body.op.member.key))
+        : (await this.#added(head._id, first.entry.body.op.member.key)) !== undefined)
     )
       return { root: head.root, head: head.head, length: head.length };
     // {@link Approved}
     if (
       first?.entry.body.op.op === "approved" &&
       !audience &&
-      (await this.#added(head._id, first.entry.body.op.member))
+      (await this.#added(head._id, first.entry.body.op.member)) !== undefined
     )
       return { root: head.root, head: head.head, length: head.length };
     if (run !== undefined && run.count > (run.sealers ?? 0)) await this.#void(ctx, head._id);
@@ -373,6 +374,7 @@ export class Keyrings {
     let rooted: Entry | undefined;
     const known: Known = {
       members: new Map(),
+      roles: new Map(),
       signers: new Map(),
       anchors: new Map(),
       fresh: new Set(),
@@ -438,6 +440,17 @@ export class Keyrings {
           : await this.#signs(head, call.principal, entry.body.signer, known, joined);
       if (signs === undefined)
         throw refused(`an entry of keyring ${head.root} signed by no member the caller signs as`);
+      if (!audience && op.op !== "root") {
+        const role = await this.#role(head, Hex.encode(entry.body.signer), known, joined);
+        const removed =
+          op.op === "remove"
+            ? await this.#role(head, Hex.encode(op.member.key), known, joined)
+            : undefined;
+        if (!Keyrings.#permits(role, op, entry.body.signer, removed))
+          throw refused(
+            `an \`${op.op}\` entry of keyring ${head.root}, which its signer may not make`,
+          );
+      }
       if (op.op === "invited") await this.#invited(head, op, signs.root);
       const { anchor } = entry.body;
       if (anchor !== undefined && !(await this.#anchors(signs, anchor, known)))
@@ -483,9 +496,31 @@ export class Keyrings {
         if (op.op === "reset") {
           await joined.dismiss(head._id, entry.body.signer);
           known.members.clear();
+          known.roles.clear();
         }
-        if (op.op === "remove") await joined.leave(head._id, op.member.key);
-        else await joined.join(head._id, hex);
+        if (op.op === "remove") {
+          await joined.leave(head._id, op.member.key);
+          known.roles.set(hex, undefined);
+        } else
+          known.roles.set(
+            hex,
+            await joined.join(
+              head._id,
+              hex,
+              op.op === "root" || op.op === "add"
+                ? op.member.kind === "recovery"
+                  ? "recovery"
+                  : "device"
+                : op.op === "linked"
+                  ? "link"
+                  : "device",
+            ),
+          );
+        const signer = Hex.encode(entry.body.signer);
+        if (op.op === "add" && known.roles.get(signer) === "link") {
+          await joined.spend(head._id, signer);
+          known.roles.set(signer, "spent");
+        }
         if (op.op === "remove" && key !== undefined) unwrapped.push({ key, member: hex });
         known.members.set(hex, op.op !== "remove");
         fields = { member: hex };
@@ -1596,14 +1631,14 @@ export class Keyrings {
     return held;
   }
 
-  async #added(keyring: Id<"keyrings">, member: Uint8Array): Promise<boolean> {
+  async #added(keyring: Id<"keyrings">, member: Uint8Array): Promise<Role | undefined> {
     const seat = await this.ctx.db
       .query("seats")
       .withIndex("by_keyring_and_member", (q) =>
         q.eq("keyring", keyring).eq("member", Hex.encode(member)),
       )
       .first();
-    return seat?.joined === true;
+    return seat?.joined === true ? seat.role : undefined;
   }
 
   /** {@link Headed} */
@@ -1634,16 +1669,70 @@ export class Keyrings {
   ): Promise<Head | undefined> {
     const device = Hex.encode(signer);
     if (head.user !== undefined)
-      return (await this.#holds(head, device, known, joined)) ? head : undefined;
+      return (await this.#role(head, device, known, joined)) === undefined ? undefined : head;
     if (known.signers.has(device)) return known.signers.get(device);
     let signs: Head | undefined;
     for await (const account of this.#accounts(principal))
-      if (await this.#added(account.keyring, signer)) {
+      if ((await this.#added(account.keyring, signer)) === "device") {
         signs = (await this.ctx.db.get("keyrings", account.keyring)) ?? undefined;
         break;
       }
     known.signers.set(device, signs);
     return signs;
+  }
+
+  async #role(head: Head, member: string, known: Known, joined: Joined): Promise<Role | undefined> {
+    if (known.roles.has(member)) return known.roles.get(member);
+    const role = await joined.role(head._id, member);
+    known.roles.set(member, role);
+    known.members.set(member, role !== undefined);
+    return role;
+  }
+
+  /** {@link Attributed} */
+  static #permits(
+    this: void,
+    role: Role | undefined,
+    op: Entry["body"]["op"],
+    signer: Uint8Array,
+    removed: Role | undefined,
+  ): boolean {
+    const removes = (kind: Member["kind"]) =>
+      op.op === "remove" &&
+      op.member.kind === kind &&
+      (removed === kind || (kind === "link" && removed === "spent"));
+    const added = (kind: Member["kind"]) =>
+      op.op === "add" &&
+      op.member.kind === kind &&
+      op.recipient === undefined &&
+      op.via.length === 0 &&
+      op.public !== undefined;
+    switch (role) {
+      case "device":
+        return (
+          added("recovery") ||
+          removes("device") ||
+          removes("link") ||
+          op.op === "linked" ||
+          op.op === "approved" ||
+          op.op === "labeled" ||
+          op.op === "key" ||
+          op.op === "pin" ||
+          op.op === "joined"
+        );
+      case "link":
+        return added("device");
+      case "recovery":
+        return (
+          (op.op === "reset" && Hex.encode(op.keep) !== Hex.encode(signer)) ||
+          (op.op === "remove" &&
+            removes("recovery") &&
+            Hex.encode(op.member.key) === Hex.encode(signer))
+        );
+      case "spent":
+      case undefined:
+        return false;
+    }
   }
 
   /** {@link Hosted} {@link Generation} */
@@ -1669,7 +1758,9 @@ export class Keyrings {
         ? head
         : undefined;
     const account = await this.#head(Hex.encode(member.key));
-    return account !== null && (await this.#added(account._id, signer)) ? account : undefined;
+    return account !== null && (await this.#added(account._id, signer)) === "device"
+      ? account
+      : undefined;
   }
 
   /** {@link Anchored} */

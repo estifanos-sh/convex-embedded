@@ -3,7 +3,10 @@ import { Changer } from "./changer";
 import { Partition } from "../lib/partition";
 import type { Doc, Id, MutationCtx } from "./server";
 import type { Admitted } from "../../../../docs/spec/sync/peers.yaml";
-import type { Appended, Keyring } from "../../../../docs/spec/sync/keys.yaml";
+import type { Appended, Attributed, Keyring } from "../../../../docs/spec/sync/keys.yaml";
+
+/** {@link Attributed} */
+export type Role = Doc<"seats">["role"];
 
 /** {@link Keyring}, {@link Appended}, {@link Admitted} */
 export class Joined {
@@ -16,10 +19,22 @@ export class Joined {
     return (await this.#seat(keyring, member))?.joined === true;
   }
 
-  async join(keyring: Id<"keyrings">, member: string): Promise<void> {
+  async role(keyring: Id<"keyrings">, member: string): Promise<Role | undefined> {
     const seat = await this.#seat(keyring, member);
-    if (seat === null) await this.ctx.db.insert("seats", { keyring, member, joined: true });
-    else if (!seat.joined) await this.ctx.db.patch("seats", seat._id, { joined: true });
+    return seat?.joined === true ? seat.role : undefined;
+  }
+
+  async join(keyring: Id<"keyrings">, member: string, role: Role): Promise<Role> {
+    const seat = await this.#seat(keyring, member);
+    if (seat === null) await this.ctx.db.insert("seats", { keyring, member, joined: true, role });
+    else if (seat.joined) return seat.role;
+    else await this.ctx.db.patch("seats", seat._id, { joined: true, role });
+    return role;
+  }
+
+  async spend(keyring: Id<"keyrings">, member: string): Promise<void> {
+    const seat = await this.#seat(keyring, member);
+    if (seat !== null) await this.ctx.db.patch("seats", seat._id, { role: "spent" });
   }
 
   async leave(keyring: Id<"keyrings">, member: Uint8Array): Promise<boolean> {

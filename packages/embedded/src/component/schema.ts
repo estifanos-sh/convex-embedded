@@ -516,6 +516,12 @@ export default defineSchema({
     keyring: v.id("keyrings"),
     member: v.string(),
     joined: v.boolean(),
+    role: v.union(
+      v.literal("device"),
+      v.literal("recovery"),
+      v.literal("link"),
+      v.literal("spent"),
+    ),
   })
     .index("by_keyring_and_member", ["keyring", "member"])
     .index("by_keyring_and_joined", ["keyring", "joined"])

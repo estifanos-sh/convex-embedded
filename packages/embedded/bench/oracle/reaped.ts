@@ -374,7 +374,7 @@ const dropped = async (rows: number, bytes = WIDE): Promise<Ran> => {
     for (let at = 0; at < rows; at++) {
       await Keyring.entry(ctx, id, at, {}, bytes);
       await Keyring.staging(ctx, id, at, "tainted", 0);
-      await ctx.db.insert("seats", { keyring: id, member: hex(at), joined: true });
+      await ctx.db.insert("seats", { keyring: id, member: hex(at), joined: true, role: "device" });
       await ctx.db.insert("senders", {
         keyring: id,
         key: "newest",
