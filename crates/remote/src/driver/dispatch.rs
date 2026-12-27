@@ -5,7 +5,7 @@ mod ids;
 mod waits;
 
 use crate::store::Access::Partition;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use storage::{CommitSeq, Facts, Failure, Record, Rejection, Unreleased, WriteOutcome, stored};
 use value::{Limits, Version};
@@ -289,6 +289,8 @@ pub(crate) struct Pushes {
     pub(super) left: Vec<storage::LeftHeld>,
     /// docs/spec/sync/peers.yaml, Enrolled
     pub(crate) followed: Vec<String>,
+    /// docs/spec/sync/pages.yaml, Hidden
+    pub(super) hidden: BTreeMap<value::QueryKey, storage::page::Request>,
     /// docs/spec/fields/sequencer.yaml, Lag
     pub(super) gone: BTreeSet<String>,
     /// docs/spec/runtime/dispatch.yaml, Harness

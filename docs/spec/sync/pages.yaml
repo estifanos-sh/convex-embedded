@@ -527,6 +527,16 @@ Applied:
     listing a row the store lacks.
   from: [Release, CatchUp, principles.Events]
 
+Hidden:
+  rule: >-
+    An applied write that deleted a row is not released (Applied) while a page no one watches lists
+    the row and no watched page does, a push answer naming no row the run deleted: one such page of
+    each such row is woken (mutations/online.yaml, Roused), all of one write's at once, and a row's
+    next once that one no longer lists it, so a released delete never hides a row a stored page
+    still lists. A row a refused page lists (Applied) wakes none, the release keeping it
+    (`lean/Embedded/Deleted.lean`, `today_hides`, `released`, `progress`).
+  from: [Applied, mutations/online.Roused, principles.Deterministic, principles.Events]
+
 Rejected:
   rule: >-
     A refused write's rows go back at once to the deployment's last answer, a row only the device

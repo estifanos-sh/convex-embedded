@@ -56,6 +56,17 @@ pub(crate) enum Copy {
     Unmade,
 }
 
+impl Copy {
+    /// docs/spec/sync/pages.yaml, Newer
+    pub(crate) fn behind(&self, at: value::Version) -> bool {
+        match self {
+            Self::Row { at: held, .. } => held.is_none_or(|held| held < at),
+            Self::Gone { at: held, .. } => *held < at,
+            Self::Unmade => false,
+        }
+    }
+}
+
 const INSERTED: i64 = 0;
 const WROTE: i64 = 1;
 const DELETED: i64 = 2;

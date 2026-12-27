@@ -1632,6 +1632,14 @@ impl Driver {
         if released {
             self.settle_and_dispatch(tick)?;
         }
+        // docs/spec/sync/pages.yaml, Hidden
+        if !self.pushes.hidden.is_empty() {
+            let pages = std::mem::take(&mut self.pushes.hidden);
+            let Session { base, store, .. } = &mut self.session;
+            let scoped = |query| reads::scoped(store, query);
+            self.reads.uncover(base, &scoped, pages)?;
+            self.session.need()?;
+        }
         self.unreachable();
         if !mismatched && !self.authenticating() {
             self.unhanded(tick)?;

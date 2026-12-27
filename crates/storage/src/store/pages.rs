@@ -26,12 +26,57 @@ use crate::keyspace::writes::{Copies, Copy as Copied, Effect, Partition, Pending
 use crate::room::{LandedUnits, UnitLanded};
 use crate::types::landing::{File, ReadAnswer, Reply, RowAt, Stand};
 use crate::types::page::{
-    Answer, Body, Carried, CarriedRow, Dormant, Failure, Landed, Member, Page, Served,
+    Answer, Body, Carried, CarriedRow, Dormant, Failure, Landed, Member, Page, Request, Served,
 };
 use crate::types::{
     Answered, AuthoritativeRow, BoundIds, Changed, CommitOptions, CommitResult, CommitSeq,
     CommitSource, DeleteIn, IdMap, RemoteFile, RowChangeOp, RunChange, Unreturned, WriteBatch,
 };
+
+/// docs/spec/mutations/online.yaml, Woken; docs/spec/sync/pages.yaml, Hidden
+pub(in crate::store) enum Lister {
+    Watched,
+    Dormant(QueryKey),
+    Unlisted,
+}
+
+pub(in crate::store) fn lister(
+    keys: &mut Keys<'_>,
+    partition: Partition,
+    doc: DocId,
+    live: &dyn Fn(QueryKey) -> bool,
+) -> Result<Lister, StorageError> {
+    let mut first = None;
+    let mut watched = false;
+    keys.each::<PagesByDoc, QueryKey>(&|key| doc.put(partition.put(key)), &mut |query, _| {
+        watched = live(query);
+        first.get_or_insert(query);
+        Ok(if watched {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })?;
+    if watched {
+        return Ok(Lister::Watched);
+    }
+    Ok(first.map_or(Lister::Unlisted, Lister::Dormant))
+}
+
+/// docs/spec/sync/pages.yaml, Hidden; docs/spec/mutations/online.yaml, Roused
+pub(in crate::store) fn asked(
+    keys: &mut Keys<'_>,
+    partition: Partition,
+    query: QueryKey,
+    pages: &mut BTreeMap<QueryKey, Request>,
+) -> Result<(), StorageError> {
+    if let Entry::Vacant(slot) = pages.entry(query)
+        && let Some(page) = keys.get::<Records>(&(partition, query))?
+    {
+        slot.insert(page.request);
+    }
+    Ok(())
+}
 
 pub struct Pages<'a> {
     pub(crate) store: &'a EmbeddedStore,
@@ -455,38 +500,17 @@ impl Txn<'_> {
                 if made(keys, partition, doc)? {
                     return Ok(None);
                 }
-                let mut lister = None;
-                let mut counted = false;
-                keys.each::<PagesByDoc, QueryKey>(
-                    &|key| doc.put(partition.put(key)),
-                    &mut |query, _| {
-                        counted = live(query);
-                        lister.get_or_insert(query);
-                        Ok(if counted {
-                            ControlFlow::Break(())
-                        } else {
-                            ControlFlow::Continue(())
-                        })
-                    },
-                )?;
-                if counted {
-                    return Ok(None);
-                }
-                let request = match lister {
-                    Some(query) => keys
-                        .get::<Records>(&(partition, query))?
-                        .map(|page| (query, page.request)),
-                    None => None,
-                };
-                Ok(Some((doc, request)))
+                Ok(Some((doc, lister(keys, partition, doc, live)?)))
             })?;
             match read {
-                None => {}
-                Some((doc, Some((query, request)))) => {
+                None | Some((_, Lister::Watched)) => {}
+                Some((doc, Lister::Dormant(query))) => {
                     dormant.listed.push(doc);
-                    dormant.pages.entry(query).or_insert(request);
+                    self.paged(&mut |keys, partition| {
+                        asked(keys, partition, query, &mut dormant.pages)
+                    })?;
                 }
-                Some((doc, None)) => {
+                Some((doc, Lister::Unlisted)) => {
                     let hosted = matches!(doc.row, value::RowKey::Hosted { .. })
                         || self
                             .id_read(table, id)?

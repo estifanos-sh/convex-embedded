@@ -5,6 +5,7 @@ pub(crate) mod view;
 pub(crate) mod carried;
 mod settle;
 
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use rustc_hash::FxHashMap;
@@ -13,7 +14,7 @@ use value::{DocId, MutationId, Object, QueryKey, RowKey, TableId, Value};
 use super::fields::Minted;
 use super::origin::{unheld, unminted};
 use super::outbox::Quotes;
-use super::pages::packed;
+use super::pages::{Lister, asked, lister, packed};
 use super::revision::notice;
 use super::txn::Txn;
 use crate::error::StorageError;
@@ -21,13 +22,13 @@ use crate::keyspace::Keys;
 use crate::keyspace::codec::{Field as _, Record as _};
 use crate::keyspace::counts::Count;
 use crate::keyspace::names::Kind;
-use crate::keyspace::pages::PagesByDoc;
 use crate::keyspace::writes::{
     Copies, Copy, Effect, Partition, PendingByDoc, PendingWrites, QueuedBases, Uncarried,
     UncommittedCalls,
 };
 use crate::outbox::Frame;
 use crate::push::{HeldRow, Image, Push, Unset};
+use crate::types::page::Request;
 use crate::types::write::{Record, Uncommitted, Unreleased};
 use crate::types::{
     Answered, AuthoritativeRow, CommitMutation, CommitOptions, CommitPush, CommitResult, CommitSeq,
@@ -893,6 +894,10 @@ impl Writes<'_, '_> {
             if at > session.through {
                 break;
             }
+            released.hidden = self.hidden(seq, at, &docs, session)?;
+            if !released.hidden.is_empty() {
+                break;
+            }
             for &doc in &docs {
                 self.release_row(seq, at, doc, session, now_ms, &mut released)?;
             }
@@ -917,27 +922,21 @@ impl Writes<'_, '_> {
         let Some(effect) = self.effect(doc, seq)? else {
             return Ok(());
         };
-        if let Some(copy) = self.copy(doc)? {
-            let held = match &copy {
-                Copy::Row { at, .. } => *at,
-                Copy::Gone { at, .. } => Some(*at),
-                Copy::Unmade => Some(at),
+        if let Some(copy) = self.copy(doc)?
+            && copy.behind(at)
+        {
+            // docs/spec/sync/pages.yaml, Applied
+            let keeps = self.listed(doc, session.live)?
+                || matches!(effect, Effect::Deleted { .. }) && self.listed(doc, session.refused)?;
+            let copy = if keeps {
+                dated(copy, session.through)
+            } else {
+                over(copy, effect, at)
             };
-            if held.is_none_or(|held| held < at) {
-                // docs/spec/sync/pages.yaml, Applied
-                let keeps = self.listed(doc, session.live)?
-                    || matches!(effect, Effect::Deleted { .. })
-                        && self.listed(doc, session.refused)?;
-                let copy = if keeps {
-                    dated(copy, session.through)
-                } else {
-                    over(copy, effect, at)
-                };
-                self.keys(&mut |keys, partition| {
-                    keys.put::<Copies>(&(partition, doc), &copy);
-                    Ok(())
-                })?;
-            }
+            self.keys(&mut |keys, partition| {
+                keys.put::<Copies>(&(partition, doc), &copy);
+                Ok(())
+            })?;
         }
         self.keys(&mut |keys, partition| {
             keys.remove::<PendingByDoc>(&(partition, doc, seq));
@@ -962,6 +961,27 @@ impl Writes<'_, '_> {
             keys.remove::<Copies>(&(partition, doc));
             Ok(())
         })
+    }
+
+    /// docs/spec/sync/pages.yaml, Hidden
+    fn hidden(
+        &self,
+        seq: CommitSeq,
+        at: value::Version,
+        docs: &[DocId],
+        session: &Answered<'_>,
+    ) -> Result<BTreeMap<QueryKey, Request>, StorageError> {
+        let mut pages = BTreeMap::new();
+        for &doc in docs {
+            if matches!(self.effect(doc, seq)?, Some(Effect::Deleted { .. }))
+                && self.copy(doc)?.is_some_and(|copy| copy.behind(at))
+                && !self.listed(doc, session.refused)?
+                && let Lister::Dormant(query) = self.lister(doc, session.live)?
+            {
+                self.keys(&mut |keys, partition| asked(keys, partition, query, &mut pages))?;
+            }
+        }
+        Ok(pages)
     }
 
     pub(crate) fn releasable(&self, through: value::Version) -> Result<bool, StorageError> {
@@ -1003,22 +1023,12 @@ impl Writes<'_, '_> {
         })
     }
 
-    fn listed(&self, doc: DocId, live: &dyn Fn(QueryKey) -> bool) -> Result<bool, StorageError> {
-        self.keys(&mut |keys, partition| {
-            let mut listed = false;
-            keys.each::<PagesByDoc, QueryKey>(
-                &|key| doc.put(partition.put(key)),
-                &mut |query, _| {
-                    listed = live(query);
-                    Ok(if listed {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    })
-                },
-            )?;
-            Ok(listed)
-        })
+    fn listed(&self, doc: DocId, counts: &dyn Fn(QueryKey) -> bool) -> Result<bool, StorageError> {
+        Ok(matches!(self.lister(doc, counts)?, Lister::Watched))
+    }
+
+    fn lister(&self, doc: DocId, live: &dyn Fn(QueryKey) -> bool) -> Result<Lister, StorageError> {
+        self.keys(&mut |keys, partition| lister(keys, partition, doc, live))
     }
 
     /// docs/spec/sync/peers.yaml, Landed

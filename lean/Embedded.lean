@@ -93,6 +93,7 @@ import Embedded.OneRoot
 import Embedded.Shared
 import Embedded.Overdue
 import Embedded.Decided
+import Embedded.Deleted
 import Embedded.DormantRows
 import Embedded.RoomUnseated
 import Embedded.Marked

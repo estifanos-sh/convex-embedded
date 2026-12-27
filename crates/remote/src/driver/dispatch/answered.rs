@@ -450,6 +450,7 @@ impl Pushes {
         self.resealed = None;
         self.reasked = None;
         self.decided(decided, std::mem::take(&mut settled.unkeyed));
+        self.hidden.append(&mut settled.released.hidden);
         told(tick, (verdicted, written));
         let hosted_ms = session.clock.monotonic_ms().saturating_sub(flown.sent_at);
         report(

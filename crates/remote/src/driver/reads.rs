@@ -647,6 +647,20 @@ impl Reads {
         Ok(())
     }
 
+    /// docs/spec/sync/pages.yaml, Hidden
+    pub(crate) fn uncover(
+        &mut self,
+        client: &mut SyncClient,
+        scoped: Scoper<'_>,
+        pages: BTreeMap<QueryKey, Request>,
+    ) -> RemoteResult<()> {
+        let pages: Vec<_> = pages
+            .into_iter()
+            .map(|(query, request)| (query, Arc::new(request)))
+            .collect();
+        self.rouse(client, scoped, &pages)
+    }
+
     /// docs/spec/sync/pages.yaml, Watch, Order
     fn ask(
         &mut self,
@@ -855,7 +869,7 @@ impl Reads {
         let live = |query: QueryKey| self.live(client, query);
         let refused = |query: QueryKey| self.refused(client, query);
         let switches = |query: QueryKey| self.switched(query) != Some(true);
-        let landed = store.pages().land(
+        let mut landed = store.pages().land(
             &replies,
             &Answered {
                 through,
@@ -889,6 +903,7 @@ impl Reads {
                 .and_then(|answer| sealed(answer))
         };
         self.follow(client, (&scoped, &ends), &answered)?;
+        self.uncover(client, &scoped, std::mem::take(&mut landed.released.hidden))?;
         Ok(Some((landed, brought)))
     }
 
