@@ -27,13 +27,17 @@ impl Checksum {
     }
 
     /// docs/spec/storage/lsm.yaml, Summed
-    pub(crate) fn update(&mut self, stripes: &[u8]) {
-        for stripe in stripes.as_chunks::<32>().0 {
+    ///
+    /// Sums the whole stripes of `bytes`, answering what is left past them.
+    pub(crate) fn update<'a>(&mut self, bytes: &'a [u8]) -> &'a [u8] {
+        let (stripes, rest) = bytes.as_chunks::<32>();
+        for stripe in stripes {
             for (value, word) in self.lanes.iter_mut().zip(stripe.as_chunks::<8>().0) {
                 *value = round(*value, u64::from_le_bytes(*word));
             }
             self.total += 32;
         }
+        rest
     }
 
     /// docs/spec/storage/lsm.yaml, Summed
@@ -109,23 +113,18 @@ impl Accumulator {
         }
     }
 
-    pub fn feed(&mut self, mut bytes: &[u8]) {
-        if self.held > 0 {
-            let taken = (32 - self.held).min(bytes.len());
-            self.open[self.held..self.held + taken].copy_from_slice(&bytes[..taken]);
-            self.held += taken;
-            bytes = &bytes[taken..];
-            if self.held < 32 {
-                return;
-            }
+    pub fn feed(&mut self, bytes: &[u8]) {
+        // What the open stripe lacks, nothing where none is open.
+        let (top, bytes) = bytes.split_at(((32 - self.held) % 32).min(bytes.len()));
+        self.open[self.held..self.held + top.len()].copy_from_slice(top);
+        self.held += top.len();
+        if self.held == 32 {
             self.checksum.update(&self.open);
             self.held = 0;
         }
-        let whole = bytes.len() / 32 * 32;
-        self.checksum.update(&bytes[..whole]);
-        let rest = &bytes[whole..];
-        self.open[..rest.len()].copy_from_slice(rest);
-        self.held = rest.len();
+        let rest = self.checksum.update(bytes);
+        self.open[self.held..self.held + rest.len()].copy_from_slice(rest);
+        self.held += rest.len();
     }
 
     #[must_use]
@@ -137,8 +136,7 @@ impl Accumulator {
 /// docs/spec/storage/lsm.yaml, Summed
 #[must_use]
 pub fn of(bytes: &[u8]) -> u32 {
-    let whole = bytes.len() / 32 * 32;
     let mut checksum = Checksum::new();
-    checksum.update(&bytes[..whole]);
-    checksum.finish(&bytes[whole..])
+    let rest = checksum.update(bytes);
+    checksum.finish(rest)
 }
