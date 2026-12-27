@@ -81,16 +81,7 @@ impl Open {
             CoreInput::Unwatch { watch: subscriber } if subscriber & FIRST == 0 => {
                 let left = turn.out.fan.leave(subscriber);
                 turn.out.leases();
-                match left {
-                    Left::Closed(watch) => Routed::Close { watch },
-                    Left::Stays { watch, scoped } => {
-                        if let Some(hosted) = scoped {
-                            self.scoped(watch, hosted);
-                        }
-                        return;
-                    }
-                    Left::Unknown => return,
-                }
+                return self.left(turn, left);
             }
             CoreInput::Watch {
                 watch,
@@ -140,30 +131,21 @@ impl Open {
         let departed = turn.out.fan.depart(provider);
         turn.out.leases();
         for left in departed {
-            match left {
-                Left::Closed(watch) if self.routing() => {
-                    self.watches.unrouted.push(Routed::Close { watch });
-                }
-                Left::Closed(watch) if self.hosted.unwatch(watch) => {
-                    if let ClientState::Active(client) = &mut self.client {
-                        client.unsubscribe(watch);
-                    }
-                }
-                Left::Closed(watch) => {
-                    let command = self.watches.unwatch(
-                        watch,
-                        (&mut *turn.out, &mut turn.budget.broken, &mut self.sealer),
-                    );
-                    self.command(command);
-                }
-                Left::Stays {
-                    watch,
-                    scoped: Some(hosted),
-                } => {
-                    self.scoped(watch, hosted);
-                }
-                Left::Stays { scoped: None, .. } | Left::Unknown => {}
+            self.left(turn, left);
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
+    fn left(&mut self, turn: &mut Turn<'_>, left: Left) {
+        match left {
+            Left::Closed(watch) => self.open_watch(turn, Routed::Close { watch }),
+            Left::Stays {
+                watch,
+                scoped: Some(hosted),
+            } => {
+                self.scoped(watch, hosted);
             }
+            Left::Stays { scoped: None, .. } | Left::Unknown => {}
         }
     }
 

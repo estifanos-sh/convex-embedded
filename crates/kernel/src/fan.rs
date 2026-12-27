@@ -119,6 +119,7 @@ pub(crate) enum Joined {
 }
 
 /// docs/spec/runtime/kernel.yaml, Subscribed
+#[derive(Clone, Copy)]
 pub(crate) enum Left {
     /// docs/spec/runtime/kernel.yaml, Subscribed
     Closed(u32),
