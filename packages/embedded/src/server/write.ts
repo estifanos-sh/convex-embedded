@@ -22,7 +22,13 @@ import { digest, type Version } from "../component/chunked/version";
 import { Meter } from "../component/meter";
 import { reach } from "../contract/reach";
 import { Rows as Dropped } from "../component/sequenced/dropped";
-import { EmbeddedDefinitionError, hostedError, uncaught } from "../lib/error";
+import {
+  EmbeddedDefinitionError,
+  EmbeddedInvalidArgumentError,
+  hostedError,
+  mistaken,
+  uncaught,
+} from "../lib/error";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { record } from "../lib/record";
@@ -218,7 +224,14 @@ export class Write {
     const served = run?.carried === true ? Pushed.carried(ctx) : ctx;
     const value = (await this.#unsealed(served, writer, args, pushed)) ?? null;
     const { returns } = this.declaration;
-    if (returns !== undefined) validateJson(value, returns, worded.returned, writer);
+    /** docs/spec/mutations/nested.yaml, Rollback */
+    let unreturned: string | undefined;
+    try {
+      if (returns !== undefined) validateJson(value, returns, worded.returned, writer);
+    } catch (error) {
+      if (!(error instanceof EmbeddedInvalidArgumentError)) throw error;
+      unreturned = error.message;
+    }
     writer.effects.files.push(...(pushed?.stored.claims ?? []));
     const ran = await writer.settled();
     await writer.flushed();
@@ -228,6 +241,7 @@ export class Write {
       typed: Paged.encode(writer.typed()),
       ...(pushed === undefined ? {} : { stored: pushed.stored.count, taken: pushed.taken }),
       ...(writer.oversized === undefined ? {} : { oversized: writer.oversized }),
+      ...(unreturned === undefined ? {} : { unreturned }),
     };
   }
 
@@ -375,7 +389,7 @@ export class Write {
             if (size > limit && DocumentSize.value([args]) <= limit)
               writer.oversized ??= Limit.arguments(name, size);
           }
-          const { value, ran, typed, stored, taken, oversized } = await ctx.runMutation(
+          const { value, ran, typed, stored, taken, oversized, unreturned } = await ctx.runMutation(
             target,
             carried,
             options,
@@ -383,6 +397,7 @@ export class Write {
           writer.oversized ??= oversized;
           await writer.absorb(PagedRan.decode(ran), Paged.decode(typed));
           if (stored !== undefined) pushed?.absorb({ stored, taken: taken ?? [] });
+          if (unreturned !== undefined) throw mistaken(unreturned);
           return value;
         }),
       ),
