@@ -238,7 +238,8 @@ Requested:
     The approving device reads it by the request's name, online, and takes it only when its name
     is the request's, so the QR still pins the key and a deployment that answers another public
     is refused `EMBEDDED_INVALID_ARGUMENT`, appending nothing, as is a request whose public the
-    deployment answers none or refuses: the call ends then, never waiting on another answer. An `Approved` proof is HMAC-SHA256
+    deployment answers none or refuses: the call ends then, never waiting on another answer, save
+    that a reset's refusal is none (sync/reset.md, Refused). An `Approved` proof is HMAC-SHA256
     under the secret of the root, the device key and its public's name (sync/keys.yaml,
     Approved), checked in constant time, so a public no camera read is never taken for the
     device's.

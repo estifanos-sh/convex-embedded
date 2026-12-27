@@ -1060,6 +1060,10 @@ impl Keys {
         read: &KeyringRead,
         refusal: &remote::KeyringRefusal,
     ) -> bool {
+        // docs/spec/sync/reset.md, Refused
+        if refusal.code == "EMBEDDED_PROTOCOL_MISMATCH" {
+            return false;
+        }
         match read {
             KeyringRead::Find => {
                 *self.blind = Some(refused(refusal));

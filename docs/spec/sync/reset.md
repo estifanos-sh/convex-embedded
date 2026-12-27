@@ -231,7 +231,8 @@ rows are minted, never resuming where that slice stopped.
 
 Until the reset ends, every device's call on that state (a page read that calls the component, a
 push, a feed or snapshot, an upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this
-contract, writing nothing; a refused query reads the stamp, so its next run is the reset's end. A
+contract, writing nothing; a refused query reads the stamp, so its next run is the reset's end, and
+a device takes the refusal of a keyring read for no answer of it. A
 pull reads the stamp (its contract is the connection's, sync/contracts.yaml, Said): an open or its
 re-run reads it in the call that reads the component, past its run, where its
 answer needs it (sync/pages.yaml, Sealed); a feed or a tail reads it in its own call. A device
