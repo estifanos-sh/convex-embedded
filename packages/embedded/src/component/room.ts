@@ -32,7 +32,6 @@ import {
   type Unit,
   type Written,
 } from "../schema/embedded";
-import { cellValidator as readCellValidator } from "../server/watched";
 import { DocumentSize } from "../lib/size";
 import type { Ranged } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type {
@@ -82,24 +81,6 @@ export const roomUnitValidator = () =>
     ...heldFields(),
   });
 export type RoomUnit = Infer<ReturnType<typeof roomUnitValidator>>;
-
-/** {@link Headed}, {@link SupersededLaw} */
-export const roomFramedFields = () => ({
-  frames: v.optional(v.array(roomFrameValidator())),
-  claims: v.optional(v.array(roomClaimValidator())),
-});
-
-/** {@link Headed} */
-export const roomPushValidator = () =>
-  v.object({
-    ...roomFramedFields(),
-    units: v.optional(v.array(roomUnitValidator())),
-    /** {@link SupersededLaw} */
-    read: v.optional(v.array(readCellValidator())),
-    /** {@link SupersededLaw} */
-    plain: v.optional(v.literal(true)),
-  });
-export type RoomPush = Infer<ReturnType<typeof roomPushValidator>>;
 
 /** {@link VerifiedRule}, {@link Moved} */
 interface Push {

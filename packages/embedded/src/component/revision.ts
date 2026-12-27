@@ -44,9 +44,6 @@ type Where = { table: string; rowId: string; lineage?: string; hosted?: string }
 type Of = { subject: "row"; table: string; rowId: string };
 type Position = { createdAt: number; revId: string };
 
-/** {@link Replicas} */
-export const REPLICA_TABLE = "__e_revisions";
-
 /** {@link Restore}, {@link Helpers} */
 export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
@@ -200,7 +197,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       value?: unknown;
       deleted: boolean;
       scope?: string;
-      origin: Origin;
+      /** docs/spec/mutations/revisions.yaml, Origin */
+      origin: Origin | "replaced";
       revId?: string;
       replay?: { mutationId: string; createdAt: number };
     },

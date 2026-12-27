@@ -1,13 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::{RemoteError, RemoteResult};
-
 use super::{
-    chunks::{Chunks, Said, Settled, Source},
     inbound::{ServerMessage, StateModification},
     logged::{Asked, Function, Heard},
     outbound::{ClientMessage, Query, QuerySetModification},
-    result::{FunctionResult, QueryResults, SubscriberId},
+    result::{FunctionResult, QueryResults, Returned, SubscriberId},
     value::{ConvexError, Value},
     wire::{
         AuthenticationToken, IdentityVersion, LogLinesMessage, QueryId, QuerySetVersion,
@@ -24,8 +21,18 @@ struct LocalQuery {
     issued: u32,
     /// docs/spec/queries/pagination.yaml, Journal
     journal: Option<String>,
-    /// docs/spec/errors/codes.yaml, Forged
-    own: bool,
+    /// docs/spec/sync/pages.yaml, Transport
+    page: bool,
+}
+
+/// docs/spec/sync/pages.yaml, Transport
+#[derive(Debug)]
+pub(crate) enum Read {
+    Updated(Box<str>),
+    Failed {
+        message: String,
+        data: Option<Value>,
+    },
 }
 
 /// docs/spec/sync/link.yaml, Requests
@@ -51,8 +58,6 @@ pub struct SyncClient {
     query_set_version: QuerySetVersion,
     identity_version: IdentityVersion,
     results: QueryResults,
-    /// docs/spec/sync/pages.yaml, Chunked
-    chunks: Chunks,
     version: StateVersion,
     /// docs/spec/sync/link.yaml, Requests
     mutations: BTreeMap<SessionRequestSeqNumber, (ClientMessage, f64)>,
@@ -85,6 +90,8 @@ pub struct SyncClient {
     /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/reset.md, Refused
     reset_refused: bool,
     heard: Vec<Heard>,
+    /// docs/spec/sync/pages.yaml, Transport
+    read: Vec<(QueryId, Read)>,
 }
 
 /// docs/spec/sync/link.yaml, Requests
@@ -118,7 +125,6 @@ impl SyncClient {
             query_set_version: 0,
             identity_version: 0,
             results: QueryResults::default(),
-            chunks: Chunks::default(),
             version: StateVersion::initial(),
             mutations: BTreeMap::new(),
             handed: BTreeSet::new(),
@@ -139,6 +145,7 @@ impl SyncClient {
             refused: BTreeMap::new(),
             reset_refused: false,
             heard: Vec::new(),
+            read: Vec::new(),
         }
     }
 
@@ -159,15 +166,6 @@ impl SyncClient {
     /// docs/spec/sync/link.yaml, Results
     pub fn subscribe(&mut self, path: UdfPath, args: ::value::Object) -> SubscriberId {
         self.subscribe_serialized(path, Self::serialize(args))
-    }
-
-    /// docs/spec/sync/remote.yaml, Called; docs/spec/errors/codes.yaml, Forged
-    pub(crate) fn hosted(&mut self, path: UdfPath, args: ::value::Object) -> SubscriberId {
-        let subscriber = self.subscribe(path, args);
-        if let Some(query) = self.queries.get_mut(&subscriber.0) {
-            query.own = true;
-        }
-        subscriber
     }
 
     pub(crate) fn subscribe_serialized(
@@ -221,10 +219,37 @@ impl SyncClient {
                 subscribers: 1,
                 issued: 0,
                 journal,
-                own: false,
+                page: false,
             },
         );
         id
+    }
+
+    /// docs/spec/sync/pages.yaml, Watch
+    pub(crate) fn watch(
+        &mut self,
+        path: UdfPath,
+        args: SerializedArgs,
+        journal: Option<String>,
+    ) -> QueryId {
+        let id = self.add(path, args, journal);
+        if let Some(query) = self.queries.get_mut(&id) {
+            query.page = true;
+        }
+        id
+    }
+
+    /// docs/spec/sync/pages.yaml, Watch
+    pub(crate) fn unwatch(&mut self, id: QueryId) {
+        if self.queries.remove(&id).is_some() {
+            self.older_queries.remove(&id);
+            self.modify(QuerySetModification::Remove { query_id: id });
+        }
+    }
+
+    /// docs/spec/sync/pages.yaml, Transport
+    pub(crate) fn take_read(&mut self) -> Vec<(QueryId, Read)> {
+        std::mem::take(&mut self.read)
     }
 
     fn interned(&mut self, path: UdfPath) -> UdfPath {
@@ -302,9 +327,6 @@ impl SyncClient {
                 self.keys.remove(&key);
             }
         }
-        for later in self.chunks.release(id) {
-            self.drop_query(later);
-        }
         self.drop_query(id)
     }
 
@@ -314,76 +336,6 @@ impl SyncClient {
         let removed = self.results.remove(id);
         self.modify(QuerySetModification::Remove { query_id: id });
         removed
-    }
-
-    /// docs/spec/sync/pages.yaml, Chunked
-    fn chunked(
-        &mut self,
-        query_id: QueryId,
-        result: FunctionResult,
-    ) -> Option<(QueryId, FunctionResult)> {
-        let source = match self.chunks.of(query_id) {
-            Some(source) => source,
-            None if self
-                .queries
-                .get(&query_id)
-                .is_some_and(|query| Chunks::reads(&query.path)) =>
-            {
-                (query_id, Source::Own)
-            }
-            None => return Some((query_id, result)),
-        };
-        self.chunks.stage(source, result);
-        None
-    }
-
-    /// docs/spec/sync/pages.yaml, Chunked
-    fn settled(&mut self) {
-        let mut chunks = std::mem::take(&mut self.chunks);
-        let settled = chunks.settle(&mut |read, count, drawn| self.together(read, count, drawn));
-        self.chunks = chunks;
-        for Settled {
-            read,
-            dropped,
-            says,
-        } in settled
-        {
-            for query in dropped {
-                self.drop_query(query);
-            }
-            if !self.queries.contains_key(&read) {
-                continue;
-            }
-            match says {
-                Said::Waits => {}
-                Said::Stands => self.results.stands(read),
-                Said::Lands(result) => self.results.write(read, result),
-            }
-        }
-    }
-
-    /// docs/spec/sync/pages.yaml, Chunked
-    fn together(
-        &mut self,
-        read: QueryId,
-        count: usize,
-        drawn: &super::chunks::Drawn,
-    ) -> RemoteResult<Vec<QueryId>> {
-        let query = self
-            .queries
-            .get(&read)
-            .ok_or_else(|| RemoteError::protocol("a read's chunks outlived the read"))?;
-        let (path, args, journal) = (
-            query.path.clone(),
-            query.args.clone(),
-            query.journal.clone(),
-        );
-        (0..count)
-            .map(|at| {
-                let chunk = Self::serialize(Chunks::args(&args, at, drawn)?);
-                Ok(self.add(path.clone(), chunk, journal.clone()))
-            })
-            .collect()
     }
 
     /// docs/spec/sync/driver.yaml, Modified
@@ -733,6 +685,19 @@ impl SyncClient {
             .collect()
     }
 
+    /// docs/spec/sync/remote.yaml, Called
+    pub(crate) fn sever(&mut self) -> Vec<SessionRequestSeqNumber> {
+        let sent: Vec<_> = (self.actions.iter())
+            .filter(|(_, action)| action.sent)
+            .map(|(request, _)| *request)
+            .collect();
+        for request in &sent {
+            self.actions.remove(request);
+            self.older_mutations.remove(request);
+        }
+        sent
+    }
+
     /// docs/spec/sync/link.yaml, Requests
     pub fn authenticate(&mut self, token: AuthenticationToken) {
         // docs/spec/sync/push.yaml, Resent
@@ -768,7 +733,6 @@ impl SyncClient {
     pub fn restart(&mut self, token: Option<AuthenticationToken>) {
         self.outgoing.clear();
         self.taken.clear();
-        self.results.take_stood();
         self.identity_version = 0;
         self.older_auth = false;
         self.authenticated = false;
@@ -800,6 +764,7 @@ impl SyncClient {
                 self.query_set_version = 0;
                 request
                     .iter()
+                    .filter(|id| !self.withheld.contains_key(id))
                     .filter_map(|id| {
                         self.mutations
                             .get(id)
@@ -919,6 +884,11 @@ impl SyncClient {
         }
     }
 
+    /// docs/spec/sync/push.yaml, Resent
+    pub(crate) fn carried(&self, request: SessionRequestSeqNumber) -> bool {
+        self.taken.contains(&request)
+    }
+
     /// docs/spec/sync/link.yaml, Requests
     #[must_use]
     pub fn handed(&self, request: SessionRequestSeqNumber) -> bool {
@@ -958,9 +928,8 @@ impl SyncClient {
                     self.older_auth = false;
                 }
                 for modification in modifications {
-                    self.apply(modification);
+                    self.apply(modification)?;
                 }
-                self.settled();
                 self.version = end_version;
                 while let Some(&(ts, request_id)) = self.landing.first() {
                     if ts > end_version.ts {
@@ -1059,7 +1028,7 @@ impl SyncClient {
     }
 
     /// docs/spec/sync/link.yaml, Results
-    fn apply(&mut self, modification: StateModification) {
+    fn apply(&mut self, modification: StateModification) -> Result<(), String> {
         let (query_id, result) = match modification {
             StateModification::QueryUpdated {
                 query_id,
@@ -1069,6 +1038,16 @@ impl SyncClient {
             } => {
                 self.log_query(query_id, log_lines);
                 self.journaled(query_id, journal);
+                self.older_queries.remove(&query_id);
+                match self.queries.get(&query_id) {
+                    Some(query) if query.page => {
+                        self.read.push((query_id, Read::Updated(value)));
+                        return Ok(());
+                    }
+                    Some(_) => {}
+                    None => return Ok(()),
+                }
+                let value = Returned::read(&value).map_err(|error| error.to_string())?;
                 (query_id, FunctionResult::Value(value))
             }
             StateModification::QueryFailed {
@@ -1093,27 +1072,40 @@ impl SyncClient {
             }
             StateModification::QueryRemoved { query_id } => {
                 self.older_queries.remove(&query_id);
-                return;
+                return Ok(());
             }
         };
         self.older_queries.remove(&query_id);
-        let embedded = self.queries.get(&query_id).is_some_and(|query| !query.own);
-        if embedded
+        let page = self.queries.get(&query_id).is_some_and(|query| query.page);
+        if page
             && matches!(&result, FunctionResult::ConvexError(error) if crate::protocol::reset_refusal(error))
         {
             self.reset_refused = true;
-            return;
+            return Ok(());
         }
-        if let Some((query_id, result)) = self.chunked(query_id, result)
-            && self.queries.contains_key(&query_id)
-        {
-            self.results.write(query_id, result);
+        match (page, result) {
+            (true, FunctionResult::ErrorMessage(message)) => {
+                self.read.push((
+                    query_id,
+                    Read::Failed {
+                        message,
+                        data: None,
+                    },
+                ));
+            }
+            (true, FunctionResult::ConvexError(error)) => self.read.push((
+                query_id,
+                Read::Failed {
+                    message: error.message,
+                    data: Some(error.data),
+                },
+            )),
+            (false, result) if self.queries.contains_key(&query_id) => {
+                self.results.write(query_id, result);
+            }
+            _ => {}
         }
-    }
-
-    /// docs/spec/sync/link.yaml, Results
-    pub(crate) fn take_stood(&mut self) -> BTreeSet<QueryId> {
-        self.results.take_stood()
+        Ok(())
     }
 
     pub fn take_heard(&mut self) -> Vec<Heard> {

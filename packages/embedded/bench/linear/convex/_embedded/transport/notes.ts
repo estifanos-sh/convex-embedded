@@ -140,5 +140,3 @@ export const {
   write,
   writeRun,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "notes").runs();

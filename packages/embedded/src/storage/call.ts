@@ -489,6 +489,7 @@ export interface Carried {
   owner: string;
 }
 export type Fate = "run" | "receipt" | "done" | "indeterminate" | "fresh" | "carried";
+export type Sourced = "none" | "opening" | "again";
 export type Reported =
   | { kind: "signed"; authenticated: boolean }
   | { kind: "account"; waits: boolean };
@@ -562,7 +563,7 @@ export type CoreInput =
   | { kind: "gone"; worker: string }
   | { kind: "ended"; client: string }
   | { kind: "heard"; fence: string; leader: string }
-  | { kind: "auth"; call: number; provider: number; source: boolean; fresh: boolean }
+  | { kind: "auth"; call: number; provider: number; source: Sourced; fresh: boolean }
   | { kind: "retire"; provider: number }
   | { kind: "applied"; provider: number; landed: number }
   | { kind: "jobs"; local: boolean }
@@ -2030,6 +2031,19 @@ function readFate(input: Reader): Fate {
       return "carried";
   }
 }
+function writeSourced(out: Writer, value: Sourced): void {
+  switch (value) {
+    case "none":
+      out.u32(0);
+      return;
+    case "opening":
+      out.u32(1);
+      return;
+    case "again":
+      out.u32(2);
+      return;
+  }
+}
 function readReported(input: Reader): Reported {
   switch (input.tag(2)) {
     case 0: {
@@ -2261,7 +2275,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(22);
       out.u32(value.call);
       out.u32(value.provider);
-      out.bool(value.source);
+      writeSourced(out, value.source);
       out.bool(value.fresh);
       return;
     case "retire":

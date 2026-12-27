@@ -19,7 +19,7 @@ mod values;
 mod vectors;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use remote::held::{
@@ -29,7 +29,7 @@ use remote::held::{
 use sequence::Writer;
 use sequence::chunk::op::Landed;
 use storage::held::{Answered, Doc, Field, Mutation, Phase, Remnant, Tip};
-use storage::{EmbeddedStore, FieldAt, StoreSchema};
+use storage::{EmbeddedStore, FieldAt, StorageError, StoreSchema};
 use value::Value;
 
 use deployment::{Called, Deployment, Judge, Ran as Wrote, held};
@@ -38,6 +38,22 @@ use model::Model;
 use values::{By, Intent, Tokens, hosted, observe, shown};
 
 type Out<T> = Result<T, String>;
+
+/// A store of `schema` at a path of its own under `dir`.
+fn open_with(dir: &Path, label: &str, schema: &StoreSchema) -> Result<EmbeddedStore, StorageError> {
+    let path = crate::fixture::fresh(dir, label);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(schema)?;
+    Ok(store)
+}
 
 /// The status each retired writer answers.
 type Statuses = Vec<(Writer, remote::held::Admission)>;

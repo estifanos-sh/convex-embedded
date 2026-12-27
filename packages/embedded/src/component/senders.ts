@@ -33,16 +33,6 @@ export const audienceHandleValidator = () =>
   v.object({ table: v.string(), row: v.string(), handle: v.string() });
 export type AudienceHandle = Infer<ReturnType<typeof audienceHandleValidator>>;
 
-/** {@link Audience}; docs/spec/mutations/nested.yaml, Seated */
-export const envelopedValidator = () =>
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    field: v.string(),
-    sealed: v.optional(audienceHandleValidator()),
-  });
-export type Enveloped = Infer<ReturnType<typeof envelopedValidator>>;
-
 /** {@link Withheld}, {@link Audience} */
 export const sendersValidator = () => v.optional(v.array(audienceHandleValidator()));
 

@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use storage::landing::{ReadAnswer, Reply, RowAt};
+use storage::page::Request;
 use storage::{
-    EmbeddedStore, Membership, RemotePageWrite, RunEffects, RunFinish, RunPush, RunRoom, RunStart,
-    RunWrite, StorageError, StoreSchema, TableDef, TablePlacement, VectorIndexDef, VectorSpec,
+    Answered, EmbeddedStore, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite,
+    StorageError, StoreSchema, TableDef, TablePlacement, VectorIndexDef, VectorSpec,
 };
-use value::{Object, Value};
+use value::{Object, QueryKey, Time, Value, Version};
 
 const ROWS: &str = "vectors";
 const INDEX: &str = "by_embedding";
@@ -367,7 +369,7 @@ fn wrote(
 
 /// docs/spec/search/vector.yaml, Exact
 fn history(dir: &Path, seed: u32) -> Result<Option<String>, StorageError> {
-    let store = crate::scale::store::notes::open_with(
+    let store = super::open_with(
         dir,
         &format!("twin-vectors-{seed}"),
         &schema(TablePlacement::Device, dimensions(seed)),
@@ -408,49 +410,57 @@ fn history(dir: &Path, seed: u32) -> Result<Option<String>, StorageError> {
     Ok(None)
 }
 
-fn landed(store: &EmbeddedStore, rows: &[(usize, Row)]) -> Result<(), StorageError> {
-    let projections: Vec<storage::AuthoritativeRow> = rows
+/// Lands the one page listing exactly `rows`, at version `through`.
+fn landed(store: &EmbeddedStore, rows: &[(usize, Row)], through: i64) -> Result<(), StorageError> {
+    let listed = rows
         .iter()
         .map(|(at, row)| {
             let mut object = row.object();
             object.insert("_creationTime", Value::Float64(1.0));
-            storage::AuthoritativeRow {
-                pairs: storage::Packed::default(),
-                table: ROWS.to_owned(),
-                local_document_id: None,
-                server_document_id: format!("{at:032x}"),
-                plain_hash: format!("h{at}"),
-                row: Some(value::Shared::from(&Value::Object(object))),
-                logical_clock: Some(1),
-                received_time: 1,
-            }
+            object.insert("_id", Value::String(crate::fixture::convex_id(*at)));
+            Value::Object(object)
         })
         .collect();
-    store.remote().page().write(RemotePageWrite {
-        subscription: "s".to_owned(),
-        members: Membership::whole(
-            projections
-                .iter()
-                .map(|row| (ROWS, &*row.server_document_id, &*row.plain_hash)),
-        ),
-        projections,
-        holdings: Vec::new(),
-        files: Vec::new(),
-        received_time: 1,
-        results: Vec::new(),
-        kept: false,
-        stands: false,
-        observed: None,
-        read_at: None,
-        landed: Vec::new(),
-        carried: Vec::new(),
-    })?;
+    let request = Request {
+        path: "vectors:list".into(),
+        args: Value::Object(Object::new()),
+        paged: None,
+    };
+    store.pages().land(
+        &[Reply {
+            query: QueryKey::of(&request.path, &request.args, None),
+            request: &request,
+            answer: ReadAnswer::Result {
+                text: storage::json::text(&Value::Array(listed)).into(),
+                withheld: None,
+                rows: (0..rows.len())
+                    .map(|at| RowAt {
+                        path: format!("/{at}").into(),
+                        table: ROWS,
+                        keys: None,
+                        embedded: None,
+                        units: None,
+                        refs: None,
+                        lineage: None,
+                    })
+                    .collect(),
+                files: Vec::new(),
+                texts: Vec::new(),
+                stand: Vec::new(),
+            },
+        }],
+        &Answered {
+            through: Version::new(through),
+            live: &|_| true,
+        },
+        Time::ZERO,
+    )?;
     Ok(())
 }
 
 /// docs/spec/search/consistency.yaml, Committed
 fn scoped(dir: &Path, seed: u32) -> Result<Option<String>, StorageError> {
-    let store = crate::scale::store::notes::open_with(
+    let store = super::open_with(
         dir,
         &format!("twin-vectors-scoped-{seed}"),
         &schema(TablePlacement::Replicated, dimensions(seed)),
@@ -472,7 +482,7 @@ fn scoped(dir: &Path, seed: u32) -> Result<Option<String>, StorageError> {
         kind: draw.kind(),
     };
     let landing: Vec<(usize, Row)> = (1..=12).map(|at| (at, distinct(&mut draw))).collect();
-    landed(&store, &landing)?;
+    landed(&store, &landing, 1)?;
     let mut rows: BTreeMap<String, Row> = landing
         .iter()
         .map(|(at, row)| (format!("landed {at}"), row.clone()))
@@ -502,7 +512,7 @@ fn scoped(dir: &Path, seed: u32) -> Result<Option<String>, StorageError> {
             rows.remove(&format!("landed {at}"));
         }
     }
-    landed(&store, &kept)?;
+    landed(&store, &kept, 2)?;
     for _ in 0..8 {
         let query = distinct(&mut draw).embedding;
         let filter = filter(&mut draw);

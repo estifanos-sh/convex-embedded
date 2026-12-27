@@ -27,6 +27,7 @@ export class Mentions {
   }
 
   /** {@link Behind} */
+  respell<Held>(hosted: ReadonlyMap<string, string>): Held;
   respell(hosted: ReadonlyMap<string, string>): unknown {
     if (hosted.size === 0) return this.value;
     const rewrite = (held: unknown): unknown => {

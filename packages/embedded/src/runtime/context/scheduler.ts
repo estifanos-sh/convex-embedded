@@ -1,7 +1,7 @@
 import { required } from "./expression";
 import type { JSONValue } from "convex/values";
 
-import { argsOf, argued, captured } from "./values";
+import { argsOf, captured } from "./values";
 import { Effect, Op, type Port } from "./port";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Checked, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
@@ -69,16 +69,6 @@ export function due(when: unknown): number {
   if (when instanceof Date) return when.valueOf();
   if (typeof when === "number") return when;
   throw new Error("The invoke time must a Date or a timestamp");
-}
-
-/** {@link Serial} */
-export function handed<Target, Rest extends readonly unknown[]>(
-  reference: Target,
-  rest: Rest,
-): [Target, ...Rest];
-export function handed(reference: unknown, rest: readonly unknown[]): unknown[] {
-  const target = pinned(reference);
-  return rest.length === 0 ? [target] : [target, argued(rest[0])];
 }
 
 /** {@link Serial} */

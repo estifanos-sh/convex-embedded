@@ -16,5 +16,3 @@ const $transports = new Transports($app, "pulled").register([
 ]);
 
 export const { gated, pieces, rows, seed, set } = $transports;
-
-export const embeddedRun = new Transports($app, "pulled").runs();

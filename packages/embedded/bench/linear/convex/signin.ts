@@ -30,3 +30,5 @@ export const require = replicated.query({
     return row;
   },
 });
+
+export const experimental_reuseContext = true;

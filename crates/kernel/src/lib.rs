@@ -214,6 +214,8 @@ pub struct Core {
     sealing: seal::Entropy,
     /// docs/spec/sync/keys.yaml, Resealed
     resealing: Option<(String, Option<sealer::Seen>)>,
+    /// docs/spec/sync/keys.yaml, Told
+    telling: Option<(String, Option<sealer::Seen>)>,
     /// docs/spec/storage/outbox.md, Crossed
     #[cfg(feature = "counters")]
     empties: u64,
@@ -367,12 +369,6 @@ impl Default for ClientState {
 }
 
 impl ClientState {
-    /// docs/spec/mutations/online.yaml, Woken
-    fn unconfirmable(&self, reaches: bool) -> Option<&Client> {
-        self.active()
-            .filter(|client| reaches && client.unconfirmable())
-    }
-
     const fn active(&self) -> Option<&Client> {
         match self {
             Self::Idle(_) => None,
@@ -523,6 +519,7 @@ impl Core {
             answers: Vec::new(),
             reconcile: carry::Reconcile::default(),
             resealing: None,
+            telling: None,
             broken,
             budgets: step::Budgets::default(),
             landings: VecDeque::new(),

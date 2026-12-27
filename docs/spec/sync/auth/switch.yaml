@@ -9,31 +9,25 @@ InPlace:
     order, as a reconnect sends the token before its queries, so no answer to an earlier read
     settles the session; connection, queries and reconnect state carry on, counting no connection
     or failure, and a socket still opening reopens under the new token. An identity that keeps the
-    store's partition keeps what each page's watch follows, so a field's tail that watch answers
-    lands the writes waiting on it (fields/feeds.yaml, Tail).
-  from: [principles.Convex, fields/feeds.Tail, principles.NoLoss, principles.Authorization]
+    store's partition keeps what each page's watch follows.
+  from: [principles.Convex, principles.NoLoss, principles.Authorization]
 
 Paused:
   rule: >-
     Until that identity answers, the session files nothing the deployment answered under its token:
     a page's or a watch's answer stays unread, read once the identity has answered as the newest
-    transition holds it, so as the identity that transition names; a field open's answer is held; no
+    transition holds it, so as the identity that transition names; no
     download walk begins; and mutations and actions asked meanwhile go after the new
-    `Authenticate`, in order. A push or an upload on the wire at the pause stays sent and goes again
-    on a new socket, as Convex's client resends a mutation. A push's and an upload's answer is filed
-    as it comes, and the lane's next request goes on it: the deployment ran the push under the
-    identity the replica is bound to, and reserved or bound the upload under the partition the store
-    names, or answered `unbound`, writing nothing (mutations/admission.yaml, Bound;
-    PartitionedLane), so neither files anything another identity owns, and the lanes
-    wait on no transition, which a deployment whose
-    sync worker retries its query updates stops sending on a live socket while it still answers
-    mutations and pings. What reads no such answer goes on: the scope
-    is written, its pages are subscribed and the push lane sends at once, beside the identity read,
-    unless the identity's last answer was other than an accept (sync/replication.yaml, Unaccepted), so
-    a start sends its `Authenticate`, its watches and its first push for the partition its store
-    holds in the flight of its `Connect`, and costs no round trip before them, as Convex's client
-    sends its own (its push files nothing the identity does not own: PartitionedLane,
-    mutations/admission.yaml, Bound); a transfer in flight ends, a download's bytes installing only
+    `Authenticate`, in order. No push is sent until the identity has answered and been accepted for
+    the store's partition, neither a new one nor one on the wire at the pause, which goes again on a
+    new socket only then: a write runs under the sign-in of the account whose store holds it or not
+    at all. No upload is reserved, posted or bound until then either: a reservation or binding on
+    the wire at the pause goes again on a new socket only then, an answer that arrives is taken up
+    then, and a posted file's receipt is kept and bound then. A push's answer that had arrived is
+    filed as it comes. What reads no such answer goes on: the scope
+    is written and its pages are subscribed beside the identity read, unless the identity's last
+    answer was other than an accept (sync/replication.yaml, Unaccepted), so a start sends its
+    `Authenticate` and its watches in the flight of its `Connect`; a transfer in flight ends, a download's bytes installing only
     for a record the partition already holds, by its digest, and the walk of those records going on;
     the store's own followed fields are taken up; and the deployment's own queries publish to the
     host, never to

@@ -12,10 +12,9 @@ mod fields;
 pub mod held;
 mod json;
 pub mod link;
-pub mod page;
 mod protocol;
-pub mod pull;
 pub mod push;
+mod reads;
 mod release;
 #[cfg(feature = "counters")]
 pub mod restated;
@@ -27,38 +26,25 @@ pub mod upload;
 
 pub use claims::Claims;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
-#[cfg(feature = "counters")]
-pub use driver::Unpinned;
 pub use driver::clock::{Cause, Wake};
 pub use driver::{
     AcceptedIdentity, ActionEnd, Answered, Card, CarriedAnswer, Carry, Command, Effect, Forward,
-    Home, Input, KEYRING_READS, Key, KeyringAnswer, KeyringAppend, KeyringRead, KeyringReads,
-    KeyringRefusal, KeyringSource, KeyringWrite, Lent, Named, Operations, Refusal, RemoteCursor,
-    RemoteDriver, RemoteScope, RemoteSubscription, Ridden, Route, Sends, Turn, unfiled,
+    Home, Input, KEYRING_READS, KeyringAnswer, KeyringAppend, KeyringRead, KeyringReads,
+    KeyringRefusal, KeyringSource, KeyringWrite, Lent, Named, Operations, Refusal, RemoteDriver,
+    Ridden, Route, Sends, Turn, unfiled,
 };
 pub use error::{Behind, Halt, RemoteError, RemoteExit, Said};
-pub use push::{Hosted, Reseal, RuntimeWireIdentity};
+pub use protocol::PULLS;
+pub use push::{Hosted, Removal, Reseal, RuntimeWireIdentity};
 pub use sync::AuthenticationToken;
 pub use tick::{
-    ChangedRow, Paused, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome,
-    RemoteMutationSettlement, RemoteTick, RemoteWork, Retained, TickEvent,
+    ChangedRow, Paused, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
+    RemoteTick, RemoteWork, Retained, TickEvent,
 };
-
-/// docs/spec/sync/link.yaml, Counted; docs/spec/storage/durability.md, Atomicity
-#[cfg(feature = "counters")]
-pub(crate) static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// docs/spec/sync/pages.yaml, Lent
-#[cfg(feature = "counters")]
-pub(crate) static LENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/peers.yaml, Waited
 #[cfg(feature = "counters")]
 pub(crate) static HOLDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// docs/spec/sync/remote.yaml, Opened
-#[cfg(feature = "counters")]
-pub(crate) static LATER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/link.yaml, Counted; docs/spec/storage/ids.md, Behind
 #[cfg(feature = "counters")]
@@ -80,7 +66,6 @@ thread_local! {
             ran: 0,
             retried: 0,
             unheard: 0,
-            read: 0,
             waits: false,
         })
     };
@@ -93,8 +78,6 @@ pub(crate) struct Keyless {
     pub(crate) ran: u64,
     pub(crate) retried: u64,
     pub(crate) unheard: u64,
-    /// docs/spec/sync/remote.yaml, Keyless
-    pub read: u64,
     waits: bool,
 }
 
@@ -130,7 +113,7 @@ pub(crate) fn reread(read: &str, name: &str) {
     });
 }
 
-/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/log.yaml, Entrusted
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/log.yaml, Prepared
 #[cfg(feature = "counters")]
 pub struct Argued {
     pub marked: String,
@@ -138,7 +121,6 @@ pub struct Argued {
     pub row_id: String,
     pub field: String,
     pub argument: String,
-    pub shown: bool,
     pub form: Forged,
 }
 
@@ -166,23 +148,15 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/log.yaml, Entrusted
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/log.yaml, Prepared
 #[cfg(feature = "counters")]
-pub(crate) fn pried(
-    fields: &storage::Fields<'_>,
-    (args, counter): (&value::Value, u64),
-) -> RemoteResult<Vec<push::HeldEntry>> {
+pub(crate) fn pried((args, counter): (&value::Value, u64)) -> RemoteResult<Vec<push::HeldEntry>> {
     ARGUED.with_borrow(|argued| {
         argued
             .iter()
             .filter(|forged| forged.marks(args))
             .map(|forged| {
                 Ok(push::HeldEntry {
-                    grant: if forged.shown {
-                        fields.read_grant(&forged.table, &forged.row_id, &forged.field)?
-                    } else {
-                        None
-                    },
                     table: forged.table.clone(),
                     row_id: forged.row_id.clone(),
                     name: forged.field.clone(),
@@ -196,12 +170,6 @@ pub(crate) fn pried(
             })
             .collect()
     })
-}
-
-/// docs/spec/runtime/dispatch.yaml, Harness
-#[cfg(feature = "counters")]
-pub(crate) fn prying(args: &value::Value) -> bool {
-    ARGUED.with_borrow(|argued| argued.iter().any(|forged| forged.marks(args)))
 }
 
 /// docs/spec/storage/ids.md, Behind
@@ -269,10 +237,6 @@ pub(crate) static NAMES_COMPARED: std::sync::atomic::AtomicU64 =
 #[cfg(feature = "counters")]
 pub(crate) static ASKS_COMPARED: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
-
-/// docs/spec/sync/pages.yaml, Rewritten
-#[cfg(feature = "counters")]
-pub(crate) static UNPRINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/pages.yaml, Fingerprint
 #[cfg(feature = "counters")]

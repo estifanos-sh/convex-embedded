@@ -4,7 +4,7 @@ use crate::store::Access::Partition;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::collections::BTreeMap;
 
-use storage::{CURRENT_WIRE_CONTRACT_ID, Epoch, WIRE_ENDPOINT_PULL, WIRE_READ_MODULE};
+use storage::{CURRENT_WIRE_CONTRACT_ID, Epoch};
 
 use crate::error::{Behind, Said};
 use crate::release::RELEASE;
@@ -414,13 +414,13 @@ pub(crate) struct Session {
     pub last_close_reason: String,
     /// docs/spec/sync/push.yaml, Lost
     pub(crate) lost: Option<Lost>,
+    /// docs/spec/sync/push.yaml, Resent
+    pub(crate) crashed: Option<String>,
     /// docs/spec/sync/keys.yaml, Borne
     pub(crate) borne: super::keyrings::Borne,
     following: Trail,
     /// docs/spec/sync/remote.yaml, Staged
     pub results_ts: Option<Timestamp>,
-    /// docs/spec/queries/pagination.yaml, Complete
-    pub epoch: [u8; 16],
     /// docs/spec/sync/contracts.yaml, Said
     contract: Option<SubscriberId>,
 }
@@ -429,11 +429,10 @@ impl Session {
     pub(crate) fn new(
         config: RemoteConfig,
         store: Store,
-        mut entropy: value::Entropy,
+        entropy: value::Entropy,
         now: value::Time,
         ops: Operations,
     ) -> RemoteResult<Self> {
-        let epoch = entropy.uuid();
         let (id, numbered) = store.step(crate::store::Access::Session, |store| {
             Ok(store.session().open())
         })?;
@@ -459,17 +458,12 @@ impl Session {
             untaken: BTreeMap::new(),
             last_close_reason: "InitialConnect".to_owned(),
             lost: None,
+            crashed: None,
             borne: super::keyrings::Borne::default(),
             following: Trail::default(),
             results_ts: None,
-            epoch,
             contract: None,
         })
-    }
-
-    /// docs/spec/sync/remote.yaml, Released
-    pub(crate) fn observed(&self) -> Option<i64> {
-        self.base.max_observed_timestamp().map(i64::from)
     }
 
     pub(crate) fn replica(&self) -> RemoteResult<ReplicaId> {
@@ -824,6 +818,7 @@ impl Session {
             {
                 if matches!(self.link, Link::Open { .. }) {
                     self.lost = Lost::read(&reason, code, &self.base);
+                    self.crashed = (code == Some(SYSTEM_CLOSE)).then(|| reason.clone());
                 }
                 let end = End::closed(&reason, code);
                 let reason = match code {
@@ -888,9 +883,21 @@ impl Session {
     }
 
     /// docs/spec/sync/push.yaml, Resent
-    pub(crate) fn leave(&mut self) -> RemoteResult<()> {
+    fn leave(&mut self) -> RemoteResult<()> {
+        if self.base.alone() {
+            return Ok(());
+        }
         self.base.leave();
         if matches!(self.link, Link::Open { .. } | Link::Dialed { .. }) {
+            // docs/spec/sync/remote.yaml, Called
+            for request in self.base.sever() {
+                if let Some(Waiter::Action { call }) = self.ops.answered(request) {
+                    self.effects.push(Effect::Answer {
+                        call,
+                        answer: Ok(super::Answered::Action(super::ActionEnd::Lost)),
+                    });
+                }
+            }
             self.restart("Resent".to_owned(), Close::Client, End::Closed);
             if matches!(
                 self.link,
@@ -903,6 +910,19 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/push.yaml, Resent
+    pub(crate) fn mutation_alone(
+        &mut self,
+        waiter: Waiter,
+        path: RemoteFunction,
+        args: SerializedArgs,
+    ) -> RemoteResult<SessionRequestSeqNumber> {
+        self.leave()?;
+        let request = self.mutation_args(waiter, path, args)?;
+        self.base.carry(request);
+        Ok(request)
     }
 
     /// docs/spec/sync/remote.yaml, Clocked
@@ -1185,7 +1205,7 @@ impl Session {
     pub(crate) fn said(&mut self) -> RemoteResult<()> {
         if self.contract.is_none() {
             self.contract = Some(self.base.subscribe_serialized(
-                protocol::pull_function()?.into_udf_path(),
+                RemoteFunction::parse(protocol::WIRE)?.into_udf_path(),
                 protocol::contract_args(),
             ));
         }
@@ -1193,30 +1213,12 @@ impl Session {
     }
 
     /// docs/spec/sync/remote.yaml, Identified
-    pub(crate) fn pull(&mut self, args: ConvexArgs) -> RemoteResult<SubscriberId> {
-        self.said()?;
-        Ok(self
-            .base
-            .subscribe(protocol::pull_function()?.into_udf_path(), args))
-    }
-
-    /// docs/spec/sync/pages.yaml, Transport
-    /// docs/spec/queries/pagination.yaml, Journal
-    pub(crate) fn page_read(
+    pub(crate) fn pull(
         &mut self,
-        path: RemoteFunction,
-        args: ConvexArgs,
-        journal: Option<String>,
+        (function, args): protocol::Pulled,
     ) -> RemoteResult<SubscriberId> {
         self.said()?;
-        Ok(match journal {
-            None => self.base.subscribe(path.into_udf_path(), args),
-            journal => self.base.read_serialized(
-                path.into_udf_path(),
-                SyncClient::serialize(args),
-                journal,
-            ),
-        })
+        Ok(self.base.subscribe(function.into_udf_path(), args))
     }
 
     /// docs/spec/sync/remote.yaml, Linked
@@ -1494,7 +1496,7 @@ impl Session {
         // docs/spec/sync/auth/switch.yaml, InPlace
         self.read_args(
             waiter,
-            protocol::pull_function()?.into_udf_path(),
+            RemoteFunction::parse(protocol::IDENTITY)?.into_udf_path(),
             args,
             None,
         )?;
@@ -1622,7 +1624,7 @@ impl Session {
     pub(crate) fn contract_refused(&self) -> Option<RemoteError> {
         let result = self.base.latest_results().get(&self.contract?)?;
         let FunctionResult::Value(value) = result else {
-            return contract_failure(WIRE_ENDPOINT_PULL, result).map(|_| unanswered(result));
+            return contract_failure(protocol::WIRE, result).map(|_| unanswered(result));
         };
         let value = match value.value() {
             Ok(value) => value,
@@ -1667,7 +1669,7 @@ impl Session {
     ) -> RemoteResult<(AcceptedIdentity, Value)> {
         let FunctionResult::Value(value) = result else {
             return Err(unspoken(result)
-                .unwrap_or_else(|| function_result_error(WIRE_ENDPOINT_PULL, result)));
+                .unwrap_or_else(|| function_result_error(protocol::IDENTITY, result)));
         };
         let value = &value.value()?;
         let accepted = parse_identity_response(value, &[CURRENT_WIRE_CONTRACT_ID])?;
@@ -1704,7 +1706,8 @@ impl Session {
 fn held(wire: Option<&str>, behind: Behind) -> RemoteError {
     RemoteError::mismatch(
         format!(
-            "{WIRE_ENDPOINT_PULL} contract names the deployment's wire {}, not this build's {CURRENT_WIRE_CONTRACT_ID}",
+            "{} contract names the deployment's wire {}, not this build's {CURRENT_WIRE_CONTRACT_ID}",
+            protocol::WIRE,
             wire.unwrap_or("(none)")
         ),
         Said::Envelope(behind),
@@ -1718,7 +1721,7 @@ fn held(wire: Option<&str>, behind: Behind) -> RemoteError {
 fn unanswered(result: &FunctionResult) -> RemoteError {
     let (message, ..) = failure_parts(result);
     RemoteError::mismatch(
-        format!("{WIRE_ENDPOINT_PULL} answers no envelope: {message}"),
+        format!("{} answers no envelope: {message}", protocol::WIRE),
         Said::Envelope(Behind::Deployment),
     )
 }
@@ -1830,7 +1833,10 @@ fn unspoken(result: &FunctionResult) -> Option<RemoteError> {
         .any(|shape| message.contains(shape))
         .then(|| {
             RemoteError::mismatch(
-                format!("{WIRE_ENDPOINT_PULL} identity is not one this build speaks: {message}"),
+                format!(
+                    "{} identity is not one this build speaks: {message}",
+                    protocol::IDENTITY
+                ),
                 Said::Refusal,
             )
         })
@@ -1864,24 +1870,6 @@ pub(crate) fn contract_failure(
 pub(crate) type FailureParts = (String, Option<String>, Option<String>, Option<Value>);
 
 /// docs/spec/sync/replication.yaml, Mismatch
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-pub(crate) fn read_failure(result: &FunctionResult) -> RemoteResult<FailureParts> {
-    if let FunctionResult::ErrorMessage(message) = result
-        && message.contains("Could not find public function")
-    {
-        return Err(RemoteError::mismatch(
-            format!("{WIRE_READ_MODULE} serves no read this build places: {message}"),
-            Said::Refusal,
-        ));
-    }
-    match contract_failure(WIRE_READ_MODULE, result) {
-        Some(error) => Err(error),
-        None => Ok(failure_parts(result)),
-    }
-}
-
 #[cold]
 #[optimize(size)]
 #[inline(never)]

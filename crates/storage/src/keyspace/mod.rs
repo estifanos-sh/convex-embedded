@@ -14,27 +14,26 @@ pub(crate) mod hosted;
 pub(crate) mod kept;
 pub(crate) mod key;
 pub(crate) mod keyrings;
-pub(crate) mod latest;
 pub(crate) mod ledger;
 pub(crate) mod lineages;
 pub(crate) mod mappings;
 pub(crate) mod marks;
-pub(crate) mod memberships;
 pub(crate) mod names;
 pub(crate) mod origin;
+pub(crate) mod pages;
 pub(crate) mod record;
 pub(crate) mod recorded;
 pub(crate) mod refs;
 pub(crate) mod remote;
 pub(crate) mod replicas;
 pub(crate) mod restores;
-pub(crate) mod results;
 pub(crate) mod revisions;
 pub(crate) mod rooms;
 pub(crate) mod schedules;
 pub(crate) mod search;
 pub(crate) mod table;
 pub(crate) mod vector;
+pub(crate) mod writes;
 
 use std::cell::{Cell, RefCell};
 use std::ops::{Bound, ControlFlow};
@@ -236,7 +235,6 @@ impl<'t> Keys<'t> {
 
     fn write_spelled(&mut self, key: Spelled<'_>, value: Vec<u8>) {
         self.kept_write(key.as_bytes(), Some(&value));
-        self.driver.latest.written(key.as_bytes());
         self.txn.write(key.as_bytes(), value);
         self.done(key);
     }
@@ -249,7 +247,6 @@ impl<'t> Keys<'t> {
     ) {
         let key = key.into();
         let (kept, reads) = (self.kept, self.reads);
-        self.driver.latest.written(key.as_bytes());
         let value = self.txn.write_with(key.as_bytes(), encode);
         if matches!(reads, kept::Reads::Locked) {
             kept.lock().write(key.as_bytes(), Some(value));
@@ -273,7 +270,6 @@ impl<'t> Keys<'t> {
 
     fn delete_spelled(&mut self, key: Spelled<'_>) {
         self.kept_write(key.as_bytes(), None);
-        self.driver.latest.written(key.as_bytes());
         self.txn.delete(key.as_bytes());
         self.done(key);
     }
@@ -295,9 +291,6 @@ impl<'t> Keys<'t> {
         let (lower, upper) = (lower.into(), upper.into());
         self.chunks_stage();
         self.kept_range(lower.as_bytes(), upper.as_bytes());
-        self.driver
-            .latest
-            .ranged(lower.as_bytes(), upper.as_bytes());
         self.txn.delete_range(lower.as_bytes(), upper.as_bytes());
         self.done(lower);
         self.done(upper);

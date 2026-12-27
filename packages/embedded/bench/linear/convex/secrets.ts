@@ -36,3 +36,5 @@ export const named = replicated.mutation({
   },
   handler: async () => null,
 });
+
+export const experimental_reuseContext = true;

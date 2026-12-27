@@ -766,10 +766,6 @@ impl Walked {
         }
     }
 
-    pub(crate) fn tables(&self) -> Vec<&str> {
-        self.0.keys().map(String::as_str).collect()
-    }
-
     /// docs/spec/queries/watches.yaml, Rebuilt
     pub(crate) fn within(&self, base: &Self, alone: Alone<'_>) -> Result<bool, StorageError> {
         for (table, indexes) in &self.0 {

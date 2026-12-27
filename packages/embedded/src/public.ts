@@ -1,6 +1,6 @@
 export { EmbeddedError } from "./lib/error";
 export type { EmbeddedErrorCode } from "./lib/error";
-export type { AdmissionCode, CapabilityCode } from "./lib/refusal";
+export type { AdmissionCode } from "./lib/refusal";
 export type { EmbeddedSchema } from "./schema/define";
 export type { OpenTelemetry } from "./client/otel";
 export type {

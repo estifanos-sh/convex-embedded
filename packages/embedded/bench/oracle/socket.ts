@@ -2,8 +2,8 @@
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench-core scale`). Its functions are the bench
  * application's own (`bench/linear/convex`: the `actions`, `reads`, `borns`, `ceilings`, `guarded`, `mistakes`, `notes`, `history`, `joined`, `kinds`, `nests`,
- * `papers`, `parts`, `settled`, `spreads`, `structured`, `titles`, `vaults` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push`,
- * `embedded:pull` and `_embedded/keyrings`), each run by its registered handler over a
+ * `papers`, `parts`, `settled`, `spreads`, `structured`, `titles`, `vaults` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and write endpoints, the settle module, `embedded:push`,
+ * `_embedded/writer:ask`, `embedded:pull` and `_embedded/keyrings`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
  * deployment's code makes, not a stand-in. The socket answers as Convex's sync worker does: a
  * query set's change with a transition holding each added query's value, an action with its response alone, a mutation with its
@@ -35,9 +35,9 @@
  * reason}`); to another client's mutation its response alone, with the documents its transaction
  * read and wrote (`spent`). `{"rows": table}` is answered the documents the table holds, and
  * `{"pushes": true}`, `{"chains": true}`, `{"refused": true}`, `{"rejected": true}`,
- * `{"regranted": true}`, `{"decided": true}`, `{"forwarded": true}`, `{"applied": true}` and
+ * `{"decided": true}`, `{"forwarded": true}`, `{"applied": true}` and
  * `{"pulls": true}` what the deployment did so far ({@link Socket.pushes}, {@link Socket.refused},
- * {@link Socket.rejected}, {@link Socket.regranted}, {@link Socket.decided},
+ * {@link Socket.rejected}, {@link Socket.decided},
  * {@link Socket.applied}). As Convex's sync worker
  * does, every transition the core's session is handed starts at the version the one before it
  * ended at: another client's commit reaches that session in its next transition, never by moving
@@ -52,14 +52,18 @@ import { fileURLToPath } from "node:url";
 import type { UserIdentity } from "convex/server";
 import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
+import type { EmbeddedFunctionManifestEntry } from "../../src/bundler/bundle";
 import { Contexts } from "../../src/bundler/contexts";
+import { ReplicaName } from "../../src/component/replicaname";
+import { encodeAnalysis } from "../../src/schema/analysis";
+import { Transports } from "../../src/server/transports";
+import { Writers } from "../../src/server/writers";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Transport } from "../../src/server/transport";
 import { EMBEDDED_PROTOCOL_MISMATCH } from "../../src/contract/wire";
 import { EntropyStream } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
-import { Seal } from "../../src/lib/seal";
 import { record } from "../../src/lib/record";
 import { decodeNamed } from "../../src/sequence/room/scope";
 import * as actions from "../linear/convex/actions";
@@ -129,7 +133,7 @@ import * as watchRead from "../linear/convex/_embedded/read/watch";
 import { embeddedManifest } from "../linear/convex/_embedded/contract";
 import { components } from "../linear/convex/mount";
 import schema from "../linear/convex/schema";
-import { pull, push } from "../linear/convex/embedded";
+import { push } from "../linear/convex/embedded";
 import * as notesBlocks from "../../../../demos/notes/convex/blocks";
 import * as notesComments from "../../../../demos/notes/convex/comments";
 import * as notesFiles from "../../../../demos/notes/convex/files";
@@ -163,11 +167,12 @@ import * as notesFilesRead from "../../../../demos/notes/convex/_embedded/read/f
 import * as notesKeyrings from "../../../../demos/notes/convex/_embedded/keyrings";
 import { embeddedManifest as notesManifest } from "../../../../demos/notes/convex/_embedded/contract";
 import notesSchema from "../../../../demos/notes/convex/schema";
-import { pull as notesPull, push as notesPush } from "../../../../demos/notes/convex/embedded";
+import { push as notesPush } from "../../../../demos/notes/convex/embedded";
+import { components as notesComponents } from "../../../../demos/notes/convex/_generated/api";
+import { Pull } from "../../src/server/pull";
 import * as counterPublic from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/public.js";
 import counterSchema from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/schema.js";
 import { ConvexStore } from "../../src/component/chunked/store";
-import { digest } from "../../src/component/chunked/version";
 import { authSession } from "./auth";
 import { Registry, type Applied } from "./registry";
 import { Validator } from "./validator";
@@ -220,18 +225,19 @@ const counted = (frame: Record<string, unknown>, name: string): number => {
   return value;
 };
 
-/** A deployment the socket serves: its contract and schema, its push and pull, each module with
- * its transport, and every other module by the prefix its functions are named under. */
+/** A deployment the socket serves: its contract and schema, its push, ask and pull, each module
+ * with its transport, and every other module by the prefix its functions are named under. */
 interface Application {
   readonly convexDir: string;
   readonly manifest: typeof embeddedManifest | typeof notesManifest;
   readonly schema: typeof schema | typeof notesSchema;
   readonly push: unknown;
-  readonly pull: unknown;
-  readonly modules: readonly (readonly [string, object, object])[];
+  readonly writers: Writers;
+  readonly pulls: Pull;
+  readonly modules: readonly (readonly [string, Readonly<Record<string, unknown>>, object])[];
   readonly others: readonly (readonly [string, object])[];
   /** Modules named as a component's, of which only the names the component lacks register. */
-  readonly beside: readonly (readonly [string, object])[];
+  readonly beside: readonly (readonly [string, Readonly<Record<string, unknown>>])[];
 }
 
 /** By the socket's argument; each `convexDir` from the built `socket.mjs`, which lives in the
@@ -242,7 +248,11 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
     manifest: embeddedManifest,
     schema,
     push,
-    pull,
+    writers: new Writers({
+      component: components.embedded,
+      analysis: encodeAnalysis(schema.analysis),
+    }),
+    pulls: new Pull(components.embedded),
     modules: [
       ["reads", reads, readsTransport],
       ["attachments", attachments, attachmentsTransport],
@@ -301,7 +311,11 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
     manifest: notesManifest,
     schema: notesSchema,
     push: notesPush,
-    pull: notesPull,
+    writers: new Writers({
+      component: notesComponents.embedded,
+      analysis: encodeAnalysis(notesSchema.analysis),
+    }),
+    pulls: new Pull(notesComponents.embedded),
     modules: [
       ["blocks", notesBlocks, notesBlocksTransport],
       ["comments", notesComments, notesCommentsTransport],
@@ -333,8 +347,8 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
   },
 };
 
-/** One `embedded:push`'s nested calls, documents read and written, and records carried and
- * answered. */
+/** One call of the push surface (a write endpoint's, `_embedded/writer:ask` or `embedded:push`):
+ * its nested calls, documents read and written, and records carried and answered. */
 type Counted = {
   calls: number;
   /** The component's functions among {@link calls}, by name. */
@@ -344,29 +358,96 @@ type Counted = {
   /** The documents each function called read, those it called included, by name. */
   reads: Record<string, number>;
   read: number;
-  /** The bytes the push read, by Convex's measure (`bytesRead`). */
+  /** The bytes the call read, by Convex's measure (`bytesRead`). */
   bytes: number;
   written: number;
   tabled: Tabled;
   sent: number;
   answered: number;
-  /** The answers the push told `acked`, a record at or below its writer's admitted counter whose
-   * receipt it found none of (docs/spec/mutations/admission.yaml, Resend, Slot). */
+  /** The counters the call answered `acked`, a record at or below its writer's admitted counter
+   * whose receipt it found none of (docs/spec/mutations/admission.yaml, Resend, Slot). */
   acked: number;
-  /** The record's counter the push carries, and the counter its `acked` names, each -1 where it
-   * carries or names none (docs/spec/sync/push.yaml, Durable). */
+  /** The record's counter a write carries, and the counter its writer's seat names acknowledged,
+   * each -1 where it carries or names none (docs/spec/sync/push.yaml, Durable). */
   counter: number;
   named: number;
-  /** Each record the push refused, by its refusal where typed and its code otherwise
+  /** Each record the call filed refused, by its refusal where typed and its code otherwise
    * (docs/spec/sync/push.yaml, Refused). */
   refusals: string[];
-  /** The segments the answer's `trace` timed (docs/spec/sync/status.yaml, Hosted). */
-  segments: Record<string, number>;
-  /** The push's answers by outcome (docs/spec/sync/push.yaml, Batch). */
+  /** The call's answers by outcome (docs/spec/sync/push.yaml, Batch). */
   outcomes: Record<string, number>;
-  /** The JSON bytes of the push's arguments and of its answer. */
+  /** The JSON bytes of the call's arguments and of its answer. */
   frame: number;
   reply: number;
+};
+
+/** Who a write or an ask stands for, as its wire names the writer. */
+interface Stood {
+  readonly replica: string | undefined;
+  readonly seat: string | undefined;
+  /** The acknowledged counter a seated writer states, else -1. */
+  readonly named: number;
+}
+
+/** A call of the push surface, read off the Convex JSON its frame carries. */
+type Call =
+  | (Stood & {
+      readonly kind: "write";
+      /** The mutation the endpoint runs. */
+      readonly path: string;
+      readonly args: unknown;
+      readonly record: unknown;
+      readonly carried: boolean;
+    })
+  | (Stood & {
+      readonly kind: "ask";
+      /** The asked counters' then the refused ones', the order their answers come in. */
+      readonly counters: readonly number[];
+    })
+  | { readonly kind: "push"; readonly request: unknown };
+
+/** A counter's answer: its stored outcome where the deployment filed one, else the wire's name. */
+interface Told {
+  readonly counter: number;
+  readonly outcome: string;
+  readonly error?: unknown;
+}
+
+const decodeStood = (standing: unknown): Stood => {
+  const replica: unknown = Reflect.get(Object(standing), "replica");
+  const seat: unknown = Reflect.get(Object(standing), "seat");
+  const acked: unknown = Reflect.get(Object(standing), "acked");
+  return {
+    replica: typeof replica === "string" ? replica : undefined,
+    seat: typeof seat === "string" ? seat : undefined,
+    named: typeof acked === "number" ? acked : -1,
+  };
+};
+
+const decodeCall = (name: string, sent: unknown): Call | undefined => {
+  if (name === "embedded:push")
+    return { kind: "push", request: Reflect.get(Object(sent), "request") };
+  if (name === "_embedded/writer:ask") {
+    const counters = ["asked", "refused"].flatMap((list) => {
+      const counted: unknown = Reflect.get(Object(sent), list);
+      return (Array.isArray(counted) ? counted : []).map((each: unknown) =>
+        Number(Reflect.get(Object(each), "counter")),
+      );
+    });
+    return { kind: "ask", ...decodeStood(Reflect.get(Object(sent), "standing")), counters };
+  }
+  if (!name.startsWith(`${Transport.WRITES}/`)) return undefined;
+  const write: unknown = Reflect.get(Object(sent), Transport.WRITE);
+  const push: unknown = Reflect.get(Object(write), "push");
+  const carried = Reflect.get(Object(push), "kind") === "carried";
+  return {
+    kind: "write",
+    ...decodeStood(carried ? push : Reflect.get(Object(push), "standing")),
+    path: name.slice(Transport.WRITES.length + 1),
+    args: Reflect.get(Object(sent), Transport.ARGS),
+    record: Reflect.get(Object(push), "record"),
+    carried,
+  };
 };
 
 class Socket {
@@ -475,17 +556,6 @@ class Socket {
     /** Whether its record carried a frame of an account's room (docs/spec/sync/peers.yaml, Scope). */
     accounted: boolean;
   })[] = [];
-  /** Each capability a push answer handed that is not its row's birth capability, the seat it
-   * answered, the row and why: of a row no record of that push inserted, a first answer's sealed
-   * over another value than its row stores, or one read back from its receipt sealed at another
-   * bound than the receipt's commit or over another value than its first answer's, and each field
-   * a first answer handed that its answer read back does not (docs/spec/fields/feeds.yaml, Birth). */
-  readonly regranted: { seat: number; table: string; rowId: string; why: string }[] = [];
-  /** The digest each first answer sealed a field of a row it inserted over, by row and then
-   * field, beside the row's table. */
-  readonly #births = new Map<string, { table: string; fields: Map<string, string> }>();
-  /** Each table's collaborative fields, as the application's schema declares them. */
-  readonly #kinds: ReadonlyMap<string, ReadonlyMap<string, unknown>>;
   /** Each record a device core's session pushed that the deployment decided, in order: the seat
    * that sent it, its mutation id (the seed its device laid it under), function, arguments and
    * outcome, an applied one's verdict or the refusal its device archives. */
@@ -534,7 +604,6 @@ class Socket {
       manifest: application.manifest,
       schema: new Computed(application.schema),
     });
-    this.#kinds = installation.kinds;
     const tables = [...installation.indexes.keys()];
     const mounted = Object.entries(counterSchema.tables).map(
       ([table, defined]) =>
@@ -554,7 +623,25 @@ class Socket {
     );
     this.#registry = new Registry(this.#store, contexts);
     this.#registry.add("embedded:push", application.push);
-    this.#registry.add("embedded:pull", application.pull);
+    this.#registry.add("_embedded/writer:ask", application.writers.ask);
+    const manifest: Readonly<
+      Record<string, Readonly<Record<string, EmbeddedFunctionManifestEntry>>>
+    > = application.manifest;
+    // docs/spec/mutations/replay.yaml, Transport: the names the build generates endpoints for.
+    for (const [module, app] of [...application.modules, ...application.beside]) {
+      const names = Object.entries(manifest[module] ?? {}).flatMap(([name, entry]) =>
+        entry.placement === "replicated" &&
+        entry.kind === "mutation" &&
+        entry.visibility === "public"
+          ? [name]
+          : [],
+      );
+      const written = new Transports(app, module).writes(names);
+      for (const [name, registration] of Object.entries(written))
+        this.#registry.add(`${Transport.WRITES}/${module}:${name}`, registration);
+    }
+    for (const [kind, name] of Object.entries(Registry.PULLS))
+      this.#registry.add(name, Reflect.get(application.pulls, kind));
     for (const [module, app, transport] of application.modules) {
       for (const [name, registration] of Object.entries(app))
         this.#registry.add(`${module}:${name}`, registration);
@@ -849,21 +936,20 @@ class Socket {
     const name = String(frame.udfPath);
     this.#store.lost = undefined;
     this.#registry.applied.splice(0);
+    const sent: unknown = Array.isArray(args) ? args[0] : {};
+    const call = decodeCall(name, sent);
+    const pushed = own ? call : undefined;
     let runner: string | null = null;
-    if (own && Socket.#pushing(name)) {
-      const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
-      this.#recorded(request);
-      this.#registry.identity = this.#runner(request);
+    if (pushed !== undefined) {
+      this.#recorded(pushed);
+      this.#registry.identity = this.#runner(pushed);
       runner = this.#registry.identity?.subject ?? null;
     }
     let response: Record<string, JSONValue>;
     const crossing = new Map(this.#registry.entered);
-    const planted = name === this.#failing || Socket.#failed(args, this.#failing);
-    if (planted)
-      for (const record of Socket.#carried(
-        Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request"),
-      ))
-        this.#planted.add(String(Reflect.get(Object(record), "s")));
+    const planted = name === this.#failing || Socket.#failed(call, this.#failing);
+    if (planted && call?.kind === "write")
+      this.#planted.add(String(Reflect.get(Object(call.record), "seed")));
     try {
       if (planted) throw new Error(Socket.#limit);
       const calls = this.#registry.calls;
@@ -877,24 +963,14 @@ class Socket {
           this.#registry.keeping = false;
         });
       const spent = this.#store.spent;
-      if (own && Socket.#pushing(name)) {
-        const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
-        const outcomes = Socket.#told(request, value);
-        if (name !== "embedded:push")
-          this.#registry.applied.push(Socket.#ran(request, runner, false));
-        const carried = Reflect.get(Object(request), "carried") === true;
-        for (const run of this.#registry.applied.splice(0)) {
-          const outcome = run.counter === null ? null : (outcomes.get(run.counter) ?? null);
-          const wrote = spent?.documentsWritten ?? 0;
-          const accounted = Socket.#accounted(request, run.counter);
-          this.applied.push({ seat: this.#seat, ...run, carried, outcome, wrote, accounted });
-        }
+      if (pushed !== undefined) {
+        const told = this.#told(pushed, value);
+        if (pushed.kind === "write")
+          this.#registry.applied.push(Socket.#ran(pushed, runner, false));
+        for (const run of this.#registry.applied.splice(0))
+          this.#ranBy(pushed, run, told, spent?.documentsWritten ?? 0);
         const crossed = this.#crossed(crossing);
-        const length = (list: unknown): number => (Array.isArray(list) ? list.length : 0);
-        const segments: unknown = Reflect.get(
-          Object(Reflect.get(Object(value), "trace")),
-          "segments",
-        );
+        const carried = Socket.#carried(pushed);
         this.#push(
           {
             calls: this.#registry.calls - calls,
@@ -905,29 +981,26 @@ class Socket {
             bytes: spent?.bytesRead ?? 0,
             written: spent?.documentsWritten ?? 0,
             tabled: this.#store.tabled,
-            refusals: Socket.#refusals(value),
-            segments: Object.fromEntries(
-              (Array.isArray(segments) ? segments : []).map((segment: unknown) => [
-                String(Reflect.get(Object(segment), "name")),
-                Number(Reflect.get(Object(segment), "ms")),
-              ]),
-            ),
-            sent: Socket.#carried(request).length + length(Reflect.get(Object(request), "asked")),
-            answered: length(Reflect.get(Object(value), "answers")),
-            acked: Socket.#acked(value),
-            counter: Number(Reflect.get(Object(Socket.#carried(request)[0]), "c") ?? -1),
-            named: Number(Reflect.get(Object(request), "acked") ?? -1),
-            outcomes: Socket.#outcomes(value),
+            refusals: Socket.#refusals(told),
+            sent: carried.length,
+            answered: told.length,
+            acked: told.filter(({ outcome }) => outcome === "acked").length,
+            counter: pushed.kind === "write" ? (carried[0] ?? -1) : -1,
+            named: pushed.kind === "push" ? -1 : pushed.named,
+            outcomes: Socket.#outcomes(told),
             frame: Buffer.byteLength(JSON.stringify(args ?? null)),
             reply: Buffer.byteLength(JSON.stringify(convexToJson(Registry.value(value)))),
           },
-          String(Reflect.get(Object(request), "replicaId")),
+          Socket.#device(pushed),
         );
-        this.#crossings(request, crossed);
-        this.#answered(request, value);
-        const refused: unknown = Reflect.get(Object(value), "refused");
-        if (refused !== undefined) this.#refuse(request, Reflect.get(Object(refused), "data"));
-        else this.#forwarded(request, value);
+        this.#crossings(pushed, crossed);
+        this.#answered(pushed, told);
+        if (pushed.kind === "push") {
+          const refused: unknown = Reflect.get(Object(value), "refused");
+          if (refused !== undefined)
+            this.#refuse(pushed.request, Reflect.get(Object(refused), "data"));
+          else this.#forwarded(pushed.request, value);
+        }
       }
       response = {
         success: true,
@@ -945,33 +1018,19 @@ class Socket {
       };
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
-      const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
-      if (own && Socket.#pushing(name)) {
-        this.#crossings(request, this.#crossed(crossing));
-        if (name === "embedded:push") this.#refuse(request, data);
-        else {
-          const outcomes = Socket.#told(
-            request,
-            Reflect.get(Object(data), "embeddedAnswered") ?? null,
-          );
-          const run = Socket.#ran(request, runner, true);
-          this.applied.push({
-            seat: this.#seat,
-            ...run,
-            carried: Reflect.get(Object(request), "carried") === true,
-            outcome: run.counter === null ? null : (outcomes.get(run.counter) ?? null),
-            wrote: 0,
-            accounted: Socket.#accounted(request, run.counter),
-          });
+      if (pushed !== undefined) {
+        this.#crossings(pushed, this.#crossed(crossing));
+        if (pushed.kind === "push") this.#refuse(pushed.request, data);
+        if (pushed.kind === "write") {
+          const heard = this.#heard(pushed, data);
+          // docs/spec/sync/push.yaml, Resent: a resend's receipt decides its record again.
+          if (Reflect.get(Object(data), "kind") === "resent") this.#answered(pushed, heard);
+          this.#ranBy(pushed, Socket.#ran(pushed, runner, true), heard, 0);
+          // docs/spec/sync/reset.md, Pushed
+          const reset = Reflect.get(Object(data), "code") === EMBEDDED_PROTOCOL_MISMATCH;
+          if (pushed.carried && !planted && !reset && heard.length === 0)
+            this.uncarried.push({ seat: this.#seat, error: String(error) });
         }
-        // docs/spec/sync/reset.md, Pushed
-        const reset = Reflect.get(Object(data), "code") === EMBEDDED_PROTOCOL_MISMATCH;
-        // docs/spec/sync/push.yaml, Refused, Answered
-        const told =
-          Reflect.get(Object(data), "embeddedFailed") !== undefined ||
-          Reflect.get(Object(data), "embeddedAnswered") !== undefined;
-        if (Reflect.get(Object(request), "carried") === true && !planted && !reset && !told)
-          this.uncarried.push({ seat: this.#seat, error: String(error) });
       }
       response = {
         success: false,
@@ -1027,26 +1086,16 @@ class Socket {
     );
   }
 
-  /** {@link Counted.refusals} of the push answer `value`. */
-  static #refusals(this: void, value: unknown): string[] {
-    const answers: unknown = Reflect.get(Object(value), "answers");
-    return (Array.isArray(answers) ? answers : []).flatMap((answer: unknown) => {
-      const outcome: unknown = Reflect.get(Object(answer), "outcome");
+  /** {@link Counted.refusals} of `told`. */
+  static #refusals(this: void, told: readonly Told[]): string[] {
+    return told.flatMap(({ outcome, error }) => {
       if (outcome !== "rejected" && outcome !== "limitExceeded") return [];
-      const error: unknown = Reflect.get(Object(answer), "error");
       const refusal: unknown =
         Reflect.get(Object(Reflect.get(Object(error), "data")), "refusal") ??
         Reflect.get(Object(error), "refusal") ??
         Reflect.get(Object(error), "code");
       return [String(refusal)];
     });
-  }
-
-  static #acked(this: void, value: unknown): number {
-    const answers: unknown = Reflect.get(Object(value), "answers");
-    return (Array.isArray(answers) ? answers : []).filter(
-      (answer: unknown) => Reflect.get(Object(answer), "outcome") === "acked",
-    ).length;
   }
 
   /** Keeps the push that just committed, with the commits since its device's push before it,
@@ -1120,8 +1169,7 @@ class Socket {
     return [];
   }
 
-  /** Fails every later mutation of `path` untyped, and every pushed record of it but its stub,
-   * which runs no handler, and every later run of a query of it once its handler returned, or none
+  /** Fails every later mutation of `path` untyped, and every write of it, and every later run of a query of it once its handler returned, or none
    * once `path` is absent. */
   fail(path: string | undefined): string[] {
     this.#failing = path;
@@ -1136,52 +1184,115 @@ class Socket {
     return [];
   }
 
-  /** Who a push of `request` runs as: its session's user, but an impersonated session's next push
-   * of a record. */
-  #runner(request: unknown): UserIdentity | null {
+  /** Who `call` runs as: its session's user, but an impersonated session's next write. */
+  #runner(call: Call): UserIdentity | null {
     const user = this.#session.user;
     const planted = this.#impersonated;
-    if (planted?.seat !== this.#seat || Socket.#carried(request).length === 0 || user === null)
-      return user;
+    if (planted?.seat !== this.#seat || call.kind !== "write" || user === null) return user;
     this.#impersonated = undefined;
     this.#registry.keeping = true;
     const { subject } = planted;
     return { ...user, subject, tokenIdentifier: `${user.issuer}|${subject}` };
   }
 
-  /** The counter each of a push's answers is of: the asked ones' in order, then its records'. */
-  static #counters(request: unknown): number[] {
-    const asked: unknown = Reflect.get(Object(request), "asked");
-    return [
-      ...(Array.isArray(asked) ? asked : []).map((each: unknown) =>
-        Number(Reflect.get(Object(each), "counter")),
-      ),
-      ...Socket.#carried(request).map((record) => Number(Reflect.get(Object(record), "c"))),
+  /** The counters `call` carries, in the order their answers come in. */
+  static #carried(this: void, call: Call): readonly number[] {
+    switch (call.kind) {
+      case "write":
+        return [Number(Reflect.get(Object(call.record), "counter"))];
+      case "ask":
+        return call.counters;
+      case "push":
+        return [];
+    }
+  }
+
+  /** The writer's name the bookkeeping keys `call`'s records under. */
+  static #device(this: void, call: Call): string {
+    return call.kind === "push"
+      ? String(Reflect.get(Object(call.request), "replicaId"))
+      : String(call.replica ?? call.seat);
+  }
+
+  /** The outcome the deployment's receipt of `counter` stores for `call`'s writer
+   * (docs/spec/mutations/admission.yaml, Resend, Slot): the wire answers an applied record no
+   * verdict. The newest receipts are in the admission row's slot. */
+  #stored(call: Call & Stood, counter: number): string {
+    const rows = this.#store.docs("admissions");
+    const writer =
+      call.replica === undefined
+        ? rows.find((row) => row._id === call.seat)?.writer
+        : ReplicaName.held(call.replica).writer.hex;
+    const held = [
+      ...rows.filter((row) => row.writer === writer).map((row) => row.slot),
+      ...this.#store
+        .docs("receipts")
+        .filter((row) => row.writer === writer)
+        .map((row) => row.entries),
     ];
+    for (const receipts of held)
+      for (const receipt of Array.isArray(receipts) ? receipts : [])
+        if (Reflect.get(Object(receipt), "counter") === counter)
+          return String(Reflect.get(Object(receipt), "outcome"));
+    throw new EmbeddedInvariantError(
+      `socket: ${String(writer)}'s record ${counter} answered filed and holds no receipt`,
+    );
   }
 
-  /** The outcome a push's `value` answers each counter with. */
-  static #told(request: unknown, value: unknown): Map<number, string> {
+  /** What a filed receipt, or a refused write's throw, tells of `counter`. */
+  #filed(call: Call & Stood, counter: number, receipt: unknown): Told {
+    const kind: unknown = Reflect.get(Object(receipt), "kind");
+    if (kind !== "refused") return { counter, outcome: this.#stored(call, counter) };
+    const error: unknown = Reflect.get(Object(receipt), "error");
+    const limit = Reflect.get(Object(error), "refusal") === "limitExceeded";
+    return { counter, outcome: limit ? "limitExceeded" : "rejected", error };
+  }
+
+  /** What a write's thrown `data` tells of its record: none where the failure is untyped. */
+  #heard(call: Call & { readonly kind: "write" }, data: unknown): Told[] {
+    const kind: unknown = Reflect.get(Object(data), "kind");
+    const [counter = -1] = Socket.#carried(call);
+    if (typeof kind !== "string") return [];
+    if (kind === "refused") return [this.#filed(call, counter, data)];
+    if (kind === "resent")
+      return [this.#filed(call, counter, Reflect.get(Object(data), "receipt"))];
+    return [{ counter, outcome: kind }];
+  }
+
+  /** What `call`'s answered `value` tells of each counter it carried. */
+  #told(call: Call, value: unknown): Told[] {
+    if (call.kind === "push") return [];
+    const counters = Socket.#carried(call);
+    if (call.kind === "write")
+      return counters.map((counter) => ({ counter, outcome: this.#stored(call, counter) }));
     const answers: unknown = Reflect.get(Object(value), "answers");
-    const counters = Socket.#counters(request);
-    const outcomes = new Map<number, string>();
-    for (const [at, answer] of (Array.isArray(answers) ? answers : []).entries()) {
+    return (Array.isArray(answers) ? answers : []).flatMap((answer: unknown, at) => {
       const counter = counters[at];
-      const outcome: unknown = Reflect.get(Object(answer), "outcome");
-      if (counter !== undefined && typeof outcome === "string") outcomes.set(counter, outcome);
-    }
+      const kind: unknown = Reflect.get(Object(answer), "kind");
+      if (counter === undefined || typeof kind !== "string") return [];
+      return kind === "resent"
+        ? [this.#filed(call, counter, Reflect.get(Object(answer), "receipt"))]
+        : [{ counter, outcome: kind }];
+    });
+  }
+
+  /** Answers by outcome. */
+  static #outcomes(this: void, told: readonly Told[]): Record<string, number> {
+    const outcomes: Record<string, number> = {};
+    for (const { outcome } of told) outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
     return outcomes;
   }
 
-  /** A push's answers by outcome. */
-  static #outcomes(value: unknown): Record<string, number> {
-    const answers: unknown = Reflect.get(Object(value), "answers");
-    const outcomes: Record<string, number> = {};
-    for (const answer of Array.isArray(answers) ? answers : []) {
-      const outcome = String(Reflect.get(Object(answer), "outcome"));
-      outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
-    }
-    return outcomes;
+  /** Files `run` of `call` in {@link Socket.applied}, with what its record was told. */
+  #ranBy(call: Call, run: Applied, told: readonly Told[], wrote: number): void {
+    this.applied.push({
+      seat: this.#seat,
+      ...run,
+      carried: call.kind === "write" && call.carried,
+      outcome: told.find(({ counter }) => counter === run.counter)?.outcome ?? null,
+      wrote,
+      accounted: call.kind === "write" && run.counter !== null && Socket.#accounted(call.record),
+    });
   }
 
   /** The answers that decide a record: an applied verdict, or a refusal its device archives
@@ -1219,97 +1330,65 @@ class Socket {
     });
   }
 
-  /** Whether `name` is a push: `embedded:push`, or a module's own transport
-   * (docs/spec/mutations/replay.yaml, Transport). */
-  static #pushing(name: string): boolean {
-    return (
-      name === "embedded:push" ||
-      (name.startsWith(`${Transport.MODULE}/`) && name.endsWith(`:${Transport.RUN}`))
-    );
+  /** The run a write endpoint made of its record, as `subject`; `undone` where its call
+   * failed. */
+  static #ran(
+    this: void,
+    call: Call & { readonly kind: "write" },
+    subject: string | null,
+    undone: boolean,
+  ): Applied {
+    const [counter = -1] = Socket.#carried(call);
+    return { path: call.path, counter, subject, undone };
   }
 
-  /** The run a module's push made of its record, as `subject`; `undone` where its call failed. */
-  static #ran(request: unknown, subject: string | null, undone: boolean): Applied {
-    const record = Socket.#carried(request)[0];
-    return {
-      path: String(Reflect.get(Object(record), "n")),
-      counter: Number(Reflect.get(Object(record), "c")),
-      subject,
-      undone,
-    };
-  }
-
-  /** The records a push carries, in counter order. */
-  static #carried(request: unknown): readonly unknown[] {
-    const records: unknown = Reflect.get(Object(request), "records");
-    return Array.isArray(records) ? records : [];
-  }
-
-  /** Whether the record at `counter` of a push carries a frame of an account's room
-   * (docs/spec/sync/peers.yaml, Scope). */
-  static #accounted(request: unknown, counter: number | null): boolean {
-    const record = Socket.#carried(request).find(
-      (each) => Reflect.get(Object(each), "c") === counter,
-    );
-    const frames: unknown = Reflect.get(Object(record), "y");
+  /** Whether `record` carries a frame of an account's room (docs/spec/sync/peers.yaml, Scope). */
+  static #accounted(this: void, record: unknown): boolean {
+    const frames: unknown = Reflect.get(Object(record), "frames");
     return (Array.isArray(frames) ? frames : []).some(
       (frame: unknown) =>
         decodeNamed(String(Reflect.get(Object(frame), "room"))).kind === "account",
     );
   }
 
-  /** The records a push carries, kept before it runs: a stub names a record that failed, whose
-   * arguments only its first push carried (docs/spec/sync/push.yaml, Untyped). */
-  #recorded(request: unknown): void {
-    for (const record of Socket.#carried(request)) {
-      const at = `${String(Reflect.get(Object(request), "replicaId"))} ${String(Reflect.get(Object(record), "c"))}`;
-      // docs/spec/sync/push.yaml, Refused
-      const stubbed =
-        Reflect.get(Object(record), "x") === undefined ? undefined : this.#records.get(at);
-      this.#records.set(at, {
-        mutation: String(Reflect.get(Object(record), "s")),
-        path: String(Reflect.get(Object(record), "n")),
-        args: stubbed?.args ?? Reflect.get(Object(record), "a") ?? null,
-        inserts:
-          stubbed?.inserts ??
-          String(Reflect.get(Object(record), "i") ?? "")
-            .split(",")
-            .filter((id) => id !== ""),
-        crossed: this.#records.get(at)?.crossed ?? {},
-      });
-    }
+  /** The record a write carries, kept before it runs. */
+  #recorded(call: Call): void {
+    if (call.kind !== "write") return;
+    const { record: written } = call;
+    const at = `${Socket.#device(call)} ${String(Socket.#carried(call)[0])}`;
+    this.#records.set(at, {
+      mutation: String(Reflect.get(Object(written), "seed")),
+      path: call.path,
+      args: call.args ?? null,
+      inserts: String(Reflect.get(Object(written), "inserts") ?? "")
+        .split(",")
+        .filter((id) => id !== ""),
+      crossed: this.#records.get(at)?.crossed ?? {},
+    });
   }
 
-  /** A push that ran, whole or thrown, crossed into the component as `crossed` counts: the
+  /** A call that ran, whole or thrown, crossed into the component as `crossed` counts: the
    * records it carried hold those calls. */
-  #crossings(request: unknown, crossed: Record<string, number>): void {
-    for (const record of Socket.#carried(request)) {
-      const held = this.#records.get(
-        `${String(Reflect.get(Object(request), "replicaId"))} ${String(Reflect.get(Object(record), "c"))}`,
-      );
+  #crossings(call: Call, crossed: Record<string, number>): void {
+    for (const counter of Socket.#carried(call)) {
+      const held = this.#records.get(`${Socket.#device(call)} ${counter}`);
       if (held === undefined) continue;
       for (const [name, calls] of Object.entries(crossed))
         held.crossed[name] = (held.crossed[name] ?? 0) + calls;
     }
   }
 
-  /** A push's answers, the asked counters' in order and then its records': each decided one of a
-   * record its writer pushed is {@link Socket.decided}, each refused one {@link Socket.rejected}. */
-  #answered(request: unknown, value: unknown): void {
-    const writer = String(Reflect.get(Object(request), "replicaId"));
-    const counters = Socket.#counters(request);
-    const answers: unknown = Reflect.get(Object(value), "answers");
-    this.#granted(Array.isArray(answers) ? answers : [], Reflect.get(Object(value), "grants"));
-    for (const [at, answer] of (Array.isArray(answers) ? answers : []).entries()) {
-      const outcome: unknown = Reflect.get(Object(answer), "outcome");
-      const pushed = this.#records.get(`${writer} ${String(counters[at])}`);
-      if (pushed === undefined || typeof outcome !== "string") continue;
+  /** What a call told of the records its writer pushed: each decided one is
+   * {@link Socket.decided}, each refused one {@link Socket.rejected}. */
+  #answered(call: Call, told: readonly Told[]): void {
+    for (const { counter, outcome, error } of told) {
+      const pushed = this.#records.get(`${Socket.#device(call)} ${counter}`);
+      if (pushed === undefined) continue;
       if (Socket.#decided.has(outcome)) {
         const { mutation, path, args } = pushed;
         this.decided.push({ seat: this.#seat, mutation, path, args, outcome });
       }
       if (outcome !== "rejected" && outcome !== "limitExceeded") continue;
-      const error: unknown = Reflect.get(Object(answer), "error");
       const data: unknown = Reflect.get(Object(error), "data");
       const answered: unknown = Reflect.get(Object(error), "code");
       const code: unknown = Reflect.get(Object(data), "code") ?? answered;
@@ -1335,95 +1414,11 @@ class Socket {
     }
   }
 
-  /** {@link Socket.regranted}: a push's `grants` against the rows its `answers` inserted, an
-   * answer read back from its receipt naming its commit (`at`). */
-  #granted(answers: readonly unknown[], grants: unknown): void {
-    const paged = (pages: unknown): unknown[] => (Array.isArray(pages) ? pages.flat() : []);
-    const born = new Map<unknown, bigint | undefined>();
-    for (const answer of answers) {
-      const at: unknown = Reflect.get(Object(answer), "at");
-      const effects: unknown = Reflect.get(Object(answer), "effects");
-      for (const id of paged(Reflect.get(Object(effects), "inserts")))
-        born.set(id, typeof at === "bigint" ? at : undefined);
-    }
-    const again = new Set<string>();
-    for (const grant of paged(grants)) {
-      const table = String(Reflect.get(Object(grant), "table"));
-      const rowId = String(Reflect.get(Object(grant), "rowId"));
-      const fail = (why: string): void => {
-        this.regranted.push({ seat: this.#seat, table, rowId, why });
-      };
-      if (!born.has(rowId)) {
-        fail("which no record of that push inserted");
-        continue;
-      }
-      const at = born.get(rowId);
-      const stored =
-        at === undefined
-          ? this.rows(table).find((doc) => Reflect.get(Object(doc), "_id") === rowId)
-          : undefined;
-      const caps: unknown = Reflect.get(Object(grant), "caps");
-      for (const cap of Array.isArray(caps) ? caps : []) {
-        const field = String(Reflect.get(Object(cap), "field"));
-        const sealed = Seal.disclosed(String(Reflect.get(Object(cap), "cap")));
-        const upTo: unknown = Reflect.get(Object(cap), "upTo");
-        const birth = this.#births.get(rowId) ?? { table, fields: new Map<string, string>() };
-        const first = birth.fields.get(field);
-        if (at === undefined) {
-          this.#births.set(rowId, birth);
-          birth.fields.set(field, sealed);
-          const held: unknown = Reflect.get(Object(stored), field);
-          if (held !== undefined && sealed !== digest(held))
-            fail(`its "${field}" sealed over another value than its row stores`);
-        } else {
-          again.add(`${rowId} ${field}`);
-          if (upTo !== at)
-            fail(`its "${field}" sealed at ${String(upTo)}, not its receipt's commit ${at}`);
-          if (first !== undefined && first !== sealed)
-            fail(`its "${field}" sealed over another value than its first answer's`);
-        }
-      }
-    }
-    for (const [id, at] of born) {
-      const rowId = String(id);
-      if (at === undefined) {
-        for (const [table, fields] of this.#kinds) {
-          if (!this.rows(table).some((doc) => Reflect.get(Object(doc), "_id") === rowId)) continue;
-          const handed = this.#births.get(rowId)?.fields;
-          for (const field of fields.keys())
-            if (handed?.has(field) !== true)
-              this.regranted.push({
-                seat: this.#seat,
-                table,
-                rowId,
-                why: `short of its "${field}", which its insert's first answer hands`,
-              });
-        }
-        continue;
-      }
-      const first = this.#births.get(rowId);
-      if (first === undefined) continue;
-      for (const field of first.fields.keys())
-        if (!again.has(`${rowId} ${field}`))
-          this.regranted.push({
-            seat: this.#seat,
-            table: first.table,
-            rowId,
-            why: `short of its "${field}", which its first answer handed`,
-          });
-    }
-  }
-
-  /** Whether `args` push a record of `path` that runs its handler: a record, no stub's. */
-  static #failed(args: unknown, path: string | undefined): boolean {
-    const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
-    const records = Socket.#carried(request);
-    if (path === undefined) return false;
-    if (records.length === 0) return Reflect.get(Object(request), "kind") === path;
-    return records.some(
-      (record) =>
-        Reflect.get(Object(record), "n") === path && Reflect.get(Object(record), "x") === undefined,
-    );
+  /** Whether `call` runs `path`: its handler's write, or `embedded:push`'s request of that kind. */
+  static #failed(this: void, call: Call | undefined, path: string | undefined): boolean {
+    if (path === undefined || call === undefined) return false;
+    if (call.kind === "write") return call.path === path;
+    return call.kind === "push" && Reflect.get(Object(call.request), "kind") === path;
   }
 
   /** The scheduler released: each waiting job run as another client's commit, which reaches a
@@ -1698,10 +1693,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "rejected") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], rejected: socket.rejected })}\n`);
-    continue;
-  }
-  if (Reflect.get(Object(asked), "regranted") === true) {
-    process.stdout.write(`${JSON.stringify({ frames: [], regranted: socket.regranted })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "pushes") === true) {

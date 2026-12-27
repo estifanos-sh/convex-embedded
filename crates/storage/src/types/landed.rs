@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use value::{DocId, TableId};
 
-use super::{QueuedPush, ResultEntry, RowChangeOp};
+use super::{QueuedPush, RowChangeOp};
 
 /// docs/spec/runtime/kernel.yaml, Recorded
 #[derive(Debug, Clone, Default)]
@@ -29,17 +29,34 @@ pub struct Committed {
     pub record: Arc<QueuedPush>,
 }
 
-/// docs/spec/sync/pages.yaml, Watch
-#[derive(Debug, Clone, PartialEq)]
-pub struct Answer {
-    pub entry: ResultEntry,
-    pub documents: Vec<value::Object>,
+impl FromIterator<(DocId, RowChangeOp)> for Changed {
+    fn from_iter<I: IntoIterator<Item = (DocId, RowChangeOp)>>(moved: I) -> Self {
+        let mut changed = Self::default();
+        for (doc, op) in moved {
+            if !changed.tables.contains(&doc.table) {
+                changed.tables.push(doc.table);
+            }
+            changed.rows.push(RunChange {
+                op,
+                doc,
+                row: None,
+                fields: None,
+            });
+        }
+        changed
+    }
 }
 
-/// docs/spec/sync/pages.yaml, Watch
-#[derive(Debug, Clone)]
-pub struct Landed {
-    pub changed: Changed,
-    pub answer: Arc<Answer>,
-    pub at: i64,
+pub type CommitSeq = u64;
+
+pub struct Answered<'a> {
+    pub through: value::Version,
+    pub live: &'a dyn Fn(value::QueryKey) -> bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Released {
+    pub writes: Vec<CommitSeq>,
+    pub rows: Vec<DocId>,
+    pub committed: Vec<super::CommitResult>,
 }

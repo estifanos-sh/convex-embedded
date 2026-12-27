@@ -1,47 +1,18 @@
-use super::{OriginKind, RowHead, StorageError, Txn, origin_key};
+use super::{OriginKind, StorageError, Txn, origin_key};
 use crate::keyspace::counts::Count;
+use crate::keyspace::names::Kind;
 use crate::keyspace::record::Record;
-use crate::push::{Image, Insert, Push, Runtime, Unset};
+use crate::keyspace::writes::QueuedBases;
+use crate::push::{Image, Insert, Push, Runtime};
 use crate::types::{Origin, OriginRecord, Residue, Units};
-use value::{Object, Value};
+use value::Value;
 
-pub(super) struct Projection {
-    pub(super) head: Option<RowHead>,
-    pub(super) row: Option<Value>,
-    pub(super) applied: Option<Value>,
+pub(super) struct RoomRow {
     pub(super) standing: Residue,
     pub(super) units: Units,
 }
 
 impl Txn<'_> {
-    pub(super) fn origin_write(
-        &self,
-        kind: OriginKind,
-        record_key: &[u8],
-        payload: &[u8],
-    ) -> Result<(), StorageError> {
-        self.origin_write_for_generation_identity(
-            self.driver.generation(),
-            &self.identity_key.read(),
-            kind,
-            record_key,
-            payload,
-        )
-    }
-
-    pub(super) fn origin_write_for_generation_identity(
-        &self,
-        generation: i64,
-        identity_key: &str,
-        kind: OriginKind,
-        record_key: &[u8],
-        payload: &[u8],
-    ) -> Result<(), StorageError> {
-        self.origin_put_for(generation, (identity_key, kind, record_key), &|value| {
-            value.bytes(payload)
-        })
-    }
-
     pub(super) fn origin_put(
         &self,
         kind: OriginKind,
@@ -90,18 +61,6 @@ impl Txn<'_> {
         })
     }
 
-    pub(super) fn origin_delete_held(
-        &self,
-        kind: OriginKind,
-        record_key: &[u8],
-    ) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            let key = keys.origin_key(keys.generation, &identity, kind as i64, record_key)?;
-            keys.delete_held(key.into_bytes())
-        })
-    }
-
     pub(super) fn origin_record_put(
         &self,
         record_key: &[u8],
@@ -112,269 +71,28 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Overlaid
-    pub(super) fn origin_remote_projection_write(
-        &self,
-        head: &RowHead,
-        row: Option<&value::Shared>,
-    ) -> Result<(), StorageError> {
-        let (standing, units) = self.origin_room(&head.table, &head.local_document_id)?;
-        let pending = self.row_has_pending_edit(&head.table, &head.local_document_id)?;
-        if pending && row.is_none() {
-            self.origin_removed_keep(&head.table, &head.local_document_id, true)?;
-        }
-        if pending || standing.stands() {
-            let id = value::Value::String(head.server_document_id.clone()).encode();
-            let row = row
-                .map(|row| row.patched(&mut [("_id", Some(&id))]))
-                .transpose()
-                .map_err(|refusal| StorageError::undecoded("a pulled row", refusal.to_string()))?;
-            self.origin_write(
-                OriginKind::RemoteProjection,
-                &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
-                &Origin::projection_payload_encoded(head, row.as_deref(), standing, &units),
-            )
-        } else {
-            self.origin_base_forget(&head.table, &head.local_document_id)
-        }
-    }
-
-    /// docs/spec/mutations/revisions.yaml, Archive;
-    /// docs/spec/sync/pages.yaml, Dropped
-    pub(super) fn origin_removed_keep(
+    pub(super) fn origin_row(
         &self,
         table: &str,
         local_id: &str,
-        deleted: bool,
-    ) -> Result<(), StorageError> {
-        let (kept, was) = match self.origin_removal(table, local_id)? {
-            Some(Origin::Removed { landed, deleted }) => (landed, deleted),
-            Some(Origin::Unmade) => return Ok(()),
-            _ => (None, false),
-        };
-        let landed = self.origin_accepted_row(table, local_id)?.or(kept);
-        self.origin_record_put(
-            &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-            &Origin::Removed {
-                landed,
-                deleted: was || deleted,
-            },
-        )
+    ) -> Result<Option<RoomRow>, StorageError> {
+        self.origin_row_at(&origin_key(&[table.as_bytes(), local_id.as_bytes()]))
     }
 
-    /// docs/spec/mutations/revisions.yaml, Archive
-    pub(super) fn origin_removed(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<Option<(Option<Value>, bool)>, StorageError> {
-        match self.origin_removal(table, local_id)? {
-            Some(Origin::Removed { landed, deleted }) => Ok(Some((landed, deleted))),
-            _ => Ok(None),
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Unmade
-    pub(super) fn origin_unmade(&self, table: &str, local_id: &str) -> Result<bool, StorageError> {
-        let removal = self.origin_removal(table, local_id)?;
-        Ok(matches!(removal, Some(Origin::Unmade)))
-    }
-
-    /// docs/spec/sync/peers.yaml, Unmade
-    pub(super) fn origin_unmade_keep(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<(), StorageError> {
-        if !self.row_has_pending_edit(table, local_id)? {
-            return Ok(());
-        }
-        let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
-        self.origin_record_put(&key, &Origin::Unmade)
-    }
-
-    fn origin_removal(&self, table: &str, local_id: &str) -> Result<Option<Origin>, StorageError> {
+    fn origin_row_at(&self, key: &[u8]) -> Result<Option<RoomRow>, StorageError> {
         let identity = self.identity_key.read();
         let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
-                keys.generation,
-                &identity,
-                OriginKind::RemovedBase as i64,
-                &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-            )
-        })?;
-        drop(identity);
-        record
-            .map(|record| Origin::decode(record.kind, &record.payload))
-            .transpose()
-    }
-
-    /// docs/spec/sync/pages.yaml, Dropped
-    pub(super) fn origin_removed_release<'r>(
-        &self,
-        written: impl IntoIterator<Item = (&'r str, &'r str)>,
-    ) -> Result<(), StorageError> {
-        for (table, local_id) in written {
-            if !self.row_has_pending_edit(table, local_id)? {
-                self.origin_delete(OriginKind::RemovedBase, &self.row_key(table, local_id))?;
-            }
-        }
-        Ok(())
-    }
-
-    /// docs/spec/fields/log.yaml, Collected
-    pub(super) fn origin_deleted(&self, table: &str, local_id: &str) -> Result<bool, StorageError> {
-        Ok(self
-            .origin_removed(table, local_id)?
-            .is_some_and(|(_, deleted)| deleted))
-    }
-
-    /// docs/spec/sync/peers.yaml, Overlaid
-    pub(super) fn origin_base_capture(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<(), StorageError> {
-        if self.row_has_pending_edit(table, local_id)? {
-            return Ok(());
-        }
-        let (standing, units) = if self.rooms_rowed()? {
-            match self.origin_projection(table, local_id)? {
-                Some(Projection { head: Some(_), .. }) => return Ok(()),
-                Some(projection) => (projection.standing, projection.units),
-                None => (Residue::default(), Units::new()),
-            }
-        } else {
-            (Residue::default(), Units::new())
-        };
-        let Some(head) = self.remote_doc_read(table, local_id)? else {
-            // docs/spec/mutations/revisions.yaml, Refused
-            if table != crate::types::REVISIONS {
-                return Ok(());
-            }
-            let Some(row) = self.doc_image(table, local_id)? else {
-                return Ok(());
-            };
-            return self.origin_write(
-                OriginKind::RemoteProjection,
-                &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-                &Origin::projection_unheaded(Some(&row), standing, &units),
-            );
-        };
-        if !(head.held || head.birth.holds()) {
-            return Ok(());
-        }
-        self.origin_landed_keep(table, local_id, &head, (standing, &units))
-    }
-
-    /// docs/spec/mutations/revisions.yaml, Refused
-    pub(super) fn origin_device_take(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<Option<Value>, StorageError> {
-        let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
-        let Some(Projection {
-            head: None,
-            row: Some(row),
-            standing,
-            units,
-            ..
-        }) = self.origin_projection_at(&key)?
-        else {
-            return Ok(None);
-        };
-        if standing.stands() || !units.is_empty() {
-            self.origin_write(
-                OriginKind::RemoteProjection,
-                &key,
-                &Origin::projection_unheaded(None, standing, &units),
-            )?;
-        } else {
-            self.origin_delete(OriginKind::RemoteProjection, &key)?;
-        }
-        Ok(Some(row))
-    }
-
-    /// docs/spec/sync/peers.yaml, Overlaid
-    pub(super) fn origin_landed_keep(
-        &self,
-        table: &str,
-        local_id: &str,
-        head: &RowHead,
-        (standing, units): (Residue, &Units),
-    ) -> Result<(), StorageError> {
-        let table_runtime = self.store().runtime(table)?;
-        let row = self
-            .documents(&table_runtime, |documents| documents.read(local_id))?
-            .map(|doc| {
-                table_runtime.layout.data.object(
-                    &head.server_document_id,
-                    doc.creation_time(),
-                    doc.data(),
-                    &[],
-                )
-            })
-            .transpose()?;
-        self.origin_write(
-            OriginKind::RemoteProjection,
-            &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-            &Origin::projection_payload_encoded(
-                head,
-                row.as_ref().map(|(row, _)| row.as_slice()),
-                standing,
-                units,
-            ),
-        )
-    }
-
-    /// docs/spec/sync/pages.yaml, Dropped
-    pub(super) fn origin_base_dropped(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<(), StorageError> {
-        let Some(head) = self.remote_doc_read(table, local_id)? else {
-            return Ok(());
-        };
-        let (standing, units) = match self.origin_projection(table, local_id)? {
-            Some(projection) => (projection.standing, projection.units),
-            None => (Residue::default(), Units::new()),
-        };
-        self.origin_write(
-            OriginKind::RemoteProjection,
-            &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-            &Origin::projection_payload(&head, None, None, standing, &units),
-        )
-    }
-
-    pub(super) fn origin_projection(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<Option<Projection>, StorageError> {
-        self.origin_projection_at(&origin_key(&[table.as_bytes(), local_id.as_bytes()]))
-    }
-
-    fn origin_projection_at(&self, key: &[u8]) -> Result<Option<Projection>, StorageError> {
-        let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
-                keys.generation,
-                &identity,
-                OriginKind::RemoteProjection as i64,
-                key,
-            )
+            keys.origin_read(keys.generation, &identity, OriginKind::RoomRow as i64, key)
         })?;
         drop(identity);
         record.map_or(Ok(None), |record| projected(&record))
     }
 
     /// docs/spec/sync/peers.yaml, Overlaid
-    pub(super) fn origin_projections(
+    pub(super) fn origin_rows(
         &self,
         rows: &[(&str, &str)],
-        visit: &mut dyn FnMut(usize, Projection) -> Result<(), StorageError>,
+        visit: &mut dyn FnMut(usize, RoomRow) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
         let record_keys: Vec<Vec<u8>> = rows
             .iter()
@@ -383,11 +101,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.origin_read_many(
-                (
-                    keys.generation,
-                    &identity,
-                    OriginKind::RemoteProjection as i64,
-                ),
+                (keys.generation, &identity, OriginKind::RoomRow as i64),
                 &record_keys,
                 &mut |at, record| match projected(&record)? {
                     Some(projection) => visit(at, projection),
@@ -424,7 +138,7 @@ impl Txn<'_> {
             return Ok((Residue::default(), Units::new()));
         }
         Ok(self
-            .origin_projection(table, local_id)?
+            .origin_row(table, local_id)?
             .map_or_else(Default::default, |projection| {
                 (projection.standing, projection.units)
             }))
@@ -437,7 +151,7 @@ impl Txn<'_> {
         row: &str,
         unit: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        Ok(self.origin_projection(table, row)?.and_then(|projection| {
+        Ok(self.origin_row(table, row)?.and_then(|projection| {
             projection
                 .units
                 .into_iter()
@@ -452,7 +166,7 @@ impl Txn<'_> {
         (table, row, unit): (&str, &str, &str),
         entry: Vec<u8>,
     ) -> Result<(), StorageError> {
-        let projection = self.origin_projection(table, row)?;
+        let projection = self.origin_row(table, row)?;
         let mut units = projection
             .as_ref()
             .map_or_default(|projection| projection.units.clone());
@@ -480,7 +194,7 @@ impl Txn<'_> {
                 .get(table, row)
                 .and_then(super::remote::Resolved::local)
                 .unwrap_or(row);
-            let projection = self.origin_projection(table, row)?;
+            let projection = self.origin_row(table, row)?;
             let mut units = projection
                 .as_ref()
                 .map_or_default(|projection| projection.units.clone());
@@ -515,27 +229,18 @@ impl Txn<'_> {
     fn origin_units_put(
         &self,
         (table, row): (&str, &str),
-        projection: Option<Projection>,
+        held: Option<RoomRow>,
         units: &Units,
         unheld: bool,
     ) -> Result<(), StorageError> {
-        let key = origin_key(&[table.as_bytes(), row.as_bytes()]);
-        let payload = match projection {
-            Some(Projection {
-                head: Some(head),
-                row,
-                applied,
+        let standing = held.map_or_else(Residue::default, |held| held.standing);
+        self.origin_record_put(
+            &origin_key(&[table.as_bytes(), row.as_bytes()]),
+            &Origin::RoomRow {
                 standing,
-                ..
-            }) => {
-                Origin::projection_payload(&head, row.as_ref(), applied.as_ref(), standing, units)
-            }
-            Some(Projection { row, standing, .. }) => {
-                Origin::projection_unheaded(row.as_ref(), standing, units)
-            }
-            None => Origin::projection_unheaded(None, Residue::default(), units),
-        };
-        self.origin_write(OriginKind::RemoteProjection, &key, &payload)?;
+                units: units.clone(),
+            },
+        )?;
         if unheld {
             self.origin_rowed_add(1)?;
         }
@@ -551,39 +256,24 @@ impl Txn<'_> {
         if !self.rooms_rowed()? {
             return Ok(false);
         }
-        let Some(projection) = self.origin_projection(table, row)? else {
+        let Some(projection) = self.origin_row(table, row)? else {
             return Ok(false);
         };
         if projection.units.is_empty() {
             return Ok(false);
         }
         let key = origin_key(&[table.as_bytes(), row.as_bytes()]);
-        let units = Units::new();
-        match projection {
-            Projection {
-                head: Some(head),
-                row,
-                applied,
-                standing,
-                ..
-            } => self.origin_write(
-                OriginKind::RemoteProjection,
+        let standing = projection.standing;
+        if standing.stands() {
+            self.origin_record_put(
                 &key,
-                &Origin::projection_payload(
-                    &head,
-                    row.as_ref(),
-                    applied.as_ref(),
+                &Origin::RoomRow {
                     standing,
-                    &units,
-                ),
-            )?,
-            Projection { row, standing, .. } if standing.stands() || row.is_some() => self
-                .origin_write(
-                    OriginKind::RemoteProjection,
-                    &key,
-                    &Origin::projection_unheaded(row.as_ref(), standing, &units),
-                )?,
-            Projection { .. } => self.origin_delete(OriginKind::RemoteProjection, &key)?,
+                    units: Units::new(),
+                },
+            )?;
+        } else {
+            self.origin_delete(OriginKind::RoomRow, &key)?;
         }
         self.origin_rowed_add(-1)?;
         Ok(true)
@@ -593,7 +283,7 @@ impl Txn<'_> {
     pub(super) fn origin_standing_write(
         &self,
         (table, local_id): (&str, &str),
-        projection: Option<&Projection>,
+        projection: Option<&RoomRow>,
         standing: Residue,
     ) -> Result<(), StorageError> {
         let before = projection.map_or_else(Residue::default, |projection| projection.standing);
@@ -601,34 +291,11 @@ impl Txn<'_> {
             return Ok(());
         }
         let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
-        match projection {
-            Some(Projection {
-                head: Some(head),
-                row,
-                applied,
-                units,
-                ..
-            }) => self.origin_write(
-                OriginKind::RemoteProjection,
-                &key,
-                &Origin::projection_payload(head, row.as_ref(), applied.as_ref(), standing, units),
-            )?,
-            Some(Projection { row, units, .. })
-                if standing.stands() || !units.is_empty() || row.is_some() =>
-            {
-                self.origin_write(
-                    OriginKind::RemoteProjection,
-                    &key,
-                    &Origin::projection_unheaded(row.as_ref(), standing, units),
-                )?;
-            }
-            None if standing.stands() => self.origin_write(
-                OriginKind::RemoteProjection,
-                &key,
-                &Origin::projection_unheaded(None, standing, &Units::new()),
-            )?,
-            Some(_) => self.origin_delete(OriginKind::RemoteProjection, &key)?,
-            None => {}
+        let units = projection.map_or_else(Units::new, |held| held.units.clone());
+        if standing.stands() || !units.is_empty() {
+            self.origin_record_put(&key, &Origin::RoomRow { standing, units })?;
+        } else {
+            self.origin_delete(OriginKind::RoomRow, &key)?;
         }
         self.origin_standing_count(before, standing)
     }
@@ -656,315 +323,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Overlaid; docs/spec/sync/pages.yaml, Applied
-    pub(super) fn origin_landed(projection: Option<&Projection>) -> Option<Value> {
-        let Some(Projection {
-            head: Some(_),
-            row,
-            applied,
-            ..
-        }) = projection
-        else {
-            return None;
-        };
-        Some(
-            applied
-                .clone()
-                .or_else(|| row.clone())
-                .unwrap_or(Value::Null),
-        )
-    }
-
-    /// docs/spec/sync/peers.yaml, Effects
-    pub(super) fn origin_base_inserted(
-        &self,
-        table: &str,
-        local_id: &str,
-        image: &[u8],
-        created: (f64, bool),
-    ) -> Result<Option<Value>, StorageError> {
-        match Value::decode(image) {
-            Ok(Value::Object(set)) => {
-                self.origin_base_advance(table, local_id, (&set, &[]), created)
-            }
-            Ok(_) => Err(StorageError::corrupt(
-                "a push's image",
-                "an inserted row is no object".to_owned(),
-            )),
-            Err(refusal) => Err(StorageError::corrupt("a push's image", refusal.to_string())),
-        }
-    }
-
-    /// docs/spec/sync/pages.yaml, Rejected, Applied; docs/spec/sync/peers.yaml, Effects
-    pub(super) fn origin_base_advance(
-        &self,
-        table: &str,
-        local_id: &str,
-        (set, unset): (&Object, &[String]),
-        (creation_time, inserts): (f64, bool),
-    ) -> Result<Option<Value>, StorageError> {
-        let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
-        let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
-                keys.generation,
-                &identity,
-                OriginKind::RemoteProjection as i64,
-                &key,
-            )
-        })?;
-        drop(identity);
-        let Some(record) = record else {
-            return Ok(None);
-        };
-        let Origin::RemoteProjection {
-            head: Some(head),
-            row,
-            applied,
-            standing,
-            units,
-        } = Origin::decode(record.kind, &record.payload)?
-        else {
-            return Ok(None);
-        };
-        let runtime = self.store().runtime(table)?;
-        // docs/spec/fields/sealed.yaml, Unindexed
-        let plain = |field: &str, value: Option<&Value>| {
-            field != "_id"
-                && field != "_creationTime"
-                && (super::run::veiled(value)
-                    || !runtime
-                        .def
-                        .merge_fields
-                        .iter()
-                        .any(|def| def.field == field))
-        };
-        let mut accepted = match applied.or_else(|| row.clone()) {
-            Some(Value::Object(kept)) => kept,
-            _ if inserts => Object::new(),
-            // docs/spec/sync/pages.yaml, Dropped
-            _ => return Ok(None),
-        };
-        for field in unset {
-            if plain(field, accepted.get(field)) {
-                accepted.remove(field);
-            }
-        }
-        for (field, value) in set
-            .iter()
-            .filter(|(field, value)| plain(field, Some(value)))
-        {
-            accepted.insert(field, value.clone());
-        }
-        if !accepted.contains_key("_id") {
-            accepted.insert("_id", Value::String(head.server_document_id.clone()));
-        }
-        if !accepted.contains_key("_creationTime") {
-            accepted.insert("_creationTime", Value::Float64(creation_time));
-        }
-        let mut accepted = Value::Object(accepted);
-        self.origin_write(
-            OriginKind::RemoteProjection,
-            &key,
-            &Origin::projection_payload(&head, row.as_ref(), Some(&accepted), standing, &units),
-        )?;
-        if let Value::Object(accepted) = &mut accepted {
-            accepted.insert("_id", Value::String(local_id.to_owned()));
-        }
-        Ok(Some(accepted))
-    }
-
-    /// docs/spec/sync/peers.yaml, Overlaid
-    pub(super) fn origin_base_forget(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<(), StorageError> {
-        let key = self.row_key(table, local_id);
-        let Some(projection) = self.origin_projection_at(&key)? else {
-            return Ok(());
-        };
-        match projection {
-            Projection {
-                head: Some(_),
-                standing,
-                units,
-                ..
-            } if standing.stands() || !units.is_empty() => self.origin_write(
-                OriginKind::RemoteProjection,
-                &key,
-                &Origin::projection_unheaded(None, standing, &units),
-            ),
-            Projection { head: None, .. } => Ok(()),
-            Projection { .. } => self.origin_delete(OriginKind::RemoteProjection, &key),
-        }
-    }
-
-    fn documents_accepted_row(&self, head: &RowHead) -> Result<Option<value::Value>, StorageError> {
-        let table = self.store().runtime(&head.table)?;
-        let Some(doc) =
-            self.documents(&table, |documents| documents.read(&head.local_document_id))?
-        else {
-            return Ok(None);
-        };
-        let mut fields = table.layout.data.decode(doc.data())?;
-        fields.insert(
-            "_id".to_owned(),
-            value::Value::String(head.server_document_id.clone()),
-        );
-        fields.insert(
-            "_creationTime".to_owned(),
-            value::Value::Float64(doc.creation_time()),
-        );
-        Ok(Some(value::Value::Object(fields)))
-    }
-
-    /// docs/spec/storage/ids.md, Queued
-    pub(super) fn origin_accepted_row(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<Option<value::Value>, StorageError> {
-        Ok(self
-            .origin_kept_base(table, local_id, true)?
-            .map(|(row, _)| row))
-    }
-
-    /// docs/spec/sync/pages.yaml, Applied
-    pub(super) fn origin_answered_row(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<Option<(value::Value, bool)>, StorageError> {
-        self.origin_kept_base(table, local_id, false)
-    }
-
-    pub(super) fn origin_kept_base(
-        &self,
-        table: &str,
-        local_id: &str,
-        applied: bool,
-    ) -> Result<Option<(value::Value, bool)>, StorageError> {
-        let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
-                keys.generation,
-                &identity,
-                OriginKind::RemoteProjection as i64,
-                &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-            )
-        })?;
-        drop(identity);
-        if let Some(Origin::RemoteProjection {
-            head: Some(head),
-            row,
-            applied: written,
-            ..
-        }) = record
-            .map(|record| Origin::decode(record.kind, &record.payload))
-            .transpose()?
-        {
-            let Some(row) = (if applied { written.or(row) } else { row }) else {
-                return Ok(None);
-            };
-            return Ok(Some((row, head.held)));
-        }
-        match self.remote_doc_read(table, local_id)? {
-            Some(head) => Ok(self
-                .documents_accepted_row(&head)?
-                .map(|row| (row, head.held))),
-            None => Ok(None),
-        }
-    }
-
-    /// docs/spec/storage/outbox.md, Base
-    pub(super) fn queued_hold(&self, push: &mut Push) -> Result<Vec<(usize, Value)>, StorageError> {
-        let generation = self.driver.generation();
-        let identity = self.identity_key.read();
-        let runtime = std::mem::replace(
-            &mut push.runtime,
-            Runtime {
-                schema_hash: String::new(),
-                module_graph_hash: String::new(),
-                contract_id: String::new(),
-            },
-        );
-        let held = self.driver.keys(&mut |keys| {
-            keys.origin_held(
-                generation,
-                (&identity, OriginKind::QueuedRuntimes as i64, &[]),
-                &mut |payload| runtime_at(payload, &runtime),
-            )
-        })?;
-        let at = if let Some(at) = held.flatten() {
-            at
-        } else {
-            let mut runtimes = self.queued_runtimes(generation, &identity)?;
-            let at = runtimes.len();
-            runtimes.push(runtime);
-            self.origin_record_put(&[], &Origin::QueuedRuntimes(runtimes))?;
-            at
-        };
-        push.runtime_at = u32::try_from(at).map_err(|_| unheld())?;
-        let mut unset = Vec::new();
-        let mut held = Vec::new();
-        let mut scratch = Vec::new();
-        for (at, key, value) in unminted(&mut push.after_images, &push.inserts) {
-            let mut whole = Some(std::mem::replace(value, Value::Object(Object::new())));
-            let mut compared = None;
-            self.driver.keys(&mut |keys| {
-                keys.origin_payload(
-                    &identity,
-                    OriginKind::QueuedBase as i64,
-                    &key,
-                    &mut |base| {
-                        compared = Some(changed(base, whole.take(), &mut scratch)?);
-                        Ok(())
-                    },
-                )
-            })?;
-            match (compared, whole) {
-                (None, Some(whole @ Value::Object(_))) => {
-                    let base = Origin::QueuedBase(whole);
-                    self.origin_record_put(&key, &base)?;
-                    if let Origin::QueuedBase(whole) = base {
-                        held.push((at, whole));
-                    }
-                }
-                (Some((changed, absent)), None) => {
-                    *value = Value::Object(changed);
-                    if !absent.is_empty() {
-                        unset.push(Unset {
-                            image: u32::try_from(at).map_err(|_| unheld())?,
-                            fields: absent,
-                        });
-                    }
-                }
-                _ => return Err(unheld()),
-            }
-        }
-        push.unset = unset;
-        Ok(held)
-    }
-
-    pub(super) fn queued_drain(&self) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            if keys.remote_pending(&identity)? == 0 {
-                let generation = keys.generation;
-                keys.origin_clear(generation, &identity, OriginKind::QueuedBase as i64)?;
-                keys.origin_clear(generation, &identity, OriginKind::RemovedBase as i64)?;
-                keys.origin_delete(
-                    generation,
-                    &identity,
-                    OriginKind::QueuedRuntimes as i64,
-                    &[],
-                )?;
-            }
-            Ok(())
-        })
-    }
-
     pub(super) fn queued_read(
         &self,
         generation: i64,
@@ -982,18 +340,14 @@ impl Txn<'_> {
         push: &mut Push,
     ) -> Result<(), StorageError> {
         let mut unset = std::mem::take(&mut push.unset).into_iter().peekable();
-        for (at, key, value) in unminted(&mut push.after_images, &push.inserts) {
-            #[cfg(feature = "counters")]
-            crate::Walked::named();
-            let record = self.driver.keys(&mut |keys| {
-                keys.origin_read(generation, identity, OriginKind::QueuedBase as i64, &key)
+        for (at, (table, id), value) in unminted(&mut push.after_images, &push.inserts) {
+            let base = self.driver.keys(&mut |keys| {
+                keys.generation = generation;
+                let partition = keys.ordinal(Kind::Identity, identity)?;
+                let doc = super::pages::packed(keys, table, id)?;
+                keys.get::<QueuedBases>(&(partition, doc))
             })?;
-            let Some(Origin::QueuedBase(Value::Object(mut whole))) = record
-                .map(|record| Origin::decode(record.kind, &record.payload))
-                .transpose()?
-            else {
-                return Err(unheld());
-            };
+            let mut whole = base.ok_or_else(unheld)?;
             if let Some(absent) = unset.next_if(|unset| usize::try_from(unset.image) == Ok(at)) {
                 for field in &absent.fields {
                     whole.remove(field);
@@ -1028,7 +382,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    fn queued_runtimes(
+    pub(super) fn queued_runtimes(
         &self,
         generation: i64,
         identity: &str,
@@ -1047,124 +401,27 @@ impl Txn<'_> {
     }
 }
 
-fn runtime_at(payload: &[u8], runtime: &Runtime) -> Result<Option<usize>, StorageError> {
-    let mut values = crate::keyspace::record::Values::new(payload);
-    for at in 0..values.count()? {
-        let held = (values.text_ref()?, values.text_ref()?, values.text_ref()?);
-        if held
-            == (
-                runtime.schema_hash.as_str(),
-                runtime.module_graph_hash.as_str(),
-                runtime.contract_id.as_str(),
-            )
-        {
-            return Ok(Some(at));
-        }
-    }
-    Ok(None)
-}
-
-fn changed(
-    payload: &[u8],
-    whole: Option<Value>,
-    scratch: &mut Vec<u8>,
-) -> Result<(Object, Vec<String>), StorageError> {
-    let (Some(Value::Object(whole)), Ok(base)) = (whole, value::Entries::new(payload)) else {
-        return Err(unheld());
-    };
-    let absent = base
-        .clone()
-        .filter(|(field, _)| !whole.contains_key(field))
-        .map(|(field, _)| field.to_owned())
-        .collect();
-    let mut base = base.peekable();
-    let mut changed = Object::new();
-    for (field, value) in whole {
-        while base.next_if(|(held, _)| *held < &*field).is_some() {}
-        let same = base
-            .next_if(|(held, _)| *held == &*field)
-            .is_some_and(|(_, held)| encodes(&value, held, scratch));
-        if !same {
-            changed.insert(field, value);
-        }
-    }
-    Ok((changed, absent))
-}
-
-fn encodes(value: &Value, bytes: &[u8], scratch: &mut Vec<u8>) -> bool {
-    let mut measured = value::Writer::measure();
-    value.write(&mut measured);
-    if measured.size() != bytes.len() {
-        return false;
-    }
-    scratch.clear();
-    scratch.resize(bytes.len(), 0);
-    let mut out = value::Writer::filling(scratch);
-    value.write(&mut out);
-    out.filled().is_ok_and(|size| size == bytes.len()) && scratch.as_slice() == bytes
-}
-
-/// docs/spec/mutations/revisions.yaml, Refused
-#[cfg(feature = "counters")]
-pub(crate) fn captured(txn: &Txn<'_>) -> Result<usize, StorageError> {
-    let identity = txn.identity_key.read();
-    let records = txn.driver.keys(&mut |keys| {
-        keys.origin_page(
-            keys.generation,
-            (&identity, OriginKind::RemoteProjection as i64, &[]),
-            usize::MAX,
-            usize::MAX,
-        )
-    })?;
-    let revisions = origin_key(&[crate::types::REVISIONS.as_bytes()]);
-    let mut captured = 0;
-    for record in records.iter().filter(|record| {
-        record.identity_key == *identity
-            && record.kind == OriginKind::RemoteProjection as i64
-            && !record.record_key.starts_with(&revisions)
-    }) {
-        captured += usize::from(
-            projected(record)?
-                .is_some_and(|projection| projection.head.is_none() && projection.row.is_some()),
-        );
-    }
-    Ok(captured)
-}
-
-fn projected(record: &OriginRecord) -> Result<Option<Projection>, StorageError> {
-    let Origin::RemoteProjection {
-        head,
-        row,
-        applied,
-        standing,
-        units,
-    } = Origin::decode(record.kind, &record.payload)?
-    else {
+fn projected(record: &OriginRecord) -> Result<Option<RoomRow>, StorageError> {
+    let Origin::RoomRow { standing, units } = Origin::decode(record.kind, &record.payload)? else {
         return Ok(None);
     };
-    Ok(Some(Projection {
-        head,
-        row,
-        applied,
-        standing,
-        units,
-    }))
+    Ok(Some(RoomRow { standing, units }))
 }
 
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn unheld() -> StorageError {
+pub(super) fn unheld() -> StorageError {
     StorageError::corrupt(
         "a queued push",
         "names a runtime past what the queue can hold".to_owned(),
     )
 }
 
-fn unminted<'a>(
+pub(super) fn unminted<'a>(
     images: &'a mut [Image],
     inserts: &'a [Insert],
-) -> impl Iterator<Item = (usize, Vec<u8>, &'a mut Value)> {
+) -> impl Iterator<Item = (usize, (&'a str, &'a str), &'a mut Value)> {
     let minted = Insert::minted(inserts);
     images
         .iter_mut()
@@ -1175,11 +432,9 @@ fn unminted<'a>(
                 row_id,
                 value,
                 ..
-            } if !minted.contains(&(table.as_str(), row_id.as_str())) => Some((
-                at,
-                origin_key(&[table.as_bytes(), row_id.as_bytes()]),
-                value,
-            )),
+            } if !minted.contains(&(table.as_str(), row_id.as_str())) => {
+                Some((at, (table.as_str(), row_id.as_str()), value))
+            }
             _ => None,
         })
 }

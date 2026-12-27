@@ -46,5 +46,3 @@ export const {
   touch,
   whole,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "resets").runs();

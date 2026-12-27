@@ -33,10 +33,8 @@ import Spec.sync.driver.Down
 import Spec.sync.keys.Join
 import Spec.sync.keys.Keyed
 import Spec.sync.keys.Condition
-import Spec.sync.pages.Chunked
 import Spec.sync.peers.Connection
 import Spec.sync.peers.Seat
 import Spec.sync.peers.Frame
-import Spec.sync.push.Resent
 import Spec.sync.replication.Attach
 import Spec.sync.upgrade.Held

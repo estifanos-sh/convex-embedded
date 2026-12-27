@@ -499,9 +499,7 @@ Backlog:
     the entries of the run and memtables it replaces, and, as a sort installs, its new run beside
     the run and memtables it replaces. An open replays at
     most the logs' journals, since a backlog is never less than its journal
-    (storage/maintenance.md, Backpressure). The 65,600-byte store folds 1.6 to 1.7 times as often
-    as under a backlog of journal bytes alone, and its smaller folds feed more tier merges: 31% more
-    segment bytes over 400 commits and 44% more over 4,000 (`bench-store scale lsm backlog`).
+    (storage/maintenance.md, Backpressure).
   from:
     [
       Slabs,

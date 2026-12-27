@@ -48,3 +48,5 @@ export const tried = replicated.mutation({
     return body;
   },
 });
+
+export const experimental_reuseContext = true;

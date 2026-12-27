@@ -4,9 +4,7 @@ use std::collections::BTreeSet;
 
 use remote::{RemoteConfig, RemoteError, RemoteTick};
 
-use crate::{
-    Backlog, Cause, Failure, QueryRefusal, RemoteOptions, Reroot, Settlement, Tick, TickEvent,
-};
+use crate::{Backlog, Cause, Failure, RemoteOptions, Reroot, Settlement, Tick, TickEvent};
 
 impl From<RemoteError> for Failure {
     #[cold]
@@ -113,25 +111,13 @@ impl TickEvent {
         Some(match event {
             remote::TickEvent::Row(_)
             | remote::TickEvent::Kept(_)
-            | remote::TickEvent::Landed(_)
-            | remote::TickEvent::PageBehind(_)
-            | remote::TickEvent::PageCaught(_) => return None,
-            remote::TickEvent::Result(key) => Self::Result { key },
-            remote::TickEvent::Refusal(refusal) => Self::Refusal {
-                refusal: QueryRefusal {
-                    result_cache_key: refusal.result_cache_key,
-                    message: refusal.message,
-                    code: refusal.code,
-                    refusal: refusal.refusal,
-                    data: refusal.data,
-                },
-            },
+            | remote::TickEvent::Landed(_) => return None,
             remote::TickEvent::Revision(revision, cause) => Self::Revision {
                 reroot: revision.into(),
                 cause: cause.as_str().to_owned(),
             },
             remote::TickEvent::Settlement(settlement) => Self::Settlement {
-                settlement: settlement.into(),
+                settlement: (*settlement).into(),
             },
             remote::TickEvent::Diagnostic(cause) => Self::Diagnostic {
                 cause: Cause {
@@ -187,7 +173,7 @@ impl From<RemoteTick> for Tick {
             pending: tick.pending.map(|pending| Backlog {
                 inflight: count(pending.inflight),
                 mutations: count(pending.mutations),
-                refused: count(pending.refused),
+                refused: 0,
                 scope: count(pending.scope),
                 settlements: count(pending.settlements),
                 uploads: count(pending.uploads),

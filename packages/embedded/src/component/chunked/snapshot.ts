@@ -1,12 +1,9 @@
 /** {@link Hold} */
-import { ConvexError } from "convex/values";
-
 import type { Born, Hold } from "../../../../../docs/spec/fields/log.yaml";
 import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc } from "../server";
 import type { Address } from "../../sequence/chunk/fold";
-import type { Further } from "./further";
 import type { Reads } from "./store";
 
 export interface Snap {
@@ -15,7 +12,6 @@ export interface Snap {
   readonly bodies: Doc<"chunkBodies">[];
   readonly maps: Doc<"chunkMaps">[];
   readonly names: Doc<"chunkNames">[];
-  readonly counters?: Doc<"chunkHosted">[];
   readonly asked: readonly string[];
 }
 
@@ -24,7 +20,6 @@ export interface Held {
   bodies: Doc<"chunkBodies">[];
   maps: Doc<"chunkMaps">[];
   names: Doc<"chunkNames">[];
-  counters: Doc<"chunkHosted">[];
 }
 
 export const asked = (read: string, ...args: readonly (string | number)[]) =>
@@ -45,16 +40,10 @@ export class Snapshot implements Reads {
   readonly #asked: ReadonlySet<string>;
   readonly snapshot: bigint;
 
-  constructor(
-    snap: Snap,
-    private readonly further?: Further,
-  ) {
+  constructor(snap: Snap) {
     this.snapshot = snap.snapshot;
     this.#asked = new Set(snap.asked);
-    this.#held = {
-      ...snap,
-      counters: snap.counters ?? [],
-    };
+    this.#held = { ...snap };
     this.#hold(this.#held.bodies);
     for (const doc of this.#held.maps) this.#maps.set(held(doc.field, doc.inc, doc.address), doc);
   }
@@ -86,9 +75,7 @@ export class Snapshot implements Reads {
   #read(key: string, field?: string): void {
     if (this.#asked.has(key)) return;
     if (field !== undefined && this.#asked.has(asked("head", field))) return;
-    if (this.further === undefined)
-      throw new EmbeddedInvariantError(`chunked: ${key.split("\u0000").join(" ")} unread`);
-    throw new ConvexError({ embeddedUnread: true });
+    throw new EmbeddedInvariantError(`chunked: ${key.split("\u0000").join(" ")} unread`);
   }
 
   #one<T>(found: T | undefined, key: string, field?: string): Promise<T | null> {
@@ -119,16 +106,8 @@ export class Snapshot implements Reads {
       )
         unread.push(inc);
     if (unread.length > 0 && this.#asked.has(asked("head", field))) unread.length = 0;
-    if (unread.length > 0) {
-      const control = await this.head(field);
-      if (this.further === undefined || control === null)
-        throw new EmbeddedInvariantError(`chunked: documents ${unread.join(", ")} unread`);
-      const docs = await this.further.bodies(field, unread, control.version, address);
-      const answered = new Set(docs?.map((doc) => doc.inc));
-      if (docs === undefined || unread.some((inc) => !answered.has(inc)))
-        throw new ConvexError({ embeddedUnread: true });
-      this.#hold(docs);
-    }
+    if (unread.length > 0)
+      throw new EmbeddedInvariantError(`chunked: documents ${unread.join(", ")} unread`);
     return incs.map((inc) => this.#bodies.get(held(field, inc, address)) ?? []);
   }
 
@@ -159,13 +138,6 @@ export class Snapshot implements Reads {
       this.#held.maps.filter((doc) => doc.field === field && doc.version > since),
       asked("maps", field, since),
       field,
-    );
-  }
-
-  hosted(field: string): Promise<Doc<"chunkHosted"> | null> {
-    return this.#one(
-      this.#held.counters.find((doc) => doc.field === field),
-      asked("hosted", field),
     );
   }
 }

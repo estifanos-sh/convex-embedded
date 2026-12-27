@@ -46,5 +46,3 @@ export const {
   trim,
   type,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "papers").runs();

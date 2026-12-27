@@ -1,27 +1,12 @@
 pub(crate) mod view;
 
-use std::collections::BTreeSet;
-use std::ops::Bound;
-
 use sequence::Writer;
 
 use crate::types::Replica;
 
-use crate::keyspace::counts::Count;
-use crate::keyspace::fields::Place;
 use crate::keyspace::replicas::{ReplicaRecord, Retired};
-use crate::keyspace::table::{Entries, Table};
-use crate::types::{IdMap, IdMappingContent, OriginKind};
 
 use super::{StorageError, Txn};
-
-/// docs/spec/sync/auth/partitions.yaml, Clear
-pub(super) struct Deferred {
-    entries: Entries,
-    mappings: Vec<IdMap>,
-    pub(super) queued: Vec<String>,
-    through: u64,
-}
 
 impl Txn<'_> {
     pub(super) fn read_replica_for_identity(
@@ -83,17 +68,10 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             let mut fields = keys.field_replica_read(identity)?;
             // docs/spec/sync/reclaim.yaml, Keyed, Sealed
-            let sealed = keyed && {
-                let after = replica
-                    .retired
-                    .last()
-                    .map_or(Bound::Unbounded, |last| Bound::Excluded(last.through));
-                keys.remote_queued(identity, after, 1)?.is_empty()
-            };
             replica.retired.push(Retired {
                 id: replica.id,
                 through,
-                sealed,
+                sealed: keyed,
                 draw: fields.draw,
                 from: fields.base - fields.drawn,
                 key: replica.key,
@@ -279,21 +257,6 @@ impl Txn<'_> {
             self.write_replica_for_identity(&identity_key, &replica)?;
             let fresh = replica.replica().writer();
             self.fields_rotate(fresh)?;
-            // docs/spec/storage/outbox.md, Claim
-            for queued in self.fields_queued()? {
-                if let Some(push) = self.queued_push_held(&queued)? {
-                    let claim = crate::types::Claim {
-                        root: replica.root,
-                        writer: id,
-                        key,
-                        counter: push.counter,
-                        clock: push.clock,
-                        minted: push.minted,
-                        time: crate::clock::millis(push.mutation_time),
-                    };
-                    self.outbox_reclaimed(&queued, claim)?;
-                }
-            }
             #[cfg(feature = "counters")]
             if crate::UNTAKEN.swap(false, std::sync::atomic::Ordering::Relaxed) {
                 return Ok(super::held::Retaken::default());
@@ -360,116 +323,6 @@ impl Txn<'_> {
     pub(super) fn replica_retake(&self) -> Result<super::held::Retaken, StorageError> {
         let own = self.replica_own()?.writer();
         self.atomic(|| self.held_retake(own))
-    }
-
-    /// docs/spec/sync/auth/partitions.yaml, Clear, Unpushed
-    pub(super) fn replica_deferred(
-        &self,
-        identity: &str,
-    ) -> Result<Option<Deferred>, StorageError> {
-        let queued = self.driver.keys(&mut |keys| {
-            keys.remote_queued(identity, std::ops::Bound::Unbounded, usize::MAX)
-        })?;
-        if queued.is_empty() {
-            return Ok(None);
-        }
-        let mut through = 0;
-        let mut places = BTreeSet::new();
-        let mut rows = BTreeSet::new();
-        for (_, id) in &queued {
-            let Some(push) = self.queued_uncut(id)? else {
-                continue;
-            };
-            through = through.max(push.counter);
-            for held in push.held {
-                rows.insert((held.table.clone(), held.row_id.clone()));
-                places.insert((held.table, held.row_id, held.name));
-            }
-            rows.extend(
-                push.inserts
-                    .into_iter()
-                    .map(|insert| (insert.table, insert.local_id)),
-            );
-        }
-        let generation = self.driver.generation();
-        let (entries, mappings) = self.driver.keys(&mut |keys| {
-            let mut entries = Vec::new();
-            for table in [Table::RemoteEnvelopes, Table::FieldReplica] {
-                entries.extend(keys.entries_under(&keys.scoped(table, identity)?)?);
-            }
-            entries.extend(keys.origin_pushes(generation, identity)?);
-            for kind in [
-                OriginKind::QueuedBase,
-                OriginKind::QueuedRuntimes,
-                OriginKind::PushFrames,
-            ] {
-                entries.extend(keys.origin_entries(generation, identity, kind as i64)?);
-            }
-            for (table, row, field) in &places {
-                let place = Place {
-                    identity,
-                    table,
-                    row,
-                    field,
-                };
-                for held in [
-                    Table::FieldHeld,
-                    Table::FieldHeldDocs,
-                    Table::FieldHeldRecords,
-                ] {
-                    entries.extend(keys.entries_under(&keys.place(held, place)?)?);
-                }
-            }
-            let mut mappings = Vec::new();
-            for (table, row) in &rows {
-                if let Some(mapping) = keys.id_mapping_read(identity, table, row)?
-                    && (mapping.mapping == IdMappingContent::Local
-                        || mapping
-                            .mapping
-                            .hosted()
-                            .is_some_and(|hosted| hosted != mapping.local_id))
-                {
-                    mappings.push(mapping);
-                }
-            }
-            Ok((entries, mappings))
-        })?;
-        Ok(Some(Deferred {
-            entries,
-            mappings,
-            queued: queued.into_iter().map(|(_, id)| id).collect(),
-            through,
-        }))
-    }
-
-    /// docs/spec/sync/reclaim.yaml, Settled, Rotate
-    pub(super) fn replica_defer(
-        &self,
-        identity: &str,
-        deferred: Deferred,
-    ) -> Result<(), StorageError> {
-        let Deferred {
-            entries,
-            mappings,
-            queued,
-            through,
-        } = deferred;
-        let mut entries = Some(entries);
-        self.driver.keys(&mut |keys| {
-            for (key, value) in entries.take().into_iter().flatten() {
-                keys.write(key, value);
-            }
-            keys.count_add(
-                identity,
-                Count::Envelopes,
-                i64::try_from(queued.len()).unwrap_or(i64::MAX),
-            )?;
-            for mapping in &mappings {
-                keys.id_mapping_write(identity, mapping)?;
-            }
-            Ok(())
-        })?;
-        self.fields_reclaimed(through)
     }
 
     pub(super) fn replica_id(&self) -> Result<[u8; 16], StorageError> {

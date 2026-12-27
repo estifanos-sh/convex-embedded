@@ -3163,6 +3163,41 @@ impl Fate {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sourced {
+    None,
+    Opening,
+    Again,
+}
+
+impl Sourced {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u64(match self {
+            Self::None => 0,
+            Self::Opening => 1,
+            Self::Again => 2,
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(3)? {
+            0 => Self::None,
+            1 => Self::Opening,
+            _ => Self::Again,
+        })
+    }
+
+    /// The value's declared spelling.
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Opening => "opening",
+            Self::Again => "again",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reported {
     Signed { authenticated: bool },
@@ -3442,7 +3477,7 @@ pub enum CoreInput<'a> {
     Auth {
         call: u32,
         provider: u32,
-        source: bool,
+        source: Sourced,
         fresh: bool,
     },
     Retire {
@@ -3810,7 +3845,7 @@ impl<'a> CoreInput<'a> {
         Ok(Self::Auth {
             call: input.u32()?,
             provider: input.u32()?,
-            source: input.bool()?,
+            source: Sourced::decode(input)?,
             fresh: input.bool()?,
         })
     }

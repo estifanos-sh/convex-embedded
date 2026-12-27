@@ -6,11 +6,11 @@ FieldRef:
     A field is named by `H(field-lineage-key, 0x00 ‖ lp(lp(table) ‖ lp(id) ‖ lp(field)))`, with no
     aliases (a reclaim's writer aliases live in its state), `id` its row's hosted id from the commit
     inserting the row on: a replay's run writes the fields of the rows it inserts under their hosted
-    ids, and a page seals each field's capability over the hosted id it sends, reading nothing. Every
+    ids. Every
     store files a row's fields under the row's lineage, for the store's life (storage/ids.md,
-    First), and names them on the wire, in a feed read, an `open` or a push, by the hosted id the
+    First), and names them on the wire by the hosted id the
     row's mapping holds once its insert settled or a page landed it, and only as a page discloses
-    them, so a follow or a write is checked against the capability as it was issued.
+    them.
   from: [principles.OnePath]
 
 Aliased:
@@ -42,20 +42,14 @@ Held:
 
 Respelled:
   rule: >-
-    A held record's handler is handed hosted ids, so it names a row its call inserted, or one whose
-    pair a lookup of the call found, by the hosted id where the record's ops name it by the id its
-    device minted. A handler that left `render(S + ops)` with each such id as the hosted id the
-    call found for it wrote the record as authored: the record applies, answered applied, and the
-    correction that names those rows so (Held) is logged after its ops under the deployment
-    author, which the chunks its answer carries hold. So the row holds what plain Convex's run
-    writes, and the device keeps no revision of a write that applied (mutations/revisions.yaml,
-    Archive). The comparison looks nothing up and is made only where the handler's write is not
-    `render(S + ops)`. The record's run makes it by digest: the call hands it the digest of
-    `render(S + ops)` with the ids the call found spelled hosted, and the run answers the digest of
-    its write, not the write, where that write with each id the run inserted or found spelled as
-    its device minted it holds that digest and names none of those minted ids; the call spells
-    `render(S + ops)` with every id it found, its run's among them, and holds it to that digest.
-    So a record's answer carries no held value its call already holds.
+    A held record's handler is handed hosted ids, and a restore writes them, so its run names by the
+    hosted id a row the record's ops name by the id its device minted. The crossing spells each
+    minted id of `render(S + ops)` as the run spelled it, or as the row filed for it, before it
+    compares: a declared argument written through, a restore, and a write equal to that render wrote
+    the record as authored. The record applies, keeping what other writers placed, and the
+    correction that names those rows by their hosted ids (Held) is logged after its ops under the
+    deployment author. So the row holds what plain Convex's run writes. Any other write is the
+    handler's own (fields/merge.yaml, Head).
   from: [Held, Pair, principles.Convex, principles.NoLoss, principles.Cost]
 
 Carried:
@@ -212,12 +206,11 @@ Uninserted:
 
 Shared:
   rule: >-
-    A push looks each id up before its record runs: the call finds at once each minted id the
-    record's arguments name and hands the run the pairs it knows of the ids the record, its fields
-    and its rows hold; the run answers the pairs it learned (the rows it inserted, read or looked up
+    A record's run is handed the pairs its call knows of the ids the record, its fields
+    and its rows hold, a push asking for no minted id (sync/push.yaml, Chained); the run answers the pairs it learned (the rows it inserted, read or looked up
     either way) beyond those it was handed, a row a device insert took by the record's inserts and
     its answer's hosted ids alone (mutations/replay.yaml, Inserts), so a run's answer carries what
-    it learned. A record's lookup reads one index range and one `mints` block for each minted id it
+    it learned. A lookup reads one index range and one `mints` block for each minted id it
     looks up, as the device counts them (runtime/limits/transactions.yaml, Started). A pair
     Behind fabricated (storage/ids.md, Behind) goes to the run too, so a handler writing the id it
     was handed stores the device's bytes.

@@ -2,7 +2,7 @@ import { Domain } from "../../lib/domain";
 import { Hex } from "../../lib/hex";
 import { Sip } from "../../lib/sip";
 import { Writer as Bytes } from "../../lib/writer";
-import type { HeldField } from "../../server/batch";
+import type { HeldField } from "../../lib/write";
 import type { Version } from "./version";
 import type { Issued } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -15,7 +15,7 @@ export class Imprint {
   }
 
   /** {@link Issued} */
-  rows(rows: HeldField["rows"]): ArrayBuffer {
+  rows(rows: HeldField["rows"][number]): ArrayBuffer {
     const out = new Bytes();
     out.count(rows.length);
     for (const { address, row } of rows) {

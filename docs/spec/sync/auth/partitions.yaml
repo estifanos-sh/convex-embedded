@@ -10,7 +10,7 @@ Partition:
 
 Principal:
   rule: >-
-    An identity's partition, capabilities and uploads are keyed on its principal: where its token is
+    An identity's partition and uploads are keyed on its principal: where its token is
     one the deployment's own Convex Auth core minted, its issuer that core's path under the
     deployment, the user its session belongs to, as the core's `getSession` answers it at each pull
     and at each push that reads it (mutations/admission.yaml, Session); otherwise its

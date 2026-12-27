@@ -16,5 +16,3 @@ const $transports = new Transports($app, "parts").register([
 ]);
 
 export const { get, grow, poke, rewrite, seed } = $transports;
-
-export const embeddedRun = new Transports($app, "parts").runs();

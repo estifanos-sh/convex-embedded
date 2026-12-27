@@ -6,7 +6,7 @@ import { Uploads, bindRequestValidator, reserveRequestValidator } from "./upload
 import { mutation, query } from "./server";
 import { Stamp } from "./stamp";
 import type { Reserve, Bind, Provenance } from "../../../../docs/spec/files/upload.yaml";
-import type { Attached, Named } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Named } from "../../../../docs/spec/fields/sealed.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -47,19 +47,6 @@ export const seals = query({
     return v.array(sealValidator());
   },
   handler: async (ctx, args) => await Uploads.seals(ctx, args.caller, args.storageIds),
-});
-
-/** {@link Attached} */
-export const roomed = query({
-  get args() {
-    return {
-      files: v.array(v.object({ storageId: v.string(), table: v.string(), row: v.string() })),
-    };
-  },
-  get returns() {
-    return v.array(v.boolean());
-  },
-  handler: async (ctx, args) => await Uploads.roomed(ctx.db, args.files),
 });
 
 /** {@link Provenance} */

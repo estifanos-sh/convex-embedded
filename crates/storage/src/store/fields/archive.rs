@@ -1,5 +1,6 @@
 //! docs/spec/mutations/revisions.yaml, Denial
 
+use crate::keyspace::writes::Copy;
 use value::{Object, Value};
 
 use crate::data::put_path;
@@ -33,18 +34,23 @@ impl Txn<'_> {
         let (mut object, created) = match (kept, &doc) {
             (Some(Value::Object(kept)), _) => (kept, doc.as_ref()),
             (_, Some(doc)) => (Object::clone(doc), Some(doc)),
+            // docs/spec/mutations/revisions.yaml, Archive
+            _ if value.is_some() => (Object::new(), None),
             _ => return Ok(None),
         };
-        let creation_time = match created.and_then(|doc| doc.get("_creationTime")) {
-            Some(Value::Float64(time)) => *time,
-            _ => match self.origin_removed(table, id)? {
-                Some((Some(Value::Object(landed)), _)) => match landed.get("_creationTime") {
-                    Some(Value::Float64(time)) => *time,
+        let creation_time =
+            if let Some(Value::Float64(time)) = created.and_then(|doc| doc.get("_creationTime")) {
+                *time
+            } else {
+                let writes = self.writes();
+                match writes.copy(writes.doc(table, id)?)? {
+                    Some(Copy::Gone { last, .. }) => match last.get("_creationTime") {
+                        Some(Value::Float64(time)) => *time,
+                        _ => 0.0,
+                    },
                     _ => 0.0,
-                },
-                _ => 0.0,
-            },
-        };
+                }
+            };
         object.remove("_id");
         object.remove("_creationTime");
         put_path(&mut object, field, value);
@@ -78,7 +84,7 @@ impl Txn<'_> {
         let listed = self.rev_list_archived(
             &archive,
             &crate::store::revision::Images::new(&images),
-            &retained,
+            (&retained, None),
             now,
         )?;
         flipped.extend(retained);

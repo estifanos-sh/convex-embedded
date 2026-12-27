@@ -31,3 +31,5 @@ export const page = replicated.query({
       .withIndex("by_run", (q) => q.eq("run", run))
       .paginate(paginationOpts),
 });
+
+export const experimental_reuseContext = true;

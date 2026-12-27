@@ -54,6 +54,8 @@ pub(super) struct Replays {
 enum Landed {
     Carried(Requeued),
     Done,
+    /// docs/spec/storage/outbox.md, Reconcile
+    Replayed(bool),
     /// docs/spec/storage/outbox.md, Forwarded, Reconcile
     Placed(storage::Forward, (storage::Forwarded, storage::Witness)),
     Opened(Option<Box<Opened>>),
@@ -591,11 +593,6 @@ impl Core {
                 self.reload(requeued.loading);
                 self.outbox.acks.reconciled();
                 self.floored();
-                let mut hidden = requeued.replayed;
-                for replay in &requeued.replays {
-                    hidden.insert(replay.id.clone(), replay.tables());
-                }
-                self.watches.hide(hidden, &mut self.outbox);
                 if requeued.replays.is_empty() {
                     self.unrejoined();
                     Carry::Land
@@ -613,9 +610,9 @@ impl Core {
                 }
                 self.replays_left(replaying)
             }
-            (Carry::Replay(mut replaying), Landed::Done) => {
+            (Carry::Replay(mut replaying), Landed::Replayed(queued)) => {
                 self.replication.owe();
-                let replayed = replaying.left.pop_front();
+                let replayed = replaying.left.pop_front().filter(|_| queued);
                 #[cfg(feature = "counters")]
                 self.replays.extend(replayed.map(|call| call.id));
                 #[cfg(not(feature = "counters"))]
@@ -750,7 +747,7 @@ impl Core {
                     }
                     .map(|queued| {
                         self.schedule.cleared();
-                        let rereads = self.watches.cleared(&mut self.outbox);
+                        let rereads = self.watches.reread(None);
                         self.tally.reread(rereads);
                         self.restart();
                         self.outbox.cleared(queued);
@@ -906,18 +903,21 @@ fn carried(
         }
         Carry::Replay(replaying) => {
             let (Some(handlers), Some(call)) = (handlers, replaying.left.front()) else {
-                return Ok(Landed::Done);
+                return Ok(Landed::Replayed(false));
             };
             // docs/spec/storage/outbox.md, Forwarded, Reconcile
             if let storage::Outcome::Forwarded(forward) = &call.outcome {
-                let (_, barrier) = step.remote().envelope().span()?;
+                let barrier = step
+                    .writes()
+                    .last()?
+                    .map_or_default(storage::CommitSeq::cast_signed);
                 let forwarded = storage::Forwarded { barrier };
-                let witness = outbox.placed(&call.id, forwarded.clone())?;
+                let witness = outbox.placed(&call.id, &forwarded)?;
                 return Ok(Landed::Placed(forward.clone(), (forwarded, witness)));
             }
             outbox
                 .replay(handlers.replayed(call)?)
-                .map(|()| Landed::Done)
+                .map(Landed::Replayed)
         }
         Carry::Land => {
             outbox.carried()?;

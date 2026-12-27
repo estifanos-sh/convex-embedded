@@ -11,6 +11,8 @@ pub(crate) struct Barriers {
     queue: VecDeque<(CallId, i64, Origin)>,
     /// docs/spec/runtime/kernel.yaml, Barred
     unanswered: BTreeSet<CallId>,
+    /// docs/spec/runtime/kernel.yaml, Barred
+    moved: bool,
 }
 
 impl Barriers {
@@ -18,6 +20,7 @@ impl Barriers {
     pub(crate) fn push(&mut self, call: CallId, at: i64, origin: Origin) {
         self.unanswered.insert(call);
         self.queue.push_back((call, at, origin));
+        self.moved = true;
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
@@ -42,6 +45,7 @@ impl Barriers {
             }
             self.queue.pop_front();
         }
+        self.moved |= held;
         held
     }
 
@@ -57,6 +61,17 @@ impl Barriers {
         queue.sort_by_key(|(_, at, _)| *at);
         self.queue = queue.into();
         self.queue.extend(since);
+        self.moved = true;
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Barred
+    pub(crate) fn moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Barred
+    pub(crate) fn untold(&mut self) {
+        self.moved = true;
     }
 
     /// docs/spec/sync/reset.md, Carried
@@ -74,6 +89,7 @@ impl Barriers {
     pub(crate) fn carry(&mut self, ended: &mut Self) {
         self.queue.append(&mut ended.queue);
         self.unanswered.append(&mut ended.unanswered);
+        self.moved = true;
     }
 
     #[cfg(feature = "counters")]

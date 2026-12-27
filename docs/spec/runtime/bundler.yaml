@@ -100,11 +100,15 @@ Written:
     Convex deploys as modules registering no function): the contract (manifest, schema, device-only
     modules, module graph hash), `local.ts`, each
     replicated module's transports (each replicated function's, a query's as a caller nests it,
-    sync/peers.yaml, Superseded), reads (sync/pages.yaml, Transport) and builders, and `schema.ts`, whose module id only a
+    sync/peers.yaml, Superseded), reads (sync/pages.yaml, Transport) and builders (a module of
+    queries alone builds on an entry that loads no write path), and `schema.ts`, whose module id only a
     `schema.tsx`, `.mjs`, `.cjs` or `.jsx` takes, since the CLI deploys no `schema.ts`. A write
     leaves the directory holding the pack and exactly the files the bundle names, each replaced
     atomically, rendered in the shape the formatter leaves it so `vp check --fix` keeps it, and
-    every module exports `experimental_reuseContext`. The contract names no module a deployment
+    every module exports `experimental_reuseContext`. So does every replicated module of the
+    application and `convex/embedded.ts`: a write appends the export to one that declares none, the
+    module graph hash counting it as written, and leaves one that declares it, either way, as it
+    is, since Convex reads it from the module's own exports. The contract names no module a deployment
     would follow and runs nothing there. A replicated module under `transport/` or `read/`, where
     every module's transports and reads are written, is refused `EMBEDDED_DEFINITION`. A search index naming a collaborative text when
     `convex/embedded.ts` exports none of the functions keeping its versions is refused

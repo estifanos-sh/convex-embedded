@@ -7,7 +7,7 @@ import {
 } from "convex/server";
 import type { Value } from "convex/values";
 
-import { digest, type Version } from "../component/chunked/version";
+import { type Version } from "../component/chunked/version";
 import type { Handles } from "../component/handles";
 import { LIMITS } from "../lib/limits";
 import { Embedded } from "../schema/embedded";
@@ -15,7 +15,6 @@ import { type Kind, emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { Transport } from "./transport";
 import type { Removed } from "../../../../docs/spec/fields/log.yaml";
-import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Folded, Minted } from "../../../../docs/spec/sync/reset.md";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
 import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
@@ -79,11 +78,6 @@ export function entryOf(row: GenericDocument | null, name: string): Version | un
 export function valueOf(row: GenericDocument | null, name: string, kind: Kind): Value {
   const value: Value | undefined = row?.[name];
   return value ?? emptyValue(kind) ?? null;
-}
-
-/** {@link Capability} */
-export function disclosedOf(row: GenericDocument | null, name: string, kind?: Kind): string {
-  return digest(kind === undefined ? (row?.[name] ?? null) : valueOf(row, name, kind));
 }
 
 /** {@link Removed} */

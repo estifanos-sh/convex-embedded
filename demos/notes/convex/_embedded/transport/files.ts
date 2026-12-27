@@ -16,5 +16,3 @@ const $transports = new Transports($app, "files").register([
 ]);
 
 export const { attach, generateUploadUrl, list, remove, resolve } = $transports;
-
-export const embeddedRun = new Transports($app, "files").runs();

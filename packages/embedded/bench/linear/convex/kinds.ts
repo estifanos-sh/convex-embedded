@@ -424,3 +424,5 @@ export const edit = replicated.mutation({
     return await ctx.db.get(row._id);
   },
 });
+
+export const experimental_reuseContext = true;

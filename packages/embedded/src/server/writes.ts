@@ -1,59 +1,39 @@
 import type { ValidatorJSON, Value } from "convex/values";
 
-import { Lineage } from "../component/sequenced/lineage";
 import { EmbeddedInadmissibleError, hostedError, inadmissible } from "../lib/error";
-import { worded, validateJson } from "../client/validate";
+import { worded, validateJson, type HostedIds } from "../client/validate";
 import { checkFits } from "../sequence/fits";
-import type { Kind } from "../sequence/schema";
-import type { Capture } from "./capture";
+import { reach } from "../contract/reach";
+import { Veiled } from "./veiled";
 import type { Installation } from "./installation";
 import type { Once } from "../../../../docs/spec/fields/log.yaml";
 import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Schema } from "../../../../docs/spec/fields/kinds.yaml";
-
-export interface Entry {
-  readonly table: string;
-  readonly rowId: string;
-  readonly field: string;
-  readonly ref: string;
-  readonly kind: Kind | undefined;
-  readonly inserted: boolean;
-  readonly value: Value | undefined;
-}
+import type { Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 
 /** {@link Once} */
 export class Writes {
   constructor(
-    private readonly capture: Capture,
+    private readonly ids: HostedIds,
     private readonly installation: Installation,
   ) {}
 
-  async entries(): Promise<Entry[]> {
-    const { ledger } = this.capture;
-    const out: Entry[] = [];
-    const entries = [
-      ...(await ledger.initializers()).map(({ rowId, ...entry }) => ({
-        ...entry,
-        rowId,
-        inserted: true,
-      })),
-      ...(await ledger.merged()).map(({ id, ...entry }) => ({
-        ...entry,
-        rowId: id,
-        inserted: false,
-      })),
-    ];
-    for (const { table, rowId, field, value: held, inserted } of entries) {
-      const kind = this.installation.kinds.get(table)?.get(field);
-      const ref = Lineage.ref(table, rowId, field);
-      if (held === null) {
-        if (!inserted) out.push({ table, rowId, field, ref, kind, inserted, value: undefined });
-        continue;
-      }
-      this.check(table, field, held);
-      out.push({ table, rowId, field, ref, kind, inserted, value: held });
-    }
-    return out;
+  present(table: string, field: string, held: unknown, optional: boolean): void {
+    if (held === null || (held === undefined && !optional))
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        reach(held === null ? "nulled" : "required", `${table}.${field}`),
+      );
+  }
+
+  /** {@link Unindexed} */
+  veils(
+    value: Record<string, unknown>,
+    current: Record<string, unknown> | null,
+    field: string,
+  ): boolean {
+    const written = value[field] === undefined ? current?.[field] : value[field];
+    return Veiled.decode(written) !== undefined;
   }
 
   /** {@link FitsLaw} */
@@ -89,7 +69,7 @@ export class Writes {
 
   #valid(value: unknown, validator: ValidatorJSON, table: string, path: string): void {
     try {
-      validateJson(value, validator, worded.document(table), this.capture, path);
+      validateJson(value, validator, worded.document(table), this.ids, path);
     } catch (error) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",

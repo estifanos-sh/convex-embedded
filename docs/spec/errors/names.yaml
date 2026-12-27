@@ -31,7 +31,7 @@ Hosted:
     Deployment code throws a code as a `ConvexError` whose data carries it, its refusal and its
     words, which are its `message` too, as a device's are, the one shape of every Embedded failure
     (errors/codes.yaml, Typed), since Convex forwards a `ConvexError`'s data and redacts every other
-    error; a refused write, capability, directory row, removed reader or replica id is one such
+    error; a refused write, directory row, removed reader or replica id is one such
     `ConvexError`, as the device refuses it (errors/redaction.yaml, Data).
   from: [errors/redaction.Data, errors/codes.Typed]
 

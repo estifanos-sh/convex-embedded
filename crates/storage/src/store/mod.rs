@@ -3,7 +3,7 @@ use std::sync::{Arc, LazyLock, Weak};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::clock::{Clock, millis};
+use crate::clock::Clock;
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
@@ -12,17 +12,13 @@ pub(crate) const READ_CAP: usize = 32_768;
 
 pub(crate) const DEFAULT_READ_PAGE: usize = 1_024;
 use crate::types::{
-    AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation, CommitOptions,
-    CommitResult, CommitSource, DeleteIn, DocWrite, FileMetadata, FileSeal, FileState,
-    FileStoreInput, HostedFile, IdMap, IdMappingContent, Lease, MigrationCandidate, MigrationStep,
-    MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginRecord, Page, PendingDownload,
-    PendingUpload, Queued, ReadSpec, RemoteFile, RemoteFileState, RemoteHeldPage, RemoteMember,
-    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
-    RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, RemoteWork, ResultEntry, ResultSince, RevKey, RevState,
-    RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, ServedFile,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim, UploadClaims,
-    UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
+    AuthoritativeRow, ColValue, CommitMutation, CommitOptions, CommitResult, CommitSource,
+    DeleteIn, DocWrite, FileMetadata, FileSeal, FileState, FileStoreInput, HostedFile, IdMap,
+    IdMappingContent, Lease, MigrationCandidate, MigrationStep, MutationRecord, MutationStatus,
+    OriginCursor, OriginKind, OriginRecord, Page, PendingDownload, PendingUpload, ReadSpec,
+    RemoteFile, RemoteFileState, RevKey, RevState, RowChangeOp, RowKey, ScheduledFunctionKind,
+    ScheduledJob, ScheduledState, ServedFile, StoreContract, StoreSchema, TableDef, TablePlacement,
+    UploadClaim, UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
 };
 
 mod batch;
@@ -47,6 +43,7 @@ pub(crate) mod mutation;
 pub(crate) mod order;
 mod origin;
 mod overlay;
+pub(crate) mod pages;
 mod plan;
 #[cfg(feature = "counters")]
 mod records;
@@ -66,7 +63,6 @@ pub(crate) mod maintenance;
 pub(crate) mod outbox;
 mod receivers;
 pub(crate) mod replica;
-pub(crate) mod result;
 mod revision;
 pub mod room;
 pub(crate) mod run;
@@ -78,6 +74,7 @@ mod txn;
 pub(crate) mod upload;
 mod vector;
 pub(crate) mod wal;
+mod writes;
 
 pub use crate::types::REVISIONS;
 pub use documents::view::{Builds, Built, Documents};
@@ -109,24 +106,7 @@ fn contract_matches_current_layout(contract: &StoreContract) -> bool {
 struct ProjectionRemoteIdMap {
     local_id: String,
     stale_document_ids: FxHashSet<String>,
-    /// docs/spec/storage/ids.md, First
-    hosted: bool,
     filing: MapEntry,
-    /// docs/spec/storage/ids.md, First
-    head: Option<RowHead>,
-}
-
-impl ProjectionRemoteIdMap {
-    /// docs/spec/storage/ids.md, First
-    fn stands(&self, hosted: &str) -> bool {
-        self.stale_document_ids.is_empty()
-            && self
-                .head
-                .as_ref()
-                .is_none_or(|head| head.server_document_id == hosted)
-            && !matches!(self.filing, MapEntry::Unfiled(_))
-            && value::Minted::decode(&self.local_id).is_some()
-    }
 }
 
 /// docs/spec/storage/ids.md, First, Kept
@@ -216,8 +196,6 @@ pub struct EmbeddedStore {
     writers: AtomicU64,
     stages: Guarded<content::Stages>,
     shapes: Guarded<FxHashMap<u32, Arc<[String]>>>,
-    /// docs/spec/mutations/online.yaml, Barrier
-    barrier: Guarded<Option<i64>>,
 }
 
 fn durable_doc_data(table: &TableDef, data: value::Value) -> value::Value {
@@ -235,6 +213,6 @@ fn durable_doc_data(table: &TableDef, data: value::Value) -> value::Value {
 pub(crate) mod codec;
 pub(crate) mod migration;
 
-use codec::{origin_key, push_decode, push_record, record_mutation, resolve_pending_commit_ts};
+use codec::{origin_key, resolve_pending_commit_ts};
 
 use crate::types::Ident;

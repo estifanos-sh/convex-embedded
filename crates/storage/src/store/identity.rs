@@ -112,15 +112,8 @@ impl Identity<'_> {
             let schema = txn.stored_schema_manifest()?;
             txn.driver.fence(false)?;
             let left = txn.read_replica_for_identity(&identity_key)?;
-            let deferred = txn.replica_deferred(&identity_key)?;
-            let replica = match (left, &deferred) {
-                (Some(left), Some(_)) => left,
-                (left, _) => {
-                    let id = txn.store().entropy.lock().uuid();
-                    ReplicaRecord::new(id, left.map_or(id, |left| left.root))
-                }
-            };
-            let kept = deferred.is_some();
+            let id = txn.store().entropy.lock().uuid();
+            let replica = ReplicaRecord::new(id, left.map_or(id, |left| left.root));
             let replica_id = replica.replica();
             let mut numbered = txn
                 .driver
@@ -167,22 +160,9 @@ impl Identity<'_> {
                         carried = true;
                     }
                 }
-                if let Some(deferred) = deferred {
-                    let queued = deferred.queued.clone();
-                    txn.replica_defer(&identity_key, deferred)?;
-                    for id in &queued {
-                        let frames = txn.queued_frames(id)?;
-                        if !frames.is_empty() {
-                            items.pushed(id, &frames);
-                            carried = true;
-                        }
-                    }
-                    txn.laid_clear(&identity_key)?;
-                } else {
-                    txn.driver
-                        .keys(&mut |keys| keys.field_replica_write(&identity_key, &numbered))?;
-                    txn.commit_seq_high_delete()?;
-                }
+                txn.driver
+                    .keys(&mut |keys| keys.field_replica_write(&identity_key, &numbered))?;
+                txn.commit_seq_high_delete()?;
                 if carried {
                     txn.driver.outbox_items(items)?;
                 }
@@ -191,10 +171,8 @@ impl Identity<'_> {
             })?;
             *txn.store().replica_id.lock() = Some(replica_id);
             txn.store().partition_forget();
-            if !kept {
-                txn.store().reset_commit_seq_cache(0);
-            }
-            Ok(kept)
+            txn.store().reset_commit_seq_cache(0);
+            Ok(false)
         })
     }
 }

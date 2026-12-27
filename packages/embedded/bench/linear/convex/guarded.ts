@@ -67,3 +67,5 @@ export const short = replicated.mutation({
     return null;
   },
 });
+
+export const experimental_reuseContext = true;

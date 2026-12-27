@@ -12,7 +12,7 @@ import { asObjectValidator } from "convex/values";
 
 import { declaredKinds, describedSealed, redactedFields, sealedAudiences } from "../../schema/meta";
 import type { Installation } from "../installation";
-import type { MutationDefinition } from "../mutation";
+import type { MutationDefinition } from "../write";
 import type { QueryDefinition } from "../query";
 import type { Registrar } from "../replicated";
 

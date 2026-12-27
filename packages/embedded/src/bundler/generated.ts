@@ -5,7 +5,7 @@ import path from "node:path";
 import { EmbeddedDefinitionError } from "../lib/error";
 import { encodeAnalysis, type SerializedAnalysis } from "../schema/analysis";
 import { RuntimeSchema } from "../schema/runtime";
-import type { Placed } from "../server/module";
+import type { Placed } from "../server/mounted";
 import { Transport } from "../server/transport";
 
 import type { EmbeddedFunctionManifest, EmbeddedFunctionManifestEntry } from "./bundle";
@@ -29,12 +29,21 @@ import type { Appended, Unlocked } from "../../../../docs/spec/sync/keys.yaml";
 
 const SOURCE_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
 const SETTLE = "_settle";
+/** {@link Written} */
+const WRITER = "writer";
 /** {@link Written} {@link Analysis} */
 const ANALYSIS = "schema";
 /** {@link Appended} */
 const KEYRINGS = "keyrings";
 /** {@link Unlocked} */
 const KEYS = "keys";
+/** {@link Written} */
+const PULLS = {
+  identity: ["identity: read"],
+  wire: ["contract: read"],
+  lookup: ["lookup: read"],
+  peers: ["status", "markers", "directory", "homes"],
+} as const;
 
 /** {@link Written} {@link Hashed} */
 export interface GeneratedGraph {
@@ -44,6 +53,8 @@ export interface GeneratedGraph {
   /** {@link Written} */
   readonly localModules: Record<string, { file: string }>;
   readonly moduleGraphHash: string;
+  /** {@link Written} */
+  readonly kept: ReadonlyMap<string, string>;
   /** {@link Spelled} */
   readonly reach: Readonly<Record<string, ReadonlyArray<readonly string[]>>>;
 }
@@ -71,6 +82,11 @@ export class Generated {
     private readonly graph: GeneratedGraph,
     private readonly node: ReadonlySet<string> = new Set(),
   ) {}
+
+  /** {@link Written} */
+  static reusing(this: void, source: string, exports: readonly string[]): string | undefined {
+    return exports.includes(REUSED) ? undefined : `${source.replace(/\n*$/, "")}\n\n${REUSE}\n`;
+  }
 
   get path(): string {
     return this.project.generatedPath;
@@ -175,67 +191,63 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
       if (file === undefined) continue;
       const entries = Object.entries(this.graph.manifest[moduleId] ?? {});
       const names = entries.flatMap(([name, entry]) => (replicated(entry) ? [name] : [])).sort();
-      // docs/spec/mutations/replay.yaml, Transport
-      const replays = entries.some(
-        ([, entry]) =>
-          replicated(entry) && entry.kind === "mutation" && entry.visibility === "public",
-      );
-      if (names.length > 0) sources.set(...this.#transport(moduleId, file, names, replays));
-      const reads = entries
-        .flatMap(([name, entry]) =>
-          replicated(entry) && entry.kind === "query" && entry.visibility === "public"
-            ? [name]
-            : [],
-        )
-        .sort();
+      if (names.length > 0) sources.set(...this.#transport(moduleId, file, names));
+      const writes = Generated.#public(entries, "mutation");
+      if (writes.length > 0) sources.set(...this.#writes(moduleId, file, writes));
+      const reads = Generated.#public(entries, "query");
       if (reads.length > 0) sources.set(...this.#reads(moduleId, file, reads));
     }
     return sources;
   }
 
   /** {@link Written} */
-  #transport(
-    moduleId: string,
-    file: string,
-    names: readonly string[],
-    replays: boolean,
-  ): [string, string] {
+  static #public(
+    this: void,
+    entries: readonly (readonly [string, EmbeddedFunctionManifestEntry])[],
+    kind: "mutation" | "query",
+  ): string[] {
+    return entries
+      .flatMap(([name, entry]) =>
+        replicated(entry) && entry.kind === kind && entry.visibility === "public" ? [name] : [],
+      )
+      .sort();
+  }
+
+  /** {@link Written} */
+  #transport(moduleId: string, file: string, names: readonly string[]): [string, string] {
     const at = path.join(this.project.transportDir, `${moduleId}.ts`);
-    const named = names.filter((name) => name !== "default");
-    const call = `const $transports = new Transports($app, ${JSON.stringify(moduleId)}).register(`;
-    const exported = [
-      REUSE,
-      `${call}${literal(names, 0, call.length + 1)});`,
-      ...(named.length === 0 ? [] : [exports(named, "$transports")]),
-      ...(named.length === names.length ? [] : ["export default $transports.default;"]),
-      ...(replays
-        ? [
-            `export const ${Transport.RUN} = new Transports($app, ${JSON.stringify(moduleId)}).runs();`,
-          ]
-        : []),
-    ];
-    return [
-      at,
-      `${HEADER}
-import { Transports } from "@estifanos-sh/convex-embedded/internal/transport";
-
-import * as $app from "${Generated.#specifier(at, file)}";
-
-${exported.join("\n\n")}
-`,
-    ];
+    return Generated.#module(at, moduleId, file, names, "transports", "register");
   }
 
   /** {@link Written} docs/spec/sync/pages.yaml, Transport, Priced */
   #reads(moduleId: string, file: string, names: readonly string[]): [string, string] {
     const at = path.join(this.project.readDir, `${moduleId}.ts`);
+    return Generated.#module(at, moduleId, file, names, "reads", "reads");
+  }
+
+  /** {@link Written} docs/spec/mutations/replay.yaml, Transport */
+  #writes(moduleId: string, file: string, names: readonly string[]): [string, string] {
+    const at = path.join(this.project.convexDir, Transport.WRITES, `${moduleId}.ts`);
+    return Generated.#module(at, moduleId, file, names, "writes", "writes");
+  }
+
+  /** {@link Written} */
+  static #module(
+    this: void,
+    at: string,
+    moduleId: string,
+    file: string,
+    names: readonly string[],
+    local: "transports" | "reads" | "writes",
+    method: "register" | "reads" | "writes",
+  ): [string, string] {
     const named = names.filter((name) => name !== "default");
-    const call = `const $reads = new Transports($app, ${JSON.stringify(moduleId)}).reads(`;
+    const call = `const $${local} = new Transports($app, ${JSON.stringify(moduleId)}).${method}(`;
     const exported = [
       REUSE,
       `${call}${literal(names, 0, call.length + 1)});`,
-      ...(named.length === 0 ? [] : [exports(named, "$reads")]),
-      ...(named.length === names.length ? [] : ["export default $reads.default;"]),
+      ...(named.length === 0 ? [] : [exports(named, `$${local}`)]),
+      ...(named.length === names.length ? [] : [`export default $${local}.default;`]),
     ];
     return [
       at,
@@ -257,6 +269,10 @@ ${exported.join("\n\n")}
     for (const moduleId of this.#replicated()) {
       const at = this.project.buildersPath(moduleId);
       const prefix = "  manifest: ";
+      // docs/spec/runtime/bundler.yaml, Written
+      const queries = Object.values(this.graph.manifest[moduleId] ?? {}).every(
+        ({ kind }) => kind === "query",
+      );
       sources.set(
         at,
         `${HEADER}
@@ -265,7 +281,7 @@ import {
   Module,
   type MutationCtxOf,
   type QueryCtxOf,
-} from "@estifanos-sh/convex-embedded/internal/replicated";
+} from "@estifanos-sh/convex-embedded/internal/${queries ? "queried" : "replicated"}";
 
 import { components } from "${mount.specifier(at)}";
 import type schema from "${Generated.#specifier(at, this.project.schemaPath)}";
@@ -284,7 +300,23 @@ ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
 `,
       );
     }
-    if (sources.size === 0) return sources;
+    const generated = sources.size;
+    for (const [name, taken] of Object.entries(PULLS)) {
+      const at = this.project.buildersPath(name);
+      sources.set(
+        at,
+        `${HEADER}
+import { Pull } from "@estifanos-sh/convex-embedded/internal/pull";
+
+import { components } from "${mount.specifier(at)}";
+
+${REUSE}
+
+export const { ${taken.join(", ")} } = new Pull(${mount.reference});
+`,
+      );
+    }
+    if (generated === 0) return sources;
     const settle = path.join(this.project.transportDir, `${SETTLE}.ts`);
     sources.set(
       settle,
@@ -303,6 +335,26 @@ const settled = new Settle({
 });
 
 export const { rows, remint, loads } = settled;
+`,
+    );
+    const writer = this.project.buildersPath(WRITER);
+    sources.set(
+      writer,
+      `${HEADER}
+import { Writers } from "@estifanos-sh/convex-embedded/internal/transport";
+
+import { components } from "${mount.specifier(writer)}";
+import { analysis, contexts } from "${Generated.#specifier(writer, analysis)}";
+
+${REUSE}
+
+const writers = new Writers({
+  component: ${mount.reference},
+  analysis,
+  contexts,
+});
+
+export const { ask } = writers;
 `,
     );
     const keyrings = this.project.buildersPath(KEYRINGS);
@@ -412,6 +464,7 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
     for (const [folder, dir] of [
       ["transport", Transport.MODULE],
       ["read", Transport.READS],
+      ["write", Transport.WRITES],
     ]) {
       const taken = modules.find((moduleId) => moduleId.startsWith(`${folder}/`));
       if (taken !== undefined)
@@ -423,7 +476,7 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
       throw new EmbeddedDefinitionError(
         `the replicated module ${ANALYSIS} would generate its builders where the schema's analysis lives: rename it`,
       );
-    for (const reserved of [CONTRACT, LOCAL, KEYRINGS, KEYS])
+    for (const reserved of [CONTRACT, LOCAL, KEYRINGS, KEYS, WRITER, ...Object.keys(PULLS)])
       if (modules.includes(reserved))
         throw new EmbeddedDefinitionError(
           `the replicated module ${reserved} would generate its builders where the generated ${reserved} lives: rename it`,
@@ -486,6 +539,7 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
       [this.project.localPath, this.local()],
       ...this.transports(),
       ...(mount === undefined ? [] : this.builders(mount)),
+      ...this.graph.kept,
     ]);
     for (const file of await Generated.#files(this.project.buildersDir))
       if (
@@ -547,7 +601,10 @@ const HEADER = `/* eslint-disable */
 const CONTEXTS = "export const contexts: Readonly<Record<string, number>> = ";
 
 /** {@link State} */
-const REUSE = "export const experimental_reuseContext = true;";
+/** {@link State} */
+const REUSED = "experimental_reuseContext";
+/** {@link State} */
+const REUSE = `export const ${REUSED} = true;`;
 
 /** {@link Written} */
 function replicated({ kind, placement }: EmbeddedFunctionManifestEntry): boolean {

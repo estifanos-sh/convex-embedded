@@ -59,7 +59,7 @@ impl Hosted {
                 return Ok(());
             }
         };
-        let subscriber = session.base.hosted(path, args);
+        let subscriber = session.base.subscribe(path, args);
         self.wired
             .entry(subscriber.query())
             .or_default()

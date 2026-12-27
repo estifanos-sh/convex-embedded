@@ -1,45 +1,57 @@
-import type { Value } from "convex/values";
+import type { GenericValidator, Value } from "convex/values";
 
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { emptyValue, type Kind } from "../../src/sequence/schema";
-import { Deployment } from "./deployment";
+import { equalValues } from "../../src/sequence/values";
+import { App, Sheet } from "./app";
+import { Registry } from "./registry";
 import { Versions } from "./store";
 
-/** docs/spec/fields/log.yaml, Hosted: one row's collaborative field as plain writes reach it. */
-export class Hosted {
-  readonly store = new Versions();
-  readonly #deployment: Deployment;
-  #entry: unknown;
-  value: Value;
+const NAME = "body";
 
-  constructor(private readonly kind: Kind) {
-    this.#deployment = new Deployment(this.store, "notes", ["body"], kind);
-    this.value = emptyValue(kind) ?? null;
+/** docs/spec/fields/log.yaml, Hosted: one row's collaborative field as hosted mutations and plain
+ * writes reach it. */
+export class Hosted {
+  private constructor(
+    readonly store: Versions,
+    readonly kind: Kind,
+    private readonly registry: Registry,
+    private readonly id: string,
+  ) {}
+
+  static async open(this: void, body: GenericValidator): Promise<Hosted> {
+    const store = new Versions(undefined, new Map([[App.TABLE, App.NUMBER]]));
+    const registry = new Registry(store);
+    const sheet = new Sheet({ [NAME]: body });
+    sheet.register(registry);
+    const kind = sheet.kind(NAME);
+    const id = await store.write(
+      async (ctx) => await ctx.app.insert(App.TABLE, { [NAME]: emptyValue(kind) ?? null }),
+    );
+    return new Hosted(store, kind, registry, id);
   }
 
-  /** `written` over the row; what the field shows where it is not that. */
+  /** The row's field as a device names it. */
+  get field(): string {
+    return Lineage.ref(App.TABLE, this.id, NAME);
+  }
+
+  get value(): Value {
+    const doc = this.store.docs(this.store.scoped(App.TABLE)).find(({ _id }) => _id === this.id);
+    return Registry.value(doc?.[NAME]);
+  }
+
+  /** `written` over the row by a hosted mutation; what the row holds where it is not that. */
   async write(written: Value): Promise<Value | undefined> {
-    const [table, name, rowId] = ["notes", "body", "notes:1"];
-    const out: unknown = await this.store.write(
-      async (ctx) =>
-        await this.#deployment.hosted(ctx, this.store.now, {
-          field: Lineage.ref(table, rowId, name),
-          table,
-          rowId,
-          name,
-          kind: this.kind,
-          value: this.value,
-          rest: 0,
-          ...(this.#entry === undefined ? {} : { entry: this.#entry }),
-          written,
-          framed: { row: { table, id: rowId }, base: 0, versions: 0, stored: 0 },
-        }),
+    await this.registry.mutation(`${App.TABLE}:write`, { id: this.id, value: written, how: "as" });
+    const shown = this.value;
+    return equalValues(shown, written) ? undefined : shown;
+  }
+
+  /** `value` written outside the replicated functions. */
+  async plain(value: Value): Promise<void> {
+    await this.store.write(
+      async (ctx) => await ctx.app.patch(App.TABLE, this.id, { [NAME]: value }),
     );
-    const folded: unknown = Reflect.get(Object(out), "folded");
-    const shown: unknown = Reflect.get(Object(folded), "value");
-    this.value = (shown as Value | undefined) ?? written;
-    if (Reflect.get(Object(folded), "entered") === true)
-      this.#entry = Reflect.get(Object(folded), "version");
-    return shown === undefined || shown === written ? undefined : (shown as Value);
   }
 }

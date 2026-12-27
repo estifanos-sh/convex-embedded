@@ -188,6 +188,7 @@ impl Core {
             Err(failure) => return self.install_refused(now, call, &failure),
         };
         self.urls.cache(root.cache.as_deref());
+        self.watches.cache(root.cache.as_deref());
         if files.is_empty() {
             return self.install(now, call, root);
         }
@@ -258,7 +259,6 @@ impl Core {
                 if let Some(digest) = checked.opened {
                     self.record(&digest);
                 }
-                self.watches.seal(self.outbox.sealer.filed());
                 let read = crate::broken::Broken::held(self.own(
                     crate::broken::Asked::Somebody,
                     |budgets| &mut budgets.install,

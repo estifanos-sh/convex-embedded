@@ -7,6 +7,7 @@
 //! host's slots, markers and endpoint are played as Apple's and Android's hosts keep them
 //! (docs/spec/sync/keys.yaml, Slot; docs/spec/storage/durability.md, Marker).
 
+use binding::Sourced;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
@@ -436,7 +437,7 @@ impl Peer {
         self.driven.drive(vec![CoreInput::Auth {
             call,
             provider: self.provider,
-            source: true,
+            source: Sourced::Opening,
             fresh: true,
         }])
     }
@@ -894,7 +895,7 @@ impl World {
             inputs.push(CoreInput::Auth {
                 call: peer.driven.next_call(),
                 provider: peer.provider,
-                source: false,
+                source: Sourced::None,
                 fresh: true,
             });
         }

@@ -144,5 +144,3 @@ export const {
   view,
   wide,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "reads").runs();

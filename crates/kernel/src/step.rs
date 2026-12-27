@@ -13,8 +13,7 @@ use remote::link::room::Moved;
 use storage::{Owed, StorageError};
 
 use super::{
-    ClientState, Core, IDLE, Phase, Phased, Step, Stop, dispatch, failed, indeterminate, scheduled,
-    sealer,
+    ClientState, Core, IDLE, Phase, Phased, Step, Stop, failed, indeterminate, scheduled, sealer,
 };
 
 /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
@@ -55,6 +54,8 @@ pub(crate) struct Budgets {
     pub(super) file: Owed<()>,
     /// docs/spec/runtime/kernel.yaml, Slotted
     pub(super) slot: Owed<()>,
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(super) woken: Owed<()>,
 }
 
 impl Default for Budgets {
@@ -90,6 +91,7 @@ impl Default for Budgets {
             stored: Owed::Fresh(()),
             file: Owed::Fresh(()),
             slot: Owed::Fresh(()),
+            woken: Owed::Fresh(()),
         }
     }
 }
@@ -173,6 +175,7 @@ impl Core {
                     core.offline(now, frames);
                 }
             });
+            self.then(Self::woken);
             self.conclude(now)
         };
         // docs/spec/runtime/kernel.yaml, Owes
@@ -289,12 +292,7 @@ impl Core {
                     ),
                 );
             }
-            ClientState::Idle(_) => {
-                self.watches
-                    .paired(moved.paired.iter().map(String::as_str), &mut self.outbox);
-                self.watches
-                    .placed(&moved.rows, &mut self.outbox, &mut self.broken);
-            }
+            ClientState::Idle(_) => self.watches.placed(&moved.rows),
         }
         rendered
     }
@@ -305,9 +303,10 @@ impl Core {
         let ClientState::Idle(operations) = &mut self.client else {
             return;
         };
+        let deferred = self.hosted.barrier();
         self.broken
             .read(&self.store, &mut self.budgets.peer_offline, |store| {
-                self.peers.offline(store)
+                self.peers.offline(store, deferred)
             });
         // docs/spec/runtime/kernel.yaml, Driven, Reopened; docs/spec/files/upload.yaml, Answer
         for (op, answer) in operations.answers() {
@@ -344,8 +343,6 @@ impl Core {
             return;
         };
         let store = &*self.store;
-        let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None, None);
-        self.watches.write(&lens, client, &mut self.broken);
         client.list(now, self.peers.listing(), &mut self.watches);
         client.home(now, self.peers.rooms.asks(), &mut self.watches);
         client.keyed(now, self.slot.told(), &mut self.watches);
@@ -372,11 +369,8 @@ impl Core {
         self.peers.moved(client.listed());
         // docs/spec/sync/keys.yaml, Held
         let (sealer, sealing) = (&mut self.outbox.sealer, &mut self.sealing);
-        let mut answered = false;
         let turned = (self.broken).read(&self.store, &mut self.budgets.turned, |step| {
-            let answers = client.keyring_answers();
-            answered |= !answers.is_empty();
-            sealer.turn(step, sealing, answers)
+            sealer.turn(step, sealing, client.keyring_answers())
         });
         // docs/spec/storage/end.md, Reopen; docs/spec/sync/remote.yaml, Ended
         if self.store.ended() {
@@ -401,26 +395,7 @@ impl Core {
                 );
             }
         }
-        // docs/spec/storage/outbox.md, Hidden
-        if answered && self.watches.hiding() {
-            client.relist(
-                now,
-                (store, &mut self.outbox, &mut self.watches, &mut self.broken),
-            );
-        }
         self.online_landed(now, turned == Some(true));
-        self.paced();
-    }
-
-    /// docs/spec/storage/outbox.md, Hidden
-    fn paced(&mut self) {
-        let ClientState::Active(client) = &self.client else {
-            return;
-        };
-        if self.watches.hiding() {
-            let liftable = self.outbox.sealer.liftable(&self.store);
-            self.watches.paced(client.paced(liftable), &mut self.outbox);
-        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Turn; docs/spec/sync/keys.yaml, Held
@@ -449,27 +424,20 @@ impl Core {
             self.hosted.keyed();
             // docs/spec/fields/sealed.yaml, Served
             if self.outbox.sealer.file_waited() {
-                let rereads = self.watches.reread(None, &mut self.outbox);
+                let rereads = self.watches.reread(None);
                 self.tally.reread(rereads);
             }
         }
-        let lens = dispatch::lens(
-            self.handlers.as_ref(),
-            &self.calls,
-            Some(&*client),
-            self.urls.directory(),
-        );
-        self.watches.took(&lens, &mut self.outbox, &mut self.broken);
-        self.watches.report(&mut self.outbox);
         let moved = self.peers.land(&self.store, client, &mut self.broken);
         client.placed(
             now,
             moved,
             (store, &mut self.outbox, &mut self.watches, &mut self.broken),
         );
+        let deferred = self.hosted.barrier();
         let peers = &mut self.peers;
         let carrying = (self.broken).read(&self.store, &mut self.budgets.peer_carry, |store| {
-            peers.carry(store, client, &self.replication)
+            peers.carry(store, client, (&self.replication, deferred))
         });
         if let Some(carrying) = carrying.filter(|carrying| !carrying.is_empty()) {
             client.carry(
@@ -477,10 +445,6 @@ impl Core {
                 carrying,
                 (store, &mut self.outbox, &mut self.watches, &mut self.broken),
             );
-        }
-        // docs/spec/mutations/online.yaml, Woken
-        if client.woken_moved() {
-            self.calls.landed();
         }
         let (report, looked) = (client.report(), client.looked());
         self.supervised(now, report, looked);
@@ -498,6 +462,8 @@ impl Core {
         self.looked(looked);
         if down {
             self.down(now);
+            // docs/spec/mutations/online.yaml, Woken
+            self.calls.landed();
         }
     }
 
@@ -574,7 +540,7 @@ impl Core {
         self.calls.landed();
         self.hosted.keyed();
         if self.outbox.sealer.file_waited() {
-            let rereads = self.watches.reread(None, &mut self.outbox);
+            let rereads = self.watches.reread(None);
             self.tally.reread(rereads);
         }
     }
@@ -656,7 +622,7 @@ impl Core {
             tables: vec![sealer::KEYS.to_owned()],
             rows: Vec::new(),
         };
-        self.watches.commit(&change, &mut self.outbox);
+        self.watches.moved(&change);
         self.calls.landed();
         self.hosted.keyed();
         rooting || self.watches.owing() || self.calls.owed()
@@ -855,8 +821,7 @@ impl Core {
             || self.phase == Phase::Open && (self.reconciling() || !self.landings.is_empty())
             || self.calls.owed()
             || self.hosted.owes(self.calls.changes()) && (self.is_open() || !self.carrying())
-            || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()
-                && self.watches.unwritten())
+            || matches!(&self.client, ClientState::Active(client) if client.owed())
             || self.startable(now)
             || self.pulling();
         // docs/spec/runtime/kernel.yaml, Owes

@@ -11,14 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use storage::{
-    EmbeddedStore, Holds, IndexDef, MergeFieldDef, MergeFieldKind, Rejected,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteVerdicts, RunEffects, RunFinish, RunPush,
-    RunStart, RunWrite, SettledRows, StorageError, StoreSchema, TableDef, TablePlacement, Value,
+    EmbeddedStore, Failure, Holds, IndexDef, MergeFieldDef, MergeFieldKind, Receipt, Rejected,
+    Rejection, RemoteVerdicts, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError,
+    StoreSchema, TableDef, TablePlacement, Value, WriteOutcome,
 };
-use value::Object;
+use value::{Object, Time, Version};
 
 use super::{Meter, Probe, Sample, spend};
-use crate::scale::store::{NOTES, mutate, note, open_with};
+use crate::twin::open_with;
 
 /// The share of the axis's rows the archived answer's push edits: one push's record holds at most
 /// 256 commands (docs/spec/fields/kinds.yaml, Commands), so its held lists' edits stay within it at
@@ -33,6 +33,34 @@ const ROOM: storage::RunRoom = storage::RunRoom {
     written: usize::MAX,
     audience: None,
 };
+
+const NOTES: &str = "notes";
+
+fn note(at: usize) -> String {
+    crate::fixture::minted(NOTES, at)
+}
+
+/// One pushed mutation inserting `n` rows.
+fn mutate(store: &EmbeddedStore, mutation: &str, n: usize) -> Result<(), StorageError> {
+    push(store, mutation)?;
+    for at in 0..n {
+        let mut row = Object::new();
+        row.insert(
+            "text",
+            Value::Float64(f64::from(u32::try_from(at).unwrap_or(u32::MAX))),
+        );
+        store.run().write(
+            &RunWrite::Insert {
+                table: NOTES.to_owned(),
+                id: note(at),
+                root: true,
+            },
+            ROOM,
+            &Value::Object(row).encode(),
+        )?;
+    }
+    finish(store)
+}
 
 /// `notes` with a held list `items` whose items are plain maps.
 fn listed() -> StoreSchema {
@@ -104,16 +132,14 @@ fn push(store: &EmbeddedStore, mutation: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn finish(store: &EmbeddedStore) -> Result<i64, StorageError> {
-    Ok(store
-        .run()
-        .finish(RunFinish::Returned {
-            result: None,
-            commit_ts: false,
-            effects: RunEffects::default(),
-            changes: false,
-        })?
-        .commit_seq)
+fn finish(store: &EmbeddedStore) -> Result<(), StorageError> {
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
 }
 
 /// Verdicts applying every held field the born push wrote (docs/spec/fields/log.yaml, Prepared).
@@ -129,56 +155,47 @@ impl RemoteVerdicts for Applied {
     }
 }
 
-/// Each of the `n` born rows' held list granted, as a held page's answer grants it, then prepared.
-fn granted(store: &EmbeddedStore, n: usize) -> Result<Vec<String>, StorageError> {
-    let grants: Vec<_> = (0..n)
-        .map(|at| {
-            (
-                NOTES.to_owned(),
-                note(at),
-                "items".to_owned(),
-                "cap".to_owned(),
-                1,
-            )
-        })
-        .collect();
-    store.fields().grant_all(&grants)?;
+/// Each of the `n` born rows' held list prepared.
+fn prepared(store: &EmbeddedStore, n: usize) -> Result<Vec<String>, StorageError> {
     let rows: Vec<_> = (0..n).map(|at| (NOTES.to_owned(), note(at))).collect();
     store.fields().prepare(&rows)
 }
 
-/// The answer of the push `mutation`, its verdicts naming each held list `names`, archiving each
-/// row it wrote when `rows` says so (docs/spec/mutations/revisions.yaml, When).
+/// The answer `outcome` of the push `mutation`, its verdicts naming each held list `names`.
 fn answered(
     store: &EmbeddedStore,
     mutation: &str,
     names: Vec<String>,
-    commit_seq: i64,
-    rows: Option<SettledRows>,
+    outcome: WriteOutcome,
 ) -> Result<(), StorageError> {
-    store.remote().settlement().answer(
-        &RemoteSettlementWrite {
-            rows,
-            mutation_id: mutation,
-            expected_commit_seq: commit_seq,
-            now_ms: 1,
-            outcome: RemoteSettlementOutcome::Applied {
-                ids: Vec::new(),
-                dropped: Vec::new(),
-                schedules: Vec::new(),
-                projections: Vec::new(),
-                revisions: std::sync::Arc::from(Vec::new()),
-                committed_at: None,
-            },
-            observed: None,
-        },
-        &mut Applied(names),
-    )?;
+    let seq = store
+        .writes()
+        .seq(mutation)?
+        .ok_or_else(|| StorageError::Invariant(format!("no write of {mutation} is queued")))?;
+    store
+        .writes()
+        .answer(seq, outcome, &mut Applied(names), None, Time::ZERO)?;
     Ok(())
 }
 
+fn applied() -> WriteOutcome {
+    WriteOutcome::Applied {
+        at: Version::new(1),
+        receipt: Receipt::default(),
+    }
+}
+
+/// A refusal, which archives each row its push wrote (docs/spec/mutations/revisions.yaml, When).
+const fn refused() -> WriteOutcome {
+    WriteOutcome::Refused(Failure {
+        rejection: Rejection::Rejected,
+        reason: None,
+        data: None,
+    })
+}
+
 /// One pushed mutation inserting `n` rows, each with a one-item list naming no `_id`.
-fn inserting(store: &EmbeddedStore, n: usize) -> Result<i64, StorageError> {
+fn inserting(store: &EmbeddedStore, n: usize) -> Result<(), StorageError> {
     push(store, "born")?;
     for at in 0..n {
         let mut item = Object::new();
@@ -199,7 +216,7 @@ fn inserting(store: &EmbeddedStore, n: usize) -> Result<i64, StorageError> {
 }
 
 /// One pushed mutation appending an item to each of the `n` born rows' held lists.
-fn editing(store: &EmbeddedStore, n: usize) -> Result<i64, StorageError> {
+fn editing(store: &EmbeddedStore, n: usize) -> Result<(), StorageError> {
     push(store, "edited")?;
     for at in 0..n {
         let item = |title: String| {
@@ -234,7 +251,7 @@ fn one(store: &EmbeddedStore, mutation: &str, write: &RunWrite) -> Result<(), St
     store
         .run()
         .write(write, ROOM, &Value::Object(row).encode())?;
-    finish(store).map(drop)
+    finish(store)
 }
 
 /// The sample of `work` on `store`, taken as the operation `op` over `records` units.
@@ -276,51 +293,37 @@ pub(super) fn probe(n: usize) -> Result<BTreeMap<&'static str, Vec<Sample>>, Str
         samples: BTreeMap::new(),
     };
     let store = open_with(&dir, &format!("born-{n}"), &listed()).map_err(held)?;
-    let mut commit_seq = 0;
     sampled(&mut meter, 0, &store, n as u64, &mut || {
-        commit_seq = inserting(&store, n)?;
-        Ok(())
+        inserting(&store, n)
     })?;
-    let names = granted(&store, n).map_err(held)?;
+    let names = prepared(&store, n).map_err(held)?;
     if names.len() != n {
         return Err(format!("{} of {n} held lists held", names.len()));
     }
     let mut names = Some(names);
     sampled(&mut meter, 3, &store, n as u64, &mut || {
-        answered(
-            &store,
-            "born",
-            names.take().unwrap_or_default(),
-            commit_seq,
-            None,
-        )
+        answered(&store, "born", names.take().unwrap_or_default(), applied())
     })?;
     let mut schema = listed();
     schema.tables.push(crate::fixture::device::revisions());
     let edited = open_with(&dir, &format!("archived-{n}"), &schema).map_err(held)?;
     let edits = n / EDITED;
-    let born = inserting(&edited, edits).map_err(held)?;
-    let names = granted(&edited, edits).map_err(held)?;
-    let commit_seq = editing(&edited, edits).map_err(held)?;
-    answered(&edited, "born", names.clone(), born, None).map_err(held)?;
+    inserting(&edited, edits).map_err(held)?;
+    let names = prepared(&edited, edits).map_err(held)?;
+    editing(&edited, edits).map_err(held)?;
+    answered(&edited, "born", names.clone(), applied()).map_err(held)?;
     let mut names = Some(names);
-    let mut verdict = Some(SettledRows::Stamped {
-        stamp: 0,
-        refused: Vec::new(),
-        archives: true,
-    });
     sampled(&mut meter, 4, &edited, edits as u64, &mut || {
         answered(
             &edited,
             "edited",
             names.take().unwrap_or_default(),
-            commit_seq,
-            verdict.take(),
+            refused(),
         )
     })?;
     for (at, insert) in [(1, true), (2, false)] {
         let store = open_with(&dir, &format!("commit-{n}-{insert}"), &indexed()).map_err(held)?;
-        mutate(&store, "rows", n, true).map_err(held)?;
+        mutate(&store, "rows", n).map_err(held)?;
         let warm = RunWrite::Insert {
             table: NOTES.to_owned(),
             id: note(n + 1),

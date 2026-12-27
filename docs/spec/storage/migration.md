@@ -99,7 +99,10 @@ book, which no browse rebuilds on a schema change, the keyrings a device verifie
 state, whose cells stand on the rows the copy carries; and of the counts and the meta, only the
 upload count, the identity state and its results' confirmation, whether a restore refused a row,
 and of each partition the restore it owes and the ids of the rows its deletes recorded meanwhile
-(storage/outbox.md, Restored), and the revisions table's pending writes, which no push images: the
-rows they wrote are copied with them, so their call settles them after the cutover as before it
-(mutations/revisions.yaml, Refused).
+(storage/outbox.md, Restored), the queued and unreleased writes with their rows' effects, copies,
+bases, pending writes and inserts no page carried yet, and how many are unsettled. A row whose
+writes no cut touched shows what it showed, save one holding only applied writes, which takes its
+copy advanced by them; an applied, unreleased insert has no copy and keeps what it shows. A row a
+cut write stands on takes what the last write before the cut left, or its advanced copy where no
+queued write is left. An entry of a table the target does not replicate is not copied.
 Nothing else of a generation outlives a schema change.

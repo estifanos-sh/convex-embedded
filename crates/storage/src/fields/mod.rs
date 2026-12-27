@@ -3,7 +3,7 @@ mod meta;
 
 pub(crate) use kinds::Kinds;
 pub use meta::Move;
-pub(crate) use meta::{Grant, Kept, Replica};
+pub(crate) use meta::Replica;
 
 #[cold]
 #[optimize(size)]

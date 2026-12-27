@@ -5,82 +5,26 @@ use crate::keyspace::record::{Record, Values};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
 pub(crate) enum OriginKind {
-    PushEnvelope = 5,
-    CandidatePolicy = 13,
-    RemoteProjection = 14,
-    QueuedBase = 15,
+    RoomRow = 14,
     QueuedRuntimes = 17,
-    /// docs/spec/sync/hosted.yaml, Logs
-    PushAuthor = 18,
-    /// docs/spec/fields/log.yaml, Reads
-    PushReads = 19,
     /// docs/spec/sync/peers.yaml, Headed
     PushFrames = 20,
-    /// docs/spec/sync/peers.yaml, Effects
-    PushWritten = 21,
-    /// docs/spec/fields/sealed.yaml, Image
-    PushSealed = 22,
-    /// docs/spec/mutations/online.yaml, Offline
-    PushForwarded = 23,
-    /// docs/spec/mutations/scheduler.yaml, Allocated
-    PushAllocated = 24,
     /// docs/spec/mutations/revisions.yaml, Archive
-    RemovedBase = 25,
     /// docs/spec/sync/peers.yaml, Headed
     PushRooms = 26,
-    /// docs/spec/storage/outbox.md, Seals
-    PushSeals = 27,
-    /// docs/spec/storage/outbox.md, Crossed
-    PushLaid = 28,
-    /// docs/spec/sync/peers.yaml, Waited
-    PushShown = 29,
-    /// docs/spec/storage/outbox.md, Rejected
-    PushReplayed = 30,
-    /// docs/spec/storage/migration.md, Policy
-    PushCut = 31,
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 19] = [
-        Self::PushEnvelope,
-        Self::CandidatePolicy,
-        Self::RemoteProjection,
-        Self::QueuedBase,
+    pub(crate) const ALL: [Self; 4] = [
+        Self::RoomRow,
         Self::QueuedRuntimes,
-        Self::PushAuthor,
-        Self::PushReads,
         Self::PushFrames,
-        Self::PushWritten,
-        Self::PushSealed,
-        Self::PushForwarded,
-        Self::PushAllocated,
-        Self::RemovedBase,
         Self::PushRooms,
-        Self::PushSeals,
-        Self::PushLaid,
-        Self::PushShown,
-        Self::PushReplayed,
-        Self::PushCut,
     ];
 
     /// docs/spec/storage/layout.md, `OriginLog`
     pub(crate) const fn pushed(self) -> bool {
-        matches!(
-            self,
-            Self::PushEnvelope
-                | Self::PushAuthor
-                | Self::PushReads
-                | Self::PushRooms
-                | Self::PushWritten
-                | Self::PushSealed
-                | Self::PushForwarded
-                | Self::PushAllocated
-                | Self::PushSeals
-                | Self::PushLaid
-                | Self::PushShown
-                | Self::PushReplayed
-                | Self::PushCut
-        )
+        matches!(self, Self::PushRooms)
     }
 
     /// docs/spec/storage/layout.md, `OriginLog`
@@ -95,25 +39,10 @@ impl OriginKind {
 
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
         match value {
-            5 => Ok(Self::PushEnvelope),
-            13 => Ok(Self::CandidatePolicy),
-            14 => Ok(Self::RemoteProjection),
-            15 => Ok(Self::QueuedBase),
+            14 => Ok(Self::RoomRow),
             17 => Ok(Self::QueuedRuntimes),
-            18 => Ok(Self::PushAuthor),
-            19 => Ok(Self::PushReads),
             20 => Ok(Self::PushFrames),
-            21 => Ok(Self::PushWritten),
-            22 => Ok(Self::PushSealed),
-            23 => Ok(Self::PushForwarded),
-            24 => Ok(Self::PushAllocated),
-            25 => Ok(Self::RemovedBase),
             26 => Ok(Self::PushRooms),
-            27 => Ok(Self::PushSeals),
-            28 => Ok(Self::PushLaid),
-            29 => Ok(Self::PushShown),
-            30 => Ok(Self::PushReplayed),
-            31 => Ok(Self::PushCut),
             _ => Err(StorageError::corrupt(
                 "an origin record",
                 format!("unknown kind {value}"),
@@ -273,25 +202,10 @@ pub struct MigrationStep {
 
 fn origin_structural_encoding(kind: OriginKind) -> &'static str {
     match kind {
-        OriginKind::PushEnvelope => "push-envelope-record",
-        OriginKind::CandidatePolicy => "candidate-policy-record",
-        OriginKind::RemoteProjection => "remote-projection-standing-record",
-        OriginKind::QueuedBase => "queued-base-record",
+        OriginKind::RoomRow => "room-row-record",
         OriginKind::QueuedRuntimes => "queued-runtimes-record",
-        OriginKind::PushAuthor => "push-author-record",
-        OriginKind::PushReads => "push-reads-record",
-        OriginKind::PushShown => "push-shown-record",
         OriginKind::PushFrames => "push-frames-record",
-        OriginKind::PushWritten => "push-patched-record",
-        OriginKind::PushSealed => "push-sealed-record",
-        OriginKind::PushForwarded => "push-forwarded-barrier-record",
-        OriginKind::PushAllocated => "push-allocated-record",
-        OriginKind::RemovedBase => "removed-base-record",
         OriginKind::PushRooms => "push-rooms-record",
-        OriginKind::PushSeals => "push-seals-record",
-        OriginKind::PushLaid => "push-waited-record",
-        OriginKind::PushReplayed => "push-replayed-record",
-        OriginKind::PushCut => "push-cut-record",
     }
 }
 

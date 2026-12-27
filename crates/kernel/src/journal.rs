@@ -1,5 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Journaled, Reopened; docs/spec/storage/end.md, Reopen
 
+use binding::Sourced;
 use std::collections::BTreeMap;
 
 use binding::{CoreInput, PackFile, RemoteOptions};
@@ -75,7 +76,7 @@ pub(crate) struct Journal {
     /// docs/spec/runtime/kernel.yaml, Journaled
     providers: BTreeMap<u32, bool>,
     /// docs/spec/runtime/kernel.yaml, Journaled
-    sets: BTreeMap<u64, (u32, bool, bool, u32)>,
+    sets: BTreeMap<u64, (u32, Sourced, bool, u32)>,
     /// docs/spec/runtime/kernel.yaml, Journaled
     placed: BTreeMap<u32, u64>,
     /// docs/spec/runtime/kernel.yaml, Journaled
@@ -88,7 +89,7 @@ pub(crate) struct Journal {
 pub(crate) type Replay = (
     Vec<(u32, bool)>,
     Vec<u32>,
-    Vec<(u32, bool, bool, u32)>,
+    Vec<(u32, Sourced, bool, u32)>,
     Vec<u32>,
     Vec<Replayed>,
 );
@@ -171,7 +172,7 @@ impl Journal {
     }
 
     /// docs/spec/runtime/kernel.yaml, Journaled
-    pub(crate) fn set(&mut self, provider: u32, source: bool, fresh: bool, generation: u32) {
+    pub(crate) fn set(&mut self, provider: u32, source: Sourced, fresh: bool, generation: u32) {
         let placed = self.placed.get(&provider).copied();
         if let Some(set) = placed.and_then(|order| self.sets.get_mut(&order))
             && !fresh

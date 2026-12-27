@@ -85,3 +85,5 @@ export const collated = replicated.query({
     return written.sort(new Intl.Collator(locale, { numeric: true }).compare);
   },
 });
+
+export const experimental_reuseContext = true;

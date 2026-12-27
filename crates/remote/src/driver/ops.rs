@@ -6,11 +6,8 @@ use std::sync::Arc;
 use storage::UploadClaims;
 
 use super::clock::{Close, Reconnect};
-use super::scope::Key;
 use super::uploads::Posted;
-use crate::sync::{
-    QueryId, QueryResults, SerializedArgs, SessionRequestSeqNumber, SubscriberId, UdfPath,
-};
+use crate::sync::{QueryResults, SerializedArgs, SessionRequestSeqNumber, SubscriberId, UdfPath};
 use crate::{RemoteError, RemoteResult};
 
 /// docs/spec/sync/remote.yaml, Tabled
@@ -21,10 +18,6 @@ pub(crate) type OpId = u32;
 pub(crate) enum Waiter {
     /// docs/spec/sync/remote.yaml, Identified
     Identity { call: u64 },
-    /// docs/spec/sync/remote.yaml, Tabled
-    Page,
-    /// docs/spec/sync/remote.yaml, Tabled
-    Open { open: u64 },
     /// docs/spec/sync/remote.yaml, Tabled
     Upload,
     /// docs/spec/sync/remote.yaml, Tabled
@@ -47,16 +40,6 @@ pub(crate) enum Waiter {
     Keyring { id: u64 },
     /// docs/spec/mutations/admission.yaml, Carried
     Carry,
-}
-
-impl Waiter {
-    /// docs/spec/sync/remote.yaml, Tabled
-    pub(crate) const fn front(self) -> Option<u64> {
-        match self {
-            Self::Open { open } => Some(open),
-            _ => None,
-        }
-    }
 }
 
 /// docs/spec/sync/remote.yaml, Tabled
@@ -138,8 +121,6 @@ pub struct Operations {
     /// docs/spec/sync/remote.yaml, Tabled
     queries: BTreeMap<SubscriberId, Waiter>,
     /// docs/spec/sync/pages.yaml, Cost
-    opens: BTreeMap<QueryId, (SubscriberId, Waiter)>,
-    answered: u64,
     parked: Vec<(SubscriberId, Waiter, u64)>,
     /// docs/spec/sync/remote.yaml, Resets
     held: Vec<(Waiter, UdfPath, SerializedArgs)>,
@@ -154,38 +135,9 @@ pub struct Operations {
     pub(crate) stale: usize,
     /// docs/spec/sync/remote.yaml, Retried
     pub(crate) reconnect: Reconnect,
-    /// docs/spec/queries/pagination.yaml, Journal
-    journals: BTreeMap<Key, Box<str>>,
 }
 
 impl Operations {
-    /// docs/spec/queries/pagination.yaml, Journal
-    pub(crate) fn journal(&self, key: &Key) -> Option<&str> {
-        self.journals.get(key).map(Box::as_ref)
-    }
-
-    /// docs/spec/queries/pagination.yaml, Journal
-    pub(crate) fn journaled(&mut self, key: &Key, journal: Option<&str>) {
-        match journal {
-            Some(journal) => {
-                self.journals.insert(key.clone(), Box::from(journal));
-            }
-            None => {
-                self.journals.remove(key);
-            }
-        }
-    }
-
-    /// docs/spec/queries/pagination.yaml, Journal
-    pub(crate) fn scoped(&mut self, holds: &dyn Fn(&Key) -> bool) {
-        self.journals.retain(|key, _| holds(key));
-    }
-
-    /// docs/spec/sync/reset.md, Foreign
-    pub(crate) fn foreign(&mut self) {
-        self.journals.clear();
-    }
-
     /// docs/spec/sync/remote.yaml, Retried
     pub fn network(&mut self, online: bool) {
         self.reconnect.network(online);
@@ -231,8 +183,6 @@ impl Operations {
         self.host
             .retain(|_, host| matches!(host, Host::Lent(_) | Host::Admission { .. }));
         self.queries.clear();
-        self.opens.clear();
-        self.answered = 0;
         self.parked.clear();
         self.held.clear();
         self.mutations.clear();
@@ -435,11 +385,7 @@ impl Operations {
     }
 
     pub(crate) fn query(&mut self, subscriber: SubscriberId, waiter: Waiter) {
-        if matches!(waiter, Waiter::Open { .. }) {
-            self.opens.insert(subscriber.query(), (subscriber, waiter));
-        } else {
-            self.queries.insert(subscriber, waiter);
-        }
+        self.queries.insert(subscriber, waiter);
     }
 
     pub(crate) fn mutation(&mut self, request: SessionRequestSeqNumber, waiter: Waiter) {
@@ -511,7 +457,7 @@ impl Operations {
         self.held.push((waiter, path, args));
     }
 
-    /// docs/spec/sync/reset.md, Restamped
+    /// docs/spec/sync/reset.md, Restamped, Late
     pub(crate) fn reading(&self) -> bool {
         self.parked
             .iter()
@@ -570,34 +516,15 @@ impl Operations {
     }
 
     /// docs/spec/sync/remote.yaml, Tabled
-    pub(crate) fn ready(
-        &mut self,
-        results: &QueryResults,
-        pages: bool,
-    ) -> Option<(SubscriberId, Waiter)> {
-        if let Some(subscriber) = self.queries.iter().find_map(|(subscriber, waiter)| {
-            ((pages || !matches!(waiter, Waiter::Page)) && results.get(subscriber).is_some())
-                .then_some(*subscriber)
-        }) {
-            return self
-                .queries
-                .remove(&subscriber)
-                .map(|waiter| (subscriber, waiter));
-        }
-        if !pages {
-            return None;
-        }
-        for (stamp, query) in results.after(self.answered) {
-            self.answered = stamp;
-            if self
-                .opens
-                .get(&query)
-                .is_some_and(|(subscriber, _)| results.get(subscriber).is_some())
-            {
-                return self.opens.remove(&query);
-            }
-        }
-        None
+    pub(crate) fn ready(&mut self, results: &QueryResults) -> Option<(SubscriberId, Waiter)> {
+        let subscriber = self
+            .queries
+            .keys()
+            .find(|subscriber| results.get(subscriber).is_some())
+            .copied()?;
+        self.queries
+            .remove(&subscriber)
+            .map(|waiter| (subscriber, waiter))
     }
 
     /// docs/spec/sync/remote.yaml, Tabled
@@ -633,7 +560,6 @@ impl Operations {
         self.host.len()
             + self.posts.len()
             + self.queries.len()
-            + self.opens.len()
             + self.parked.len()
             + self.held.len()
             + self.mutations.len()

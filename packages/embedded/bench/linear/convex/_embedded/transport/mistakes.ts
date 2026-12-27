@@ -17,5 +17,3 @@ const $transports = new Transports($app, "mistakes").register([
 ]);
 
 export const { asked, large, literal, made, taken, tried } = $transports;
-
-export const embeddedRun = new Transports($app, "mistakes").runs();

@@ -1,40 +1,23 @@
 import type { Wire } from "../../../../docs/spec/sync/contracts.yaml";
-import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Barrier } from "../../../../docs/spec/mutations/online.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Reserve, Bind, Partitioned } from "../../../../docs/spec/files/upload.yaml";
 
-/** {@link Wire}, {@link Seeded}, {@link Begin}, {@link Forward}, {@link Barrier}, {@link Members}, {@link Reserve}, {@link Bind}, {@link Partitioned} */
+/** {@link Wire}, {@link Begin}, {@link Forward}, {@link Barrier}, {@link Members}, {@link Reserve}, {@link Bind}, {@link Partitioned} */
 export const ENVELOPE_DECLARATION = {
   requests: ["PushRequest", "PullRequest"],
-  answers: ["UploadAnswer", "OpenAnswer"],
+  answers: ["UploadAnswer"],
   types: {
     Row: { fields: { table: "str", rowId: "str" } },
     // docs/spec/sync/drift.yaml, Diverged
     Answered: { fields: { writer: "bytes", through: "u64?" } },
-    Cursor: { fields: { ts: "i64", seq: "f64" } },
-    TailFollow: {
-      fields: {
-        table: "str",
-        rowId: "str",
-        name: "str",
-        field: "str",
-        cap: "str?",
-        upTo: "i64?",
-        cursor: "Cursor|null",
-        own: "str?",
-        bound: "i64?",
-      },
-    },
     PullRequest: {
-      tag: "kind",
       variants: {
         identity: { contractIds: "str[]", answered: "Answered?" },
         contract: {},
         lookup: { rows: "Row[]" },
-        tail: { follows: "TailFollow[]" },
         status: { writer: "str", field: "str", record: "u64?" },
         markers: { member: "str" },
         directory: { after: "i64?" },
@@ -42,16 +25,6 @@ export const ENVELOPE_DECLARATION = {
       },
     },
     Barred: { values: ["sealed", "unheld", "limit"] },
-    Seeded: {
-      fields: {
-        table: "str",
-        rowId: "str",
-        field: "str",
-        digest: "str",
-        cap: "str?",
-        upTo: "i64?",
-      },
-    },
     PushRequest: {
       tag: "kind",
       variants: {
@@ -73,7 +46,6 @@ export const ENVELOPE_DECLARATION = {
           contract: "str",
           epoch: "str|null",
         },
-        open: { contract: "str", epoch: "str|null", fields: "Seeded[]" },
         reset: { contract: "str" },
         directory: {
           contract: "str",
@@ -116,7 +88,5 @@ export const ENVELOPE_DECLARATION = {
         unbound: { unbound: "true" },
       },
     },
-    Grant: { fields: { field: "str", cap: "str", upTo: "i64" } },
-    OpenAnswer: { fields: { fields: "Grant[]" } },
   },
 } as const;

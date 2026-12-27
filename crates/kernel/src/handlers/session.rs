@@ -718,7 +718,6 @@ impl<'a, 'e> Session<'a, 'e> {
                 self.state.tracker.unnamed(vec![id.to_owned()]);
                 self.state.tracker.paired(id);
             }
-            self.state.tracker.read_point(false, None);
             if matches!(row, value::RowId::Hosted { .. }) {
                 self.withhold("hosted", id)?;
             }
@@ -739,7 +738,6 @@ impl<'a, 'e> Session<'a, 'e> {
                     self.state.tracker.doc(&def.name, id);
                     self.state.tracker.paired(id);
                 }
-                self.state.tracker.read_point(false, None);
                 // docs/spec/mutations/online.yaml, Crossed
                 self.state.tracker.unvouched |=
                     def.placement == storage::TablePlacement::Replicated;
@@ -846,7 +844,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .doc()
             .row(&def.name, id)
             .map_err(|error| self.unread(def, error))?;
-        self.state.tracker.read_point(stored.is_some(), Some(id));
+        self.state.tracker.read_point(stored.is_some(), id);
         let Some((row, fields)) = stored else {
             // docs/spec/mutations/online.yaml, Crossed
             self.state.tracker.unvouched |= def.placement == storage::TablePlacement::Replicated;
@@ -1842,7 +1840,7 @@ impl<'a, 'e> Session<'a, 'e> {
             return Ok(());
         }
         self.state.tracker.unfiled = true;
-        self.state.tracker.read_point(false, Some(local));
+        self.state.tracker.read_point(false, local);
         self.withhold(FILES, storage_id)
     }
 
@@ -1899,7 +1897,6 @@ impl<'a, 'e> Session<'a, 'e> {
                 return Err(pending_file(storage_id));
             }
             Err(Unread::Refused(failure)) => {
-                self.state.tracker.refusals.push(failure.clone());
                 return Err(Box::new(failure));
             }
         };

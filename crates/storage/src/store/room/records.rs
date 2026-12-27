@@ -67,8 +67,6 @@ pub struct Kept {
     pub answer: Answer,
 }
 
-impl Kept {}
-
 /// docs/spec/storage/durability.md, Marker
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fact {
@@ -190,19 +188,6 @@ fn body_decode(bytes: &[u8], room: &str) -> Result<Body, Refusal> {
     let writes = input.option(&mut |input| input.list(&mut Named::decode))?;
     input.finish()?;
     Ok((header, signature, writes))
-}
-
-/// docs/spec/sync/peers.yaml, Effects
-pub(crate) fn fielded(
-    frame: &[u8],
-    room: &str,
-) -> Result<impl Iterator<Item = ((String, String), String, bool)>, StorageError> {
-    let (_, _, writes) = body_decode(frame, room).map_err(unread)?;
-    let writes = writes.unwrap_or_default().into_iter();
-    Ok(writes.map(|write| {
-        let unset = !write.own && write.value.is_none() && !write.field.is_empty();
-        ((write.table, write.row), write.field, unset)
-    }))
 }
 
 /// docs/spec/sync/peers.yaml, Listed, Unsigned, Unmade

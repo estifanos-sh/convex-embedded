@@ -8,7 +8,7 @@ import type {
 } from "convex/server";
 
 import type { Installation } from "./installation";
-import { replicatedMutation, type MutationDefinition } from "./mutation";
+import { replicatedMutation, type MutationDefinition } from "./write";
 import { replicatedQuery, type QueryDefinition } from "./query";
 import type { Registrar } from "./replicated";
 

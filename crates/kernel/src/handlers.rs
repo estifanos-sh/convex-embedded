@@ -14,7 +14,7 @@ pub(crate) mod ids;
 mod keys;
 pub(crate) mod meter;
 
-pub(crate) use meter::{Appended, Proves, Walked};
+pub(crate) use meter::{Appended, Proves};
 pub(crate) use tracker::Base;
 
 mod nest;
@@ -22,7 +22,6 @@ mod open;
 mod query;
 pub(crate) mod registry;
 mod revision;
-pub(crate) mod rows;
 mod session;
 mod sleepers;
 mod state;
@@ -44,16 +43,15 @@ use crate::calls::CallId;
 use crate::files::Urls;
 
 use self::ids::Ids;
-pub(crate) use self::query::{stood, stored_key};
 use self::registry::{Declared, Function, Placement, Registry, canonical};
 pub(crate) use self::registry::{SealedArg, Veil};
 use self::session::{Env, Fault, Requested, Session, authored, fault, thrown_name};
 pub(crate) use self::session::{device_url, gone};
 use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
-pub(crate) use self::tracker::{Paged, ReadSet};
+pub(crate) use self::tracker::ReadSet;
 
-pub(crate) use self::state::{End, Ends, Pins, Split};
+pub(crate) use self::state::{Ends, Pins, Split};
 
 /// docs/spec/runtime/kernel.yaml, Validated
 #[cold]
@@ -149,7 +147,7 @@ pub(crate) struct Context<'a, S = storage::Step<'a>> {
     /// docs/spec/sync/peers.yaml, Effects
     pub(crate) rooms: &'a mut crate::rooms::Rooms,
     /// docs/spec/mutations/online.yaml, Woken
-    pub(crate) pages: Option<&'a crate::client::Client>,
+    pub(crate) live: Option<&'a dyn storage::room::Covers>,
 }
 
 impl<S> Context<'_, S> {
@@ -163,7 +161,7 @@ impl<S> Context<'_, S> {
             sealer: self.sealer,
             sealing: self.sealing,
             rooms: self.rooms,
-            pages: self.pages,
+            live: self.live,
         }
     }
 }
@@ -191,7 +189,6 @@ pub(crate) struct Reads {
     pub(crate) walked: meter::Walked,
     /// docs/spec/queries/watches.yaml, Rebuilt
     pub(crate) proved: meter::Walked,
-    pub(crate) pages: Vec<Paged>,
     pub(crate) waiting: bool,
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Manifest
     pub(crate) unreached: bool,
@@ -201,9 +198,6 @@ pub(crate) struct Reads {
     pub(crate) unmatched: bool,
     /// docs/spec/files/reads.yaml, Uninstalled
     pub(crate) unfiled: bool,
-    /// docs/spec/fields/sealed.yaml, Served
-    pub(crate) refusals: Vec<Failure>,
-    pub(crate) foreign: bool,
     pub(crate) misses: Vec<String>,
 }
 
@@ -213,31 +207,13 @@ impl Reads {
             set: ReadSet::empty(),
             walked: meter::Walked::default(),
             proved: meter::Walked::default(),
-            pages: Vec::new(),
             waiting: false,
             unreached: false,
             unreturned: false,
             unmatched: false,
             unfiled: false,
-            refusals: Vec::new(),
-            foreign: false,
             misses: Vec::new(),
         }
-    }
-
-    /// docs/spec/fields/sealed.yaml, Served
-    pub(crate) fn escaped(&self, thrown: &Failure) -> bool {
-        self.refusals.iter().any(|met| {
-            met.code == thrown.code
-                && met.refusal == thrown.refusal
-                && met.message == thrown.message
-                && session::thrown_name(met) == thrown.name.as_deref()
-        })
-    }
-
-    /// docs/spec/queries/pagination.yaml, Unpinned
-    pub(crate) fn unpinned(&self) -> bool {
-        self.pages.iter().any(|read| !read.pinned)
     }
 }
 
@@ -281,8 +257,11 @@ pub(crate) enum Unready {
     Unheld,
     /// docs/spec/mutations/online.yaml, Unheld; docs/spec/fields/sealed.yaml, Looked
     Unmapped(std::collections::BTreeSet<(String, String)>),
-    /// docs/spec/mutations/online.yaml, Woken
-    Dormant(Vec<String>),
+    /// docs/spec/mutations/online.yaml, Woken, Roused
+    Dormant {
+        rows: Vec<(String, String)>,
+        pages: Vec<(value::QueryKey, std::sync::Arc<storage::page::Request>)>,
+    },
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded
@@ -315,6 +294,8 @@ pub(crate) struct Commit {
     pub(crate) change: WatchChange,
     pub(crate) scheduled: bool,
     pub(crate) pushed: Option<String>,
+    /// docs/spec/queries/watches.yaml, Stood
+    pub(crate) queued: Option<storage::CommitSeq>,
     /// docs/spec/runtime/kernel.yaml, Recorded
     pub(crate) removed: Vec<(String, Value)>,
     /// docs/spec/runtime/kernel.yaml, Recorded
@@ -330,6 +311,7 @@ impl Commit {
             change,
             scheduled,
             pushed: None,
+            queued: None,
             removed: Vec::new(),
             moved: Vec::new(),
             rendered: remote::link::room::Moved::default(),
@@ -853,25 +835,21 @@ fn unbounded_text(name: &str, crossed: &str) -> String {
 }
 
 fn reads_of(state: &mut State, unreached: bool) -> Reads {
-    let mut tracker = std::mem::take(&mut state.tracker);
-    let (waiting, foreign) = (tracker.waiting, tracker.foreign);
+    let tracker = std::mem::take(&mut state.tracker);
+    let waiting = tracker.waiting;
     let (unreturned, unmatched) = (tracker.unreturned, tracker.unmatched);
     let unfiled = tracker.unfiled;
-    let refusals = std::mem::take(&mut tracker.refusals);
-    let (set, pages, misses) = tracker.wire();
+    let (set, misses) = tracker.wire();
     let (walked, proved) = state.meter.walked();
     Reads {
         set,
         walked,
         proved,
-        pages,
         waiting,
         unreached,
         unreturned,
         unmatched,
         unfiled,
-        refusals,
-        foreign,
         misses,
     }
 }
@@ -969,10 +947,6 @@ impl Handlers {
                 module_graph_hash: self.module_graph_hash.clone(),
             },
         ))
-    }
-
-    pub(crate) const fn registry(&self) -> &Registry {
-        &self.registry
     }
 
     pub(crate) fn functions(&self) -> Value {
@@ -1913,6 +1887,32 @@ impl Handlers {
         Ok((images, args))
     }
 
+    /// docs/spec/mutations/online.yaml, Woken
+    fn dormant(cx: &Context<'_>, state: &State) -> Result<Option<Unready>, StorageError> {
+        let Some(live) = cx.live else {
+            return Ok(None);
+        };
+        let rows = state.tracker.seen();
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let dormant = cx
+            .store
+            .pages()
+            .dormant(&rows, &|query| live.covers(query))?;
+        Ok((!dormant.listed.is_empty()).then(|| Unready::Dormant {
+            rows: rows
+                .iter()
+                .map(|&(table, id)| (table.to_owned(), id.to_owned()))
+                .collect(),
+            pages: dormant
+                .pages
+                .into_iter()
+                .map(|(query, request)| (query, std::sync::Arc::new(request)))
+                .collect(),
+        }))
+    }
+
     /// docs/spec/runtime/kernel.yaml, Recorded
     #[expect(
         clippy::unused_result_ok,
@@ -1936,25 +1936,19 @@ impl Handlers {
             cx.store.run().finish(RunFinish::Threw).ok();
         };
         // docs/spec/mutations/online.yaml, Woken
-        if let Some(pages) = cx.pages
-            && call.options.push.is_some()
+        if call.options.push.is_some()
             && !state.forwarded
-            && state.unready.is_none()
             && matches!(finished, Some(Finished::Returned(_) | Finished::Threw(_)))
         {
-            let waits = cx
-                .store
-                .result()
-                .unconfirmed(&state.tracker.seen(), &|page| pages.page_stand(page));
-            match waits {
+            match Self::dormant(cx, &state) {
                 Ok(None) => {}
                 Ok(Some(dormant)) => {
                     failure(cx);
                     return Ran {
-                        unready: Some(Unready::Dormant(dormant)),
-                        ..Ran::done(Done::Failed(authored(StorageError::Unheld(
-                            name.to_owned(),
-                        ))))
+                        unready: Some(dormant),
+                        ..Ran::failed(authored(StorageError::Unheld(
+                            "a row this call read waits on a page".to_owned(),
+                        )))
                     };
                 }
                 Err(error) => {
@@ -2132,6 +2126,7 @@ impl Handlers {
                 change,
                 scheduled,
                 pushed,
+                queued: finished.queued,
                 removed: unseated.removed,
                 moved: unseated.moved,
                 rendered,
@@ -2700,7 +2695,7 @@ impl Handlers {
             {
                 // docs/spec/runtime/kernel.yaml, Loaded
                 Some(
-                    loading @ (Unready::Unlanded | Unready::Unmapped(_) | Unready::Dormant(_)),
+                    loading @ (Unready::Unlanded | Unready::Unmapped(_) | Unready::Dormant { .. }),
                 ) if let Some(mutation) = mutation => {
                     return Nested::Parked(Parked {
                         run,

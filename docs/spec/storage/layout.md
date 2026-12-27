@@ -305,17 +305,6 @@ which the restore writes no more. A write of the row drops its key; the restore'
 drop the partition's keys. `[Restores]` alone → empty once a restore left a row its local table's
 validator refused, which a commit owing a restore drops.
 
-## Results
-
-The retained query results, per identity: `[Results][identity][key][position]` → a part of a
-result, with `[ResultsByMember][identity][table][hosted id][part]` → empty for each row a part
-discloses that its page's membership does not hold, the part its key (a packed field,
-`Key::packed`) and its position. The rows a part keeps after its page let go of them, until
-its next write replaces or drops it, are listed under it in `[ResultsKept][identity][key]
-[position][table][hosted id]` → empty, and indexed under it as well. Each part whose page's
-watch holds it is listed in `[ResultsLive][identity][key][position]` → empty, which alone says
-the part is live: its digest's stamp keeps only the time it was known valid at.
-
 ## Revisions
 
 A row's local history, per identity:
@@ -445,6 +434,20 @@ The payload of each originated record, in the store's record codec: one fixed co
 kind. A migration reads them back to rebuild a generation, so a decoder refuses anything but the
 exact bytes its encoder writes.
 
+## PendingKeys
+
+A queued write is `[PendingWrites][identity][commit sequence]` → its record, queued, refused,
+applied or cut (sync/pages.yaml, Applied, Rejected). A row it wrote is
+`[PendingByDoc][identity][row][commit sequence]` → what it did to the row, a row it inserted that
+no page has carried is `[Uncarried][identity][row]`, the row the deployment stands behind is
+`[Copies][identity][row]`, and the image the first queued push left a row with, which later
+images are differences against, is `[QueuedBases][identity][row]`.
+
+A call that waits to run on its device or at its barrier (storage/outbox.md, Parked, Forwarded)
+has committed nothing, so no commit sequence names it: it is
+`[Uncommitted][identity][mutation id]` → parked with its witness (storage/outbox.md, Crossed), or
+forwarded with its barrier and whether it was crossed.
+
 ## Revs
 
 Rev types and the local rev id formats.
@@ -562,22 +565,6 @@ Refused). A
 pending write that stood over the row when its base moved leaves the documents' base unset, so a
 later delivery of that base is adopted.
 
-## Parts
-
-A paginated query's retained result (Results) is held a part per page, under the page's position
-among its query's pages, so a page that lands writes its own part and nothing else; the part
-holds a skeleton of the result with each row it splices in left `null`, and its digest covers the
-rows and values it splices in, so a change to them alone writes. The rows its page holds are the
-page's membership (Memberships), which a part holds no copy of but only whether it holds them; it
-lists the rows its page lets go of apart. A result reads whole by joining its parts in position
-order: a paginated result's `page` arrays joined, each row path moved past the items of the parts
-before it, and `isDone` and `continueCursor` the last part's; any other result is the first
-part's. A part that holds no page beside others is a page the deployment has not answered yet, so
-the parts are not the deployment's copy and there is none to join. A page write commits its
-projections, membership and retained result together or not at all, and carries the parts of every
-page of its query a turn answered, so a reader never joins one page's new part beside another's
-old one.
-
 ## Member
 
 A row a page holds is named by the digest of the object `{lineage, merge, plainHash, refs, rowId,
@@ -596,22 +583,6 @@ indexes. The bootstrap and origin tables outlive every generation, so they sit u
 
 A clear of a prefix that holds no entry deletes nothing: a range deletion left there would be
 painted into the memtable's ranges, and every later scan of its log would merge past it.
-
-## Pages
-
-A held subscription's page is one record, `[page]` under its subscription: its lead, then its held
-page's columns. The lead holds the ordinal its subscription's rows are filed under (Memberships)
-while it holds any, the page applied last (its receipt) and the page staged over it (its attempt),
-so each is read in place without the held page's columns. A held page's scope entry key that is a
-digest in lowercase hex is kept as its thirty-two bytes, as a packed key field keeps one, and any
-other is its text. A record that holds nothing is deleted.
-
-## Queue
-
-A queued push is `[queue][identity][commit sequence]` → its header (the mutation, the wall time it
-was queued at and its record's counter), so the queue's front answers the counter without its
-envelope. Each commit queues at most one push. The queue's last push keeps the commit sequence it
-took in place of the identity's mark, so the mark takes it once the push leaves.
 
 ## Held
 
@@ -645,8 +616,6 @@ The device's field logs (`crate::fields`), each under `[identity][table][row][fi
 - meta: `[FieldMeta]…` → a followed field's meta;
 - rows: `[FieldRows]…[ordinal]` → the landing it was filed at and one row, in arrival order;
 - held: `[FieldPending]…[writer][counter]` → the ordinal of a row the log has not answered;
-- grant: `[FieldCaps]…` → the capability and bound a page's row carried;
-- kept: `[FieldKept]…` → a grant a page handed over a pending row, with the base it came with;
 - window: `[FieldWindow]…[page][index]` → whether the deployment refused it and one row of a page
   the field took while its row waits, kept unfiled until the row renders (docs/spec/fields/log.yaml, Unrendered);
 

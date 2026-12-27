@@ -17,6 +17,7 @@ const $transports = new Transports($app, "watch").register([
   "flagged",
   "gated",
   "get",
+  "guarded",
   "heads",
   "idPaged",
   "idRange",
@@ -24,6 +25,7 @@ const $transports = new Transports($app, "watch").register([
   "joined",
   "labeled",
   "marked",
+  "mine",
   "mixed",
   "move",
   "padded",
@@ -34,6 +36,7 @@ const $transports = new Transports($app, "watch").register([
   "saves",
   "scanned",
   "seed",
+  "set",
   "shown",
   "signed",
   "statused",
@@ -52,6 +55,7 @@ export const {
   flagged,
   gated,
   get,
+  guarded,
   heads,
   idPaged,
   idRange,
@@ -59,6 +63,7 @@ export const {
   joined,
   labeled,
   marked,
+  mine,
   mixed,
   move,
   padded,
@@ -69,6 +74,7 @@ export const {
   saves,
   scanned,
   seed,
+  set,
   shown,
   signed,
   statused,
@@ -76,5 +82,3 @@ export const {
   window,
   wrapped,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "watch").runs();

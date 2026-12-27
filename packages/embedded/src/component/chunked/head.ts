@@ -7,21 +7,18 @@ import { Author } from "../../sequence/chunk/author";
 import type { Kind } from "../../sequence/schema";
 import { equalValues } from "../../sequence/values";
 import { Hex } from "../../lib/digest";
-import { Admit, type Check } from "./admit";
 import type { Kept } from "./applied";
-import type { Asked } from "./check";
 import { Dictionary, type Entry } from "./dictionary";
 import { Field, PENDING } from "./field";
-import type { Further } from "./further";
-import { type Logged, Records, writerTie } from "./records";
+import { type Logged, writerTie } from "./records";
 import type { Tie } from "../../sequence/chunk/tie";
-import { type Snap, Snapshot } from "./snapshot";
+import type { Reads } from "./store";
 import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version";
 import type { Born, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 import type {
   Flipped,
   Hold,
+  Prepared,
   Raw,
   Reseeded,
   Settled,
@@ -33,10 +30,18 @@ import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 export type Verdict =
   | { readonly kind: "applied"; readonly logged: Logged }
   | { readonly kind: "replaced"; readonly logged: Logged }
-  | { readonly kind: "refused"; readonly code: string };
+  | { readonly kind: "refused"; readonly code: string; readonly reason: string };
+
+/** {@link Raw} */
+export type Check =
+  | { readonly kind: "raw" | "crowded" | "unnamed" | "held" | "taken" }
+  | { readonly kind: "span" | "item" | "untied"; readonly said: string };
 
 /** {@link Hold} */
-interface Opened extends Asked {
+interface Opened {
+  readonly field: string;
+  readonly writer: string;
+  readonly digest: string;
   readonly deployed: number;
   /** {@link Born}; docs/spec/sync/reset.md, Ids */
   readonly floor?: number;
@@ -52,10 +57,11 @@ export class Head {
     readonly own: number,
     readonly writer: string,
     counter: number,
-    private readonly snap: Snapshot,
     private readonly value: Value,
     /** {@link Settled} */
     readonly indexed?: Entry & { readonly version: Version },
+    /** docs/spec/fields/merge.yaml, Turn */
+    readonly corrected?: number,
   ) {
     this.#counter = counter;
     this.tie = writerTie(writer);
@@ -68,14 +74,12 @@ export class Head {
   /** {@link Hold} {@link Born} {@link Indexed} */
   static async open(
     this: void,
-    snap: Snap,
+    reads: Reads,
     asked: Opened,
     kind: Kind,
     value: Value,
-    further?: Further,
     kept?: Kept,
   ): Promise<Head> {
-    const reads = new Snapshot(snap, further);
     const stored = await Field.open(reads, asked.field, kind, {
       kind: "value",
       value,
@@ -110,11 +114,11 @@ export class Head {
       own,
       asked.writer,
       asked.deployed,
-      reads,
       adopted,
       version === undefined || named === undefined || sameVersion(version, FIRST)
         ? undefined
         : { ...named, version },
+      named?.corrected,
     );
   }
 
@@ -235,28 +239,36 @@ export class Head {
     return Field.spell(edits, this.own);
   }
 
-  /** {@link Respelled} */
-  async respell(beside: Value, written: Value): Promise<Edited[]> {
-    const put = await this.correct(beside);
-    const dropped = await this.correct(written);
-    return Records.joined(put, dropped);
+  /** {@link Raw} */
+  refusal(check: Check): string | undefined {
+    switch (check.kind) {
+      case "raw":
+        return "EMBEDDED_REJECTED";
+      case "span":
+      case "item":
+      case "untied":
+      case "crowded":
+      case "unnamed":
+      case "held":
+        return "EMBEDDED_INVARIANT";
+      case "taken":
+        return undefined;
+    }
   }
 
+  /** {@link Prepared} */
   async verdict(
     { counter, record }: { counter: number; record: number },
     ops: readonly Edited[],
-    written: (argument: Value) => Value,
+    written: (argument: Value) => Value | Promise<Value>,
   ): Promise<Verdict> {
-    const code = Admit.refusal(await this.admit(ops));
-    if (code !== undefined) return { kind: "refused", code };
+    const check = await this.admit(ops);
+    const code = this.refusal(check);
+    if (code !== undefined) return { kind: "refused", code, reason: this.reason(check) };
     const expected = await this.render();
-    const wrote = written(expected);
+    const wrote = await written(expected);
     if (equalValues(wrote, expected)) return { kind: "applied", logged: { counter, record, ops } };
     const correction = await this.correct(wrote);
     return { kind: "replaced", logged: { counter, record, ops, correction } };
-  }
-
-  get reads(): Snapshot {
-    return this.snap;
   }
 }

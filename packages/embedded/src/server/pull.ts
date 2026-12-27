@@ -1,10 +1,5 @@
-import { ConvexError, v, type Infer } from "convex/values";
-import {
-  queryGeneric,
-  type GenericDataModel,
-  type GenericQueryCtx,
-  type RegisteredQuery,
-} from "convex/server";
+import { ConvexError, v } from "convex/values";
+import { queryGeneric, type GenericDataModel, type GenericQueryCtx } from "convex/server";
 
 import {
   CURRENT_LINK_CONTRACT_ID,
@@ -14,17 +9,15 @@ import {
   selectWireContractId,
 } from "../contract/wire";
 import { ReplicaWriter } from "../component/replicawriter";
-import { tailsValidator } from "../component/sequenced/answers";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import { homeValidator, listedValidator } from "../component/listed";
 import { memberValidator, statusAnswerValidator } from "../component/status";
 import { errorMessage, hostedError } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { type PullRequest, pullRequestValidator } from "../lib/envelopes";
 import { Roots } from "./roots";
-import type { Installation } from "./installation";
+import type { EmbeddedComponent } from "./define";
 import { Principal } from "./principal";
 import { Relays } from "./relays";
 import { record } from "../lib/record";
@@ -43,70 +36,197 @@ import type {
   Identity as ResetIdentity,
 } from "../../../../docs/spec/sync/reset.md";
 
+const [identity, contract, lookup, status, markers, directory, homes] =
+  pullRequestValidator().members;
+
 /**
  * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Spent},
- * {@link Looked}, {@link Tail}, {@link Ahead}, {@link Members}, {@link Homes}, {@link Said},
+ * {@link Looked}, {@link Ahead}, {@link Members}, {@link Homes}, {@link Said},
  * {@link Envelope}
  */
-/** {@link ResetIdentity}, {@link Epoch}, {@link PrincipalRule}, {@link Wire} */
-export const pullReturnsValidator = () =>
-  v.union(
-    v.object({
-      identity: v.any(),
-      identityKey: v.string().optional(),
-      userId: v.string().optional(),
-      contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
-      /** {@link ResetIdentity} */
-      reset: v.optional(v.union(v.literal(true), v.literal("stalled"))),
-      /** {@link Epoch} */
-      epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
-      diverged: v.optional(v.literal(true)),
-      deployment: v.object({
-        name: v.string(),
-        region: v.union(v.string(), v.null()),
-        class: v.string(),
-      }),
-    }),
-    v.object({ contracts: v.record(v.string(), v.string()), release: v.string() }),
-    /** {@link Looked} */
-    v.object({
-      looked: v.array(v.union(v.string(), v.null(), v.object({ refused: v.string() }))),
-    }),
-    /** {@link Members} */
-    v.object({
-      principal: v.union(v.string(), v.null()),
-      directory: v.array(listedValidator()),
-      gone: v.optional(v.array(v.string())),
-      through: v.optional(v.int64()),
-      done: v.optional(v.boolean()),
-      relays: v.array(v.string()),
-    }),
-    /** {@link Homes} */
-    v.object({ homes: v.array(homeValidator()) }),
-    /** {@link Tail} */
-    v.object({ tails: tailsValidator() }),
-    statusAnswerValidator(),
-    memberValidator(),
-  );
-
 export class Pull {
-  readonly query: RegisteredQuery<
-    "public",
-    { request: PullRequest },
-    Infer<ReturnType<typeof pullReturnsValidator>>
-  >;
+  constructor(private readonly component: EmbeddedComponent) {}
 
-  constructor(private readonly installation: Installation) {
-    this.query = queryGeneric({
-      get args() {
-        return { request: pullRequestValidator() };
-      },
-      get returns() {
-        return pullReturnsValidator();
-      },
-      handler: async (ctx, { request }) => await this.read(ctx, request),
-    });
-  }
+  /** {@link ResetIdentity}, {@link Epoch}, {@link PrincipalRule}, {@link Wire}, {@link Refused} */
+  readonly identity = queryGeneric({
+    get args() {
+      return identity.fields;
+    },
+    get returns() {
+      return v.object({
+        identity: v.any(),
+        identityKey: v.string().optional(),
+        userId: v.string().optional(),
+        contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
+        /** {@link ResetIdentity} */
+        reset: v.optional(v.union(v.literal(true), v.literal("stalled"))),
+        /** {@link Epoch} */
+        epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
+        diverged: v.optional(v.literal(true)),
+        deployment: v.object({
+          name: v.string(),
+          region: v.union(v.string(), v.null()),
+          class: v.string(),
+        }),
+      });
+    },
+    handler: async (ctx, { contractIds, answered }) => {
+      const contractId = selectWireContractId(contractIds);
+      if (contractId === undefined) {
+        throw new ConvexError({
+          code: EMBEDDED_PROTOCOL_MISMATCH,
+          expected: [CURRENT_WIRE_CONTRACT_ID],
+          message: "Embedded identity request has no supported wire contract.",
+          received: contractIds,
+        });
+      }
+      const principal = await Principal.open(ctx);
+      const { name, region, class: deploymentClass } = await ctx.meta.getDeploymentMetadata();
+      /** {@link Epoch} */
+      const { standing, epoch, diverged } = await ctx.runQuery(
+        this.component.contracts.identity,
+        answered === undefined
+          ? {}
+          : {
+              answered: {
+                writer: answered.writer,
+                ...(answered.through === undefined ? {} : { through: answered.through }),
+              },
+            },
+      );
+      return {
+        identity: principal?.identity ?? null,
+        ...(principal === undefined ? {} : { identityKey: principal.key }),
+        ...(principal?.user === undefined ? {} : { userId: principal.user }),
+        contractId,
+        ...(standing === "current"
+          ? {}
+          : { reset: standing === "stalled" ? ("stalled" as const) : (true as const) }),
+        epoch,
+        ...(diverged ? { diverged } : {}),
+        deployment: { name, region, class: deploymentClass },
+      };
+    },
+  });
+
+  /** {@link Serves} */
+  readonly contract = queryGeneric({
+    get args() {
+      return contract.fields;
+    },
+    get returns() {
+      return v.object({ contracts: v.record(v.string(), v.string()), release: v.string() });
+    },
+    handler: () => ({
+      contracts: { wire: CURRENT_WIRE_CONTRACT_ID, link: CURRENT_LINK_CONTRACT_ID },
+      release: RELEASE,
+    }),
+  });
+
+  /** {@link Looked} */
+  readonly lookup = queryGeneric({
+    get args() {
+      return lookup.fields;
+    },
+    get returns() {
+      return v.object({
+        looked: v.array(v.union(v.string(), v.null(), v.object({ refused: v.string() }))),
+      });
+    },
+    handler: async (ctx, { rows }) => await this.#looked(ctx, rows),
+  });
+
+  readonly status = queryGeneric({
+    get args() {
+      return status.fields;
+    },
+    get returns() {
+      return statusAnswerValidator();
+    },
+    handler: async (ctx, args) => {
+      if (ReplicaWriter.decode(args.writer) === undefined)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a status read names no replica's writer");
+      const identity = (await Principal.open(ctx))?.key;
+      return await ctx.runQuery(this.component.chunks.status, {
+        ...(identity === undefined ? {} : { identity }),
+        writer: args.writer,
+        field: args.field,
+        ...(args.record === undefined ? {} : { record: args.record }),
+      });
+    },
+  });
+
+  readonly markers = queryGeneric({
+    get args() {
+      return markers.fields;
+    },
+    get returns() {
+      return memberValidator();
+    },
+    handler: async (ctx, { member }) => {
+      const identity = (await Principal.open(ctx))?.key;
+      return await ctx.runQuery(this.component.chunks.member, {
+        ...(identity === undefined ? {} : { identity }),
+        writer: member,
+      });
+    },
+  });
+
+  /** {@link Members} */
+  readonly directory = queryGeneric({
+    get args() {
+      return directory.fields;
+    },
+    get returns() {
+      return v.object({
+        principal: v.union(v.string(), v.null()),
+        directory: v.array(listedValidator()),
+        gone: v.optional(v.array(v.string())),
+        through: v.optional(v.int64()),
+        done: v.optional(v.boolean()),
+        relays: v.array(v.string()),
+      });
+    },
+    handler: async (ctx, { after }) => {
+      const principal = (await Principal.open(ctx))?.key;
+      const relays = Relays.decode(process.env.CONVEX_EMBEDDED_RELAYS);
+      if (relays === undefined)
+        throw hostedError(
+          "EMBEDDED_DEFINITION",
+          "CONVEX_EMBEDDED_RELAYS lists a relay that is no http or https URL.",
+        );
+      if (principal === undefined) return { principal: null, directory: [], relays };
+      // docs/spec/sync/peers.yaml, Members
+      const room =
+        LIMITS.functionResultBytes -
+        DocumentSize.value({ principal, directory: [], gone: [], through: 0n, done: true, relays });
+      const { rows, gone, through, done } = await ctx.runQuery(this.component.directory.read, {
+        principal,
+        room,
+        ...(after === undefined ? {} : { after }),
+      });
+      return { principal, directory: rows, gone, through, done, relays };
+    },
+  });
+
+  /** {@link Homes} */
+  readonly homes = queryGeneric({
+    get args() {
+      return homes.fields;
+    },
+    get returns() {
+      return v.object({ homes: v.array(homeValidator()) });
+    },
+    handler: async (ctx, { root, keys }) => {
+      /** {@link PrincipalRule} */
+      const caller = await Principal.open(ctx);
+      if (caller === undefined) return { homes: [] };
+      const principal = caller.user ?? caller.identity.tokenIdentifier;
+      return {
+        homes: await ctx.runQuery(this.component.directory.homes, { principal, root, keys }),
+      };
+    },
+  });
 
   /** {@link Looked} */
   static #whole(this: void, error: unknown): boolean {
@@ -117,13 +237,13 @@ export class Pull {
   }
 
   /** {@link Looked} */
-  private async lookup(
+  async #looked(
     ctx: GenericQueryCtx<GenericDataModel>,
-    rows: readonly { table: string; rowId: string }[],
+    rows: Extract<PullRequest, { rows: unknown }>["rows"],
   ): Promise<{ looked: (string | null | { refused: string })[] }> {
     const principal = await Principal.open(ctx);
     if (principal === undefined) return { looked: rows.map(() => null) };
-    const { component } = this.installation;
+    const { component } = this;
     const roots = new Roots(ctx.db);
     const looked = async (table: string, rowId: string): Promise<string | null> => {
       const lineage = await roots.lineage(table, rowId);
@@ -150,106 +270,5 @@ export class Pull {
         }),
       ),
     };
-  }
-
-  /** {@link Refused} */
-  private async read(
-    ctx: GenericQueryCtx<GenericDataModel>,
-    args: PullRequest,
-  ): Promise<Infer<ReturnType<typeof pullReturnsValidator>>> {
-    const { component } = this.installation;
-    if (args.kind === "identity") {
-      const contractId = selectWireContractId(args.contractIds);
-      if (contractId === undefined) {
-        throw new ConvexError({
-          code: EMBEDDED_PROTOCOL_MISMATCH,
-          expected: [CURRENT_WIRE_CONTRACT_ID],
-          message: "Embedded identity request has no supported wire contract.",
-          received: args.contractIds,
-        });
-      }
-      const principal = await Principal.open(ctx);
-      const { name, region, class: deploymentClass } = await ctx.meta.getDeploymentMetadata();
-      const { answered } = args;
-      /** {@link Epoch} */
-      const { standing, epoch, diverged } = await ctx.runQuery(
-        component.contracts.identity,
-        answered === undefined
-          ? {}
-          : {
-              answered: {
-                writer: answered.writer,
-                ...(answered.through === undefined ? {} : { through: answered.through }),
-              },
-            },
-      );
-      return {
-        identity: principal?.identity ?? null,
-        ...(principal === undefined ? {} : { identityKey: principal.key }),
-        ...(principal?.user === undefined ? {} : { userId: principal.user }),
-        contractId,
-        ...(standing === "current" ? {} : { reset: standing === "stalled" ? "stalled" : true }),
-        epoch,
-        ...(diverged ? { diverged } : {}),
-        deployment: { name, region, class: deploymentClass },
-      };
-    }
-    if (args.kind === "directory") {
-      const principal = (await Principal.open(ctx))?.key;
-      const relays = Relays.decode(process.env.CONVEX_EMBEDDED_RELAYS);
-      if (relays === undefined)
-        throw hostedError(
-          "EMBEDDED_DEFINITION",
-          "CONVEX_EMBEDDED_RELAYS lists a relay that is no http or https URL.",
-        );
-      if (principal === undefined) return { principal: null, directory: [], relays };
-      // docs/spec/sync/peers.yaml, Members
-      const room =
-        LIMITS.functionResultBytes -
-        DocumentSize.value({ principal, directory: [], gone: [], through: 0n, done: true, relays });
-      const { rows, gone, through, done } = await ctx.runQuery(component.directory.read, {
-        principal,
-        room,
-        ...(args.after === undefined ? {} : { after: args.after }),
-      });
-      return { principal, directory: rows, gone, through, done, relays };
-    }
-    if (args.kind === "homes") {
-      /** {@link PrincipalRule} */
-      const caller = await Principal.open(ctx);
-      if (caller === undefined) return { homes: [] };
-      const principal = caller.user ?? caller.identity.tokenIdentifier;
-      return {
-        homes: await ctx.runQuery(component.directory.homes, {
-          principal,
-          root: args.root,
-          keys: args.keys,
-        }),
-      };
-    }
-    /** {@link Serves} */
-    if (args.kind === "contract")
-      return {
-        contracts: { wire: CURRENT_WIRE_CONTRACT_ID, link: CURRENT_LINK_CONTRACT_ID },
-        release: RELEASE,
-      };
-    if (args.kind === "tail") return { tails: [] };
-    if (args.kind === "lookup") return await this.lookup(ctx, args.rows);
-    if (args.kind === "status") {
-      if (ReplicaWriter.decode(args.writer) === undefined)
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a status read names no replica's writer");
-      const identity = (await Principal.open(ctx))?.key;
-      return await ctx.runQuery(component.chunks.status, {
-        ...(identity === undefined ? {} : { identity }),
-        writer: args.writer,
-        field: args.field,
-        ...(args.record === undefined ? {} : { record: args.record }),
-      });
-    }
-    const identity = (await Principal.open(ctx))?.key;
-    return await ctx.runQuery(component.chunks.member, {
-      ...(identity === undefined ? {} : { identity }),
-      writer: args.member,
-    });
   }
 }

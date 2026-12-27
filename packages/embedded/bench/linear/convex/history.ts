@@ -106,3 +106,5 @@ export const whole = replicated.query({
     return held;
   },
 });
+
+export const experimental_reuseContext = true;

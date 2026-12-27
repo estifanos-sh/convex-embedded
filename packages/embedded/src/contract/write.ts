@@ -26,6 +26,8 @@ const WRITTEN = {
   uploads: "u32?",
   files: "StoredFile[]?",
   held: "HeldField[][]?",
+  // docs/spec/sync/keys.yaml, Told
+  declined: "true?",
 } as const;
 
 const RECEIPT = {
@@ -46,7 +48,7 @@ export const WRITE_DECLARATION = {
     "Thrown",
     "Asked",
     "Stated",
-    "Pusher",
+    "Push",
     "WriteRecord",
     "CarriedRecord",
     "HeldField",
@@ -56,7 +58,7 @@ export const WRITE_DECLARATION = {
     "AskedAnswer",
   ],
   types: {
-    Write: { fields: { contract: "str", epoch: "str?", pusher: "Pusher", record: "Record" } },
+    Write: { fields: { contract: "str", epoch: "str?", push: "Push" } },
     Stated: {
       tag: "kind",
       variants: {
@@ -65,7 +67,8 @@ export const WRITE_DECLARATION = {
         seat: { seat: "id", acked: "u64", replica: "str?" },
       },
     },
-    Pusher: {
+    // docs/spec/mutations/admission.yaml, Carried
+    Push: {
       tag: "kind",
       variants: {
         own: {
@@ -74,13 +77,12 @@ export const WRITE_DECLARATION = {
           retired: "str[]?",
           held: "HeldCall?",
           replayed: "true?",
+          record: "WriteRecord",
         },
-        carried: { partition: "str", replica: "str", root: "str?" },
+        carried: { partition: "str", replica: "str", root: "str?", record: "CarriedRecord" },
       },
     },
     Moved: { fields: { from: "u64", succeeds: "str" } },
-    // docs/spec/mutations/admission.yaml, Carried
-    Record: { variants: { written: WRITTEN, carried: CARRIED } },
     WriteRecord: { fields: WRITTEN },
     CarriedRecord: { fields: CARRIED },
     HeldCall: { fields: { writer: "str", members: "str[]", whole: "bool", after: "i64?" } },
@@ -185,6 +187,8 @@ export const WRITE_DECLARATION = {
         retired: "str[]?",
         held: "HeldCall?",
         refused: "Unspent[]?",
+        // docs/spec/sync/keys.yaml, Borne
+        roots: "Appended[]?",
       },
     },
     Counted: { fields: { counter: "u64", seed: "str" } },
@@ -201,9 +205,10 @@ export const WRITE_DECLARATION = {
     Reminted: { fields: { field: "str", rows: "Remint[][]" } },
     Receipt: { fields: RECEIPT },
     // docs/spec/mutations/admission.yaml, Resend
-    Filed: { variants: { applied: RECEIPT, refused: { error: "Refusal" } } },
-    Segment: { fields: { name: "str", ms: "f64" } },
-    Trace: { fields: { segments: "Segment[]", read: "f64", written: "f64", contexts: "f64" } },
+    Filed: {
+      tag: "kind",
+      variants: { applied: { receipt: "Receipt" }, refused: { error: "Refusal" } },
+    },
     Landed: { fields: { field: "str", chunks: "Chunks" } },
     Chunks: {
       tag: "kind",
@@ -256,10 +261,11 @@ export const WRITE_DECLARATION = {
         readyThrough: "f64?",
         seat: "id?",
         chunks: "Landed[][]?",
-        trace: "Trace",
       },
     },
     Reseal: { fields: { handle: "bytes", generation: "u32", row: "str" } },
+    // docs/spec/sync/keys.yaml, Told
+    Removal: { fields: { members: "str", member: "str", row: "str", user: "str" } },
     Thrown: {
       tag: "kind",
       variants: {
@@ -272,7 +278,7 @@ export const WRITE_DECLARATION = {
         taken: { readyThrough: "f64" },
         reclaimed: { readyThrough: "f64" },
         reseal: { reseal: "Reseal[][]", readyThrough: "f64" },
-        rekey: {},
+        rekey: { removals: "Removal[]?" },
         moved: {},
         unbound: {},
       },
@@ -285,7 +291,6 @@ export const WRITE_DECLARATION = {
         seat: "id?",
         unbound: "true?",
         chunks: "Landed[][]?",
-        trace: "Trace",
       },
     },
     AskedAnswer: {

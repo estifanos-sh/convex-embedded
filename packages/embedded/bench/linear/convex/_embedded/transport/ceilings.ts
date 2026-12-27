@@ -64,5 +64,3 @@ export const {
   trio,
   write,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "ceilings").runs();

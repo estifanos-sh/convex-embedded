@@ -13,7 +13,7 @@ import { Digests, canonical, mask } from "./digests.ts";
 type Json = Record<string, any>;
 
 export const PATH = "packages/embedded/src/contract/declaration.ts";
-const ENDPOINTS: Record<string, string> = { pull: "embedded:pull", push: "embedded:push" };
+const ENDPOINTS: Record<string, string> = { push: "embedded:push" };
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 /** Each declared record codec: where its Rust is generated. Only the artifact reads a record. */
 export const RECORDS: Record<string, string> = {
@@ -60,12 +60,10 @@ const surface = (surface: Json): boolean => {
   if (Object.entries(ENDPOINTS).some(([name, value]) => surface.endpoints[name] !== value)) {
     return false;
   }
-  for (const group of ["pull", "push"]) {
-    for (const variant of Object.values(surface[group]) as Json[]) {
-      const fields: unknown[] = variant.fields;
-      if (!fields.every((field) => typeof field === "string")) return false;
-      if (new Set(fields).size !== fields.length) return false;
-    }
+  for (const variant of Object.values(surface.push) as Json[]) {
+    const fields: unknown[] = variant.fields;
+    if (!fields.every((field) => typeof field === "string")) return false;
+    if (new Set(fields).size !== fields.length) return false;
   }
   if (surface.errors.length === 0) return false;
   if (!/^[a-z-]+:$/.test(String(surface.recordTag))) return false;

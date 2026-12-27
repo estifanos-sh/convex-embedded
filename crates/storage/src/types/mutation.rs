@@ -56,32 +56,6 @@ pub struct Patched {
 
 impl Writes {
     #[must_use]
-    pub(crate) fn encode(&self) -> Vec<u8> {
-        let mut out = value::Writer::new();
-        out.list(&self.0, &mut |out, row| {
-            out.str(&row.table);
-            out.id(&row.row_id);
-            row.set.write(out);
-            out.list(&row.unset, &mut |out, field| out.str(field));
-        });
-        out.finish()
-    }
-
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
-        let mut input = value::Reader::new(bytes);
-        let written = Self(input.list(&mut |input| {
-            Ok(Patched {
-                table: input.str()?,
-                row_id: input.id()?,
-                set: value::Value::read(input)?,
-                unset: input.list(&mut |input| input.str())?,
-            })
-        })?);
-        input.finish()?;
-        Ok(written)
-    }
-
-    #[must_use]
     pub(crate) fn rows(&self) -> rustc_hash::FxHashMap<(&str, &str), &Patched> {
         self.0
             .iter()

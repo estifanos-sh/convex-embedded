@@ -585,3 +585,5 @@ export const fences = replicated.mutation({
     return rows.length;
   },
 });
+
+export const experimental_reuseContext = true;

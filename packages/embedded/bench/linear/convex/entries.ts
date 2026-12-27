@@ -58,3 +58,5 @@ export const amounted = replicated.query({
       .withIndex("by_amount", (q) => q.eq("amount", amount))
       .collect(),
 });
+
+export const experimental_reuseContext = true;

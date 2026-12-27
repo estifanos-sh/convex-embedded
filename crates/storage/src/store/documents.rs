@@ -3,13 +3,12 @@ pub(crate) mod view;
 use sequence::Kind;
 
 use super::batch::BatchRows;
-use super::fields::entry_at;
 use super::{
     Arc, ColValue, CommitOptions, CommitResult, CommitSource, DEFAULT_READ_PAGE, DocWrite,
     EmbeddedStore, FxHashMap, FxHashSet, Ident, Page, READ_CAP, ReadSpec, StorageError, TableDef,
     Txn, WriteBatch, resolve_pending_commit_ts,
 };
-use crate::data::{Records, Sink, unread};
+use crate::data::{Records, Sink};
 use crate::fields::Kinds;
 use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
 use crate::objects::Objects;
@@ -342,23 +341,6 @@ pub(super) fn doc_scan_run(
     })
 }
 
-fn name(images: &mut [crate::push::Image], named: &FxHashMap<(&str, &str), Vec<String>>) {
-    for image in images {
-        if let crate::push::Image::Value {
-            table,
-            row_id,
-            collaborative,
-            ..
-        } = image
-        {
-            *collaborative = named
-                .get(&(table.as_str(), row_id.as_str()))
-                .cloned()
-                .unwrap_or_default();
-        }
-    }
-}
-
 type StoredRead<'a, T> = dyn FnMut(f64, &[u8]) -> Result<T, StorageError> + 'a;
 
 impl Txn<'_> {
@@ -470,24 +452,6 @@ impl Txn<'_> {
             })
         })?;
         Ok(out)
-    }
-
-    /// docs/spec/fields/base.yaml, Unwritten
-    #[expect(
-        clippy::option_option,
-        reason = "a row that holds no value at the path and no row differ"
-    )]
-    pub(super) fn doc_at(
-        &self,
-        table: &str,
-        id: &str,
-        path: &str,
-    ) -> Result<Option<Option<value::Value>>, StorageError> {
-        let table = self.store().runtime(table)?;
-        let data = &table.layout.data;
-        self.doc_stored(&table, id, &mut |_, stored| {
-            entry_at(data.entries(stored)?, path).map_err(unread)
-        })
     }
 
     pub(super) fn doc_read(
@@ -731,36 +695,11 @@ impl Txn<'_> {
         let (held, minted) = self.held_written(batch, writes, options.push.as_ref(), minted)?;
         #[cfg(feature = "counters")]
         drop(held_phase);
-        let authored = options
-            .push
-            .as_ref()
-            .map(|push| self.fields_numbered(minted, push.under.claim()))
-            .transpose()?;
-        let mut result = self.commit(batch, &options)?;
-        if let (Some(mut push), Some((counter, clock, minted))) = (options.push.take(), authored) {
-            #[cfg(feature = "counters")]
-            let _named = crate::Phase::enter("named");
-            let mut named: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
-            for row in &held {
-                named
-                    .entry((row.table.as_str(), row.row_id.as_str()))
-                    .or_default()
-                    .push(row.name.clone());
-            }
-            name(&mut push.record.after_images, &named);
-            drop(named);
-            push.record.counter = counter;
-            push.record.clock = clock;
-            push.record.minted = minted;
-            push.record.held = held;
-            // docs/spec/mutations/commit/timestamps.yaml, Creation
-            for image in &push.record.after_images {
-                if let crate::push::Image::Value { creation_time, .. } = image {
-                    self.creation_time_note(*creation_time);
-                }
-            }
-            self.write_push_envelope(push, &options.mutation, &result)?;
-        }
+        let mut result = if options.push.is_some() {
+            self.writes().commit(batch, options, (held, minted))?
+        } else {
+            self.commit(batch, &options)?
+        };
         result.commit_ts = timestamp;
         Ok(result)
     }
@@ -769,15 +708,11 @@ impl Txn<'_> {
     pub(super) fn rows_write<'b>(
         &self,
         batch: &'b mut WriteBatch<'_>,
-        source: CommitSource,
     ) -> Result<(&'b WriteBatch<'b>, BatchRows<'b>), StorageError> {
         self.refs_note(batch)?;
         self.refs_written(batch)?;
         let batch: &'b WriteBatch<'_> = batch;
         let rows = BatchRows::new(batch);
-        if source == CommitSource::Local {
-            self.origin_bases_capture(batch, &rows)?;
-        }
         self.write_rows(batch, &rows)?;
         Ok((batch, rows))
     }
@@ -857,7 +792,7 @@ impl Txn<'_> {
         if options.kept == CommitKept::Carried {
             self.items_carry(batch, options.push.is_some())?;
         }
-        let (written, rows) = self.rows_write(batch, options.source)?;
+        let (written, rows) = self.rows_write(batch)?;
         for mapping in &written.id_mappings {
             if mapping.mapping == IdMappingContent::Local
                 && rows.fresh(&mapping.table, &mapping.local_id)
@@ -999,30 +934,6 @@ impl Txn<'_> {
             }
         }
         self.driver.outbox_items(record)
-    }
-
-    /// docs/spec/storage/layout.md, Accepted
-    #[inline(never)]
-    fn origin_bases_capture(
-        &self,
-        batch: &WriteBatch,
-        rows: &BatchRows<'_>,
-    ) -> Result<(), StorageError> {
-        let written = batch
-            .doc_writes
-            .iter()
-            .filter(|write| !rows.fresh(&write.table, &write.id))
-            .map(|write| (&write.table, &write.id))
-            .chain(
-                batch
-                    .deletes
-                    .iter()
-                    .map(|delete| (&delete.table, &delete.id)),
-            );
-        for (table, id) in written {
-            self.origin_base_capture(table, id)?;
-        }
-        Ok(())
     }
 
     fn doc_written(

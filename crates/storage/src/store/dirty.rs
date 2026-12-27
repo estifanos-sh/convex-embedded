@@ -28,16 +28,6 @@ impl Txn<'_> {
             .map(DirtyHead::new))
     }
 
-    pub(super) fn dirty_updated(
-        &self,
-        table: &str,
-        document_id: &str,
-    ) -> Result<Option<i64>, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.dirty_updated(&identity, table, document_id))
-    }
-
     pub(super) fn clear_pending_row(
         &self,
         table: &str,
@@ -93,16 +83,11 @@ impl Txn<'_> {
                 .driver
                 .keys(&mut |keys| keys.dirty_minted(&identity, row, op, commit_seq, now_ms));
         }
-        let head = self.remote_doc_read(table, document_id)?;
-        let base = match head {
-            Some(head) => Base {
-                server_document_id: Some(head.server_document_id),
-                projection_hash: head.server_base,
-            },
-            None => Base {
-                server_document_id: None,
-                projection_hash: None,
-            },
+        let base = Base {
+            server_document_id: self
+                .id_read(table, document_id)?
+                .and_then(|mapping| mapping.convex_id().map(str::to_owned)),
+            projection_hash: None,
         };
         self.driver.keys(&mut |keys| {
             keys.dirty_write(&identity, row, op, commit_seq, now_ms, None, Some(&base))

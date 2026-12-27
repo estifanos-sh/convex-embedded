@@ -1,13 +1,6 @@
 import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
 
-import {
-  ADMISSION_CODES,
-  CAPABILITY_CODES,
-  STORAGE_CODES,
-  type AdmissionCode,
-  type CapabilityCode,
-  type StorageCode,
-} from "./refusal";
+import { ADMISSION_CODES, STORAGE_CODES, type AdmissionCode, type StorageCode } from "./refusal";
 import { EMBEDDED_ERROR_CODES } from "../contract/codes";
 import { reach } from "../contract/reach";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
@@ -42,7 +35,6 @@ import type {
 } from "../../../../docs/spec/errors/codes.yaml";
 import type { Appended, Declined } from "../../../../docs/spec/sync/keys.yaml";
 import type { Held, Unsupported } from "../../../../docs/spec/storage/opfs.md";
-import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
 /** {@link Recorded} */
 export function errorMessage(error: unknown): string {
@@ -211,8 +203,8 @@ export const EMBEDDED_CONNECTION_ERROR_CODES = [
 /** {@link Typed} */
 export type EmbeddedData = {
   readonly code: EmbeddedErrorCode;
-  /** {@link Inadmissible} {@link Capability} {@link Storage} */
-  readonly refusal?: AdmissionCode | CapabilityCode | StorageCode;
+  /** {@link Inadmissible} {@link Storage} */
+  readonly refusal?: AdmissionCode | StorageCode;
   /** {@link Rejected} */
   readonly data?: Value;
 };
@@ -236,7 +228,7 @@ export class EmbeddedError extends ConvexError<EmbeddedData> {
     code: EmbeddedErrorCode,
     message: string = EMBEDDED_ERROR_CODES[code],
     options?: ErrorOptions & {
-      refusal?: AdmissionCode | CapabilityCode | StorageCode;
+      refusal?: AdmissionCode | StorageCode;
       data?: Value;
     },
   ) {
@@ -322,9 +314,7 @@ export function embeddedFailure(
 
 function coded(failure: Failure, code: EmbeddedErrorCode, cause: unknown): EmbeddedError {
   const { message, data } = failure;
-  const refusal = [...ADMISSION_CODES, ...CAPABILITY_CODES, ...STORAGE_CODES].find(
-    (known) => known === failure.refusal,
-  );
+  const refusal = [...ADMISSION_CODES, ...STORAGE_CODES].find((known) => known === failure.refusal);
   const options = { cause, ...(data === undefined ? {} : { data }) };
   if (code === "EMBEDDED_COMMIT_INDETERMINATE")
     return new IndeterminateMutationError(message, options);
@@ -637,16 +627,6 @@ export function replicaRefused(): ConvexError<{
     "EMBEDDED_INVALID_ARGUMENT",
     "Replica ID must be a nonzero lowercase 32-hex value.",
   );
-}
-
-/** {@link Document} */
-const LIMITED =
-  /^(?:Invalid argument `value` for `db\.(?:insert|patch|replace)`: )?(?:Value is too large|Object has too many fields|Document is too nested|Value is too nested|Array length is too long) \(/;
-
-/** {@link Document} */
-export function limited(error: unknown): unknown {
-  if (!(error instanceof Error)) return error;
-  return LIMITED.test(error.message) ? inadmissible("limitExceeded", error.message) : error;
 }
 
 /** {@link Hosted} {@link Inadmissible} */

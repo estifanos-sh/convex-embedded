@@ -5,8 +5,8 @@ A design model: no port is held to it yet.
 
 Owner ruling 2026-12-04: a function reads all of a row's collaborative fields at one consistent
 state, as Convex reads a document at one snapshot (`docs/spec/principles.yaml, Convex`). Today a
-field is folded, settled, tailed and carried on its own (`docs/spec/fields/merge.yaml, Frontier`;
-`docs/spec/fields/feeds.yaml, Tail`; `docs/spec/fields/log.yaml, Carried`, `Reads`), so a run can
+field is folded, settled and carried on its own (`docs/spec/fields/merge.yaml, Frontier`;
+`docs/spec/fields/log.yaml, Carried`, `Reads`), so a run can
 see another writer's record in one field and not yet in another. Walker row `chunk mirror`
 measured it on the notes demo's `content: e.rich()` and its copy `text: e.text()`: 0/200 seeds
 apart read at one cut, 200/200 with the text one round behind.

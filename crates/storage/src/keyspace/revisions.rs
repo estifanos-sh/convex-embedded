@@ -5,7 +5,7 @@ use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::types::{REVISIONS, SETTLED};
+use crate::types::REVISIONS;
 use crate::types::{RevKey, RevLifecycle, RevState, RowChangeOp, RowKey};
 
 #[derive(Clone, Debug)]
@@ -204,18 +204,6 @@ impl Keys<'_> {
         })
     }
 
-    pub(crate) fn dirty_updated(
-        &mut self,
-        identity: &str,
-        table: &str,
-        document_id: &str,
-    ) -> Result<Option<i64>, StorageError> {
-        self.decoded(
-            self.dirty_key(identity, table, document_id)?,
-            Dirty::updated,
-        )
-    }
-
     pub(crate) fn dirty_has(
         &mut self,
         identity: &str,
@@ -223,45 +211,6 @@ impl Keys<'_> {
         document_id: &str,
     ) -> Result<bool, StorageError> {
         self.holds(self.rowed(Table::DirtyHeads, identity, table, document_id)?)
-    }
-
-    pub(crate) fn dirty_in(&mut self, identity: &str, table: &str) -> Result<bool, StorageError> {
-        let prefix = self.table_named(self.scoped(Table::DirtyHeads, identity)?, table)?;
-        let mut held = false;
-        self.range(&prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
-            held = true;
-            Ok(false)
-        })?;
-        Ok(held)
-    }
-
-    /// docs/spec/queries/watches.yaml, Stood
-    pub(crate) fn dirty_newest(
-        &mut self,
-        identity: &str,
-        table: &str,
-    ) -> Result<Option<i64>, StorageError> {
-        let mut newest = None;
-        if table == REVISIONS {
-            let prefix = self.scoped(Table::DirtyRevisionsBySeq, identity)?;
-            self.range(prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
-                newest = Some(fields.ordinal()?.cast_signed());
-                Ok(false)
-            })?;
-            return Ok(newest.filter(|&seq| seq != SETTLED));
-        }
-        let prefix = self.table_named(self.scoped(Table::DirtyHeads, identity)?, table)?;
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |_, value| {
-                newest = newest.max(Some(Dirty::updated(value)?));
-                Ok(true)
-            },
-        )?;
-        Ok(newest)
     }
 
     #[expect(clippy::too_many_arguments, reason = "one dirty-head upsert")]
@@ -401,69 +350,5 @@ impl Keys<'_> {
             self.delete(key);
         }
         Ok(())
-    }
-
-    pub(crate) fn dirty_revisions_at(
-        &mut self,
-        identity: &str,
-        commit_seq: i64,
-    ) -> Result<Vec<RowKey>, StorageError> {
-        let prefix = self
-            .scoped(Table::DirtyRevisionsBySeq, identity)?
-            .ordinal(commit_seq.cast_unsigned());
-        let keys = &*self;
-        let mut rows = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                let (table, document_id) = keys.row_of(&mut fields)?;
-                rows.push(RowKey { table, document_id });
-                Ok(true)
-            },
-        )?;
-        Ok(rows)
-    }
-
-    pub(crate) fn dirty_committed_through(
-        &mut self,
-        identity: &str,
-        through: i64,
-        limit: usize,
-    ) -> Result<Vec<RowKey>, StorageError> {
-        let queue = self.committed(identity)?;
-        let keys = &*self;
-        let mut rows = Vec::new();
-        self.queue_range(
-            &queue,
-            None,
-            lsm::Order::Asc,
-            limit,
-            &mut |mut fields, _| {
-                if fields.int()? > through {
-                    return Ok(false);
-                }
-                let (table, document_id) = keys.row_of(&mut fields)?;
-                rows.push(RowKey { table, document_id });
-                Ok(true)
-            },
-        )?;
-        Ok(rows)
-    }
-
-    /// docs/spec/queries/watches.yaml, Stood
-    pub(crate) fn dirty_committed_last(
-        &mut self,
-        identity: &str,
-    ) -> Result<Option<i64>, StorageError> {
-        let queue = self.committed(identity)?;
-        self.queue_last(queue)
-    }
-
-    pub(crate) fn dirty_committed_any(&mut self, identity: &str) -> Result<bool, StorageError> {
-        let queue = self.committed(identity)?;
-        self.queue_held(&queue)
     }
 }

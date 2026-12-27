@@ -508,6 +508,8 @@ export const BINDING_DECLARATION = {
     // docs/spec/runtime/calls.yaml, Carried
     Fate: { values: ["run", "receipt", "done", "indeterminate", "fresh", "carried"] },
     // docs/spec/runtime/kernel.yaml, Admitted
+    Sourced: { values: ["none", "opening", "again"] },
+    // docs/spec/runtime/kernel.yaml, Admitted
     Reported: {
       tag: "kind",
       variants: {
@@ -589,7 +591,7 @@ export const BINDING_DECLARATION = {
         gone: { worker: "str" },
         ended: { client: "str" },
         heard: { fence: "str", leader: "str" },
-        auth: { call: "u32", provider: "u32", source: "bool", fresh: "bool" },
+        auth: { call: "u32", provider: "u32", source: "Sourced", fresh: "bool" },
         retire: { provider: "u32" },
         // docs/spec/runtime/kernel.yaml, Acked
         applied: { provider: "u32", landed: "i64" },

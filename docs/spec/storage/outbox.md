@@ -118,8 +118,8 @@ call names the one record the deployment can have run of it (Reconcile, Twice).
 A replicated mutation the deployment decides waits at its barrier (mutations/online.yaml, Offline)
 as a call in the outbox: the transaction that defers it lays its call under a mutation id of its
 own, marked forwarded with the replica it waits under, named whole (Named), and its client's receipt key (Coded), and the
-store keeps beside it, in an Origin record of kind `PushForwarded` under that id, the barrier it
-waits at. The call and its record are settled and placed again as mutations/online.yaml, Offline
+store keeps beside it, under that id (storage/layout.md,
+PendingKeys), the barrier it waits at. The call and its record are settled and placed again as mutations/online.yaml, Offline
 states. Its row goes at the deployment's answer, and only then does the push lane pass its barrier,
 though its caller hears the answer once its watches show it (runtime/kernel.yaml, Released).
 

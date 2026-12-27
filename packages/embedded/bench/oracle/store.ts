@@ -45,6 +45,7 @@ type Cursor =
 
 /** The root component's path in a table's key: Convex's empty path, then its separator. */
 const ROOT = "/";
+const COMPONENT: ReadonlySet<string> = new Set(Object.keys(schema.tables));
 
 /** The component's tables by name, each with the validator its schema declares for a document. */
 const DECLARED = new Map(
@@ -216,6 +217,10 @@ class Scan implements AsyncIterable<Doc> {
     next.#ordered = this.#ordered;
     next.#search = this.#search;
     return next;
+  }
+
+  fullTableScan(): Scan {
+    return this.#chain();
   }
 
   withIndex(index: string, range?: (q: unknown) => unknown): Scan {
@@ -1188,7 +1193,7 @@ class Txn {
       if (this.versions.applied(table)) Refusals.system(_id, created, value);
       const doc: Doc = { ...value, _id, _creationTime: created };
       this.versions.stored(table, doc);
-      this.versions.wrote(doc);
+      this.versions.wrote(table, doc);
       this.#wrote(table, doc);
       this.#put(table, _id, doc);
       this.written.add(doc);
@@ -1221,7 +1226,7 @@ class Txn {
       if (typeof refused === "string") throw new Error(refused);
       if (refused !== undefined) throw refused;
       this.versions.stored(table, doc);
-      this.versions.wrote(doc);
+      this.versions.wrote(table, doc);
       this.#wrote(table, doc);
       this.#put(table, id, doc);
       this.written.add(doc);
@@ -1242,7 +1247,7 @@ class Txn {
         if (next === undefined) Reflect.deleteProperty(doc, key);
       if (Value.equal(doc, held)) return;
       this.versions.stored(table, doc);
-      this.versions.wrote(doc);
+      this.versions.wrote(table, doc);
       this.#wrote(table, doc);
       this.#put(table, id, doc);
       this.written.add(doc);
@@ -1608,9 +1613,11 @@ export class Versions implements HostedIds {
     if (this.metering) this.metered[counter] += by;
   }
 
-  wrote(doc: Doc): void {
+  /** `bytes` counts the component's documents alone: an application row's write is the
+   * handler's, whose size plain Convex's mutation pays alike. */
+  wrote(table: string, doc: Doc): void {
     this.meter("written", 1);
-    this.meter("bytes", DocumentSize.value(doc));
+    if (COMPONENT.has(table)) this.meter("bytes", DocumentSize.value(doc));
   }
   readonly #indexed = new Map<string, string[]>();
   #created = 0;

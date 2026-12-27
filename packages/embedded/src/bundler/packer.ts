@@ -246,7 +246,8 @@ function server(): Plugin {
     name: "convex-embedded-device-server",
     setup(build) {
       // docs/spec/runtime/bundler.yaml, Bundled; docs/engineering/size.yaml, Device
-      const filter = /^@estifanos-sh\/convex-embedded\/(?:server|internal\/replicated)$/;
+      const filter =
+        /^@estifanos-sh\/convex-embedded\/(?:server|internal\/(?:queried|replicated))$/;
       build.onResolve({ filter }, async (args) => {
         const resolved = await build.resolve(DEVICE_SERVER_ENTRY, {
           kind: args.kind,

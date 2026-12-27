@@ -13,7 +13,7 @@ import type { Refused } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
 
-const keysValidator = () => v.object({ caps: v.bytes() });
+const keysValidator = () => v.object({ mac: v.bytes() });
 
 /** {@link Sealed}, {@link Refused}, {@link Priced} */
 export const page = query({

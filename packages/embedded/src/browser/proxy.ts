@@ -494,7 +494,8 @@ export class WorkerRunner extends PortRunner<Link> {
         ? vouch(forceRefreshToken)
         : Promise.resolve(read);
     };
-    return { source: { token, take: () => undefined, change: () => undefined } };
+    const { sourced } = source;
+    return { source: { sourced, token, take: () => undefined, change: () => undefined } };
   }
 
   private remote(identity: RuntimeIdentity): RemoteInit | undefined {

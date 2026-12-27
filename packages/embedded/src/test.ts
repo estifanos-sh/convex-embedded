@@ -10,6 +10,7 @@ const modules: Record<string, () => Promise<unknown>> = {
   "./component/protocol.js": () => import("./component/protocol"),
   "./component/rev.js": () => import("./component/rev"),
   "./component/fields.js": () => import("./component/fields"),
+  "./component/writes.js": () => import("./component/writes"),
   "./component/steps.js": () => import("./component/steps"),
 };
 

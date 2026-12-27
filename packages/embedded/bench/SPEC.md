@@ -36,14 +36,14 @@ holds, a verdict gate's the gate and whether it holds (`runner/scale.ts`). A red
 that broke or printed none, fails the bench. `--rows` picks the
 groups; the default is `parity,store,crypto,costs`.
 
-| Rows         | Holds                                                                                                                                                                                         |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `parity`     | the merge engine's two ports line for line and its searches: the chunk core's lists, trees, keyed values and kinds, and the keyed register against its Lean oracle                            |
-| `store`      | the cipher, the LSM's answers after a failed write, deletions and a reopen, kept archives and dropped uploads, and the outbox                                                                 |
-| `crypto`     | the sealer's attacks, pack signatures and the frozen sealed layouts, read through both ports                                                                                                  |
-| `costs`      | the writes a sync, a sign-in and a failed store read must keep, rejoined calls, the Convex array limit a push's reads and inserts meet, a record past the document bound and a keyring's reap |
-| `slow`       | the fold's gate at 2000 steps over 2, 3 and 10 writers (over 40 CPU-minutes), at the sizes that fix its verdict: the integrator runs it once on main                                          |
-| `enterprise` | the notes demo at enterprise scale on a private local backend (`scale.ts`): each size axis at `N` and `10N`, each count a unit a `gate` line red where it grows more than twofold             |
+| Rows         | Holds                                                                                                                                                                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `parity`     | the merge engine's two ports line for line and its searches: the chunk core's lists, trees, keyed values and kinds, and the keyed register against its Lean oracle                                                                               |
+| `store`      | the cipher, the LSM's answers after a failed write, deletions and a reopen, kept archives and dropped uploads, and the outbox                                                                                                                    |
+| `crypto`     | the sealer's attacks, pack signatures and the frozen sealed layouts, read through both ports                                                                                                                                                     |
+| `costs`      | the writes a sync, a sign-in and a failed store read must keep, rejoined calls, the Convex array limit a push's reads and inserts meet, a record past the document bound and a keyring's reap                                                    |
+| `unreturned` | a Node device's own run of a query that checks access by a row it never returns, under a write whose answer is held: its watch shows the write where another query holds that row, and the deployment's answer where none does (`unreturned.ts`) |
+| `enterprise` | the notes demo at enterprise scale on a private local backend (`scale.ts`): each size axis at `N` and `10N`, each count a unit a `gate` line red where it grows more than twofold                                                                |
 
 `enterprise` restarts its backend after the deploy, and `shapes` is red where a window still reads a
 component's modules from the database. A backend keeps a component's modules in memory only if the

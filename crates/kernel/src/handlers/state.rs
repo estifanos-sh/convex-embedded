@@ -10,7 +10,7 @@ use storage::push::{Call, Checkpoint, File};
 use storage::{
     Bound, ColValue, FileMetadata, JobCompletion, Order, RunPushed, ScheduledJob, TableDef,
 };
-use value::{Digest, Tag, Value, Writer};
+use value::{Tag, Value, Writer};
 
 use super::meter::{Mark, Meter};
 use super::registry::{Placement, Scope, scope_of};
@@ -332,76 +332,6 @@ pub(crate) enum Ends {
     #[default]
     Unpinned,
     Copied(Arc<str>),
-    Named(Named),
-}
-
-/// docs/spec/runtime/dispatch.yaml, Pinned
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct End {
-    /// docs/spec/runtime/dispatch.yaml, Pinned
-    pub(crate) read: Digest,
-    pub(crate) text: Arc<str>,
-    /// docs/spec/runtime/dispatch.yaml, Pinned
-    pub(crate) seam: Digest,
-    /// docs/spec/queries/pagination.yaml, Provisional
-    pub(crate) provisional: Digest,
-}
-
-/// docs/spec/runtime/dispatch.yaml, Pinned
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Named(Box<[End]>);
-
-impl Named {
-    pub(crate) fn get(&self, read: &Digest) -> Option<&End> {
-        let at = self.0.binary_search_by(|end| end.read.cmp(read)).ok()?;
-        self.0.get(at)
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &End> {
-        self.0.iter()
-    }
-
-    pub(crate) fn retain(&mut self, keep: impl FnMut(&End) -> bool) {
-        let mut ends = std::mem::take(&mut self.0).into_vec();
-        ends.retain(keep);
-        self.0 = ends.into_boxed_slice();
-    }
-}
-
-impl Ends {
-    pub(crate) fn named(ends: BTreeMap<Digest, End>) -> Self {
-        Self::kept(Named(ends.into_values().collect()))
-    }
-
-    pub(crate) fn kept(ends: Named) -> Self {
-        if ends.0.is_empty() {
-            Self::Unpinned
-        } else {
-            Self::Named(ends)
-        }
-    }
-
-    pub(crate) const fn is_empty(&self) -> bool {
-        matches!(self, Self::Unpinned)
-    }
-
-    pub(crate) fn retain_open(&mut self) {
-        let open = |end: &str| super::cursor::Cursor::decode(end).is_some_and(|end| !end.is_end());
-        match self {
-            Self::Unpinned => {}
-            Self::Copied(end) => {
-                if !open(end) {
-                    *self = Self::Unpinned;
-                }
-            }
-            Self::Named(ends) => {
-                ends.retain(|end| open(&end.text));
-                if ends.0.is_empty() {
-                    *self = Self::Unpinned;
-                }
-            }
-        }
-    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Pinned

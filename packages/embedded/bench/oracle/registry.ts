@@ -26,6 +26,7 @@ import * as replicas from "../../src/component/replicas";
 import * as rev from "../../src/component/rev";
 import * as rows from "../../src/component/rows";
 import * as steps from "../../src/component/steps";
+import * as writes from "../../src/component/writes";
 import {
   ApplicationError,
   EmbeddedInvariantError,
@@ -217,6 +218,16 @@ interface Registered {
 export class Registry {
   /** Where the deployment's files read and its uploads post: a host the World answers itself. */
   static readonly FILES = "https://oracle.invalid/files";
+  /** The query each kind of a device's pull is. */
+  static readonly PULLS = {
+    identity: "_embedded/identity:read",
+    contract: "_embedded/wire:read",
+    lookup: "_embedded/lookup:read",
+    status: "_embedded/peers:status",
+    markers: "_embedded/peers:markers",
+    directory: "_embedded/peers:directory",
+    homes: "_embedded/peers:homes",
+  } as const;
   readonly #handlers = new Map<string, Registered>();
   /** The functions whose arguments or answer their validators hold to a shape, which Convex parses
    * from its JSON on each call (convex-backend `model/src/modules/module_versions.rs`). */
@@ -316,6 +327,7 @@ export class Registry {
       rev,
       rows,
       steps,
+      writes,
     })) {
       this.#components.add(module);
       this.#reuse(module, exports);
@@ -815,7 +827,7 @@ export class Registry {
     }, at);
     this.#took(name, false);
     // docs/spec/mutations/replay.yaml, Transport
-    if (name.endsWith(`:${Transport.RUN}`))
+    if (name.startsWith(`${Transport.WRITES}/`))
       this.#cross(
         name,
         convexToJson(Registry.value(given)),

@@ -51,16 +51,6 @@ fn key_of(document: &Object, fields: &[String]) -> Vec<ColValue> {
 /// docs/spec/runtime/dispatch.yaml, Cursored
 type Current<'a, E> = dyn FnMut(&str) -> Result<Option<Vec<ColValue>>, E> + 'a;
 
-/// docs/spec/sync/pages.yaml, Stand
-pub(crate) fn stored_key(
-    row: Option<(Vec<u8>, usize)>,
-    fields: &[String],
-) -> Result<Option<Vec<ColValue>>, storage::StorageError> {
-    row.map(|(row, _)| key_in(&row, fields))
-        .transpose()
-        .map_err(|refusal| storage::StorageError::corrupt("a stored row", refusal.to_string()))
-}
-
 /// docs/spec/queries/watches.yaml, Rebuilt
 #[derive(Clone, Copy)]
 enum Took {
@@ -396,13 +386,10 @@ struct Pinned<'a> {
 }
 
 impl Journal for Pinned<'_> {
-    fn pinned(&self, key: &str) -> Option<String> {
+    fn pinned(&self, _: &str) -> Option<String> {
         match &self.pins.ends {
             super::state::Ends::Unpinned => None,
             super::state::Ends::Copied(end) => Some((**end).to_owned()),
-            super::state::Ends::Named(ends) => {
-                Some((*ends.get(&super::cursor::digest(key))?.text).to_owned())
-            }
         }
     }
 
@@ -787,10 +774,10 @@ impl Session<'_, '_> {
         };
         let row = Value::decode(row).map_err(|refusal| page_fault(&refusal))?;
         let id = row.get("_id").and_then(Value::as_str).unwrap_or_default();
-        let sent = (self.env.store.remote().doc())
+        let sent = (self.env.store.writes())
             .sent(&stream.def.name, id)
             .map_err(authored)?;
-        Ok(matches!(sent, Some(Value::Object(sent)) if Self::admits(stream, &sent)))
+        Ok(matches!(sent, Some(sent) if Self::admits(stream, &sent)))
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt
@@ -800,7 +787,7 @@ impl Session<'_, '_> {
         }
         let written = &mut |table: &str| {
             Ok(def.placement == storage::TablePlacement::Replicated
-                && (self.env.store.remote().settled()).unreleased(&[table])?)
+                && self.env.store.writes().unreleased(table)?)
         };
         (self.state.meter.meet(&def.name, whole, written)).map_err(authored)
     }
@@ -857,7 +844,6 @@ impl Session<'_, '_> {
             .meter
             .rows(&stream.def.name, answer.read, answer.bytes)
             .map_err(authored)?;
-        self.state.tracker.read_range(stream.index.is_some());
         for field in &answer.disclosed {
             self.state.tracker.read(&stream.def.name, field);
         }
@@ -919,7 +905,6 @@ impl Session<'_, '_> {
         let def = self.def(table)?;
         self.view(&def)?;
         self.state.tracker.table(&def.name);
-        self.state.tracker.foreign = true;
         // docs/spec/mutations/online.yaml, Crossed
         self.state.tracker.unvouched |= def.placement == storage::TablePlacement::Replicated;
         let mut total = self
@@ -983,7 +968,6 @@ impl Session<'_, '_> {
         inputs.filters = spec.filters;
         inputs.deleted = spec.deleted;
         self.state.tracker.table(&stream.def.name);
-        self.state.tracker.read_range(false);
         let rows = Self::ranked_rows(&ranked, &inputs.staged, want)?;
         search.inputs = Some(inputs);
         let examined = want.min(ranked.hits.len());
@@ -1209,30 +1193,24 @@ impl Session<'_, '_> {
             }
             answer.end = Some(end);
         }
-        let paged =
-            |this: &mut Self, continue_cursor: &str, done: bool, window: Option<(usize, bool)>| {
-                let device = this.state.device;
-                this.state.tracker.pages.push(super::tracker::Paged {
-                    key: answer.key.clone(),
-                    continue_cursor: continue_cursor.to_owned(),
-                    is_done: done,
-                    pinned: answer.pinned(),
-                    fields: fields.clone(),
-                    equal: equal.clone(),
-                    scope: scope.clone(),
-                    window,
-                    split: super::state::Split {
-                        status: pins.split.status.clone().filter(|_| !device),
-                        cursor: None,
-                    },
-                });
-            };
+        let paged = |this: &mut Self| {
+            let device = this.state.device;
+            this.state.tracker.pages.push(super::tracker::Paged {
+                fields: fields.clone(),
+                equal: equal.clone(),
+                scope: scope.clone(),
+                split: super::state::Split {
+                    status: pins.split.status.clone().filter(|_| !device),
+                    cursor: None,
+                },
+            });
+        };
         if answer.start.as_ref().is_some_and(Cursor::is_end) {
             let continue_cursor = answer
                 .end_cursor
                 .clone()
                 .unwrap_or_else(|| Answer::provisional(&scope, &answer.key));
-            paged(self, &continue_cursor, true, None);
+            paged(self);
             return Ok(page_answer(
                 &Buffer::default(),
                 true,
@@ -1252,7 +1230,7 @@ impl Session<'_, '_> {
                 .end_cursor
                 .clone()
                 .unwrap_or_else(|| Answer::provisional(&scope, &answer.key));
-            paged(self, &continue_cursor, false, None);
+            paged(self);
             return Ok(page_answer(
                 &Buffer::default(),
                 false,
@@ -1308,7 +1286,6 @@ impl Session<'_, '_> {
                     .meter
                     .paged(&stream.def.name, read.read, read.bytes)
                     .map_err(authored)?;
-                self.state.tracker.read_range(stream.index.is_some());
                 for field in &read.disclosed {
                     self.state.tracker.read(&stream.def.name, field);
                 }
@@ -1344,7 +1321,6 @@ impl Session<'_, '_> {
                 .map_err(authored)?;
             self.walk(&stream, interval, (!cut).then_some(interval), proves)?;
         }
-        let window = (self.state.tracker.windows(), stream.order == Order::Desc);
         self.track_window(
             &stream,
             &fields,
@@ -1376,7 +1352,7 @@ impl Session<'_, '_> {
             scanned.1,
             returned,
         );
-        paged(self, &continue_cursor, done, Some(window));
+        paged(self);
         // docs/spec/sync/pages.yaml, Sealed
         let split = if self.state.device {
             entries(middle).map(|position| Cursor::at(&scope, position).encode())
@@ -1388,11 +1364,14 @@ impl Session<'_, '_> {
                 .and_then(|(split, read)| read.split_at(split))
                 .map(|at| at.encode())
         };
+        // docs/spec/queries/pagination.yaml, Split
+        let mut named = status.map(str::to_owned);
         if let Some(read) = self.state.tracker.pages.last_mut() {
             read.split.cursor.clone_from(&split);
             if self.state.device || cut {
                 read.split.status = status.map(str::to_owned);
             }
+            named.clone_from(&read.split.status);
         }
         #[cfg(feature = "counters")]
         let _answer = storage::Phase::enter("page answer");
@@ -1401,7 +1380,7 @@ impl Session<'_, '_> {
             done,
             &continue_cursor,
             split.as_deref(),
-            status,
+            named.as_deref(),
         ))
     }
 
@@ -1473,11 +1452,10 @@ impl Session<'_, '_> {
         current: Vec<ColValue>,
         fields: &[String],
     ) -> Result<Option<Vec<ColValue>>, Fault> {
-        let Some(Value::Object(base)) = self
+        let Some(base) = self
             .env
             .store
-            .remote()
-            .doc()
+            .writes()
             .base(&stream.def.name, local)
             .map_err(authored)?
         else {
@@ -2063,7 +2041,7 @@ fn page_answer(
     done: bool,
     continue_cursor: &str,
     split: Option<&str>,
-    status: Option<&'static str>,
+    status: Option<&str>,
 ) -> (Vec<u8>, Option<runtime::Handed>) {
     let text = |out: &mut Writer, text: Option<&str>| match text {
         Some(text) => {

@@ -1,18 +1,53 @@
-use storage::{
-    CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_TRANSPORT_MODULE,
-    WIRE_TRANSPORT_RUN,
-};
+use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PUSH};
 
 use crate::{
-    RemoteResult,
+    ConvexArgs, RemoteResult,
     config::RemoteFunction,
     envelope::{Answered, PullRequest},
     json::Json,
     sync::{ConvexError, SerializedArgs, Value},
 };
 
-pub(crate) fn pull_function() -> RemoteResult<RemoteFunction> {
-    RemoteFunction::parse(WIRE_ENDPOINT_PULL)
+/// docs/spec/sync/drift.yaml, Diverged
+pub(crate) const IDENTITY: &str = "_embedded/identity:read";
+
+/// docs/spec/mutations/replay.yaml, Transport
+pub(crate) const WRITE_MODULE: &str = "_embedded/write";
+
+/// docs/spec/mutations/admission.yaml, Asked
+pub(crate) const ASK: &str = "_embedded/writer:ask";
+
+/// docs/spec/sync/contracts.yaml, Said
+pub(crate) const WIRE: &str = "_embedded/wire:read";
+
+/// docs/spec/fields/sealed.yaml, Looked
+pub(crate) const LOOKUP: &str = "_embedded/lookup:read";
+
+/// docs/spec/sync/contracts.yaml, Wire
+pub const PULLS: [&str; 7] = [IDENTITY, WIRE, LOOKUP, STATUS, MARKERS, DIRECTORY, HOMES];
+
+pub(crate) const STATUS: &str = "_embedded/peers:status";
+
+pub(crate) const MARKERS: &str = "_embedded/peers:markers";
+
+pub(crate) const DIRECTORY: &str = "_embedded/peers:directory";
+
+pub(crate) const HOMES: &str = "_embedded/peers:homes";
+
+pub(crate) type Pulled = (RemoteFunction, ConvexArgs);
+
+/// docs/spec/sync/pages.yaml, Transport
+pub(crate) fn pull(request: PullRequest<'_>) -> RemoteResult<Pulled> {
+    let path = match &request {
+        PullRequest::Identity { .. } => IDENTITY,
+        PullRequest::Contract => WIRE,
+        PullRequest::Lookup { .. } => LOOKUP,
+        PullRequest::Status { .. } => STATUS,
+        PullRequest::Markers { .. } => MARKERS,
+        PullRequest::Directory { .. } => DIRECTORY,
+        PullRequest::Homes { .. } => HOMES,
+    };
+    Ok((RemoteFunction::parse(path)?, request.args()))
 }
 
 pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {
@@ -20,11 +55,8 @@ pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {
 }
 
 /// docs/spec/mutations/replay.yaml, Transport
-pub(crate) fn run_function(function: &str) -> RemoteResult<RemoteFunction> {
-    let module = function
-        .split_once(':')
-        .map_or(function, |(module, _)| module);
-    RemoteFunction::parse(&[WIRE_TRANSPORT_MODULE, "/", module, ":", WIRE_TRANSPORT_RUN].concat())
+pub(crate) fn write_function(function: &str) -> RemoteResult<RemoteFunction> {
+    RemoteFunction::parse(&[WRITE_MODULE, "/", function].concat())
 }
 
 /// docs/spec/sync/drift.yaml, Diverged

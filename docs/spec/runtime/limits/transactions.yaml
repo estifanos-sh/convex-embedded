@@ -137,7 +137,11 @@ Replay:
     replica's admission row and bind (mutations/admission.yaml, Bound), a replica admitted before
     bound by its admission row alone, a new one by its root's last ancestry row, and the answers the
     push asked again (mutations/admission.yaml, Asked); of the
-    replica's rows it reads its admission row and, for a new replica, its root's last ancestry row, which it files the replica beside, the row holding its prefix (fields/ids.yaml, Prefix) and the newest claim of its writer (mutations/admission.yaml, Marked), both within the settles a new replica's prediction adds, and a field's capability check reads the secret. And before the crossing after its run, ran or thrown, the push holds the run to the
+    replica's rows it reads its admission row and, for a new replica, its root's last ancestry row,
+    which it files the replica beside, the row holding its prefix (fields/ids.yaml, Prefix) and the
+    newest claim of its writer (mutations/admission.yaml, Marked), both within the settles a new
+    replica's prediction adds. And before the crossing after its run, ran or thrown, the push holds
+    the run to the
     device's prediction (Predicted), the one rule both ports hold
     (`crates/kernel/src/handlers/meter.rs`, `replays`; `packages/embedded/src/component/meter.ts`,
     `Meter.replays`): a run whose spend with it passes a Convex limit is judged refused

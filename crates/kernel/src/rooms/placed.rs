@@ -2,7 +2,7 @@
 
 use super::{
     BTreeMap, BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, Scope,
-    Seat, StorageError, Stream, Value, Writer, filed, frames, units,
+    Seat, StorageError, Stream, Value, Writer, filed, frames,
 };
 
 /// docs/spec/sync/peers.yaml, Landed
@@ -175,34 +175,37 @@ impl Rooms {
     pub(crate) fn land(
         &mut self,
         store: &storage::Step<'_>,
-        rows: &[(String, String, Vec<u8>)],
+        landed: &storage::room::LandedUnits,
     ) -> Result<Moved, StorageError> {
-        let rows = match units(
-            rows.iter()
-                .map(|(table, row, units)| (table.as_str(), row.as_str(), units.as_slice())),
-        ) {
-            Ok(rows) => rows,
-            Err(refusal) => {
-                self.effects.push(CoreEffect::Trace {
-                    span: "rooms.units".to_owned(),
-                    failure: binding::Failure::coded(
-                        "EMBEDDED_PROTOCOL_MISMATCH",
-                        refusal.to_string(),
-                    ),
-                });
-                return Ok(Moved::default());
-            }
-        };
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
+        let rows: Vec<(&str, &str, Vec<remote::link::room::Unit>)> = landed
+            .iter()
+            .map(|(table, row, units)| {
+                let units = units
+                    .iter()
+                    .map(|(unit, landing)| {
+                        let cells = landing
+                            .cells
+                            .iter()
+                            .map(|(name, source)| {
+                                (name.clone(), source.map(|(reference, _)| reference))
+                            })
+                            .collect();
+                        (unit.clone(), landing.marks.clone(), cells)
+                    })
+                    .collect();
+                (table.as_str(), row.as_str(), units)
+            })
+            .collect();
         let resolve =
             once(|table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.filed()));
         let mut lands: BTreeMap<Scope, Vec<Landed<'_>>> = BTreeMap::new();
-        for (table, row, units) in &rows {
+        for &(table, row, ref units) in &rows {
             let image = super::stored(store, table, row)?;
             for scope in self.claiming(&resolve, (table, row), image.as_ref())? {
-                let landing = (table.as_str(), row.as_str(), units.as_slice());
+                let landing = (table, row, units.as_slice());
                 lands.entry(scope).or_default().push(landing);
             }
         }
@@ -249,7 +252,7 @@ impl Rooms {
             // docs/spec/sync/pages.yaml, Applied
             let released = match value::RowId::decode(row) {
                 Some(at) => match store.id().resolve(table, at)?.hosted() {
-                    Some(hosted) => store.remote().settled().at(table, &hosted)?.is_none(),
+                    Some(_) => !store.writes().applied(table, row)?,
                     None => false,
                 },
                 None => false,

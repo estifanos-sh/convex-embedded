@@ -1,6 +1,5 @@
 //! docs/spec/fields/base.yaml, Device
 
-use super::filed::Stored;
 use super::values::{paged, stays};
 use crate::data::at_path;
 use crate::error::StorageError;
@@ -15,16 +14,27 @@ impl Txn<'_> {
         table: &str,
         id: &str,
         row: &mut value::Shared,
-        (kept, stored): (KeptIds, Stored),
+        (kept, before): (KeptIds, Option<&value::Object>),
     ) -> Result<BoundIds, StorageError> {
         let runtime = self.store().runtime(table)?;
         if runtime.def.merge_fields.is_empty() {
             return Ok(BoundIds::Row(kept));
         }
+        // docs/spec/principles.yaml, Cost
+        if self.held_none()? {
+            let mut moved = false;
+            for def in &runtime.def.merge_fields {
+                let was = before.and_then(|doc| crate::data::at_path(doc, &def.field));
+                moved |= before.is_some() && paged(row, &def.field)?.as_ref() != was;
+            }
+            if !moved {
+                return Ok(BoundIds::Row(kept));
+            }
+        }
         let mut edits = Vec::new();
         for def in &runtime.def.merge_fields {
             let value = paged(row, &def.field)?;
-            if let Some(view) = self.held_view((table, id, &def.field), value.as_ref(), stored)? {
+            if let Some(view) = self.held_view((table, id, &def.field), value.as_ref(), before)? {
                 edits.push((def.field.as_str(), stays(view)));
             }
         }

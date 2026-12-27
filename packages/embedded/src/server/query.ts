@@ -1,9 +1,7 @@
 import { Loaded } from "../component/loaded";
 import {
-  EMBEDDED_ERROR_CODES,
   EmbeddedDefinitionError,
   type EmbeddedErrorCode,
-  EmbeddedInvalidArgumentError,
   hostedError,
   mistaken,
   uncaught,
@@ -12,15 +10,12 @@ import {
 } from "../lib/error";
 import { reach } from "../contract/reach";
 import { record } from "../lib/record";
-import { inlineFields } from "../schema/embedded";
-import type { ComponentApi } from "../component/_generated/component";
 import type {
   FunctionReference,
   FunctionVisibility,
   GenericDataModel,
   GenericMutationCtx,
   GenericQueryCtx,
-  TransactionMetrics,
   QueryBuilder,
   RegisteredQuery,
   TransactionLimits as Limits,
@@ -28,51 +23,34 @@ import type {
 import { getFunctionName } from "convex/server";
 import {
   asObjectValidator,
-  ConvexError,
-  type GenericId,
   v,
   type GenericValidator,
-  type Infer,
   type PropertyValidators,
 } from "convex/values";
 
-import { valueText } from "../client/shown";
-import { validateJson, worded } from "../client/validate";
 import { Value } from "../client/value";
-import type { Readings } from "./readings";
 import { pinned } from "../runtime/context/scheduler";
 import { argued as given, limited, staled } from "../runtime/context/values";
-import { type Answered, type Ask } from "./answer";
-import type { QueryTransport } from "./queried";
-import { Bounds } from "./bounds";
-import { Capture } from "./capture";
-import type { Walked } from "./walked";
 import { Declared } from "./declared";
 import { Evaluation, type Draw } from "./evaluation";
 import { Lineages } from "./lineage";
+import { Reader } from "./reader";
+import { Rows } from "../lib/rows";
 import { applicationName, componentPath, installedPath, referencePath } from "./hosted";
 import { GET_SESSION } from "./session";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
 import { Clones } from "./clones";
 import { Syscalls } from "./syscalls";
+import { Watched } from "./watched";
 import { Nest } from "./nest";
-import type { Queries } from "./queries";
 import { Meter } from "../component/meter";
-import { Limit, type Usage } from "../lib/limit";
-import { LIMITS } from "../lib/limits";
-import { REPLICA_TABLE } from "../component/revision";
+import { Limit } from "../lib/limit";
 import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
-import type { Nested, Reduced, Stand, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Nested } from "../../../../docs/spec/sync/pages.yaml";
 import type { Arguments, Unplaced, RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
-import type {
-  Query as PageLimits,
-  Text,
-} from "../../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Hosted } from "../../../../docs/spec/sync/reset.md";
-import type { Behind } from "../../../../docs/spec/storage/ids.md";
-import type { Replicas, Bound } from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Bound } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Random, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 
@@ -80,21 +58,6 @@ export type TransactionLimits = {
   bytesRead: number;
   databaseQueries: number;
   documentsRead: number;
-};
-
-type EmbeddedComponent = ComponentApi<string | undefined>;
-
-/** {@link PageLimits} */
-export const PAGE_HELD: Partial<Usage> = {
-  documentsRead: LIMITS.pageDocumentsRead,
-  bytesRead: LIMITS.pageBytesRead,
-  databaseQueries: LIMITS.pageIndexRanges,
-};
-
-export const PAGE_LIMITS: Partial<Usage> = {
-  documentsRead: LIMITS.documentsRead - LIMITS.pageDocumentsRead,
-  bytesRead: LIMITS.bytesRead - LIMITS.pageBytesRead,
-  databaseQueries: LIMITS.indexRanges - LIMITS.pageIndexRanges,
 };
 
 export type FunctionManifest = Record<
@@ -122,9 +85,6 @@ export type Placements = Readonly<
   >
 >;
 
-/** {@link Unreturned} */
-export type QueryRow = Infer<ReturnType<typeof trackedRowValidator>>;
-
 export type QueryDefinition<Ctx> = {
   args?: PropertyValidators | GenericValidator | void;
   returns?: PropertyValidators | GenericValidator | void;
@@ -134,65 +94,6 @@ export type QueryDefinition<Ctx> = {
 export type QueryArgs = Extract<ReturnType<typeof asObjectValidator>, { kind: "object" }>;
 
 export type QueryHandler = (ctx: GenericQueryCtx<GenericDataModel>, args: unknown) => unknown;
-
-/** {@link Stand} */
-export const mintedValidator = () =>
-  v.object({
-    cursor: v.string(),
-    table: v.string(),
-    fields: v.array(v.string()),
-    rows: v.array(v.string()),
-  });
-export type Minted = Infer<ReturnType<typeof mintedValidator>>;
-
-/** {@link Unreturned} */
-export const rangedValidator = () =>
-  v.union(v.literal("scan"), v.literal("unique"), v.literal("both"));
-export type Ranged = Infer<ReturnType<typeof rangedValidator>>;
-
-export const trackedRowValidator = () =>
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    fields: v.any(),
-    /** docs/spec/fields/disclosure.yaml, Capability */
-    merged: v.array(v.object({ field: v.string(), digest: v.string() })),
-    lazy: v.optional(v.array(v.string())),
-    /** {@link Unreturned} */
-    handed: v.optional(v.any()),
-    /** {@link Unreturned} */
-    ranged: v.optional(rangedValidator()),
-    /** docs/spec/runtime/schema.yaml, Versioned */
-    embedded: v.optional(v.any()),
-    /** docs/spec/sync/peers.yaml, Snapshot */
-    units: v.optional(v.bytes()),
-    ...inlineFields(),
-  });
-
-export const transportResultValidator = () =>
-  v.union(
-    v.object({
-      embeddedResult: v.literal("answered"),
-      continueCursor: v.union(v.string(), v.null()),
-      isDone: v.boolean(),
-      paged: v.optional(v.literal(true)),
-    }),
-    v.object({
-      embeddedResult: v.literal("refused"),
-      message: v.string(),
-      data: v.optional(v.string()),
-      /** docs/spec/errors/codes.yaml, Forged */
-      embedded: v.optional(v.literal(true)),
-    }),
-    v.object({
-      embeddedResult: v.literal("ineligible"),
-      reason: v.union(v.literal("foreign"), v.literal("cycle")),
-    }),
-  );
-
-/** docs/spec/queries/pagination.yaml, Single */
-export const paginatedValidator = () => v.object({ usage: v.record(v.string(), v.number()) });
-export type Paginated = Infer<ReturnType<typeof paginatedValidator>>;
 
 export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   base: QueryBuilder<GenericDataModel, Visibility>,
@@ -209,12 +110,10 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
     ...(args === undefined ? {} : { args }),
     ...(definition.returns === undefined ? {} : { returns: definition.returns }),
     handler: async (ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>) => {
-      const ran = await run.hosted(
+      return await run.called(
         Meter.guard(ctx, new Loaded(ctx.meta, installation.loads, { kind: "unstarted" })),
         authored,
       );
-      if (ran.kind === "thrown") throw ran.error;
-      return ran.walked.value;
     },
   });
   return Object.assign(registered, {
@@ -224,14 +123,10 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   });
 }
 
-export type Ran =
-  | { kind: "returned"; walked: Walked; capture: Capture }
-  | { kind: "thrown"; error: unknown; capture: Capture | undefined };
-
 export class QueryRun {
   constructor(
     readonly installation: Installation,
-    private readonly handler: QueryHandler,
+    readonly handler: QueryHandler,
     /** {@link Arguments} */
     readonly args: QueryArgs | undefined,
     /** {@link Nested} */
@@ -243,162 +138,52 @@ export class QueryRun {
     return v.object({ [Transport.FIELD]: v.any(), [Transport.ARGS]: this.args ?? v.any() });
   }
 
-  /** {@link Hosted} */
-  hosted(
-    ctx: GenericQueryCtx<GenericDataModel>,
-    authored: Record<string, unknown>,
-    watched = false,
-    evaluation?: Evaluation,
-    readings?: Readings,
-  ): Promise<Ran> {
-    return this.#run(ctx, authored, undefined, watched, evaluation, readings);
+  /** {@link Arguments}, {@link Caller} */
+  lineages(ctx: GenericQueryCtx<GenericDataModel>): Lineages {
+    return new Lineages(ctx, this.installation, {
+      get: async (table, id) => await ctx.db.get(table, id),
+      asks: true,
+    });
   }
 
-  carried(
+  /** {@link Caller}, {@link SupersededLaw} */
+  async called(
     ctx: GenericQueryCtx<GenericDataModel>,
     authored: unknown,
-    transport: QueryTransport,
-    stack: string[],
-    evaluation?: Evaluation,
-    readings?: Readings,
-    bounds?: Bounds,
-  ): Promise<Ran> {
-    return this.#run(ctx, authored, { transport, stack }, false, evaluation, readings, bounds);
-  }
-
-  /** {@link Caller} */
-  async #run(
-    called: GenericQueryCtx<GenericDataModel>,
-    authored: unknown,
-    carried: { transport: QueryTransport; stack: string[] } | undefined,
-    watched: boolean,
-    evaluation: Evaluation | undefined,
-    readings: Readings | undefined,
-    given?: Bounds,
-  ): Promise<Ran> {
-    const transport = carried?.transport;
+    watched?: Watched,
+  ): Promise<unknown> {
     const { installation } = this;
-    const bounds = given ?? new Bounds(called, installation.component.rows.page);
-    const ctx = bounds.observe(called);
-    const meter = new Meter(ctx);
-    const capture = new Capture(
-      ctx,
-      installation,
+    const lineages = this.lineages(ctx);
+    const scoped = new Rows<true>();
+    const db = new Reader(ctx.db, installation, () => lineages, scoped, false, watched);
+    const run: Parameters<typeof replicatedRunQuery>[2] = (reference, args, options) =>
+      ctx.runQuery(reference, args, options);
+    /** {@link SupersededLaw} */
+    const nested: Parameters<typeof replicatedRunQuery>[3] =
+      watched === undefined
+        ? run
+        : (reference, args, options, drawn) =>
+            new Nest(ctx, watched).query(reference, args, options, drawn);
+    const runQuery = queryCall(
+      "query",
       undefined,
-      transport !== undefined,
-      bounds,
-      undefined,
-      readings,
+      replicatedRunQuery(installation, lineages, run, nested),
     );
-    if (watched) capture.watch();
-    const { turn, tally } = capture;
-    const metrics = async (): Promise<TransactionMetrics> => {
-      const held = await ctx.meta.getTransactionMetrics();
-      if (tally === undefined) return held;
-      return (await readings?.read(async () => tally.shown(held))) ?? tally.shown(held);
-    };
-    const queries = replicatedRunQuery(
-      installation,
-      capture.lineages,
-      transport === undefined
-        ? (reference, args, options) => ctx.runQuery(reference, args, options)
-        : (reference, args, options) =>
-            disclosedRevisions(
-              (held, heldArgs, heldOptions) => ctx.runQuery(held, heldArgs, heldOptions),
-              capture,
-              reference,
-              args,
-              options,
-            ),
-      (reference, args, options, drawn) =>
-        new Nest(ctx, capture).query(
-          reference,
-          args,
-          options,
-          drawn,
-          carried === undefined
-            ? undefined
-            : {
-                installation: carried.transport.installation,
-                stack: carried.stack,
-                ...(carried.transport.page === undefined ? {} : { page: carried.transport.page }),
-              },
-        ),
-    );
-    /** {@link Serial} */
-    const appCtx = {
-      ...ctx,
-      db: capture,
-      meta: {
-        ...(evaluation?.pin(ctx.meta) ?? ctx.meta),
-        getTransactionMetrics: () => turn.after(async () => Meter.shown(await metrics())),
-      },
-      storage: {
-        ...ctx.storage,
-        getUrl: async (id: GenericId<"_storage">) => {
-          const url = await turn.act(() => ctx.storage.getUrl(id));
-          capture.asked.url(id, url);
-          return url;
-        },
-        getMetadata: async (id: GenericId<"_storage">) => {
-          const metadata = await turn.act(() => ctx.storage.getMetadata(id));
-          capture.asked.document(id, metadata);
-          return metadata;
-        },
-      },
-      runQuery: queryCall("query", evaluation, async (reference, args, options, drawn) => {
-        const call = () => queries(reference, args, options, drawn);
-        const queued = carried !== undefined && applicationName(reference) !== undefined;
-        return await (queued ? turn.queue(call) : turn.after(call));
-      }),
-    };
-    const clones = new Clones();
+    /** docs/spec/runtime/globals.yaml, Drawn */
+    const clones = watched === undefined ? undefined : new Clones();
     const syscalls = new Syscalls();
-    clones.open();
+    clones?.open();
     syscalls.open();
     try {
-      const { bound } = await capture.lineages.bind({ bound: Value.clone(authored) });
-      /** {@link Arguments}, {@link Behind} */
-      if (transport?.page === true) {
-        if (this.args !== undefined && Value.plain(bound) === undefined)
-          throw new EmbeddedInvalidArgumentError(
-            worded.argument(
-              `Expected to receive an object as the function's argument. Instead received: ${valueText(bound)}`,
-            ),
-          );
-        validateJson(bound, this.declared.authored, worded.argument, capture.lineages);
-      }
-      const from = transport?.page === true ? await meter.used() : undefined;
-      const handled = async (): Promise<Walked> => {
-        const answered: unknown = await this.handler(appCtx, bound);
-        await turn.settle();
-        return capture.answer(answered, transport?.ask !== undefined);
-      };
-      const walked = await (evaluation?.run(handled) ?? handled());
-      if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paging?.usage ?? {});
-      return { kind: "returned", walked, capture };
+      const { bound } = await lineages.bind({ bound: Value.clone(authored) });
+      return await this.handler({ ...ctx, db, runQuery }, bound);
     } catch (thrown) {
-      await turn.settle();
       /** {@link RefusalCodes} */
       const error = uncaught(thrown);
-      return { kind: "thrown", error: (await meter.refuse(error)) ?? error, capture };
+      throw (await new Meter(ctx).refuse(error)) ?? error;
     } finally {
       syscalls.close();
-      clones.close();
-    }
-  }
-
-  /** {@link PageLimits}, {@link Text} */
-  static #held(this: void, from: Usage, to: Usage, paged: Partial<Usage>): void {
-    for (const metric of Limit.METRICS) {
-      const limit = PAGE_LIMITS[metric];
-      if (limit === undefined) continue;
-      if (to[metric] - from[metric] - (paged[metric] ?? 0) > limit)
-        throw new ConvexError({
-          code: "EMBEDDED_INADMISSIBLE",
-          refusal: "limitExceeded",
-          message: Limit.text(metric),
-        });
+      clones?.close();
     }
   }
 }
@@ -468,85 +253,6 @@ export function mutationCall<DataModel extends GenericDataModel>(
     options?: { transactionLimits?: Limits | undefined },
   ) => sent(reference, args, options?.transactionLimits);
   return called as GenericMutationCtx<DataModel>["runMutation"];
-}
-
-/** {@link Reduced} */
-export async function invokeQueryCapture(
-  ctx: GenericQueryCtx<GenericDataModel>,
-  component: EmbeddedComponent,
-  functionName: string,
-  args: unknown,
-  ask: Ask,
-  queries: Queries,
-  evaluation: Evaluation,
-  bounds: Bounds,
-): Promise<{
-  answered?: Answered;
-  continueCursor: string | null;
-  isDone: boolean;
-  refused?: Refused;
-}> {
-  const transport: QueryTransport = {
-    installation: componentIdentity(component),
-    stack: [],
-    page: true,
-    ask,
-  };
-  const inline = queries.find(functionName);
-  if (inline === undefined)
-    throw hostedError(
-      "EMBEDDED_INVARIANT",
-      `${functionName} is placed but its read's module holds no such query.`,
-    );
-  const result = await inline.inline(ctx, transport, args, evaluation, bounds);
-  if (result.embeddedResult === "ineligible") {
-    throw ineligibleQuery(`${result.reason}.`);
-  }
-  if (result.embeddedResult === "refused") {
-    return {
-      continueCursor: null,
-      isDone: true,
-      refused: decodeRefused(result.message, result.data, result.embedded === true),
-    };
-  }
-  const { embeddedResult: _answered, ...answer } = result;
-  return answer;
-}
-
-/** {@link RefusalCodes} */
-export interface Refused {
-  message: string;
-  code?: string;
-  refusal?: string;
-  data?: string;
-}
-
-function decodeRefused(message: string, data: string | undefined, embedded: boolean): Refused {
-  if (data === undefined) return { message };
-  const fields = record(Value.parse(data));
-  const code = fields?.code;
-  if (!embedded || typeof code !== "string" || !Object.hasOwn(EMBEDDED_ERROR_CODES, code))
-    return { message, data };
-  return {
-    message: typeof fields?.message === "string" ? fields.message : message,
-    code,
-    ...(typeof fields?.refusal === "string" ? { refusal: fields.refusal } : {}),
-  };
-}
-
-export function componentIdentity(component: EmbeddedComponent): string {
-  const path = referencePath(component.fields.push);
-  if (path === undefined) {
-    throw hostedError(
-      "EMBEDDED_INVARIANT",
-      "Embedded component pull reference has no component path.",
-    );
-  }
-  return path;
-}
-
-function ineligibleQuery(message: string) {
-  return hostedError("EMBEDDED_DEFINITION", message);
 }
 
 /** {@link Unplaced} */
@@ -650,59 +356,6 @@ export function replicatedRunQuery(
     ensureReplicated(manifest, reference, "query");
     return await nested(reference, args, options, drawn);
   };
-}
-
-/** {@link Replicas} */
-async function disclosedRevisions(
-  read: (
-    reference: Reference<"query">,
-    args: Record<string, unknown>,
-    options: Called,
-  ) => Promise<unknown>,
-  capture: Capture,
-  reference: Reference<"query">,
-  args: Record<string, unknown>,
-  options: Called,
-): Promise<unknown> {
-  const path = componentPath(reference) ?? "";
-  const listed = path.endsWith("/rev/list");
-  const newest = path.endsWith("/rev/newest");
-  const single = path.endsWith("/rev/get") || path.endsWith("/rev/scoped");
-  if (!listed && !newest && !single) return await read(reference, args, options);
-  const answered = await read(reference, { ...args, disclose: true }, options);
-  const held = record(answered);
-  const revisions = newest
-    ? Array.isArray(answered)
-      ? answered
-      : []
-    : listed
-      ? Array.isArray(held?.page)
-        ? held.page
-        : []
-      : held
-        ? [held]
-        : [];
-  const bare = revisions.map((revision: unknown) => {
-    if (revision === null) return null;
-    const { row, ...rest } = record(revision) ?? {};
-    const disclosed = record(row);
-    if (disclosed !== undefined) {
-      capture.add([
-        {
-          table: REPLICA_TABLE,
-          rowId: String(disclosed.id),
-          fields: disclosed.fields,
-          merged: [],
-          handed: rest,
-          ...(single ? {} : { ranged: "scan" as const }),
-        },
-      ]);
-    }
-    return rest;
-  });
-  if (newest) return bare;
-  if (!listed) return held === undefined ? answered : bare[0];
-  return { ...held, page: bare };
 }
 
 export function projectComponentQueryResult(

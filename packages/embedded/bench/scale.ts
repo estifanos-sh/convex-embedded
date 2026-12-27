@@ -72,6 +72,7 @@ import { PER } from "./runner/scale.ts";
 import { PAGE } from "../../../demos/notes/lib/workspace.ts";
 import { FIRST, MUTATIONS, PAGED, SCROLL, Web, type Pass } from "./scale/web.ts";
 import { WIRE_SURFACE } from "../src/contract/generated.ts";
+import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire.ts";
 import { record, text } from "../src/lib/record.ts";
 import { Bundle, Project } from "@estifanos-sh/convex-embedded/bundler";
 import { Split } from "./scale/split.ts";
@@ -428,11 +429,11 @@ export const spent = query({
     let code: string | null = null;
     if (via === "handler") await ctx.runQuery(makeFunctionReference<"query">(name), args);
     else {
-      const pulled: { pages?: { code?: string }[] } = await ctx.runQuery(
+      const pulled: { code?: string } = await ctx.runQuery(
         makeFunctionReference<"query">(\`_embedded/read/\${name}\`),
-        { embeddedRead: { kind: "open" }, args },
+        { embeddedRead: { contract: ${JSON.stringify(CURRENT_WIRE_CONTRACT_ID)} }, args },
       );
-      code = pulled.pages?.[0]?.code ?? null;
+      code = pulled.code ?? null;
     }
     return { ranges: (await ctx.meta.getTransactionMetrics()).databaseQueries.used, code };
   },
@@ -448,6 +449,7 @@ import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { member } from "./lib/access";
 import { between } from "./lib/order";
+import { room } from "./lib/room";
 
 export const list = query({
   args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
@@ -460,6 +462,56 @@ export const list = query({
       )
       .order("desc")
       .paginate(paginationOpts);
+  },
+});
+
+export const children = query({
+  args: { space: v.id("spaces"), parent: v.union(v.id("pages"), v.null()), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { space, parent, paginationOpts }) => {
+    await member(ctx, space, "viewer");
+    return await ctx.db
+      .query("pages")
+      .withIndex("by_space_and_parent_and_trashedAt_and_order", (q) =>
+        q.eq("space", space).eq("parent", parent ?? undefined).eq("trashedAt", undefined),
+      )
+      .paginate(paginationOpts);
+  },
+});
+
+export const edits = query({
+  args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { space, paginationOpts }) => {
+    const reader = await member(ctx, space, "viewer");
+    const read = await ctx.db
+      .query("pages")
+      .withIndex("by_space_and_trashedAt_and_updatedAt", (q) =>
+        q.eq("space", space).eq("trashedAt", undefined),
+      )
+      .order("desc")
+      .paginate(paginationOpts);
+    const page = [];
+    for (const row of read.page) {
+      if (!(await room(ctx))) break;
+      const block = await ctx.db
+        .query("blocks")
+        .withIndex("by_page_and_editedAt", (q) => q.eq("page", row._id))
+        .order("desc")
+        .first();
+      const last =
+        block?.editedAt !== undefined && block.editedAt > row.updatedAt
+          ? { at: block.editedAt, user: block.editedBy }
+          : { at: row.updatedAt, user: row.editedBy };
+      let by = null;
+      if (last.user !== undefined && last.user !== reader.user) {
+        const other = await ctx.db
+          .query("members")
+          .withIndex("by_space_and_user", (q) => q.eq("space", row.space).eq("user", last.user))
+          .unique();
+        by = other?.name ?? null;
+      }
+      page.push({ page: row._id, at: last.at, by });
+    }
+    return { ...read, page };
   },
 });
 
@@ -715,16 +767,9 @@ const unstamped = new Map(
 const stamped = async (on: boolean): Promise<void> => {
   const calls = join(ROOT, "packages/embedded/bench/linear/convex/calls.ts");
   for (const [name, source] of unstamped) {
-    const pulled =
-      name === "embedded.ts"
-        ? source.replace(
-            "export const { push, pull, admit } = embedded;",
-            `export const { push, admit } = embedded;\nexport const pull = Calls.pull(embedded.pull);`,
-          )
-        : source;
     writeFileSync(
       join(demo, name),
-      on ? `import { Calls } from ${JSON.stringify(calls)};\nvoid Calls;\n${pulled}` : source,
+      on ? `import { Calls } from ${JSON.stringify(calls)};\nvoid Calls;\n${source}` : source,
     );
   }
   for (const flag of ["EMBEDDED_BENCH_STARTS", "EMBEDDED_BENCH_PULLS"])
@@ -4745,7 +4790,7 @@ const shapesAxis = async (size: number): Promise<void> => {
      * beside the deployment, types a keystroke every `every` ms, so the text folds about as often as
      * one of the reader's round trips takes. It is red unless the reader's watch showed, before the
      * writer's last keystroke, every mark the deployment kept in the first half of the typing: a
-     * writer who never pauses holds back no reader for good (docs/spec/fields/feeds.yaml, Renewed).
+     * writer who never pauses holds back no reader for good.
      */
     const reading = async (
       shape: Shape,

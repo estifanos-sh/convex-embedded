@@ -1,33 +1,40 @@
-import { Queried } from "./queried";
-import { QueryRun } from "./query";
-import { Transport } from "./transport";
-import type { Reduced } from "../../../../docs/spec/sync/pages.yaml";
+import type {
+  FunctionVisibility,
+  GenericDataModel,
+  QueryBuilder,
+  RegisteredQuery,
+} from "convex/server";
 
-/** {@link Reduced} */
-export class Queries {
-  readonly #found = new Map<string, Queried | undefined>();
+import { EmbeddedDefinitionError } from "../lib/error";
+import type { EmbeddedSchema } from "../schema/define";
+import type { Installation } from "./installation";
+import { Mounted, type ModuleOptions } from "./mounted";
+import { replicatedQuery, type QueryDefinition } from "./query";
+import type { Registrar } from "./replicated";
 
-  constructor(
-    private readonly source: {
-      readonly modules: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-    },
-  ) {}
+export type { ModuleOptions, MutationCtxOf, Placed, QueryCtxOf } from "./mounted";
 
-  find(name: string): Queried | undefined {
-    if (this.#found.has(name)) return this.#found.get(name);
-    const spelled = new Transport(name).spelled;
-    const at = spelled.lastIndexOf(":");
-    const value = this.source.modules[spelled.slice(0, at)]?.[spelled.slice(at + 1)];
-    const held =
-      (typeof value === "function" || (typeof value === "object" && value !== null)) &&
-      Transport.KEY in value
-        ? value[Transport.KEY]
-        : undefined;
-    const found =
-      held instanceof QueryRun
-        ? new Queried(held, Transport.visibility(value), spelled)
-        : undefined;
-    this.#found.set(name, found);
-    return found;
+class Queries implements Registrar {
+  query<Visibility extends FunctionVisibility, Ctx>(
+    base: QueryBuilder<GenericDataModel, Visibility>,
+    installation: Installation,
+    definition: QueryDefinition<Ctx>,
+  ): RegisteredQuery<Visibility, never, unknown> {
+    return replicatedQuery(base, installation, definition);
+  }
+
+  mutation(): never {
+    throw new EmbeddedDefinitionError(
+      "This module's builders were generated for queries alone and it now declares a mutation: run the Convex Embedded bundler before deploying.",
+    );
   }
 }
+
+/** A replicated module that declares queries alone, loading no write path. */
+class QueryModule<Schema extends EmbeddedSchema = EmbeddedSchema> extends Mounted<Schema> {
+  constructor(options: ModuleOptions) {
+    super(options, new Queries());
+  }
+}
+
+export { QueryModule as Module };

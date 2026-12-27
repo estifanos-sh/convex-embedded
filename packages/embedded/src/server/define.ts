@@ -7,7 +7,6 @@ import { Computed } from "./computed";
 import { Deployment } from "./deployment";
 import { Installation } from "./installation";
 import { Admit } from "./admit";
-import { Pull } from "./pull";
 import { Push } from "./push";
 import type { FunctionManifest } from "./query";
 import { Surface } from "./surface";
@@ -23,7 +22,6 @@ export type DefineEmbeddedOptions<Schema extends EmbeddedSchema> = {
 };
 
 export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Surface<Schema> {
-  readonly pull: Pull["query"];
   readonly push: Push["mutation"];
   readonly admit: Admit["query"];
   // docs/engineering/size.yaml, Drift
@@ -43,10 +41,9 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
       contexts: decodeContexts(options.manifest),
     });
     super(installation, new Deployment());
-    this.pull = new Pull(installation).query;
     this.push = new Push(installation).mutation;
     this.admit = new Admit(installation).query;
-    for (const endpoint of [this.pull, this.push, this.admit])
+    for (const endpoint of [this.push, this.admit])
       Object.assign(endpoint, { __embeddedPlacement: "transport" });
   }
 }

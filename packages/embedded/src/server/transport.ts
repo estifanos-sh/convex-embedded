@@ -7,10 +7,7 @@ import {
 
 import { WIRE_SURFACE } from "../contract/generated";
 import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
-import type {
-  Transport as ReplayTransport,
-  Runs,
-} from "../../../../docs/spec/mutations/replay.yaml";
+import type { Transport as ReplayTransport } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Members } from "../../../../docs/spec/runtime/meta.yaml";
 
 /** {@link TransportLaw}, {@link ReplayTransport} */
@@ -24,8 +21,10 @@ export class Transport {
   static readonly READS = WIRE_SURFACE.read.module;
   /** {@link TransportLaw} */
   static readonly READ = WIRE_SURFACE.read.argument;
-  /** {@link Runs} */
-  static readonly RUN = WIRE_SURFACE.run;
+  /** {@link ReplayTransport} */
+  static readonly WRITES = "_embedded/write";
+  /** {@link ReplayTransport} */
+  static readonly WRITE = "embeddedWrite";
   /** {@link Rekeyed} */
   static readonly REKEY = "embeddedRekey";
 
@@ -54,10 +53,6 @@ export class Transport {
   get module(): string {
     const at = this.name.indexOf(":");
     return at < 0 ? this.name : this.name.slice(0, at);
-  }
-
-  get run(): FunctionReference<"mutation"> {
-    return makeFunctionReference<"mutation">(`${Transport.MODULE}/${this.module}:${Transport.RUN}`);
   }
 
   get target(): string {

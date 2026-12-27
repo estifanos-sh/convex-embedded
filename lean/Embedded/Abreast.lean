@@ -1,6 +1,6 @@
 /-!
 docs/spec/sync/pages.yaml, Abreast, Brought, Restated. A device behind a held text caught up by a
-chunk read asked after its page, under that page's capability, which answers only while nothing
+chunk read asked after its page, which answers only while nothing
 folded since: beside a writer it never does (`read_starves`). This model is the rule that replaced
 the read. A page's own run brings each text's chunks with its rows, from its one snapshot, and nothing is asked
 after a page.
@@ -1302,10 +1302,10 @@ theorem both_answers :
       merged.answer (handed.names 1) true]).map (·.pending) = some [] := by
   decide
 
-/-- Refused, the read asked after a page under its capability: it answers only while nothing
+/-- Refused, the read asked after a page: it answers only while nothing
 folded since that page. -/
-def read (capability : Nat) (h : Head) : Option Value :=
-  if h.ver.counter = capability then some (keys h.laid) else none
+def read (counter : Nat) (h : Head) : Option Value :=
+  if h.ver.counter = counter then some (keys h.laid) else none
 
 /-- Beside a writer whose fold lands between each page and its read, no read answers, however many
 are asked (`in_step` asks none). -/

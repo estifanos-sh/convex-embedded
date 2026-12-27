@@ -193,8 +193,6 @@ pub struct Driver {
     stepped: RefCell<Stepped>,
     names: Guarded<Names>,
     kept: Guarded<crate::keyspace::kept::Kept>,
-    /// docs/spec/sync/push.yaml, Latest
-    pub(crate) latest: crate::keyspace::latest::Latest,
     /// docs/spec/storage/outbox.md, Base
     recorded: Guarded<crate::keyspace::recorded::Recorded>,
     /// docs/spec/search/vector.yaml, Resident
@@ -208,9 +206,6 @@ pub struct Driver {
     pub outbox: Arc<Guarded<Outbox>>,
     #[cfg(feature = "counters")]
     unsynced: AtomicBool,
-    /// docs/spec/sync/pages.yaml, Untaken
-    #[cfg(feature = "counters")]
-    untake: AtomicBool,
     /// docs/spec/storage/durability.md, Asked
     begun: AtomicU64,
     /// docs/spec/storage/durability.md, Asked
@@ -295,13 +290,6 @@ impl lsm::Journal for Journal {
     }
 }
 
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::large_enum_variant,
-        reason = "a driver holds one Open, Begun for the length of every transaction"
-    )
-)]
 pub enum Open {
     Idle {
         frames: Vec<Frame>,
@@ -313,7 +301,6 @@ pub enum Open {
         frames: Vec<Frame>,
         creation_time: f64,
         commit_seq: i64,
-        queued: i64,
     },
 }
 
@@ -321,7 +308,6 @@ type Begun<'a> = (
     &'a mut lsm::Transaction,
     &'a mut crate::keyspace::vector::Unstaged,
     &'a mut Vec<Frame>,
-    &'a mut i64,
 );
 
 impl Open {
@@ -336,9 +322,8 @@ impl Open {
                 txn,
                 chunks,
                 frames,
-                queued,
                 ..
-            } => Some((txn, chunks, frames, queued)),
+            } => Some((txn, chunks, frames)),
             Self::Idle { .. } => None,
         }
     }
@@ -371,7 +356,6 @@ pub(crate) struct Savepoint {
     joined: usize,
     names: crate::keyspace::names::Mark,
     kept: crate::keyspace::kept::Mark,
-    queued: i64,
 }
 
 impl Driver {
@@ -576,7 +560,6 @@ impl Driver {
             stepped: RefCell::new(Stepped::Idle),
             names: Guarded::new(Names::default()),
             kept: Guarded::new(crate::keyspace::kept::Kept::default()),
-            latest: crate::keyspace::latest::Latest::default(),
             recorded: Guarded::default(),
             vectors: Guarded::default(),
             spare: Guarded::new(Spare::default()),
@@ -587,8 +570,6 @@ impl Driver {
             outbox,
             #[cfg(feature = "counters")]
             unsynced: AtomicBool::new(false),
-            #[cfg(feature = "counters")]
-            untake: AtomicBool::new(false),
             begun: AtomicU64::new(0),
             fences: AtomicU64::new(0),
         })
@@ -607,17 +588,6 @@ impl Driver {
     #[cfg(feature = "counters")]
     pub(crate) fn steps(&self) -> u64 {
         self.engine.steps()
-    }
-
-    /// docs/spec/storage/lsm.yaml, Versioned, Transacted
-    pub(crate) fn version(&self) -> Result<Option<u64>, StorageError> {
-        if matches!(*self.open.lock(), Open::Begun { .. }) {
-            return Ok(None);
-        }
-        self.engine
-            .version()
-            .map(Some)
-            .map_err(|error| self.failed(error))
     }
 
     /// docs/spec/storage/lsm.yaml, Versioned
@@ -751,18 +721,6 @@ impl Driver {
             (step.work as u64).div_ceil(FRAME) + reserved,
             step.remaining.div_ceil(FRAME),
         ))
-    }
-
-    /// docs/spec/sync/pages.yaml, Untaken
-    #[cfg(feature = "counters")]
-    pub(crate) fn untake(&self) {
-        self.untake.store(true, Ordering::Release);
-    }
-
-    /// docs/spec/sync/pages.yaml, Untaken
-    #[cfg(feature = "counters")]
-    pub(crate) fn untaken(&self) -> bool {
-        self.untake.swap(false, Ordering::AcqRel)
     }
 
     pub fn synchronous(&self, full: bool) {
@@ -1098,23 +1056,14 @@ impl Driver {
         }
     }
 
-    pub(crate) fn queued_note(&self, value: i64) {
-        if let Open::Begun { queued, .. } = &mut *self.open.lock()
-            && value > *queued
-        {
-            *queued = value;
-        }
-    }
-
-    pub(crate) fn pending(&self) -> (f64, i64, i64) {
+    pub(crate) fn pending(&self) -> (f64, i64) {
         match &*self.open.lock() {
             Open::Begun {
                 creation_time,
                 commit_seq,
-                queued,
                 ..
-            } => (*creation_time, *commit_seq, *queued),
-            Open::Idle { .. } => (0.0, 0, 0),
+            } => (*creation_time, *commit_seq),
+            Open::Idle { .. } => (0.0, 0),
         }
     }
 
@@ -1136,7 +1085,6 @@ impl Driver {
             frames: std::mem::take(frames),
             creation_time: 0.0,
             commit_seq: 0,
-            queued: 0,
         };
         self.kept.lock().begin();
         if setup {
@@ -1231,7 +1179,7 @@ impl Driver {
     pub(crate) fn savepoint(&self) -> Result<Savepoint, StorageError> {
         self.live()?;
         let mut open = self.open.lock();
-        let Some((txn, chunks, frames, queued)) = open.begun() else {
+        let Some((txn, chunks, frames)) = open.begun() else {
             return Err(unopened());
         };
         chunks.stage(txn);
@@ -1241,14 +1189,13 @@ impl Driver {
             joined: frames.last().map_or_default(Frame::joined),
             names: self.names.lock().mark(),
             kept: self.kept.lock().mark(),
-            queued: *queued,
         })
     }
 
     pub(crate) fn rollback_to(&self, savepoint: &Savepoint) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
-        let Some((txn, chunks, frames, queued)) = open.begun() else {
+        let Some((txn, chunks, frames)) = open.begun() else {
             return Err(unopened());
         };
         chunks.clear();
@@ -1259,7 +1206,6 @@ impl Driver {
         {
             last.unjoin(savepoint.joined);
         }
-        *queued = savepoint.queued;
         self.names.lock().rollback_to(&savepoint.names);
         self.kept.lock().rollback_to(&savepoint.kept);
         Ok(())

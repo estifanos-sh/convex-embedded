@@ -24,9 +24,9 @@ Atomicity:
 
 Counter:
   rule: >-
-    The hosted writer's counter and clock are its admission row's, moved in the mutation's
-    transaction only when it places a record: one that changes nothing, is refused or rolls back
-    spends none.
+    The hosted writer's counter, and its index in the field's dictionary, are on the field's
+    control row, moved in the mutation's transaction only when it places a record: one that changes
+    nothing, is refused or rolls back spends none.
   from: [Atomicity, fields/ids.Counter]
 
 Concurrency:

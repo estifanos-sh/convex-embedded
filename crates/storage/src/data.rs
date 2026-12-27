@@ -272,11 +272,6 @@ impl Data {
         Ok((out.finish(), size))
     }
 
-    pub(crate) fn fits(&self, document: &[u8]) -> Result<(), StorageError> {
-        let mut fields = Entries::new(document).map_err(unbatched)?;
-        self.cols(&mut fields, &mut Vec::new()).map_err(unbatched)
-    }
-
     /// docs/spec/storage/layout.md, Documents
     pub(crate) fn keyed(&self, document: &[u8], creation_time: f64) -> Result<Doc, StorageError> {
         let mut keys = Vec::new();

@@ -42,7 +42,7 @@ impl Core {
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn connected(&self) -> bool {
-        self.watches.online()
+        self.replication.online()
     }
 
     /// docs/spec/runtime/kernel.yaml, Freed

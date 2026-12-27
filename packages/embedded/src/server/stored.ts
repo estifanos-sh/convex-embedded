@@ -1,7 +1,8 @@
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
-import type { GenericId } from "convex/values";
+import { type GenericId, type Infer, v } from "convex/values";
 
-import type { Claim, Filed } from "./batch";
+import { carriedValidator } from "../component/carried";
+import { frameValidator } from "../component/viewed";
 import { Frames } from "./frames";
 import { base64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
@@ -10,6 +11,20 @@ import { hostedError } from "../lib/error";
 import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
+
+/** docs/spec/files/storage.yaml, Replayed */
+export const claimValidator = () =>
+  v.object({ ordinal: v.number(), storageId: v.string(), sha256: v.string(), size: v.number() });
+export type Claim = Infer<ReturnType<typeof claimValidator>>;
+
+/** {@link Replayed} */
+export const filedValidator = () =>
+  v.object({
+    ordinal: v.number(),
+    frame: frameValidator(),
+    file: v.union(carriedValidator(), v.null(), v.object({ claimed: v.string() })),
+  });
+export type Filed = Infer<ReturnType<typeof filedValidator>>;
 
 /** {@link Replayed} */
 export class Stored {

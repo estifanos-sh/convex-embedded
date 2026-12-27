@@ -34,46 +34,6 @@ impl Wire for Answered<'_> {
     }
 }
 
-pub(crate) struct Cursor {
-    pub(crate) ts: i64,
-    pub(crate) seq: f64,
-}
-impl Wire for Cursor {
-    fn wire(self) -> Value {
-        Object::default()
-            .field("ts", self.ts)
-            .field("seq", self.seq)
-            .finish()
-    }
-}
-
-pub(crate) struct TailFollow<'a> {
-    pub(crate) table: &'a str,
-    pub(crate) row_id: &'a str,
-    pub(crate) name: &'a str,
-    pub(crate) field: &'a str,
-    pub(crate) cap: Option<&'a str>,
-    pub(crate) up_to: Option<i64>,
-    pub(crate) cursor: Option<Cursor>,
-    pub(crate) own: Option<&'a str>,
-    pub(crate) bound: Option<i64>,
-}
-impl Wire for TailFollow<'_> {
-    fn wire(self) -> Value {
-        Object::default()
-            .field("table", self.table)
-            .field("rowId", self.row_id)
-            .field("name", self.name)
-            .field("field", self.field)
-            .optional("cap", self.cap)
-            .optional("upTo", self.up_to)
-            .field("cursor", self.cursor)
-            .optional("own", self.own)
-            .optional("bound", self.bound)
-            .finish()
-    }
-}
-
 pub(crate) enum PullRequest<'a> {
     Identity {
         contract_ids: Vec<&'a str>,
@@ -82,9 +42,6 @@ pub(crate) enum PullRequest<'a> {
     Contract,
     Lookup {
         rows: Vec<Row<'a>>,
-    },
-    Tail {
-        follows: Vec<TailFollow<'a>>,
     },
     Status {
         writer: &'a str,
@@ -103,49 +60,32 @@ pub(crate) enum PullRequest<'a> {
     },
 }
 impl PullRequest<'_> {
-    /// The mutation's arguments, the envelope as their `request`.
     pub(crate) fn args(self) -> ConvexArgs {
         match self {
             Self::Identity {
                 contract_ids,
                 answered,
             } => Object::default()
-                .text("kind", "identity")
                 .field("contractIds", contract_ids)
                 .optional("answered", answered)
-                .request(),
-            Self::Contract => Object::default().text("kind", "contract").request(),
-            Self::Lookup { rows } => Object::default()
-                .text("kind", "lookup")
-                .field("rows", rows)
-                .request(),
-            Self::Tail { follows } => Object::default()
-                .text("kind", "tail")
-                .field("follows", follows)
-                .request(),
+                .arguments(),
+            Self::Contract => Object::default().arguments(),
+            Self::Lookup { rows } => Object::default().field("rows", rows).arguments(),
             Self::Status {
                 writer,
                 field,
                 record,
             } => Object::default()
-                .text("kind", "status")
                 .field("writer", writer)
                 .field("field", field)
                 .optional("record", record)
-                .request(),
-            Self::Markers { member } => Object::default()
-                .text("kind", "markers")
-                .field("member", member)
-                .request(),
-            Self::Directory { after } => Object::default()
-                .text("kind", "directory")
-                .optional("after", after)
-                .request(),
+                .arguments(),
+            Self::Markers { member } => Object::default().field("member", member).arguments(),
+            Self::Directory { after } => Object::default().optional("after", after).arguments(),
             Self::Homes { root, keys } => Object::default()
-                .text("kind", "homes")
                 .field("root", root)
                 .field("keys", keys)
-                .request(),
+                .arguments(),
         }
     }
 }
@@ -174,27 +114,6 @@ impl Wire for Barred {
     }
 }
 
-pub(crate) struct Seeded<'a> {
-    pub(crate) table: &'a str,
-    pub(crate) row_id: &'a str,
-    pub(crate) field: &'a str,
-    pub(crate) digest: &'a str,
-    pub(crate) cap: Option<&'a str>,
-    pub(crate) up_to: Option<i64>,
-}
-impl Wire for Seeded<'_> {
-    fn wire(self) -> Value {
-        Object::default()
-            .field("table", self.table)
-            .field("rowId", self.row_id)
-            .field("field", self.field)
-            .field("digest", self.digest)
-            .optional("cap", self.cap)
-            .optional("upTo", self.up_to)
-            .finish()
-    }
-}
-
 pub(crate) enum PushRequest<'a> {
     Upload {
         replica_id: &'a str,
@@ -213,11 +132,6 @@ pub(crate) enum PushRequest<'a> {
         storage_id: &'a str,
         contract: &'a str,
         epoch: Option<&'a str>,
-    },
-    Open {
-        contract: &'a str,
-        epoch: Option<&'a str>,
-        fields: Vec<Seeded<'a>>,
     },
     Reset {
         contract: &'a str,
@@ -291,16 +205,6 @@ impl PushRequest<'_> {
                 .field("storageId", storage_id)
                 .field("contract", contract)
                 .field("epoch", epoch)
-                .request(),
-            Self::Open {
-                contract,
-                epoch,
-                fields,
-            } => Object::default()
-                .text("kind", "open")
-                .field("contract", contract)
-                .field("epoch", epoch)
-                .field("fields", fields)
                 .request(),
             Self::Reset { contract } => Object::default()
                 .text("kind", "reset")
@@ -394,38 +298,5 @@ impl UploadAnswer {
             return Ok(Self::Unbound);
         }
         Err(RemoteError::protocol("upload answer is none of its shapes"))
-    }
-}
-
-pub(crate) struct Grant {
-    pub(crate) field: String,
-    pub(crate) cap: String,
-    pub(crate) up_to: i64,
-}
-impl Grant {
-    pub(crate) fn decode(bytes: &[u8]) -> RemoteResult<Self> {
-        let fields = Spans::open(bytes, "grant")?;
-        fields.only(&["field", "cap", "upTo"])?;
-        Ok(Self {
-            field: fields.string("field")?,
-            cap: fields.string("cap")?,
-            up_to: fields.integer("upTo")?,
-        })
-    }
-}
-
-pub(crate) struct OpenAnswer {
-    pub(crate) fields: Vec<Grant>,
-}
-impl OpenAnswer {
-    pub(crate) fn decode(bytes: &[u8]) -> RemoteResult<Self> {
-        let fields = Spans::open(bytes, "open answer")?;
-        fields.only(&["fields"])?;
-        Ok(Self {
-            fields: fields
-                .array("fields")?
-                .map(Grant::decode)
-                .collect::<RemoteResult<_>>()?,
-        })
     }
 }

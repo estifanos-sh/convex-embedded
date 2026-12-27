@@ -127,15 +127,6 @@ Unbound:
       principles.Events,
     ]
 
-Based:
-  rule: >-
-    Each field row a record writes, and each held field's entry that names an argument, carries the
-    capability and bound `{cap, upTo}` its device holds of the field. A record is refused for them
-    only where a row or entry hands its argument the field's value (fields/log.yaml, Entrusted):
-    elsewhere the deployment reads them where a row's standing depends on them (fields/log.yaml,
-    Prepared) and to answer a head write's rows.
-  from: [Verdict, fields/disclosure.Capability, fields/log.Entrusted, principles.Authorization]
-
 Counter:
   rule: >-
     Records are admitted in the replica's counter order across fields, next `readyThrough + 1`; a
@@ -191,8 +182,7 @@ Resend:
     judged it (outcome, the commit timestamp it settled at (sync/push.yaml, Lost), inserted rows,
     scheduled functions, upload URLs, revisions, a refusal's
     error, each field its record left bare with the index the judge gave its pusher:
-    sync/reclaim.yaml, Resent, the digest its transaction left each collaborative field of each
-    row it inserted: fields/feeds.yaml, Birth), and nothing its handler does on the resend commits: the push's one
+    sync/reclaim.yaml, Resent), and nothing its handler does on the resend commits: the push's one
     crossing finds the counter filed and throws its receipt's answer, which rolls back the handler's
     nested call (sync/push.yaml, Refused); one whose receipt holds another seed,
     another record, is answered `taken` (sync/reclaim.yaml, Taken), and one at or below the

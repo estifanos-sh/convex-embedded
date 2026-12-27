@@ -1,9 +1,9 @@
 //! docs/spec/sync/keys.yaml, Borne
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Bound;
 
 use storage::StorageError;
+use storage::push::Image;
 
 use super::keys::{Keys, unfiled_row};
 
@@ -33,32 +33,34 @@ impl Queue {
         store: &storage::Step<'_>,
         (audience, owes): (Tabled<'_>, Tabled<'_>),
     ) -> Result<(), StorageError> {
-        let envelope = store.remote().envelope();
-        let version = envelope.version()?;
-        if version.is_some() && version == self.caught {
+        let writes = store.writes();
+        let version = writes.version()?;
+        if Some(version) == self.caught {
             return Ok(());
         }
         // docs/spec/storage/outbox.md, Reconcile
-        let last = envelope.last()?.map(|(seq, _)| seq);
+        let last = writes.last()?.map(storage::CommitSeq::cast_signed);
         if self.read.zip(last).is_some_and(|(read, last)| last < read) {
             *self = Self::default();
         }
         let mut previous = self.read;
-        while last > previous
-            && let Some(borne) =
-                envelope.borne(previous.map_or(Bound::Unbounded, Bound::Excluded))?
-        {
-            let seq = borne.seq;
-            let deleted: Vec<Carrier> = borne
-                .deleted
+        while let Some((found, record)) = writes.after(previous.map(i64::cast_unsigned))? {
+            let seq = found.cast_signed();
+            let push = record.push;
+            let deleted: Vec<Carrier> = push
+                .after_images
                 .into_iter()
+                .filter_map(|image| match image {
+                    Image::Deleted { table, row_id } => Some((table, row_id)),
+                    Image::Value { .. } => None,
+                })
                 .filter(|(table, _)| owes(table))
                 .collect();
             if !deleted.is_empty() {
                 self.deleted.insert(seq, deleted);
             }
             // docs/spec/sync/keys.yaml, Borne
-            let inserts: Vec<Carrier> = borne
+            let inserts: Vec<Carrier> = push
                 .inserts
                 .into_iter()
                 .filter(|insert| owes(&insert.table))
@@ -79,8 +81,7 @@ impl Queue {
             previous = Some(seq);
         }
         self.read = previous;
-        // docs/spec/mutations/online.yaml, Barrier
-        self.caught = version.filter(|_| last <= previous);
+        self.caught = Some(version);
         Ok(())
     }
 
@@ -115,12 +116,7 @@ impl Queue {
         let Some(seq) = self.deleted.keys().next() else {
             return Ok(None);
         };
-        Ok(store
-            .remote()
-            .envelope()
-            .borne(Bound::Included(*seq))?
-            .filter(|borne| borne.seq == *seq)
-            .map(|borne| borne.counter))
+        counter(store, *seq)
     }
 
     /// docs/spec/sync/keys.yaml, Borne
@@ -154,12 +150,7 @@ impl Queue {
             if !unrooted {
                 continue;
             }
-            found = store
-                .remote()
-                .envelope()
-                .borne(Bound::Included(*seq))?
-                .filter(|borne| borne.seq == *seq)
-                .map(|borne| borne.counter);
+            found = counter(store, *seq)?;
             if found.is_some() {
                 break;
             }
@@ -170,6 +161,16 @@ impl Queue {
         }
         Ok(found)
     }
+}
+
+/// docs/spec/sync/keys.yaml, Borne
+fn counter(store: &storage::Step<'_>, seq: i64) -> Result<Option<u64>, StorageError> {
+    let seq = seq.cast_unsigned();
+    Ok(store
+        .writes()
+        .after(seq.checked_sub(1))?
+        .filter(|(found, _)| *found == seq)
+        .map(|(_, record)| record.push.counter))
 }
 
 /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/keys.yaml, Borne

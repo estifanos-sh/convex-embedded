@@ -2361,7 +2361,7 @@ fn deleted(store: &storage::Step<'_>, table: &str, id: &str) -> Result<bool, Sto
     };
     let filing = store.id().resolve(table, row)?;
     Ok(store.doc().image(table, filing.id())?.is_none()
-        && store.remote().doc().base(table, filing.id())?.is_some())
+        && store.writes().base(table, filing.id())?.is_some())
 }
 
 /// docs/spec/sync/keys.yaml, Deleted
@@ -2371,7 +2371,7 @@ fn gone(store: &storage::Step<'_>, table: &str, id: &str) -> Result<bool, Storag
     };
     let filing = store.id().resolve(table, row)?;
     Ok(store.doc().image(table, filing.id())?.is_none()
-        && store.remote().doc().base(table, filing.id())?.is_none())
+        && store.writes().base(table, filing.id())?.is_none())
 }
 
 /// docs/spec/sync/keys.yaml, Anchored

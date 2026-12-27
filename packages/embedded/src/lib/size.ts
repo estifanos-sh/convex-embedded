@@ -68,6 +68,14 @@ export class DocumentSize {
   }
 
   /** {@link Measured} */
+  static entry(this: void, key: string, value: unknown): number {
+    if (value === undefined) return 0;
+    const size = new DocumentSize();
+    size.key(key);
+    return size.bytes + DocumentSize.value(value);
+  }
+
+  /** {@link Measured} */
   static value(value: unknown): number {
     const size = new DocumentSize();
     const stack: unknown[] = [value];

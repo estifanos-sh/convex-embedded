@@ -203,6 +203,10 @@ export class EmbeddedClient implements QuerySource {
   private installed: { source: AuthSource | undefined; account: boolean } | undefined;
   /** {@link Signed} */
   private reporting: AuthSource | undefined;
+  /** {@link Admitted} */
+  private switched = false;
+  /** {@link Admitted} */
+  private account: string | undefined;
   /** {@link Signed} */
   private installing: Promise<void> = Promise.resolve();
   private readonly state = new Signal<EmbeddedConnectionState>(
@@ -988,13 +992,22 @@ export class EmbeddedClient implements QuerySource {
     fetchToken: AuthTokenFetcher | undefined,
     change: ((authenticated: boolean) => void) | undefined,
   ): void {
+    this.switched ||= this.installed !== undefined;
     const source: AuthSource | undefined =
       fetchToken === undefined
         ? undefined
         : {
+            sourced: () => (this.switched ? "again" : "opening"),
             token: async (forceRefreshToken) => (await fetchToken({ forceRefreshToken })) ?? null,
             take: (token) => {
-              if (this.installed?.source === source) this.held = token ?? undefined;
+              if (this.installed?.source !== source) return;
+              this.held = token ?? undefined;
+              const { iss, sub } = (token === null ? undefined : Claims.decode(token)) ?? {};
+              const account =
+                typeof iss === "string" && typeof sub === "string" ? `${iss} ${sub}` : undefined;
+              if (account === undefined) return;
+              this.switched ||= this.account !== undefined && this.account !== account;
+              this.account = account;
             },
             change: (reported) => {
               if (reported.kind === "account") {

@@ -48,22 +48,22 @@ Rules:
 | Files                                                                                     | Rules                                                                                                      |
 | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `cut.ts`                                                                                  | `docs/spec/fields/log.yaml`, `docs/spec/fields/conflicts.yaml`                                            |
-| `replicas.ts`, `claim.ts`, `answers.ts`                                                   | `docs/spec/mutations/admission.yaml`                                                                      |
-| `capabilities.ts`, `secret.ts`                                                            | `docs/spec/fields/disclosure.yaml`, `docs/spec/fields/feeds.yaml`                                         |
+| `replicas.ts`, `answers.ts`                                                               | `docs/spec/mutations/admission.yaml`                                                                      |
+| `secret.ts`                                                                               | `docs/spec/sync/pages.yaml`, `docs/spec/sync/drift.yaml`                                                 |
 | `lineage.ts`, `ancestry.ts`                                                               | `docs/spec/fields/lineage.yaml`, `docs/spec/sync/reclaim.yaml`                                            |
 
 ### Deployment: `packages/embedded/src/component/` and `packages/embedded/src/server/`
 
-- `server/page.ts`, `pull.ts`, `query.ts`, `queried.ts`, `range.ts`, `position.ts`, `hosted.ts`:
+- `server/read.ts`, `reader.ts`, `scan.ts`, `files.ts`, `abreast.ts`, `pull.ts`, `query.ts`, `range.ts`, `position.ts`, `hosted.ts`:
   `docs/spec/queries/pagination.yaml`, `docs/spec/sync/pages.yaml`, `docs/spec/fields/disclosure.yaml`.
 - `server/settle.ts`, `component/fields.ts`: `docs/spec/fields/log.yaml`, `docs/spec/fields/sequencer.yaml`.
-- `server/push.ts`, `batch.ts`, `mutation.ts`, `replays.ts`, `run.ts`, `bases.ts`, `capture.ts`, `inserts.ts`,
-  `ledger.ts` and `component/protocol.ts`: `docs/spec/mutations/replay.yaml`, `docs/spec/mutations/nested.yaml` (Seated), `docs/spec/mutations/admission.yaml`,
+- `server/replay.ts`, `batch.ts`, `write.ts`, `writer.ts`, `component/writes.ts`, `component/push.ts`,
+  `component/fieldwrite.ts`, `component/inquiry.ts`, `inserts.ts` and `component/protocol.ts`: `docs/spec/mutations/replay.yaml`, `docs/spec/mutations/nested.yaml` (Seated), `docs/spec/mutations/admission.yaml`,
   `docs/spec/fields/base.yaml`.
 - `server/writes.ts`, `reads.ts`, `kinds.ts`: `docs/spec/fields/log.yaml`, `docs/spec/fields/hosted.yaml`, `docs/spec/fields/disclosure.yaml`.
 - `server/revision.ts`, `revisions.ts`, `restored.ts`, `component/rev.ts`, `revision.ts`:
   `docs/spec/mutations/revisions.yaml`.
-- `server/lineage.ts`, `allocation.ts`, `component/replicas.ts`:
+- `server/lineage.ts`, `component/replicas.ts`:
   `docs/spec/fields/lineage.yaml`, `docs/spec/storage/ids.md`, `docs/spec/fields/ids.yaml` (owners),
   `docs/spec/runtime/limits/documents.yaml` (table numbers).
 - `server/expression.ts`: `docs/engineering/shape.yaml` (Filter).
@@ -103,7 +103,7 @@ Rules:
 - `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `docs/spec/files/reads.yaml`, `docs/spec/files/storage.yaml`.
 - `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `port.ts`: `docs/spec/sync/contracts.yaml` (storage contract).
 - `bundler/generated.ts`: `docs/spec/sync/pages.yaml` (Transport) and `docs/spec/mutations/replay.yaml` (Transport, Manifest: the generated `_embedded/` and
-  `_embedded/transport/`, `server/transport.ts`, `server/transports.ts`, `server/module.ts`); `bundler/plugin.ts`,
+  `_embedded/transport/`, `server/transport.ts`, `server/transports.ts`, `server/module.ts`, `server/mounted.ts`, `server/queries.ts`); `bundler/plugin.ts`,
   `unplugin.ts`, `metro.ts`: `docs/engineering/size.yaml`, `docs/spec/runtime/shell.yaml`.
 
 ### Engine ports: `crates/sequence/` and `packages/embedded/src/sequence/`
@@ -123,13 +123,13 @@ Rules:
 - `crates/storage/src/store/search.rs`, `store/gate.rs`: `docs/spec/search/` (ranking, consistency, cost, text). `store/documents.rs`:
   `docs/spec/mutations/commit/timestamps.yaml`. `store/replica.rs`: `docs/spec/sync/reclaim.yaml`, `docs/spec/fields/ids.yaml`
   (Root). `store/revision.rs`:
-  `docs/spec/mutations/revisions.yaml`. `store/remote.rs`, `store/result.rs`: `docs/spec/sync/pages.yaml`, `docs/spec/queries/pagination.yaml`, `docs/spec/sync/push.yaml`. `store/dirty.rs`, `store/id.rs`:
+  `docs/spec/mutations/revisions.yaml`. `store/remote.rs`, `store/pages.rs`: `docs/spec/sync/pages.yaml`, `docs/spec/queries/pagination.yaml`, `docs/spec/sync/push.yaml`. `store/dirty.rs`, `store/id.rs`:
   `docs/spec/storage/ids.md`, `docs/spec/fields/lineage.yaml`. `store/file.rs`, `store/upload.rs`, `store/content.rs`,
   `crates/storage/src/arena.rs`, `chunks.rs`: `docs/spec/files/storage.yaml`. `store/records.rs`, `keyspace/`:
   `docs/spec/storage/layout.md`. `crates/storage/src/outbox`: `docs/spec/storage/outbox.md`. `store/core.rs` (`job`): `docs/spec/storage/end.md` (Panic).
 - `crates/storage/src/query/`: `docs/engineering/shape.yaml` (Filter), `docs/spec/search/rank.yaml`.
-- `crates/remote/src/driver/dispatch.rs`, `settle.rs`, `backlog.rs` and `crates/remote/src/push.rs`: `docs/spec/sync/push.yaml`,
-  `docs/spec/mutations/admission.yaml`, `docs/spec/sync/reclaim.yaml`. `rows.rs`, `scope.rs`, `subscription.rs` and `crates/remote/src/page.rs`:
+- `crates/remote/src/driver/dispatch.rs`, `settle.rs`, and `crates/remote/src/push.rs`: `docs/spec/sync/push.yaml`,
+  `docs/spec/mutations/admission.yaml`, `docs/spec/sync/reclaim.yaml`. `reads.rs` and `crates/remote/src/reads/`:
   `docs/spec/sync/pages.yaml`. `uploads.rs`, `downloads.rs`, `crates/remote/src/upload.rs`:
   `docs/spec/files/upload.yaml`, `docs/spec/files/hosted.yaml`. `session.rs`, `crates/remote/src/store.rs`: `docs/spec/sync/auth/` (sessions, the partition fence in `remote/src/store.rs`; `claims.rs`, the provider that holds the session),
   `docs/spec/sync/frames.yaml`.
@@ -138,9 +138,7 @@ Rules:
   `handlers/`: `session.rs` (the port's operations), `query.rs`, `cursor.rs` and `tracker.rs`:
   `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml`, `docs/spec/search/rank.yaml`, `docs/spec/storage/reads.md`; `meter.rs`, `nest.rs`:
   `docs/spec/runtime/limits/`, `docs/spec/runtime/meta.yaml`; `ids.rs`: `docs/spec/storage/ids.md`. `crates/kernel/src/calls.rs`, `schedule.rs`,
-  `watches.rs`: `docs/spec/sync/auth/partitions.yaml` (the partition fence), `docs/spec/mutations/online.yaml`, `docs/spec/mutations/scheduler.yaml`. `watches/` (`hosted.rs`,
-  `scope.rs`, `retained.rs`: a watch's hosted subscription, the scope, the retained result read
-  back): `docs/spec/queries/watches.yaml`. `fan.rs`, `edits.rs` and `outbox.rs` (the subscribers a watch is shared
+  `watches.rs`: `docs/spec/sync/auth/partitions.yaml` (the partition fence), `docs/spec/mutations/online.yaml`, `docs/spec/mutations/scheduler.yaml`. `watches.rs` and `watches/`: `docs/spec/queries/watches.yaml`. `fan.rs`, `edits.rs` and `outbox.rs` (the subscribers a watch is shared
   among, the edits its publications carry, their order before settlements): `docs/spec/queries/watches.yaml` (Fan,
   Publish). `hosted.rs` (the deployment's actions on the session): `docs/spec/sync/hosted.yaml`.
 

@@ -43,12 +43,6 @@ export const heldFields = () => ({
   placed: v.optional(v.bytes()),
 });
 
-/** {@link Inline} */
-export const inlineFields = () => ({
-  lineage: v.optional(v.string()),
-  refs: v.optional(v.bytes()),
-});
-
 /** {@link Versioned}; docs/spec/fields/lineage.yaml, Given, Planted */
 export const embeddedValidator = () =>
   v.object({

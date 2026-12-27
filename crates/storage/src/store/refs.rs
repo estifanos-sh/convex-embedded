@@ -183,7 +183,7 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/ids.md, Unnamed
-    fn refs_unnamed(
+    pub(super) fn refs_unnamed(
         &self,
         (holder, row): (&str, &str),
         unnamed: &[(String, String)],
@@ -286,7 +286,7 @@ impl Txn<'_> {
                 document_id: id.clone(),
             }),
         );
-        self.rows_write(&mut batch, CommitSource::Remote).map(drop)
+        self.rows_write(&mut batch).map(drop)
     }
 
     /// docs/spec/storage/ids.md, Unnamed
@@ -318,15 +318,6 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.refs_take(&identity, table, id))
-    }
-
-    pub(super) fn refs_drop(&self, table: &str, id: &str) -> Result<(), StorageError> {
-        if Minted::decode(id).is_none_or(|minted| minted.table != table)
-            || self.id_content(table, id)?.is_some()
-        {
-            return Ok(());
-        }
-        self.refs_take(table, id).map(drop)
     }
 
     /// docs/spec/storage/ids.md, Files
@@ -436,19 +427,16 @@ impl Txn<'_> {
         if !rename(runtime, &mut fields)? {
             return Ok(false);
         }
-        self.rows_write(
-            &mut WriteBatch {
-                doc_writes: vec![DocWrite {
-                    table: runtime.def.name.clone(),
-                    id: id.to_owned(),
-                    data: Cow::Owned(fields.encode()),
-                    creation_time: doc.creation_time(),
-                    insert: false,
-                }],
-                ..WriteBatch::default()
-            },
-            CommitSource::Remote,
-        )?;
+        self.rows_write(&mut WriteBatch {
+            doc_writes: vec![DocWrite {
+                table: runtime.def.name.clone(),
+                id: id.to_owned(),
+                data: Cow::Owned(fields.encode()),
+                creation_time: doc.creation_time(),
+                insert: false,
+            }],
+            ..WriteBatch::default()
+        })?;
         Ok(true)
     }
 }

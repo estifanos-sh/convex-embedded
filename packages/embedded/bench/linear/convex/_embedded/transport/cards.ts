@@ -18,5 +18,3 @@ const $transports = new Transports($app, "cards").register([
 ]);
 
 export const { collated, note, one, page, seed, tag, tagged } = $transports;
-
-export const embeddedRun = new Transports($app, "cards").runs();

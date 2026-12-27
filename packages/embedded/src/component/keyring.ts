@@ -641,6 +641,12 @@ export class Keyrings {
     return admitted;
   }
 
+  /** docs/spec/sync/keys.yaml, Told */
+  async names(table: string, row: string, user: string): Promise<boolean> {
+    const head = await this.#newest(table, row);
+    return head !== null && (await this.seats(user, head));
+  }
+
   /** docs/spec/sync/remote.yaml, Keyrings */
   async read(
     { principal, key }: { principal: string; key: string },

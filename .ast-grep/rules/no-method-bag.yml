@@ -26,8 +26,6 @@ ignores:
   - packages/embedded/src/component/server.ts # 1 hit
   - packages/embedded/src/schema/define.ts # 4 hits
   - packages/embedded/src/sequence/chunk/fold.ts # 1 hit
-  - packages/embedded/src/server/recorder.ts # 1 hit
-  - packages/embedded/src/server/run.ts # 1 hit
   - packages/embedded/src/worker/leader.ts # 2 hits
 rule:
   kind: object

@@ -7,7 +7,7 @@ use seal::layout::{Kind, Name};
 use storage::{KeyringAudience, KeyringHeal, KeyringLink, KeyringPin, KeyringPredecessor};
 use value::Digest;
 
-use super::{Debt, Found, Keys, Unopened};
+use super::{Debt, Found, Keys, Owed, Unopened, owing};
 
 impl Keys {
     /// docs/spec/sync/keys.yaml, Deleted
@@ -87,6 +87,32 @@ impl Keys {
             .map(|queued| queued.saturating_add(1))
             .chain(removal)
             .min()
+    }
+
+    /// docs/spec/sync/keys.yaml, Told
+    pub(crate) fn orders(&mut self, owed: &Owed) -> Option<bool> {
+        let name = (owed.table.clone(), owed.row.clone());
+        self.need(&name);
+        // docs/spec/sync/keys.yaml, Preceded
+        if self
+            .audiences
+            .get(&name)
+            .is_some_and(|held| held.ring.split() || held.ring.unsuited().is_some())
+        {
+            return Some(false);
+        }
+        // docs/spec/sync/sealer.yaml, Needed
+        if !self.current(&name) {
+            return None;
+        }
+        match self.signs_removal(&name, &owed.user, true, false) {
+            Err(Unopened::Unloaded) => None,
+            Err(_) => Some(false),
+            Ok(()) => {
+                let own = self.account.as_ref().map(|account| account.root);
+                Some(self.removes(&owing(owed), own))
+            }
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Preceded

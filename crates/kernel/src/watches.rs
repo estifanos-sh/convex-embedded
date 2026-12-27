@@ -1,106 +1,112 @@
-//! docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Publish, Landed
+//! docs/spec/queries/watches.yaml, Publish, Landed, Holds, Stood, Rebuilt, Unreturned
 
-mod heard;
-mod hosted;
 mod intervals;
-mod order;
 mod readers;
 mod records;
-mod retained;
-mod scope;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use binding::{CallRequest, WatchChange, WatchedDoc};
-use remote::{ChangedRow, RemoteTick, TickEvent};
-use storage::{EmbeddedStore, Owed, RowKey, StorageError};
-use value::Value;
+use binding::{CallRequest, CoreAnswer, WatchChange, WatchedDoc};
+use storage::page::{Answer, Body, Landed, Paged, Request};
+use storage::{Changed, CommitSeq, EmbeddedStore, Released};
+use value::{QueryKey, Value};
 
-use crate::broken::{Asked, Broken};
-use crate::handlers::{Done, Ends, Pins, ReadSet, Reads, Split};
+use crate::broken::Broken;
+use crate::handlers::cursor::{Cursor, Place};
+use crate::handlers::meter::Walked;
+use crate::handlers::{Done, Ends, Pins, ReadSet, Reads, Split, device_url, gone};
 use crate::outbox::Outbox;
+use crate::sealer::{Sealer, Unread};
 
-use self::hosted::{Answered, Hosts, Localized, View};
 use self::readers::{Reader, Readers};
-use self::scope::Watch;
 
-pub(crate) use self::hosted::{Lens, Reach, Uploaded};
+/// docs/spec/runtime/kernel.yaml, Watched
+pub(crate) type Watch = Reader;
 
-struct Watched {
-    /// docs/spec/runtime/kernel.yaml, Watched
-    provider: u32,
-    request: Arc<CallRequest>,
-    /// docs/spec/runtime/kernel.yaml, Watched
-    args: Option<Value>,
-    run: u32,
-    reads: ReadSet,
-    view: View,
-    kept: Option<Box<Kept>>,
-    /// docs/spec/queries/pagination.yaml, Halved
-    split: Split,
+/// docs/spec/queries/watches.yaml, Publish
+struct FunctionResult {
+    answer: CoreAnswer,
 }
 
-/// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
-struct Budgets {
-    image: Owed<()>,
-    whole: Owed<()>,
-    settled: Owed<()>,
-    bound: Owed<()>,
-    formed: Owed<()>,
-    landed: Owed<()>,
-}
-
-impl Default for Budgets {
-    fn default() -> Self {
-        Self {
-            image: Owed::Fresh(()),
-            whole: Owed::Fresh(()),
-            settled: Owed::Fresh(()),
-            bound: Owed::Fresh(()),
-            formed: Owed::Fresh(()),
-            landed: Owed::Fresh(()),
-        }
+impl FunctionResult {
+    const fn returned(&self) -> bool {
+        matches!(self.answer, CoreAnswer::Returned { .. })
     }
 }
 
-/// docs/spec/queries/watches.yaml, Kept
-struct Kept {
-    run: u32,
-    bytes: Vec<u8>,
-    value: Option<Value>,
-    reads: Reads,
+/// docs/spec/queries/watches.yaml, Publish
+enum State {
+    /// docs/spec/queries/watches.yaml, Online
+    Unanswered,
+    /// docs/spec/queries/watches.yaml, Online
+    Local { result: Arc<FunctionResult> },
+    /// docs/spec/queries/watches.yaml, Holds, Stood
+    Landed {
+        copy: Arc<Answer>,
+        basis: Basis,
+        run: Option<Run>,
+        /// docs/spec/queries/watches.yaml, Holds, Late
+        ahead: bool,
+    },
+    /// docs/spec/queries/watches.yaml, Late
+    Late { copy: Arc<Answer> },
+    /// docs/spec/files/reads.yaml, Uninstalled
+    Uninstalled {
+        copy: Arc<Answer>,
+        /// docs/spec/queries/watches.yaml, Holds
+        ahead: bool,
+    },
 }
 
-pub(crate) struct Watches {
-    store: Arc<EmbeddedStore>,
-    /// docs/spec/runtime/kernel.yaml, Watched
-    version: u64,
-    /// docs/spec/runtime/kernel.yaml, Boxed
-    watched: BTreeMap<Watch, Box<Watched>>,
-    readers: Readers,
-    /// docs/spec/runtime/kernel.yaml, Watched
-    ranged: BTreeMap<String, BTreeSet<Watch>>,
-    /// docs/spec/runtime/kernel.yaml, Watched
-    queued: BTreeSet<Watch>,
-    hosts: Hosts,
-    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/fields/sealed.yaml, Served
-    sealing: BTreeSet<String>,
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    runs: u64,
-    #[cfg(feature = "counters")]
-    based: u64,
-    /// docs/spec/queries/watches.yaml, Late
-    late: BTreeSet<Watch>,
-    /// docs/spec/runtime/kernel.yaml, Reopened
-    answered: Answered,
-    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/pagination.yaml, Pin
-    resumed: BTreeMap<Watch, Ends>,
-    budgets: Budgets,
-    #[cfg(feature = "counters")]
-    kept_visits: u64,
-    #[cfg(feature = "counters")]
-    kept_rows: u64,
+/// docs/spec/queries/watches.yaml, Publish
+enum Shown {
+    Run(CoreAnswer),
+    Copy(Arc<Answer>),
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+enum Basis {
+    Unrun,
+    Reads(Arc<Walked>),
+    /// docs/spec/queries/watches.yaml, Unreturned
+    Barred,
+    /// docs/spec/queries/watches.yaml, Landed
+    Awaited,
+}
+
+/// docs/spec/queries/watches.yaml, Stood
+struct Run {
+    result: Arc<FunctionResult>,
+    through: CommitSeq,
+    /// docs/spec/mutations/revisions.yaml, Own
+    own: bool,
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Over {
+    /// docs/spec/queries/watches.yaml, Unreturned
+    Copy,
+    Store,
+}
+
+struct Watched {
+    provider: u32,
+    request: Arc<CallRequest>,
+    args: Option<Value>,
+    /// docs/spec/sync/pages.yaml, Watch
+    query: Option<QueryKey>,
+    read: Arc<Request>,
+    /// docs/spec/sync/pages.yaml, Order
+    after: Option<QueryKey>,
+    /// docs/spec/queries/pagination.yaml, Pin, Provisional
+    end: Option<Box<str>>,
+    run: u32,
+    reads: ReadSet,
+    state: State,
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    held: Option<Arc<Answer>>,
 }
 
 /// docs/spec/runtime/kernel.yaml, Watched
@@ -110,17 +116,290 @@ pub(crate) struct Due {
     pub(crate) request: Arc<CallRequest>,
     pub(crate) args: Option<Value>,
     pub(crate) pins: Pins,
+    pub(crate) over: Over,
 }
 
-/// docs/spec/queries/watches.yaml, Rebuilt
-pub(crate) struct Based {
-    pub(crate) request: Arc<CallRequest>,
-    pub(crate) pins: Pins,
-    pub(crate) rows: crate::handlers::Base,
-    pub(crate) outcome: (Done, Option<Value>, Reads),
+pub(crate) struct Watches {
+    store: Arc<EmbeddedStore>,
+    /// docs/spec/runtime/kernel.yaml, Watched
+    version: u64,
+    watched: BTreeMap<Watch, Box<Watched>>,
+    readers: Readers,
+    /// docs/spec/runtime/kernel.yaml, Watched
+    queued: BTreeMap<Watch, Over>,
+    /// docs/spec/queries/watches.yaml, Stood
+    unreleased: BTreeSet<CommitSeq>,
+    /// docs/spec/queries/watches.yaml, Stood
+    parked: BTreeMap<String, BTreeSet<CommitSeq>>,
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    gated: BTreeSet<u32>,
+    /// docs/spec/queries/watches.yaml, Online
+    online: bool,
+    /// docs/spec/files/reads.yaml, Local
+    directory: Option<Box<str>>,
+    /// docs/spec/files/reads.yaml, Uninstalled
+    fetching: BTreeSet<Watch>,
+}
+
+/// docs/spec/queries/watches.yaml, Stood
+fn ran_shown(
+    run: &mut Option<Run>,
+    result: &Arc<FunctionResult>,
+    through: CommitSeq,
+    own: bool,
+) -> Shown {
+    let ran = run.insert(Run {
+        result: Arc::clone(result),
+        through,
+        own,
+    });
+    Shown::Run(ran.result.answer.clone())
+}
+
+/// docs/spec/queries/pagination.yaml, Pin
+fn localize(entry: &mut Watched, result: Arc<FunctionResult>) -> Shown {
+    entry.end = continued(&result.answer);
+    let answer = result.answer.clone();
+    entry.state = State::Local { result };
+    Shown::Run(answer)
+}
+
+/// docs/spec/queries/watches.yaml, Unreturned, Named; docs/spec/files/reads.yaml, Uninstalled
+fn forbids(copy: &Answer, reads: &Reads) -> bool {
+    matches!(copy.page.body, Body::Failed(_)) || kept_from(copy, reads)
+}
+
+/// docs/spec/queries/watches.yaml, Unreturned, Named
+fn kept_from(copy: &Answer, reads: &Reads) -> bool {
+    let marked = match &copy.page.body {
+        Body::Result { withheld, .. } => withheld.is_some_and(|mark| mark.hides(reads.unmatched)),
+        Body::Failed(_) => false,
+    };
+    reads.unreturned || reads.unreached || reads.unfiled || !reads.misses.is_empty() || marked
+}
+
+/// docs/spec/queries/watches.yaml, Rebuilt; docs/spec/mutations/revisions.yaml, Called, Own
+fn alone(
+    store: &EmbeddedStore,
+    (table, walk): (&str, &str),
+    first: Option<&storage::ColValue>,
+) -> Result<bool, storage::StorageError> {
+    if store
+        .table(table)
+        .is_ok_and(|def| def.placement != storage::TablePlacement::Replicated)
+    {
+        return Ok(true);
+    }
+    let Some(storage::ColValue::Text(first)) = first else {
+        return Ok(false);
+    };
+    // docs/spec/mutations/revisions.yaml, Own, Refused
+    if table == storage::REVISIONS
+        && (first == storage::CALLED
+            || walk.starts_with("by_origin_") && matches!(first.as_str(), "unseen" | "rejected")
+            || walk.starts_with("by_revid")
+                && (first.starts_with("archive:") || first.starts_with("notice:")))
+    {
+        return Ok(true);
+    }
+    let Some(row) = value::RowId::decode(first) else {
+        return Ok(false);
+    };
+    match store.id().owner(row)? {
+        Some(owner) => store.pages().made(&owner, first),
+        None => Ok(false),
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Order, Sealed
+fn opened(args: &mut Value, name: &str, sealed: String) {
+    if let Some(at) = args
+        .get_mut("paginationOpts")
+        .and_then(|opts| opts.get_mut(name))
+    {
+        *at = Value::String(sealed);
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Projected
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "docs/spec/sync/pages.yaml, Projected"
+)]
+fn place(at: f64) -> Option<usize> {
+    (at.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&at)).then_some(at as u32 as usize)
+}
+
+/// docs/spec/sync/pages.yaml, Projected
+fn rendered(shape: &Value, rows: &[Arc<value::Object>]) -> Value {
+    match shape {
+        Value::Object(fields) => {
+            let mut object = value::Object::default();
+            let mut placed = None;
+            for (name, field) in fields {
+                if name == "$row" {
+                    placed = match field {
+                        Value::Float64(at) => place(*at).and_then(|at| rows.get(at)),
+                        _ => None,
+                    };
+                } else {
+                    object.insert(name, rendered(field, rows));
+                }
+            }
+            if let Some(row) = placed {
+                for (name, field) in row.iter() {
+                    object.insert(name, field.clone());
+                }
+            }
+            Value::Object(object)
+        }
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| rendered(item, rows)).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+fn copied(ended: &str) -> Option<(String, Vec<storage::ColValue>)> {
+    let body = storage::json::object(ended).ok()?;
+    let Value::String(sealed) = storage::json::value(body.get("e")?.get()).ok()? else {
+        return None;
+    };
+    let mut stand = Vec::new();
+    if let Some(key) = body.get("k") {
+        for entry in storage::json::array(key.get()).ok()? {
+            let entry = storage::json::array(entry.get()).ok()?;
+            stand.push(match entry.first() {
+                None => storage::ColValue::Undefined,
+                Some(raw) => storage::ColValue::from(Some(storage::json::value(raw.get()).ok()?)),
+            });
+        }
+    }
+    Some((sealed, stand))
+}
+
+/// docs/spec/queries/pagination.yaml, Cursors; docs/spec/sync/pages.yaml, Stand
+fn device(name: &str, ended: &str) -> Option<String> {
+    let (sealed, stand) = copied(ended)?;
+    let mut at = Cursor::copied(sealed, Vec::new(), stand);
+    if name == "splitCursor"
+        && !storage::json::object(ended).is_ok_and(|body| body.contains_key("k"))
+    {
+        at.position = Place::Unplaced;
+    }
+    Some(at.encode())
+}
+
+/// docs/spec/queries/pagination.yaml, Cursors
+fn cursored(value: &mut Value) {
+    for name in ["continueCursor", "splitCursor"] {
+        let Some(cursor) = value.get_mut(name) else {
+            continue;
+        };
+        if let Some(at) = cursor.as_str().and_then(|ended| device(name, ended)) {
+            *cursor = Value::String(at);
+        }
+    }
+}
+
+/// docs/spec/queries/pagination.yaml, Pin, Provisional
+fn ended(copy: &Answer) -> Option<Box<str>> {
+    let Body::Result { shape, .. } = &copy.page.body else {
+        return None;
+    };
+    // docs/spec/queries/pagination.yaml, Provisional
+    if matches!(shape.get("isDone"), Some(Value::Boolean(true))) {
+        return None;
+    }
+    let ended = shape.get("continueCursor")?.as_str()?;
+    Some(device("continueCursor", ended).map_or_else(|| ended.into(), Into::into))
+}
+
+/// docs/spec/queries/pagination.yaml, Split
+fn landed_split(copy: &Answer) -> Split {
+    let Body::Result { shape, .. } = &copy.page.body else {
+        return Split::default();
+    };
+    let text = |name: &str| shape.get(name).and_then(Value::as_str).map(str::to_owned);
+    Split {
+        status: text("pageStatus"),
+        cursor: text("splitCursor"),
+    }
+}
+
+/// docs/spec/queries/pagination.yaml, Pin
+fn continued(answer: &CoreAnswer) -> Option<Box<str>> {
+    let CoreAnswer::Returned { value } = answer else {
+        return None;
+    };
+    let value = Value::decode(value).ok()?;
+    value.get("continueCursor")?.as_str().map(Box::from)
+}
+
+/// docs/spec/files/reads.yaml, Local
+fn localized(value: &mut Value, urls: &BTreeMap<Box<str>, Value>) {
+    match value {
+        Value::String(text) => {
+            if let Some(url) = urls.get(text.as_str()) {
+                *value = url.clone();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| localized(item, urls)),
+        Value::Object(fields) => fields.values_mut().for_each(|field| localized(field, urls)),
+        _ => {}
+    }
+}
+
+/// docs/spec/queries/watches.yaml, Publish, Refused
+fn answered(copy: &Answer, urls: &BTreeMap<Box<str>, Value>) -> CoreAnswer {
+    match &copy.page.body {
+        Body::Result { shape, .. } => CoreAnswer::Returned {
+            value: {
+                let mut value = rendered(shape, &copy.rows);
+                cursored(&mut value);
+                if !urls.is_empty() {
+                    localized(&mut value, urls);
+                }
+                value.encode()
+            },
+        },
+        Body::Failed(failure) => CoreAnswer::Threw {
+            failure: binding::Failure {
+                code: failure.code.as_deref().map(str::to_owned),
+                refusal: failure.refusal.as_deref().map(str::to_owned),
+                message: failure.message.to_string(),
+                name: None,
+                data: failure.data.clone(),
+                path: None,
+            },
+        },
+    }
 }
 
 impl Watches {
+    pub(crate) fn new(store: Arc<EmbeddedStore>) -> Self {
+        Self {
+            store,
+            version: 0,
+            watched: BTreeMap::new(),
+            readers: Readers::default(),
+            queued: BTreeMap::new(),
+            unreleased: BTreeSet::new(),
+            parked: BTreeMap::new(),
+            gated: BTreeSet::new(),
+            online: false,
+            directory: None,
+            fetching: BTreeSet::new(),
+        }
+    }
+
+    /// docs/spec/files/reads.yaml, Local
+    pub(crate) fn cache(&mut self, directory: Option<&str>) {
+        self.directory = directory.map(Box::from);
+    }
+
     /// docs/spec/sync/remote.yaml, Turn
     pub(crate) fn turn(&mut self, now: value::Time) -> remote::Turn<'_> {
         remote::Turn {
@@ -129,84 +408,199 @@ impl Watches {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Fingerprint
-    pub(crate) fn names(&mut self) -> &mut dyn storage::Namer {
-        &mut self.readers
-    }
-
-    /// docs/spec/sync/pages.yaml, Fingerprint
-    #[cfg(feature = "counters")]
-    pub(crate) const fn printed(&self) -> (u64, u64) {
-        self.readers.records.named()
-    }
-
-    pub(crate) fn new(store: Arc<EmbeddedStore>) -> Self {
-        Self {
-            store,
-            version: 0,
-            watched: BTreeMap::new(),
-            readers: Readers::default(),
-            ranged: BTreeMap::new(),
-            queued: BTreeSet::new(),
-            hosts: Hosts::default(),
-            sealing: BTreeSet::new(),
-            runs: 0,
-            #[cfg(feature = "counters")]
-            based: 0,
-            late: BTreeSet::new(),
-            answered: Answered::default(),
-            resumed: BTreeMap::new(),
-            budgets: Budgets::default(),
-            #[cfg(feature = "counters")]
-            kept_visits: 0,
-            #[cfg(feature = "counters")]
-            kept_rows: 0,
-        }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Watched
+    /// docs/spec/queries/watches.yaml, Online; docs/spec/sync/pages.yaml, Watch
     pub(crate) fn watch(
         &mut self,
         watch: Watch,
         provider: u32,
         request: Arc<CallRequest>,
         hosted: bool,
-        outbox: &mut Outbox,
-    ) {
+        live: &dyn Fn(QueryKey) -> bool,
+        (outbox, broken): (&mut Outbox, &mut Broken),
+    ) -> Result<Option<remote::Command>, storage::StorageError> {
         if self.watched.contains_key(&watch) {
-            return;
+            return Ok(None);
         }
         let args = Value::decode(&request.args).ok();
-        let view = View::new(args.as_ref().unwrap_or(&Value::Null), hosted);
+        let shown = args.clone().unwrap_or(Value::Null);
+        let query = hosted.then(|| QueryKey::of(&request.name, &shown, None));
+        let (read, after) = self.paging(&request.name, shown, query)?;
+        let stored = match query {
+            Some(query) => {
+                // docs/spec/sync/pages.yaml, Watch; docs/spec/mutations/online.yaml, Woken
+                match self.online.then(|| self.shared(query)).flatten() {
+                    None if !self.online || (live(query) && !self.late(query)) => {
+                        self.store.pages().read(query)?.map(Arc::new)
+                    }
+                    shared => shared,
+                }
+            }
+            None => None,
+        };
+        let end = stored.as_deref().and_then(ended);
+        // docs/spec/runtime/kernel.yaml, Admitted
+        let (stored, held) = if self.gated.contains(&provider) {
+            (None, stored)
+        } else {
+            (stored, None)
+        };
+        let state = match &stored {
+            Some(copy) => State::Landed {
+                copy: Arc::clone(copy),
+                basis: Basis::Unrun,
+                run: None,
+                ahead: copy.stands,
+            },
+            None => State::Unanswered,
+        };
         self.watched.insert(
             watch,
             Box::new(Watched {
                 provider,
                 request,
                 args,
+                query,
+                read: Arc::clone(&read),
+                after,
+                end,
                 run: 0,
                 reads: ReadSet::empty(),
-                view,
-                kept: None,
-                split: Split::default(),
+                state,
+                held,
             }),
         );
-        self.reopened(watch);
-        self.trail(watch);
-        self.rescope(watch, outbox);
-        self.resume(watch, outbox);
-        self.again(watch);
+        match (stored, query) {
+            (Some(copy), _)
+                if self.unreleased.is_empty()
+                    && !copy.stands
+                    && !self.store.keeps_own().unwrap_or(false) =>
+            {
+                self.show(watch, &copy, (outbox, broken));
+            }
+            (Some(_), _) => self.overlay(watch),
+            (None, Some(_)) if self.online => {}
+            (None, _) => self.queue(watch, Over::Store),
+        }
+        Ok(query.map(|query| remote::Command::Watch {
+            query,
+            request: read,
+            after,
+        }))
     }
 
-    /// docs/spec/runtime/kernel.yaml, Reopened
-    fn resume(&mut self, watch: Watch, outbox: &mut Outbox) {
-        let Some(ends) = self.resumed.remove(&watch) else {
-            return;
+    /// docs/spec/queries/watches.yaml, Late
+    fn late(&self, query: QueryKey) -> bool {
+        self.watched.values().any(|watched| {
+            watched.query == Some(query) && matches!(watched.state, State::Late { .. })
+        })
+    }
+
+    /// docs/spec/sync/pages.yaml, Watch
+    fn shared(&self, query: QueryKey) -> Option<Arc<Answer>> {
+        self.watched
+            .values()
+            .filter(|watched| watched.query == Some(query))
+            .find_map(|watched| match &watched.state {
+                State::Landed { copy, .. } | State::Uninstalled { copy, .. } => {
+                    Some(Arc::clone(copy))
+                }
+                State::Unanswered | State::Local { .. } | State::Late { .. } => {
+                    watched.held.clone()
+                }
+            })
+    }
+
+    /// docs/spec/queries/pagination.yaml, Paginated, Journal, Asked; docs/spec/sync/pages.yaml, Order
+    fn paging(
+        &self,
+        path: &str,
+        shown: Value,
+        query: Option<QueryKey>,
+    ) -> Result<(Arc<Request>, Option<QueryKey>), storage::StorageError> {
+        let Some(opts) = shown.get("paginationOpts").and_then(Value::as_object) else {
+            return Ok((
+                Arc::new(Request {
+                    path: path.into(),
+                    args: shown,
+                    paged: None,
+                }),
+                None,
+            ));
         };
-        if let Some(entry) = self.watched.get_mut(&watch) {
-            entry.view.ends = ends;
-            self.ended(watch, &Ends::Unpinned, outbox);
+        let cursor = opts
+            .get("cursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let end = opts
+            .get("endCursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut list = shown.clone();
+        if let Some(Value::Object(opts)) = list.get_mut("paginationOpts") {
+            for name in ["cursor", "endCursor", "numItems"] {
+                opts.remove(name);
+            }
         }
+        let entry = QueryKey::of(path, &list, None);
+        let mut args = shown;
+        let mut position = 0;
+        let mut after = None;
+        if let Some(cursor) = cursor {
+            let before = self.watched.values().find(|watched| {
+                watched.end.as_deref() == Some(cursor.as_str())
+                    && watched
+                        .read
+                        .paged
+                        .as_ref()
+                        .is_some_and(|paged| paged.entry == entry)
+            });
+            position = before
+                .and_then(|watched| watched.read.paged.as_ref())
+                .map_or(1, |paged| paged.position.saturating_add(1));
+            match Cursor::decode(&cursor).and_then(|at| at.sealed) {
+                Some(sealed) => opened(&mut args, "cursor", sealed),
+                None => after = before.and_then(|watched| watched.query),
+            }
+        }
+        if let Some(sealed) = end.and_then(|end| Cursor::decode(&end)?.sealed) {
+            opened(&mut args, "endCursor", sealed);
+        }
+        let journal = match query {
+            Some(query) => self.store.pages().journal(query)?,
+            None => None,
+        };
+        let paged = Some(Paged {
+            entry,
+            position,
+            journal,
+        });
+        Ok((
+            Arc::new(Request {
+                path: path.into(),
+                args,
+                paged,
+            }),
+            after,
+        ))
+    }
+
+    /// docs/spec/sync/pages.yaml, Closed
+    pub(crate) fn unwatch(
+        &mut self,
+        watch: Watch,
+        (outbox, broken): (&mut Outbox, &mut Broken),
+    ) -> Option<remote::Command> {
+        let gone = self.watched.remove(&watch)?;
+        self.queued.remove(&watch);
+        self.fetching.remove(&watch);
+        self.readers.delete(watch, &gone.reads);
+        outbox.pay((&self.store, broken), watch);
+        let query = gone.query?;
+        let shared = self
+            .watched
+            .values()
+            .any(|watched| watched.query == Some(query));
+        (!shared).then_some(remote::Command::Unwatch { query })
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
@@ -216,24 +610,137 @@ impl Watches {
             .map(|watched| (*watched.request).clone())
     }
 
-    /// docs/spec/sync/pages.yaml, Held, Closed
-    pub(crate) fn unwatch(&mut self, watch: Watch, (outbox, broken): (&mut Outbox, &mut Broken)) {
-        self.retire(watch, outbox);
-        self.reopened(watch);
-        self.resumed.remove(&watch);
-        let Some(mut gone) = self.watched.remove(&watch) else {
-            return;
-        };
-        gone.view.unhear(watch, &mut self.readers.records);
-        unrange(&mut self.ranged, watch, gone.view.ranging());
-        self.queued.remove(&watch);
-        self.late.remove(&watch);
-        self.readers.delete(watch, &gone.reads);
-        outbox.pay((&self.store, broken), watch);
+    pub(crate) const fn sequence(&self) -> u64 {
+        self.version
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged
+    #[cfg(feature = "counters")]
+    pub(crate) const fn shown_refiled(&self) -> u64 {
+        self.readers.shown_refiled()
+    }
+
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    #[cfg(feature = "counters")]
+    pub(crate) const fn printed(&self) -> (u64, u64) {
+        self.readers.records.named()
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn reread(&mut self, provider: Option<u32>, _outbox: &mut Outbox) -> u64 {
+    pub(crate) fn at(&self) -> i64 {
+        i64::try_from(self.version).unwrap_or(i64::MAX)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Watched, Reopened
+    pub(crate) fn follow(&mut self, ended: &Self) {
+        self.version = ended.version;
+        self.directory.clone_from(&ended.directory);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    pub(crate) fn gate(
+        &mut self,
+        provider: u32,
+        admitted: bool,
+        (outbox, broken): (&mut Outbox, &mut Broken),
+    ) {
+        let changed = if admitted {
+            self.gated.remove(&provider)
+        } else {
+            self.gated.insert(provider)
+        };
+        if !changed {
+            return;
+        }
+        let watches: Vec<Watch> = self
+            .watched
+            .iter()
+            .filter(|(_, entry)| entry.provider == provider)
+            .map(|(watch, _)| *watch)
+            .collect();
+        for watch in watches {
+            if !admitted {
+                self.withdraw(watch, (outbox, broken));
+                continue;
+            }
+            let held = self
+                .watched
+                .get_mut(&watch)
+                .and_then(|entry| entry.held.take());
+            match held {
+                Some(held) => {
+                    let ahead = held.stands;
+                    self.restore(watch, held, ahead);
+                }
+                None => self.overlay(watch),
+            }
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    pub(crate) fn views(&self, provider: u32) -> bool {
+        !self.gated.contains(&provider)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/queries/watches.yaml, Online
+    fn restore(&mut self, watch: Watch, copy: Arc<Answer>, ahead: bool) {
+        if let Some(entry) = self.watched.get_mut(&watch) {
+            entry.state = State::Landed {
+                copy,
+                basis: Basis::Unrun,
+                run: None,
+                ahead,
+            };
+            self.queued.insert(watch, Over::Copy);
+        }
+    }
+
+    /// docs/spec/storage/end.md, Failed; docs/spec/sync/auth/switch.yaml, Ends
+    pub(crate) fn emptied(
+        &mut self,
+        (left, entered): (&str, &str),
+        (outbox, broken): (&mut Outbox, &mut Broken),
+    ) {
+        let back = self.parked.remove(entered).unwrap_or_default();
+        let owed = std::mem::replace(&mut self.unreleased, back);
+        if !owed.is_empty() {
+            self.parked.insert(left.to_owned(), owed);
+        }
+        let watches: Vec<Watch> = self.watched.keys().copied().collect();
+        for watch in watches {
+            self.withdraw(watch, (outbox, broken));
+            if let Some(entry) = self.watched.get_mut(&watch) {
+                entry.held = None;
+                entry.end = None;
+            }
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    fn withdraw(&mut self, watch: Watch, (outbox, broken): (&mut Outbox, &mut Broken)) {
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return;
+        };
+        entry.run = entry.run.wrapping_add(1);
+        if let State::Landed { copy, .. } | State::Late { copy } | State::Uninstalled { copy, .. } =
+            std::mem::replace(&mut entry.state, State::Unanswered)
+        {
+            entry.held = Some(copy);
+        }
+        let local = entry.query.is_none() || !self.online;
+        self.queued.remove(&watch);
+        self.fetching.remove(&watch);
+        // docs/spec/runtime/kernel.yaml, Admitted
+        self.version += 1;
+        let at = i64::try_from(self.version).unwrap_or(i64::MAX);
+        outbox.answer((&self.store, broken), watch, (Some((at, None)), false));
+        if local {
+            self.queue(watch, Over::Store);
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Watched
+    pub(crate) fn reread(&mut self, provider: Option<u32>) -> u64 {
         let rereads: Vec<Watch> = self
             .watched
             .iter()
@@ -241,54 +748,63 @@ impl Watches {
             .map(|(watch, _)| *watch)
             .collect();
         for watch in &rereads {
-            self.again(*watch);
+            self.unshown(*watch);
         }
         rereads.len() as u64
     }
 
-    /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn seal(&mut self, tables: BTreeSet<String>) {
-        self.sealing = tables;
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Watched, Reopened
-    pub(crate) fn follow(&mut self, ended: &Self, emptied: bool) {
-        self.version = ended.version;
-        if !emptied {
-            self.answered = ended.answered();
-            // docs/spec/runtime/kernel.yaml, Reopened
-            self.resumed = ended
-                .watched
-                .iter()
-                .map(|(watch, entry)| (*watch, entry.view.ends.clone()))
-                .chain(ended.resumed.clone())
-                .collect();
+    /// docs/spec/fields/sealed.yaml, Served; docs/spec/runtime/kernel.yaml, Watched
+    pub(crate) fn unshown(&mut self, watch: Watch) {
+        if let Some(entry) = self.watched.get_mut(&watch)
+            && let State::Landed { basis, run, .. } = &mut entry.state
+        {
+            *basis = Basis::Unrun;
+            *run = None;
+            self.queued.insert(watch, Over::Copy);
+            return;
         }
+        self.overlay(watch);
     }
 
-    /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn at(&self) -> i64 {
-        signed(self.version)
-    }
-
-    pub(crate) const fn sequence(&self) -> u64 {
-        self.version
-    }
-
-    fn again(&mut self, watch: Watch) {
-        if self.watched.contains_key(&watch) {
-            self.queued.insert(watch);
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/sync/pages.yaml, Watch, Closed
+    pub(crate) fn scoped(&mut self, watch: Watch, hosted: bool) -> Option<remote::Command> {
+        let entry = self.watched.get_mut(&watch)?;
+        if entry.query.is_some() == hosted {
+            return None;
         }
+        entry.held = None;
+        if hosted {
+            let shown = entry.args.clone().unwrap_or(Value::Null);
+            let query = QueryKey::of(&entry.request.name, &shown, None);
+            entry.query = Some(query);
+            return Some(remote::Command::Watch {
+                query,
+                request: Arc::clone(&entry.read),
+                after: entry.after,
+            });
+        }
+        let query = entry.query.take()?;
+        let shared = self
+            .watched
+            .values()
+            .any(|watched| watched.query == Some(query));
+        (!shared).then_some(remote::Command::Unwatch { query })
     }
 
-    fn again_all(&mut self) {
-        self.late.clear();
-        self.queued.extend(self.watched.keys().copied());
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) const fn shown_refiled(&self) -> u64 {
-        self.readers.shown_refiled()
+    /// docs/spec/sync/pages.yaml, Watch; docs/spec/runtime/kernel.yaml, Supervised
+    pub(crate) fn commands(&self) -> Vec<remote::Command> {
+        let mut asked = BTreeSet::new();
+        self.watched
+            .values()
+            .filter_map(|entry| {
+                let query = entry.query.filter(|query| asked.insert(*query))?;
+                Some(remote::Command::Watch {
+                    query,
+                    request: Arc::clone(&entry.read),
+                    after: entry.after,
+                })
+            })
+            .collect()
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
@@ -296,589 +812,670 @@ impl Watches {
         !self.queued.is_empty()
     }
 
+    fn queue(&mut self, watch: Watch, over: Over) {
+        self.queued.insert(watch, over);
+    }
+
+    /// docs/spec/queries/watches.yaml, Holds, Rebuilt, Stood
+    fn overlay(&mut self, watch: Watch) {
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return;
+        };
+        match &mut entry.state {
+            State::Landed {
+                basis, run, ahead, ..
+            } => {
+                // docs/spec/mutations/revisions.yaml, Own
+                let owns = self.store.keeps_own().unwrap_or(false);
+                let runs = *ahead || !self.unreleased.is_empty() || owns;
+                match basis {
+                    Basis::Unrun if runs => self.queued.insert(watch, Over::Copy),
+                    Basis::Awaited => self.queued.insert(watch, Over::Copy),
+                    Basis::Barred if owns => self.queued.insert(watch, Over::Copy),
+                    Basis::Reads(_) if runs => self.queued.insert(watch, Over::Store),
+                    Basis::Unrun | Basis::Reads(_) | Basis::Barred => {
+                        let first = self.unreleased.first().copied();
+                        if !*ahead
+                            && run
+                                .as_ref()
+                                .is_some_and(|run| first.is_none_or(|first| run.through < first))
+                        {
+                            *run = None;
+                        }
+                        None
+                    }
+                }
+            }
+            // docs/spec/queries/watches.yaml, Online, Reconnected
+            State::Local { .. } | State::Unanswered if self.online && entry.query.is_some() => None,
+            State::Local { .. } | State::Unanswered => self.queued.insert(watch, Over::Store),
+            State::Uninstalled { .. } | State::Late { .. } => None,
+        };
+    }
+
     /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn next(&mut self) -> Option<Due> {
-        while let Some(watch) = self.queued.pop_first() {
-            if self.stalled(watch) {
-                self.late.insert(watch);
-                continue;
+        let (watch, over) = self.queued.pop_first()?;
+        let entry = self.watched.get_mut(&watch)?;
+        entry.run = entry.run.wrapping_add(1);
+        // docs/spec/queries/pagination.yaml, Pin, Short, Provisional; docs/spec/runtime/dispatch.yaml, Pinned
+        let pinned = match (&entry.end, &entry.state) {
+            (Some(end), State::Landed { .. }) => Some(end),
+            (Some(end), State::Local { .. }) if entry.read.paged.is_some() => {
+                Some(end).filter(|end| Cursor::decode(end).is_some_and(|at| !at.is_end()))
             }
-            self.late.remove(&watch);
-            let Some(pins) = self.pins(watch) else {
-                continue;
-            };
-            #[cfg(feature = "counters")]
-            self.closing(&pins);
+            (Some(_) | None, _) => None,
+        };
+        let mut pins = pinned.map_or_else(Pins::default, |end| Pins {
+            ends: Ends::Copied(Arc::from(&**end)),
+            ..Pins::default()
+        });
+        // docs/spec/queries/pagination.yaml, Split
+        if let State::Landed { copy, .. } = &entry.state {
+            pins.split = landed_split(copy);
+        }
+        Some(Due {
+            watch,
+            run: entry.run,
+            request: Arc::clone(&entry.request),
+            args: entry.args.clone(),
+            pins,
+            over,
+        })
+    }
+
+    /// docs/spec/queries/watches.yaml, Holds, Rebuilt, Stood, Unreturned
+    pub(crate) fn ran(
+        &mut self,
+        due: &Due,
+        outcome: Option<(Done, Option<Value>, Reads)>,
+        live: Option<&dyn Fn(QueryKey) -> bool>,
+        (outbox, broken): (&mut Outbox, &mut Broken),
+    ) {
+        let Some((done, _, reads)) = outcome else {
+            return;
+        };
+        let query = self.watched.get(&due.watch).and_then(|entry| entry.query);
+        let upgraded = self.upgraded(query, &reads, live);
+        let Some(entry) = self.watched.get_mut(&due.watch) else {
+            return;
+        };
+        if entry.run != due.run || matches!(entry.state, State::Late { .. }) {
+            return;
+        }
+        let mut set = reads.set.clone();
+        self.readers.rerun(due.watch, &entry.reads, &mut set, false);
+        entry.reads = set;
+        if reads.waiting {
+            self.unfinished(due.watch, (outbox, broken));
+            return;
+        }
+        let result = Arc::new(FunctionResult {
+            answer: crate::dispatch::answer_of(done),
+        });
+        let through = self.unreleased.last().copied().unwrap_or_default();
+        // docs/spec/mutations/revisions.yaml, Own
+        let own = (reads.set.rows())
+            .any(|(table, id)| self.store.own_revision(table, id).unwrap_or(false));
+        let publish = match (&mut entry.state, due.over) {
+            (State::Late { .. } | State::Uninstalled { .. }, _) => None,
+            (
+                State::Landed {
+                    copy,
+                    basis,
+                    run,
+                    ahead,
+                },
+                Over::Copy,
+            ) => {
+                // docs/spec/mutations/revisions.yaml, Own
+                let stands = own && !kept_from(copy, &reads);
+                let barred = !stands && (upgraded || forbids(copy, &reads));
+                if barred {
+                    *basis = Basis::Barred;
+                    *run = None;
+                } else {
+                    *basis = Basis::Reads(Arc::new(reads.walked));
+                }
+                if stands {
+                    Some(ran_shown(run, &result, through, own))
+                } else if !barred && (*ahead || !self.unreleased.is_empty()) {
+                    self.queued.insert(due.watch, Over::Store);
+                    None
+                } else {
+                    Some(Shown::Copy(Arc::clone(copy)))
+                }
+            }
+            (
+                State::Landed {
+                    basis,
+                    run,
+                    copy,
+                    ahead,
+                },
+                Over::Store,
+            ) => match basis {
+                Basis::Reads(walked) => {
+                    let kept = kept_from(copy, &reads);
+                    Arc::make_mut(walked).join(reads.proved);
+                    let store = &self.store;
+                    let runs = *ahead || !self.unreleased.is_empty();
+                    let within = reads
+                        .walked
+                        .within(walked, &mut |walk, first| alone(store, walk, first));
+                    let stands = runs && !upgraded && within.unwrap_or(false);
+                    if stands || own && !kept {
+                        Some(ran_shown(run, &result, through, own))
+                    } else if let Some(held) = run.as_mut().filter(|run| {
+                        // docs/spec/queries/watches.yaml, Stood
+                        self.unreleased
+                            .first()
+                            .is_some_and(|&first| run.through >= first)
+                    }) {
+                        held.own = false;
+                        None
+                    } else {
+                        *run = None;
+                        Some(Shown::Copy(Arc::clone(copy)))
+                    }
+                }
+                Basis::Unrun | Basis::Barred | Basis::Awaited => None,
+            },
+            (State::Local { .. } | State::Unanswered, _) if upgraded => {
+                entry.state = State::Unanswered;
+                None
+            }
+            (State::Local { .. } | State::Unanswered, _) => Some(localize(entry, result)),
+        };
+        match publish {
+            Some(Shown::Run(answer)) => self.publish(due.watch, answer, (outbox, broken)),
+            Some(Shown::Copy(copy)) => self.show(due.watch, &copy, (outbox, broken)),
+            None => {}
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, Landed
+    fn unfinished(&mut self, watch: Watch, (outbox, broken): (&mut Outbox, &mut Broken)) {
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return;
+        };
+        match &mut entry.state {
+            State::Landed {
+                copy, ahead: false, ..
+            } if self.unreleased.is_empty() => {
+                let copy = Arc::clone(copy);
+                self.show(watch, &copy, (outbox, broken));
+            }
+            State::Landed { basis, run, .. } => {
+                *basis = Basis::Awaited;
+                *run = None;
+            }
+            _ => entry.state = State::Unanswered,
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, Landed
+    pub(crate) fn landed(&mut self, landed: &Landed, (outbox, broken): (&mut Outbox, &mut Broken)) {
+        // docs/spec/queries/watches.yaml, Landed
+        let replaced: BTreeSet<QueryKey> =
+            landed.answers.iter().map(|answer| answer.query).collect();
+        self.released(&landed.released, &replaced, (outbox, broken));
+        let late = |query: Option<QueryKey>| {
+            self.online && query.is_some_and(|query| landed.late.contains(&query))
+        };
+        let stalled: Vec<Watch> = self
+            .watched
+            .iter()
+            .filter(|(_, entry)| late(entry.query))
+            .map(|(watch, _)| *watch)
+            .collect();
+        for answer in &landed.answers {
+            let watches: Vec<Watch> = self
+                .watched
+                .iter()
+                .filter(|(_, entry)| entry.query == Some(answer.query))
+                .map(|(watch, _)| *watch)
+                .collect();
+            for watch in watches {
+                let Some(entry) = self.watched.get_mut(&watch) else {
+                    continue;
+                };
+                entry.end = ended(answer);
+                if self.gated.contains(&entry.provider) {
+                    entry.held = Some(Arc::clone(answer));
+                    continue;
+                }
+                if stalled.contains(&watch) {
+                    entry.state = State::Late {
+                        copy: Arc::clone(answer),
+                    };
+                    continue;
+                }
+                self.land(watch, answer, answer.stands, (outbox, broken));
+            }
+        }
+        for watch in stalled {
             let Some(entry) = self.watched.get_mut(&watch) else {
                 continue;
             };
-            entry.run = entry.run.wrapping_add(1);
-            entry.kept = None;
-            entry.split.clone_from(&pins.split);
-            self.runs += 1;
-            return Some(Due {
-                watch,
-                run: entry.run,
-                request: Arc::clone(&entry.request),
-                args: entry.args.take(),
-                pins,
-            });
+            entry.state = match std::mem::replace(&mut entry.state, State::Unanswered) {
+                State::Landed { copy, .. }
+                | State::Late { copy }
+                | State::Uninstalled { copy, .. } => State::Late { copy },
+                other @ (State::Unanswered | State::Local { .. }) => other,
+            };
+            if matches!(entry.state, State::Late { .. }) {
+                self.queued.remove(&watch);
+                outbox.owe(watch, self.version);
+            }
         }
-        None
+        self.changed(&landed.changed, (outbox, broken));
     }
 
-    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Holds
-    pub(crate) fn ran(
+    /// docs/spec/queries/watches.yaml, Landed
+    fn land(
         &mut self,
         watch: Watch,
-        run: u32,
-        outcome: Option<(Done, Option<Value>, Reads)>,
-        lens: &Lens<'_>,
-        outbox: &mut Outbox,
-        broken: &mut Broken,
-    ) -> Option<Box<Based>> {
-        self.finished(watch, run, outcome, false, lens, (outbox, broken))
-    }
-
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    fn basing(
-        &self,
-        watch: Watch,
-        rows: crate::handlers::Base,
-        (done, value): (Done, Option<Value>),
-        reads: Reads,
-    ) -> Option<Box<Based>> {
-        Some(Box::new(Based {
-            request: Arc::clone(&self.watched.get(&watch)?.request),
-            pins: self.pins(watch)?,
-            rows,
-            outcome: (done, value, reads),
-        }))
-    }
-
-    /// docs/spec/queries/watches.yaml, Kept
-    fn finished(
-        &mut self,
-        watch: Watch,
-        run: u32,
-        outcome: Option<(Done, Option<Value>, Reads)>,
-        replayed: bool,
-        lens: &Lens<'_>,
+        copy: &Arc<Answer>,
+        ahead: bool,
         (outbox, broken): (&mut Outbox, &mut Broken),
-    ) -> Option<Box<Based>> {
-        if self
-            .watched
-            .get(&watch)
-            .is_none_or(|entry| entry.run != run)
-        {
-            return None;
-        }
-        let ran = outcome.is_some();
-        let awaits = outcome.as_ref().is_some_and(|(_, _, reads)| !reads.waiting);
-        let barred = outcome
-            .as_ref()
-            .is_some_and(|(_, _, reads)| reads.unreturned);
-        let (shown, reads, kept) = match outcome {
-            Some((done, value, reads)) => {
-                let kept = match &done {
-                    Done::Returned(bytes) if self.loading(watch) => Some(Box::new(Kept {
-                        run,
-                        bytes: bytes.clone(),
-                        value: value.clone(),
-                        reads: reads.clone(),
-                    })),
-                    _ => None,
-                };
-                #[cfg(feature = "counters")]
-                let evaluating = storage::Phase::enter("watch evaluated");
-                let mut shown =
-                    self.evaluated(watch, Some((done, value, &reads)), lens, outbox, broken);
-                #[cfg(feature = "counters")]
-                drop(evaluating);
-                if let hosted::Shown::Based(rows, ran) = shown {
-                    return self.basing(watch, rows, *ran, reads);
-                }
-                let mut set = reads.set;
-                if let Err(error) = self.bound(watch, &reads.pages, &mut set, replayed, broken) {
-                    shown = hosted::Shown::Error(binding::CoreAnswer::Failed {
-                        failure: binding::Failure::from(error),
-                    });
-                }
-                (shown, set, kept)
-            }
-            None => (
-                self.evaluated(watch, None, lens, outbox, broken),
-                ReadSet::empty(),
-                None,
-            ),
-        };
-        let entry = self.watched.get_mut(&watch)?;
-        let mut reads = reads;
-        let Localized {
-            unnamed,
-            paired,
-            copied,
-        } = entry.view.localized();
-        if !unnamed.is_empty() {
-            reads.unnamed.extend(unnamed);
-            reads.unnamed.sort_unstable();
-            reads.unnamed.dedup();
-        }
-        reads.paired.extend(paired);
-        reads.paired.sort_unstable();
-        reads.paired.dedup();
-        if !entry.view.ranging().is_empty() {
-            reads.whole.extend_from_slice(entry.view.ranging());
-            reads.whole.sort_unstable();
-            reads.whole.dedup();
-        }
-        let copy = !copied.is_empty();
-        if copy {
-            reads.join(copied);
-        }
-        entry.kept = kept.filter(|_| matches!(shown, hosted::Shown::Unloaded));
-        if entry.reads != reads {
-            #[cfg(feature = "counters")]
-            let _refile = storage::Phase::enter("watch refile");
-            self.readers.rerun(watch, &entry.reads, &mut reads, copy);
-            if !copy {
-                reads.shown = std::mem::take(&mut entry.reads.shown);
-            }
-            entry.reads = reads;
-        }
-        #[cfg(feature = "counters")]
-        let hearing = storage::Phase::enter("watch heard");
-        entry.view.hear(watch, &mut self.readers.records);
-        #[cfg(feature = "counters")]
-        drop(hearing);
-        // docs/spec/runtime/dispatch.yaml, Pinned
-        let holds = matches!(shown, hosted::Shown::Owed) || awaits && self.holds(watch, &shown);
-        // docs/spec/mutations/settlement.yaml, Answered
-        let owes = self.owes(watch, &shown, (holds, awaits && !barred));
-        self.hold(watch, holds || owes || matches!(shown, hosted::Shown::Kept));
-        if !holds {
-            if self.stalled(watch) {
-                self.late.insert(watch);
-            } else {
-                let publication = self.publication(watch, signed(self.version), (shown, ran));
-                outbox.answer((&self.store, &mut *broken), watch, (publication, owes));
-            }
-        } else if !owes {
-            outbox.pay((&self.store, broken), watch);
-        }
-        self.report(outbox);
-        None
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn commit(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
-        self.delivered(change, outbox)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
-    fn stepped<P>(
-        &mut self,
-        broken: &mut Broken,
-        asked: Asked,
-        slot: fn(&mut Budgets) -> &mut Owed<()>,
-        read: impl FnOnce(&mut Self, &storage::Step<'_>) -> Result<P, StorageError>,
-    ) -> Result<P, Option<StorageError>> {
-        let mut owed = std::mem::replace(slot(&mut self.budgets), Owed::Fresh(()));
-        let store = Arc::clone(&self.store);
-        let took = Broken::held(broken.own(&store, asked, &mut owed, |step| read(self, step)));
-        *slot(&mut self.budgets) = owed;
-        took
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn delivered(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
-        if change.tables.is_empty() && change.rows.is_empty() {
-            return self.version;
-        }
-        if let Some(mut trace) = outbox.traced() {
-            trace.committed("local", change);
-        }
-        self.wrote(change);
-        self.reached(
-            change
-                .rows
-                .iter()
-                .map(|row| (row.table.as_str(), row.id.as_str())),
-        );
-        self.reach(change, outbox)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/sync/peers.yaml, Committed
-    pub(crate) fn placed(
-        &mut self,
-        rows: &[(String, String)],
-        outbox: &mut Outbox,
-        broken: &mut Broken,
     ) {
-        if rows.is_empty() {
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return;
+        };
+        self.queued.remove(&watch);
+        entry.state = State::Landed {
+            copy: Arc::clone(copy),
+            basis: Basis::Unrun,
+            run: None,
+            ahead,
+        };
+        if self.unreleased.is_empty() && !ahead && !self.store.keeps_own().unwrap_or(false) {
+            self.show(watch, copy, (outbox, broken));
+        } else {
+            self.overlay(watch);
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, Holds
+    pub(crate) fn changed(
+        &mut self,
+        changed: &Changed,
+        (outbox, broken): (&mut Outbox, &mut Broken),
+    ) {
+        if changed.rows.is_empty() && changed.tables.is_empty() {
             return;
         }
-        let mut change = WatchChange {
+        let change = WatchChange {
             tables: Vec::new(),
-            rows: Vec::new(),
+            rows: changed
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let (table, id) = self.store.pages().spelled(row.doc).ok()?;
+                    Some(WatchedDoc {
+                        table,
+                        id,
+                        doc: None,
+                        fields: row.fields.clone(),
+                    })
+                })
+                .collect(),
         };
-        for (table, id) in rows {
-            self.moved(&mut change, table, id, broken);
-        }
-        self.commit(&change, outbox);
+        self.moved(&change);
+        self.fetch((outbox, broken));
     }
 
-    /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn remote(
-        &mut self,
-        tick: &RemoteTick,
-        outbox: &mut Outbox,
-        broken: &mut Broken,
-    ) -> Uploaded {
-        self.reached(tick.events.iter().flat_map(|event| {
-            match event {
-                TickEvent::Revision(revision, _) => {
-                    vec![(revision.table.as_str(), revision.local_document_id.as_str())]
-                }
-                TickEvent::Settlement(settlement) => settlement
-                    .mapped
-                    .iter()
-                    .flat_map(|(table, minted, hosted)| {
-                        [
-                            (table.as_str(), minted.as_str()),
-                            (table.as_str(), hosted.as_str()),
-                        ]
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            }
-        }));
-        let uploaded = self.turned(tick);
-        self.followed(tick, outbox);
-        self.kept(tick, outbox);
-        self.named(&tick.named, outbox);
-        self.paired_in(tick, outbox);
-        if self.watched.is_empty() {
-            return uploaded;
+    /// docs/spec/queries/watches.yaml, Holds
+    pub(crate) fn moved(&mut self, change: &WatchChange) -> u64 {
+        self.reached(change, false)
+    }
+
+    /// docs/spec/queries/watches.yaml, Holds
+    fn reached(&mut self, change: &WatchChange, beyond: bool) -> u64 {
+        if change.rows.is_empty() && change.tables.is_empty() {
+            return self.version;
         }
-        let mut change = WatchChange {
-            tables: Vec::new(),
-            rows: Vec::new(),
-        };
-        let mut paged = WatchChange {
-            tables: Vec::new(),
-            rows: Vec::new(),
-        };
-        let mut reported: BTreeSet<(bool, &str, &str)> = BTreeSet::new();
-        for event in &tick.events {
-            let TickEvent::Row(ChangedRow {
-                table,
-                id,
-                fields,
-                paged: written,
-                ..
-            }) = event
-            else {
-                continue;
-            };
-            let into = if *written { &mut paged } else { &mut change };
-            if table == "_storage" {
-                wholesale(into, table);
-            } else if fields.is_empty() {
-                if reported.insert((*written, table, id)) {
-                    self.moved(into, table, id, broken);
+        let mut hit: BTreeSet<Reader> = BTreeSet::new();
+        self.readers.reach(change, &mut hit);
+        // docs/spec/files/reads.yaml, Uninstalled
+        let stored = change.tables.iter().any(|table| table == "_storage")
+            || change.rows.iter().any(|row| row.table == "_storage");
+        // docs/spec/queries/watches.yaml, Holds
+        if beyond {
+            let ids: BTreeSet<&str> = change.rows.iter().map(|row| row.id.as_str()).collect();
+            hit.extend(self.watched.iter().filter_map(|(watch, entry)| {
+                match &entry.state {
+                    State::Landed {
+                        copy,
+                        basis: Basis::Unrun,
+                        ..
+                    } => copy
+                        .rows
+                        .iter()
+                        .any(|row| {
+                            row.get("_id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| ids.contains(id))
+                        })
+                        .then_some(*watch),
+                    State::Landed { .. }
+                    | State::Uninstalled { .. }
+                    | State::Late { .. }
+                    | State::Local { .. }
+                    | State::Unanswered => None,
                 }
-            } else {
-                into.rows.push(WatchedDoc {
+            }));
+            for watch in &hit {
+                if let Some(entry) = self.watched.get_mut(watch)
+                    && let State::Landed { ahead, .. } | State::Uninstalled { ahead, .. } =
+                        &mut entry.state
+                {
+                    *ahead = true;
+                }
+            }
+        }
+        let mut fetching = Vec::new();
+        hit.extend(self.watched.iter().filter_map(|(watch, entry)| {
+            match entry.state {
+                State::Landed {
+                    basis: Basis::Unrun,
+                    ..
+                } => true,
+                State::Uninstalled { .. } => {
+                    if stored {
+                        fetching.push(*watch);
+                    }
+                    false
+                }
+                State::Landed { .. }
+                | State::Late { .. }
+                | State::Local { .. }
+                | State::Unanswered => false,
+            }
+            .then_some(*watch)
+        }));
+        self.fetching.extend(fetching);
+        self.version += 1;
+        for watch in hit {
+            self.overlay(watch);
+        }
+        self.version
+    }
+
+    /// docs/spec/sync/hosted.yaml, Logs
+    pub(crate) fn holders(&self, key: &str) -> impl Iterator<Item = Watch> + use<'_> {
+        let key = key.to_owned();
+        self.watched.iter().filter_map(move |(watch, entry)| {
+            entry
+                .query
+                .is_some_and(|query| value::Hex::encode(query.as_bytes()) == key)
+                .then_some(*watch)
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Committed
+    pub(crate) fn placed(&mut self, rows: &[(String, String)]) {
+        let change = WatchChange {
+            tables: Vec::new(),
+            rows: rows
+                .iter()
+                .map(|(table, id)| WatchedDoc {
                     table: table.clone(),
                     id: id.clone(),
                     doc: None,
-                    fields: Some(fields.clone()),
-                });
-            }
-        }
-        // docs/spec/queries/pagination.yaml, Reached
-        for event in &tick.events {
-            if let TickEvent::Revision(revision, _) = event {
-                let (table, id) = (&revision.table, &revision.local_document_id);
-                if reported.insert((false, table, id)) {
-                    self.moved(&mut change, table, id, broken);
-                }
-            }
-        }
-        let mut hit: BTreeSet<Reader> = BTreeSet::new();
-        let moved = !change.tables.is_empty() || !change.rows.is_empty();
-        if moved {
-            self.readers.reach(&change, &mut hit);
-        }
-        let written = !paged.tables.is_empty() || !paged.rows.is_empty();
-        let mut copied = Vec::new();
-        if written {
-            let mut reached: BTreeSet<Reader> = BTreeSet::new();
-            self.readers.reach(&paged, &mut reached);
-            for watch in reached {
-                if self.paged(watch) {
-                    hit.insert(watch);
-                } else if self.copies(watch) {
-                    copied.push(watch);
-                }
-            }
-        }
-        if moved || written || !hit.is_empty() {
-            // docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Paged
-            let at = self.owe(hit, outbox);
-            for watch in copied {
-                outbox.owe(watch, at);
-            }
-        }
-        uploaded
+                    fields: None,
+                })
+                .collect(),
+        };
+        self.reached(&change, true);
     }
 
-    /// docs/spec/queries/watches.yaml, `OwnWrites`
-    fn kept(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
-        let rows: Vec<&RowKey> = tick
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                TickEvent::Kept(row) => Some(row),
-                _ => None,
-            })
-            .collect();
-        if rows.is_empty() {
-            return;
+    /// docs/spec/sync/link.yaml, Ticked; docs/spec/files/hosted.yaml, Leaves
+    pub(crate) fn remote(
+        &mut self,
+        tick: &remote::RemoteTick,
+        stored: bool,
+        (outbox, broken): (&mut Outbox, &mut Broken),
+    ) -> u64 {
+        let mut change = WatchChange {
+            tables: Vec::new(),
+            rows: Vec::new(),
+        };
+        if stored {
+            change.tables.push("_storage".to_owned());
         }
-        #[cfg(feature = "counters")]
-        {
-            self.kept_rows += rows.len() as u64;
-        }
-        let mut hit = self.reached(
-            rows.iter()
-                .map(|row| (row.table.as_str(), row.document_id.as_str())),
-        );
-        hit.retain(|watch| self.waits(*watch));
-        let tables: BTreeSet<&str> = rows.iter().map(|row| row.table.as_str()).collect();
-        let ranging: BTreeSet<Watch> = tables
-            .iter()
-            .filter_map(|table| self.ranged.get(*table))
-            .flatten()
-            .copied()
-            .collect();
-        #[cfg(feature = "counters")]
-        {
-            self.kept_visits += ranging.len() as u64;
-        }
-        hit.extend(ranging);
-        if !hit.is_empty() {
-            self.owe(hit, outbox);
-        }
-    }
-
-    /// docs/spec/queries/watches.yaml, Late
-    fn followed(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
-        let mut pages_behind = BTreeSet::new();
-        let mut pages_caught = BTreeSet::new();
+        let mut row = |table: &str, id: &str, fields: Option<Vec<String>>| {
+            change.rows.push(WatchedDoc {
+                table: table.to_owned(),
+                id: id.to_owned(),
+                doc: None,
+                fields,
+            });
+        };
         for event in &tick.events {
             match event {
-                TickEvent::PageBehind(key) => {
-                    pages_caught.remove(key.as_str());
-                    self.hosts.behind.insert(key.clone());
-                    pages_behind.insert(key.as_str());
+                remote::TickEvent::Row(changed) => row(
+                    &changed.table,
+                    &changed.id,
+                    (!changed.fields.is_empty()).then(|| changed.fields.clone()),
+                ),
+                remote::TickEvent::Kept(kept) | remote::TickEvent::Landed(kept) => {
+                    row(&kept.table, &kept.document_id, None);
                 }
-                TickEvent::PageCaught(key) => {
-                    pages_behind.remove(key.as_str());
-                    if self.hosts.behind.remove(key) {
-                        pages_caught.insert(key.as_str());
+                remote::TickEvent::Revision(revision, _) => {
+                    row(&revision.table, &revision.local_document_id, None);
+                    // docs/spec/mutations/revisions.yaml, Own
+                    change.tables.push(storage::REVISIONS.to_owned());
+                }
+                remote::TickEvent::Settlement(settlement) => {
+                    for (table, minted, hosted) in &settlement.mapped {
+                        row(table, minted, None);
+                        row(table, hosted, None);
                     }
                 }
-                _ => {}
+                remote::TickEvent::Diagnostic(_) | remote::TickEvent::PushError(_) => {}
             }
         }
-        if self.online() && !pages_behind.is_empty() {
-            let mut stalled = BTreeSet::new();
-            for key in pages_behind {
-                stalled.extend(
-                    self.holders(key)
-                        .filter(|watch| self.watched.contains_key(watch)),
-                );
-            }
-            if !stalled.is_empty() {
-                self.late.extend(stalled.iter().copied());
-                self.owe(stalled, outbox);
-            }
-        }
-        self.caught(&pages_caught, outbox);
-    }
-
-    /// docs/spec/queries/watches.yaml, Late
-    fn caught(&mut self, pages: &BTreeSet<&str>, outbox: &mut Outbox) {
-        if pages.is_empty() || self.late.is_empty() {
-            return;
-        }
-        let mut hit: BTreeSet<Reader> = BTreeSet::new();
-        for key in pages {
-            hit.extend(self.holders(key));
-        }
-        hit.retain(|watch| self.late.contains(watch));
-        if hit.is_empty() {
-            return;
-        }
-        if self.online() && !self.hosts.behind.is_empty() {
-            hit.retain(|watch| {
-                !self
-                    .watched
-                    .get(watch)
-                    .and_then(|entry| entry.view.held_key())
-                    .is_some_and(|key| self.hosts.behind.contains(key))
-            });
-        }
-        for watch in &hit {
-            self.late.remove(watch);
-        }
-        if !hit.is_empty() {
-            self.owe(hit, outbox);
-        }
-    }
-
-    /// docs/spec/queries/watches.yaml, Late
-    fn stalled(&self, watch: Watch) -> bool {
-        self.online()
-            && !self.hosts.behind.is_empty()
-            && self
-                .watched
-                .get(&watch)
-                .and_then(|entry| entry.view.held_key())
-                .is_some_and(|key| self.hosts.behind.contains(key))
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Localized
-    fn paired_in(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
-        let settled = tick.events.iter().flat_map(|event| match event {
-            TickEvent::Settlement(settlement) => settlement
-                .mapped
-                .iter()
-                .map(|(_, _, hosted)| hosted.as_str())
-                .collect(),
-            _ => Vec::new(),
-        });
-        self.paired(
-            tick.paired.iter().map(String::as_str).chain(settled),
-            outbox,
-        );
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Localized
-    pub(crate) fn paired<'a>(
-        &mut self,
-        hosted: impl Iterator<Item = &'a str>,
-        outbox: &mut Outbox,
-    ) {
-        let mut hit: BTreeSet<Reader> = BTreeSet::new();
-        for id in hosted {
-            self.readers.paired(id, &mut hit);
-        }
-        if !hit.is_empty() {
-            self.owe(hit, outbox);
-        }
-    }
-
-    /// docs/spec/storage/ids.md, Unnamed
-    fn named(&mut self, named: &[String], outbox: &mut Outbox) {
-        let mut hit: BTreeSet<Reader> = BTreeSet::new();
-        for id in named {
-            self.readers.named(id, &mut hit);
-        }
-        if !hit.is_empty() {
-            self.owe(hit, outbox);
-        }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Watched
-    fn reach(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
-        let mut hit: BTreeSet<Reader> = BTreeSet::new();
-        self.readers.reach(change, &mut hit);
-        self.owe(hit, outbox)
-    }
-
-    /// docs/spec/storage/end.md, Watches
-    pub(crate) fn owe_watched(&mut self, outbox: &mut Outbox) -> u64 {
-        let hit = self.watched.keys().copied().collect();
-        self.owe(hit, outbox)
-    }
-
-    fn owe(&mut self, hit: BTreeSet<Reader>, outbox: &mut Outbox) -> u64 {
-        self.version += 1;
-        let at = self.version;
-        for watch in hit {
-            if !self.watched.contains_key(&watch) {
-                continue;
-            }
-            outbox.owe(watch, at);
-            self.again(watch);
-        }
+        let at = self.moved(&change);
+        self.fetch((outbox, broken));
         at
     }
 
-    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Unreturned
-    fn reached<'a>(&mut self, rows: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeSet<Reader> {
-        let Self {
-            readers, watched, ..
-        } = self;
-        let mut reached = BTreeSet::new();
-        for (table, id) in rows {
-            for watch in readers.records.heard(id) {
-                if let Some(entry) = watched.get_mut(&watch) {
-                    reached.insert(watch);
-                    entry.view.inbox.moved.insert(RowKey {
-                        table: table.to_owned(),
-                        document_id: id.to_owned(),
-                    });
+    /// docs/spec/queries/watches.yaml, Stood
+    pub(crate) fn committed(&mut self, commit: CommitSeq) {
+        self.unreleased.insert(commit);
+    }
+
+    /// docs/spec/queries/watches.yaml, Stood
+    pub(crate) fn released(
+        &mut self,
+        released: &Released,
+        replaced: &BTreeSet<QueryKey>,
+        (outbox, broken): (&mut Outbox, &mut Broken),
+    ) {
+        if released.writes.is_empty() {
+            return;
+        }
+        for write in &released.writes {
+            self.unreleased.remove(write);
+        }
+        let first = self.unreleased.first().copied();
+        let mut dropped = Vec::new();
+        for (watch, entry) in &mut self.watched {
+            if let State::Landed {
+                copy,
+                run,
+                ahead: false,
+                ..
+            } = &mut entry.state
+                && run
+                    .as_ref()
+                    .is_some_and(|run| !run.own && first.is_none_or(|first| run.through < first))
+            {
+                *run = None;
+                if entry.query.is_none_or(|query| !replaced.contains(&query)) {
+                    dropped.push((*watch, Arc::clone(copy)));
                 }
             }
         }
-        reached
+        for (watch, copy) in dropped {
+            self.show(watch, &copy, (outbox, broken));
+        }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Watched
-    fn moved(&mut self, change: &mut WatchChange, table: &str, id: &str, broken: &mut Broken) {
-        let doc = if self.readers.stabs(table) {
-            // docs/spec/runtime/kernel.yaml, Broken
-            let image = broken.read(&self.store, &mut self.budgets.image, |step| {
-                step.doc().image(table, id)
-            });
-            let Some(doc) = image else {
-                wholesale(change, table);
-                return;
-            };
-            doc
-        } else {
-            None
-        };
-        change.rows.push(WatchedDoc {
-            table: table.to_owned(),
-            id: id.to_owned(),
-            doc,
-            fields: None,
-        });
+    /// docs/spec/queries/watches.yaml, Reconnected
+    pub(crate) fn online(&mut self, online: bool) {
+        self.online = online;
+        if !online {
+            // docs/spec/queries/watches.yaml, Online, Late
+            let mut restored = Vec::new();
+            for (watch, entry) in &mut self.watched {
+                match (&entry.state, entry.query) {
+                    (State::Late { copy }, _) => restored.push((*watch, Arc::clone(copy), true)),
+                    (State::Unanswered, Some(query)) => {
+                        let Ok(Some(copy)) = self.store.pages().read(query) else {
+                            self.queued.insert(*watch, Over::Store);
+                            continue;
+                        };
+                        entry.end = ended(&copy);
+                        if self.gated.contains(&entry.provider) {
+                            entry.held = Some(Arc::new(copy));
+                        } else {
+                            let ahead = copy.stands;
+                            restored.push((*watch, Arc::new(copy), ahead));
+                        }
+                    }
+                    (State::Local { .. } | State::Landed { .. } | State::Uninstalled { .. }, _)
+                    | (State::Unanswered, None) => {}
+                }
+            }
+            for (watch, copy, ahead) in restored {
+                self.restore(watch, copy, ahead);
+            }
+            return;
+        }
+        for (watch, entry) in &mut self.watched {
+            if entry.query.is_none() {
+                continue;
+            }
+            match &entry.state {
+                State::Local { result } if !result.returned() => entry.state = State::Unanswered,
+                State::Local { .. } | State::Unanswered => {}
+                State::Landed { .. } | State::Late { .. } | State::Uninstalled { .. } => continue,
+            }
+            self.queued.remove(watch);
+        }
     }
-}
 
-fn unrange(ranged: &mut BTreeMap<String, BTreeSet<Watch>>, watch: Watch, tables: &[String]) {
-    for table in tables {
-        if let Some(watches) = ranged.get_mut(table) {
-            watches.remove(&watch);
-            if watches.is_empty() {
-                ranged.remove(table);
+    /// docs/spec/queries/watches.yaml, Upgraded
+    fn upgraded(
+        &self,
+        query: Option<QueryKey>,
+        reads: &Reads,
+        live: Option<&dyn Fn(QueryKey) -> bool>,
+    ) -> bool {
+        match (live, query) {
+            (Some(live), Some(_)) => {
+                let rows: Vec<(&str, &str)> = reads.set.rows().collect();
+                !rows.is_empty()
+                    && match self.store.pages().dormant(&rows, live) {
+                        Ok(dormant) => !dormant.is_empty(),
+                        Err(_) => true,
+                    }
+            }
+            (None, _) | (_, None) => false,
+        }
+    }
+
+    /// docs/spec/files/reads.yaml, Uninstalled
+    pub(crate) fn fetch(&mut self, (outbox, broken): (&mut Outbox, &mut Broken)) {
+        for watch in std::mem::take(&mut self.fetching) {
+            if let Some(entry) = self.watched.get(&watch)
+                && let State::Uninstalled { copy, ahead } = &entry.state
+            {
+                let (copy, ahead) = (Arc::clone(copy), *ahead);
+                self.land(watch, &copy, ahead, (outbox, broken));
             }
         }
     }
-}
 
-fn wholesale(change: &mut WatchChange, table: &str) {
-    if !change.tables.iter().any(|held| held == table) {
-        change.tables.push(table.to_owned());
+    /// docs/spec/files/reads.yaml, Local, Uninstalled
+    fn show(
+        &mut self,
+        watch: Watch,
+        copy: &Arc<Answer>,
+        (outbox, broken): (&mut Outbox, &mut Broken),
+    ) {
+        let urls = if copy.files.is_empty() {
+            Some(BTreeMap::new())
+        } else {
+            self.served(copy, &mut outbox.sealer)
+        };
+        match urls {
+            Some(urls) => self.publish(watch, answered(copy, &urls), (outbox, broken)),
+            None => {
+                if let Some(entry) = self.watched.get_mut(&watch) {
+                    let ahead = match &entry.state {
+                        State::Landed { ahead, .. } | State::Uninstalled { ahead, .. } => *ahead,
+                        State::Unanswered | State::Local { .. } | State::Late { .. } => copy.stands,
+                    };
+                    entry.state = State::Uninstalled {
+                        copy: Arc::clone(copy),
+                        ahead,
+                    };
+                    self.queued.remove(&watch);
+                }
+            }
+        }
     }
-}
 
-fn signed(version: u64) -> i64 {
-    i64::try_from(version).unwrap_or(i64::MAX)
+    /// docs/spec/files/reads.yaml, Local, Uninstalled; docs/spec/fields/sealed.yaml, Served
+    fn served(&self, copy: &Answer, sealer: &mut Sealer) -> Option<BTreeMap<Box<str>, Value>> {
+        let directory = self.directory.as_deref();
+        let mut urls = BTreeMap::new();
+        let mut installed = true;
+        let stepped = self.store.step(&mut |step| {
+            for served in &copy.files {
+                let metadata = step.file().read(&served.local)?;
+                let url = match metadata.filter(storage::FileMetadata::held) {
+                    Some(metadata) => match sealer.opening(step, &metadata) {
+                        Ok(opening) => {
+                            device_url(step, directory, &metadata, opening).unwrap_or(Value::Null)
+                        }
+                        Err(Unread::Refused(_)) => Value::Null,
+                        Err(Unread::Unloaded) => {
+                            installed = false;
+                            continue;
+                        }
+                    },
+                    None if gone(step, value::RowId::decode(&served.local)).unwrap_or(false) => {
+                        Value::Null
+                    }
+                    None => {
+                        installed = false;
+                        continue;
+                    }
+                };
+                urls.insert(served.url.clone(), url);
+            }
+            Ok(())
+        });
+        (stepped.is_ok() && installed).then_some(urls)
+    }
+
+    fn publish(
+        &mut self,
+        watch: Watch,
+        answer: CoreAnswer,
+        (outbox, broken): (&mut Outbox, &mut Broken),
+    ) {
+        self.version += 1;
+        let at = i64::try_from(self.version).unwrap_or(i64::MAX);
+        outbox.answer(
+            (&self.store, broken),
+            watch,
+            (Some((at, Some(answer))), false),
+        );
+    }
 }

@@ -266,8 +266,7 @@ export class Meter {
     return out;
   }
 
-  /** {@link Text}: the metrics an application's handler is shown, `used` never past Convex's limit,
-   * as Convex's own `getTransactionMetrics` never shows it. */
+  /** {@link Text} */
   static shown(this: void, metrics: TransactionMetrics): TransactionMetrics {
     const out = { ...metrics };
     for (const metric of Limit.METRICS) {

@@ -164,7 +164,8 @@ Owned:
 
 Budget:
   rule: >-
-    A record crossing a Convex limit is refused `limitExceeded`, filed on its receipt (Run).
+    A record crossing a Convex limit is refused `limitExceeded` (Run): the failed call files nothing,
+    and the device files the refusal on its receipt by asking (sync/push.yaml, Refused).
   from: [Run, principles.OnePath]
 
 Truth:
@@ -172,12 +173,6 @@ Truth:
     The replay runs the device's handler on what the deployment holds and is the truth: for plain
     fields the later sync wins unless the handler reads and decides.
   from: [principles.Authorization, principles.Convex]
-
-Untouched:
-  rule: >-
-    A row the device's run wrote that the answer omits settles onto its base, the version its pages
-    hold; one with no base leaves the device.
-  from: [Truth]
 
 Based:
   rule: >-

@@ -75,6 +75,8 @@ export class Bundle {
   readonly localExports: Record<string, string[]>;
   /** {@link Hashed} */
   readonly moduleGraphHash: string;
+  /** {@link Written} */
+  readonly kept: ReadonlyMap<string, string>;
   /** {@link Spelled} */
   readonly reach: Record<string, ReadonlyArray<readonly string[]>>;
   /** {@link Watched} */
@@ -120,6 +122,7 @@ export class Bundle {
         ...new Set(source.default ? [...source.exports, "default"] : source.exports),
       ];
     }
+    this.kept = reusing(graph, this.modules, this.manifest, project.embeddedPath);
     // docs/spec/runtime/bundler.yaml, Hashed
     const hashed = [...graph.files].filter((file) => !Project.codegen(file));
     const modules = hashed.sort().map((file) => {
@@ -130,7 +133,8 @@ export class Bundle {
       const exports = (
         localModuleId === undefined ? [] : (this.localExports[localModuleId] ?? [])
       ).map((name) => ({ name, reference: `${localModuleId}:${name}` }));
-      return { contentHash: hashBytes(graph.source(file).source), exports, id };
+      const source = this.kept.get(file) ?? graph.source(file).source;
+      return { contentHash: hashBytes(source), exports, id };
     });
     this.moduleGraphHash = hashJson({ manifest: this.manifest, modules });
     this.generated = new Generated(project, this, new Set(Object.keys(scan.node)));
@@ -308,6 +312,28 @@ async function exists(file: string, message: string): Promise<void> {
     if ((await stat(file)).isFile()) return;
   } catch {}
   throw new EmbeddedDefinitionError(message);
+}
+
+/** {@link Written} */
+function reusing(
+  graph: ModuleGraph,
+  modules: Readonly<Record<string, string>>,
+  manifest: EmbeddedFunctionManifest,
+  embedded: string,
+): Map<string, string> {
+  const replicated = Object.entries(modules).flatMap(([moduleId, file]) =>
+    Object.values(manifest[moduleId] ?? {}).some(({ placement }) => placement === "replicated")
+      ? [file]
+      : [],
+  );
+  const kept = new Map<string, string>();
+  if (replicated.length === 0) return kept;
+  for (const file of [...replicated, embedded]) {
+    const { source, exports } = graph.source(file);
+    const reused = Generated.reusing(source, exports);
+    if (reused !== undefined) kept.set(file, reused);
+  }
+  return kept;
 }
 
 /** {@link Evaluated} */

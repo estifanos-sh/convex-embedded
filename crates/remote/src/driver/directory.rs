@@ -3,7 +3,7 @@
 use crate::store::Access::Partition;
 use std::collections::{BTreeMap, BTreeSet};
 
-use storage::{Member, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
+use storage::{Member, WIRE_ENDPOINT_PUSH};
 use value::{Digest, Hex};
 
 use crate::envelope::{PullRequest, PushRequest};
@@ -138,7 +138,7 @@ impl Directory {
             None => return Ok(()),
             Some(result @ FunctionResult::Value(_)) => Answer::decode(Some(result)),
             Some(failed) => {
-                tick.notice(function_result_error(WIRE_ENDPOINT_PULL, failed).cause());
+                tick.notice(function_result_error(crate::protocol::DIRECTORY, failed).cause());
                 return Ok(());
             }
         };
@@ -238,13 +238,10 @@ impl Directory {
                 continue;
             };
             let named: Vec<String> = keys.iter().map(|key| Hex::encode(key)).collect();
-            let id = session.pull(
-                PullRequest::Homes {
-                    root: &root,
-                    keys: named.iter().map(String::as_str).collect(),
-                }
-                .args(),
-            )?;
+            let id = session.pull(crate::protocol::pull(PullRequest::Homes {
+                root: &root,
+                keys: named.iter().map(String::as_str).collect(),
+            })?)?;
             if session.base.latest_results().stamp(&id).is_some() {
                 self.again.insert(root.clone());
             }
@@ -446,7 +443,7 @@ impl Reach {
 impl Watch {
     fn asked(session: &mut Session, reach: Reach) -> RemoteResult<Self> {
         let after = reach.through();
-        let id = session.pull(PullRequest::Directory { after }.args())?;
+        let id = session.pull(crate::protocol::pull(PullRequest::Directory { after })?)?;
         Ok(Self {
             id,
             taken: None,

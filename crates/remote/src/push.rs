@@ -1,22 +1,19 @@
-//! docs/spec/sync/push.yaml, Batch
+//! docs/spec/mutations/admission.yaml, Carried, Asked
 
 use storage::push::Image;
-use storage::{Epoch, QueuedPush};
+use storage::{Epoch, Facts, Failure, Receipt, Rejection, Reminted, SealedImage};
 use value::Hex;
 
 use crate::{
     RemoteError, RemoteResult,
     codec::{Number, Object},
-    driver::outcome::{Answer, Verdict},
-    envelope::{Barred, Grant, PushRequest},
+    config::RemoteFunction,
+    envelope::{Barred, PushRequest},
     fields::Spans,
     json::Json,
+    protocol::write_function,
     sync::{Returned, SerializedArgs, Timestamp, Value},
 };
-
-/// docs/spec/sync/push.yaml, Sent
-pub(crate) const SENT_FUNCTION: &str = "n";
-pub(crate) const SENT_SEED: &str = "s";
 
 /// docs/spec/sync/push.yaml, Sent
 #[derive(Clone, PartialEq, Eq)]
@@ -96,15 +93,9 @@ pub struct PushEnvelope {
     pub files: Vec<storage::push::File>,
     /// docs/spec/sync/push.yaml, Answered
     pub written: Vec<(String, String)>,
-    /// docs/spec/sync/push.yaml, Answered
-    pub local_images: Vec<(String, String)>,
-    /// docs/spec/sync/push.yaml, Answered
-    pub rows: Vec<Wrote>,
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
     /// docs/spec/fields/log.yaml, Reads
     pub reads: Vec<(String, String)>,
-    /// docs/spec/fields/log.yaml, Prepared
-    pub unfolded: Vec<(String, String, String)>,
     /// docs/spec/sync/peers.yaml, Headed
     pub frames: Vec<storage::room::Pushed>,
     /// docs/spec/fields/sealed.yaml, Image
@@ -113,35 +104,21 @@ pub struct PushEnvelope {
     pub roots: Vec<(u64, value::Object)>,
     /// docs/spec/fields/base.yaml, Restart
     pub crossed: bool,
-}
-
-/// docs/spec/fields/log.yaml, Prepared
-fn unnamed(
-    unfolded: Vec<(String, String, String)>,
-    held: &[HeldEntry],
-) -> Vec<(String, String, String)> {
-    unfolded
-        .into_iter()
-        .filter(|(table, row_id, name)| {
-            !held.iter().any(|entry| {
-                entry.table == *table && entry.row_id == *row_id && entry.name == *name
-            })
-        })
-        .collect()
+    /// docs/spec/sync/keys.yaml, Told
+    pub declined: bool,
 }
 
 impl PushEnvelope {
-    pub fn decode(fields: &storage::Fields<'_>, queued: QueuedPush) -> RemoteResult<Self> {
-        let push = queued.push;
+    pub fn decode(
+        push: storage::push::Push,
+        sealed: Vec<SealedImage>,
+        facts: Facts,
+    ) -> RemoteResult<Self> {
         let held = push
             .held
             .into_iter()
             .map(|entry| {
                 Ok(HeldEntry {
-                    grant: match &entry.argument {
-                        Some(_) => fields.read_grant(&entry.table, &entry.row_id, &entry.name)?,
-                        None => None,
-                    },
                     table: entry.table,
                     row_id: entry.row_id,
                     name: entry.name,
@@ -155,7 +132,6 @@ impl PushEnvelope {
                 })
             })
             .collect::<RemoteResult<Vec<_>>>()?;
-        let unfolded = unnamed(queued.unfolded, &held);
         let uploads = usize::try_from(push.uploads)
             .map_err(|_| RemoteError::protocol("push names more uploads than it can hold"))?;
         Ok(Self {
@@ -185,20 +161,18 @@ impl PushEnvelope {
                     },
                 )
                 .collect(),
-            local_images: Vec::new(),
-            rows: push.after_images.into_iter().map(Wrote::new).collect(),
             revision_checkpoints: push
                 .revision_checkpoints
                 .into_iter()
                 .enumerate()
                 .map(RevisionCheckpoint::decode)
                 .collect(),
-            reads: queued.reads,
-            unfolded,
-            frames: queued.frames,
-            sealed: queued.sealed,
+            reads: facts.reads,
+            frames: facts.frames,
+            sealed,
             roots: Vec::new(),
-            crossed: queued.crossed,
+            crossed: false,
+            declined: false,
             mutation_id: push.mutation_id,
             commit_seq: push.commit_seq,
             runtime: RuntimeWireIdentity {
@@ -216,66 +190,84 @@ impl PushEnvelope {
         })
     }
 
-    /// docs/spec/sync/push.yaml, Sent, Answered
-    pub(crate) fn pushed(&self) -> Json<'_> {
-        let mut entry = vec![("a", Json::Value(&self.args))];
-        if self.crossed {
-            entry.push(("b", Json::Owned(Value::Boolean(true))));
+    /// docs/spec/mutations/admission.yaml, Carried
+    fn record<'a>(&'a self, resealed: &'a [Reseal], own: bool) -> Json<'a> {
+        let mut entry = vec![
+            ("seed", Json::Text(&self.mutation_id)),
+            ("counter", Json::Owned(count(self.counter))),
+            ("clock", Json::Owned(count(self.clock))),
+            ("time", Json::Owned(Value::Float64(self.mutation_time_hlc))),
+        ];
+        if self.minted > 0 {
+            entry.push(("minted", Json::Owned(count(self.minted))));
         }
-        entry.push(("c", Json::Owned(count(self.counter))));
         listed(
             &mut entry,
-            "d",
+            "idPaths",
             self.id_paths.iter().map(|path| Json::Text(path)).collect(),
         );
-        counted(&mut entry, "e", self.local_schedule_ids.len());
-        listed(
-            &mut entry,
-            "f",
-            self.files
-                .iter()
-                .map(|file| {
-                    Json::Object(vec![
-                        ("frame", framed(&file.frame)),
-                        ("ordinal", Json::Owned(count(u64::from(file.ordinal)))),
-                        ("storageId", Json::Text(&file.storage_id)),
-                    ])
-                })
-                .collect(),
-        );
-        paged(
-            &mut entry,
-            "h",
-            self.held.iter().map(HeldEntry::json).collect(),
-        );
         if let Some(inserts) = self.inserted() {
-            entry.push(("i", inserts));
+            entry.push(("inserts", inserts));
         }
+        counted(&mut entry, "schedules", self.local_schedule_ids.len());
         listed(
             &mut entry,
-            "g",
-            self.roots
-                .iter()
-                .map(|(_, call)| Json::Owned(Value::Object(call.clone())))
-                .collect(),
-        );
-        self.sealed(&mut entry);
-        self.named(&mut entry, true);
-        if let Some(read) = self.read() {
-            entry.push(("q", read));
-        }
-        listed(
-            &mut entry,
-            "r",
+            "checkpoints",
             self.revision_checkpoints
                 .iter()
                 .map(RevisionCheckpoint::json)
                 .collect(),
         );
-        entry.push((SENT_SEED, Json::Text(&self.mutation_id)));
-        entry.push(("t", Json::Owned(Value::Float64(self.mutation_time_hlc))));
-        counted(&mut entry, "u", self.uploads);
-        self.rooms(&mut entry);
+        if let Some(read) = self.read() {
+            entry.push(("reads", read));
+        }
+        listed(
+            &mut entry,
+            "frames",
+            self.frames
+                .iter()
+                .map(|frame| header(&frame.room, &frame.header, &frame.signature))
+                .collect(),
+        );
+        listed(&mut entry, "claims", self.claims());
+        self.sealed(&mut entry);
+        listed(&mut entry, "roots", appended(&self.roots));
+        if self.crossed {
+            entry.push(("crossed", Json::Owned(Value::Boolean(true))));
+        }
+        if self.declined {
+            entry.push(("declined", Json::Owned(Value::Boolean(true))));
+        }
+        listed(
+            &mut entry,
+            "resealed",
+            resealed
+                .iter()
+                .map(|reseal| Json::Owned(Value::Bytes(reseal.handle.to_vec())))
+                .collect(),
+        );
+        if own {
+            counted(&mut entry, "uploads", self.uploads);
+            listed(
+                &mut entry,
+                "files",
+                self.files
+                    .iter()
+                    .map(|file| {
+                        Json::Object(vec![
+                            ("frame", framed(&file.frame)),
+                            ("ordinal", Json::Owned(count(u64::from(file.ordinal)))),
+                            ("storageId", Json::Text(&file.storage_id)),
+                        ])
+                    })
+                    .collect(),
+            );
+            paged(
+                &mut entry,
+                "held",
+                self.held.iter().map(HeldEntry::json).collect(),
+            );
+        }
         Json::Object(entry)
     }
 
@@ -283,7 +275,7 @@ impl PushEnvelope {
     fn sealed<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
         listed(
             entry,
-            "j",
+            "sealed",
             self.sealed
                 .iter()
                 .map(|image| {
@@ -309,19 +301,6 @@ impl PushEnvelope {
                 })
                 .collect(),
         );
-    }
-
-    /// docs/spec/sync/peers.yaml, Headed, Superseded, Departed
-    fn rooms<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
-        listed(
-            entry,
-            "y",
-            self.frames
-                .iter()
-                .map(|frame| header(&frame.room, &frame.header, &frame.signature))
-                .collect(),
-        );
-        listed(entry, "z", self.claims());
     }
 
     /// docs/spec/sync/peers.yaml, Superseded
@@ -401,86 +380,53 @@ impl PushEnvelope {
         Some(Json::Owned(Value::String(text)))
     }
 
-    /// docs/spec/sync/push.yaml, Sent
-    fn named<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>, rows: bool) {
-        entry.push(("k", Json::Owned(count(self.clock))));
-        if self.minted > 0 {
-            entry.push(("m", Json::Owned(count(self.minted))));
-        }
-        entry.push((SENT_FUNCTION, Json::Text(&self.function)));
-        if rows && !self.rows.is_empty() {
-            let prints = self.rows.iter().flat_map(|row| row.print).collect();
-            entry.push(("p", Json::Owned(Value::Bytes(prints))));
-        }
-    }
-
     /// docs/spec/mutations/admission.yaml, Asked
-    pub(crate) fn asked(&self) -> Json<'_> {
+    fn asked(&self) -> Json<'_> {
         Json::Object(vec![
             ("counter", Json::Owned(count(self.counter))),
             ("seed", Json::Text(&self.mutation_id)),
         ])
     }
 
-    /// docs/spec/sync/push.yaml, Refused
-    pub(crate) fn oversize(&self, bytes: usize) -> Json<'_> {
-        self.stub((
-            "o",
-            Json::Owned(count(u64::try_from(bytes).unwrap_or(u64::MAX))),
-        ))
-    }
-
-    /// docs/spec/fields/log.yaml, Hold; docs/spec/sync/push.yaml, Resent
-    pub(crate) fn prepared(&self) -> Json<'_> {
-        self.marked(("v", Json::Owned(Value::Boolean(true))))
-    }
-
-    /// docs/spec/sync/keys.yaml, Resealed
-    pub(crate) fn resealed(&self, named: &[Reseal]) -> Json<'_> {
-        self.marked((
-            "l",
-            Json::List(
-                named
-                    .iter()
-                    .map(|reseal| Json::Owned(Value::Bytes(reseal.handle.to_vec())))
-                    .collect(),
-            ),
-        ))
-    }
-
-    /// docs/spec/sync/push.yaml, Sent
-    fn marked<'a>(&'a self, (key, mark): (&'static str, Json<'a>)) -> Json<'a> {
-        let Json::Object(mut entry) = self.pushed() else {
-            return self.pushed();
-        };
-        let at = entry
-            .iter()
-            .position(|(named, _)| *named > key)
-            .unwrap_or(entry.len());
-        entry.insert(at, (key, mark));
-        Json::Object(entry)
-    }
-
-    /// docs/spec/sync/push.yaml, Untyped, Refused
-    pub(crate) fn failed<'a>(&'a self, failed: Json<'a>) -> Json<'a> {
-        self.stub(("x", failed))
-    }
-
-    /// docs/spec/sync/push.yaml, Refused
-    fn stub<'a>(&'a self, why: (&'static str, Json<'a>)) -> Json<'a> {
+    /// docs/spec/mutations/admission.yaml, Asked
+    fn unspent<'a>(&'a self, failure: &'a Failure) -> Json<'a> {
         let mut entry = vec![
-            ("a", Json::Owned(Value::Object(value::Object::default()))),
-            ("c", Json::Owned(count(self.counter))),
+            ("counter", Json::Owned(count(self.counter))),
+            ("seed", Json::Text(&self.mutation_id)),
+            ("error", refusal_json(failure)),
         ];
-        self.named(&mut entry, false);
-        entry.extend([
-            why,
-            (SENT_SEED, Json::Text(&self.mutation_id)),
-            ("t", Json::Owned(Value::Float64(self.mutation_time_hlc))),
-        ]);
-        listed(&mut entry, "z", self.claims());
+        listed(&mut entry, "claims", self.claims());
         Json::Object(entry)
     }
+}
+
+/// docs/spec/sync/push.yaml, Refused
+fn refusal_json(failure: &Failure) -> Json<'_> {
+    let mut entry = vec![(
+        "code",
+        Json::Text(match failure.rejection {
+            Rejection::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
+            Rejection::Rejected | Rejection::Reclaimed => "EMBEDDED_REJECTED",
+        }),
+    )];
+    if let Rejection::Inadmissible(refusal) = failure.rejection {
+        entry.push(("refusal", Json::Text(refusal.code())));
+    }
+    if let Some(reason) = &failure.reason {
+        entry.push(("reason", Json::Text(reason)));
+    }
+    if let Some(data) = &failure.data {
+        entry.push(("data", Json::Value(data)));
+    }
+    Json::Object(entry)
+}
+
+/// docs/spec/sync/keys.yaml, Borne
+fn appended(roots: &[(u64, value::Object)]) -> Vec<Json<'_>> {
+    roots
+        .iter()
+        .map(|(_, call)| Json::Owned(Value::Object(call.clone())))
+        .collect()
 }
 
 /// docs/spec/sync/peers.yaml, Headed
@@ -529,33 +475,6 @@ fn counted(entry: &mut Vec<(&'static str, Json<'_>)>, key: &'static str, count: 
     }
 }
 
-/// docs/spec/fields/log.yaml, Entrusted
-fn entrusted<'a>(
-    capacity: usize,
-    argument: Option<&'a str>,
-    grant: Option<&'a (String, i64)>,
-) -> Vec<(&'static str, Json<'a>)> {
-    let mut entry = Vec::with_capacity(capacity);
-    if let Some(argument) = argument {
-        entry.push(("argument", Json::Text(argument)));
-    }
-    if let Some((cap, _)) = grant {
-        entry.push(("cap", Json::Text(cap)));
-    }
-    entry
-}
-
-/// docs/spec/mutations/admission.yaml, Based
-fn bounded<'a>(
-    mut entry: Vec<(&'static str, Json<'a>)>,
-    grant: Option<&(String, i64)>,
-) -> Json<'a> {
-    if let Some((_, up_to)) = grant {
-        entry.push(("upTo", Json::Owned(Value::Int64(*up_to))));
-    }
-    Json::Object(entry)
-}
-
 /// docs/spec/fields/log.yaml, Hold, Faithful
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldEntry {
@@ -568,8 +487,6 @@ pub struct HeldEntry {
     pub minted: Option<(Vec<Addressed>, crate::held::Pair)>,
     /// docs/spec/fields/log.yaml, Removed
     pub emptied: bool,
-    /// docs/spec/fields/log.yaml, Entrusted
-    pub grant: Option<(String, i64)>,
     /// docs/spec/runtime/dispatch.yaml, Harness
     #[cfg(feature = "counters")]
     pub astray: bool,
@@ -580,7 +497,10 @@ pub type Addressed = (Vec<String>, Vec<u8>);
 
 impl HeldEntry {
     fn json(&self) -> Json<'_> {
-        let mut entry = entrusted(14, self.argument.as_deref(), self.grant.as_ref());
+        let mut entry = Vec::with_capacity(14);
+        if let Some(argument) = self.argument.as_deref() {
+            entry.push(("argument", Json::Text(argument)));
+        }
         entry.push((
             "counter",
             Json::Owned(Value::Float64(Number::encode(self.counter))),
@@ -635,7 +555,7 @@ impl HeldEntry {
             ),
         ));
         entry.push(("table", Json::Text(&self.table)));
-        bounded(entry, self.grant.as_ref())
+        Json::Object(entry)
     }
 }
 
@@ -759,100 +679,219 @@ pub(crate) fn epoch(epoch: &Epoch) -> Option<&str> {
     }
 }
 
-/// docs/spec/sync/push.yaml, Sent; docs/spec/sync/reset.md, Pushed; docs/spec/mutations/admission.yaml, Partitioned, Carried
-pub(crate) struct PushCall<'a> {
-    pub carried: bool,
-    pub epoch: &'a Epoch,
-    pub partition: Option<&'a str>,
-    pub replica: &'a ReplicaId,
-    pub root: &'a ReplicaId,
-    pub runtime: &'a RuntimeWireIdentity,
-    pub acked: Option<u64>,
-    /// docs/spec/sync/reclaim.yaml, Sealed
-    pub retired: &'a [storage::Replica],
-    /// docs/spec/sync/peers.yaml, Moved
-    pub moved: Option<storage::Move>,
-    pub held: Option<&'a HeldCall>,
-    /// docs/spec/mutations/admission.yaml, Asked
-    pub asked: Option<Vec<Json<'a>>>,
-    /// docs/spec/sync/push.yaml, Batch
-    pub records: Vec<Json<'a>>,
-    /// docs/spec/mutations/admission.yaml, Resend; docs/spec/sync/reclaim.yaml, Fresh
-    pub replayed: bool,
+/// docs/spec/mutations/admission.yaml, Partitioned
+pub(crate) enum Stance<'a> {
+    Partition {
+        partition: &'a str,
+        replica: &'a ReplicaId,
+        root: &'a ReplicaId,
+    },
+    /// docs/spec/files/storage.yaml, Replayed
+    Seat {
+        seat: &'a str,
+        acked: u64,
+        replica: Option<&'a ReplicaId>,
+    },
 }
 
-impl<'a> PushCall<'a> {
-    fn request(self) -> Json<'a> {
-        let mut request = Vec::with_capacity(15);
-        if let Some(acked) = self.acked {
-            request.push(("acked", Json::Owned(count(acked))));
-        }
-        if let Some(asked) = self.asked {
-            request.push(("asked", Json::List(asked)));
-        }
-        if self.carried {
-            request.push(("carried", Json::Owned(Value::Boolean(true))));
-        }
-        request.push(("contract", Json::Text(&self.runtime.contract_id)));
-        if let Epoch::Named(id) = self.epoch {
-            request.push(("epoch", Json::Text(id)));
-        }
-        if let Some(moved) = self.moved {
-            request.push(("from", Json::Owned(count(moved.from))));
-        }
-        if let Some(held) = self.held {
-            request.push(("held", held.json()));
-        }
-        request.push(("kind", Json::Text("push")));
-        if let Some(partition) = self.partition {
-            request.push(("partition", Json::Text(partition)));
-        }
-        if !self.records.is_empty() {
-            request.push(("records", Json::List(self.records)));
-            if self.replayed {
-                request.push(("replayed", Json::Owned(Value::Boolean(true))));
+impl<'a> Stance<'a> {
+    fn json(&self) -> Json<'a> {
+        match *self {
+            Self::Partition {
+                partition,
+                replica,
+                root,
+            } => {
+                let mut entry = vec![("kind", Json::Text("partition"))];
+                partitioned(&mut entry, partition, replica, root);
+                Json::Object(entry)
+            }
+            Self::Seat {
+                seat,
+                acked,
+                replica,
+            } => {
+                let mut entry = vec![
+                    ("kind", Json::Text("seat")),
+                    ("seat", Json::Text(seat)),
+                    ("acked", Json::Owned(count(acked))),
+                ];
+                if let Some(replica) = replica {
+                    entry.push(("replica", Json::Text(replica.as_str())));
+                }
+                Json::Object(entry)
             }
         }
-        request.push(("replicaId", Json::Text(self.replica.as_str())));
-        if self.root != self.replica {
-            request.push(("replicaRoot", Json::Text(self.root.as_str())));
-        }
-        if !self.retired.is_empty() {
-            request.push((
-                "retired",
-                Json::List(
-                    self.retired
-                        .iter()
-                        .map(|retired| {
-                            Json::Owned(Value::String(retired.name().as_str().to_owned()))
-                        })
-                        .collect(),
-                ),
-            ));
-        }
-        if let Some(moved) = self.moved {
-            request.push((
-                "succeeds",
-                Json::Owned(Value::String(value::Hex::encode(&moved.succeeds.0))),
-            ));
-        }
-        Json::Object(vec![("request", Json::Object(request))])
+    }
+}
+
+/// docs/spec/mutations/admission.yaml, Partitioned
+fn partitioned<'a>(
+    entry: &mut Vec<(&'static str, Json<'a>)>,
+    partition: &'a str,
+    replica: &'a ReplicaId,
+    root: &'a ReplicaId,
+) {
+    entry.push(("partition", Json::Text(partition)));
+    entry.push(("replica", Json::Text(replica.as_str())));
+    if root != replica {
+        entry.push(("root", Json::Text(root.as_str())));
+    }
+}
+
+/// docs/spec/sync/reclaim.yaml, Sealed
+fn retiring(entry: &mut Vec<(&'static str, Json<'_>)>, retired: &[storage::Replica]) {
+    listed(
+        entry,
+        "retired",
+        retired
+            .iter()
+            .map(|retired| Json::Owned(Value::String(retired.name().as_str().to_owned())))
+            .collect(),
+    );
+}
+
+/// docs/spec/mutations/admission.yaml, Carried
+pub(crate) enum Authored<'a> {
+    Own {
+        standing: Stance<'a>,
+        /// docs/spec/sync/peers.yaml, Moved
+        moved: Option<storage::Move>,
+        /// docs/spec/sync/reclaim.yaml, Sealed
+        retired: &'a [storage::Replica],
+        held: Option<&'a HeldCall>,
+        /// docs/spec/mutations/admission.yaml, Resend; docs/spec/sync/reclaim.yaml, Fresh
+        replayed: bool,
+    },
+    Carried {
+        partition: &'a str,
+        replica: &'a ReplicaId,
+        root: &'a ReplicaId,
+    },
+}
+
+/// docs/spec/mutations/replay.yaml, Transport; docs/spec/sync/reset.md, Pushed
+pub(crate) struct Write<'a> {
+    pub epoch: &'a Epoch,
+    pub push: Authored<'a>,
+    pub record: &'a PushEnvelope,
+    /// docs/spec/sync/keys.yaml, Resealed
+    pub resealed: &'a [Reseal],
+}
+
+impl<'a> Write<'a> {
+    pub(crate) fn function(&self) -> RemoteResult<RemoteFunction> {
+        write_function(&self.record.function)
     }
 
-    /// docs/spec/sync/push.yaml, Sent
-    pub(crate) fn measure(self) -> usize {
-        2 + self.request().measure()
+    fn pushed(&self) -> Json<'a> {
+        let mut entry = Vec::with_capacity(8);
+        match self.push {
+            Authored::Own {
+                ref standing,
+                moved,
+                retired,
+                held,
+                replayed,
+            } => {
+                entry.push(("kind", Json::Text("own")));
+                entry.push(("standing", standing.json()));
+                if let Some(moved) = moved {
+                    entry.push((
+                        "moved",
+                        Json::Object(vec![
+                            ("from", Json::Owned(count(moved.from))),
+                            (
+                                "succeeds",
+                                Json::Owned(Value::String(Hex::encode(&moved.succeeds.0))),
+                            ),
+                        ]),
+                    ));
+                }
+                retiring(&mut entry, retired);
+                if let Some(held) = held {
+                    entry.push(("held", held.json()));
+                }
+                if replayed {
+                    entry.push(("replayed", Json::Owned(Value::Boolean(true))));
+                }
+                entry.push(("record", self.record.record(self.resealed, true)));
+            }
+            Authored::Carried {
+                partition,
+                replica,
+                root,
+            } => {
+                entry.push(("kind", Json::Text("carried")));
+                partitioned(&mut entry, partition, replica, root);
+                entry.push(("record", self.record.record(self.resealed, false)));
+            }
+        }
+        Json::Object(entry)
     }
 
-    pub(crate) fn args(self) -> SerializedArgs {
-        // docs/spec/sync/link.yaml, Written
-        let json = self.request();
-        let mut out = String::with_capacity(json.size() + 2);
-        out.push('[');
-        json.write(&mut out);
-        out.push(']');
-        SerializedArgs::new(out)
+    pub(crate) fn args(&self) -> SerializedArgs {
+        let mut write = vec![("contract", Json::Text(&self.record.runtime.contract_id))];
+        if let Some(epoch) = epoch(self.epoch) {
+            write.push(("epoch", Json::Text(epoch)));
+        }
+        write.push(("push", self.pushed()));
+        serialized(&Json::Object(vec![
+            ("args", Json::Value(&self.record.args)),
+            ("embeddedWrite", Json::Object(write)),
+        ]))
     }
+}
+
+/// docs/spec/mutations/admission.yaml, Asked
+pub(crate) struct Ask<'a> {
+    pub contract: &'a str,
+    pub epoch: &'a Epoch,
+    pub standing: Stance<'a>,
+    pub asked: &'a [&'a PushEnvelope],
+    /// docs/spec/sync/reclaim.yaml, Sealed
+    pub retired: &'a [storage::Replica],
+    pub held: Option<&'a HeldCall>,
+    pub refused: &'a [(&'a PushEnvelope, &'a Failure)],
+    /// docs/spec/sync/keys.yaml, Borne
+    pub roots: &'a [(u64, value::Object)],
+}
+
+impl Ask<'_> {
+    pub(crate) fn args(&self) -> SerializedArgs {
+        let mut entry = vec![("contract", Json::Text(self.contract))];
+        if let Some(epoch) = epoch(self.epoch) {
+            entry.push(("epoch", Json::Text(epoch)));
+        }
+        entry.push(("standing", self.standing.json()));
+        entry.push((
+            "asked",
+            Json::List(self.asked.iter().map(|record| record.asked()).collect()),
+        ));
+        retiring(&mut entry, self.retired);
+        if let Some(held) = self.held {
+            entry.push(("held", held.json()));
+        }
+        listed(
+            &mut entry,
+            "refused",
+            self.refused
+                .iter()
+                .map(|(record, failure)| record.unspent(failure))
+                .collect(),
+        );
+        listed(&mut entry, "roots", appended(self.roots));
+        serialized(&Json::Object(entry))
+    }
+}
+
+/// docs/spec/sync/link.yaml, Written
+fn serialized(args: &Json<'_>) -> SerializedArgs {
+    let mut out = String::with_capacity(args.size() + 2);
+    out.push('[');
+    args.write(&mut out);
+    out.push(']');
+    SerializedArgs::new(out)
 }
 
 /// docs/spec/sync/link.yaml, Written
@@ -863,61 +902,6 @@ fn ordinal(ordinal: usize) -> Value {
 /// docs/spec/sync/link.yaml, Written
 pub(crate) fn count(count: u64) -> Value {
     Value::Float64(Number::encode(i64::try_from(count).unwrap_or(i64::MAX)))
-}
-
-/// docs/spec/sync/push.yaml, Answered
-#[derive(Debug, Clone, PartialEq)]
-pub struct Wrote {
-    pub table: String,
-    pub row_id: String,
-    pub value: Option<Value>,
-    pub creation_time: f64,
-    pub key: String,
-    pub plain: String,
-    pub print: [u8; 8],
-}
-
-impl Wrote {
-    #[must_use]
-    pub fn new(image: Image) -> Self {
-        let (table, row_id, value, creation_time) = match image {
-            Image::Value {
-                table,
-                row_id,
-                value,
-                creation_time,
-                ..
-            } => (table, row_id, Some(value), creation_time),
-            Image::Deleted { table, row_id } => (table, row_id, None, 0.0),
-        };
-        Self {
-            key: row_id.clone(),
-            table,
-            row_id,
-            value,
-            creation_time,
-            plain: String::new(),
-            print: [0; 8],
-        }
-    }
-
-    fn row(&self) -> Option<&value::Object> {
-        match &self.value {
-            Some(Value::Object(row)) => Some(row),
-            _ => None,
-        }
-    }
-
-    /// docs/spec/sync/push.yaml, Answered
-    pub fn print(&mut self, key: String, place: Option<usize>, sip: &value::Sip) {
-        self.print = storage::Fingerprint::wrote(sip, &key, place, self.row()).print;
-        self.key = key;
-    }
-
-    /// docs/spec/sync/push.yaml, Answered
-    pub fn plain(&mut self) {
-        self.plain = storage::AuthoritativeRow::plain(self.row(), &[]);
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1031,59 +1015,6 @@ impl RejectionCode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettledInsert {
-    pub ordinal: usize,
-    pub table: String,
-    pub id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettledSchedule {
-    pub ordinal: usize,
-    pub id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettledUpload {
-    pub ordinal: usize,
-    pub url: String,
-}
-
-/// docs/spec/sync/push.yaml, Answered
-#[derive(Debug, Clone, PartialEq)]
-pub enum AuthoritativeChange {
-    /// docs/spec/sync/push.yaml, Answered
-    Whole {
-        table: String,
-        row_id: String,
-        fields: Option<value::Shared>,
-        /// docs/spec/fields/lineage.yaml, Packed
-        pairs: storage::Packed,
-    },
-    /// docs/spec/sync/push.yaml, Answered
-    Same {
-        at: usize,
-        fields: Option<value::Shared>,
-    },
-}
-
-/// docs/spec/sync/link.yaml, Failed
-pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
-
-/// docs/spec/sync/push.yaml, Answered, Batch
-pub(crate) type RowGrant = (String, String, Vec<(String, String, i64)>);
-
-/// docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked
-pub(crate) struct PushAnswer {
-    pub(crate) answers: Vec<RecordAnswer>,
-    pub(crate) landed: Vec<(String, value::Shared)>,
-    pub(crate) grants: Vec<RowGrant>,
-    /// docs/spec/mutations/admission.yaml, Unbound
-    pub(crate) unbound: bool,
-    pub(crate) trace: Hosted,
-}
-
 /// docs/spec/sync/status.yaml, Hosted
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Hosted {
@@ -1094,60 +1025,6 @@ pub struct Hosted {
     pub contexts: u64,
 }
 
-impl Hosted {
-    pub(crate) fn decode(bytes: &[u8]) -> RemoteResult<Self> {
-        let wire = Spans::exact(
-            bytes,
-            "push trace",
-            &["segments", "read", "written", "contexts"],
-        )?;
-        let mut segments = Vec::new();
-        for segment in wire.array("segments")? {
-            let segment = Spans::exact(segment, "push trace segment", &["name", "ms"])?;
-            let Some(Value::Float64(ms)) = segment.value("ms")? else {
-                return Err(segment.invalid("ms", "a number"));
-            };
-            segments.push((segment.string("name")?, ms));
-        }
-        Ok(Self {
-            segments,
-            read: wire.count("read")?,
-            written: wire.count("written")?,
-            contexts: wire.count("contexts")?,
-        })
-    }
-}
-
-/// docs/spec/sync/push.yaml, Answered
-#[derive(Debug, Clone, PartialEq)]
-pub struct RecordAnswer {
-    pub outcome: Answer,
-    pub ready_through: i64,
-    /// docs/spec/sync/push.yaml, Lost
-    pub at: Option<Timestamp>,
-    pub clock: Option<u64>,
-    /// docs/spec/sync/link.yaml, Failed
-    pub reason: Option<String>,
-    /// docs/spec/errors/redaction.yaml, Settlement
-    pub data: Option<std::sync::Arc<Value>>,
-    pub inserts: Vec<SettledInsert>,
-    pub schedules: Vec<SettledSchedule>,
-    pub uploads: Vec<SettledUpload>,
-    pub revisions: std::sync::Arc<[storage::RemoteRevisionMap]>,
-    /// docs/spec/sync/push.yaml, Answered
-    pub authoritative: Vec<AuthoritativeChange>,
-    /// docs/spec/sync/push.yaml, Answered
-    pub same: Vec<std::ops::Range<usize>>,
-    /// docs/spec/fields/log.yaml, Stamped
-    pub stamp: Option<u64>,
-    /// docs/spec/fields/log.yaml, Prepared
-    pub refused: Vec<String>,
-    /// docs/spec/fields/log.yaml, Hold
-    pub held: Vec<crate::held::Verdict>,
-    /// docs/spec/sync/keys.yaml, Resealed
-    pub reseal: Vec<Reseal>,
-}
-
 /// docs/spec/sync/keys.yaml, Resealed
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reseal {
@@ -1155,6 +1032,27 @@ pub struct Reseal {
     pub generation: u32,
     /// docs/spec/sync/keys.yaml, Rooted
     pub row: String,
+}
+
+/// docs/spec/sync/keys.yaml, Told
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removal {
+    pub members: String,
+    pub member: String,
+    pub row: String,
+    pub user: String,
+}
+
+impl Removal {
+    fn decode(bytes: &[u8]) -> RemoteResult<Self> {
+        let named = Spans::exact(bytes, "removal", &["members", "member", "row", "user"])?;
+        Ok(Self {
+            members: named.string("members")?,
+            member: named.string("member")?,
+            row: named.string("row")?,
+            user: named.string("user")?,
+        })
+    }
 }
 
 impl Reseal {
@@ -1176,365 +1074,318 @@ impl Reseal {
     }
 }
 
-/// docs/spec/sync/push.yaml, Refused
-struct Failure {
-    code: String,
-    reason: Option<String>,
-    refusal: Option<String>,
-    data: Option<Value>,
+/// docs/spec/sync/link.yaml, Failed
+pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
+
+/// docs/spec/sync/push.yaml, Answered
+const RECEIPT: [&str; 6] = [
+    "ids",
+    "schedules",
+    "uploads",
+    "revisions",
+    "stamp",
+    "reminted",
+];
+
+/// docs/spec/mutations/admission.yaml, Resend
+fn receipt(wire: &Spans<'_>) -> RemoteResult<Receipt> {
+    let ids = wire
+        .paged("ids")?
+        .into_iter()
+        .map(|id| match Value::decode(id) {
+            Ok(Value::Null) => Ok(None),
+            Ok(Value::String(id)) => Ok(Some(id)),
+            _ => Err(wire.invalid("ids", "a hosted id or null")),
+        })
+        .collect::<RemoteResult<_>>()?;
+    Ok(Receipt {
+        ids,
+        schedules: numbered(wire, "schedules", "id")?,
+        uploads: numbered(wire, "uploads", "url")?,
+        revisions: numbered(wire, "revisions", "revId")?,
+        stamp: wire.optional_count("stamp")?,
+        reminted: match wire.listed("reminted")? {
+            None => Vec::new(),
+            Some(fields) => each(fields, reminted)?,
+        },
+    })
 }
 
-impl RecordAnswer {
-    /// docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked; docs/spec/fields/log.yaml, Hold
-    pub(crate) fn decode_push<'a>(
-        answer: &Returned,
-        sent: impl Iterator<Item = &'a PushEnvelope>,
-    ) -> RemoteResult<PushAnswer> {
+/// docs/spec/mutations/admission.yaml, Resend
+fn numbered(wire: &Spans<'_>, list: &str, name: &'static str) -> RemoteResult<Vec<(u32, String)>> {
+    let Some(items) = wire.listed(list)? else {
+        return Ok(Vec::new());
+    };
+    each(items, |item| {
+        let item = Spans::exact(item, "receipt entry", &["ordinal", name])?;
+        let ordinal = u32::try_from(item.count("ordinal")?)
+            .map_err(|_| item.invalid("ordinal", "an ordinal"))?;
+        Ok((ordinal, item.string(name)?))
+    })
+}
+
+/// docs/spec/mutations/admission.yaml, Reminted
+fn reminted(bytes: &[u8]) -> RemoteResult<Reminted> {
+    let field = Spans::exact(bytes, "reminted field", &["field", "rows"])?;
+    Ok(Reminted {
+        field: field.string("field")?,
+        rows: each(field.pages("rows")?, |row| {
+            let row = Spans::exact(row, "reminted row", &["address", "row"])?;
+            Ok((strings(&row, "address")?, row.bytes("row")?))
+        })?,
+    })
+}
+
+/// docs/spec/sync/link.yaml, Decoded
+fn strings(wire: &Spans<'_>, name: &str) -> RemoteResult<Vec<String>> {
+    wire.array(name)?
+        .map(|item| match Value::decode(item) {
+            Ok(Value::String(text)) => Ok(text),
+            _ => Err(wire.invalid(name, "strings")),
+        })
+        .collect()
+}
+
+/// docs/spec/sync/push.yaml, Refused; docs/spec/errors/redaction.yaml, Settlement
+fn failure(bytes: &[u8]) -> RemoteResult<Failure> {
+    let wire = Spans::exact(bytes, "refusal", &["code", "refusal", "reason", "data"])?;
+    let mut data = wire
+        .present("data")
+        .map(|data| Value::decode(data).map_err(|_| wire.invalid("data", "a value")))
+        .transpose()?;
+    let mut reason = wire
+        .present_string("reason")?
+        .map(|reason| reason.chars().take(PUSH_REASON_MAX).collect());
+    let limit = Rejection::Inadmissible(storage::Refusal::LimitExceeded);
+    let rejection = match (
+        wire.word("code")?,
+        wire.present_string("refusal")?.as_deref(),
+    ) {
+        ("EMBEDDED_REJECTED", None) => match data.as_ref().and_then(Rejection::refused) {
+            Some(refused) => {
+                reason = Some(refused);
+                data = None;
+                limit
+            }
+            None => Rejection::Rejected,
+        },
+        ("EMBEDDED_INADMISSIBLE", Some("limitExceeded")) if data.is_none() => limit,
+        _ => return Err(wire.invalid("code", "a refusal's code")),
+    };
+    Ok(Failure {
+        rejection,
+        reason,
+        data,
+    })
+}
+
+/// docs/spec/sync/push.yaml, Answered
+fn landed(wire: &Spans<'_>, shared: &value::Shared) -> RemoteResult<Vec<(String, value::Shared)>> {
+    each(wire.paged("chunks")?, |landed| {
+        let landed = Spans::exact(landed, "landed chunks", &["field", "chunks"])?;
+        Ok((
+            landed.string("field")?,
+            part(shared, landed.required("chunks")?)?,
+        ))
+    })
+}
+
+/// docs/spec/sync/push.yaml, Answered
+pub(crate) struct Wrote {
+    pub receipt: Receipt,
+    /// docs/spec/mutations/admission.yaml, Carried
+    pub ready_through: Option<i64>,
+    pub seat: Option<String>,
+    pub landed: Vec<(String, value::Shared)>,
+}
+
+impl Wrote {
+    pub(crate) fn decode(answer: &Returned) -> RemoteResult<Self> {
         let shared = answer.shared();
-        let push = Spans::exact(
-            shared.bytes(),
-            "push answer",
-            &["answers", "chunks", "grants", "unbound", "trace"],
-        )?;
-        let unbound = push
-            .optional_boolean("unbound")?
-            .is_some_and(|unbound| unbound);
-        let trace = Hosted::decode(push.required("trace")?)?;
-        let mut answered = push.array("answers")?;
-        let answers = sent
-            .zip(answered.by_ref())
-            .map(|(record, answer)| Self::decode(shared, answer, record))
-            .collect::<RemoteResult<_>>()?;
-        if answered.next().is_some() {
-            return Err(RemoteError::protocol(
-                "embedded:push answered more counters than its call carried",
-            ));
-        }
-        let mut landed = Vec::new();
-        for each in push.paged("chunks")? {
-            let each = Spans::exact(each, "landed chunks", &["field", "chunks"])?;
-            landed.push((
-                each.string("field")?,
-                part(shared, each.required("chunks")?)?,
-            ));
-        }
-        let mut grants = Vec::new();
-        for each in push.paged("grants")? {
-            let each = Spans::exact(each, "birth grant", &["table", "rowId", "caps"])?;
-            let caps = each
-                .array("caps")?
-                .map(|cap| Grant::decode(cap).map(|cap| (cap.field, cap.cap, cap.up_to)))
-                .collect::<RemoteResult<Vec<_>>>()?;
-            grants.push((each.string("table")?, each.string("rowId")?, caps));
-        }
-        Ok(PushAnswer {
-            answers,
-            landed,
-            grants,
-            unbound,
-            trace,
+        let wire = Spans::open(shared.bytes(), "write answer")?;
+        let mut allowed = RECEIPT.to_vec();
+        allowed.extend(["readyThrough", "seat", "chunks"]);
+        wire.only(&allowed)?;
+        Ok(Self {
+            receipt: receipt(&wire)?,
+            ready_through: wire
+                .present("readyThrough")
+                .map(|_| ready_through(&wire))
+                .transpose()?,
+            seat: wire.present_string("seat")?,
+            landed: landed(&wire, shared)?,
         })
     }
+}
 
-    /// docs/spec/sync/push.yaml, Answered
-    fn decode(shared: &value::Shared, bytes: &[u8], record: &PushEnvelope) -> RemoteResult<Self> {
-        let wire = Spans::exact(
-            bytes,
-            "record answer",
-            &[
-                "outcome",
-                "readyThrough",
-                "at",
-                "clock",
-                "stamp",
-                "effects",
-                "error",
-                "fields",
-                "held",
-                "rows",
-                "same",
-                "reseal",
-            ],
-        )?;
-        let outcome = wire.word("outcome")?;
-        let ready_through = match wire.present("readyThrough") {
-            None => i64::try_from(record.counter).unwrap_or(i64::MAX),
-            Some(_) => wire.integer("readyThrough")?,
-        };
-        // docs/spec/sync/reset.md, Forgotten
-        if ready_through < -1 {
-            return Err(RemoteError::protocol(
-                "embedded:push admits counters through one below -1",
-            ));
-        }
-        let clock = wire.optional_count("clock")?;
-        let error = wire.present("error").map(Self::error).transpose()?;
-        let authoritative = each(wire.paged("rows")?, |row| {
-            AuthoritativeChange::decode(shared, row)
-        })?;
-        let same = same(&wire.paged("same")?, record.rows.len())?;
-        once(&authoritative, &same)?;
-        let stamp = wire.optional_count("stamp")?;
-        let refused = Self::refused_fields(wire.paged("fields")?)?;
-        let held = each(wire.paged("held")?, held_verdict)?;
-        let mut answer = Self {
-            outcome: Answer::Applied(Verdict::None),
-            ready_through,
-            at: wire.optional_timestamp("at")?,
-            clock,
-            reason: None,
-            data: None,
-            inserts: Vec::new(),
-            schedules: Vec::new(),
-            uploads: Vec::new(),
-            revisions: std::sync::Arc::default(),
-            authoritative,
-            same,
-            stamp,
-            refused,
-            held,
-            reseal: each(wire.paged("reseal")?, Reseal::decode)?,
-        };
-        if let Some(effects) = wire.present("effects") {
-            answer.effects(effects, record)?;
-        }
-        answer.outcome = match (outcome, error) {
-            ("merge", None) => Answer::Applied(Verdict::Merge),
-            ("head", None) => Answer::Applied(Verdict::Head),
-            ("none", None) => Answer::Applied(Verdict::None),
-            ("acked", None) => Answer::Acked,
-            ("out-of-order", None) => Answer::OutOfOrder,
-            ("unbound", None) => Answer::Unbound,
-            ("clock", None) if answer.clock.is_some() => Answer::Clock,
-            ("reclaimed", None) => Answer::Refused(RejectionCode::Reclaimed),
-            ("taken", None) => Answer::Taken,
-            ("stale", None) => Answer::Stale,
-            ("filed", None) => Answer::Filed,
-            ("reseal", None) if !answer.reseal.is_empty() => Answer::Reseal,
-            (
-                outcome @ ("rejected" | "limitExceeded"),
-                Some(Failure {
-                    code,
-                    reason,
-                    refusal,
-                    data,
-                }),
-            ) => {
-                answer.reason = reason.map(|reason| reason.chars().take(PUSH_REASON_MAX).collect());
-                answer.refused(outcome, &code, refusal.as_deref(), data)?
+/// docs/spec/sync/reset.md, Forgotten
+fn ready_through(wire: &Spans<'_>) -> RemoteResult<i64> {
+    let through = wire.integer("readyThrough")?;
+    if through < -1 {
+        return Err(wire.invalid("readyThrough", "a counter"));
+    }
+    Ok(through)
+}
+
+/// docs/spec/mutations/admission.yaml, Resend
+pub(crate) enum Filed {
+    Applied(Box<Receipt>),
+    Refused(Failure),
+}
+
+impl Filed {
+    fn decode(bytes: &[u8]) -> RemoteResult<Self> {
+        let wire = Spans::open(bytes, "filed receipt")?;
+        match wire.word("kind")? {
+            "applied" => {
+                wire.only(&["kind", "receipt"])?;
+                let applied = Spans::exact(wire.required("receipt")?, "receipt", &RECEIPT)?;
+                Ok(Self::Applied(Box::new(receipt(&applied)?)))
             }
-            _ => {
-                return Err(RemoteError::protocol(
-                    "embedded:push record answer carries the wrong payload for its outcome",
-                ));
+            "refused" => {
+                wire.only(&["kind", "error"])?;
+                Ok(Self::Refused(failure(wire.required("error")?)?))
             }
+            _ => Err(wire.invalid("kind", "applied or refused")),
+        }
+    }
+}
+
+/// docs/spec/mutations/admission.yaml, Asked
+pub(crate) enum Spent {
+    Resent { at: Timestamp, filed: Filed },
+    Acked,
+    Behind,
+    Taken,
+    Reclaimed,
+}
+
+impl Spent {
+    fn decode(wire: &Spans<'_>) -> RemoteResult<Self> {
+        let answer = match wire.word("kind")? {
+            "resent" => {
+                wire.only(&["kind", "at", "receipt", "readyThrough"])?;
+                return Ok(Self::Resent {
+                    at: Timestamp::decode(wire.count("at")?)?,
+                    filed: Filed::decode(wire.required("receipt")?)?,
+                });
+            }
+            "acked" => Self::Acked,
+            "behind" => Self::Behind,
+            "taken" => Self::Taken,
+            "reclaimed" => Self::Reclaimed,
+            _ => return Err(wire.invalid("kind", "an answer to a spent counter")),
         };
+        wire.only(&["kind", "readyThrough"])?;
         Ok(answer)
     }
+}
 
-    /// docs/spec/fields/merge.yaml, Answered
-    fn refused_fields(items: Vec<&[u8]>) -> RemoteResult<Vec<String>> {
-        each(items, |answered| {
-            Spans::exact(answered, "answered field", &["field"])?.string("field")
-        })
-    }
+/// docs/spec/sync/push.yaml, Refused
+pub(crate) enum Thrown {
+    Spent {
+        answer: Spent,
+        ready_through: i64,
+    },
+    Refused {
+        failure: Failure,
+    },
+    Filed,
+    Clock {
+        clock: u64,
+    },
+    /// docs/spec/sync/keys.yaml, Resealed
+    Reseal {
+        reseal: Vec<Reseal>,
+    },
+    /// docs/spec/sync/keys.yaml, Told
+    Rekey {
+        removals: Vec<Removal>,
+    },
+    Moved,
+    Unbound,
+}
 
-    /// docs/spec/errors/redaction.yaml, Settlement; docs/spec/errors/codes.yaml, Inadmissible
-    /// docs/spec/sync/push.yaml, Refused
-    fn error(error: &[u8]) -> RemoteResult<Failure> {
-        let error = Spans::exact(
-            error,
-            "record refusal",
-            &["code", "reason", "refusal", "data"],
-        )?;
-        let data = error
-            .present("data")
-            .map(|data| Value::decode(data).map_err(|_| error.invalid("data", "a value")))
-            .transpose()?;
-        Ok(Failure {
-            code: error.string("code")?,
-            reason: error.present_string("reason")?,
-            refusal: error.present_string("refusal")?,
-            data,
-        })
-    }
-
-    fn refused(
-        &mut self,
-        outcome: &str,
-        code: &str,
-        refusal: Option<&str>,
-        data: Option<Value>,
-    ) -> RemoteResult<Answer> {
-        Ok(match (outcome, code, refusal) {
-            ("rejected", "EMBEDDED_REJECTED", None) => {
-                if let Some(refused) = data.as_ref().and_then(storage::Rejection::refused) {
-                    // docs/spec/errors/redaction.yaml, Settlement
-                    self.reason = Some(refused);
-                    Answer::Refused(RejectionCode::Inadmissible(storage::Refusal::LimitExceeded))
-                } else {
-                    self.data = data.map(std::sync::Arc::new);
-                    Answer::Refused(RejectionCode::Rejected)
+impl Thrown {
+    pub(crate) fn decode(data: &Value) -> RemoteResult<Self> {
+        let encoded = Returned::written(data);
+        let wire = Spans::open(encoded.bytes(), "thrown write")?;
+        Ok(match wire.word("kind")? {
+            "refused" => {
+                wire.only(&["kind", "error", "readyThrough"])?;
+                ready_through(&wire)?;
+                Self::Refused {
+                    failure: failure(wire.required("error")?)?,
                 }
             }
-            ("limitExceeded", "EMBEDDED_INADMISSIBLE", Some("limitExceeded")) if data.is_none() => {
-                Answer::Refused(RejectionCode::Inadmissible(storage::Refusal::LimitExceeded))
+            "filed" => {
+                wire.only(&["kind", "readyThrough"])?;
+                ready_through(&wire)?;
+                Self::Filed
             }
-            _ => {
-                return Err(RemoteError::protocol(
-                    "embedded:push record refusal does not match its outcome",
-                ));
-            }
-        })
-    }
-
-    /// docs/spec/sync/push.yaml, Answered
-    fn effects(&mut self, effects: &[u8], record: &PushEnvelope) -> RemoteResult<()> {
-        let effects = Spans::exact(
-            effects,
-            "record effects",
-            &["inserts", "schedules", "uploads", "revisions"],
-        )?;
-        let inserts = effects.paged("inserts")?;
-        if inserts.len() > record.inserts.len() {
-            return Err(RemoteError::protocol(
-                "applied push inserts name more rows than the record inserted",
-            ));
-        }
-        self.inserts = Vec::with_capacity(inserts.len());
-        for (ordinal, (id, declared)) in inserts.into_iter().zip(&record.inserts).enumerate() {
-            match Value::decode(id) {
-                Ok(Value::Null) => {}
-                Ok(Value::String(id)) => self.inserts.push(SettledInsert {
-                    ordinal,
-                    table: declared.table.clone(),
-                    id,
-                }),
-                _ => {
-                    return Err(RemoteError::protocol(
-                        "an applied push insert is neither a hosted id nor null",
-                    ));
+            "clock" => {
+                wire.only(&["kind", "clock", "readyThrough"])?;
+                ready_through(&wire)?;
+                Self::Clock {
+                    clock: wire.count("clock")?,
                 }
             }
-        }
-        if let Some(schedules) = effects.listed("schedules")? {
-            self.schedules = each(schedules, |value| {
-                let fields = Spans::exact(value, "settled schedule", &["ordinal", "id"])?;
-                Ok(SettledSchedule {
-                    ordinal: fields.index("ordinal")?,
-                    id: fields.string("id")?,
-                })
-            })?;
-        }
-        if let Some(uploads) = effects.listed("uploads")? {
-            self.uploads = each(uploads, |value| {
-                let fields = Spans::exact(value, "settled upload", &["ordinal", "url"])?;
-                Ok(SettledUpload {
-                    ordinal: fields.index("ordinal")?,
-                    url: fields.string("url")?,
-                })
-            })?;
-        }
-        if let Some(revisions) = effects.listed("revisions")?
-            && revisions.len() > 0
-        {
-            self.revisions = each(revisions, |value| {
-                let fields = Spans::exact(value, "settled revision", &["ordinal", "revId"])?;
-                Ok(storage::RemoteRevisionMap {
-                    ordinal: fields.index("ordinal")?,
-                    rev_id: fields.string("revId")?,
-                })
-            })?
-            .into();
-        }
-        Ok(())
+            "reseal" => {
+                wire.only(&["kind", "reseal", "readyThrough"])?;
+                ready_through(&wire)?;
+                Self::Reseal {
+                    reseal: each(wire.pages("reseal")?, Reseal::decode)?,
+                }
+            }
+            "rekey" => {
+                wire.only(&["kind", "removals"])?;
+                let removals = match wire.listed("removals")? {
+                    Some(removals) => each(removals, Removal::decode)?,
+                    None => Vec::new(),
+                };
+                Self::Rekey { removals }
+            }
+            "moved" => {
+                wire.only(&["kind"])?;
+                Self::Moved
+            }
+            "unbound" => {
+                wire.only(&["kind"])?;
+                Self::Unbound
+            }
+            _ => Self::Spent {
+                answer: Spent::decode(&wire)?,
+                ready_through: ready_through(&wire)?,
+            },
+        })
     }
 }
 
-impl RecordAnswer {
-    /// docs/spec/sync/push.yaml, Sent
-    #[must_use]
-    pub fn rows(&self) -> usize {
-        self.authoritative.len() + self.same.iter().map(ExactSizeIterator::len).sum::<usize>()
-    }
+/// docs/spec/mutations/admission.yaml, Asked
+pub(crate) struct Asked {
+    pub answers: Vec<(Spent, i64)>,
+    pub seat: Option<String>,
+    /// docs/spec/mutations/admission.yaml, Unbound
+    pub unbound: bool,
+    pub landed: Vec<(String, value::Shared)>,
 }
 
-/// docs/spec/sync/push.yaml, Answered
-fn same(runs: &[&[u8]], rows: usize) -> RemoteResult<Vec<std::ops::Range<usize>>> {
-    if runs.len() % 2 != 0 {
-        return Err(RemoteError::protocol(
-            "an answer's same runs do not pair passes with takes",
-        ));
-    }
-    let count = |run: &[u8]| {
-        match Value::decode(run) {
-            Ok(Value::Float64(number)) => Number::decode(number),
-            Ok(Value::Int64(integer)) => Some(integer),
-            _ => None,
-        }
-        .and_then(|count| usize::try_from(count).ok())
-    };
-    let mut ranges = Vec::with_capacity(runs.len() / 2);
-    let mut next = 0_usize;
-    for [pass, take] in runs.as_chunks::<2>().0 {
-        let (Some(pass), Some(take)) = (count(pass), count(take)) else {
-            return Err(RemoteError::protocol(
-                "an answer's same run is not a nonnegative integer",
-            ));
-        };
-        let start = next.saturating_add(pass);
-        let end = start.saturating_add(take);
-        if take == 0 || end > rows {
-            return Err(RemoteError::protocol(
-                "an answer's same runs name a row its record did not write",
-            ));
-        }
-        ranges.push(start..end);
-        next = end;
-    }
-    Ok(ranges)
-}
-
-/// docs/spec/sync/push.yaml, Answered
-fn once(
-    authoritative: &[AuthoritativeChange],
-    same: &[std::ops::Range<usize>],
-) -> RemoteResult<()> {
-    let mut places = std::collections::BTreeSet::new();
-    for change in authoritative {
-        let AuthoritativeChange::Same { at, .. } = change else {
-            continue;
-        };
-        let after = same.partition_point(|range| range.end <= *at);
-        if !places.insert(*at) || same.get(after).is_some_and(|range| range.start <= *at) {
-            return Err(RemoteError::protocol(
-                "an answer names one of its record's rows twice",
-            ));
-        }
-    }
-    Ok(())
-}
-
-impl AuthoritativeChange {
-    fn decode(shared: &value::Shared, bytes: &[u8]) -> RemoteResult<Self> {
-        let row = Spans::open(bytes, "authoritative change")?;
-        if row.present("at").is_some() {
-            row.only(&["at", "fields"])?;
-            return Ok(Self::Same {
-                at: row.index("at")?,
-                fields: Some(part(shared, row.required("fields")?)?),
-            });
-        }
-        let fields = row
-            .present("fields")
-            .map(|fields| part(shared, fields))
-            .transpose()?;
-        row.only(&["table", "rowId", "fields", "refs"])?;
-        Ok(Self::Whole {
-            table: row.string("table")?,
-            row_id: row.string("rowId")?,
-            fields,
-            pairs: crate::pull::paired_with(&row)?,
+impl Asked {
+    pub(crate) fn decode(answer: &Returned) -> RemoteResult<Self> {
+        let shared = answer.shared();
+        let wire = Spans::exact(
+            shared.bytes(),
+            "ask answer",
+            &["answers", "sealed", "seat", "unbound", "chunks"],
+        )?;
+        Ok(Self {
+            answers: each(wire.array("answers")?, |answer| {
+                let answer = Spans::open(answer, "asked answer")?;
+                Ok((Spent::decode(&answer)?, ready_through(&answer)?))
+            })?,
+            seat: wire.present_string("seat")?,
+            unbound: wire.optional_boolean("unbound")? == Some(true),
+            landed: landed(&wire, shared)?,
         })
     }
 }
@@ -1552,51 +1403,4 @@ fn each<'a, T>(
     decode: impl FnMut(&'a [u8]) -> RemoteResult<T>,
 ) -> RemoteResult<Vec<T>> {
     items.into_iter().map(decode).collect()
-}
-
-/// docs/spec/fields/log.yaml, Prepared
-fn held_verdict(bytes: &[u8]) -> RemoteResult<crate::held::Verdict> {
-    let entry = Spans::exact(
-        bytes,
-        "held verdict",
-        &["verdict", "correction", "code", "rows"],
-    )?;
-    Ok(match entry.word("verdict")? {
-        "applied" => crate::held::Verdict::Applied,
-        // docs/spec/mutations/admission.yaml, Reminted
-        "reminted" => crate::held::Verdict::Reminted(each(entry.paged("rows")?, |row| {
-            let row = Spans::exact(row, "reminted row", &["address", "row"])?;
-            let address = row
-                .array("address")?
-                .map(|key| match Value::decode(key) {
-                    Ok(Value::String(key)) => Ok(key),
-                    _ => Err(RemoteError::protocol(
-                        "embedded:push reminted address holds a key that is no string",
-                    )),
-                })
-                .collect::<RemoteResult<Vec<String>>>()?;
-            Ok((address, row.bytes("row")?))
-        })?),
-        "replaced" if entry.present("correction").is_none() => crate::held::Verdict::Retracted,
-        "replaced" => {
-            let bytes = entry.bytes("correction")?;
-            // docs/spec/fields/log.yaml, Hold
-            sequence::chunk::op::Addressed::decode(&bytes, 0).map_err(|_| {
-                RemoteError::protocol("embedded:push held correction is unaddressed")
-            })?;
-            crate::held::Verdict::Replaced
-        }
-        "refused" => crate::held::Verdict::Refused(
-            entry
-                .present_string("code")?
-                .as_deref()
-                .and_then(crate::held::Code::decode)
-                .unwrap_or(crate::held::Code::Rejected),
-        ),
-        _ => {
-            return Err(RemoteError::protocol(
-                "embedded:push held verdict is none of applied, reminted, replaced, refused",
-            ));
-        }
-    })
 }

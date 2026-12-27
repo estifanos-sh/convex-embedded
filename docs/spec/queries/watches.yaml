@@ -103,13 +103,6 @@ Call:
     its own.
   from: [Online, Unsettled, principles.OnePath]
 
-Replaced:
-  rule: >-
-    A subscription the device holds in place of another for the same page keeps the landing of the
-    result they share, since the pages that landed it still stand and no later event lands them
-    again; a result stops being the deployment's copy only once no subscription held files under it.
-  from: [Call, principles.Events, principles.Deterministic]
-
 Fields:
   rule: >-
     A run that meets a collaborative field the store holds only as a manifest has read its table and
@@ -490,8 +483,8 @@ StoreRefused:
     for one the answer opened or gave another span, which no earlier page stands for: it is held
     pending beside the refused page, their parts cleared by one write, and read whole, so a store
     closed at any point splices in no row a page never held and reads those pages again on
-    reopening. An answer of any kind not in the wire's shape is a protocol error
-    (sync/replication.yaml, Terminal). A page the store
+    reopening. A page answer the device cannot decode is that page's refusal alone, as one the
+    store refuses, and the other answers of its transition land. A page the store
     refuses after that whole re-read stays held with its part cleared, so its query loads, keeping
     its rows, files and fields, and its watch reports the refusal once, since no change of the store
     can make it holdable; its watch names no row. It is read whole again, by a re-run, only when its

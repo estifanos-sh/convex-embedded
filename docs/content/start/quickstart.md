@@ -139,7 +139,7 @@ const embedded = defineEmbedded({
   schema,
 });
 
-export const { push, pull, admit } = embedded;
+export const { push, admit } = embedded;
 ```
 
 Devices replicate through `embedded:push` and `embedded:pull`, so the module is
@@ -218,7 +218,8 @@ export const tag = replicated.mutation({
 });
 ```
 
-Each replicated module of the demo also asks Convex to keep its evaluated code between calls:
+The bundler adds this export to each replicated module and to `convex/embedded.ts`, so Convex keeps
+their evaluated code between calls:
 
 <!-- sample: demos/notes/convex/pages.ts -->
 

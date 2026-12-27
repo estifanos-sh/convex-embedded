@@ -11,7 +11,7 @@ use binding::{
 use remote::Home;
 use remote::link::fingers::Route;
 use remote::link::room::{
-    Author, Device, Era, Member, Moved, Out, Principal, Room as Order, Stream, frames, units,
+    Author, Device, Era, Member, Moved, Out, Principal, Room as Order, Stream, frames,
 };
 use storage::{EmbeddedStore, Owed, StorageError};
 
@@ -577,7 +577,7 @@ impl Rooms {
                 reading.lend_in(event, |_, order| (order.met(), order.room.me()))?;
             moved.join(reading.unseat_in(event)?);
             let again: Vec<(String, String)> = again.into_iter().collect();
-            moved.unprinted.extend(event.clear(&name, me, &again)?);
+            event.clear(&name, me, &again)?;
             Ok(moved)
         })
     }

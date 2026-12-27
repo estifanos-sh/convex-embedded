@@ -3,8 +3,8 @@
  * Each size axis grows from an `s` of at least 100 to `10s` alone, the others held at their base,
  * over the same seeded history built by {@link Growth.history}: the items of the field, the
  * operations already applied (history), the records a device holds
- * unsent (queued), and the writers the field's dictionary names; and through {@link Carry}, the rows and the fields
- * of a row one record names. Every probed operation's counted work is attributed to its kind
+ * unsent (queued), and the writers the field's dictionary names; and through {@link Growth.carried},
+ * the rows and the fields of a row one record names. Every probed operation's counted work is attributed to its kind
  * (`Versions.metered`: index ranges, point reads, documents read and written, bytes written,
  * component calls and the bytes crossing them) and judged against each input it carries, apart:
  * the records of a push or a settle, and the row value's bytes for a counter an operation spends
@@ -15,7 +15,6 @@
  * counted here; the device side counts the Rust allocator's.
  */
 import type { ObjectFieldType, ValidatorJSON, Value } from "convex/values";
-import { Seal } from "../../src/lib/seal";
 import { equalValues, valueField, valueObject } from "../../src/sequence/values";
 
 import { DocumentSize } from "../../src/lib/size";
@@ -24,29 +23,24 @@ import { EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
 import { validateJson } from "../../src/client/validate";
 import { Applies } from "./applies";
 import { Bundled } from "./bundled";
-import { Carry, type Stand } from "./carry";
-import { type Jotted, Replay, type Trailed } from "./replay";
-import { MASK } from "./app";
-import { Transport } from "../../src/server/transport";
-import { FIELDED } from "./fielded";
+import { type Jotted, Replay } from "./replay";
+import { App, type Keyed, MASK, Sheet } from "./app";
+import { Registry } from "./registry";
 import { type History, Random, type Step } from "./history";
 import type { Kind } from "./model";
-import type { Kind as Shape } from "../../src/sequence/schema";
+import { digest } from "../../src/component/chunked/version";
 import { type Metered, System } from "./system";
-import { Versions } from "./store";
+import { type Ctx, Versions } from "./store";
 import { Hosted } from "./hosted";
 import { Engine } from "../../src/component/engine";
-import { Meter as Budget } from "../../src/component/meter";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Container } from "../../src/component/chunked/container";
 import { Field } from "../../src/component/chunked/field";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Answers } from "../../src/component/chunked/answer";
 import { Snapshot } from "../../src/component/chunked/snapshot";
-import { Capture } from "../../src/server/capture";
 import { Lineages } from "../../src/server/lineage";
-import { Run } from "../../src/server/run";
-import { Recorder } from "../../src/server/recorder";
+import { type Recorded, Writer as Handlers } from "../../src/server/writer";
 import { UnitPlacement } from "../../src/component/placing";
 import { Installation } from "../../src/server/installation";
 import { Computed } from "../../src/server/computed";
@@ -54,20 +48,16 @@ import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/values";
 import { v } from "convex/values";
 import { componentsGeneric } from "convex/server";
-import type { GenericId } from "convex/values";
 import type { EmbeddedComponent } from "../../src/server/define";
-import { Mutation } from "../../src/server/mutation";
-import { Readings } from "../../src/server/readings";
 import { UnitRow } from "../../src/component/unitrow";
 import { Reference } from "../../src/sequence/room/reference";
 import { Minted } from "../../src/lib/minted";
 import { Writer } from "../../src/lib/writer";
 import { TableNumber } from "../../src/lib/table";
-import { EMBEDDED, Embedded, type Unit, type Written } from "../../src/schema/embedded";
+import { Embedded, type Unit } from "../../src/schema/embedded";
 import { Pairs } from "../../src/schema/pairs";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Unframed } from "../../../../docs/spec/sync/peers.yaml";
 
 export type Axis = "items" | "history" | "queued" | "writers";
 
@@ -86,10 +76,6 @@ export const AXES: readonly (readonly [Axis, number])[] = [
  * worth of ids at `s`. */
 const ANSWERED = 8;
 const ORDER = 200;
-/** {@link Growth.chunked}: the rows of the smaller page, past every format bound at `10x`. */
-const CHUNKED = 100;
-/** {@link Growth.units}'s roomed rows one mutation writes, at `s`. */
-const ROOMED = 100;
 /** {@link Growth.carried}'s rows, and fields of a row, one record names, at `s`. */
 const CARRIED = 100;
 /** The rows a page {@link Growth.derived} reads, and ten times as many. */
@@ -103,21 +89,6 @@ const SHRUNK = 20_000;
 /** {@link Growth.crowded}: the held texts a push writes, enough that their folds draft more
  * documents than the maps one fold may read. */
 const CROWDED = 8;
-/** {@link Growth.trailing}: each run, and the rooms it is given: a `paired` run's pairs are about
- * 32 KB, so its rooms stand closer than that. */
-const TRAILINGS: readonly (readonly [run: Trailed, rooms: number])[] = [
-  ["held", 4],
-  ["unheld", 4],
-  ["beside", 4],
-  ["before", 4],
-  ["over", 4],
-  ["nested", 4],
-  ["hosted", 4],
-  ["same", 4],
-  ["later", 4],
-  ["paired", 64],
-  ["kept", 4],
-];
 /** {@link Growth.widened}: the characters its first run's refusal holds, and the bytes its second
  * leaves the admission row under a document's: past what the slot's fit keeps for the row's widest
  * retirement bounds and marks, by less than a logged counter adds, so the call that logs one pages the
@@ -133,7 +104,7 @@ const IDS: readonly (readonly [short: number, fits: boolean])[] = [
 ];
 /** The settled pure records of a row's held texts {@link Growth.jotted} grows tenfold from. */
 const JOTTED = 100;
-const ANSWER = ["_embedded/transport/notes:split", `_embedded/transport/notes:${Transport.RUN}`];
+const ANSWER = `${App.WRITE}:split`;
 /** A text's `s` on the items axis, in characters. */
 const CHARACTERS = 5000;
 /** A map's `s` on the items axis, in keys: its `10s` stays under Convex's 1,024 fields an
@@ -154,6 +125,15 @@ const BASE: Readonly<Record<Exclude<Axis, "items">, number>> = {
 export const KINDS: readonly Kind[] = ["text", "list", "tree", "map", "object"];
 /** The sources a unit holds in the sourced row ({@link Growth.sourced}). */
 const SOURCED = 100;
+/** The items each row of {@link Growth.carried} holds in each field. */
+const ITEMS: Value = [
+  { k: "t1", v: 0 },
+  { k: "t2", v: 1 },
+];
+const SENDER = "c1".repeat(16);
+/** The real handler `ctx.db` over `ctx`'s application tables. */
+const writing = (ctx: Ctx, installation: Installation, recorded?: Recorded): Handlers =>
+  Reflect.construct(Handlers, [{ db: ctx.app, meta: ctx.meta }, installation, recorded]);
 /** Probe rounds: each probed kind's median is over this many operations. */
 const ROUNDS = 6;
 const SEED = 1;
@@ -371,11 +351,10 @@ export class Growth {
     kind: Kind,
     axis: Axis,
     n: number,
-    shape?: Shape,
   ): Promise<Map<string, Sample[]> | string> {
     const { history, labels } = Growth.history(kind, axis, n);
     const meter = new Meter(labels);
-    const ran = await new System(history, false, meter, shape).run();
+    const ran = await new System(history, false, meter).run();
     if (ran.failure !== undefined)
       return `${ran.failure.check} at step ${ran.failure.step}: ${ran.failure.message}`;
     return meter.samples;
@@ -424,28 +403,85 @@ export class Growth {
     return pairs;
   }
 
-  /** The rows and the fields one record names, through {@link Carry}'s `wide`: each phase's
-   * ranges and point reads and the documents written, per row or field, to `10s`, and of
-   * started rows to the most a record names (docs/spec/fields/kinds.yaml, Commands). */
+  /** What one record naming every held list of `fields` fields of each of `rows` rows costs its
+   * push, in index ranges, point reads and documents written, each row's lists unstarted or
+   * started by a push before it. */
+  static async wide(
+    this: void,
+    fields: number,
+    rows: number,
+    started: boolean,
+  ): Promise<Record<"ranges" | "gets" | "written", number>> {
+    const names = Array.from({ length: fields }, (_, at) => `f${at}`);
+    const list = e.list(v.object({ k: v.string(), v: v.number() }));
+    const sheet = new Sheet(Object.fromEntries(names.map((name) => [name, list])));
+    const store = new Versions(undefined, new Map([[App.TABLE, App.NUMBER]]));
+    const registry = new Registry(store);
+    sheet.register(registry);
+    const ids: string[] = [];
+    await store.write(async (ctx) => {
+      for (let at = 0; at < rows; at += 1)
+        ids.push(
+          await ctx.app.insert(App.TABLE, Object.fromEntries(names.map((name) => [name, ITEMS]))),
+        );
+    });
+    const push = async (counter: number): Promise<void> => {
+      const held: Keyed[] = ids.flatMap((rowId) =>
+        names.map((name) => ({
+          table: App.TABLE,
+          rowId,
+          name,
+          field: Lineage.ref(App.TABLE, rowId, name),
+          counter,
+          rows: [],
+          pair: { seed: digest(ITEMS) },
+        })),
+      );
+      await registry.mutation(`${App.WRITE}:wide`, Sheet.sent(SENDER, counter, held, {}));
+    };
+    if (started) {
+      store.unlimited = true;
+      await push(0).finally(() => {
+        store.unlimited = false;
+      });
+    }
+    const before = { ...store.counted };
+    await push(started ? 1 : 0);
+    return {
+      ranges: store.counted.ranges - before.ranges,
+      gets: store.counted.gets - before.gets,
+      written: store.footprint.writes.length,
+    };
+  }
+
+  /** The rows and the fields one record names, through {@link Growth.wide}: its push's ranges and
+   * point reads and the documents written, per row or field, to `10s`, and of started rows to the
+   * most a record names (docs/spec/fields/kinds.yaml, Commands). */
   static async carried(
     this: void,
     found: (red: Red) => void,
-  ): Promise<{ pairs: number; worst: Red | undefined }> {
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number; worst: Red | undefined }> {
     let pairs = 0;
+    let failed = 0;
     let worst: Red | undefined;
     for (const axis of ["rows", "fields"] as const)
-      for (const stand of ["unstarted", "started"] satisfies Stand[]) {
-        const counted = async (n: number) => {
-          const wide = await (axis === "rows" ? new Carry(1, n) : new Carry(n)).wide(stand);
-          const spent = [wide.check, wide.log, wide.hold];
-          return {
-            ranges: spent.reduce((sum, each) => sum + each.ranges, 0),
-            gets: spent.reduce((sum, each) => sum + each.gets, 0),
-            written: Object.values(wide.written).reduce((sum, each) => sum + each, 0),
-          };
-        };
-        const most = axis === "rows" && stand === "started" ? LIMITS.recordCommands : 10 * CARRIED;
-        const [small, big] = [await counted(CARRIED), await counted(most)];
+      for (const started of [false, true]) {
+        const stand = started ? "started" : "unstarted";
+        const counted = async (n: number) =>
+          await (axis === "rows" ? Growth.wide(1, n, started) : Growth.wide(n, 1, started));
+        const most = axis === "rows" && started ? LIMITS.recordCommands : 10 * CARRIED;
+        let small: Record<"ranges" | "gets" | "written", number>;
+        let big: Record<"ranges" | "gets" | "written", number>;
+        try {
+          [small, big] = [await counted(CARRIED), await counted(most)];
+        } catch (error) {
+          failed += 1;
+          print(
+            `growth: RED deployment list ${axis} push (${stand}) at ${CARRIED} or ${most}: ${errorMessage(error)}`,
+          );
+          continue;
+        }
         for (const counter of ["ranges", "gets", "written"] as const) {
           const judged = new Judged([[small[counter], CARRIED]], [[big[counter], most]]);
           if (judged.small === 0 && judged.big === 0) continue;
@@ -466,116 +502,7 @@ export class Growth {
           if (judged.red) found(red);
         }
       }
-    return { pairs, worst };
-  }
-
-  /** {@link Unframed}: a mutation writing {@link ROOMED} and `10s` roomed rows, each with its
-   * EMBEDDED render already among the run's renders, places each row's units in that render.
-   * `reads`: the renders it reads, per row. */
-  static async units(this: void, found: (red: Red) => void): Promise<Judged> {
-    const placing: unknown = Reflect.get(Mutation.prototype, "units");
-    const counted = async (n: number): Promise<number> => {
-      let reads = 0;
-      const rows = Array.from({ length: n }, (_, at) => ({
-        table: "rows",
-        rowId: `rows:${at + 1}`,
-      }));
-      const renders = new Proxy(
-        rows.map(({ table, rowId }) => ({ table, rowId, field: EMBEDDED, value: {} })),
-        {
-          get(target, key, receiver) {
-            if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
-            return Reflect.get(target, key, receiver);
-          },
-        },
-      );
-      const written: Written[] = rows.map(({ table, rowId }) => ({
-        table,
-        rowId,
-        unit: { unit: rowId, marks: new ArrayBuffer(0), sources: new ArrayBuffer(0), cells: [] },
-      }));
-      if (typeof placing !== "function") throw new TypeError("Mutation.units is gone");
-      await Reflect.apply(placing, Object.create(Mutation.prototype), [{}, renders, written]);
-      return reads;
-    };
-    const judged = new Judged(
-      [[await counted(ROOMED), ROOMED]],
-      [[await counted(10 * ROOMED), 10 * ROOMED]],
-    );
-    if (judged.red)
-      found({
-        side: "deployment",
-        kind: "object",
-        axis: "rows",
-        op: "mutation units",
-        counter: "reads",
-        small: judged.small,
-        big: judged.big,
-        growth: judged.growth,
-        units: judged.units,
-        seed: 0,
-      });
-    return judged;
-  }
-
-  /** {@link Replay}: a push's reserve of the row it writes after its handler, over one row
-   * holding {@link CARRIED} and `10s` held fields, each named once as a replay names its held
-   * entries (`server/replays.ts`, `run.owe`). `sized`: the bytes of the rows its reserve rebuilt,
-   * per field; the row is rebuilt once, never once a field. */
-  static async owed(this: void, found: (red: Red) => void): Promise<Judged> {
-    const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
-    const base: unknown = Reflect.get(Capture.prototype, "base");
-    if (typeof base !== "function") throw new TypeError("Capture.base is gone");
-    let sized = 0;
-    Reflect.set(Capture.prototype, "base", async function (this: Capture, ...args: unknown[]) {
-      const row: unknown = await Reflect.apply(base, this, args);
-      if (row !== null) sized += DocumentSize.value(row);
-      return row;
-    });
-    const counted = async (n: number): Promise<number> => {
-      const names = Array.from({ length: n }, (_, at) => `f${at}`);
-      const schema = defineEmbeddedSchema({
-        notes: replicatedTable(Object.fromEntries(names.map((name) => [name, e.list(v.number())]))),
-      });
-      const installation = new Installation({ component, schema: new Computed(schema) });
-      const rowId = "notes:1";
-      const store = new Versions((table, _, id) =>
-        table === "notes" && id === rowId
-          ? { _id: id, _creationTime: 0, ...Object.fromEntries(names.map((name) => [name, [0]])) }
-          : undefined,
-      );
-      sized = 0;
-      await store.write(async (ctx) => {
-        const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
-        await run.owe(
-          [],
-          names.map(() => ({ table: "notes", rowId })),
-        );
-      });
-      return sized;
-    };
-    try {
-      const judged = new Judged(
-        [[await counted(CARRIED), CARRIED]],
-        [[await counted(10 * CARRIED), 10 * CARRIED]],
-      );
-      if (judged.red)
-        found({
-          side: "deployment",
-          kind: "list",
-          axis: "fields",
-          op: "push owe",
-          counter: "sized",
-          small: judged.small,
-          big: judged.big,
-          growth: judged.growth,
-          units: judged.units,
-          seed: 0,
-        });
-      return judged;
-    } finally {
-      Reflect.set(Capture.prototype, "base", base);
-    }
+    return { pairs, failed, worst };
   }
 
   /** docs/spec/principles.yaml, Cost: one commit writing a row's scalar `n` times, then patching it
@@ -639,13 +566,12 @@ export class Growth {
       const store = new Versions(undefined, new Map(names.map((name, at) => [name, 10_001 + at])));
       let held = 0;
       await store.write(async (ctx) => {
-        const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+        const db = writing(ctx, installation);
         for (const name of names) {
-          const id = await run.capture.insert(name, { n: 1 });
-          const row = await run.capture.get(name, id);
-          const first = await run.capture.query(name).first();
-          if (run.capture.normalizeId(name, id) === id && row?.["n"] === 1 && first?._id === id)
-            held += 1;
+          const id = await db.insert(name, { n: 1 });
+          const row = await db.get(name, id);
+          const first = await db.query(name).first();
+          if (db.normalizeId(name, id) === id && row?.["n"] === 1 && first?._id === id) held += 1;
         }
       });
       if (held !== n) throw new TypeError(`placed ${held} of ${n} tables' rows`);
@@ -682,39 +608,6 @@ export class Growth {
     print(
       `growth: ${crowded ? "RED deployment" : "deployment"} a push's placements of rows in each of its audience frames and its account frame, frames read a placement 100 -> 1000: ${few.toFixed(1)} -> ${many.toFixed(1)}`,
     );
-    const lodges = async (n: number): Promise<number> => {
-      const store = new Versions(undefined, new Map([["t0", 10_001]]));
-      // oxlint-disable-next-line typescript/unbound-method -- applied to its own set, then restored
-      const add = Set.prototype.add;
-      let added = 0;
-      let named = 0;
-      await store.write(async (ctx) => {
-        const run: Run = Reflect.construct(Run, [ctx, installed, undefined]);
-        Set.prototype.add = function <T>(this: Set<T>, value: T): Set<T> {
-          added += 1;
-          return Reflect.apply(add, this, [value]);
-        };
-        try {
-          for (let at = 0; at < n; at += 1)
-            run.capture.lodge([{ table: "t0", rowId: "row", unit: "", cells: [`c${at}`] }], []);
-          named = new Set(run.capture.lodging().flatMap(({ cells }) => cells)).size;
-        } finally {
-          Set.prototype.add = add;
-        }
-      });
-      if (named !== n) throw new TypeError(`lodged ${named} of ${n} cells`);
-      return added / n;
-    };
-    const installed = new Installation({
-      component,
-      schema: new Computed(
-        defineEmbeddedSchema({
-          rooms: replicatedTable({ name: v.string() }),
-          seats: replicatedTable({ room: v.id("rooms"), user: e.readers("room") }),
-          t0: replicatedTable({ room: e.audience(v.id("rooms")), n: v.number() }),
-        }),
-      ),
-    });
     const enveloping = async (n: number): Promise<number> => {
       const store = new Versions(
         undefined,
@@ -760,13 +653,13 @@ export class Growth {
       const sealing = new Installation({ component, schema });
       let named = 0;
       await store.write(async (ctx) => {
-        const run: Run = Reflect.construct(Run, [ctx, sealing, undefined]);
+        const db = writing(ctx, sealing);
         const room = await ctx.app.insert("rooms", { name: "" });
         sealing.sealed.get("t1");
-        for (let at = 0; at < n; at += 1)
-          await run.capture.insert("t1", { room, s0: new ArrayBuffer(64) });
+        for (let at = 0; at < n; at += 1) await db.insert("t1", { room, s0: new ArrayBuffer(64) });
         visited = 0;
-        named = run.capture.lodging().filter(({ sealed }) => sealed?.length === 1).length;
+        const units = (await db.settled()).room?.units ?? [];
+        named = units.filter(({ sealed }) => sealed?.length === 1).length;
       });
       if (named !== n) throw new TypeError(`${named} of ${n} rows named their envelope`);
       return visited / n;
@@ -775,11 +668,6 @@ export class Growth {
     const scanned = wide > 2 * Math.max(narrow, 1);
     print(
       `growth: ${scanned ? "RED deployment" : "deployment"} the envelopes a push's rows are left holding, sealed declarations visited a row, 100 -> 1000 rows and declarations: ${narrow.toFixed(1)} -> ${wide.toFixed(1)}`,
-    );
-    const [joins, more] = [await lodges(100), await lodges(1000)];
-    const copied = more > 2 * Math.max(joins, 1);
-    print(
-      `growth: ${copied ? "RED deployment" : "deployment"} a run's one-cell nested joins of one row, set entries added a join 100 -> 1000: ${joins.toFixed(1)} -> ${more.toFixed(1)}`,
     );
     const patches = async (n: number): Promise<number> => {
       const names = Array.from({ length: n }, (_, at) => `f${at}`);
@@ -799,18 +687,20 @@ export class Growth {
       let added = 0;
       let named = 0;
       await store.write(async (ctx) => {
-        const run: Run = Reflect.construct(Run, [{ db: ctx.app, meta: ctx.meta }, wide, undefined]);
-        const id = await run.capture.insert("wide", {});
+        const db = writing(ctx, wide);
+        const id = await db.insert("wide", {});
         Set.prototype.add = function <T>(this: Set<T>, value: T): Set<T> {
           added += 1;
           return Reflect.apply(add, this, [value]);
         };
         try {
-          for (const name of names) await run.capture.patch("wide", id, { [name]: 1 });
+          for (const name of names) await db.patch("wide", id, { [name]: 1 });
         } finally {
           Set.prototype.add = add;
         }
-        named = run.capture.cells.get("wide", id)?.cells.size ?? 0;
+        named = Object.keys(Object(await db.visible("wide", id))).filter((key) =>
+          key.startsWith("f"),
+        ).length;
       });
       if (named !== n) throw new TypeError(`patched ${named} of ${n} cells`);
       return added / n;
@@ -821,12 +711,7 @@ export class Growth {
       `growth: ${gathered ? "RED deployment" : "deployment"} a run's one-field patches of one row, set entries added a patch 100 -> 1000: ${patched.toFixed(1)} -> ${further.toFixed(1)}`,
     );
     return {
-      failed:
-        (red ? 1 : 0) +
-        (crowded ? 1 : 0) +
-        (scanned ? 1 : 0) +
-        (copied ? 1 : 0) +
-        (gathered ? 1 : 0),
+      failed: (red ? 1 : 0) + (crowded ? 1 : 0) + (scanned ? 1 : 0) + (gathered ? 1 : 0),
     };
   }
 
@@ -852,7 +737,7 @@ export class Growth {
       const get = Map.prototype.get;
       let looked = 0;
       await store.write(async (ctx) => {
-        const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+        const { ids: lineages } = writing(ctx, installation);
         const pairs = names.map((table, at) => {
           const bits = new Uint8Array(16).fill(at + 1);
           return {
@@ -861,7 +746,7 @@ export class Growth {
             lineage: Minted.text(table, bits),
           };
         });
-        run.capture.lineages.hand(pairs, []);
+        lineages.hand(pairs, []);
         const strings = pairs.map(({ id }, at) => (ids ? id : `word ${at}`));
         Map.prototype.get = function <K, V>(this: Map<K, V>, key: K): V | undefined {
           looked += 1;
@@ -869,7 +754,7 @@ export class Growth {
         };
         let named: readonly { id: string }[] = [];
         try {
-          ({ named } = run.capture.lineages.given({ strings }));
+          ({ named } = lineages.given({ strings }));
         } finally {
           Map.prototype.get = get;
         }
@@ -892,7 +777,7 @@ export class Growth {
   }
 
   /** docs/spec/sync/pages.yaml, Unreturned; principles.Cost ({@link Replay.derived}): a hosted read
-   * derives a row's capability digests and refs only for a row its answer returns, so a page whose
+   * derives a row's digests and refs only for a row its answer returns, so a page whose
    * answer returns none of the rows its handler read derives none, at 100 and 1,000 rows; the
    * page that returns them all is the control. */
   static async derived(this: void, print: (line: string) => void): Promise<{ failed: number }> {
@@ -902,7 +787,7 @@ export class Growth {
         const red = query === "summed" && digests + refs > 0;
         if (red) failed += 1;
         print(
-          `growth: ${red ? "RED deployment" : "deployment"} a hosted page of ${rows} rows read by notes:${query}, ${returned} returned: ${digests} capability digests and ${refs} refs derived, ${((digests + refs) / rows).toFixed(2)} a row read${query === "summed" ? " (want none)" : ""}`,
+          `growth: ${red ? "RED deployment" : "deployment"} a hosted page of ${rows} rows read by notes:${query}, ${returned} returned: ${digests} digests and ${refs} refs derived, ${((digests + refs) / rows).toFixed(2)} a row read${query === "summed" ? " (want none)" : ""}`,
         );
       }
     }
@@ -921,63 +806,6 @@ export class Growth {
       print(
         `growth: ${red ? "RED deployment" : "deployment"} a hosted page of ${rows} rows of one room: ${decoded} units decoded and ${encoded} encoded, ${((decoded + encoded) / rows).toFixed(2)} a row (want none); ${held} rows answered with units, ${other} not as stored`,
       );
-    }
-    return { failed };
-  }
-
-  /** docs/spec/fields/disclosure.yaml, Capability; principles.Cost ({@link Replay.identified}): a
-   * hosted read absorbs its reader's identity into its seals once a page, not once a row, at 100
-   * and 1,000 rows, and each capability is the one the seal made before, byte for byte: signed out,
-   * an empty identity, a non-ASCII one, an empty row id and digest, a 2^62 version, and two tags
-   * of one row. */
-  static async identified(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    let failed = 0;
-    const small = await new Replay(SEED).identified(DERIVED);
-    const large = await new Replay(SEED).identified(10 * DERIVED);
-    const red = large.extra > small.extra || small.capped === 0;
-    if (red) failed += 1;
-    print(
-      `growth: ${red ? "RED deployment" : "deployment"} a hosted page of ${small.capped} -> ${large.capped} sealed rows: ${small.extra} -> ${large.extra} texts sealed past each row's table, id and tags (want one a page, its reader's identity)`,
-    );
-    const seal = new Seal(new Uint8Array(32).map((_, at) => (at * 7 + 3) & 0xff));
-    const cases: [string | undefined, string, string, string, bigint, string, string][] = [
-      [undefined, "notes", "k57abc", "body", 5n, "d1", "3789c33e1f1b85ba53a3c43f4c90ae61d1"],
-      [undefined, "pages", "", "title", 2n ** 62n, "", "393902f21ffbef7161cb4d77205120a8"],
-      ["", "notes", "k57abc", "body", 5n, "d1", "3789c33e1f1b85ba53a3c43f4c90ae61d1"],
-      ["", "pages", "", "title", 2n ** 62n, "", "393902f21ffbef7161cb4d77205120a8"],
-      [
-        "https://issuer|user-ü",
-        "notes",
-        "k57abc",
-        "body",
-        5n,
-        "d1",
-        "ee7c8bbb4868a4d0813c572799702eefd1",
-      ],
-      [
-        "https://issuer|user-ü",
-        "pages",
-        "",
-        "title",
-        2n ** 62n,
-        "",
-        "d3dfa4adeb6f5b448ab553b13642cfa3",
-      ],
-    ];
-    for (const [identity, table, rowId, name, upTo, disclosed, want] of cases) {
-      const got = seal.cap(identity, { table, rowId, name }, upTo, disclosed);
-      if (got === want) continue;
-      failed += 1;
-      print(
-        `growth: RED deployment the capability of ${identity ?? "a signed-out reader"} on ${table} ${rowId} ${name} is ${got}, not ${want}`,
-      );
-    }
-    const row = seal.row("id", { table: "notes", rowId: "r" });
-    const tags = `${row.tag("a", 1n, "x")} ${row.tag("b", 2n, "y")}`;
-    const want = "c9977974af130e215be556ba35412a5c edc4980019a58decf60fce27e3fb19f1";
-    if (tags !== want) {
-      failed += 1;
-      print(`growth: RED deployment one row's two tags are ${tags}, not ${want}`);
     }
     return { failed };
   }
@@ -1143,155 +971,12 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
-  /** docs/spec/fields/log.yaml, Hosted: a read of a row whose {@link CARRIED} and `10s` held fields its run wrote
-   * before reading it. `copied`: the map entries its read walks, per field; the fields its ledger wrote leave one copy, never one a field. */
-  static async unwritten(this: void, found: (red: Red) => void): Promise<Judged> {
-    const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
-    const iterate = Map.prototype[Symbol.iterator];
-    const entries: unknown = Reflect.get(Map.prototype, "entries");
-    if (typeof entries !== "function") throw new TypeError("Map.prototype.entries is gone");
-    let copied = 0;
-    const counting = function* (this: Map<unknown, unknown>): MapIterator<[unknown, unknown]> {
-      for (const entry of Reflect.apply(entries, this, [])) {
-        copied += 1;
-        yield entry;
-      }
-    };
-    const counted = async (n: number): Promise<number> => {
-      const names = Array.from({ length: n }, (_, at) => `f${at}`);
-      const schema = defineEmbeddedSchema({
-        notes: replicatedTable(Object.fromEntries(names.map((name) => [name, e.list(v.number())]))),
-      });
-      const installation = new Installation({ component, schema: new Computed(schema) });
-      const store = new Versions(undefined, new Map([["notes", 10_001]]));
-      let read: unknown;
-      await store.write(async (ctx) => {
-        const run: Run = Reflect.construct(Run, [
-          { db: ctx.app, meta: ctx.meta },
-          installation,
-          undefined,
-        ]);
-        const id = await run.capture.insert(
-          "notes",
-          Object.fromEntries(names.map((name) => [name, [0]])),
-        );
-        await run.capture.patch("notes", id, Object.fromEntries(names.map((name) => [name, [1]])));
-        copied = 0;
-        Reflect.set(Map.prototype, Symbol.iterator, counting);
-        try {
-          read = await run.capture.get("notes", id);
-        } finally {
-          Reflect.set(Map.prototype, Symbol.iterator, iterate);
-        }
-      });
-      if (Reflect.get(Object(read), "f0")?.[0] !== 1)
-        throw new TypeError(`unwritten read ${JSON.stringify(read)}, not its written fields`);
-      return copied;
-    };
-    try {
-      const judged = new Judged(
-        [[await counted(CARRIED), CARRIED]],
-        [[await counted(10 * CARRIED), 10 * CARRIED]],
-      );
-      if (judged.red)
-        found({
-          side: "deployment",
-          kind: "list",
-          axis: "fields",
-          op: "written read",
-          counter: "copied",
-          small: judged.small,
-          big: judged.big,
-          growth: judged.growth,
-          units: judged.units,
-          seed: 0,
-        });
-      return judged;
-    } finally {
-      Reflect.set(Map.prototype, Symbol.iterator, iterate);
-    }
-  }
-
-  /** {@link Inserted}: the first reads of a row the run inserted, a revision's alone, beside a get in
-   * either order, two gets and a hundred reads at once and beside a delete, read the row once for the `_creationTime` Convex stamped, which each
-   * answers; and a push's run that stores a row's plain unit at its insert reads back only the
-   * fields plain Convex's row holds (docs/spec/sync/peers.yaml, Inserted). */
+  /** docs/spec/sync/peers.yaml, Inserted: a push's run that stores a row's plain unit at its
+   * insert reads back only the fields plain Convex's row holds. */
   static async stamped(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
-    const schema = defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) });
-    const installation = new Installation({ component, schema: new Computed(schema) });
     const store = new Versions(undefined, new Map([["notes", 10_001]]));
-    const reads: {
-      name: string;
-      read: (capture: Run["capture"], id: GenericId<string>) => Promise<unknown>[];
-    }[] = [
-      { name: "a revision's read", read: (capture, id) => [capture.visible("notes", id)] },
-      {
-        name: "a get beside a revision's read",
-        read: (capture, id) => [capture.get("notes", id), capture.visible("notes", id)],
-      },
-      {
-        name: "a revision's read beside a get",
-        read: (capture, id) => [capture.visible("notes", id), capture.get("notes", id)],
-      },
-      {
-        name: "a hundred gets and revision's reads",
-        read: (capture, id) =>
-          Array.from({ length: 100 }, (_, at) =>
-            at % 2 === 0 ? capture.get("notes", id) : capture.visible("notes", id),
-          ),
-      },
-      {
-        name: "two gets",
-        read: (capture, id) => [capture.get("notes", id), capture.get("notes", id)],
-      },
-    ];
     let failed = 0;
-    let deleted: unknown = "unread";
-    await store.write(async (ctx) => {
-      const run: Run = Reflect.construct(Run, [
-        { db: ctx.app, meta: ctx.meta },
-        installation,
-        undefined,
-      ]);
-      const id = await run.capture.insert("notes", { n: 0 });
-      await run.capture.patch("notes", id, { n: 1 });
-      const [, after] = await Promise.all([
-        run.capture.delete("notes", id),
-        run.capture.visible("notes", id),
-      ]);
-      deleted = after;
-    });
-    if (deleted !== null) failed += 1;
-    print(
-      `growth: ${deleted === null ? "deployment" : "RED deployment"} a revision's read beside a delete of a row its run inserted and patched: ${deleted === null ? "none" : JSON.stringify(deleted)}`,
-    );
-    for (const { name, read } of reads) {
-      let documents = 0;
-      let stamps: unknown[] = [];
-      await store.write(async (ctx) => {
-        const run: Run = Reflect.construct(Run, [
-          { db: ctx.app, meta: ctx.meta },
-          installation,
-          undefined,
-        ]);
-        const id = await run.capture.insert("notes", { n: 0 });
-        const before = ctx.used.documentsRead;
-        const rows = await Promise.all(read(run.capture, id));
-        stamps = rows.map((row): unknown => Reflect.get(Object(row), "_creationTime"));
-        documents = ctx.used.documentsRead - before;
-      });
-      const stamp = stamps[0];
-      const red =
-        documents !== 1 ||
-        typeof stamp !== "number" ||
-        stamp <= 0 ||
-        stamps.some((each) => each !== stamp);
-      if (red) failed += 1;
-      print(
-        `growth: ${red ? "RED deployment" : "deployment"} ${name} at once, the first of a row its run inserted: ${documents} document(s) read, stamps ${[...new Set(stamps)].join(", ")} of ${stamps.length}`,
-      );
-    }
     const roomed = new Installation({
       component,
       schema: new Computed(
@@ -1306,14 +991,10 @@ export class Growth {
     let shown: string[] = [];
     await store.write(async (ctx) => {
       const room = await ctx.db.insert("rooms", { name: "r" });
-      const capture: Recorder = Reflect.construct(Recorder, [
-        ctx,
-        roomed,
-        undefined,
-        ctx.db,
-        undefined,
-        new UnitPlacement("ab".repeat(16), 0, []),
-      ]);
+      const capture = writing(ctx, roomed, {
+        placing: new UnitPlacement("ab".repeat(16), 0, []),
+        watches: false,
+      });
       const id = await capture.insert("placed", { room, n: 0 });
       units = Embedded.decode(await ctx.db.get(id)).units.length;
       shown = [await capture.get("placed", id), await capture.visible("placed", id)].map((row) =>
@@ -1345,7 +1026,7 @@ export class Growth {
 
   /** docs/spec/fields/kinds.yaml, Diff */
   static async covered(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const row = new Hosted({ kind: "text" });
+    const row = await Hosted.open(e.text());
     const base = ["a", "b", "c", "d"].map((each) => each.repeat(2500)).join("");
     const emptied = base.slice(0, 2500) + base.slice(5000);
     const edited = `${emptied.slice(0, 2498)}A${emptied.slice(2499, 2501)}B${emptied.slice(5101)}`;
@@ -1359,10 +1040,7 @@ export class Growth {
 
   /** docs/spec/fields/log.yaml, Reseeded */
   static async reseeded(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const row = new Hosted({
-      kind: "list",
-      item: { kind: "map", fields: [["t", { kind: "text" }]] },
-    });
+    const row = await Hosted.open(e.list(v.object({ t: e.text() })));
     const retexted = (t: string): Value => {
       const [item] = Array.isArray(row.value) ? row.value : [];
       return [{ ...Object(item), t }];
@@ -1371,7 +1049,7 @@ export class Growth {
     await row.write(retexted("ab"));
     for (const outside of ["c", "d"]) {
       // Plain code writes the row, and the next hosted write re-seeds.
-      row.value = retexted(outside);
+      await row.plain(retexted(outside));
       await row.write(retexted(`${outside}e`));
     }
     const held = await row.store.read(row.store.now, async (ctx) => {
@@ -1392,16 +1070,7 @@ export class Growth {
 
   /** docs/spec/runtime/limits/fields.yaml, Fits */
   static async maximal(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const row = new Hosted({
-      kind: "list",
-      item: {
-        kind: "map",
-        fields: [
-          ["a", { kind: "text" }],
-          ["b", { kind: "text" }],
-        ],
-      },
-    });
+    const row = await Hosted.open(e.list(v.object({ a: e.text(), b: e.text() })));
     const red = await row.write(Array.from({ length: 7900 }, () => ({ a: "x", b: "y" }))).then(
       () => !Array.isArray(row.value) || row.value.length !== 7900,
       () => true,
@@ -1420,10 +1089,8 @@ export class Growth {
       kind: "tree" | "list",
       n: number,
     ): Promise<[edit: number, append: number]> => {
-      const row = new Hosted({
-        kind,
-        item: { kind: "map", fields: [["content", { kind: "rich" }]] },
-      });
+      const item = v.object({ content: e.rich() });
+      const row = await Hosted.open(kind === "tree" ? e.tree(item) : e.list(item));
       const content = (text: string): Value => ({ marks: [], text });
       const blocks = (): Value[] => (Array.isArray(row.value) ? row.value : []);
       await row.write(Array.from({ length: n }, () => ({ content: content("x") })));
@@ -1504,15 +1171,14 @@ export class Growth {
    * blocks and 4,000, write no document per block; its chunk answer carries every block's text, and
    * each block no record wrote is byte for byte the first state a device lays of the same row. */
   static async untouched(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const kind: Shape = {
-      kind: "list",
-      item: { kind: "map", fields: [["content", { kind: "text" }]] },
-    };
     const counted = async (n: number): Promise<[first: number, later: number, apart: number]> => {
-      const row = new Hosted(kind);
-      row.value = Field.named(
-        kind,
-        Array.from({ length: n }, (_, at) => ({ content: `block ${at}` })),
+      const row = await Hosted.open(e.list(v.object({ content: e.text() })));
+      const { kind } = row;
+      await row.plain(
+        Field.named(
+          kind,
+          Array.from({ length: n }, (_, at) => ({ content: `block ${at}` })),
+        ),
       );
       const spent: number[] = [];
       const edited = new Set<number>([n / 2, n / 2 + 1]);
@@ -1526,7 +1192,7 @@ export class Growth {
       }
       const answer = await row.store.read(row.store.now, async (ctx) =>
         new Answers(Reflect.construct(ConvexReads, [ctx])).chunks(
-          Lineage.ref("notes", "notes:1", "body"),
+          row.field,
           kind,
           row.value,
           undefined,
@@ -1583,7 +1249,7 @@ export class Growth {
       return chunked(write);
     };
     const counted = async (n: number): Promise<number> => {
-      const row = new Hosted({ kind: "list", item: { kind: "value" } });
+      const row = await Hosted.open(e.list(v.string()));
       await row.write(Array.from({ length: n }, (_, at) => `item ${at}`));
       calls = 0;
       await row.write([]);
@@ -1638,12 +1304,8 @@ export class Growth {
   ): Promise<{ pairs: number; failed: number }> {
     const counted = async (records: number, filled: number) => {
       const left = await new Replay(SEED).split(records, filled, true);
-      const runs = ANSWER.flatMap((name) => {
-        const run = left.crossed.get(name);
-        return run === undefined ? [] : [run];
-      });
-      const sum = (key: "args" | "result" | "calls"): number =>
-        runs.reduce((total, run) => total + run[key], 0);
+      const run = left.crossed.get(ANSWER);
+      const sum = (key: "args" | "result" | "calls"): number => run?.[key] ?? 0;
       return {
         failure: left.failure,
         args: sum("args"),
@@ -1704,7 +1366,7 @@ export class Growth {
     const counted = async (records: number) => {
       const applies = new Applies();
       const left = await new Replay(SEED).split(records, 0, true, applies);
-      const calls = ANSWER.reduce((sum, name) => sum + (left.crossed.get(name)?.calls ?? 0), 0);
+      const calls = left.crossed.get(ANSWER)?.calls ?? 0;
       return { failure: left.failure, applies: applies.count, calls };
     };
     const [small, big] = [await counted(CHAINED), await counted(10 * CHAINED)];
@@ -1751,12 +1413,14 @@ export class Growth {
       const left = await new Replay(SEED).labels(records, applies);
       let calls = 0;
       for (const crossed of left.crossed.values()) calls += crossed.calls;
-      const runs = left.crossed.get(ANSWER[1] ?? "")?.calls ?? 0;
-      const trials = [...left.crossed].reduce(
-        (sum, [name, { calls }]) => (name.endsWith("fields:push") ? sum + calls : sum),
-        0,
-      );
-      return { failure: left.failure, applies: applies.count, calls, runs, trials };
+      const sum = (named: (name: string) => boolean): number =>
+        [...left.crossed].reduce(
+          (total, [name, { calls }]) => (named(name) ? total + calls : total),
+          0,
+        );
+      const runs = sum((name) => name.startsWith(`${App.WRITE}:`));
+      const crossings = sum((name) => name === "writes:cross");
+      return { failure: left.failure, applies: applies.count, calls, runs, crossings };
     };
     const [small, big] = [await counted(CHAINED), await counted(10 * CHAINED)];
     for (const [n, ran] of [
@@ -1775,7 +1439,7 @@ export class Growth {
         [[big[counter], 10 * CHAINED + 1]],
       );
       print(
-        `growth: deployment labels, a jot then ${CHAINED} -> ${10 * CHAINED} labels of its row: ${small.runs} -> ${big.runs} run(s), ${small.trials} -> ${big.trials} committed fields:push call(s); ${counter} ${small[counter]} -> ${big[counter]}, ${(small[counter] / (CHAINED + 1)).toFixed(1)} -> ${(big[counter] / (10 * CHAINED + 1)).toFixed(1)} a record (${judged.growth.toFixed(2)}x)`,
+        `growth: deployment labels, a jot then ${CHAINED} -> ${10 * CHAINED} labels of its row: ${small.runs} -> ${big.runs} run(s), ${small.crossings} -> ${big.crossings} writes:cross call(s); ${counter} ${small[counter]} -> ${big[counter]}, ${(small[counter] / (CHAINED + 1)).toFixed(1)} -> ${(big[counter] / (10 * CHAINED + 1)).toFixed(1)} a record (${judged.growth.toFixed(2)}x)`,
       );
       if (!judged.red) continue;
       found({
@@ -1972,50 +1636,7 @@ export class Growth {
         units: [1, 1],
         seed: SEED,
       });
-    return { pairs: 3, failed: (await Growth.crowded(print)) + (await Growth.trailing(print)) };
-  }
-
-  /** docs/spec/runtime/limits/transactions.yaml, Ranged ({@link Replay.trailing}): a fold after a
-   * patch its run owes reads the maps it retires, and the one past them, each as large as a document, only
-   * as they fit what the whole commit and the step's reserve leave, and one more would not, at
-   * the rooms {@link TRAILINGS} spreads over a document; at the last byte that leaves one map more
-   * no room and the first that does; at the last byte that leaves the first map none and the first
-   * that does; and a document under that, where a map read would fit nothing. */
-  static async trailing(this: void, print: (line: string) => void): Promise<number> {
-    let failed = 0;
-    const step = Budget.STEP.bytesWritten ?? 0;
-    const bytes = LIMITS.documentBytes;
-    const ran = async (
-      run: Trailed,
-      room: number,
-      fits: (left: number, retired: number) => boolean,
-    ) => {
-      const { failure, read, retired, written } = await new Replay(SEED).trailing(room, run);
-      const left = LIMITS.bytesWritten - step - written - (retired + 1) * bytes;
-      const red = failure !== undefined || !fits(left, retired) || (read > 0 && left < 0);
-      if (red) failed += 1;
-      print(
-        `growth: ${red ? "RED deployment" : "deployment"} retired, a text written after a patch its run owes (${run}), ${room} B left: ${failure === undefined ? `${read} maps read and ${retired} retired, ${left} B left past them, the step and a commit of ${written} B` : `${failure.check}: ${failure.message}`}`,
-      );
-      return { edge: room + bytes - left, retired };
-    };
-    for (const [run, rooms] of TRAILINGS) {
-      let ended = { edge: 0, retired: 0 };
-      for (let at = 0; at < rooms; at += 1)
-        ended = await ran(
-          run,
-          step + 3 * bytes + (at * bytes) / rooms,
-          (left) => left >= 0 && left < bytes,
-        );
-      const { edge, retired } = ended;
-      for (const more of [retired + 1, 1]) {
-        const at = edge - (retired + 1 - more) * bytes;
-        await ran(run, at - 1, (_left, held) => held === more - 1);
-        await ran(run, at, (left, held) => held === more && left === 0);
-      }
-      await ran(run, edge - (retired + 1) * bytes, (_left, held) => held === 0);
-    }
-    return failed;
+    return { pairs: 3, failed: await Growth.crowded(print) };
   }
 
   /** docs/spec/runtime/limits/transactions.yaml, Ranged ({@link Replay.crowded}): a push writing
@@ -2239,8 +1860,6 @@ export class Growth {
    * docs/spec/runtime/limits/transactions.yaml, Query: a page read after its handler's own index
    * ranges reach `PAGE_LIMITS` answered; and Guarded: a run's every crossing of the component
    * refused typed where it cannot start ({@link Replay.spent}); and
-   * docs/spec/sync/pages.yaml, Chunked: a page whose answer outgrows the return limit while its
-   * handler's value fits lands whole from its chunks, one whose value does not refused; and
    * docs/spec/queries/pagination.yaml, Journal: a query no subscription runs pins no end ({@link Replay.journaled}); and
    * docs/spec/runtime/client.yaml, Scanned: a page read to its last row at its row limit is done ({@link Replay.exhausted}), and one its
    * byte limit cut reads no further than its last row ({@link Replay.cut}). */
@@ -2249,16 +1868,6 @@ export class Growth {
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
-    const [few, many] = [Growth.#siblings(100) / 100, Growth.#siblings(1000) / 1000];
-    print(
-      `growth: deployment nested calls 100 -> 1000 siblings: ${few} -> ${many} tape words moved a call`,
-    );
-    if (many > SLACK * few) {
-      print(
-        `growth: RED deployment siblings: a run recording 1000 one-number nested calls moved ${many} tape words a call, ${few} at 100`,
-      );
-      return { pairs: 1, failed: 1 };
-    }
     const [ten, hundred] = [await new Replay(SEED).fanned(10), await new Replay(SEED).fanned(100)];
     print(
       `growth: deployment nested calls 10 -> 100 over two modules: ${ten} -> ${hundred} bytes handed a call; loaded mask ${MASK} bytes (size)`,
@@ -2284,141 +1893,6 @@ export class Growth {
     }
 
     return { pairs: 0, failed: 0 };
-  }
-
-  /** docs/spec/sync/pages.yaml, Nested: the tape words a run recording `calls` nested calls, each
-   * of a one-number tape, moves as it takes them, counted through the array operations that
-   * move them. */
-  static #siblings(this: void, calls: number): number {
-    const readings = new Readings(undefined);
-    const prototype = Array.prototype;
-    const { push, splice, slice } = prototype;
-    const iterated = prototype[Symbol.iterator];
-    let moved = 0;
-    const countedPush = function (this: unknown[], ...items: unknown[]): number {
-      moved += items.length;
-      return Reflect.apply(push, this, items);
-    };
-    const countedSplice = function (this: unknown[], ...args: unknown[]): unknown[] {
-      const out: unknown[] = Reflect.apply(splice, this, args);
-      moved += out.length + Math.max(0, args.length - 2);
-      return out;
-    };
-    const countedSlice = function (this: unknown[], ...args: unknown[]): unknown[] {
-      const out: unknown[] = Reflect.apply(slice, this, args);
-      moved += out.length;
-      return out;
-    };
-    const countedIterate = function (this: unknown[]): Iterator<unknown> {
-      moved += this.length;
-      return Reflect.apply(iterated, this, []);
-    };
-    for (let at = 0; at < calls; at += 1) {
-      const place = readings.nested();
-      Reflect.set(prototype, "push", countedPush);
-      Reflect.set(prototype, "splice", countedSplice);
-      Reflect.set(prototype, "slice", countedSlice);
-      Reflect.set(prototype, Symbol.iterator, countedIterate);
-      try {
-        readings.took([0], place.at);
-      } finally {
-        Reflect.set(prototype, "push", push);
-        Reflect.set(prototype, "splice", splice);
-        Reflect.set(prototype, "slice", slice);
-        Reflect.set(prototype, Symbol.iterator, iterated);
-      }
-    }
-    return moved;
-  }
-
-  /** docs/spec/sync/pages.yaml, Chunked: a page whose value sits just within Convex's return
-   * limit crosses in as many chunks at {@link CHUNKED} rows as at `10x`: its chunk count is fixed
-   * by Convex's limits, never by its rows. */
-  static async chunked(
-    this: void,
-    found: (red: Red) => void,
-    print: (line: string) => void,
-  ): Promise<{ pairs: number; failed: number }> {
-    const counts: number[] = [];
-    for (const rows of [CHUNKED, 10 * CHUNKED]) {
-      const chunks = await new Replay(SEED).chunked(rows);
-      if (typeof chunks !== "number") {
-        print(
-          `growth: RED deployment page chunks: at ${rows} rows ${chunks.check}: ${chunks.message}`,
-        );
-        return { pairs: 0, failed: 1 };
-      }
-      counts.push(chunks);
-    }
-    const [small = 0, big = 0] = counts;
-    const judged = new Judged([[small, 1]], [[big, 1]]);
-    print(
-      `growth: deployment page chunks ${CHUNKED} -> ${10 * CHUNKED} rows: ${small} -> ${big} chunks (${judged.growth.toFixed(2)}x)`,
-    );
-    if (judged.growth > 1)
-      found({
-        side: "deployment",
-        kind: "list",
-        axis: "rows",
-        op: "open",
-        counter: "chunks",
-        small: judged.small,
-        big: judged.big,
-        growth: judged.growth,
-        units: judged.units,
-        seed: SEED,
-      });
-    return { pairs: 1, failed: 0 };
-  }
-
-  /** The items axis of {@link FIELDED}, a list and a tree whose items declare a collaborative
-   * kind, over the plain list's and tree's histories at `s` and `10s` items. */
-  static async fielded(
-    this: void,
-    found: (red: Red) => void,
-    print: (line: string) => void,
-  ): Promise<{ pairs: number; failed: number }> {
-    const [, s] = AXES.find(([axis]) => axis === "items") ?? ["items", 400];
-    let pairs = 0;
-    let failed = 0;
-    for (const [name, kind, shape] of FIELDED) {
-      const [small, big] = [
-        await Growth.run(kind, "items", s, shape),
-        await Growth.run(kind, "items", 10 * s, shape),
-      ];
-      if (typeof small === "string" || typeof big === "string") {
-        failed += 1;
-        const failure =
-          typeof small === "string"
-            ? `at ${s}: ${small}`
-            : `at ${10 * s}: ${typeof big === "string" ? big : ""}`;
-        print(
-          `growth: RED deployment ${name} items: the history failed its checks ${failure}; replay: sweep`,
-        );
-        continue;
-      }
-      const parts: string[] = [];
-      pairs += Growth.judge(small, big, (op, counter, judged) => {
-        parts.push(
-          `${op} ${counter} ${judged.small} -> ${judged.big} (${Number.isFinite(judged.growth) ? judged.growth.toFixed(2) : "from 0"}x)`,
-        );
-        if (judged.red)
-          found({
-            side: "deployment",
-            kind: name,
-            axis: "items",
-            op,
-            counter,
-            small: judged.small,
-            big: judged.big,
-            growth: judged.growth,
-            units: judged.units,
-            seed: SEED,
-          });
-      });
-      print(`growth: deployment ${name} items ${s} -> ${10 * s}: ${parts.join(", ")}`);
-    }
-    return { pairs, failed };
   }
 
   static line(this: void, red: Red, tag = "RED"): string {
@@ -2484,18 +1958,9 @@ export class Growth {
       );
     }
     if (kinds.length === KINDS.length && axes.includes("items")) {
-      const fielded = await Growth.fielded(report, print);
-      reds += fielded.failed;
-      print(
-        `growth: deployment items, a list and a tree whose items declare a cell: ${fielded.pairs} pairs judged`,
-      );
-    }
-    if (kinds.length === KINDS.length && axes.includes("items")) {
       // `failed` counts a replay that failed its checks; a red row is `report`'s, never counted twice.
       const answered = await Growth.answered(report, print);
       reds += answered.failed;
-      const chunked = await Growth.chunked(report, print);
-      reds += chunked.failed;
       const judged = await Growth.judged(report, print);
       reds += judged.failed;
       const labels = await Growth.labels(report, print);
@@ -2531,26 +1996,14 @@ export class Growth {
       reds += (await Growth.handed(print)).failed;
       reds += Growth.packed(print).failed;
       reds += (await Growth.derived(print)).failed;
-      reds += (await Growth.identified(print)).failed;
       reds += (await Growth.unitised(print)).failed;
       reds += (await Growth.numbered(print)).failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
-      const units = await Growth.units(report);
+      const carried = await Growth.carried(report, print);
+      reds += carried.failed;
       print(
-        `growth: deployment roomed rows a mutation ${ROOMED} -> ${10 * ROOMED} (units): reads ${units.small} -> ${units.big}, ${units.growth.toFixed(2)}x a row`,
-      );
-      const owed = await Growth.owed(report);
-      print(
-        `growth: deployment held fields a row ${CARRIED} -> ${10 * CARRIED} (push owe): sized ${owed.small} -> ${owed.big} B, ${owed.growth.toFixed(2)}x a field`,
-      );
-      const unwritten = await Growth.unwritten(report);
-      print(
-        `growth: deployment held fields a row ${CARRIED} -> ${10 * CARRIED} (written read): copied ${unwritten.small} -> ${unwritten.big}, ${unwritten.growth.toFixed(2)}x a field`,
-      );
-      const carried = await Growth.carried(report);
-      print(
-        `growth: deployment rows and fields ${CARRIED} -> ${10 * CARRIED} (carry wide): ${carried.pairs} pairs judged; largest ${carried.worst === undefined ? "none" : `${carried.worst.axis} ${carried.worst.op} ${carried.worst.counter} ${carried.worst.growth.toFixed(2)}x a unit`}`,
+        `growth: deployment rows and fields ${CARRIED} -> ${10 * CARRIED} (one record): ${carried.pairs} pairs judged; largest ${carried.worst === undefined ? "none" : `${carried.worst.axis} ${carried.worst.op} ${carried.worst.counter} ${carried.worst.growth.toFixed(2)}x a unit`}`,
       );
     }
     print(`growth: deployment ${reds === 0 ? "no red" : `${reds} red`}`);

@@ -54,9 +54,10 @@ export default defineConfig({
     minify: false,
     target: "node24",
     rollupOptions: {
-      // The native build's profile training.
+      // The native build's profile training and the `unreturned` gate.
       input: {
         pgo: fileURLToPath(new URL("./pgo.ts", import.meta.url)),
+        unreturned: fileURLToPath(new URL("./unreturned.ts", import.meta.url)),
       },
       output: { entryFileNames: "[name].mjs" },
     },

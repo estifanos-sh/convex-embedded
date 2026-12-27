@@ -2,16 +2,53 @@ use super::{
     AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DocWrite, FxHashMap, FxHashSet,
     RevKey, RevState, RowKey, StorageError, Txn, WriteBatch,
 };
-use std::cell::OnceCell;
 
 use crate::data::{Fields, at_path, put_path};
-use crate::push::PushView;
 use crate::push::{Image, Push};
-use crate::types::{Bound, ColValue, REVISIONS, SETTLED};
+use crate::types::{Bound, ColValue, REVISIONS};
 
 /// docs/spec/mutations/revisions.yaml, Own
 pub(super) fn devices_own(origin: Option<&str>) -> bool {
     matches!(origin, Some("rejected" | "replaced" | "unseen"))
+}
+
+impl crate::store::EmbeddedStore {
+    /// docs/spec/mutations/revisions.yaml, Own
+    pub fn keeps_own(&self) -> Result<bool, StorageError> {
+        self.read(|txn| {
+            let runtime = txn.store().runtime(REVISIONS)?;
+            for origin in ["rejected", "replaced", "unseen"] {
+                let scan = super::documents::doc_scan(
+                    &runtime,
+                    Some("by_origin_and_createdat_and_revid"),
+                    &[Bound::Eq {
+                        value: ColValue::Text(origin.to_owned()),
+                    }],
+                    false,
+                )?;
+                let hits =
+                    super::documents::doc_scan_run(txn, &runtime, scan, 1, 0, &mut |_, _, _| {
+                        Ok(true)
+                    })?;
+                if !hits.hits.is_empty() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Own
+    pub fn own_revision(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        if table != REVISIONS {
+            return Ok(false);
+        }
+        self.read(|txn| {
+            Ok(txn
+                .doc_before(REVISIONS, id)?
+                .is_some_and(|row| devices_own(row.get("origin").and_then(value::Value::as_str))))
+        })
+    }
 }
 
 /// docs/spec/mutations/revisions.yaml, Called; docs/spec/fields/sealed.yaml, Laid, Delivered
@@ -52,15 +89,6 @@ pub(super) type Places = std::collections::BTreeMap<String, Option<(f64, String)
 
 /// docs/spec/mutations/revisions.yaml, Refused
 const DISMISSED: &str = "dismissed";
-
-/// docs/spec/mutations/revisions.yaml, Refused
-fn undismissed(row: value::Value) -> Option<value::Object> {
-    let value::Value::Object(mut row) = row else {
-        return None;
-    };
-    row.remove(DISMISSED);
-    Some(row)
-}
 
 /// docs/spec/storage/outbox.md, Restored
 pub(super) fn kept(row: &mut value::Object) {
@@ -185,9 +213,6 @@ pub(super) struct Written {
     framed: FxHashSet<(String, String)>,
 }
 
-/// docs/spec/mutations/revisions.yaml, Archive
-pub(super) type Framed = FxHashMap<(String, String), FxHashMap<String, bool>>;
-
 impl Written {
     pub(super) fn new(push: Option<&Push>, written: &crate::types::Writes) -> Self {
         let mut rows = FxHashMap::default();
@@ -212,110 +237,12 @@ impl Written {
         }
     }
 
-    /// docs/spec/mutations/revisions.yaml, Archive
-    fn cut(&mut self, framed: Framed) {
-        for (row, fields) in framed {
-            if let Some(Wrote::Set { set, unset }) = self.rows.get_mut(&row) {
-                let held = std::mem::take(set);
-                for (field, value) in held.iter() {
-                    if fields.contains_key(field) {
-                        set.insert(field, value.clone());
-                    }
-                }
-                let removed = fields.into_iter().filter(|(_, unsets)| *unsets);
-                unset.extend(removed.map(|(field, _)| field));
-            }
-            self.framed.insert(row);
-        }
-    }
-
     pub(super) fn framed(&self, table: &str, row: &str) -> bool {
         self.framed.contains(&(table.to_owned(), row.to_owned()))
     }
 
     pub(super) fn get(&self, table: &str, row: &str) -> Option<&Wrote> {
         self.rows.get(&(table.to_owned(), row.to_owned()))
-    }
-}
-
-pub(super) struct Subject<'a> {
-    pub(super) mutation_id: &'a str,
-    pub(super) envelope: Option<&'a PushView<'a>>,
-    record: Option<&'a [u8]>,
-    whole: &'a OnceCell<Push>,
-    images: OnceCell<Images<'a>>,
-    written: OnceCell<Written>,
-    pub(super) left: Left,
-}
-
-impl<'a> Subject<'a> {
-    pub(super) fn new(
-        mutation_id: &'a str,
-        queued: Option<(&'a [u8], &'a PushView<'a>)>,
-        whole: &'a OnceCell<Push>,
-    ) -> Self {
-        Self {
-            mutation_id,
-            envelope: queued.map(|(_, envelope)| envelope),
-            record: queued.map(|(record, _)| record),
-            whole,
-            images: OnceCell::new(),
-            written: OnceCell::new(),
-            left: Left::default(),
-        }
-    }
-
-    pub(super) fn push(&self, txn: &Txn<'_>) -> Result<Option<&'a Push>, StorageError> {
-        if let Some(push) = self.whole.get() {
-            return Ok(Some(push));
-        }
-        let Some(record) = self.record else {
-            return Ok(None);
-        };
-        let push = txn.queued_pushed(self.mutation_id, record)?;
-        Ok(Some(self.whole.get_or_init(|| push)))
-    }
-
-    pub(super) fn images(&self, txn: &Txn<'_>) -> Result<&Images<'a>, StorageError> {
-        if let Some(images) = self.images.get() {
-            return Ok(images);
-        }
-        let images = Images::new(
-            self.push(txn)?
-                .map_or(&[], |push| push.after_images.as_slice()),
-        );
-        Ok(self.images.get_or_init(|| images))
-    }
-
-    pub(super) fn written(&self, txn: &Txn<'_>) -> Result<&Written, StorageError> {
-        if let Some(written) = self.written.get() {
-            return Ok(written);
-        }
-        let mut written = txn.queued_written(self.mutation_id)?.unwrap_or_default();
-        // docs/spec/storage/outbox.md, Rejected
-        let replayed = txn.queued_replayed(self.mutation_id)?.is_some();
-        if replayed && !written.0.is_empty() {
-            written = txn.replayed_written(written)?;
-        }
-        let mut written = Written::new(self.push(txn)?, &written);
-        if replayed {
-            written.cut(txn.push_framed(self.mutation_id)?);
-        }
-        Ok(self.written.get_or_init(|| written))
-    }
-
-    fn archive(&self, txn: &Txn<'_>) -> Result<Archive<'_>, StorageError> {
-        let envelope = self.envelope.ok_or_else(|| {
-            StorageError::Invariant("rejected push envelope is missing".to_owned())
-        })?;
-        Ok(Archive {
-            mutation_id: self.mutation_id,
-            time: envelope.mutation_time,
-            left: &self.left,
-            written: self.written(txn)?,
-            refused: None,
-            whole: false,
-        })
     }
 }
 
@@ -385,13 +312,10 @@ impl<'a> Refused<'a> {
 }
 
 impl Txn<'_> {
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(super) fn rev_list_retained(
+    pub(super) fn rev_list_archived(
         &self,
-        settling: &Subject<'_>,
-        refused: Option<Refused<'_>>,
+        archive: &Archive<'_>,
+        images: &Images<'_>,
         (retained, called): (
             &[crate::types::RetainedRevision],
             Option<(String, value::Value)>,
@@ -401,24 +325,7 @@ impl Txn<'_> {
         if retained.is_empty() {
             return Ok(None);
         }
-        let archive = Archive {
-            refused,
-            ..settling.archive(self)?
-        };
-        self.rev_list_indexed(&archive, settling.images(self)?, (retained, called), now_ms)
-    }
-
-    pub(super) fn rev_list_archived(
-        &self,
-        archive: &Archive<'_>,
-        images: &Images<'_>,
-        retained: &[crate::types::RetainedRevision],
-        now_ms: i64,
-    ) -> Result<Option<CommitResult>, StorageError> {
-        if retained.is_empty() {
-            return Ok(None);
-        }
-        self.rev_list_indexed(archive, images, (retained, None), now_ms)
+        self.rev_list_indexed(archive, images, (retained, called), now_ms)
     }
 
     fn rev_list_indexed(
@@ -614,7 +521,7 @@ impl Txn<'_> {
         Ok(None)
     }
 
-    fn rev_local_id(&self, rev_id: &str) -> Result<String, StorageError> {
+    pub(super) fn rev_local_id(&self, rev_id: &str) -> Result<String, StorageError> {
         let runtime = self.store().runtime(REVISIONS)?;
         let scan = super::documents::doc_scan(
             &runtime,
@@ -879,259 +786,10 @@ impl Txn<'_> {
         Ok(())
     }
 
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(super) fn rev_unmade(
-        &self,
-        settlement: &crate::types::RemoteSettlementWrite,
-        made: &[crate::types::RemoteRevisionMap],
-        settling: &Subject<'_>,
-    ) -> Result<Vec<CommitResult>, StorageError> {
-        let Some(envelope) = settling.envelope else {
-            return Ok(Vec::new());
-        };
-        let made: FxHashMap<usize, &str> = made
-            .iter()
-            .map(|made| (made.ordinal, made.rev_id.as_str()))
-            .collect();
-        let unmade = (envelope.revision_checkpoints.iter().enumerate()).filter_map(
-            |(ordinal, checkpoint)| {
-                let rev_id = checkpoint.rev_id?;
-                (made.get(&ordinal) != Some(&rev_id)).then_some(rev_id)
-            },
-        );
-        let at = (settlement.expected_commit_seq, settlement.now_ms);
-        self.rev_unmake(unmade, at, settling)
-    }
-
-    fn rev_unmake<'r>(
-        &self,
-        unmade: impl Iterator<Item = &'r str>,
-        (commit_seq, now_ms): (i64, i64),
-        settling: &Subject<'_>,
-    ) -> Result<Vec<CommitResult>, StorageError> {
-        let mut committed = Vec::new();
-        for rev_id in unmade {
-            let local_id = self.rev_local_id(rev_id)?;
-            let (_, removed) = self.remote_settle_rejected_dirty(
-                settling.mutation_id,
-                (REVISIONS, &local_id, false),
-                commit_seq,
-                now_ms,
-                settling,
-            )?;
-            committed.extend(removed);
-        }
-        Ok(committed)
-    }
-
-    /// docs/spec/storage/migration.md, Policy
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(super) fn rev_cut(&self, cut: &[Push], now_ms: i64) -> Result<Vec<RowKey>, StorageError> {
-        let identity = self.identity_key.read();
-        let mut rows = Vec::new();
-        for push in cut {
-            let at = push.commit_seq;
-            rows.extend(
-                self.driver
-                    .keys(&mut |keys| keys.dirty_revisions_at(&identity, at))?,
-            );
-        }
-        let seqs: FxHashSet<i64> = cut.iter().map(|push| push.commit_seq).collect();
-        for push in cut {
-            let whole = OnceCell::new();
-            let settling = Subject::new(&push.mutation_id, None, &whole);
-            let made = push.revision_checkpoints.iter();
-            for rev_id in made.filter_map(|checkpoint| checkpoint.rev_id.as_deref()) {
-                let id = self.rev_local_id(rev_id)?;
-                let moved = self.dirty_updated(REVISIONS, &id)?;
-                let at = moved.filter(|at| seqs.contains(at));
-                let at = at.unwrap_or(push.commit_seq);
-                self.rev_unmake(std::iter::once(rev_id), (at, now_ms), &settling)?;
-            }
-        }
-        let refused = crate::types::RemoteSettlementOutcome::Rejected {
-            rejection: crate::types::Rejection::Rejected,
-            schedules: Vec::new(),
-            targets: Vec::new(),
-            projections: Vec::new(),
-        };
-        for push in cut {
-            self.rev_settle(push.commit_seq, &refused, now_ms)?;
-        }
-        Ok(rows)
-    }
-
-    /// docs/spec/sync/pages.yaml, Applied
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(super) fn rev_settle(
-        &self,
-        commit_seq: i64,
-        outcome: &crate::types::RemoteSettlementOutcome,
-        now_ms: i64,
-    ) -> Result<Vec<CommitResult>, StorageError> {
-        let identity = self.identity_key.read();
-        let rows = self
-            .driver
-            .keys(&mut |keys| keys.dirty_revisions_at(&identity, commit_seq))?;
-        let mut committed = Vec::new();
-        if rows.is_empty() {
-            return Ok(committed);
-        }
-        let def = self.store().def(REVISIONS)?;
-        let mut places = std::collections::BTreeSet::new();
-        for row in &rows {
-            let head = self.remote_doc_read(REVISIONS, &row.document_id)?;
-            // docs/spec/mutations/revisions.yaml, Refused
-            if head.is_none() {
-                let before = self.origin_device_take(REVISIONS, &row.document_id)?;
-                let stands = self.doc_before(REVISIONS, &row.document_id)?;
-                let text = |name: &str| {
-                    let of = |row: &value::Value| row.get(name)?.as_str().map(str::to_owned);
-                    (before.as_ref().and_then(of))
-                        .or_else(|| stands.as_ref()?.get(name)?.as_str().map(str::to_owned))
-                };
-                let origin = text("origin");
-                if devices_own(origin.as_deref()) {
-                    places.extend(text("place"));
-                    self.clear_pending_row(REVISIONS, &row.document_id)?;
-                    if origin.as_deref() != Some("unseen") {
-                        let refusal = match outcome {
-                            crate::types::RemoteSettlementOutcome::Applied { .. } => stands,
-                            crate::types::RemoteSettlementOutcome::Rejected { .. } => {
-                                before.and_then(undismissed).or(stands)
-                            }
-                        };
-                        committed.extend(self.rev_decided(
-                            &def,
-                            &row.document_id,
-                            refusal,
-                            now_ms,
-                        )?);
-                    }
-                    continue;
-                }
-            }
-            if let crate::types::RemoteSettlementOutcome::Applied { committed_at, .. } = outcome {
-                let fresh = head.as_ref().zip(*committed_at);
-                match committed_at {
-                    Some(at) if fresh.is_none_or(|(head, at)| head.logical_clock < at) => {
-                        if !self.remote_settle_unanswered(
-                            REVISIONS,
-                            &row.document_id,
-                            commit_seq,
-                            (*at, now_ms),
-                            false,
-                        )? {
-                            self.rev_await(row, *at, now_ms)?;
-                        }
-                        continue;
-                    }
-                    Some(_) => {}
-                    None => {
-                        self.clear_pending_row(REVISIONS, &row.document_id)?;
-                        continue;
-                    }
-                }
-            }
-            self.clear_pending_row(REVISIONS, &row.document_id)?;
-            let Some(head) = head.filter(|head| head.server_base.is_some()) else {
-                continue;
-            };
-            let row_value = self
-                .origin_accepted_row(REVISIONS, &row.document_id)?
-                .map(|row| value::Shared::from(&row));
-            let mut record = AuthoritativeRow {
-                table: REVISIONS.to_owned(),
-                local_document_id: Some(row.document_id.clone()),
-                server_document_id: head.server_document_id.clone(),
-                plain_hash: head.server_base.clone().unwrap_or_default(),
-                row: row_value,
-                pairs: crate::types::Packed::default(),
-                logical_clock: Some(head.logical_clock),
-                received_time: now_ms,
-            };
-            let taken = record.row.take();
-            committed.push(self.commit(
-                &mut super::remote::adopt_batch(
-                    &def,
-                    &record,
-                    taken,
-                    &row.document_id,
-                    &FxHashSet::default(),
-                    false,
-                )?,
-                &CommitOptions {
-                    source: CommitSource::Remote,
-                    ..CommitOptions::default()
-                },
-            )?);
-        }
-        committed.extend(self.rev_recarded(places, now_ms)?);
-        Ok(committed)
-    }
-
-    /// docs/spec/mutations/revisions.yaml, Refused
-    fn rev_decided(
-        &self,
-        def: &crate::types::TableDef,
-        id: &str,
-        row: Option<value::Object>,
-        now_ms: i64,
-    ) -> Result<Option<CommitResult>, StorageError> {
-        let Some(row) = row else {
-            self.items_lay(&std::collections::BTreeMap::from([(
-                ("", id),
-                super::documents::Carry::Retracted,
-            )]))?;
-            return Ok(None);
-        };
-        self.commit(
-            &mut WriteBatch {
-                doc_writes: vec![DocWrite::encoded(
-                    def,
-                    id,
-                    std::borrow::Cow::Owned(value::Value::Object(row).encode()),
-                    now_ms,
-                )?],
-                ..WriteBatch::default()
-            },
-            &CommitOptions {
-                source: CommitSource::Remote,
-                ..CommitOptions::default()
-            },
-        )
-        .map(Some)
-    }
-
-    fn rev_await(&self, row: &RowKey, committed_at: i64, now_ms: i64) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            let Some(held) = keys.dirty_read(&identity, &row.table, &row.document_id)? else {
-                return Ok(());
-            };
-            keys.dirty_write(
-                &identity,
-                (&row.table, &row.document_id),
-                held.op,
-                SETTLED,
-                now_ms,
-                Some(committed_at),
-                None,
-            )
-        })
-    }
-
     pub(super) fn rev_beneath(
         &self,
         record: &AuthoritativeRow,
         local_id: &str,
-        existing: Option<&super::RowHead>,
     ) -> Result<bool, StorageError> {
         let Some(dirty) = self.read_dirty_head(REVISIONS, local_id)? else {
             return Ok(false);
@@ -1144,49 +802,7 @@ impl Txn<'_> {
             self.clear_pending_row(REVISIONS, local_id)?;
             return Ok(false);
         }
-        if !matches!(record.order(existing), crate::types::RecordOrder::Stale) {
-            let current_rev_id =
-                existing.map_or_else(|| "main".to_owned(), |head| head.current_rev_id.clone());
-            self.write_projection_head(record, local_id, existing, current_rev_id)?;
-        }
         Ok(true)
-    }
-
-    /// docs/spec/mutations/revisions.yaml, Replicas
-    pub(super) fn rev_release(
-        &self,
-        through: i64,
-        limit: usize,
-        projection: &mut crate::types::AuthoritativeApplyResult,
-    ) -> Result<(usize, bool), StorageError> {
-        let identity = self.identity_key.read();
-        let rows = self
-            .driver
-            .keys(&mut |keys| keys.dirty_committed_through(&identity, through, limit))?;
-        let now_ms = self.store().clock.lock().reading.now_ms();
-        for row in &rows {
-            self.clear_pending_row(&row.table, &row.document_id)?;
-            match self.remote_doc_read(&row.table, &row.document_id)? {
-                Some(head) => self.remote_settled_member(
-                    &crate::types::RemoteMember {
-                        table: row.table.clone(),
-                        server_document_id: head.server_document_id,
-                    },
-                    projection,
-                )?,
-                None => projection.committed.extend(self.adopt_accepted_row(
-                    &row.table,
-                    &row.document_id,
-                    None,
-                    now_ms,
-                    false,
-                )?),
-            }
-        }
-        let awaited = self
-            .driver
-            .keys(&mut |keys| keys.dirty_committed_any(&identity))?;
-        Ok((rows.len(), awaited))
     }
 
     #[inline(never)]
@@ -1221,7 +837,10 @@ impl Txn<'_> {
         let roomed = if !archive.whole
             && (self.room_rowed(table, local_id)? || archive.written.framed(table, local_id))
         {
-            let accepted = self.origin_accepted_row(table, local_id)?;
+            let writes = self.writes();
+            let accepted = writes
+                .advanced(writes.doc(table, local_id)?)?
+                .map(value::Value::Object);
             Some(self.room_archive(
                 archive.written,
                 (table, local_id),
@@ -1341,8 +960,8 @@ impl Txn<'_> {
             }
         }
         self.rev_delete_current(&record.table, stale_id)?;
-        self.fields_kept_clear(&record.table, stale_id)?;
-        self.origin_base_forget(&record.table, stale_id)
+        let writes = self.writes();
+        writes.forget(writes.doc(&record.table, stale_id)?)
     }
 
     pub(super) fn delete_stale_projection_rows(
@@ -1399,9 +1018,6 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         self.clear_current_rev(table, document_id)?;
         self.clear_pending_row(table, document_id)?;
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.projection_delete(&identity, table, document_id))?;
         Ok(())
     }
 
@@ -1423,23 +1039,7 @@ impl Txn<'_> {
         if let Some(state) = stored {
             return Ok(Some(state));
         }
-        if key.rev_id != "main" {
-            return Ok(None);
-        }
-        let Some(projection) = self.remote_doc_read(&key.row.table, &key.row.document_id)? else {
-            return Ok(None);
-        };
-        if projection.current_rev_id != key.rev_id {
-            return Ok(None);
-        }
-        let row = self.materialized_doc_row(&key.row)?;
-        let table = self.store().def(&key.row.table)?;
-        Ok(Some(super::snapshot::projection_to_state(
-            &key.row,
-            Some(table.as_ref()),
-            row.as_ref(),
-            projection.updated_time,
-        )?))
+        Ok(None)
     }
 }
 

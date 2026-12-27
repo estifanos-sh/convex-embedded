@@ -108,9 +108,28 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Joined
     pub(super) fn scoped(&mut self, watch: u32, hosted: bool) -> bool {
-        self.watches
-            .scoped(watch, hosted, &mut self.outbox)
-            .unwrap_or_else(|| hosted && self.routing() && self.watches.replicating())
+        let Some(request) = self.watches.request(watch) else {
+            return hosted && self.routing() && self.replicates();
+        };
+        let hosted = hosted && !self.local(&request.name);
+        let command = self.watches.scoped(watch, hosted);
+        let scoped = command.is_some();
+        self.command(command);
+        scoped
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Registered
+    fn local(&self, name: &str) -> bool {
+        self.handlers
+            .as_ref()
+            .is_some_and(|handlers| handlers.local(name))
+    }
+
+    /// docs/spec/sync/pages.yaml, Watch, Closed
+    fn command(&mut self, command: Option<remote::Command>) {
+        if let (Some(command), ClientState::Active(client)) = (command, &mut self.client) {
+            client.command(command);
+        }
     }
 
     /// docs/spec/runtime/tabs.yaml, Leave
@@ -127,9 +146,12 @@ impl Core {
                         client.unsubscribe(watch);
                     }
                 }
-                Left::Closed(watch) => self
-                    .watches
-                    .unwatch(watch, (&mut self.outbox, &mut self.broken)),
+                Left::Closed(watch) => {
+                    let command = self
+                        .watches
+                        .unwatch(watch, (&mut self.outbox, &mut self.broken));
+                    self.command(command);
+                }
                 Left::Stays {
                     watch,
                     scoped: Some(hosted),
@@ -179,12 +201,33 @@ impl Core {
                 provider,
                 request,
                 hosted,
-            } => self
-                .watches
-                .watch(watch, provider, request, hosted, &mut self.outbox),
-            Routed::Close { watch } => self
-                .watches
-                .unwatch(watch, (&mut self.outbox, &mut self.broken)),
+            } => {
+                let hosted = hosted && !self.local(&request.name);
+                let client = match &self.client {
+                    ClientState::Active(client) => Some(client),
+                    ClientState::Idle(_) => None,
+                };
+                let command = self.watches.watch(
+                    watch,
+                    provider,
+                    request,
+                    hosted,
+                    &|query| {
+                        client.is_some_and(|client| storage::room::Covers::covers(client, query))
+                    },
+                    (&mut self.outbox, &mut self.broken),
+                );
+                match command {
+                    Ok(command) => self.command(command),
+                    Err(error) => self.broken.fail(error.into()),
+                }
+            }
+            Routed::Close { watch } => {
+                let command = self
+                    .watches
+                    .unwatch(watch, (&mut self.outbox, &mut self.broken));
+                self.command(command);
+            }
         }
     }
 

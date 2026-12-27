@@ -44,5 +44,3 @@ export const {
   split,
   type,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "blocks").runs();

@@ -56,7 +56,6 @@ pub(crate) struct Declared {
     pub(crate) merged: Vec<(String, String)>,
     pub(crate) returns: Option<Validator>,
     pub(crate) walk: Option<storage::walk::Walk>,
-    pub(crate) returns_walk: Option<storage::walk::Walk>,
     /// docs/spec/fields/sealed.yaml, Call
     pub(crate) sealed: Vec<SealedArg>,
 }
@@ -231,7 +230,7 @@ impl Registry {
             .and_then(Value::as_str)
             .ok_or_else(malformed)?;
         let (args, walk) = declared(item, name, "args", "exportArgs")?;
-        let (returns, returns_walk) = declared(item, name, "returns", "exportReturns")?;
+        let (returns, _) = declared(item, name, "returns", "exportReturns")?;
         let merged = match item.get("declared") {
             Some(Value::Object(declared)) => declared
                 .iter()
@@ -283,7 +282,6 @@ impl Registry {
             merged,
             returns,
             walk,
-            returns_walk,
             sealed,
         }))
     }

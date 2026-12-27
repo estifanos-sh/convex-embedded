@@ -72,5 +72,3 @@ export const {
   tallied,
   unread,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "joined").runs();

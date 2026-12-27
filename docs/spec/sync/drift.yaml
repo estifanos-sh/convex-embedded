@@ -62,7 +62,7 @@ Diverged:
     learns the restore before it goes offline, which catches a device whose cursor never passed
     its own rows, and (sync/reset.md, Forgotten) stays what a device meets at its next push when
     it was connected across the restore without naming its counter. Both are read after what
-    refuses a caller: the feed's capability, the identity read's standing, so `diverged` discloses
+    refuses a caller, the identity read's standing, so `diverged` discloses
     nothing to another identity. A restore at or past both leaves them, and the device goes on: what
     it holds is a prefix of what the deployment holds. The device meets `diverged` as another epoch
     (sync/reset.md, Epoch), keeping what only its store holds, emptying it and replaying its outbox,
@@ -76,7 +76,7 @@ Diverged:
   from:
     [
       fields/log.Cursor,
-      fields/log.Feed,
+
       fields/log.Collected,
       mutations/admission.Counter,
       mutations/admission.Bound,
@@ -92,10 +92,10 @@ Rotated:
     `npx convex run --component embedded contracts:rotate`, begins a new epoch and draws a fresh
     secret, clearing nothing: every device meets another epoch at its next identity read (sync/reset.md,
     Epoch), and a deployment cloned by import runs it to stop sharing the original's epoch and
-    secret, so no capability or handle one minted is the other's. The secret is the stamp's, held
-    on the `contracts` row beside its epoch and read with it, so a push reads it where it reads the
-    stamp and no row besides. An operator's `convex import --replace` of `contracts` with a row
-    holding no secret leaves the stamp without one, the next stamp draws another, and the caps
-    rotate as after `contracts:rotate`; a row holding a secret, a complete export's, keeps it and
-    every cap it sealed, so a clone imported whole runs `contracts:rotate` after its import.
+    secret, so no MAC or handle one minted is the other's. The secret is the stamp's, held
+    on the `contracts` row beside its epoch and read with it. An operator's `convex import
+    --replace` of `contracts` with a row
+    holding no secret leaves the stamp without one, the next stamp draws another, rotating it as
+    `contracts:rotate` does; a row holding a secret, a complete export's, keeps it, so a clone
+    imported whole runs `contracts:rotate` after its import.
   from: [Diverged, principles.Authorization]

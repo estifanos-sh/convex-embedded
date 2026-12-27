@@ -26,7 +26,7 @@ import type { GenericId, GenericValidator, PropertyValidators } from "convex/val
 
 import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Installation } from "./installation";
-import type { MutationDefinition } from "./mutation";
+import type { MutationDefinition } from "./write";
 import type { QueryDefinition } from "./query";
 import type { Opened, Plain, Sealed } from "../schema/sealed";
 import type { Opened as OpenedLaw } from "../../../../docs/spec/fields/sealed.yaml";

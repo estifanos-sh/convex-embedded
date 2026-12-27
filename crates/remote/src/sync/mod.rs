@@ -1,6 +1,5 @@
 //! docs/spec/sync/link.yaml, Driven, Chains
 
-mod chunks;
 mod client;
 mod inbound;
 mod logged;
@@ -9,6 +8,7 @@ mod result;
 mod value;
 mod wire;
 
+pub(crate) use client::Read;
 pub use client::{Answered, SyncClient};
 pub use inbound::{ServerMessage, StateModification};
 pub use logged::{Asked, Function, Heard, Logged, Named};

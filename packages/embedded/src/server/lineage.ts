@@ -18,7 +18,7 @@ import { type Named, type Positions } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import { Value } from "../client/value";
-import { Embedded } from "../schema/embedded";
+import { EMBEDDED, Embedded } from "../schema/embedded";
 import { type Pair, Pairs } from "../schema/pairs";
 import { Mentions } from "../component/sequenced/mentions";
 import type {
@@ -59,6 +59,9 @@ interface Known {
 /** {@link Inline} */
 interface Rows {
   get(table: string, id: GenericId<string>): Promise<GenericDocument | null>;
+  /** docs/spec/sync/push.yaml, Chained: a read asks the component for a minted id's row, and a
+   * write does not, for its device names each row by its hosted id. */
+  readonly asks?: true;
 }
 
 type Ctx =
@@ -187,6 +190,41 @@ export class Lineages {
     if (!this.installation.replicated.has(owner)) return true;
     if (this.#deleted.get(owner)?.has(value) === true) return true;
     return (this.#known(owner, value) ?? (await this.lineage(owner, value))) === value;
+  }
+
+  /** {@link Inline} */
+  async restamped(
+    table: string,
+    current: GenericDocument,
+    next: GenericDocument,
+    embedded: Embedded,
+    written?: readonly string[],
+  ): Promise<Embedded | undefined> {
+    const was = current[EMBEDDED] === next[EMBEDDED] ? embedded : Embedded.decode(current);
+    const stray = this.installation.stray(table, current, was);
+    const walk = this.installation.walks.get(table);
+    const audience = this.installation.audiences[table];
+    if (written !== undefined && was === embedded && stray === undefined) {
+      let own = true;
+      for (const field of written)
+        if (field === audience || walk?.names(field) === true)
+          own &&= await this.own(table, field, next[field], current[field], was);
+      if (own) {
+        const [left, entered] = audience === undefined ? [] : [current[audience], next[audience]];
+        if (typeof left !== "string" || typeof entered !== "string" || left === entered)
+          return undefined;
+        const owner = walk?.table(audience ?? "");
+        const kept = [...was.pairs].filter(({ id }) => id !== left);
+        if (owner !== undefined) kept.push({ table: owner, id: entered, lineage: entered });
+        return embedded.filed(embedded.lineage, Pairs.encode(kept));
+      }
+    }
+    const standing = new Map(walk?.references(current).map(({ path, id }) => [path, id]));
+    const pairs = await this.refs(table, next, (path, id) =>
+      id === stray || standing.get(path) !== id ? undefined : (was.paired(id) ?? id),
+    );
+    if (pairs.same(embedded.pairs)) return undefined;
+    return embedded.filed(embedded.lineage, pairs);
   }
 
   /** {@link Inline} */
@@ -563,15 +601,32 @@ export class Lineages {
     if (read !== undefined && tables.has(read)) return [read, id];
     const number = TableNumber.decode(id);
     const named = number === undefined ? undefined : this.#tables.get(number);
+    const hint =
+      number === undefined || named !== undefined
+        ? undefined
+        : this.installation.numbered.get(number);
+    const hinted =
+      hint !== undefined && tables.has(hint) ? this.#addresses(hint, id, number) : undefined;
+    if (hinted !== undefined) return hinted;
     for (const table of named === undefined ? tables : tables.has(named) ? [named] : []) {
-      const known = this.#numbers.get(table);
-      if (number !== undefined && known !== undefined && known !== number) continue;
-      const found = this.ctx.db.normalizeId(table, id);
-      if (found === null) continue;
-      if (known === undefined) this.#learn(table, TableNumber.decode(found));
-      return [table, found];
+      const found = this.#addresses(table, id, number);
+      if (found !== undefined) return found;
     }
     return [];
+  }
+
+  #addresses(
+    table: string,
+    id: GenericId<string>,
+    number: number | undefined,
+  ): [table: string, id: GenericId<string>] | undefined {
+    const known = this.#numbers.get(table);
+    if (number !== undefined && known !== undefined && known !== number) return undefined;
+    const found = this.ctx.db.normalizeId(table, id);
+    if (found === null) return undefined;
+    if (known === undefined) this.#learn(table, TableNumber.decode(found));
+    if (number !== undefined) this.installation.numbered.set(number, table);
+    return [table, found];
   }
 
   /** {@link Addressed} */
@@ -778,9 +833,10 @@ export class Lineages {
         Lineages.#slot(pending, row.table).set(row.lineage, row);
     const asked = [...pending.values()].flatMap((at) => [...at.values()]);
     if (asked.length === 0) return;
-    const found = await this.ctx.runQuery(this.installation.component.rows.named, {
-      rows: asked,
-    });
+    const found =
+      this.rows.asks === true
+        ? await this.ctx.runQuery(this.installation.component.rows.named, { rows: asked })
+        : [];
     asked.forEach(({ table, lineage }, at) => {
       const named = found[at];
       this.#find(table, lineage, typeof named === "string" ? named : null);

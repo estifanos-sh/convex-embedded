@@ -140,7 +140,8 @@ export const list = replicated.query({
 
 /**
  * Each page of `list`'s, a page at a time in its order, with its last edit ({@link lastEdit}), so
- * a list of n pages holds one query a page of the list and not n.
+ * a list of n pages holds one query a page of the list and not n. A held page grown past what one
+ * transaction can read names as many as there is {@link room} for, until its client splits it.
  */
 export const edits = replicated.query({
   args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
@@ -149,8 +150,10 @@ export const edits = replicated.query({
     const { reader, pages } = await listed(ctx, space);
     const read = await pages.paginate(paginationOpts);
     const page = [];
-    for (const row of read.page)
+    for (const row of read.page) {
+      if (!(await room(ctx))) break;
       page.push({ page: row._id, ...(await lastEdit(ctx, row, reader.user)) });
+    }
     return { ...read, page };
   },
 });

@@ -40,5 +40,3 @@ export const {
   storeWalked,
   urls,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "attachments").runs();

@@ -3,19 +3,17 @@
 use crate::store::Access::Partition;
 use std::collections::{BTreeMap, VecDeque};
 
-use storage::QueuedPush;
 use storage::push::Push;
 use value::Limits;
 
-use super::dispatch::{Resolved, answered, bind};
+use super::dispatch::{Resolved, bind};
 use super::ops::Waiter;
 use super::session::Session;
-use crate::fields::Spans;
-use crate::json::Json;
+use crate::RemoteResult;
+use crate::config::RemoteFunction;
 use crate::link::wire::Replica;
-use crate::push::{Hosted, PushCall, PushEnvelope, ReplicaId};
-use crate::sync::{FunctionResult, Returned, SerializedArgs};
-use crate::{RemoteError, RemoteResult, RemoteTick, protocol};
+use crate::push::{Authored, Filed, PushEnvelope, ReplicaId, Spent, Thrown, Write, Wrote};
+use crate::sync::{FunctionResult, SerializedArgs};
 
 /// docs/spec/sync/peers.yaml, Carried
 #[derive(Clone, Debug, PartialEq)]
@@ -35,12 +33,6 @@ pub struct CarriedAnswer {
     pub rejected: bool,
 }
 
-/// docs/spec/sync/remote.yaml, Relayed
-struct Decoded {
-    verdict: Option<(String, i64)>,
-    trace: Hosted,
-}
-
 /// docs/spec/sync/push.yaml, Batch
 struct Call {
     author: [u8; 16],
@@ -50,7 +42,7 @@ struct Call {
 /// docs/spec/sync/remote.yaml, Relayed
 #[derive(Default)]
 struct Taken {
-    sent: Option<(Carry, String, SerializedArgs)>,
+    sent: Option<(Carry, RemoteFunction, SerializedArgs)>,
     returned: Vec<Carry>,
 }
 
@@ -90,9 +82,9 @@ impl Carries {
         let Some(epoch) = session.epoch()? else {
             return Ok(());
         };
-        let (low, _) = session
-            .store
-            .step(Partition, |store| Ok(store.remote().envelope().span()?))?;
+        let low = session.store.step(Partition, |store| {
+            Ok(store.writes().next()?.map(|(seq, _)| seq.cast_signed()))
+        })?;
         let Some(author) = self
             .queued
             .iter()
@@ -135,8 +127,7 @@ impl Carries {
             }
         }
         // docs/spec/mutations/replay.yaml, Transport
-        let called = protocol::run_function(&function)
-            .and_then(|function| session.mutation_args(Waiter::Carry, function, args));
+        let called = session.mutation_args(Waiter::Carry, function, args);
         if let Err(error) = called {
             self.returned(std::slice::from_ref(&sent));
             return Err(error);
@@ -171,34 +162,12 @@ impl Carries {
         };
         let partition = session.store.partition()?;
         let runtime = &session.config.runtime;
-        let call = |records| PushCall {
-            carried: true,
-            epoch,
-            partition: Some(&partition),
-            replica: &id,
-            root: &origin,
-            runtime,
-            acked: None,
-            retired: &[],
-            moved: None,
-            held: None,
-            asked: None,
-            records,
-            replayed: false,
-        };
         let bound = session.store.step(Partition, |store| {
-            let mut envelope = PushEnvelope::decode(
-                &store.fields(),
-                QueuedPush {
-                    push: record.push.clone(),
-                    reads: Vec::new(),
-                    shown: Vec::new(),
-                    unfolded: Vec::new(),
-                    frames: record.frames.clone(),
-                    sealed: Vec::new(),
-                    crossed: false,
-                },
-            )?;
+            let facts = storage::Facts {
+                frames: record.frames.clone(),
+                ..storage::Facts::default()
+            };
+            let mut envelope = PushEnvelope::decode(record.push.clone(), Vec::new(), facts)?;
             let bound = bind(&mut Resolved::new(store), &mut envelope)?;
             Ok((envelope, bound))
         });
@@ -211,67 +180,70 @@ impl Carries {
             return Ok(taken);
         }
         envelope.runtime.clone_from(runtime);
-        let entry = envelope.pushed();
-        let measured = entry.measure();
-        let mut text = String::with_capacity(entry.size());
-        entry.write(&mut text);
-        let raw = || Json::Raw {
-            text: &text,
-            measured,
+        let write = Write {
+            epoch,
+            push: Authored::Carried {
+                partition: &partition,
+                replica: &id,
+                root: &origin,
+            },
+            record: &envelope,
+            resealed: &[],
         };
-        if call(vec![raw()]).measure() > Limits::FUNCTION_ARGUMENT_BYTES {
+        let args = write.args();
+        if args.len() > Limits::FUNCTION_ARGUMENT_BYTES {
             taken.returned.extend(queued.drain(..));
             return Ok(taken);
         }
-        let args = call(vec![raw()]).args();
-        let function = envelope.function;
+        let function = write.function()?;
         taken.sent = queued.pop_front().map(|sent| (sent, function, args));
         Ok(taken)
     }
 
-    /// docs/spec/sync/status.yaml, Hosted; docs/spec/sync/peers.yaml, Carried
-    pub(crate) fn answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
+    /// docs/spec/sync/peers.yaml, Carried
+    pub(crate) fn answered(&mut self, result: &FunctionResult) {
         let Some(Call { author, sent }) = self.call.take() else {
             return;
         };
-        let decoded = match result {
-            FunctionResult::Value(value) => Self::decode(value.bytes(), &sent).ok(),
-            // docs/spec/sync/push.yaml, Answered
-            FunctionResult::ConvexError(thrown) => answered(thrown)
-                .and_then(|answer| Self::decode(Returned::written(answer).bytes(), &sent).ok()),
-            FunctionResult::ErrorMessage(_) => None,
-        };
-        let Some(Decoded { verdict, trace }) = decoded else {
-            // docs/spec/sync/push.yaml, Refused
-            let refused = matches!(
-                result,
-                FunctionResult::ConvexError(thrown) if thrown.data.get("embeddedFailed").is_some()
-            );
-            self.answers.push(CarriedAnswer {
-                replica: sent.replica.writer(),
-                counter: sent.push.counter,
-                through: None,
-                rejected: refused,
-            });
-            self.release(author);
-            return;
-        };
-        tick.hosted.push(trace);
-        let Some((outcome, ready)) = verdict else {
-            self.queued.entry(author).or_default().push_front(sent);
-            return;
-        };
         let counter = sent.push.counter;
-        let through = u64::try_from(ready).ok();
+        let (through, rejected) = Self::verdict(result, counter);
         let admitted = through.is_some_and(|through| through >= counter);
         self.answers.push(CarriedAnswer {
             replica: sent.replica.writer(),
             counter,
             through,
-            rejected: admitted && matches!(outcome.as_str(), "rejected" | "limitExceeded"),
+            rejected,
         });
-        if !(admitted && matches!(outcome.as_str(), "merge" | "head" | "none")) {
+        if !admitted || rejected {
             self.release(author);
+        }
+    }
+
+    /// docs/spec/sync/push.yaml, Answered, Refused
+    fn verdict(result: &FunctionResult, counter: u64) -> (Option<u64>, bool) {
+        let admitted = |ready: i64| u64::try_from(ready).ok();
+        match result {
+            FunctionResult::Value(value) => match Wrote::decode(value) {
+                Ok(wrote) => (wrote.ready_through.map_or(Some(counter), admitted), false),
+                Err(_) => (None, false),
+            },
+            FunctionResult::ConvexError(thrown) => match Thrown::decode(&thrown.data) {
+                Ok(Thrown::Refused { .. }) => (None, true),
+                Ok(Thrown::Spent {
+                    answer:
+                        Spent::Resent {
+                            filed: Filed::Applied(_),
+                            ..
+                        },
+                    ready_through,
+                }) => (admitted(ready_through), false),
+                Ok(Thrown::Spent {
+                    answer: Spent::Resent { .. },
+                    ready_through,
+                }) => (admitted(ready_through), true),
+                _ => (None, false),
+            },
+            FunctionResult::ErrorMessage(_) => (None, false),
         }
     }
 
@@ -291,33 +263,5 @@ impl Carries {
                 through: None,
                 rejected: false,
             }));
-    }
-
-    /// docs/spec/sync/push.yaml, Answered, Batch
-    fn decode(value: &[u8], sent: &Carry) -> RemoteResult<Decoded> {
-        let push = Spans::exact(value, "carried answer", &["answers", "trace"])?;
-        let trace = Hosted::decode(push.required("trace")?)?;
-        let mut answers = push.array("answers")?;
-        let verdict = answers
-            .next()
-            .map(|answer| {
-                let answer = Spans::exact(
-                    answer,
-                    "carried record answer",
-                    &["outcome", "readyThrough"],
-                )?;
-                let through = match answer.present("readyThrough") {
-                    None => i64::try_from(sent.push.counter).unwrap_or(i64::MAX),
-                    Some(_) => answer.integer("readyThrough")?,
-                };
-                Ok::<_, RemoteError>((answer.string("outcome")?, through))
-            })
-            .transpose()?;
-        if answers.next().is_some() {
-            return Err(RemoteError::protocol(
-                "embedded:push answered more records than its carried call carried",
-            ));
-        }
-        Ok(Decoded { verdict, trace })
     }
 }

@@ -10,7 +10,6 @@ use value::Hex;
 use super::migration::copy::ReplicaCursor;
 use super::migration::materialize::DocumentCursor;
 use super::migration::target::Check;
-use crate::Quotes;
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::keyspace::Keys;
@@ -31,10 +30,9 @@ use crate::keyspace::table::{Entry, Table};
 use crate::types::{
     ColValue, FileMetadata, FileSeal, FileState, HostedFile, IdMap, IdMappingContent, IndexDef,
     Lease, MergeFieldDef, MergeFieldKind, MutationStatus, Origin, OriginCursor, OriginKind,
-    OriginRecord, PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePrint,
-    ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp, RowHead, RowKey,
+    OriginRecord, PendingUpload, RevKey, RevLifecycle, RevState, RowChangeOp, RowKey,
     ScheduledFunctionKind, ScheduledJob, ScheduledState, ServedFile, StoreContract, StoreSchema,
-    TableDef, TablePlacement, Unreturned, UploadReceipt,
+    TableDef, TablePlacement, UploadReceipt,
 };
 
 pub(super) const IDENTITY: &str = "identity";
@@ -183,13 +181,6 @@ fn marks() -> impl Iterator<Item = Mark> {
     })
 }
 
-fn member(id: &str) -> RemoteMember {
-    RemoteMember {
-        table: TABLE.to_owned(),
-        server_document_id: id.to_owned(),
-    }
-}
-
 fn job(id: String, name: &str, kind: ScheduledFunctionKind, state: ScheduledState) -> ScheduledJob {
     ScheduledJob {
         job_id: id,
@@ -279,45 +270,6 @@ fn uploads() -> Vec<PendingUpload> {
         .collect()
 }
 
-fn head(full: bool) -> RowHead {
-    RowHead {
-        table: TABLE.to_owned(),
-        local_document_id: format!("{ROW}:{full}"),
-        current_rev_id: "rev".to_owned(),
-        server_document_id: format!("hosted:{full}"),
-        held: full,
-        birth: if full {
-            crate::types::Birth::Released
-        } else {
-            crate::types::Birth::Elsewhere
-        },
-        server_base: text(full, "base"),
-        logical_clock: 3,
-        updated_time: 2,
-    }
-}
-
-fn result(full: bool) -> ResultEntry {
-    ResultEntry {
-        withheld: full.then_some(Unreturned::Both),
-        key: "result".to_owned(),
-        position: if full { "0002" } else { "0001" }.to_owned(),
-        skeleton: value(),
-        rows: vec![ResultRow {
-            path: "0".to_owned(),
-            table: TABLE.to_owned(),
-            row_id: ROW.to_owned(),
-            keys: if full {
-                vec!["key".to_owned()]
-            } else {
-                Vec::new()
-            },
-        }],
-        page: Some("subscription".to_owned()),
-        skeleton_hash: [9; 32],
-    }
-}
-
 fn mapping(n: usize, mapping: IdMappingContent) -> IdMap {
     IdMap {
         table: TABLE.to_owned(),
@@ -376,12 +328,6 @@ fn seals() -> crate::types::Seals {
 fn header_bytes(turn: u32) -> Vec<u8> {
     let mut out = value::Writer::new();
     room_header(turn).encode(&mut out);
-    out.finish()
-}
-
-fn queued() -> Vec<u8> {
-    let mut out = value::Writer::new();
-    pushed().encode(&mut out);
     out.finish()
 }
 
@@ -536,10 +482,6 @@ fn landed() -> Vec<u8> {
     .encode()
 }
 
-fn read() -> (String, String) {
-    ("notes".to_owned(), "notes:1".to_owned())
-}
-
 fn sealed() -> crate::types::SealedImage {
     crate::types::SealedImage {
         table: "notes".to_owned(),
@@ -550,18 +492,10 @@ fn sealed() -> crate::types::SealedImage {
     }
 }
 
-const QUOTES: [Quotes; 2] = [Quotes::Whole, Quotes::Coded];
-
 fn origin(kind: OriginKind) -> Vec<Origin> {
     match kind {
-        OriginKind::PushEnvelope => vec![Origin::PushEnvelope(queued())],
-        OriginKind::PushCut => vec![Origin::PushCut(queued())],
-        OriginKind::CandidatePolicy => vec![Origin::Threshold(7), Origin::Marker],
-        OriginKind::RemoteProjection => BRANCHES
-            .map(|full| Origin::RemoteProjection {
-                head: Some(head(full)),
-                row: full.then(value),
-                applied: full.then(value),
+        OriginKind::RoomRow => BRANCHES
+            .map(|full| Origin::RoomRow {
                 standing: crate::types::Residue {
                     rowed: full.then_some(crate::types::Rowed::Withheld),
                     switched: full,
@@ -572,70 +506,12 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                     Vec::new()
                 },
             })
-            .into_iter()
-            .chain(BRANCHES.map(|full| Origin::RemoteProjection {
-                head: None,
-                row: full.then(value),
-                applied: None,
-                standing: crate::types::Residue {
-                    rowed: Some(crate::types::Rowed::Shown(crate::room::Whose::Foreign)),
-                    switched: false,
-                },
-                units: vec![("title".to_owned(), vec![3])],
-            }))
-            .collect(),
-        OriginKind::QueuedBase => vec![Origin::QueuedBase(value())],
-        OriginKind::RemovedBase => BRANCHES
-            .map(|full| Origin::Removed {
-                landed: full.then(value),
-                deleted: full,
-            })
-            .into_iter()
-            .chain([Origin::Unmade])
-            .collect(),
-        OriginKind::PushAuthor => vec![Origin::PushAuthor("runner:worker".to_owned())],
+            .into(),
         OriginKind::PushRooms => vec![
             Origin::PushRooms(Vec::new()),
             Origin::PushRooms(vec!["spaces:1".to_owned(), "spaces:2".to_owned()]),
         ],
         OriginKind::PushFrames => pushed_frames(),
-        OriginKind::PushWritten => vec![
-            Origin::PushWritten(crate::types::Writes::default()),
-            Origin::PushWritten(crate::types::Writes(vec![crate::types::Patched {
-                table: "notes".to_owned(),
-                row_id: "notes:1".to_owned(),
-                set: value(),
-                unset: vec!["tag".to_owned()],
-            }])),
-        ],
-        OriginKind::PushForwarded => vec![
-            Origin::PushForwarded(crate::types::Forwarded { barrier: 7 }),
-            Origin::PushForwarded(crate::types::Forwarded { barrier: 9 }),
-        ],
-        OriginKind::PushLaid => [
-            (crate::Witness::Uncrossed, Some(7)),
-            (crate::Witness::Crossed, None),
-        ]
-        .map(|(witness, landed)| Origin::PushLaid(crate::Waited { witness, landed }))
-        .to_vec(),
-        OriginKind::PushSeals => vec![
-            Origin::PushSeals(crate::types::Seals::default()),
-            Origin::PushSeals(seals()),
-        ],
-        OriginKind::PushAllocated => vec![
-            Origin::PushAllocated(Vec::new()),
-            Origin::PushAllocated(jobs()),
-        ],
-        OriginKind::PushSealed => vec![
-            Origin::PushSealed(Vec::new()),
-            Origin::PushSealed(vec![sealed()]),
-        ],
-        OriginKind::PushReads => vec![
-            Origin::PushReads(Vec::new()),
-            Origin::PushReads(vec![read()]),
-        ],
-        OriginKind::PushShown => vec![Origin::PushShown(vec![read()])],
-        OriginKind::PushReplayed => QUOTES.map(Origin::PushReplayed).into(),
         OriginKind::QueuedRuntimes => vec![Origin::QueuedRuntimes(vec![crate::push::Runtime {
             schema_hash: "schema".to_owned(),
             module_graph_hash: "graph".to_owned(),
@@ -783,7 +659,7 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
     };
     let cursor = OriginCursor {
         identity_key: IDENTITY.to_owned(),
-        kind: OriginKind::PushEnvelope as i64,
+        kind: OriginKind::RoomRow as i64,
         record_key: b"mutation".to_vec(),
     };
     let mut records = vec![
@@ -793,8 +669,8 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
     records.extend(migration());
     for full in BRANCHES {
         let policy = super::migration::policy::QueuePolicyCursor {
-            origin: cursor.clone(),
-            association_offset: full.then_some(4),
+            after: full.then_some((1, 4)),
+            cutting: full.then_some(1),
         };
         records.push((format!("policy:{full}"), policy.encode()));
     }
@@ -1339,16 +1215,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     origin_write(kind, payload.encode())?;
                 }
             }
-            let push = pushed();
-            keys.origin_put(
-                1,
-                (
-                    IDENTITY,
-                    OriginKind::PushEnvelope as i64,
-                    push.mutation_id.as_bytes(),
-                ),
-                &|value| super::codec::push_record(value, &push),
-            )?;
         }
         Table::FileContents => keys.content_write(
             &[8; 32],
@@ -1385,11 +1251,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     user: Some("user".to_owned()),
                 }
                 .encode(),
-            )?;
-            keys.meta_write(
-                IDENTITY,
-                crate::keyspace::results::CONFIRMED_META,
-                &[[3_u8; 16].as_slice(), 7_i64.to_be_bytes().as_slice()].concat(),
             )?;
             keys.meta_write(
                 IDENTITY,
@@ -1485,44 +1346,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 None,
             )?;
         }
-        Table::Memberships => {
-            let page = keys.membership_enter(IDENTITY, "subscription")?;
-            for full in BRANCHES {
-                let print = RemotePrint {
-                    print: [7; 8],
-                    table: TABLE.into(),
-                    id: if full { "hosted" } else { "other" }.into(),
-                    rewritten: full,
-                };
-                keys.membership_write(IDENTITY, page, &print, true)?;
-            }
-        }
-        Table::Results => {
-            for full in BRANCHES {
-                let entry = result(full);
-                keys.result_write(
-                    IDENTITY,
-                    &entry,
-                    (
-                        entry
-                            .record(crate::keyspace::record::Record::default(), &[false])
-                            .into_bytes(),
-                        &[5; 32],
-                    ),
-                    (
-                        crate::keyspace::results::Stamp::default(),
-                        crate::keyspace::results::Stamp::new(Some(7), true),
-                    ),
-                )?;
-            }
-        }
-        Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001", true)?,
-        Table::ResultsKept => {
-            keys.result_kept_write(IDENTITY, "result", "0001", &member("hosted"), true)?;
-        }
-        Table::ResultsByMember => {
-            keys.result_member_write(IDENTITY, &member("hosted"), "result", true)?;
-        }
         Table::Replicas => keys.replica_write(
             IDENTITY,
             &crate::keyspace::replicas::ReplicaRecord {
@@ -1574,15 +1397,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     },
                 )?;
             }
-            for (n, full) in [(1, true), (2, false)] {
-                keys.projection_write(
-                    IDENTITY,
-                    &RowHead {
-                        local_document_id: format!("{ROW}:{n}"),
-                        ..head(full)
-                    },
-                )?;
-            }
         }
         Table::Refs => {
             let id = value::Minted {
@@ -1620,67 +1434,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 keys.upload_write(IDENTITY, &upload)?;
             }
         }
-        Table::RemoteEnvelopes => keys.remote_write(IDENTITY, 7, "mutation", (2, 3))?,
-        Table::RemoteHeldPages => {
-            let page = |digit: char| digit.to_string().repeat(64);
-            for full in BRANCHES {
-                let subscription = format!("subscription:{full}");
-                keys.page_attempt_write(
-                    IDENTITY,
-                    &RemotePageAttempt {
-                        subscription: subscription.clone(),
-                        page_id: page('a'),
-                        previous_page_id: full.then(|| page('b')),
-                        state: if full {
-                            crate::types::Attempt::Repull
-                        } else {
-                            crate::types::Attempt::Staged { by: OWNER }
-                        },
-                    },
-                )?;
-                keys.held_page_land(
-                    IDENTITY,
-                    &RemoteHeldPage {
-                        subscription: subscription.clone(),
-                        scope: if full {
-                            "ab".repeat(32)
-                        } else {
-                            "scope".to_owned()
-                        },
-                        function: "issues:list".to_owned(),
-                        args: value(),
-                        position: "position".to_owned(),
-                        answered: full,
-                        cursor: text(full, "cursor"),
-                        last: text(full, "last"),
-                        result_key: "result".to_owned(),
-                        part: text(full, "part"),
-                        owed: full,
-                        seam: full.then(value),
-                        journal: text(full, "journal"),
-                    },
-                    &page('c'),
-                    false,
-                )?;
-                keys.page_attempt_write(
-                    IDENTITY,
-                    &RemotePageAttempt {
-                        subscription: subscription.clone(),
-                        page_id: page('d'),
-                        previous_page_id: Some(page('c')),
-                        state: if full {
-                            crate::types::Attempt::Repull
-                        } else {
-                            crate::types::Attempt::Staged { by: OWNER }
-                        },
-                    },
-                )?;
-                if !full {
-                    keys.held_page_delete(IDENTITY, &subscription)?;
-                }
-            }
-        }
-        Table::RemoteSettled => keys.settled_write(IDENTITY, 3, TABLE, "hosted")?,
         Table::Schedules => {
             for job in jobs() {
                 keys.schedule_write(IDENTITY, &job)?;
@@ -1713,10 +1466,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
         }
         Table::Fronts => {
-            keys.settled_write(IDENTITY, 1, TABLE, "front")?;
-            keys.settled_delete(IDENTITY, 1, TABLE, "front")?;
+            keys.download_write(IDENTITY, "front", true)?;
+            keys.download_write(IDENTITY, "front", false)?;
         }
-        Table::FieldReplica | Table::FieldCaps | Table::FieldKept => field_samples(keys)?,
+        Table::FieldReplica => field_samples(keys)?,
         Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords => held_samples(keys)?,
         Table::FieldReplaced => {
             let place = crate::keyspace::fields::Place {
@@ -1798,15 +1551,9 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::FileHoldersByFile
         | Table::DocumentCounts
-        | Table::ResultDigests
-        | Table::ResultsLive
         | Table::DirtyHeadsByCommit
         | Table::DirtyRevisionsBySeq
-        | Table::MembershipsByRow
         | Table::RefsByHolder
-        | Table::RemoteSettledRows
-        | Table::RemoteSettledTables
-        | Table::Subscriptions
         | Table::IdMappingsDeletedByConvex
         | Table::UploadsByCreated
         | Table::FilesByCreated
@@ -1814,38 +1561,175 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::SchedulesByExpiry
         | Table::SchedulesByState
         | Table::SchedulesLocalByState => {}
+        Table::PendingWrites
+        | Table::Uncarried
+        | Table::Uncommitted
+        | Table::PendingByDoc
+        | Table::Copies
+        | Table::QueuedBases => {
+            write_samples(keys, table);
+        }
+        Table::Pages | Table::PagesByDoc => page_samples(keys, table),
     }
     Ok(())
 }
 
+fn page_samples(keys: &mut Keys<'_>, table: Table) {
+    use crate::keyspace::pages::{Pages, PagesByDoc};
+    use crate::types::page::{Body, Failure, Member, Page, Paged, Request};
+
+    let doc = value::DocId {
+        table: value::TableId::new(1),
+        row: value::RowKey::Hosted {
+            number: 10_001,
+            internal: [2; 16],
+        },
+    };
+    let query = value::QueryKey::from_digest([3; 32]);
+    if table == Table::PagesByDoc {
+        keys.put::<PagesByDoc>(&(0, doc, query), &());
+        return;
+    }
+    let request = Request {
+        path: "messages:list".into(),
+        args: value::Value::Object(value::Object::default()),
+        paged: Some(Paged {
+            entry: value::QueryKey::from_digest([4; 32]),
+            position: 1,
+            journal: Some("journal".into()),
+        }),
+    };
+    for (at, body) in [
+        Body::Result {
+            shape: value::Value::Array(vec![value::Value::Null]),
+            docs: Box::new([
+                Member { doc, keys: None },
+                Member {
+                    doc,
+                    keys: Some(Box::new(["title".into()])),
+                },
+            ]),
+            withheld: Some(crate::types::Unreturned::Unique),
+        },
+        Body::Failed(Failure {
+            message: "refused".into(),
+            code: Some("EMBEDDED_INADMISSIBLE".into()),
+            refusal: Some("limitExceeded".into()),
+            data: Some(value::Value::String(TABLE.to_owned())),
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let page = Page {
+            request: Request {
+                paged: (at == 0).then(|| request.paged.clone()).flatten(),
+                ..request.clone()
+            },
+            landed: value::Version::new(5),
+            body,
+        };
+        let query = value::QueryKey::from_digest([5 + u8::from(at > 0); 32]);
+        keys.put::<Pages>(&(0, query), &page);
+    }
+}
+
+fn write_samples(keys: &mut Keys<'_>, table: Table) {
+    use crate::keyspace::writes::{
+        Copies, Copy, Effect, PendingByDoc, PendingWrites, QueuedBases, Uncarried, UncommittedCalls,
+    };
+    use crate::types::write::{Failure, Record, Uncommitted, Unreleased};
+
+    let doc = value::DocId {
+        table: value::TableId::new(1),
+        row: value::RowKey::Minted([1; 16]),
+    };
+    let at = value::Version::new(5);
+    let row: value::Object =
+        std::iter::once(("title".to_owned(), value::Value::String(TABLE.to_owned()))).collect();
+    if table == Table::QueuedBases {
+        keys.put::<QueuedBases>(&(0, doc), &row);
+    } else if table == Table::Uncarried {
+        keys.put::<Uncarried>(&(0, doc), &());
+    } else if table == Table::Uncommitted {
+        let laid = crate::Waited {
+            witness: crate::Witness::Crossed,
+            landed: Some(1),
+        };
+        keys.put::<UncommittedCalls>(
+            &(0, value::MutationId::new("parked")),
+            &Uncommitted::Parked { laid },
+        );
+        keys.put::<UncommittedCalls>(
+            &(0, value::MutationId::new("forwarded")),
+            &Uncommitted::Forwarded {
+                barrier: 4,
+                witness: crate::Witness::Uncrossed,
+            },
+        );
+    } else if table == Table::PendingWrites {
+        keys.put::<PendingWrites>(
+            &(0, 3),
+            &Unreleased::Applied {
+                at,
+                docs: Box::new([doc]),
+            },
+        );
+        let record = Box::new(Record {
+            push: pushed(),
+            author: Some("runner:worker".to_owned()),
+            docs: vec![doc],
+            reads: vec![doc],
+            shown: vec![doc],
+            sealed: vec![sealed()],
+            seals: seals(),
+            allocated: jobs(),
+            replayed: Some(crate::Quotes::Coded),
+        });
+        let failure = Failure {
+            rejection: crate::types::Rejection::Rejected,
+            reason: Some("reason".to_owned()),
+            data: Some(value::Value::Null),
+        };
+        keys.put::<PendingWrites>(&(0, 1), &Unreleased::Queued(record.clone()));
+        keys.put::<PendingWrites>(&(0, 2), &Unreleased::Refused { record, failure });
+        keys.put::<PendingWrites>(
+            &(0, 4),
+            &Unreleased::Cut {
+                envelope: Box::new([5]),
+            },
+        );
+    } else if table == Table::Copies {
+        for copy in [
+            Copy::Row {
+                at: None,
+                row: row.clone(),
+            },
+            Copy::Row {
+                at: Some(at),
+                row: row.clone(),
+            },
+            Copy::Gone { at, last: row },
+            Copy::Unmade,
+        ] {
+            keys.put::<Copies>(&(0, doc), &copy);
+        }
+    } else {
+        for effect in [
+            Effect::Inserted,
+            Effect::Wrote {
+                set: row,
+                unset: Box::new(["body".into()]),
+            },
+            Effect::Deleted,
+        ] {
+            keys.put::<PendingByDoc>(&(0, doc, 3), &effect);
+        }
+    }
+}
+
 fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let writer = sequence::Writer([1; sequence::WRITER]);
-    let place = crate::keyspace::fields::Place {
-        identity: IDENTITY,
-        table: TABLE,
-        row: ROW,
-        field: "body",
-    };
-    keys.field_grant_write(
-        place,
-        &crate::fields::Grant {
-            cap: "cap".to_owned(),
-            up_to: 1,
-        },
-    )?;
-    keys.field_kept_write(
-        crate::keyspace::fields::Place {
-            field: "title",
-            ..place
-        },
-        &crate::fields::Kept {
-            base: "base".to_owned(),
-            grant: crate::fields::Grant {
-                cap: "kept".to_owned(),
-                up_to: 2,
-            },
-        },
-    )?;
     for (identity, reclaimed) in [(IDENTITY, Some(1)), ("unreclaimed", None)] {
         keys.field_replica_write(
             identity,

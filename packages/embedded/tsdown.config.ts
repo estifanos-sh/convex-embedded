@@ -73,8 +73,10 @@ const entry = {
   "devtools/index": "src/devtools.ts",
   "internal/device": "src/server/device/index.ts",
   "internal/keyrings": "src/keyrings/keyrings.ts",
+  "internal/pull": "src/server/pull.ts",
   "internal/local": "src/local/generated.ts",
   "internal/platform": "src/bundler/platform.ts",
+  "internal/queried": "src/server/queries.ts",
   "internal/replicated": "src/server/module.ts",
   "internal/settle": "src/server/settled.ts",
   "internal/transport": "src/server/transported.ts",
@@ -96,10 +98,13 @@ const SERVER = new Set([
   "server",
   "internal/device",
   "internal/keyrings",
+  "internal/pull",
   "internal/local",
+  "internal/queried",
   "internal/replicated",
   "internal/settle",
   "internal/transport",
+  "test",
   ...COMPONENT,
 ]);
 
@@ -141,10 +146,24 @@ function reached(roots: readonly string[]): Set<string> {
 const client = reached(
   Object.entries(entry).flatMap(([name, file]) => (SERVER.has(name) ? [] : [`./${file}`])),
 );
+/**
+ * docs/spec/runtime/bundler.yaml, Bundled: a component module registers functions as it loads, and
+ * `test` imports every one, so each stays in its own file, never the chunk the device's registrar
+ * shares.
+ */
+const apart = new Set(
+  [...COMPONENT, "test"].map((name) => fileURLToPath(new URL(`./src/${name}.ts`, import.meta.url))),
+);
 /** docs/spec/sync/pages.yaml, Priced: what a page read's crossing reaches, one chunk apart from the runtime's. */
 const crossing = reached(["./src/component/rows.ts"]);
 const server = (id: string): boolean =>
-  id.includes(`${sep}src${sep}`) && id.endsWith(".ts") && !client.has(id) && !crossing.has(id);
+  id.includes(`${sep}src${sep}`) &&
+  id.endsWith(".ts") &&
+  !client.has(id) &&
+  !crossing.has(id) &&
+  !apart.has(id);
+/** docs/spec/runtime/bundler.yaml, Written: what a module of queries alone runs. */
+const queries = reached(["./src/server/queries.ts"]);
 
 const neverBundle = [
   "virtual:convex-embedded",
@@ -202,6 +221,12 @@ const main = defineConfig({
         { name: "error", test: /src[\\/]lib[\\/](error|refusal)\.ts$/, priority: 1 },
         { name: "table", test: /src[\\/]schema[\\/](table|meta|shape)\.ts$/ },
         { name: "crossing", test: (id: string) => crossing.has(id) && !client.has(id) },
+        {
+          name: "queried-server",
+          test: (id: string) => server(id) && queries.has(id),
+          priority: 1,
+          includeDependenciesRecursively: false,
+        },
         { name: "server", test: server, includeDependenciesRecursively: false },
       ],
     },

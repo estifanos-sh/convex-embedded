@@ -8,7 +8,7 @@ import { Reader } from "../lib/reader";
 import { readHeader, readNamed } from "../lib/sealed";
 import { Suite } from "../lib/suite";
 import { encodeValidator, sealedArguments } from "../schema/meta";
-import type { Capture } from "./capture";
+import type { Writer } from "./writer";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type {
   Audience,
@@ -49,7 +49,7 @@ export class SealedArgs {
   }
 
   /** {@link Redacted}, {@link Suited}, {@link Audience}, {@link Rooted}, {@link Behind} */
-  async ensure(capture: Capture, authored: unknown): Promise<void> {
+  async ensure(writer: Writer, authored: unknown): Promise<void> {
     const sent = record(authored) ?? {};
     for (const { name, audience, inner } of this.#named) {
       const value = sent[name];
@@ -65,7 +65,7 @@ export class SealedArgs {
       let invalid: unknown;
       try {
         const holds = (table: string, id: string) =>
-          Minted.owner(id) === table || capture.normalized(table, id) !== null;
+          Minted.owner(id) === table || writer.normalizeId(table, id) !== null;
         validateJson(value, inner, worded.argument, { holds }, `.${name}`);
       } catch (error) {
         invalid =
@@ -75,13 +75,13 @@ export class SealedArgs {
         if (invalid !== undefined) throw invalid;
         continue;
       }
-      const { named } = await capture.lineages.bind({ named: sent[audience] });
-      const id = capture.normalized(validator.tableName, String(named));
+      const { named } = await writer.ids.bind({ named: sent[audience] });
+      const id = writer.normalizeId(validator.tableName, String(named));
       if (invalid === undefined) {
-        await capture.argued(validator.tableName, id, unsealed);
+        await writer.audiences.argued(validator.tableName, id, unsealed);
         continue;
       }
-      throw id !== null && (await capture.keyless(validator.tableName, id))
+      throw id !== null && (await writer.audiences.keyless(validator.tableName, id))
         ? invalid
         : hostedError("EMBEDDED_INVALID_ARGUMENT", unsealed);
     }

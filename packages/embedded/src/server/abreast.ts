@@ -4,16 +4,17 @@ import { digest as digested, sameVersion, type Version } from "../component/chun
 import { LIMITS } from "../lib/limits";
 import { Rows } from "../lib/rows";
 import { DocumentSize } from "../lib/size";
+import type { Infer } from "convex/values";
 import { Lineage } from "../component/sequenced/lineage";
-import { Embedded } from "../schema/embedded";
 import { fieldValue } from "../schema/field";
 import { emptyValue } from "../sequence/schema";
-import type { Listed, Named } from "./answer";
+import type { namedValidator } from "../lib/read";
+import { Veiled } from "./veiled";
 import type { Bounds } from "./bounds";
 import type { EmbeddedComponent } from "./define";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
-import type { QueryRow } from "./query";
+import type { Held } from "./reader";
 import type { Abreast as Rule } from "../../../../docs/spec/sync/pages.yaml";
 
 type Texts = EmbeddedComponent["chunks"]["abreast"];
@@ -22,16 +23,17 @@ type Asked = FunctionArgs<Texts>["texts"][number];
 type Read = FunctionReturnType<Texts>["texts"][number];
 type Unstarted = Extract<Read, { kind: "unstarted" }>;
 
+type Named = Infer<ReturnType<typeof namedValidator>>;
+
 /** {@link Rule} */
 export interface Text {
+  readonly table: string;
+  readonly rowId: string;
   readonly name: string;
   readonly read:
     | Exclude<Read, Unstarted>
     | (Unstarted & { readonly row: { readonly version?: Version; readonly digest: string } });
 }
-
-/** {@link Rule} */
-export type Brought = ReadonlyMap<QueryRow, readonly Text[]>;
 
 /** {@link Rule} */
 const ARGUED = LIMITS.functionArgumentBytes - LIMITS.documentBytes;
@@ -44,31 +46,34 @@ export class Abreast {
   ) {}
 
   /** {@link Rule} */
-  async read(changes: readonly Listed[], { writer, members, texts }: Named): Promise<Brought> {
+  async read(rows: readonly Held[], { writer, members, texts }: Named): Promise<Text[]> {
     const named = new Rows<Map<string, number>>();
     for (const [at, { table, rowId, name }] of texts.entries()) {
       const names = named.get(table, rowId);
       if (names === undefined) named.set(table, rowId, new Map([[name, at]]));
       else names.set(name, at);
     }
-    type Seat = { row: QueryRow; name: string; digest: string; asked: Asked };
+    type Seat = { row: Held; name: string; digest: string; asked: Asked };
     const listed: (Seat | undefined)[] = texts.map(() => undefined);
-    for (const { row } of changes) {
+    for (const row of rows) {
       const { table, rowId } = row;
       const names = named.get(table, rowId);
       if (names === undefined) continue;
       const kinds = this.installation.kinds.get(table);
-      const digests = new Map(row.merged.map(({ field, digest }) => [field, digest]));
+      const merged = this.installation.mergeFields.get(table);
       for (const [name, at] of names) {
         const kind = HeldKind.decode(kinds?.get(name));
         const text = texts[at];
-        if (kind === undefined || text === undefined || row.lazy?.includes(name) === true) continue;
-        const stored = fieldValue(row.fields, name);
-        const merged = digests.get(name);
-        if ((stored === undefined) !== (merged === undefined)) continue;
+        if (kind === undefined || text === undefined) continue;
+        const stored = fieldValue(row.row, name);
+        if (
+          stored !== undefined &&
+          (merged?.has(name) !== true || Veiled.decode(row.row[name]) !== undefined)
+        )
+          continue;
         const value = stored ?? emptyValue(kind) ?? null;
-        const digest = merged ?? digested(value);
-        const entry = Embedded.entry(row.embedded, name);
+        const digest = digested(value);
+        const entry = row.embedded.version(name);
         const pair = text.row;
         if (pair !== undefined && pair.digest === digest && sameVersion(pair.version, entry))
           continue;
@@ -91,8 +96,7 @@ export class Abreast {
       }
     }
     const asked = listed.flatMap((text) => (text === undefined ? [] : [text]));
-    const brought = new Map<QueryRow, Text[]>();
-    if (asked.length === 0) return brought;
+    if (asked.length === 0) return [];
     const writers = { ...(writer === undefined ? {} : { writer }), members };
     let argued = DocumentSize.value(writers);
     const sent: Asked[] = [];
@@ -112,7 +116,7 @@ export class Abreast {
       ...writers,
       texts: sent,
     });
-    for (const [at, { row, name, digest, asked: text }] of asked.entries()) {
+    return asked.map(({ row: { table, rowId }, name, digest, asked: text }, at): Text => {
       const answer = answers[at] ?? ({ kind: "left", room: "passed" } as const);
       const read =
         answer.kind === "unstarted"
@@ -121,10 +125,7 @@ export class Abreast {
               row: { ...(text.entry === undefined ? {} : { version: text.entry }), digest },
             }
           : answer;
-      const texts = brought.get(row);
-      if (texts === undefined) brought.set(row, [{ name, read }]);
-      else texts.push({ name, read });
-    }
-    return brought;
+      return { table, rowId, name, read };
+    });
   }
 }

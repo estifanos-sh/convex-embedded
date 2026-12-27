@@ -6,55 +6,20 @@ export const rowValidator = () => v.object({ table: v.string(), rowId: v.string(
 export const answeredValidator = () =>
   v.object({ writer: v.bytes(), through: v.optional(v.number()) });
 
-export const cursorValidator = () => v.object({ ts: v.int64(), seq: v.number() });
-
-export const tailFollowValidator = () =>
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    name: v.string(),
-    field: v.string(),
-    cap: v.optional(v.string()),
-    upTo: v.optional(v.int64()),
-    cursor: v.union(cursorValidator(), v.null()),
-    own: v.optional(v.string()),
-    bound: v.optional(v.int64()),
-  });
-
 export const pullRequestValidator = () =>
   v.union(
-    v.object({
-      kind: v.literal("identity"),
-      contractIds: v.array(v.string()),
-      answered: v.optional(answeredValidator()),
-    }),
-    v.object({ kind: v.literal("contract") }),
-    v.object({ kind: v.literal("lookup"), rows: v.array(rowValidator()) }),
-    v.object({ kind: v.literal("tail"), follows: v.array(tailFollowValidator()) }),
-    v.object({
-      kind: v.literal("status"),
-      writer: v.string(),
-      field: v.string(),
-      record: v.optional(v.number()),
-    }),
-    v.object({ kind: v.literal("markers"), member: v.string() }),
-    v.object({ kind: v.literal("directory"), after: v.optional(v.int64()) }),
-    v.object({ kind: v.literal("homes"), root: v.string(), keys: v.array(v.string()) }),
+    v.object({ contractIds: v.array(v.string()), answered: v.optional(answeredValidator()) }),
+    v.object({}),
+    v.object({ rows: v.array(rowValidator()) }),
+    v.object({ writer: v.string(), field: v.string(), record: v.optional(v.number()) }),
+    v.object({ member: v.string() }),
+    v.object({ after: v.optional(v.int64()) }),
+    v.object({ root: v.string(), keys: v.array(v.string()) }),
   );
 export type PullRequest = Infer<ReturnType<typeof pullRequestValidator>>;
 
 export const barredValidator = () =>
   v.union(v.literal("sealed"), v.literal("unheld"), v.literal("limit"));
-
-export const seededValidator = () =>
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    field: v.string(),
-    digest: v.string(),
-    cap: v.optional(v.string()),
-    upTo: v.optional(v.int64()),
-  });
 
 export const pushRequestValidator = () =>
   v.union(
@@ -77,12 +42,6 @@ export const pushRequestValidator = () =>
       storageId: v.string(),
       contract: v.string(),
       epoch: v.union(v.string(), v.null()),
-    }),
-    v.object({
-      kind: v.literal("open"),
-      contract: v.string(),
-      epoch: v.union(v.string(), v.null()),
-      fields: v.array(seededValidator()),
     }),
     v.object({ kind: v.literal("reset"), contract: v.string() }),
     v.object({
@@ -127,9 +86,3 @@ export const uploadAnswerValidator = () =>
     v.object({ unbound: v.literal(true) }),
   );
 export type UploadAnswer = Infer<ReturnType<typeof uploadAnswerValidator>>;
-
-export const grantValidator = () =>
-  v.object({ field: v.string(), cap: v.string(), upTo: v.int64() });
-
-export const openAnswerValidator = () => v.object({ fields: v.array(grantValidator()) });
-export type OpenAnswer = Infer<ReturnType<typeof openAnswerValidator>>;

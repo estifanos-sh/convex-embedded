@@ -80,14 +80,6 @@ impl<T: Ord> Few<T> {
         matches!(self, Self::Empty)
     }
 
-    pub(crate) fn first(&self) -> Option<&T> {
-        match self {
-            Self::Empty => None,
-            Self::One(first) | Self::Two(first, _) => Some(first),
-            Self::Many(many) => many.first(),
-        }
-    }
-
     pub(crate) fn insert(&mut self, member: T) -> bool {
         match self {
             Self::One(one) if *one == member => false,
@@ -119,39 +111,6 @@ impl<T: Ord> Few<T> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(crate) fn take<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<T>
-    where
-        T: Borrow<Q>,
-    {
-        let held = |one: &T| <T as Borrow<Q>>::borrow(one) == key;
-        match std::mem::take(self) {
-            Self::One(one) if held(&one) => Some(one),
-            Self::Two(first, second) if held(&first) => {
-                *self = Self::One(second);
-                Some(first)
-            }
-            Self::Two(first, second) if held(&second) => {
-                *self = Self::One(first);
-                Some(second)
-            }
-            Self::Many(mut many) => {
-                let taken = many.take(key);
-                *self = if many.len() == 2
-                    && let (Some(first), Some(second)) = (many.pop_first(), many.pop_first())
-                {
-                    Self::Two(first, second)
-                } else {
-                    Self::Many(many)
-                };
-                taken
-            }
-            other => {
-                *self = other;
-                None
-            }
-        }
-    }
-
     pub(crate) fn remove<Q: Ord + ?Sized>(&mut self, member: &Q) -> bool
     where
         T: Borrow<Q>,

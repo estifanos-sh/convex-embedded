@@ -1,8 +1,6 @@
 import { type Infer, v } from "convex/values";
 
-import { namedValidator } from "./lineage";
-import { cursorValidator } from "../../lib/envelopes";
-import { rowValidator } from "../../schema/embedded";
+import type { Landed } from "../../lib/write";
 import { pagedValidator } from "../../server/paged";
 import type {
   Bound,
@@ -11,9 +9,7 @@ import type {
   Verdict,
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Held } from "../../../../../docs/spec/mutations/replay.yaml";
-import type { Prepared, Feed, Reread } from "../../../../../docs/spec/fields/log.yaml";
-import type { Birth, Tail } from "../../../../../docs/spec/fields/feeds.yaml";
-import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
+import type { Prepared } from "../../../../../docs/spec/fields/log.yaml";
 import type { Answered as AnsweredPush, Lost } from "../../../../../docs/spec/sync/push.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Epoch } from "../../../../../docs/spec/sync/reset.md";
@@ -101,7 +97,6 @@ export const keyedValidator = () =>
       more: v.optional(v.literal(true)),
     }),
   );
-export type Keyed = Infer<ReturnType<typeof keyedValidator>>;
 export type HeldVerdicts = Infer<ReturnType<typeof judgedValidator>>;
 
 /** {@link Resent} */
@@ -109,12 +104,11 @@ export const bareValidator = () =>
   v.object({ field: v.string(), digest: v.string(), own: v.optional(v.number()) });
 export type Bare = Infer<ReturnType<typeof bareValidator>>;
 
-/** {@link Birth} */
-export const birthValidator = () =>
-  v.object({
-    ...rowValidator().fields,
-    digests: v.array(v.object({ name: v.string(), digest: v.string() })),
-  });
+/** {@link Resent} */
+export const unstarted = ({ field, digest, own }: Bare): Landed => ({
+  field,
+  chunks: { kind: "unstarted", row: { digest }, ...(own === undefined ? {} : { own }) },
+});
 
 /** {@link Resend} */
 const keptFields = () => ({
@@ -124,8 +118,6 @@ const keptFields = () => ({
   held: v.optional(judgedValidator()),
   /** {@link Resent} */
   bare: v.optional(pagedValidator(bareValidator())),
-  /** {@link Birth} */
-  births: v.optional(pagedValidator(birthValidator())),
 });
 
 /** {@link Resend}, {@link Lost} */
@@ -235,33 +227,3 @@ export type RetireAt = Infer<ReturnType<typeof retireAtValidator>>;
 /** {@link Held} */
 export const admissionRowValidator = () => admittedValidator().extend({ _id: v.id("admissions") });
 export type Admission = Infer<ReturnType<typeof admissionValidator>>;
-
-/** {@link Feed}, {@link Diverged}, {@link Reread} */
-export const feedValidator = () =>
-  v.object({
-    rows: v.array(v.object({ row: v.bytes(), refused: v.optional(v.literal(true)) })),
-    prefix: v.number(),
-    cursor: v.union(cursorValidator(), v.null()),
-    more: v.boolean(),
-    named: v.array(namedValidator()),
-    diverged: v.optional(v.literal(true)),
-    shown: v.optional(v.number()),
-  });
-
-/** {@link Tail} */
-export const tailedValidator = () =>
-  v.object({
-    field: v.string(),
-    ...feedValidator().fields,
-    upTo: v.int64(),
-  });
-
-/** docs/spec/fields/feeds.yaml, CapabilityRefused */
-export const refusedTailValidator = () =>
-  v.object({
-    field: v.string(),
-    refusal: v.union(v.literal("capabilityMissing"), v.literal("capabilityForeign")),
-  });
-
-/** docs/spec/fields/feeds.yaml, Tail */
-export const tailsValidator = () => v.array(v.union(tailedValidator(), refusedTailValidator()));

@@ -648,6 +648,11 @@ impl Hosted {
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
+    pub(crate) fn barred(&mut self) -> bool {
+        self.barriers.moved()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Barred
     pub(crate) fn settled(&mut self) {
         self.stirred |= !self.deferred.is_empty();
     }
@@ -803,6 +808,7 @@ impl Hosted {
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
     pub(crate) fn started(&mut self) {
+        self.barriers.untold();
         self.unsent = self.queries.keys().copied().collect();
         self.ended();
     }
@@ -984,8 +990,7 @@ impl Core {
                 .stored(&mut |step| step.id().name(&maps))
                 .map(|mut pairs| {
                     let renamed: Vec<_> = pairs.moved().collect();
-                    self.watches
-                        .placed(&renamed, &mut self.outbox, &mut self.broken);
+                    self.watches.placed(&renamed);
                 });
             let mapped = rows
                 .into_iter()
@@ -1121,7 +1126,7 @@ impl Core {
         let read = self.hosted.read(held, &mut self.budgets.low, |step| {
             #[cfg(feature = "counters")]
             storage::owed("low")?;
-            let (low, _) = step.remote().envelope().span()?;
+            let low = step.writes().next()?.map(|(seq, _)| seq.cast_signed());
             let fence = if unasked {
                 Some(step.wal().fence_after()?)
             } else {
@@ -1164,14 +1169,15 @@ impl Core {
         if hosted.placing.is_empty() {
             return Ok(());
         }
-        let envelope = store.remote().envelope();
-        let placed = envelope.span().and_then(|(_, high)| {
+        let writes = store.writes();
+        let placed = writes.last().and_then(|last| {
+            let high = last.map_or_default(storage::CommitSeq::cast_signed);
             hosted
                 .placing
                 .iter()
                 .map(|(anchor, _)| {
                     let seq = match anchor {
-                        Some(id) => envelope.seq(id)?,
+                        Some(id) => writes.seq(id)?.map(storage::CommitSeq::cast_signed),
                         None => None,
                     };
                     Ok(seq.map_or(high, |seq| seq - 1))
@@ -1194,20 +1200,21 @@ impl Core {
         deferred.sort_by_key(|(_, barrier)| *barrier);
         deferred.append(&mut hosted.deferred);
         hosted.deferred = deferred;
-        store.barrier().hold(hosted.barrier());
         hosted.stirred = true;
         Ok(())
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
     pub(super) fn anchor(&mut self, step: &storage::Step<'_>) -> Result<(), StorageError> {
-        let envelope = step.remote().envelope();
+        let writes = step.writes();
         let named = self
             .hosted
             .barriers
             .queued()
             .map(|(call, barrier, origin)| {
-                let anchor = envelope.past(barrier)?.map(|(_, mutation)| mutation);
+                let anchor = writes
+                    .after(Some(barrier.cast_unsigned()))?
+                    .map(|(_, record)| record.push.mutation_id);
                 Ok((call, anchor, origin))
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
@@ -1283,7 +1290,6 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/mutations/online.yaml, Barrier
     pub(crate) fn bar(&mut self, call: CallId) {
-        self.store.barrier().hold(self.hosted.barrier());
         self.replication.owe();
         self.outbox.track(call);
     }
@@ -1291,7 +1297,6 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Barred
     pub(crate) fn unbar(&mut self, calls: &[CallId]) {
         if self.hosted.answered(calls) {
-            self.store.barrier().hold(self.hosted.barrier());
             self.replication.owe();
         }
     }

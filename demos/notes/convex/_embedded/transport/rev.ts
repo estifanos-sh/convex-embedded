@@ -40,5 +40,3 @@ export const {
   restore,
   unsaved,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "rev").runs();

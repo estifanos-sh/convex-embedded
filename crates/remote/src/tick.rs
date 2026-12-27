@@ -4,8 +4,6 @@ use storage::RetainedRevision;
 pub struct RemoteWork {
     pub inflight: usize,
     pub mutations: usize,
-    /// docs/spec/sync/link.yaml, Ticked
-    pub refused: usize,
     pub scope: usize,
     pub settlements: usize,
     pub uploads: usize,
@@ -119,29 +117,12 @@ pub struct RemoteMutationSettlement {
     pub rooms: Vec<(String, Vec<u32>)>,
 }
 
-/// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
-#[derive(Debug, Clone, PartialEq)]
-pub struct QueryRefusal {
-    pub result_cache_key: String,
-    /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
-    pub message: Option<String>,
-    /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
-    pub code: Option<String>,
-    pub refusal: Option<String>,
-    /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
-    pub data: Option<crate::sync::Value>,
-    /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
-    pub at: Option<i64>,
-}
-
 /// docs/spec/sync/link.yaml, Ticked
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangedRow {
     pub table: String,
     pub id: String,
     pub fields: Vec<String>,
-    /// docs/spec/queries/watches.yaml, Paged
-    pub paged: bool,
     /// docs/spec/sync/keys.yaml, Deleted
     pub deleted: bool,
 }
@@ -153,7 +134,6 @@ impl ChangedRow {
             table: row.table.clone(),
             id: row.document_id.clone(),
             fields: Vec::new(),
-            paged: false,
             deleted: false,
         })
     }
@@ -186,21 +166,13 @@ pub enum TickEvent {
     /// docs/spec/sync/peers.yaml, Switched
     Landed(storage::RowKey),
     /// docs/spec/sync/link.yaml, Ticked
-    Result(String),
-    /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
-    Refusal(QueryRefusal),
-    /// docs/spec/sync/link.yaml, Ticked
     Revision(RetainedRevision, Retained),
     /// docs/spec/sync/link.yaml, Ticked; docs/spec/sync/push.yaml, Settles
-    Settlement(RemoteMutationSettlement),
+    Settlement(Box<RemoteMutationSettlement>),
     /// docs/spec/sync/link.yaml, Ticked
     Diagnostic(RemoteMutationCause),
     /// docs/spec/sync/link.yaml, Failed
     PushError(String),
-    /// docs/spec/queries/watches.yaml, Late
-    PageBehind(String),
-    /// docs/spec/queries/watches.yaml, Late
-    PageCaught(String),
 }
 
 /// docs/spec/sync/link.yaml, Ticked
@@ -248,10 +220,6 @@ pub struct RemoteTick {
 }
 
 impl RemoteTick {
-    pub(crate) fn kept(&mut self, row: storage::RowKey) {
-        self.events.push(TickEvent::Kept(row));
-    }
-
     /// docs/spec/sync/link.yaml, Ticked
     pub(crate) fn row(&mut self, row: ChangedRow) {
         self.events.push(TickEvent::Row(row));
@@ -264,32 +232,8 @@ impl RemoteTick {
                 table: "_storage".to_owned(),
                 id,
                 fields: Vec::new(),
-                paged: false,
                 deleted: false,
             });
-        }
-    }
-
-    /// docs/spec/sync/link.yaml, Ticked
-    pub(crate) fn projected(
-        &mut self,
-        projection: &mut storage::AuthoritativeApplyResult,
-        paged: bool,
-    ) {
-        let committed = std::mem::take(&mut projection.committed);
-        self.rows_applied += committed.len();
-        for commit in committed {
-            self.events.extend(commit.rows.into_iter().map(|row| {
-                let paged = paged && projection.disclosed.contains(&row);
-                let deleted = projection.deleted.contains(&row);
-                TickEvent::Row(ChangedRow {
-                    table: row.table,
-                    id: row.document_id,
-                    fields: Vec::new(),
-                    paged,
-                    deleted,
-                })
-            }));
         }
     }
 
@@ -299,7 +243,6 @@ impl RemoteTick {
             table: table.to_owned(),
             id,
             fields: Vec::new(),
-            paged: false,
             deleted: false,
         }));
     }
@@ -308,15 +251,6 @@ impl RemoteTick {
     pub(crate) fn committed(&mut self, commit: &storage::CommitResult) {
         self.events
             .extend(ChangedRow::committed(commit).map(TickEvent::Row));
-    }
-
-    pub(crate) fn result(&mut self, key: String) {
-        self.events.push(TickEvent::Result(key));
-    }
-
-    pub(crate) fn refusals(&mut self, refusals: impl IntoIterator<Item = QueryRefusal>) {
-        self.events
-            .extend(refusals.into_iter().map(TickEvent::Refusal));
     }
 
     pub(crate) fn revisions(
@@ -332,7 +266,8 @@ impl RemoteTick {
     }
 
     pub(crate) fn settlement(&mut self, settlement: RemoteMutationSettlement) {
-        self.events.push(TickEvent::Settlement(settlement));
+        self.events
+            .push(TickEvent::Settlement(Box::new(settlement)));
     }
 
     /// docs/spec/sync/link.yaml, Ticked
@@ -348,12 +283,6 @@ impl RemoteTick {
 
     pub(crate) fn push_error(&mut self, cause: String) {
         self.events.push(TickEvent::PushError(cause));
-    }
-
-    pub(crate) fn settled(&self) -> bool {
-        self.events
-            .iter()
-            .any(|event| matches!(event, TickEvent::Settlement(_)))
     }
 
     /// docs/spec/sync/link.yaml, Ticked

@@ -237,17 +237,11 @@ export const DIGEST_DECLARATION = {
     link: true,
     about: "The prefix a writer mints its row ids under.",
   },
-  capability: {
-    path: "identity/capability",
+  mac: {
+    path: "identity/mac",
     hash: "hmac",
     link: false,
-    about: "A capability's seal.",
-  },
-  drawn: {
-    path: "remote/drawn",
-    hash: "hmac",
-    link: false,
-    about: "The seal binding a read's seed and clock to the open that minted them.",
+    about: "The key a read's chunks are sealed under.",
   },
   directory: {
     path: "sync/directory",

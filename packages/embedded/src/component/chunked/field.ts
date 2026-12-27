@@ -50,6 +50,7 @@ import type { Assigned, Born, Floor } from "../../../../../docs/spec/fields/merg
 import type {
   Adopted,
   Bounded,
+  Carried,
   Keeps,
   Hold,
   Hosted,
@@ -281,7 +282,7 @@ export class Field {
   }
 
   /** {@link Composed} */
-  #part(address: Address): Part {
+  #part(address: Address, version = this.control.version.counter + 1): Part {
     const part = this.#parts.get(named(address));
     if (part !== undefined) return part;
     const item = housed(address);
@@ -293,12 +294,12 @@ export class Field {
       "unwritten",
     );
     this.#parts.set(named(item), made);
-    if (this.#first === undefined) this.#born(made);
+    if (this.#first === undefined) this.#born(made, version);
     return made;
   }
 
   /** {@link Born} {@link Composed} */
-  #born(part: Part): void {
+  #born(part: Part, version: number): void {
     if (this.#row === undefined) throw Container.UNNAMED();
     const value = this.#standing(part.address);
     if (value === undefined) return;
@@ -320,7 +321,6 @@ export class Field {
     ).edits([sought], [], { next: 0 }, false);
     const ops = edits.flatMap((edited) => edited.ops);
     if (ops.length === 0) return;
-    const version = this.control.version.counter + 1;
     const outcome = Draft.write({
       parts: [{ draft, own: container.last }],
       writes: [
@@ -365,13 +365,14 @@ export class Field {
     return held;
   }
 
-  /** {@link Born} */
+  /** {@link Born} {@link Carried} */
   born(): void {
     if (this.#first !== undefined || this.#row === undefined) return;
-    for (const address of new Fold(this.kind).addresses) this.#nested(address);
+    for (const address of new Fold(this.kind).addresses)
+      this.#nested(address, this.control.version.counter);
   }
 
-  #nested(address: Address): void {
+  #nested(address: Address, version: number): void {
     const kind = declared(this.kind, address);
     if (kind.kind !== "list" && kind.kind !== "tree") return;
     const contained = new Fold(kind.item).contained;
@@ -382,8 +383,8 @@ export class Field {
       if (typeof id !== "string") continue;
       for (const path of contained) {
         const inner = [...address, `$${id}`, ...path];
-        this.#part(inner);
-        this.#nested(inner);
+        this.#part(inner, version);
+        this.#nested(inner, version);
       }
     }
   }
@@ -664,7 +665,7 @@ export class Field {
 
   *#laying(): Asked<void> {
     if (this.#first !== undefined && this.#adopted)
-      yield* this.#finishing(this.control.version.counter + 1);
+      yield* this.#finishing(this.control.version.counter);
   }
 
   #holder(inc: Inc): Container {

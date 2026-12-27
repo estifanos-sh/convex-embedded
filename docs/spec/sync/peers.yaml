@@ -2225,7 +2225,7 @@ Projected:
     row itself, an insert whole with its image, a move as Departed frames it. An application models
     finer access, a row or field one member must not read, with another room or a table that names
     no audience (fields/sealed.yaml, Audience). Online the deployment's answers still rule what a
-    query returns (principles.Authorization; fields/disclosure.yaml, Capability): only what crosses
+    query returns (principles.Authorization): only what crosses
     peer to peer between members is decided by membership. A frame crosses as its signed header
     alone only where the sending end holds no body of it, a decided frame whose body it pruned,
     which a take names (Forked); a frame held as a header alone places nothing and waits for its
@@ -2255,7 +2255,7 @@ Projected:
       Sealed,
       Placed,
       fields/sealed.Audience,
-      fields/disclosure.Capability,
+
       principles.Authorization,
       principles.OnePath,
       principles.Cost,
@@ -2441,7 +2441,7 @@ Superseded:
     a claim on that already admitted record, its admission read losing the push once to that
     author's concurrent push (1 lost of 2 writers, 7 of 8, 10 of 32, then none), and this is
     right: a page of a table naming no audience carries no account scope's marks (sync/pages.yaml,
-    Known), since naming the caller's account root costs every page a read, until a page reads the
+    Lean), since naming the caller's account root costs every page a read, until a page reads the
     caller's account for another reason.
   from:
     [

@@ -1,0 +1,456 @@
+//! docs/spec/mutations/settlement.yaml, Atomic
+
+use std::collections::BTreeMap;
+
+use value::{DocId, Object, Value};
+
+use super::{Writes, unqueued};
+use crate::error::StorageError;
+use crate::keyspace::counts::Count;
+use crate::keyspace::table::Table;
+use crate::keyspace::writes::{Copies, Copy, Effect, PendingByDoc, PendingWrites, Uncarried};
+use crate::outbox::Frame;
+use crate::push::{Image, Push};
+use crate::store::refs::Settled as Named;
+use crate::store::revision::{Archive, Images, Left, Refused, Written};
+use crate::types::write::{Failure, Receipt, Record, Settled, Unreleased, WriteOutcome};
+use crate::types::{
+    Answered, CommitSeq, IdMap, IdMappingContent, OriginKind, REVISIONS, Released,
+    RetainedRevision, RowChangeOp,
+};
+
+pub(super) type Moved = BTreeMap<DocId, RowChangeOp>;
+
+impl Writes<'_, '_> {
+    /// docs/spec/mutations/settlement.yaml, Outcomes
+    pub(crate) fn settle(
+        &self,
+        seq: CommitSeq,
+        outcome: WriteOutcome,
+        session: Option<&Answered<'_>>,
+        now_ms: i64,
+    ) -> Result<Settled, StorageError> {
+        let (record, heard) = match self.pending(seq)? {
+            Some(Unreleased::Queued(record)) => (record, false),
+            Some(Unreleased::Refused { record, .. }) => (record, true),
+            Some(Unreleased::Applied { .. } | Unreleased::Cut { .. }) | None => {
+                return Err(unqueued());
+            }
+        };
+        let mut moved = Moved::new();
+        let mut settled = Settled::default();
+        let mutation_id = record.push.mutation_id.clone();
+        let mut applied: Box<[DocId]> = Box::default();
+        let refused = matches!(outcome, WriteOutcome::Refused(_));
+        match outcome {
+            // docs/spec/sync/push.yaml, Resent
+            WriteOutcome::Heard(failure) => {
+                if !heard {
+                    let pending = Unreleased::Refused { record, failure };
+                    self.keys(&mut |keys, partition| {
+                        keys.put::<PendingWrites>(&(partition, seq), &pending);
+                        Ok(())
+                    })?;
+                }
+                return Ok(Settled::default());
+            }
+            WriteOutcome::Refused(failure) => {
+                self.refuse(
+                    seq,
+                    *record,
+                    (&failure, &Left::default()),
+                    (now_ms, &mut moved),
+                    &mut settled,
+                )?;
+            }
+            WriteOutcome::Applied { at, receipt } => {
+                let docs = self.apply(seq, &record, &receipt, (now_ms, &mut moved))?;
+                self.respell(&record, &receipt, &mut settled)?;
+                applied.clone_from(&docs);
+                let pending = Unreleased::Applied { at, docs };
+                self.keys(&mut |keys, partition| {
+                    keys.put::<PendingWrites>(&(partition, seq), &pending);
+                    Ok(())
+                })?;
+            }
+        }
+        settled.framed = self.txn.push_frames_settle(&mutation_id)?;
+        self.settled(&mutation_id)?;
+        let mut released = match session {
+            Some(session) => self.release(session, now_ms)?,
+            None => Released::default(),
+        };
+        for &doc in &released.rows {
+            let (table, id) = self.names(doc)?;
+            let op = if self.txn.doc_before(&table, &id)?.is_some() {
+                RowChangeOp::Write
+            } else {
+                RowChangeOp::Delete
+            };
+            moved.insert(doc, op);
+        }
+        self.reshow(&applied, now_ms, &mut moved)?;
+        settled.changed = moved.into_iter().collect();
+        released.committed.append(&mut settled.released.committed);
+        // docs/spec/queries/watches.yaml, Stood
+        if refused {
+            released.writes.push(seq);
+        }
+        settled.released = released;
+        Ok(settled)
+    }
+
+    /// docs/spec/storage/layout.md, `PendingKeys`
+    pub(super) fn settled(&self, mutation_id: &str) -> Result<(), StorageError> {
+        self.txn
+            .driver
+            .outbox_stage(Frame::Settled(mutation_id.to_owned()))?;
+        let identity = self.txn.identity_key.read();
+        let mut unsettled = 0;
+        self.keys(&mut |keys, partition| {
+            keys.count_add(&identity, Count::Envelopes, -1)?;
+            unsettled = keys.count_read(&identity, Count::Envelopes)?;
+            if unsettled == 0 {
+                let bases = keys.table(Table::QueuedBases).ordinal(partition);
+                keys.clear(&bases);
+            }
+            Ok(())
+        })?;
+        if unsettled == 0 {
+            self.txn.origin_delete(OriginKind::QueuedRuntimes, &[])?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Applied
+    fn apply(
+        &self,
+        seq: CommitSeq,
+        record: &Record,
+        receipt: &Receipt,
+        (now_ms, moved): (i64, &mut Moved),
+    ) -> Result<Box<[DocId]>, StorageError> {
+        self.schedule(&record.push, &receipt.schedules, now_ms)?;
+        self.unrevised(&record.push, &receipt.revisions, now_ms, moved)?;
+        let mut docs = record.docs.clone();
+        let images = Images::new(&record.push.after_images);
+        let mut bound = Vec::new();
+        for (at, insert) in record.push.inserts.iter().enumerate() {
+            let (table, id) = (insert.table.as_str(), insert.local_id.as_str());
+            let hosted = receipt.ids.get(at).and_then(Option::as_ref);
+            if let Some(hosted) = hosted {
+                self.file_id((table, id), hosted, now_ms)?;
+                bound.push((id.to_owned(), hosted.clone()));
+            }
+            let doc = self.doc(table, id)?;
+            let later = self.later(doc, seq)?;
+            let copy = match hosted {
+                Some(_) if later => match images.get(table, id) {
+                    Some(Image::Value {
+                        value: Value::Object(fields),
+                        creation_time,
+                        ..
+                    }) => {
+                        let mut row = fields.clone();
+                        row.insert("_id", Value::String(id.to_owned()));
+                        row.insert("_creationTime", Value::Float64(*creation_time));
+                        Some(Copy::Row { at: None, row })
+                    }
+                    _ => None,
+                },
+                Some(_) => None,
+                None if later => Some(Copy::Unmade),
+                None => {
+                    self.keys(&mut |keys, partition| {
+                        keys.remove::<PendingByDoc>(&(partition, doc, seq));
+                        keys.remove::<Uncarried>(&(partition, doc));
+                        Ok(())
+                    })?;
+                    docs.retain(|held| *held != doc);
+                    if !self.stands(doc)? {
+                        self.show(doc, None, now_ms, moved)?;
+                    }
+                    None
+                }
+            };
+            if let Some(copy) = copy {
+                self.keys(&mut |keys, partition| {
+                    keys.put::<Copies>(&(partition, doc), &copy);
+                    Ok(())
+                })?;
+            }
+        }
+        if !bound.is_empty() {
+            self.txn.driver.outbox_stage(Frame::Bound {
+                identity: self.txn.identity_key.read().as_ref().to_owned(),
+                pairs: bound,
+            })?;
+        }
+        Ok(docs.into())
+    }
+
+    /// docs/spec/mutations/scheduler.yaml, Mapped
+    fn schedule(
+        &self,
+        push: &Push,
+        hosted: &[(u32, String)],
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        let local = |ordinal: u32| {
+            usize::try_from(ordinal)
+                .ok()
+                .and_then(|at| push.local_schedules.get(at))
+                .ok_or_else(unqueued)
+        };
+        self.txn
+            .schedule_settled(push.local_schedules.iter().map(String::as_str))?;
+        for (ordinal, id) in hosted {
+            self.txn.schedule_hosted(local(*ordinal)?, id, now_ms)?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Stored
+    pub(super) fn unrevised(
+        &self,
+        push: &Push,
+        made: &[(u32, String)],
+        now_ms: i64,
+        moved: &mut Moved,
+    ) -> Result<(), StorageError> {
+        for (at, checkpoint) in push.revision_checkpoints.iter().enumerate() {
+            let Some(rev_id) = checkpoint.rev_id.as_deref() else {
+                continue;
+            };
+            let kept = (made.iter())
+                .any(|(ordinal, id)| usize::try_from(*ordinal) == Ok(at) && id == rev_id);
+            if !kept {
+                let local = self.txn.rev_local_id(rev_id)?;
+                self.show(self.doc(REVISIONS, &local)?, None, now_ms, moved)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/ids.md, Settled, Files, Unnamed
+    fn respell(
+        &self,
+        record: &Record,
+        receipt: &Receipt,
+        settled: &mut Settled,
+    ) -> Result<(), StorageError> {
+        let named: Vec<Named<'_>> = (record.push.inserts.iter())
+            .zip(&receipt.ids)
+            .filter_map(|(insert, hosted)| {
+                let (table, minted) = (insert.table.as_str(), insert.local_id.as_str());
+                let hosted = hosted.as_deref()?;
+                (table != REVISIONS
+                    && value::Minted::decode(minted).is_some_and(|id| id.table == table))
+                .then_some(Named {
+                    table,
+                    minted,
+                    hosted,
+                })
+            })
+            .collect();
+        let committed = &mut settled.released.committed;
+        committed.extend(self.txn.rekey(&named)?);
+        committed.extend(self.txn.refs_filed()?);
+        let (respelled, refused, unkeyed) = self.txn.held_respelled(&named)?;
+        committed.extend(respelled.committed);
+        let reminted = self
+            .txn
+            .held_reminted(&record.push.held, &receipt.reminted)?;
+        committed.extend(reminted.committed);
+        settled.flipped = respelled.kept;
+        settled.flipped.extend(reminted.kept);
+        settled.refused = refused;
+        settled.unkeyed = unkeyed;
+        Ok(())
+    }
+
+    /// docs/spec/storage/ids.md, Settled
+    fn file_id(
+        &self,
+        (table, local_id): (&str, &str),
+        hosted: &str,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        let held = self.txn.id_read(table, local_id)?;
+        // docs/spec/storage/ids.md, Tables
+        if let Some(number) = value::Hosted::decode(hosted) {
+            self.txn.hosted_number_note(table, number.table, i64::MIN)?;
+        }
+        let convex_id = hosted.to_owned();
+        let mapping = match held.as_ref().map(|held| &held.mapping) {
+            Some(IdMappingContent::Deleted { .. }) => IdMappingContent::Deleted {
+                convex_id: Some(convex_id),
+            },
+            _ => IdMappingContent::Mapped { convex_id },
+        };
+        self.txn.id_write(&IdMap {
+            table: table.to_owned(),
+            local_id: local_id.to_owned(),
+            mapping,
+            created_time: held.map_or(now_ms, |held| held.created_time),
+            updated_time: now_ms,
+        })
+    }
+
+    /// docs/spec/sync/pages.yaml, Rejected
+    pub(super) fn refuse(
+        &self,
+        seq: CommitSeq,
+        mut record: Record,
+        (failure, left): (&Failure, &Left),
+        (now_ms, moved): (i64, &mut Moved),
+        settled: &mut Settled,
+    ) -> Result<(), StorageError> {
+        self.txn.schedule_refused(
+            &record.push.local_schedules,
+            now_ms,
+            &failure.rejection.record(),
+        )?;
+        // docs/spec/storage/migration.md, Policy
+        let mut docs = Vec::with_capacity(record.docs.len());
+        for doc in std::mem::take(&mut record.docs) {
+            if self.replicated(&self.names(doc)?.0) {
+                docs.push(doc);
+            }
+        }
+        record.docs = docs;
+        self.whole(&mut record.push)?;
+        (record.push.after_images).retain(|image| self.replicated(image.row().0));
+        settled.kept = self.archive(seq, &record, (failure, left), now_ms)?;
+        settled.revision = (settled.kept.iter())
+            .map(|revision| revision.archived_rev_id.clone())
+            .max();
+        for &doc in &record.docs {
+            let inserted = self.effect(doc, seq)? == Some(Effect::Inserted);
+            self.keys(&mut |keys, partition| {
+                keys.remove::<PendingByDoc>(&(partition, doc, seq));
+                Ok(())
+            })?;
+            if self.later(doc, seq)? {
+                if inserted {
+                    self.keys(&mut |keys, partition| {
+                        keys.put::<Copies>(&(partition, doc), &Copy::Unmade);
+                        Ok(())
+                    })?;
+                }
+                continue;
+            }
+            // docs/spec/storage/migration.md, Policy
+            if self.unapplied(doc)? {
+                continue;
+            }
+            let row = match self.copy(doc)? {
+                Some(_) => self.advanced(doc)?,
+                None => None,
+            };
+            if !self.framed(doc)? {
+                self.show(doc, row, now_ms, moved)?;
+            }
+            let applied = !self.effects(doc)?.is_empty();
+            self.keys(&mut |keys, partition| {
+                if !applied {
+                    keys.remove::<Copies>(&(partition, doc));
+                }
+                if inserted {
+                    keys.remove::<Uncarried>(&(partition, doc));
+                }
+                Ok(())
+            })?;
+        }
+        self.keys(&mut |keys, partition| {
+            keys.remove::<PendingWrites>(&(partition, seq));
+            Ok(())
+        })
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Refused, Archive
+    fn archive(
+        &self,
+        seq: CommitSeq,
+        record: &Record,
+        (failure, left): (&Failure, &Left),
+        now_ms: i64,
+    ) -> Result<Vec<RetainedRevision>, StorageError> {
+        let push = &record.push;
+        let mut retained = Vec::new();
+        for image in &push.after_images {
+            let (table, id) = image.row();
+            if table != REVISIONS {
+                retained.extend(self.txn.archive_row_image(
+                    &push.mutation_id,
+                    Some(image),
+                    table,
+                    id,
+                    now_ms,
+                )?);
+            }
+        }
+        let written = Written::new(Some(push), &self.written(seq, &record.docs)?);
+        let archive = Archive {
+            mutation_id: &push.mutation_id,
+            time: push.mutation_time,
+            left,
+            written: &written,
+            refused: Some(Refused::of(failure.rejection, failure.data.as_ref())),
+            whole: false,
+        };
+        self.txn.rev_list_archived(
+            &archive,
+            &Images::new(&push.after_images),
+            // docs/spec/mutations/revisions.yaml, Called
+            (
+                &retained,
+                (record.replayed.is_some())
+                    .then(|| (push.function_name.clone(), push.args.clone())),
+            ),
+            now_ms,
+        )?;
+        Ok(retained)
+    }
+
+    /// docs/spec/sync/pages.yaml, Applied
+    fn reshow(&self, docs: &[DocId], now_ms: i64, moved: &mut Moved) -> Result<(), StorageError> {
+        for &doc in docs {
+            if self.copy(doc)?.is_some()
+                && !self.effects(doc)?.is_empty()
+                && !self.unapplied(doc)?
+                && !self.framed(doc)?
+            {
+                self.show(doc, self.advanced(doc)?, now_ms, moved)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn replicated(&self, table: &str) -> bool {
+        self.txn.store().replicated_def(table).is_ok()
+    }
+
+    fn later(&self, doc: DocId, seq: CommitSeq) -> Result<bool, StorageError> {
+        Ok((self.effects(doc)?.iter()).any(|&(held, _)| held > seq))
+    }
+
+    fn show(
+        &self,
+        doc: DocId,
+        row: Option<Object>,
+        now_ms: i64,
+        moved: &mut Moved,
+    ) -> Result<(), StorageError> {
+        let (table, id) = self.names(doc)?;
+        let op = match row {
+            Some(_) => RowChangeOp::Write,
+            None if self.txn.doc_before(&table, &id)?.is_some() => RowChangeOp::Delete,
+            None => return Ok(()),
+        };
+        self.txn
+            .adopt_accepted_row(&table, &id, row.map(Value::Object), now_ms, false)?;
+        moved.insert(doc, op);
+        Ok(())
+    }
+}

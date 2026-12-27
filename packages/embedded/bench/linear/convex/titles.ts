@@ -578,3 +578,5 @@ export const one = replicated.query({
   args: { id: v.id("titles") },
   handler: async (ctx, { id }) => (await ctx.db.get(id))?.title ?? null,
 });
+
+export const experimental_reuseContext = true;

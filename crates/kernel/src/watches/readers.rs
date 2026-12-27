@@ -14,7 +14,6 @@ use crate::handlers::tracker::{
 };
 
 use super::intervals::{Filed, Intervals};
-use super::order;
 use super::records::{Filers, Records, Role, Slot};
 
 pub(crate) type Reader = u32;
@@ -343,25 +342,6 @@ impl Readers {
         }
     }
 
-    pub(crate) fn named(&self, id: &str, into: &mut Set) {
-        into.extend(
-            self.records
-                .get(id)
-                .into_iter()
-                .flat_map(|row| row.holding(&[Role::Unnamed])),
-        );
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Localized
-    pub(crate) fn paired(&self, id: &str, into: &mut Set) {
-        into.extend(
-            self.records
-                .get(id)
-                .into_iter()
-                .flat_map(|row| row.holding(&[Role::Paired])),
-        );
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Readers
     fn number(&mut self, table: &str) -> usize {
         if let Some(number) = self.numbers.get(table) {
@@ -609,10 +589,6 @@ impl Readers {
         }
     }
 
-    pub(crate) fn stabs(&self, table: &str) -> bool {
-        self.windows.contains_key(table) || self.scanned.contains_key(table)
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(crate) fn reach(&self, change: &WatchChange, into: &mut Set) {
         for table in &change.tables {
@@ -635,6 +611,10 @@ impl Readers {
             if !keyed.contains(&table) {
                 keyed.push(table);
                 extend(into, self.whole.get(table));
+                // docs/spec/mutations/revisions.yaml, Own
+                if table == storage::REVISIONS {
+                    extend(into, self.table(table));
+                }
             }
             if let Some(held) = self.records.get(row.id.as_str()) {
                 into.extend(held.holding(&[Role::Read, Role::Unnamed]));
@@ -656,7 +636,7 @@ impl Readers {
             let keys: Vec<_> = index
                 .fields
                 .iter()
-                .map(|field| ColValue::of(order::field(document, field)))
+                .map(|name| ColValue::of(field(document, name)))
                 .collect();
             index.readers.stab(&keys, &mut |filed| {
                 if !into.contains(&filed.reader) && held.meets(&filed.window.r#match) {
@@ -667,8 +647,8 @@ impl Readers {
         let Some(scanned) = self.scanned.get(table) else {
             return;
         };
-        for (field, counted) in &scanned.fields {
-            let value = ColValue::of(order::field(document, field));
+        for (name, counted) in &scanned.fields {
+            let value = ColValue::of(field(document, name));
             let slot = Slot {
                 table: scanned.table,
                 field: counted.field,
@@ -713,7 +693,7 @@ impl<'d, 'm> Held<'d, 'm> {
             .position(|(held, _)| *held == path)
             .unwrap_or_else(|| {
                 self.columns
-                    .push((path, ColValue::of(order::field(self.document, path))));
+                    .push((path, ColValue::of(field(self.document, path))));
                 self.columns.len() - 1
             });
         self.columns.get(at).map(|(_, column)| column)
@@ -887,4 +867,13 @@ impl storage::Namer for Readers {
     fn id(&self, name: storage::Name) -> Option<&Arc<str>> {
         self.records.named_id(name.record)
     }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Expressed
+fn field<'a>(document: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut cursor = document;
+    for segment in path.split('.') {
+        cursor = cursor.get(segment)?;
+    }
+    Some(cursor)
 }

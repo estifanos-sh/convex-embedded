@@ -7,17 +7,10 @@ import { Receipts } from "../sequenced/receipts";
 import { Pass } from "../pass";
 import { ConvexReads, type Span } from "./reads";
 import type { Address } from "../../sequence/chunk/fold";
-import type { Usage } from "../../lib/limit";
 import type { Parted, Slice } from "../../../../../docs/spec/fields/log.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
-export type Chunked =
-  | "chunkHeads"
-  | "chunkBodies"
-  | "chunkMaps"
-  | "chunkNames"
-  | "chunkHosted"
-  | "admissions";
+export type Chunked = "chunkHeads" | "chunkBodies" | "chunkMaps" | "chunkNames" | "admissions";
 
 export type Fields<T extends Chunked> = WithoutSystemFields<Document<T>>;
 export type Document<T extends Chunked> = DocumentByName<DataModel, T>;
@@ -38,7 +31,6 @@ export interface Reads {
   name(field: string, writer: string): Promise<Doc<"chunkNames"> | null>;
   named(field: string, index: number): Promise<Doc<"chunkNames"> | null>;
   maps(field: string, since: number): Promise<Doc<"chunkMaps">[]>;
-  hosted(field: string): Promise<Doc<"chunkHosted"> | null>;
 }
 
 export interface Writes {
@@ -52,8 +44,6 @@ export interface Writes {
 export interface Store extends Reads, Writes {
   /** {@link Floor} */
   retiring(field: string, least: number | undefined): AsyncIterable<Doc<"chunkMaps">>;
-  /** docs/spec/runtime/limits/transactions.yaml, Ranged */
-  room(owed: Partial<Usage>): Promise<number>;
   /** docs/spec/sync/reset.md, Ids */
   floor(): Promise<number>;
   /** {@link Composed} */

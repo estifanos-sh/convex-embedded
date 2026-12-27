@@ -1,5 +1,6 @@
 //! docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/storage/durability.md, Savepoint
 
+use crate::keyspace::writes::Copy;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -544,11 +545,14 @@ impl<'e, 't> Event<'e, 't> {
 
     /// docs/spec/sync/peers.yaml, Departed
     pub fn copied(&self, table: &str, row: &str) -> Result<Copied, StorageError> {
-        if !self.txn.remote_doc_has(table, row)? {
-            return Ok(Copied::Absent);
-        }
-        let projection = self.txn.origin_projection(table, row)?;
-        Ok(Txn::origin_landed(projection.as_ref()).map_or(Copied::Shown, Copied::Under))
+        let writes = self.txn.writes();
+        let doc = writes.doc(table, row)?;
+        Ok(match writes.copy(doc)? {
+            Some(Copy::Row { row, .. }) => Copied::Under(value::Value::Object(row)),
+            Some(Copy::Gone { .. } | Copy::Unmade) => Copied::Under(value::Value::Null),
+            None if writes.answered(doc)?.is_some() => Copied::Shown,
+            None => Copied::Absent,
+        })
     }
 
     #[must_use]
@@ -643,7 +647,7 @@ impl<'e, 't> Event<'e, 't> {
                 let pages = self.txn.fields_disclosers(table, id)?;
                 #[cfg(feature = "counters")]
                 crate::PAGES.fetch_add(pages.len() as u64, std::sync::atomic::Ordering::Relaxed);
-                if !pages.iter().any(|page| covers.covers(page)) {
+                if !pages.iter().any(|page| covers.covers(*page)) {
                     return Ok(false);
                 }
             }
@@ -657,7 +661,7 @@ impl<'e, 't> Event<'e, 't> {
         room: &str,
         me: sequence::room::Author,
         rows: &[(String, String)],
-    ) -> Result<Vec<(String, [u8; 8])>, StorageError> {
+    ) -> Result<(), StorageError> {
         let author = (u64::from(me.account) << 32) | u64::from(me.device);
         let identity = self.txn.identity_key.read();
         self.txn.driver.keys(&mut |keys| {
@@ -665,13 +669,12 @@ impl<'e, 't> Event<'e, 't> {
             keys.room_unrow(&identity, room)
         })?;
         drop(identity);
-        let mut unprinted = Vec::new();
         for (table, row) in rows {
-            if !self.txn.room_kept(table, row)? && self.txn.origin_units_drop(table, row)? {
-                self.txn.remote_row_unprint(table, row, &mut unprinted)?;
+            if !self.txn.room_kept(table, row)? {
+                self.txn.origin_units_drop(table, row)?;
             }
         }
-        Ok(unprinted)
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Replaced

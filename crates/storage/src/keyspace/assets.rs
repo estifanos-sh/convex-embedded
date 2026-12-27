@@ -431,10 +431,6 @@ impl Keys<'_> {
         Ok(found)
     }
 
-    pub(crate) fn upload_count(&mut self, identity: &str) -> Result<usize, StorageError> {
-        self.count_read(identity, Count::Uploads)
-    }
-
     pub(crate) fn upload_has(&mut self, identity: &str) -> Result<bool, StorageError> {
         Ok(self.count_read(identity, Count::Uploads)? > 0)
     }

@@ -106,7 +106,7 @@ pub(crate) struct Peers {
 
 enum RoomWork {
     Down,
-    Land(Vec<(String, String, Vec<u8>)>),
+    Land(storage::room::LandedUnits),
     Landed(Vec<(String, String)>),
     Settled(
         remote::link::room::Principal,
@@ -129,16 +129,13 @@ impl RoomWork {
                 rooms.settled(store, *principal, (mutation, *rejected), Some(framed))
             }
             Self::Refused(principal) => rooms.refused(store, *principal),
-            Self::Unseated(rows) => {
-                store
-                    .rooms()
-                    .unseat(rows.as_deref())
-                    .map(|(rows, rendered)| Moved {
-                        rows,
-                        unprinted: rendered.unprinted,
-                        ..Moved::default()
-                    })
-            }
+            Self::Unseated(rows) => store
+                .rooms()
+                .unseat(rows.as_deref())
+                .map(|(rows, _)| Moved {
+                    rows,
+                    ..Moved::default()
+                }),
         }
     }
 }
@@ -424,7 +421,7 @@ impl Peers {
         &mut self,
         store: &storage::Step<'_>,
         client: &mut Client,
-        replication: &Replication,
+        (replication, deferred): (&Replication, Option<i64>),
     ) -> Result<Vec<remote::Carry>, StorageError> {
         for answer in client.carried() {
             if answer.rejected {
@@ -438,12 +435,16 @@ impl Peers {
             }
         }
         self.rooms
-            .custody(store, replication.up(client.connected()))
+            .custody(store, replication.up(client.connected()), deferred)
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened
-    pub(crate) fn offline(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
-        self.rooms.custody(store, false).map(drop)
+    pub(crate) fn offline(
+        &mut self,
+        store: &storage::Step<'_>,
+        deferred: Option<i64>,
+    ) -> Result<(), StorageError> {
+        self.rooms.custody(store, false, deferred).map(drop)
     }
 
     /// docs/spec/sync/peers.yaml, Landed

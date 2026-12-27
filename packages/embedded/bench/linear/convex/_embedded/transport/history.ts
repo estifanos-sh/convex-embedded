@@ -18,5 +18,3 @@ const $transports = new Transports($app, "history").register([
 ]);
 
 export const { drop, get, list, page, restore, save, whole } = $transports;
-
-export const embeddedRun = new Transports($app, "history").runs();

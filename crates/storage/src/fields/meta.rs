@@ -1,59 +1,6 @@
 use sequence::{WRITER, Writer};
 use value::{Reader, Refusal, Writer as Bytes};
 
-/// docs/spec/fields/feeds.yaml, Birth
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Grant {
-    pub(crate) cap: String,
-    pub(crate) up_to: i64,
-}
-
-impl Grant {
-    pub(crate) fn encode(&self) -> Vec<u8> {
-        let mut out = Bytes::new();
-        out.str(&self.cap);
-        out.i64(self.up_to);
-        out.finish()
-    }
-
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
-        let mut reader = Reader::new(bytes);
-        let cap = reader.str()?;
-        let up_to = reader.i64()?;
-        reader.finish()?;
-        Ok(Self { cap, up_to })
-    }
-}
-
-/// docs/spec/sync/pages.yaml, Paired
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Kept {
-    pub(crate) base: String,
-    pub(crate) grant: Grant,
-}
-
-impl Kept {
-    pub(crate) fn encode(&self) -> Vec<u8> {
-        let mut out = Bytes::new();
-        out.str(&self.base);
-        out.str(&self.grant.cap);
-        out.i64(self.grant.up_to);
-        out.finish()
-    }
-
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
-        let mut reader = Reader::new(bytes);
-        let base = reader.str()?;
-        let cap = reader.str()?;
-        let up_to = reader.i64()?;
-        reader.finish()?;
-        Ok(Self {
-            base,
-            grant: Grant { cap, up_to },
-        })
-    }
-}
-
 /// docs/spec/sync/peers.yaml, Moved
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Move {

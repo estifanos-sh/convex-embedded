@@ -11,14 +11,14 @@ use value::{Domain, Hasher, Hex, Reader};
 
 use super::session::Session;
 use crate::{
-    ConvexArgs, RemoteError, RemoteResult, RemoteTick,
+    RemoteError, RemoteResult, RemoteTick,
     envelope::PullRequest,
     fields::Spans,
     held::{
         Admission, Admitted, Chunks, Delivery, Held, Named, Next, Page, Settled, Shape, Transition,
         Version, Wants,
     },
-    pull,
+    protocol::{self, Pulled},
     sync::{FunctionResult, QueryId, SubscriberId, Value},
 };
 
@@ -114,6 +114,17 @@ struct Placed {
     origin: Option<u128>,
 }
 
+/// docs/spec/sync/pages.yaml, Abreast
+pub(crate) struct Brought {
+    pub(crate) table: Box<str>,
+    pub(crate) row: Box<str>,
+    pub(crate) name: Box<str>,
+    pub(crate) read: ::value::Shared,
+    pub(crate) named: Option<(Option<Version>, bool)>,
+    /// docs/spec/sync/pages.yaml, Restated
+    pub(crate) subscription: crate::Subscribed,
+}
+
 /// docs/spec/sync/pages.yaml, Brought
 #[derive(Default)]
 pub(crate) struct Paged {
@@ -126,9 +137,9 @@ pub(crate) struct Paged {
     /// docs/spec/sync/remote.yaml, Transited
     pub(crate) moved: BTreeSet<String>,
     /// docs/spec/sync/pages.yaml, Abreast
-    pub(crate) brought: Vec<pull::PullText>,
+    pub(crate) brought: Vec<Brought>,
     /// docs/spec/sync/pages.yaml, Abreast
-    texts: Vec<(Name, pull::PullText)>,
+    texts: Vec<(Name, Brought)>,
 }
 
 impl Paged {
@@ -164,51 +175,37 @@ impl Paged {
     }
 
     /// docs/spec/sync/remote.yaml, Transited
-    pub(crate) fn take(&mut self, changes: &[pull::PullChange]) -> RemoteResult<()> {
+    pub(crate) fn take(&mut self, carried: &[storage::page::Carried]) -> RemoteResult<()> {
         if self.rows.is_empty() {
             return Ok(());
         }
-        for change in changes {
-            let Some(row) = change.row.row.as_ref() else {
-                continue;
-            };
+        for row in carried.iter().flat_map(|carried| &carried.rows) {
             let Some(placed) = self
                 .rows
-                .get(&*change.row.table)
-                .and_then(|rows| rows.get(&*change.row.id))
+                .get(&*row.table)
+                .and_then(|rows| rows.get(&*row.hosted))
             else {
                 continue;
             };
-            let fields = sorted(
-                ::value::Entries::new(row.bytes())
-                    .map_err(|_| RemoteError::protocol("a pulled row is no object"))?,
-            );
-            let embedded = sorted(
-                change
-                    .embedded
-                    .as_ref()
-                    .and_then(|embedded| ::value::Entries::new(embedded.bytes()).ok())
-                    .into_iter()
-                    .flatten(),
-            );
+            let embedded = match &row.embedded {
+                Some(::value::Value::Object(embedded)) => Some(embedded),
+                _ => None,
+            };
             for (name, held) in placed {
-                let value = entry(&fields, &held.field);
+                let value = row.row.get(&held.field);
                 // docs/spec/fields/sealed.yaml, Unindexed
-                if value.is_some_and(|(_, value)| value.first() == Some(&::value::Tag::BYTES)) {
+                if matches!(value, Some(::value::Value::Bytes(_))) {
                     continue;
                 }
-                let digest = value.map_or(held.unwritten, |(_, value)| digest(value));
+                let digest = value.map_or(held.unwritten, |value| digest(&value.encode()));
                 if held.origin.is_some_and(|origin| origin != digest) {
-                    let value = match value {
-                        Some((_, bytes)) => ::value::Value::decode(bytes)
-                            .map_err(|_| RemoteError::protocol("a pulled row's held value"))?,
-                        None => ::value::Value::Null,
-                    };
+                    let value = value.cloned().unwrap_or(::value::Value::Null);
                     self.values
                         .insert(name.owned(), (digest, std::sync::Arc::new(value)));
                 }
-                let entry = entry(&embedded, &held.field)
-                    .map(|(_, entry)| version(entry))
+                let entry = embedded
+                    .and_then(|embedded| embedded.get(&held.field))
+                    .map(|entry| version(&entry.encode()))
                     .transpose()?;
                 self.pages.insert(*name, Page { row: entry, digest });
                 self.taken += 1;
@@ -216,21 +213,6 @@ impl Paged {
         }
         Ok(())
     }
-}
-
-/// docs/spec/sync/remote.yaml, Transited
-fn sorted<'a>(entries: impl Iterator<Item = (&'a str, &'a [u8])>) -> Vec<(&'a str, &'a [u8])> {
-    let mut entries: Vec<_> = entries.collect();
-    entries.sort_by_key(|(name, _)| *name);
-    entries
-}
-
-/// docs/spec/sync/remote.yaml, Transited
-fn entry<'a>(entries: &[(&'a str, &'a [u8])], field: &str) -> Option<(&'a str, &'a [u8])> {
-    entries
-        .binary_search_by(|(name, _)| (*name).cmp(field))
-        .ok()
-        .and_then(|at| entries.get(at).copied())
 }
 
 /// docs/spec/sync/remote.yaml, Transited
@@ -248,21 +230,7 @@ enum Want {
 }
 
 /// docs/spec/sync/remote.yaml, Transited
-type Row = std::sync::Arc<(String, String)>;
-
-/// docs/spec/sync/remote.yaml, Keyless
-#[derive(Debug, Default)]
-pub(crate) enum Waits {
-    /// docs/spec/sync/remote.yaml, Keyless
-    #[default]
-    Unwaited,
-    /// docs/spec/sync/driver.yaml, Heard
-    Owed(u64),
-    /// docs/spec/sync/driver.yaml, Heard
-    Reasked(u64),
-    /// docs/spec/sync/driver.yaml, Heard
-    Spent,
-}
+pub(crate) type Row = std::sync::Arc<(String, String)>;
 
 /// docs/spec/sync/remote.yaml, Transited
 #[derive(Default)]
@@ -312,8 +280,6 @@ pub(crate) struct Watch {
     rows: BTreeMap<Name, Row>,
     /// docs/spec/sync/remote.yaml, Transited
     filed: BTreeMap<Row, Vec<Name>>,
-    /// docs/spec/sync/remote.yaml, Keyless
-    keyless: BTreeMap<Row, Waits>,
     /// docs/spec/sync/peers.yaml, Enrolled
     placing: BTreeSet<Name>,
     /// docs/spec/sync/remote.yaml, Transited
@@ -345,7 +311,7 @@ struct Changes {
 }
 
 /// docs/spec/sync/pages.yaml, Abreast
-type Read<'a> = (Name, &'a pull::PullText);
+type Read<'a> = (Name, &'a Brought);
 
 #[derive(Default)]
 struct Plan<'a> {
@@ -360,7 +326,7 @@ impl Watch {
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag
-    pub(crate) fn listed(&self, name: &str, seats: &super::rows::Seats) -> bool {
+    pub(crate) fn listed(&self, name: &str, seats: &super::reads::Seats) -> bool {
         Name::decode(name)
             .is_ok_and(|name| self.rows.get(&name).is_some_and(|row| seats.holds(row)))
     }
@@ -368,6 +334,11 @@ impl Watch {
     /// docs/spec/sync/remote.yaml, Transited
     fn names(&self, row: &Row) -> impl Iterator<Item = Name> + use<'_> {
         self.filed.get(row).into_iter().flatten().copied()
+    }
+
+    /// docs/spec/fields/log.yaml, Unshown
+    pub(crate) fn fields_of(&self, row: &Row) -> Vec<String> {
+        self.names(row).map(Name::owned).collect()
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag; docs/spec/fields/base.yaml, Trailed
@@ -399,7 +370,7 @@ impl Watch {
     fn place(
         &mut self,
         paged: &mut Paged,
-        seats: &mut super::rows::Seats,
+        seats: &mut super::reads::Seats,
         name: Name,
         (place, hosted, unwritten, origin): Placement,
     ) -> RemoteResult<()> {
@@ -423,7 +394,7 @@ impl Watch {
     }
 
     /// docs/spec/sync/remote.yaml, Transited
-    fn unfile(&mut self, name: Name, paged: &mut Paged, seats: &mut super::rows::Seats) {
+    fn unfile(&mut self, name: Name, paged: &mut Paged, seats: &mut super::reads::Seats) {
         let Some(row) = self.rows.remove(&name) else {
             return;
         };
@@ -435,33 +406,8 @@ impl Watch {
             names.retain(|filed| *filed != name);
             if names.is_empty() {
                 self.filed.remove(&row);
-                self.keyless.remove(&row);
             }
         }
-    }
-
-    /// docs/spec/fields/log.yaml, Unshown
-    pub(crate) fn fields_of(&self, row: &Row) -> Vec<String> {
-        self.names(row).map(Name::owned).collect()
-    }
-
-    /// docs/spec/sync/driver.yaml, Heard
-    pub(crate) fn keyed(&mut self, field: &str) {
-        if let Ok(name) = Name::decode(field)
-            && let Some(row) = self.rows.get(&name)
-        {
-            self.keyless.remove(row);
-        }
-    }
-
-    /// docs/spec/sync/remote.yaml, Keyless
-    pub(crate) fn unhanded(&mut self, field: &str) -> RemoteResult<Option<(Row, &mut Waits)>> {
-        let Some(row) = self.rows.get(&Name::decode(field)?) else {
-            return Ok(None);
-        };
-        let row = std::sync::Arc::clone(row);
-        let waits = self.keyless.entry(std::sync::Arc::clone(&row)).or_default();
-        Ok(Some((row, waits)))
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -563,7 +509,7 @@ impl Watch {
         held: &mut Held,
         paged: &mut Paged,
         tick: &mut RemoteTick,
-        seats: &mut super::rows::Seats,
+        seats: &mut super::reads::Seats,
     ) -> RemoteResult<()> {
         let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
         self.bring(session, held, paged, seats)?;
@@ -581,7 +527,7 @@ impl Watch {
         session: &Session,
         held: &Held,
         paged: &mut Paged,
-        seats: &mut super::rows::Seats,
+        seats: &mut super::reads::Seats,
     ) -> RemoteResult<()> {
         if paged.brought.is_empty() {
             return Ok(());
@@ -593,7 +539,7 @@ impl Watch {
                 .map(|text| (&*text.table, &*text.row, &*text.name))
                 .collect();
             let names = store.fields().texts(&places)?;
-            let mut turn: Vec<(Name, pull::PullText)> = Vec::new();
+            let mut turn: Vec<(Name, Brought)> = Vec::new();
             for (text, name) in brought.into_iter().zip(names) {
                 let Some(name) = name.filter(|name| held.holds(name)) else {
                     continue;
@@ -659,7 +605,7 @@ impl Watch {
         session: &mut Session,
         held: &mut Held,
         paged: &mut Paged,
-        seats: &mut super::rows::Seats,
+        seats: &mut super::reads::Seats,
         ts: u64,
     ) -> RemoteResult<Option<Taken>> {
         let (mut changes, plan) = self.transition(session, held, paged, seats, ts)?;
@@ -716,7 +662,7 @@ impl Watch {
         session: &'a Session,
         held: &Held,
         paged: &'a Paged,
-        seats: &super::rows::Seats,
+        seats: &super::reads::Seats,
         ts: u64,
     ) -> RemoteResult<(Changes, Option<Plan<'a>>)> {
         let mut changes = Changes::default();
@@ -803,7 +749,7 @@ impl Watch {
         &self,
         held: &Held,
         paged: &Paged,
-        seats: &super::rows::Seats,
+        seats: &super::reads::Seats,
     ) -> RemoteResult<Vec<String>> {
         let every = if held.dirtied().is_none() {
             held.names()
@@ -903,7 +849,7 @@ impl Watch {
         session: &mut Session,
         held: &mut Held,
         paged: &mut Paged,
-        seats: &mut super::rows::Seats,
+        seats: &mut super::reads::Seats,
     ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
         crate::PLACED.with_borrow_mut(|placed| placed.0.clear());
@@ -1023,7 +969,7 @@ impl Watch {
                     continue;
                 };
                 match self.status_args(name, writer, *record) {
-                    Some(args) => self.subscribe(session, want, args)?,
+                    Some(pulled) => self.subscribe(session, want, pulled?)?,
                     None => {
                         self.deferred.insert(name);
                     }
@@ -1040,11 +986,10 @@ impl Watch {
             let wanted = writer != held.writer && self.reading.contains_key(&writer);
             match (wanted, self.open.contains_key(&want)) {
                 (true, false) => {
-                    let args = PullRequest::Markers {
+                    let pulled = protocol::pull(PullRequest::Markers {
                         member: &Hex::encode(&writer.0),
-                    }
-                    .args();
-                    self.subscribe(session, want, args)?;
+                    })?;
+                    self.subscribe(session, want, pulled)?;
                 }
                 (false, true) => self.close(session, &want),
                 _ => {}
@@ -1054,7 +999,7 @@ impl Watch {
     }
 
     /// docs/spec/sync/pages.yaml, Abreast
-    fn tell(&self, held: &Held, paged: &Paged, seats: &mut super::rows::Seats, name: Name) {
+    fn tell(&self, held: &Held, paged: &Paged, seats: &mut super::reads::Seats, name: Name) {
         let Some(row) = self.rows.get(&name) else {
             return;
         };
@@ -1064,7 +1009,7 @@ impl Watch {
         match held.tells(&name.text()) {
             Some(told) => seats.name(
                 row,
-                crate::page::Text {
+                super::reads::Text {
                     table: row.0.as_str().into(),
                     row: row.1.as_str().into(),
                     name: field.into(),
@@ -1086,7 +1031,7 @@ impl Watch {
         &self,
         held: &Held,
         paged: &Paged,
-        seats: &mut super::rows::Seats,
+        seats: &mut super::reads::Seats,
     ) -> RemoteResult<()> {
         for name in held.dirtied().into_iter().flatten() {
             self.tell(held, paged, seats, Name::decode(name)?);
@@ -1112,14 +1057,13 @@ impl Watch {
         name: Name,
         writer: &[u8; sequence::WRITER],
         record: Option<u64>,
-    ) -> Option<ConvexArgs> {
+    ) -> Option<RemoteResult<Pulled>> {
         self.wired.get(name).map(|field| {
-            PullRequest::Status {
+            protocol::pull(PullRequest::Status {
                 writer: &Hex::encode(writer),
                 field: &field.text(),
                 record,
-            }
-            .args()
+            })
         })
     }
 
@@ -1162,13 +1106,8 @@ impl Watch {
         }
     }
 
-    fn subscribe(
-        &mut self,
-        session: &mut Session,
-        want: Want,
-        args: ConvexArgs,
-    ) -> RemoteResult<()> {
-        let subscriber = session.pull(args)?;
+    fn subscribe(&mut self, session: &mut Session, want: Want, pulled: Pulled) -> RemoteResult<()> {
+        let subscriber = session.pull(pulled)?;
         let query = subscriber.query();
         if session.base.latest_results().stamp(&subscriber).is_some() {
             self.unread.insert(query);
@@ -1226,7 +1165,7 @@ enum Left {
 }
 
 /// docs/spec/sync/pages.yaml, Abreast
-fn left(text: &pull::PullText) -> RemoteResult<Option<Left>> {
+fn left(text: &Brought) -> RemoteResult<Option<Left>> {
     let wire = Spans::open(text.read.bytes(), "a page's text")?;
     if wire.word("kind")? != "left" {
         return Ok(None);

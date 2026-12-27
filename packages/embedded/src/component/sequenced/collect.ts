@@ -18,7 +18,7 @@ import type { Collected } from "../../../../../docs/spec/fields/log.yaml";
 const STEP_DOCUMENTS = 2048;
 const STEP_BYTES = 2_097_152;
 
-type Created = "chunkHeads" | "chunkHosted";
+type Created = "chunkHeads";
 type Indexed = "chunkBodies" | "chunkMaps" | "chunkNames";
 type Range =
   | { kind: "created"; table: Created }
@@ -151,7 +151,6 @@ export class Collect {
       columns: ["generation", "version"],
     },
     { kind: "indexed", table: "chunkNames", index: "by_index", columns: ["index"] },
-    { kind: "created", table: "chunkHosted" },
   ];
 
   /** {@link Collected} */

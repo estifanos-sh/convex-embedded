@@ -17,5 +17,3 @@ const $transports = new Transports($app, "entries").register([
 ]);
 
 export const { amounted, forge, list, named, post, voided } = $transports;
-
-export const embeddedRun = new Transports($app, "entries").runs();

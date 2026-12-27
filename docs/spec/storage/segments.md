@@ -191,7 +191,7 @@ sort keeps the memtable and run it pinned, every version it may read among them;
 after reads at a stamp no entry of the run is newer than. The memtables hold every version
 of each key, three to four times the bytes the run takes for the same writes, so a sort adds about
 a third to the run, and the sorts write at most about twice the bytes logged (a geometric sum,
-linear in the bytes logged, never quadratic; 1.2 to 1.5 in `bench-store scale memtable`): a log's
+linear in the bytes logged, never quadratic): a log's
 writes are resident at about 0.4 to 0.7 of their logged bytes, at a peak of 1.2 to 1.8, where every
 version in the memtable held 1.7 to 2 times them, and at most about three backlogs of log are
 resident (the live one and the frozen one while it folds). A point read searches the

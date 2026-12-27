@@ -2,31 +2,48 @@
 
 Archive:
   rule: >-
-    A replay settled `rejected`, whatever its code, or applied as Head or `none` keeps on its device
-    one revision per row it wrote (Head or `none`: per row whose collaborative fields its record
-    names, as logged or held rows or removals (Named), and per row it did not insert whose
-    collaborative fields its write changed though their rows went with a field let go
-    (fields/log.yaml, Unlisted); an inserted row's collaborative value the record names nowhere, an
-    empty one with nothing to log, is a plain write the run applied as written
-    (mutations/admission.yaml, Empty), and keeps none); a refused write no device row carries (an
-    outbox replay) is archived from its after-image alone. On a row a room's render stands on
-    (sync/peers.yaml, Overlaid), or that the record's push framed for a room, which an emptied
-    store renders no longer, the revision is the row's landed copy with what the record's run
-    wrote of the row over it, its write set (sync/peers.yaml, Effects), which a replayed push's
-    frames name: never the rendered row, so
-    it holds no value another account's write rendered there.
-    A held record answered `replaced` with a correction is applied as Head: its handler ran at head
-    and wrote another value than the record's ops render there (fields/log.yaml, Prepared), so
-    the value its device showed is not the one that stands, and its row keeps that shown value as
-    a revision. One answered retracted wrote nothing, as Convex lands a handler that writes nothing,
-    and keeps none.
+    A replay settled `rejected`, whatever its code, keeps on its device one revision per row it
+    wrote; a refused write no device row carries (an outbox replay) is archived from its
+    after-image alone. A collaborative field refused after its row left the device, its space
+    released, is kept in that revision all the same. On a row a room's render stands on (sync/peers.yaml, Overlaid), or that the
+    record's push framed for a room, which an emptied store renders no longer, the revision is the
+    row's landed copy with what the record's run wrote of the row over it, its write set
+    (sync/peers.yaml, Effects), which a replayed push's frames name: never the rendered row, so it
+    holds no value another account's write rendered there. An applied record keeps none on its
+    device: where the value its device showed does not stand, the deployment keeps it (Displaced).
+  from: [principles.NoLoss, fields/merge.Head]
+
+Displaced:
+  rule: >-
+    Where a pushed record the deployment applies leaves a collaborative field it names other than
+    its merge gives, `render(S + ops)` from the head its run read, whether its handler wrote another
+    value (fields/merge.yaml, Head), wrote nothing or wrote back what it read, or where its run
+    writes a collaborative value the record does not name, the crossing that files the record keeps
+    one revision per such row, origin `replaced`: the row as the run left it, each field the record
+    names as it stands, save those, which hold what the merge gives, and each the run wrote unnamed
+    as it stood before, so what another writer had there stands beside what this one wrote and
+    nothing either saw is lost. Where the merge cannot hold what the writer did, an op editing an
+    item the head no longer shows (fields/conflicts.yaml, Tombstone) or the record queued before its
+    writer saw a correction (fields/merge.yaml, Turn), a second revision holds the argument the
+    record sent, unless the field stands as that argument. A delete of an item or character already
+    removed is no such edit: it has nothing to act on and keeps nothing, so one another write typed
+    again stays shown, to be deleted again. A field whose seed moved from under the record
+    (fields/log.yaml, Resolved) has no merge and takes the argument, or without one the value that
+    stood. Where the run deleted the row, the revision holds it as the run read it. It is listed and
+    restored as any revision, through the application's revision functions, whose access checks
+    apply (principles.Authorization), and the push's answer says nothing of it. A row the record
+    inserted keeps none, nothing standing under it. Its `mutationId` is the record's counter and its
+    `createdAt` the record's time; a row too large to keep refuses the record `limitExceeded`,
+    writing nothing (principles.Typed). A record editing a held field of a row gone before its push
+    keeps none here and is refused (fields/merge.yaml, Refused): the deployment no longer knows the
+    row's scope, so the device, which does, keeps what it wrote (Archive, Scope).
   from:
     [
       principles.NoLoss,
+      principles.Authorization,
+      principles.Typed,
       fields/merge.Head,
-      fields/merge.Turn,
       fields/log.Prepared,
-      fields/log.Unlisted,
     ]
 
 AfterImage:
@@ -84,24 +101,24 @@ Shown:
 
 When:
   rule: >-
-    A refused, Head or `none` record is archived at its answer; a Head'ed one stays shown until the
-    deployment's write lands, a held `replaced` one until the correction its answer carries lands
-    with it; a merged one whose feed later brings a Head entry for it is archived when that lands.
-  from: [Archive, principles.Deterministic]
+    A refused record is archived at its answer; one a Head replaced stays shown until the
+    deployment's write lands.
+  from: [Archive, Displaced, principles.Deterministic]
 
 Origin:
   rule: >-
     A refused write's revision has origin `rejected`, its `mutationId`, and from the receipt, in the
     settling transaction, `code` and `data`: the thrown `ConvexError` data, or
-    `{ refusal: "limitExceeded" }` when inadmissible. One an applied write keeps (Archive) has
-    origin `replaced`: the deployment's value stands in place of the one its device showed, so it
-    is no refusal. A device's store alone writes either: the component's `retain` takes neither.
+    `{ refusal: "limitExceeded" }` when inadmissible. One the deployment keeps of an applied record
+    (Displaced) has origin `replaced`: the deployment's value stands in place of another, so it is
+    no refusal. A device's store alone writes a `rejected` one and the deployment's push alone a
+    `replaced` one: the component's `retain` takes neither.
   from: [Archive, principles.Typed]
 
 Sequenced:
   rule: >-
     A record the sequencer refused (fields/merge.yaml, Refused) names its failure, read from its
-    receipt; any other Head or `none`, a held `replaced` among them, names no code or data.
+    receipt; a `replaced` one (Displaced) names no code or data.
   from: [Origin, fields/merge.Refused]
 
 Mutation:

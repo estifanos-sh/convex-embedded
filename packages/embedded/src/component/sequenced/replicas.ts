@@ -12,20 +12,14 @@ import type {
   Admission,
   Answered,
   AnsweredEffects,
-  Committed,
   Effects,
-  HeldVerdicts,
-  Keyed,
   Receipt,
   Refused,
   Settled,
   Caller,
 } from "./answers";
-import { LETTER } from "./judged";
-import { Paged } from "../../server/paged";
 import { Hex } from "../../lib/digest";
 import { Ancestry, type Move } from "./ancestry";
-import type { Envelope } from "./claim";
 import { Skips } from "./skips";
 import { Receipts } from "./receipts";
 import type { Admissions, Settled as SettledRow, Viewed } from "./admissions";
@@ -38,7 +32,6 @@ import type {
   Clock,
   Counter,
   Gap,
-  Reminted,
   Resend,
   Retired,
 } from "../../../../../docs/spec/mutations/admission.yaml";
@@ -60,13 +53,13 @@ export interface Claimed {
   readonly acked: number;
   readonly identity?: string | undefined;
   readonly epoch: string | null;
-  readonly envelope: Envelope;
-  readonly clock: number;
+  readonly counter: number;
+  readonly seed: ArrayBuffer;
+  /** {@link Clock} */
+  readonly clock?: number | undefined;
   readonly minted: number;
   /** {@link Moved} */
   readonly moved?: Move | undefined;
-  /** {@link Reminted} */
-  readonly keyed?: Keyed | undefined;
   /** {@link Gap} */
   readonly gap?: true | undefined;
 }
@@ -103,9 +96,8 @@ export class Replicas {
       claimed.root !== held.root ||
       claimed.identity !== held.identity ||
       claimed.epoch !== held.epoch ||
-      claimed.envelope.replicaId !== held.envelope.replicaId ||
       Hex.encode(new Uint8Array(claimed.writer)) !== this.writer.hex ||
-      claimed.envelope.mutationId !== settled.readyThrough + 1
+      claimed.counter !== settled.readyThrough + 1
     )
       return undefined;
     return new Replicas(this.db, settled, this.writer, claimed, null, this.owner);
@@ -172,7 +164,7 @@ export class Replicas {
     this: void,
     ctx: MutationCtx,
     asked: {
-      replicaId: string;
+      writer: string;
       caller: Caller;
       root: string;
       epoch: string | null;
@@ -184,10 +176,9 @@ export class Replicas {
     admission: Admission;
   }> {
     const { db } = ctx;
-    const writer = ReplicaName.held(asked.replicaId).writer;
     const [, row] = await Promise.all([
       Stamp.admitted(ctx, asked.epoch),
-      Replicas.row(db, writer.hex),
+      Replicas.row(db, asked.writer),
     ]);
     const admission = row === null ? null : Replicas.#held(row);
     if (!(await Replicas.binds(db, row, asked.root, asked.caller)))
@@ -202,7 +193,7 @@ export class Replicas {
       previous = counter;
     }
     const readyThrough = row?.readyThrough ?? -1;
-    const receipts = new Receipts(db, writer.hex, row?.slot);
+    const receipts = new Receipts(db, asked.writer, row?.slot);
     const found: (Receipt | null)[] = [];
     for (const { counter } of asked.records)
       found.push(counter <= readyThrough ? await receipts.find(counter, row?.acked) : null);
@@ -339,13 +330,12 @@ export class Replicas {
     admitted: Decided<Receipt>,
     readyThrough: number,
     clock = 0,
-    keyed?: Keyed,
   ): Answered | undefined {
     switch (admitted.kind) {
       case "answer":
         return { outcome: admitted.answer, readyThrough };
       case "receipted":
-        return Replicas.#resent(admitted.receipt, readyThrough, keyed);
+        return Replicas.#resent(admitted.receipt, readyThrough);
       case "clocked":
         return { outcome: "clock", readyThrough, clock };
       case "admitted":
@@ -369,13 +359,7 @@ export class Replicas {
     viewed?: Viewed,
   ): Promise<Replicas> {
     const { db } = ctx;
-    const { envelope } = claimed;
     const writer = new Writer(new Uint8Array(claimed.writer));
-    if (ReplicaName.held(envelope.replicaId).writer.hex !== writer.hex)
-      throw new ConvexError({
-        code: "EMBEDDED_INVALID_ARGUMENT",
-        message: "a push's writer is not the one its replica id derives",
-      });
     let row = held ?? null;
     let bound = true;
     if (held === undefined) {
@@ -399,7 +383,7 @@ export class Replicas {
         code: "EMBEDDED_INVARIANT",
         message: "a settle is handed another writer's admission row",
       });
-    const counter = envelope.mutationId;
+    const { counter } = claimed;
     const receipt =
       !bound || row === null || counter > (row.readyThrough ?? -1)
         ? null
@@ -411,92 +395,44 @@ export class Replicas {
   answer(entry: "pushed" | "asked" = "pushed"): Answered | undefined {
     if (this.unbound) return Replicas.unbound();
     const readyThrough = this.row?.readyThrough ?? -1;
-    const { envelope, clock, gap } = this.claimed;
+    const { counter, seed, clock, gap } = this.claimed;
     const held = this.row?.clock ?? 0;
-    const admit = Replicas.#admit(
-      envelope.mutationId,
-      readyThrough,
-      this.receipt,
-      new Uint8Array(envelope.randomSeed),
-      {
-        behind: clock < held,
-        sealed: this.row?.ended !== undefined,
-        settled: gap === true,
-      },
-    );
-    return Replicas.#answered(
-      Outcome.admit({ kind: entry }, admit),
-      readyThrough,
-      held,
-      this.claimed.keyed,
-    );
+    const admit = Replicas.#admit(counter, readyThrough, this.receipt, new Uint8Array(seed), {
+      behind: clock !== undefined && clock < held,
+      sealed: this.row?.ended !== undefined,
+      settled: gap === true,
+    });
+    return Replicas.#answered(Outcome.admit({ kind: entry }, admit), readyThrough, held);
   }
 
   /** docs/spec/sync/keys.yaml, Borne */
   get exact(): Receipt | undefined {
     const { receipt, unbound } = this;
-    const { randomSeed } = this.claimed.envelope;
+    const { seed } = this.claimed;
     return unbound ||
       receipt === null ||
       receipt === undefined ||
-      !Replicas.#claims(receipt, new Uint8Array(randomSeed))
+      !Replicas.#claims(receipt, new Uint8Array(seed))
       ? undefined
       : receipt;
   }
 
   /** {@link Lost} */
-  static #resent(this: void, receipt: Receipt, readyThrough: number, keyed?: Keyed): Answered {
-    const answered = Replicas.#receipted(receipt, readyThrough, keyed);
+  static #resent(this: void, receipt: Receipt, readyThrough: number): Answered {
+    const answered = Replicas.#receipted(receipt, readyThrough);
     if (typeof receipt.at !== "bigint")
       throw hostedError("EMBEDDED_INVARIANT", "A receipt read back holds no commit timestamp.");
     return { ...answered, at: receipt.at };
   }
 
-  /** {@link Resend}, {@link Reminted} */
-  static #receipted(this: void, receipt: Receipt, readyThrough: number, keyed?: Keyed): Answered {
-    const held =
-      receipt.held === undefined || receipt.keyed === undefined
-        ? receipt.held
-        : Replicas.#reminted(receipt.held, receipt.keyed, keyed);
+  /** {@link Resend} */
+  static #receipted(this: void, receipt: Receipt, readyThrough: number): Answered {
     return {
       outcome: receipt.outcome,
       readyThrough,
       ...Replicas.#effects(receipt.effects),
       ...(receipt.error === undefined ? {} : { error: receipt.error }),
-      ...(receipt.fields === undefined ? {} : { fields: receipt.fields }),
-      ...(held === undefined ? {} : { held }),
       ...(receipt.bare === undefined ? {} : { bare: receipt.bare }),
-      ...(receipt.births === undefined ? {} : { births: receipt.births }),
-    };
-  }
-
-  /** {@link Reminted} */
-  static #reminted(
-    this: void,
-    held: HeldVerdicts,
-    kept: Keyed,
-    sent: Keyed | undefined,
-  ): HeldVerdicts {
-    const ours = Paged.decode(kept);
-    const theirs = Paged.decode(sent ?? []);
-    const rows = (entries: typeof ours, at: number) =>
-      entries
-        .filter((entry) => entry.at === at)
-        .map(({ address, row }) => `${address.join("\u0000")}:${Hex.encode(row)}`)
-        .join(",");
-    let each = "";
-    const places = new Set<number>();
-    for (let at = 0; at < held.each.length; at += 1) {
-      const letter = held.each.charAt(at);
-      const moved = letter === LETTER.applied && rows(ours, at) !== rows(theirs, at);
-      if (moved) places.add(at);
-      each += moved ? LETTER.reminted : letter;
-    }
-    if (places.size === 0) return held;
-    return {
-      ...held,
-      each,
-      keyed: Paged.encode(ours.filter(({ at }) => places.has(at))),
     };
   }
 
@@ -512,27 +448,15 @@ export class Replicas {
     return Object.keys(answered).length === 0 ? {} : { effects: answered };
   }
 
-  async settle(
-    outcome: Settled,
-    effects?: Effects,
-    error?: Refused,
-    fields: readonly Committed[] = [],
-    verdicts?: HeldVerdicts,
-    births?: Receipt["births"],
-  ): Promise<Answered> {
-    const { envelope, keyed, clock, minted, acked, identity, root } = this.claimed;
-    const counter = envelope.mutationId;
+  async settle(outcome: Settled, effects?: Effects, error?: Refused): Promise<Answered> {
+    const { counter, seed, clock = 0, minted, acked, identity, root } = this.claimed;
     const receipt: Receipt = {
       counter,
       at: this.db.vars.commitTs,
-      seed: envelope.randomSeed,
+      seed,
       outcome,
       ...(effects === undefined ? {} : { effects }),
       ...(error === undefined ? {} : { error }),
-      ...(fields.length === 0 ? {} : { fields: [...fields] }),
-      ...(verdicts === undefined || verdicts.each.length === 0 ? {} : { held: verdicts }),
-      ...(births === undefined ? {} : { births }),
-      ...(keyed === undefined ? {} : { keyed }),
     };
     const hex = this.writer.hex;
     const kept = error?.data === undefined ? receipt : Replicas.#bounded(hex, receipt);

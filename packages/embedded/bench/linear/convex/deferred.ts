@@ -73,3 +73,5 @@ export const logged = replicated.query({
     return row === null ? null : "read";
   },
 });
+
+export const experimental_reuseContext = true;

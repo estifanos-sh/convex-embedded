@@ -2,12 +2,7 @@
 import { type Infer, v } from "convex/values";
 
 export const writeValidator = () =>
-  v.object({
-    contract: v.string(),
-    epoch: v.optional(v.string()),
-    pusher: pusherValidator(),
-    record: recordValidator(),
-  });
+  v.object({ contract: v.string(), epoch: v.optional(v.string()), push: pushValidator() });
 export type Write = Infer<ReturnType<typeof writeValidator>>;
 
 export const statedValidator = () =>
@@ -27,7 +22,7 @@ export const statedValidator = () =>
   );
 export type Stated = Infer<ReturnType<typeof statedValidator>>;
 
-export const pusherValidator = () =>
+export const pushValidator = () =>
   v.union(
     v.object({
       kind: v.literal("own"),
@@ -36,60 +31,19 @@ export const pusherValidator = () =>
       retired: v.optional(v.array(v.string())),
       held: v.optional(heldCallValidator()),
       replayed: v.optional(v.literal(true)),
+      record: writeRecordValidator(),
     }),
     v.object({
       kind: v.literal("carried"),
       partition: v.string(),
       replica: v.string(),
       root: v.optional(v.string()),
+      record: carriedRecordValidator(),
     }),
   );
-export type Pusher = Infer<ReturnType<typeof pusherValidator>>;
+export type Push = Infer<ReturnType<typeof pushValidator>>;
 
 export const movedValidator = () => v.object({ from: v.number(), succeeds: v.string() });
-
-export const recordValidator = () =>
-  v.union(
-    v.object({
-      seed: v.string(),
-      counter: v.number(),
-      clock: v.number(),
-      minted: v.optional(v.number()),
-      time: v.number(),
-      idPaths: v.optional(v.array(v.string())),
-      inserts: v.optional(v.string()),
-      schedules: v.optional(v.number()),
-      checkpoints: v.optional(v.array(checkpointValidator())),
-      reads: v.optional(v.string()),
-      frames: v.optional(v.array(roomFrameValidator())),
-      claims: v.optional(v.array(roomClaimValidator())),
-      sealed: v.optional(v.array(sealedImageValidator())),
-      roots: v.optional(v.array(appendedValidator())),
-      crossed: v.optional(v.literal(true)),
-      resealed: v.optional(v.array(v.bytes())),
-      uploads: v.optional(v.number()),
-      files: v.optional(v.array(storedFileValidator())),
-      held: v.optional(v.array(v.array(heldFieldValidator()))),
-    }),
-    v.object({
-      seed: v.string(),
-      counter: v.number(),
-      clock: v.number(),
-      minted: v.optional(v.number()),
-      time: v.number(),
-      idPaths: v.optional(v.array(v.string())),
-      inserts: v.optional(v.string()),
-      schedules: v.optional(v.number()),
-      checkpoints: v.optional(v.array(checkpointValidator())),
-      reads: v.optional(v.string()),
-      frames: v.optional(v.array(roomFrameValidator())),
-      claims: v.optional(v.array(roomClaimValidator())),
-      sealed: v.optional(v.array(sealedImageValidator())),
-      roots: v.optional(v.array(appendedValidator())),
-      crossed: v.optional(v.literal(true)),
-      resealed: v.optional(v.array(v.bytes())),
-    }),
-  );
 
 export const writeRecordValidator = () =>
   v.object({
@@ -112,6 +66,7 @@ export const writeRecordValidator = () =>
     uploads: v.optional(v.number()),
     files: v.optional(v.array(storedFileValidator())),
     held: v.optional(v.array(v.array(heldFieldValidator()))),
+    declined: v.optional(v.literal(true)),
   });
 export type WriteRecord = Infer<ReturnType<typeof writeRecordValidator>>;
 
@@ -335,6 +290,7 @@ export const askValidator = () =>
     retired: v.optional(v.array(v.string())),
     held: v.optional(heldCallValidator()),
     refused: v.optional(v.array(unspentValidator())),
+    roots: v.optional(v.array(appendedValidator())),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
@@ -386,26 +342,9 @@ export type Receipt = Infer<ReturnType<typeof receiptValidator>>;
 
 export const filedValidator = () =>
   v.union(
-    v.object({
-      ids: v.optional(v.array(v.array(v.union(v.string(), v.null())))),
-      schedules: v.optional(v.array(scheduledValidator())),
-      uploads: v.optional(v.array(uploadedValidator())),
-      revisions: v.optional(v.array(revisedValidator())),
-      stamp: v.optional(v.number()),
-      reminted: v.optional(v.array(remintedValidator())),
-    }),
-    v.object({ error: refusalValidator() }),
+    v.object({ kind: v.literal("applied"), receipt: receiptValidator() }),
+    v.object({ kind: v.literal("refused"), error: refusalValidator() }),
   );
-
-export const segmentValidator = () => v.object({ name: v.string(), ms: v.number() });
-
-export const traceValidator = () =>
-  v.object({
-    segments: v.array(segmentValidator()),
-    read: v.number(),
-    written: v.number(),
-    contexts: v.number(),
-  });
 
 export const landedValidator = () => v.object({ field: v.string(), chunks: chunksValidator() });
 export type Landed = Infer<ReturnType<typeof landedValidator>>;
@@ -481,12 +420,14 @@ export const wroteValidator = () =>
     readyThrough: v.optional(v.number()),
     seat: v.optional(v.string()),
     chunks: v.optional(v.array(v.array(landedValidator()))),
-    trace: traceValidator(),
   });
 export type Wrote = Infer<ReturnType<typeof wroteValidator>>;
 
 export const resealValidator = () =>
   v.object({ handle: v.bytes(), generation: v.number(), row: v.string() });
+
+export const removalValidator = () =>
+  v.object({ members: v.string(), member: v.string(), row: v.string(), user: v.string() });
 
 export const thrownValidator = () =>
   v.union(
@@ -508,7 +449,7 @@ export const thrownValidator = () =>
       reseal: v.array(v.array(resealValidator())),
       readyThrough: v.number(),
     }),
-    v.object({ kind: v.literal("rekey") }),
+    v.object({ kind: v.literal("rekey"), removals: v.optional(v.array(removalValidator())) }),
     v.object({ kind: v.literal("moved") }),
     v.object({ kind: v.literal("unbound") }),
   );
@@ -521,7 +462,6 @@ export const askedValidator = () =>
     seat: v.optional(v.string()),
     unbound: v.optional(v.literal(true)),
     chunks: v.optional(v.array(v.array(landedValidator()))),
-    trace: traceValidator(),
   });
 export type Asked = Infer<ReturnType<typeof askedValidator>>;
 

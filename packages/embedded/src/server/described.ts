@@ -1,8 +1,8 @@
 import type { Asked } from "./asked";
-import type { HostedReader } from "./capture";
+import type { GenericDataModel, GenericDatabaseReader } from "convex/server";
 import type { Rows } from "../../../../docs/spec/files/hosted.yaml";
 
-type System = HostedReader["system"];
+type System = GenericDatabaseReader<GenericDataModel>["system"];
 
 /** {@link Rows} */
 export class Described implements System {

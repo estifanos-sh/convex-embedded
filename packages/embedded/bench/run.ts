@@ -22,10 +22,11 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --race gates              the gates only a count, a byte or a second port can fail, one table
                             failing on any red: the rows of --rows
   --rows R,...              with --race gates; default parity
+                              unreturned  a Node device's own run of an access-checking query
+                                          under a held write, with and without the row it
+                                          checks (bench/unreturned.ts)
                               parity      the merge engine's two ports, its searches, and the keyed
                                           register against its Lean oracle
-                              slow        the fold's gate at 2000 steps, which takes over 40
-                                          CPU-minutes: the integrator runs it once on main
                               enterprise  the notes demo at enterprise scale on a private local
                                           backend, each size axis at N and at 10N (bench/scale.ts)
   --side deployment|device  with --race oracle: one side alone (default both)
@@ -34,7 +35,7 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --axes A,...              with --rows enterprise: pages, blocks, history, spaces, devices, web
   --out PREFIX              report prefix (default target/bench/<race>)`;
 
-const GROUPS = ["parity", "enterprise", "slow"] as const;
+const GROUPS = ["parity", "unreturned", "enterprise"] as const;
 type Group = (typeof GROUPS)[number];
 const DEFAULT: readonly Group[] = ["parity"];
 
@@ -255,26 +256,6 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
   ];
 };
 
-/**
- * The Rust gate folds every causal order alike, filters to exactly a frontier's fold and refuses
- * exactly the closure of its roots at `n` and `10n` with 2, 3 and 10 writers.
- */
-const foldGate = async (prefix: string): Promise<string[]> => {
-  await workspace.cargo("-p", "bench-merge", "--profile", "trace");
-  const gate = await workspace.job(built("bench-merge"), [
-    "merge",
-    "fold",
-    "gate",
-    "2000",
-    "2",
-    "3",
-    "10",
-  ]);
-  writeFileSync(at(prefix, "fold-gate.jsonl"), gate.output);
-  console.log(gate.output.trim());
-  return gate.code === 0 ? [] : [`fold-gate exited ${gate.code}`];
-};
-
 /** The chunk core's parity between the Rust and TypeScript ports over the
  * engine's laws, and the outcome's ports against its Lean oracle. */
 const parityRace = async (prefix: string): Promise<string[]> => {
@@ -284,6 +265,30 @@ const parityRace = async (prefix: string): Promise<string[]> => {
   const chunk = await chunkParity(runner, prefix, chunked);
   for (const line of chunked) console.log(line);
   return chunk;
+};
+
+/** The `unreturned` gate (`bench/unreturned.ts`): a Node device against the deployment's socket,
+ * on the addon `CONVEX_EMBEDDED_NATIVE` names, else the checkout's. */
+const unreturnedRace = async (): Promise<Ran> => {
+  await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
+  await deviceArtifacts();
+  // The application's build writes the `_embedded/` the socket's build reads.
+  await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
+    cwd: workspace.package,
+  });
+  const { socket } = await oracleBuild();
+  const stores = mkdtempSync(join(workspace.scratch, "unreturned-"));
+  try {
+    const ran = workspace.outcome("node", [
+      cached("linear-node-build/unreturned.mjs"),
+      socket,
+      stores,
+    ]);
+    process.stdout.write(ran.output);
+    return { harness: "unreturned", ...ran };
+  } finally {
+    rmSync(stores, { recursive: true, force: true });
+  }
 };
 
 /** `scale`'s table of gates and the failures they make, as `PREFIX.gates.txt` holds them. */
@@ -301,8 +306,8 @@ const verdicts = (scale: Scale): string => {
 const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<void> => {
   const failures: string[] = [];
   if (groups.has("parity")) failures.push(...(await parityRace(prefix)));
-  if (groups.has("slow")) failures.push(...(await foldGate(prefix)));
   const ran: Ran[] = [];
+  if (groups.has("unreturned")) ran.push(await unreturnedRace());
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {
     const scale = new Scale(ran);

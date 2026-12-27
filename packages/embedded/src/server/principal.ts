@@ -3,11 +3,10 @@ import type { GenericDataModel, GenericQueryCtx, UserIdentity } from "convex/ser
 import { Partition } from "../lib/partition";
 import type { AudienceHandle } from "../component/senders";
 import { GET_SESSION, Session } from "./session";
-import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Principal as Rule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Resealed } from "../../../../docs/spec/sync/keys.yaml";
 
-/** {@link Rule}, {@link Capability} */
+/** {@link Rule} */
 export class Principal {
   constructor(
     readonly identity: UserIdentity,

@@ -33,9 +33,9 @@ mod store;
 mod types;
 pub use contract::{
     CURRENT_HOST_BRIDGE_CONTRACT_ID, CURRENT_LINK_CONTRACT_ID, CURRENT_STORAGE_BINDING_CONTRACT_ID,
-    CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_READ_ARGS,
-    WIRE_READ_ARGUMENT, WIRE_READ_MODULE, WIRE_REASON_CHARS, WIRE_RECORD_TAG,
-    WIRE_TRANSPORT_MODULE, WIRE_TRANSPORT_RUN,
+    CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PUSH, WIRE_READ_ARGS, WIRE_READ_ARGUMENT,
+    WIRE_READ_MODULE, WIRE_REASON_CHARS, WIRE_RECORD_TAG, WIRE_TRANSPORT_MODULE,
+    WIRE_TRANSPORT_RUN,
 };
 pub use driver::Fence;
 pub use error::{StorageError, panic_message};
@@ -107,63 +107,6 @@ pub(crate) static PENDED: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 /// docs/spec/runtime/limits/documents.yaml, Measured
 #[cfg(feature = "counters")]
 pub(crate) static KEYED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[cfg(feature = "counters")]
-thread_local! {
-    /// docs/spec/storage/layout.md, `OriginLog`
-    pub static WALKED: std::cell::RefCell<Walked> = const {
-        std::cell::RefCell::new(Walked { walks: 0, most: 0, named: 0, open: None })
-    };
-}
-
-/// docs/spec/storage/layout.md, `OriginLog`
-#[cfg(feature = "counters")]
-#[derive(Clone, Copy, Debug, Default)]
-struct Visit {
-    reads: u64,
-    named: u64,
-}
-
-/// docs/spec/storage/layout.md, `OriginLog`
-#[cfg(feature = "counters")]
-pub(crate) struct Walked {
-    pub(crate) walks: u64,
-    pub(crate) most: u64,
-    pub named: u64,
-    open: Option<Visit>,
-}
-
-#[cfg(feature = "counters")]
-impl Walked {
-    pub(crate) fn read() {
-        WALKED.with_borrow_mut(|walked| {
-            if let Some(walk) = walked.open.as_mut() {
-                walk.reads += 1;
-            }
-        });
-    }
-
-    pub(crate) fn named() {
-        WALKED.with_borrow_mut(|walked| {
-            if let Some(walk) = walked.open.as_mut() {
-                walk.named += 1;
-            }
-        });
-    }
-
-    pub(crate) fn enter() {
-        WALKED.with_borrow_mut(|walked| walked.open = Some(Visit::default()));
-    }
-
-    pub(crate) fn leave() {
-        WALKED.with_borrow_mut(|walked| {
-            if let Some(walk) = walked.open.take() {
-                walked.walks += 1;
-                walked.most = walked.most.max(walk.reads.saturating_sub(walk.named));
-                walked.named = walked.named.max(walk.named);
-            }
-        });
-    }
-}
 #[cfg(feature = "counters")]
 pub(crate) static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/search/cost.yaml, Write
@@ -266,24 +209,23 @@ pub use store::{
 pub use store::{CALLED, REVISIONS};
 pub use types::push;
 pub use types::{
-    Answer, AuthoritativeApplyResult, AuthoritativeRow, Birth, Borne, Bound, Budget, Changed,
-    ColValue, CommitOptions, CommitResult, Committed, DeleteIn, Digest, DocWrite, DocumentSize,
-    FieldWrite, FileMetadata, FileSeal, FileState, FileStoreInput, Fingerprint, Forwarded, Handed,
-    HeldRow, HeldWritten, HostedFile, IdMap, IdMappingContent, IndexDef, JobCompletion, Landed,
-    Lease, Locus, Membership, MergeFieldDef, MergeFieldKind, MigrationCandidate, MigrationStep,
-    MutationRecord, MutationStatus, Name, Namer, Order, OriginCursor, Overlay, OverlayRow, Packed,
-    Page, PageLimits, PageRow, PageStand, Paired, Pairs, Patched, PendingDownload, PendingUpload,
-    Plan, PlanAnswer, Queued, QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile,
-    RemoteFileState, RemoteHeldPage, RemoteHeldWrite, RemoteIdMap, RemoteMember, RemotePageAttempt,
-    RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
-    RemotePrint, RemoteRevisionMap, RemoteRowTarget, RemoteScheduleMap, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, ResultParts, ResultRow,
-    ResultSince, RetainedRevision, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEdit,
-    RunEffects, RunFinish, RunFinished, RunMerged, RunPush, RunPushed, RunRoom, RunRow, RunStart,
-    RunStarted, RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, SealedImage, SearchHit, SearchRanked, SearchRow, SearchSpec,
-    ServedFile, SettledRows, StoreContract, StoreSchema, TableDef, TablePlacement, Unreturned,
-    UploadClaim, UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, VectorHit,
-    VectorIndexDef, VectorSpec, Walk, WriteBatch, Writes,
+    Answered, AuthoritativeApplyResult, AuthoritativeRow, Borne, Bound, Budget, Changed, ColValue,
+    CommitOptions, CommitResult, CommitSeq, Committed, DeleteIn, Digest, DocWrite, DocumentSize,
+    Facts, Failure, FieldWrite, FileMetadata, FileSeal, FileState, FileStoreInput, Fingerprint,
+    Forwarded, Handed, HeldRow, HostedFile, IdMap, IdMappingContent, IndexDef, JobCompletion,
+    Lease, Locus, MergeFieldDef, MergeFieldKind, MigrationCandidate, MigrationStep, MutationRecord,
+    MutationStatus, Name, Namer, Order, OriginCursor, Overlay, OverlayRow, Packed, Page,
+    PageLimits, PageRow, Paired, Pairs, Patched, PendingDownload, PendingUpload, Plan, PlanAnswer,
+    Queued, QueuedPush, ReadSpec, Receipt, Record, Refusal, Rejection, Released, Reminted,
+    RemoteFile, RemoteFileState, RemoteIdMap, RemoteMember, RemotePrint, RemoteRevisionMap,
+    RemoteRowTarget, RemoteScheduleMap, RemoteSettlementOutcome, RetainedRevision, RowChangeOp,
+    RowKey, RunCall, RunChange, RunEdit, RunEffects, RunFinish, RunFinished, RunMerged, RunPush,
+    RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
+    SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob, ScheduledState, SealedImage,
+    SearchHit, SearchRanked, SearchRow, SearchSpec, ServedFile, Settled, StoreContract,
+    StoreSchema, TableDef, TablePlacement, Unreleased, Unreturned, UploadClaim, UploadClaims,
+    UploadLeaseWrite, UploadPlace, UploadReceipt, VectorHit, VectorIndexDef, VectorSpec, Walk,
+    WriteBatch, WriteOutcome, Writes,
 };
+pub use types::{landing, page};
 pub use value::Value;

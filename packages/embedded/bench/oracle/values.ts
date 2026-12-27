@@ -92,7 +92,7 @@ export class Tokens {
    * (`component/chunked/container.ts`, `BOUND`) and only what grows past it grows. */
   constructor(private readonly keys: number = KEYS.length) {}
 
-  #key(n: number): string {
+  static key(this: void, n: number): string {
     return KEYS[n] ?? `k${n}`.padEnd(128, "x");
   }
 
@@ -140,7 +140,8 @@ export class Tokens {
         });
       case "map": {
         const out: Item = {};
-        for (let n = 0; n < Math.min(size, this.keys); n += 1) out[this.#key(n)] = this.#mint(kind);
+        for (let n = 0; n < Math.min(size, this.keys); n += 1)
+          out[Tokens.key(n)] = this.#mint(kind);
         return out;
       }
     }
@@ -275,7 +276,7 @@ export class Tokens {
         )
           for (const [key, value] of Object.entries(view))
             if (value !== undefined) held[key] = value;
-        const key = this.#key(Math.min(this.keys - 1, Math.floor(at * this.keys)));
+        const key = Tokens.key(Math.min(this.keys - 1, Math.floor(at * this.keys)));
         if (pick < 0.8) {
           const value = this.#mint(kind);
           return { next: { ...held, [key]: value }, intent: { op: "assign", key, value } };

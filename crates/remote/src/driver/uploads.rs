@@ -8,6 +8,7 @@ use storage::{
     WIRE_ENDPOINT_PUSH,
 };
 
+use super::signed::Signed;
 use super::{
     Effect,
     ops::{OpId, Retry, Waiter},
@@ -198,6 +199,7 @@ impl Uploads {
     /// docs/spec/sync/remote.yaml, Uploaded, Owed
     pub(super) fn drain(
         &mut self,
+        signed: Signed<'_>,
         session: &mut Session,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
@@ -206,13 +208,13 @@ impl Uploads {
             return Ok(());
         }
         if let Step::Open { .. } = self.step {
-            return self.walking(session, tick);
+            return self.walking(signed, session, tick);
         }
         if session
             .store
             .step(Partition, |store| Ok(store.upload().has_pending()?))?
         {
-            self.walk_on(session, tick, Pass::Clear)
+            self.walk_on(signed, session, tick, Pass::Clear)
         } else {
             self.end(session, Pass::Clear)
         }
@@ -221,9 +223,9 @@ impl Uploads {
     /// docs/spec/sync/remote.yaml, Uploaded
     pub(super) fn answered(
         &mut self,
+        signed: Signed<'_>,
         session: &mut Session,
         result: FunctionResult,
-        next: bool,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         match &self.step {
@@ -252,7 +254,7 @@ impl Uploads {
                     }
                     Ok(Some(UploadAnswer::Url { upload_url })) => {
                         if let Some(claim) = Self::claimed(session, &upload)? {
-                            self.post(session, upload, content, upload_url, claim, pass)?;
+                            self.post(signed, session, upload, content, upload_url, claim, pass)?;
                             return Ok(());
                         }
                         let error = lost(&upload.local_storage_id);
@@ -264,7 +266,7 @@ impl Uploads {
                     }
                     Err(error) => self.failed(tick, upload, error)?,
                 }
-                self.walk_on(session, tick, pass)?;
+                self.walk_on(signed, session, tick, pass)?;
             }
             Step::Bound { upload, pass } => {
                 let (upload, pass) = (upload.clone(), *pass);
@@ -273,17 +275,13 @@ impl Uploads {
                     // docs/spec/sync/remote.yaml, Owed
                     Ok(Bind::Ended) => {
                         self.step = Step::Owed;
-                        if next {
-                            self.walk_on(session, tick, pass)?;
-                        } else {
-                            self.end(session, Pass::Owed)?;
-                        }
+                        self.walk_on(signed, session, tick, pass)?;
                     }
                     Ok(Bind::Refused(error)) | Err(error @ RemoteError::Protocol(_)) => {
                         let struck = self.strike(session, tick, upload, &error)?;
                         self.step = Step::Owed;
-                        if struck && next {
-                            self.walk_on(session, tick, pass)?;
+                        if struck {
+                            self.walk_on(signed, session, tick, pass)?;
                         } else {
                             self.end(session, pass)?;
                         }
@@ -343,6 +341,7 @@ impl Uploads {
         &mut self,
         session: &mut Session,
         settled: &Settled,
+        signed: Option<Signed<'_>>,
         tick: &mut RemoteTick,
     ) -> RemoteResult<bool> {
         let Step::Posted { upload, pass, .. } = &self.step else {
@@ -351,7 +350,14 @@ impl Uploads {
         let mut pass = *pass;
         match settled {
             Settled::Held(receipt) => {
-                self.bind(session, upload.clone(), receipt, pass)?;
+                if let Some(signed) = signed {
+                    self.bind(signed, session, upload.clone(), receipt, pass)?;
+                } else {
+                    // docs/spec/sync/auth/switch.yaml, Paused
+                    self.claimed.remove(&upload.local_storage_id);
+                    self.walk = Walk::default();
+                    self.step = Step::Owed;
+                }
                 return Ok(false);
             }
             Settled::Released => {
@@ -404,6 +410,7 @@ impl Uploads {
     /// docs/spec/sync/remote.yaml, Uploaded
     fn walk_on(
         &mut self,
+        signed: Signed<'_>,
         session: &mut Session,
         tick: &mut RemoteTick,
         pass: Pass,
@@ -412,11 +419,16 @@ impl Uploads {
             claimed: None,
             pass,
         };
-        self.walking(session, tick)
+        self.walking(signed, session, tick)
     }
 
     /// docs/spec/sync/remote.yaml, Uploaded
-    fn walking(&mut self, session: &mut Session, tick: &mut RemoteTick) -> RemoteResult<()> {
+    fn walking(
+        &mut self,
+        signed: Signed<'_>,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         while let Step::Open { claimed, pass } = &self.step {
             let pass = *pass;
             let Some(claimed) = claimed.clone() else {
@@ -441,7 +453,7 @@ impl Uploads {
                     tick.diagnostic(reason);
                 }
                 Claimed::Posted(upload, receipt) => {
-                    return self.bind(session, upload, &receipt, pass);
+                    return self.bind(signed, session, upload, &receipt, pass);
                 }
                 Claimed::Unsent(upload, content, handle) => {
                     let replica = session
@@ -487,6 +499,7 @@ impl Uploads {
     /// docs/spec/sync/remote.yaml, Uploaded
     fn bind(
         &mut self,
+        _: Signed<'_>,
         session: &mut Session,
         upload: PendingUpload,
         receipt: &UploadReceipt,
@@ -508,9 +521,14 @@ impl Uploads {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "docs/spec/sync/remote.yaml, Uploaded"
+    )]
     /// docs/spec/sync/remote.yaml, Uploaded
     fn post(
         &mut self,
+        _: Signed<'_>,
         session: &mut Session,
         upload: PendingUpload,
         content: u64,

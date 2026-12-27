@@ -242,10 +242,24 @@ impl Keys<'_> {
     where
         R: for<'r> Field<'r>,
     {
+        self.each_after::<S, R>(prefix, None, visit)
+    }
+
+    /// docs/spec/storage/layout.md, Keys
+    pub(crate) fn each_after<S: Space, R>(
+        &self,
+        prefix: &dyn Fn(Key) -> Key,
+        after: Option<&S::Key<'_>>,
+        visit: &mut Each<'_, R>,
+    ) -> Result<(), StorageError>
+    where
+        R: for<'r> Field<'r>,
+    {
         let base = prefix(self.table(S::TABLE));
+        let after = after.map(|key| key.put(self.table(S::TABLE)).into_bytes());
         self.range(
             base,
-            None,
+            after.as_deref(),
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {

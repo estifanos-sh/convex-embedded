@@ -1,22 +1,20 @@
 use crate::keyspace::bootstrap::MaterializeState;
 use crate::keyspace::documents::Stored;
+use crate::keyspace::names::Kind;
 use crate::keyspace::record::{Record, Values};
-use crate::push::Image;
+use crate::store::writes::carried::{Candidate, unsealed};
 use crate::store::{
-    DocWrite, FxHashSet, MigrationStep, OriginCursor, OriginRecord, REVISIONS, RowChangeOp,
-    RowHead, StorageError, TablePlacement, Txn, devices_own, millis, push_decode, record_mutation,
+    DocWrite, MigrationStep, OriginCursor, OriginRecord, REVISIONS, StorageError, TablePlacement,
+    Txn, devices_own,
 };
-use crate::types::{CommitSource, Origin, WriteBatch};
+use crate::types::{Unreleased, WriteBatch};
 use std::borrow::Cow;
-use value::Value;
+use value::{DocId, Value};
 
 type DevicePage = (String, String, Vec<Stored>, crate::data::Data);
 
 impl Txn<'_> {
-    pub(crate) fn materialize_candidate_step(
-        &self,
-        generation: i64,
-    ) -> Result<MigrationStep, StorageError> {
+    pub(crate) fn materialize_candidate_step(&self) -> Result<MigrationStep, StorageError> {
         match self
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY)?
             .as_deref()
@@ -31,56 +29,85 @@ impl Txn<'_> {
             Some(MaterializeState::Documents) => return self.materialize_documents_step(),
             _ => {}
         }
-        let cursor = self
+        self.atomic(|| self.materialize_write_step())
+    }
+
+    /// docs/spec/storage/migration.md, Carried
+    fn materialize_write_step(&self) -> Result<MigrationStep, StorageError> {
+        let after = self
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
-            .map(|bytes| {
-                OriginCursor::decode(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "candidate materialization cursor is corrupt: {error}"
-                    ))
-                })
+            .map(|bytes| -> Result<(u64, u64), StorageError> {
+                let mut values = Values::new(&bytes);
+                let after = (values.int()?.cast_unsigned(), values.int()?.cast_unsigned());
+                values.end()?;
+                Ok(after)
             })
-            .transpose()?
-            .unwrap_or_default();
-        let page = self.origin_page_read(generation, &cursor, usize::MAX)?;
-        if page.is_empty() {
-            self.atomic(|| {
-                self.write_bootstrap(
-                    crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-                    MaterializeState::Documents.bytes(),
-                )?;
-                self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
-            })?;
+            .transpose()?;
+        let Some((at, pending)) = self.writes().walk(after)? else {
+            self.write_bootstrap(
+                crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
+                MaterializeState::Documents.bytes(),
+            )?;
+            self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?;
             return Ok(MigrationStep {
                 done: false,
                 records: 0,
             });
-        }
-        let Some(last) = page.last() else {
-            return Ok(MigrationStep {
-                done: true,
-                records: 0,
-            });
         };
-        let next = last.cursor();
-        let encoded = next.encode();
-        self.atomic(|| {
-            for record in &page {
-                self.materialize_checked_origin_record(generation, record)?;
-            }
-            self.write_bootstrap(
-                crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-                MaterializeState::Started.bytes(),
-            )?;
-            self.write_bootstrap(
-                crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
-                &encoded,
-            )
-        })?;
+        // docs/spec/storage/migration.md, Carried
+        let docs = match pending {
+            Unreleased::Applied { docs, .. } => docs.into_vec(),
+            Unreleased::Cut { envelope } => unsealed(&envelope)?.docs,
+            Unreleased::Queued(_) | Unreleased::Refused { .. } => Vec::new(),
+        };
+        if !docs.is_empty() {
+            let identity = self
+                .driver
+                .keys(&mut |keys| keys.named(Kind::Identity, at.0))?;
+            let previous = self.identity_key.read();
+            self.identity_key.write(identity.into());
+            let written = docs.iter().try_for_each(|&doc| self.materialize_row(doc));
+            self.identity_key.write(previous);
+            written?;
+        }
+        let next = Record::default()
+            .int(at.0.cast_signed())
+            .int(at.1.cast_signed())
+            .into_bytes();
+        self.write_bootstrap(
+            crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
+            MaterializeState::Started.bytes(),
+        )?;
+        self.write_bootstrap(
+            crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
+            &next,
+        )?;
         Ok(MigrationStep {
             done: false,
-            records: page.len(),
+            records: 1,
         })
+    }
+
+    fn materialize_row(&self, doc: DocId) -> Result<(), StorageError> {
+        let Candidate::Rebuilt { row, standing } = self.writes().candidate(doc)? else {
+            return Ok(());
+        };
+        let (table, id) = self.driver.keys(&mut |keys| keys.doc_names(doc))?;
+        let now_ms = self.store().clock.lock().reading.now_ms();
+        if let Some(row) = row {
+            self.adopt_accepted_row(&table, &id, Some(Value::Object(row)), now_ms, false)?;
+        }
+        if let Some(standing) = standing {
+            self.write_dirty_head(
+                (&table, &id),
+                standing.op,
+                i64::try_from(standing.seq)
+                    .map_err(|_| StorageError::corrupt("a commit sequence", String::new()))?,
+                crate::clock::millis(standing.time),
+                standing.fresh,
+            )?;
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -99,59 +126,6 @@ impl Txn<'_> {
                 bytes,
             )
         })
-    }
-
-    fn materialize_checked_origin_record(
-        &self,
-        generation: i64,
-        record: &OriginRecord,
-    ) -> Result<(), StorageError> {
-        let origin = Origin::decode(record.kind, &record.payload)?;
-        let previous_identity = self.identity_key.read();
-        self.identity_key.write(record.identity_key.as_str().into());
-        let materialized = self.materialize_origin_record(generation, record, origin);
-        self.identity_key.write(previous_identity);
-        materialized
-    }
-
-    fn materialize_origin_record(
-        &self,
-        generation: i64,
-        record: &OriginRecord,
-        origin: Origin,
-    ) -> Result<(), StorageError> {
-        match origin {
-            Origin::PushEnvelope(envelope) => {
-                self.materialize_push_envelope(generation, record, &envelope)
-            }
-            Origin::PushCut(envelope) => self.materialize_push_cut(record, &envelope),
-            Origin::QueuedBase(_)
-            | Origin::Removed { .. }
-            | Origin::Unmade
-            | Origin::QueuedRuntimes(_)
-            | Origin::PushAuthor(_)
-            | Origin::PushReads(_)
-            | Origin::PushShown(_)
-            | Origin::PushFrames(_)
-            | Origin::PushRooms(_)
-            | Origin::PushWritten(_)
-            | Origin::PushSealed(_)
-            | Origin::PushAllocated(_)
-            | Origin::PushSeals(_)
-            | Origin::PushForwarded(_)
-            | Origin::PushLaid(_)
-            | Origin::PushReplayed(_)
-            | Origin::RemoteProjection { head: None, .. } => Ok(()),
-            Origin::RemoteProjection {
-                head: Some(head),
-                row,
-                applied,
-                ..
-            } => self.materialize_remote_projection(&head, applied.or(row)),
-            Origin::Threshold(_) | Origin::Marker => Err(StorageError::IncompatibleStore(
-                "candidate queue policy metadata reached materialization".to_owned(),
-            )),
-        }
     }
 
     fn materialize_documents_step(&self) -> Result<MigrationStep, StorageError> {
@@ -275,171 +249,29 @@ impl Txn<'_> {
         let own = table_name == REVISIONS
             && (devices_own(fields.get("origin").and_then(Value::as_str))
                 || self.read_dirty_head(table_name, &row.id)?.is_some());
+        // docs/spec/storage/migration.md, Carried
         if table.def.placement == TablePlacement::Replicated
             && !own
-            && !self.document_carried(table_name, &row.id)?
+            && table_name != REVISIONS
+            && !matches!(
+                self.writes()
+                    .candidate(self.writes().doc(table_name, &row.id)?)?,
+                Candidate::Shown
+            )
         {
             return Ok(());
         }
-        self.rows_write(
-            &mut WriteBatch {
-                doc_writes: vec![DocWrite {
-                    table: table_name.to_owned(),
-                    id: row.id.clone(),
-                    data: Cow::Owned(Value::Object(fields).encode()),
-                    creation_time: row.doc.creation_time(),
-                    insert: false,
-                }],
-                ..WriteBatch::default()
-            },
-            CommitSource::Remote,
-        )?;
+        self.rows_write(&mut WriteBatch {
+            doc_writes: vec![DocWrite {
+                table: table_name.to_owned(),
+                id: row.id.clone(),
+                data: Cow::Owned(Value::Object(fields).encode()),
+                creation_time: row.doc.creation_time(),
+                insert: false,
+            }],
+            ..WriteBatch::default()
+        })?;
         Ok(())
-    }
-
-    fn document_carried(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        if self.read_dirty_head(table, id)?.is_some() {
-            return Ok(false);
-        }
-        let accepted = self
-            .origin_projection(table, id)?
-            .is_some_and(|projection| projection.head.is_some());
-        Ok(!accepted && self.remote_doc_read(table, id)?.is_some())
-    }
-
-    /// docs/spec/storage/migration.md, Policy
-    fn materialize_push_cut(
-        &self,
-        record: &OriginRecord,
-        envelope: &[u8],
-    ) -> Result<(), StorageError> {
-        let push = push_decode(record_mutation(record)?, envelope)?;
-        self.commit_seq_note(push.commit_seq);
-        self.header_write(
-            &record.identity_key,
-            push.commit_seq,
-            &push.mutation_id,
-            (0, push.counter),
-        )
-    }
-
-    fn materialize_push_envelope(
-        &self,
-        generation: i64,
-        record: &OriginRecord,
-        envelope: &[u8],
-    ) -> Result<(), StorageError> {
-        let mut push = push_decode(record_mutation(record)?, envelope)?;
-        self.queued_read(generation, &record.identity_key, &mut push)?;
-        let commit_seq = push.commit_seq;
-        self.commit_seq_note(commit_seq);
-        let local_inserts = push
-            .inserts
-            .iter()
-            .map(|insert| insert.local_id.as_str())
-            .collect::<FxHashSet<_>>();
-        let source = self.documents_source()?;
-        for after_image in &push.after_images {
-            let (Image::Value {
-                table: table_name,
-                row_id: document_id,
-                ..
-            }
-            | Image::Deleted {
-                table: table_name,
-                row_id: document_id,
-            }) = after_image;
-            let table = match self.store().runtime(table_name) {
-                Ok(table) => table,
-                Err(StorageError::InvalidIdent(_)) => continue,
-                Err(error) => return Err(error),
-            };
-            if table.def.placement != TablePlacement::Replicated {
-                continue;
-            }
-            // docs/spec/storage/outbox.md, Hidden; docs/spec/sync/auth/partitions.yaml, Clear
-            let shown = self.sourced(source, &mut || {
-                self.read_dirty_head(table_name, document_id)
-            })?;
-            if shown.is_none() {
-                continue;
-            }
-            let op = match after_image {
-                Image::Value {
-                    value,
-                    creation_time,
-                    ..
-                } => {
-                    if !matches!(value, Value::Object(_)) {
-                        return Err(StorageError::corrupt(
-                            "a push's after-image",
-                            "no object".to_owned(),
-                        ));
-                    }
-                    let data = value.encode();
-                    if table.layout.data.fits(&data).is_err() {
-                        continue;
-                    }
-                    self.rows_write(
-                        &mut WriteBatch {
-                            doc_writes: vec![DocWrite {
-                                table: table_name.clone(),
-                                id: document_id.clone(),
-                                data: Cow::Owned(data),
-                                creation_time: *creation_time,
-                                insert: false,
-                            }],
-                            ..WriteBatch::default()
-                        },
-                        CommitSource::Remote,
-                    )?;
-                    RowChangeOp::Write
-                }
-                Image::Deleted { .. } => RowChangeOp::Delete,
-            };
-            self.write_dirty_head(
-                (table_name, document_id),
-                op,
-                commit_seq,
-                millis(push.mutation_time),
-                local_inserts.contains(document_id.as_str()),
-            )?;
-        }
-        self.header_write(
-            &record.identity_key,
-            commit_seq,
-            &push.mutation_id,
-            (0, push.counter),
-        )
-    }
-
-    fn materialize_remote_projection(
-        &self,
-        head: &RowHead,
-        row: Option<value::Value>,
-    ) -> Result<(), StorageError> {
-        let definition = self.store().replicated_def(&head.table)?;
-        self.store().runtime(&head.table)?;
-        if self
-            .read_dirty_head(&head.table, &head.local_document_id)?
-            .is_none()
-            && let Some(row) = row
-        {
-            let write = DocWrite::encoded(
-                &definition,
-                &head.local_document_id,
-                std::borrow::Cow::Owned(row.encode()),
-                head.updated_time,
-            )?;
-            self.rows_write(
-                &mut WriteBatch {
-                    doc_writes: vec![write],
-                    ..WriteBatch::default()
-                },
-                CommitSource::Remote,
-            )?;
-        }
-        self.remote_doc_write(head)
     }
 }
 

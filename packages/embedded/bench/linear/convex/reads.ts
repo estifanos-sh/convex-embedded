@@ -899,3 +899,5 @@ export const saved = replicated.query({
     return { child: await ctx.db.get(row), ...(await pointing(ctx, run)), saved: page };
   },
 });
+
+export const experimental_reuseContext = true;

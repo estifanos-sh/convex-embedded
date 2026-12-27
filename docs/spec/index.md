@@ -66,7 +66,6 @@ Collaborative fields: kinds, the base a write diffs against, merge, conflicts, i
 | [fields/held.yaml](fields/held.yaml)             | how a device keeps a held field's view, its pending records and their rows       |
 | [fields/hosted.yaml](fields/hosted.yaml)         | a mutation no device ran writing a collaborative field                           |
 | [fields/disclosure.yaml](fields/disclosure.yaml) | what a run's reads of fields disclose, and how a device holds it                 |
-| [fields/feeds.yaml](fields/feeds.yaml)           | how pages disclose fields and the device follows them                            |
 | [fields/cost.yaml](fields/cost.yaml)             | what a write of a collaborative field costs                                      |
 | [fields/sealed.yaml](fields/sealed.yaml)         | a field only its audience's devices read, held elsewhere as an envelope          |
 

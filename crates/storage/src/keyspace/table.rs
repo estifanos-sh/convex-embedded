@@ -21,8 +21,6 @@ const TABLES: u8 = 0x13;
 
 pub(crate) type Visit<'v> = dyn FnMut(Fields<'_>, &[u8]) -> Result<bool, StorageError> + 'v;
 
-pub(crate) type Entries = Vec<(Vec<u8>, Vec<u8>)>;
-
 #[cfg(feature = "counters")]
 pub(crate) type Entry = (String, Vec<u8>, Vec<u8>);
 
@@ -38,9 +36,6 @@ pub(crate) enum Table {
     Revs = 15,
     DirtyHeads = 16,
     DirtyRevisionsBySeq = 17,
-    Memberships = 29,
-    MembershipsByRow = 30,
-    Results = 31,
     Replicas = 33,
     Files = 34,
     IdMappings = 35,
@@ -48,35 +43,22 @@ pub(crate) enum Table {
     Uploads = 38,
     Schedules = 42,
     SchedulesByState = 43,
-    RemoteEnvelopes = 45,
     UploadsByCreated = 46,
     Counts = 48,
-    RemoteHeldPages = 50,
-    ResultsByMember = 52,
-    RemoteSettled = 54,
     Downloads = 57,
     SchedulesLocalByState = 58,
     FileHolders = 60,
     FileHoldersByFile = 61,
     FilesByCreated = 62,
     SchedulesByCreated = 63,
-    ResultsLeft = 66,
-    ResultDigests = 67,
     FieldReplica = 74,
     Fronts = 85,
     DocumentCounts = 86,
     SchedulesByExpiry = 87,
-    ResultsKept = 91,
     Lineages = 93,
     Refs = 94,
-    Subscriptions = 95,
-    RemoteSettledRows = 97,
-    FieldCaps = 101,
-    ResultsLive = 104,
-    FieldKept = 108,
     RefsByHolder = 109,
     DirtyHeadsByCommit = 111,
-    RemoteSettledTables = 112,
     FieldHeld = 113,
     FieldHeldDocs = 114,
     FieldHeldRecords = 115,
@@ -89,6 +71,14 @@ pub(crate) enum Table {
     RoomSwitched = 136,
     RoomRowed = 138,
     FieldReplaced = 139,
+    Pages = 140,
+    PagesByDoc = 141,
+    Uncarried = 143,
+    Uncommitted = 144,
+    PendingWrites = 145,
+    PendingByDoc = 146,
+    Copies = 147,
+    QueuedBases = 148,
 }
 
 impl Table {
@@ -101,17 +91,13 @@ impl Table {
         Self::FileHolds,
     ];
 
-    pub(crate) const GENERATION: [Self; 56] = [
+    pub(crate) const GENERATION: [Self; 48] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
         Self::DirtyHeads,
         Self::DirtyRevisionsBySeq,
         Self::DirtyHeadsByCommit,
-        Self::Memberships,
-        Self::MembershipsByRow,
-        Self::Subscriptions,
-        Self::Results,
         Self::Replicas,
         Self::Files,
         Self::IdMappings,
@@ -122,15 +108,9 @@ impl Table {
         Self::Uploads,
         Self::Schedules,
         Self::SchedulesByState,
-        Self::RemoteEnvelopes,
         Self::UploadsByCreated,
         Self::Counts,
-        Self::RemoteHeldPages,
         Self::Sourced,
-        Self::ResultsByMember,
-        Self::RemoteSettled,
-        Self::RemoteSettledRows,
-        Self::RemoteSettledTables,
         Self::Downloads,
         Self::SchedulesLocalByState,
         Self::FileHolders,
@@ -138,15 +118,9 @@ impl Table {
         Self::FilesByCreated,
         Self::SchedulesByCreated,
         Self::SchedulesByExpiry,
-        Self::ResultsLeft,
-        Self::ResultsKept,
-        Self::ResultDigests,
-        Self::ResultsLive,
         Self::FieldReplica,
         Self::Fronts,
         Self::DocumentCounts,
-        Self::FieldCaps,
-        Self::FieldKept,
         Self::FieldHeld,
         Self::FieldHeldDocs,
         Self::FieldHeldRecords,
@@ -157,17 +131,29 @@ impl Table {
         Self::RoomFacts,
         Self::RoomSwitched,
         Self::RoomRowed,
+        Self::PendingWrites,
+        Self::Uncarried,
+        Self::Uncommitted,
+        Self::PendingByDoc,
+        Self::Copies,
+        Self::QueuedBases,
+        Self::Pages,
+        Self::PagesByDoc,
         Self::Restores,
     ];
 
     /// docs/spec/storage/migration.md, Carried
-    pub(crate) const CARRIED: [Self; 43] = [
+    pub(crate) const CARRIED: [Self; 40] = [
+        Self::Uncommitted,
+        Self::PendingWrites,
+        Self::PendingByDoc,
+        Self::Copies,
+        Self::QueuedBases,
+        Self::Uncarried,
         Self::FieldHeld,
         Self::FieldHeldDocs,
         Self::FieldHeldRecords,
         Self::FieldReplaced,
-        Self::FieldCaps,
-        Self::FieldKept,
         Self::FieldReplica,
         Self::IdMappings,
         Self::IdMappingsDeletedByConvex,
@@ -184,15 +170,8 @@ impl Table {
         Self::UploadsByCreated,
         Self::Files,
         Self::FilesByCreated,
-        Self::Memberships,
-        Self::MembershipsByRow,
-        Self::Subscriptions,
-        Self::Results,
-        Self::ResultsByMember,
-        Self::ResultsLeft,
-        Self::ResultsKept,
-        Self::ResultDigests,
-        Self::ResultsLive,
+        Self::Pages,
+        Self::PagesByDoc,
         Self::Book,
         Self::Keyrings,
         Self::RoomFrames,
@@ -496,25 +475,6 @@ impl Keys<'_> {
             self.spare_keep(end);
         }
         Ok(())
-    }
-
-    pub(crate) fn entries_under(&self, prefix: &Key) -> Result<Entries, StorageError> {
-        let head = prefix.as_bytes();
-        let mut out = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |fields, value| {
-                let mut key = Vec::with_capacity(head.len() + fields.rest().len());
-                key.extend_from_slice(head);
-                key.extend_from_slice(fields.rest());
-                out.push((key, value.to_vec()));
-                Ok(true)
-            },
-        )?;
-        Ok(out)
     }
 
     pub(crate) fn tables_drop(&mut self, generation: i64) {

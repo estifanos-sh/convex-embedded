@@ -16,15 +16,16 @@ use crate::store::maintenance;
 use crate::store::migration::view as migration;
 use crate::store::mutation::view as mutation;
 use crate::store::outbox;
+use crate::store::pages;
 use crate::store::remote::view as remote;
 use crate::store::replica::view as replica;
-use crate::store::result::view as result;
 use crate::store::room::view as rooms;
 use crate::store::run::view as run;
 use crate::store::schedule::view as schedule;
 use crate::store::stage;
 use crate::store::upload::view as upload;
 use crate::store::wal;
+use crate::store::writes::view as writes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FieldAt<'a> {
@@ -89,7 +90,8 @@ receivers! {
         clock: clock::Clock,
         gate: gate::Gate,
         session: remote::Session,
-        barrier: remote::Barrier,
+        id: id::Id,
+        pages: pages::Pages,
     }
     stepped {
         identity: identity::Identity,
@@ -99,12 +101,11 @@ receivers! {
         schedule: schedule::Schedule,
         upload: upload::Upload,
         doc: doc::Doc,
-        id: id::Id,
         file: file::File,
         download: download::Download,
         stage: stage::Stage,
         mutation: mutation::Mutation,
-        result: result::Results,
+        writes: writes::Writes,
         migration: migration::Migration,
         deployment: deployment::Deployment,
         fence: fence::Fence,

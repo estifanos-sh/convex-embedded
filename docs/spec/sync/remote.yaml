@@ -176,21 +176,6 @@ Tabled:
     ending leaves.
   from: [sync/driver.Operations, files/upload.Answer, sync/pages.Cost, principles.Explicit]
 
-Scoped:
-  rule: >-
-    A host publishes its hosted subscriptions as changes to one scope, a new driver holding none.
-    A subscription is the query the deployment re-runs to authorize, scope and pull its state:
-    its function, its arguments with validator-derived local ids translated to hosted ids, its
-    retained result's key, and its cursor and end pin, each boxed since almost no entry has one.
-    Its key is the 32-byte digest of its function, arguments and cursor, whose binary encoding
-    orders an object's fields by name, shared by the scope, the lane's sets and each page opened
-    for it and spelled in lowercase hex; the end pin is no part of it, so a pin that moves re-opens
-    the entry's pages in place. Held pages serve an unpaginated query or a page of a whole number
-    of at least one rows, and refuse any other entry for as long as it stays in the scope. The
-    scope counts its entries by retained result, so whether any entry still reads a result is a
-    lookup, and keeps the keys no entry reads any more until the rows lane sweeps them.
-  from: [sync/pages.Held, queries/pagination.Pin, queries/pagination.Repin, principles.Cost]
-
 Positioned:
   rule: >-
     An entry's pages are one ordered range by position: segments of four hex digits, empty for the
@@ -200,17 +185,6 @@ Positioned:
     the row its last item is, each found by one lookup; the cursor, not the items, says where a
     page ends (sync/pages.yaml, Stand).
   from: [sync/pages.Stand, sync/pages.Order, queries/pagination.Provisional, principles.Cost]
-
-Opened:
-  rule: >-
-    The rows lane's pass opens a page for every entry that holds none, a later page as Later says.
-    The entries an application waits on open beside the pass in the turn they arrive
-    (sync/pages.yaml, Order), each waiting once, their queue let go of whole once empty; the pages
-    to re-run wait once each, in order, whether one waits a lookup. A reconcile asked for while one
-    is under way, or while the lane's request is on the wire, runs once it ends, and every page a
-    pass opened or re-ran is watched before the pass settles. An entry whose pin moved opens again
-    pinned where the device now pins it, the pages already ending there kept.
-  from: [Positioned, sync/pages.Order, sync/pages.Watch, queries/pagination.Repin, principles.Cost]
 
 Later:
   rule: >-
@@ -226,14 +200,6 @@ Later:
     (sync/driver.yaml, Heard).
   from: [Positioned, sync/pages.Order, sync/pages.Stand, principles.Events, principles.Cost]
 
-Orphaned:
-  rule: >-
-    A later page refused (Later, Strayed) answers Convex's `InvalidCursor` text
-    (queries/pagination.yaml, Scoped) once, on its own query, releases the rows its retained
-    result alone named, and is owed no answer. Only a page holding the end it names (Strayed)
-    opens it again, its refusal standing until it lands.
-  from: [Later, Strayed, queries/pagination.Scoped, principles.Convex, principles.NoLoss]
-
 Strayed:
   rule: >-
     An open later page, asked or held, is refused (Orphaned) in the turn the last page of its
@@ -244,15 +210,6 @@ Strayed:
     cursor: a page its application closes (sync/pages.yaml, Held) holds none from then and
     refuses none, as one its halves replace does.
   from: [Later, sync/pages.Held, queries/pagination.Journal, principles.Deterministic]
-
-Restarted:
-  rule: >-
-    A page whose answer carries no whole row has no stand (sync/pages.yaml, Stand), so no device
-    cursor finds it: a later page opened offline after one is refused once a session opens
-    (Orphaned), and its reader starts the list again from its first page, as Convex's
-    `usePaginatedQuery` does on that text. Convex opens no page offline, so this is the one way
-    such a list differs; started again online, its later pages name deployment cursors.
-  from: [Orphaned, sync/pages.Stand, principles.Convex]
 
 Refusals:
   rule: >-
@@ -288,17 +245,6 @@ Watched:
       queries/watches.Settled,
       principles.Cost,
     ]
-
-Restored:
-  rule: >-
-    The pages the store holds are taken up once, as the driver opens, and the rows of a store
-    subscription that is no page it knows (a write that landed without its record) are deleted. A
-    page restored whose query no scope of this session names stays held, its retained result kept
-    current from its own record, until the application holds its query again. A superseded page's
-    record is forgotten before any page write staged after it, and its rows kept until every scope
-    entry holds a page again. A retained result no page files and no entry reads is deleted ahead
-    of the writes a turn stages.
-  from: [sync/pages.Held, sync/pages.CatchUp, sync/pages.Closed, principles.NoLoss]
 
 Staged:
   rule: >-
@@ -407,7 +353,7 @@ Keyless:
     A queued record whose held fields' keys the store does not yet hold leaves the push lane waiting
     on the first such field and its counter, and no dispatch reads the queue while it waits, its
     reclaim's rotation among them, which waits with it, for a rotation keys no held field; a held
-    turn that moves the held fields, a push's answer and a local write each end the wait, and a
+    turn that moves the held fields, a page's landing and a local write each end the wait, and a
     refusal of the record does (fields/log.yaml, Unshown).
   from: [fields/log.Unlanded, principles.Events, principles.Explicit, principles.Cost]
 

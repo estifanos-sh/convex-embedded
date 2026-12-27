@@ -36,8 +36,7 @@ Batch:
     its one patch of the row, so the retiring record files and no record after it does
     (`retired_last`, `closed_none`, `blind_told`): a later record's call hears
     `EMBEDDED_REPLAY_RECLAIMED`. A refused record leaves no trace (`refused_apart`; Refused). The
-    record has the whole transaction, as its mutation has on plain Convex, and every call that
-    answers files its record or names it `stale`. A record costs what its mutation costs on plain
+    record has the whole transaction, as its mutation has on plain Convex. A record costs what its mutation costs on plain
     Convex, plus the log rows of the collaborative fields it wrote, each the size of the record's
     ops there, and a constant number of the writer's own documents: its admission row, which holds
     its newest receipts, and a receipt page only for one past them its writer has not acknowledged
@@ -49,9 +48,8 @@ Batch:
 Serial:
   rule: >-
     A device has at most one push unanswered and sends the next record as its answer arrives
-    (Batch): a record is authored over what its device shows, so one sent
-    before the answer that corrects the last is `stale` wherever another writer types
-    (fields/log.yaml, Prepared), and calls sent ahead would each be refused in turn. A call that is
+    (Batch): a record is authored over what its device shows, which the answer to the last one
+    corrects. A call that is
     no record (an `upload`, a `forward`) goes in its place, after every record made before it is
     filed and before any made after it (`barred_order`). Convex runs one session's mutations one at
     a time in arrival order, and a resend may reach a call already running, so the push files a
@@ -65,19 +63,15 @@ Serial:
 
 Chained:
   rule: >-
-    A record may name ids its device minted in an earlier record not yet answered, as a Convex
-    client's next mutation may use the id its last one returned. The push resolves each such id
-    through its `mints` block, which the earlier call's insert wrote, since that
-    record was filed before it ran (Batch, Serial): an index read in its transaction of blocks never rewritten, which
-    races no retirement. Its read set is the block keys from the id to the block it finds, or to 31
-    past the id where it finds none, so a block another transaction files with its last counter in
-    that span conflicts with it, and its retry may conflict again (fields/log.yaml, Snapshot;
-    fields/lineage.yaml, Filed). The device names the id it
-    minted, which answers as itself for the store's life (storage/ids.md, Replayed), and the push
-    spells the hosted ids it resolved back as those minted ids wherever it hashes an image
-    (Answered). Where the record that minted it was refused, the id names no row: an argument
-    naming it fails its `v.id` validator, and the record is refused as plain Convex refuses a call
-    its validator refuses.
+    A record may name ids its device minted in an earlier record, as a Convex client's next
+    mutation may use the id its last one returned. A call carries one record and goes once the one
+    before it is answered (Serial), so as it sends, the device names each row of an answered insert
+    by its hosted id: in the record's arguments, its held entries and its revision checkpoints, and
+    in a forwarded call's arguments. A record's own inserts, and the ids inside its held ops, go as
+    minted, and the device's application keeps naming a row by the id it minted, which answers as
+    itself for the store's life (storage/ids.md, Replayed). The push asks the component for no id's row before the handler: a minted id left in
+    what the call names is one of no row, spelled as an id of its table that names none
+    (storage/ids.md, Behind), and the crossing names the ids of the held ops.
   from: [Serial, principles.Convex, fields/log.Snapshot]
 
 Sent:
@@ -150,7 +144,7 @@ Refused:
     handler makes it, as Convex's does; what an admitted patch writes waits for the crossing. So
     does every other judgment of a record whose handler ran fail its call, the answer a push would
     give in the error's data (Answered): its outcome, the counter admitted through, its clock and
-    the handles to reseal, and no row, chunk, grant, effect, held verdict or timing. A record at a
+    the handles to reseal, and no row, chunk, effect, held verdict or timing. A record at a
     filed counter whose run reaches its crossing is answered `filed`, its receipt asked for in a
     call that runs no handler (mutations/admission.yaml, Asked), a carried one its receipt's
     outcome at once, for its carrier reads nothing else (sync/peers.yaml, Carried); one whose run refuses before its
@@ -158,118 +152,51 @@ Refused:
     or its code alone. An error Embedded did not make is logged and replaced before a push's call
     fails with it, so only Embedded writes the keys the device reads. The device files the
     refusal (Resent) by a call that runs no handler, which spends the counter and records it refused,
-    or, the counter already spent, answers its receipt. A record past the argument
-    bound goes as a stub (counter, clock, mutation, size and seed), which the push files refused
-    `limitExceeded` the same way. A failure that is no error the push catches, a system table's
+    or, the counter already spent, answers its receipt. A record whose arguments pass Convex's
+    bound is never sent: the device refuses it `EMBEDDED_INADMISSIBLE` `limitExceeded` and files
+    that refusal the same way. A failure that is no error the push catches, a system table's
     write limit, the user timeout, running out of memory or a conflict past Convex's retries among
     them, fails the call untyped, and Resent decides what goes again.
   from: [Batch, Behind, Resent, principles.Convex, principles.NoLoss, principles.Typed]
 
 Resent:
   rule: >-
-    A call fails untyped when its answer is an error result no handler threw or its socket closes
-    1011 (Untyped). A 1011 is also what a query's system error, another call's, the sync worker's
-    own timeout or an error after a commit raises, so no untyped failure blames a record until that
-    record has failed alone. The failure of a call with no
-    record waits and goes again (Untyped). After a record's call
-    fails untyped the device leaves the session and sends that record again alone (Alone, and
-    Isolated for one it had prepared first), on a session of its own that holds no query subscription and carries no other
-    call, names no writer to seal (sync/reclaim.yaml, Sealed), its `upload` and `forward` calls held until that record is answered. Only a record that
-    fails untyped again there, the one call of a session nothing else shares, goes as a stub
-    (Stubbed), which carries the record's seed, so a counter the deployment already filed answers its receipt (mutations/admission.yaml, Claim) and only a counter never filed is filed
-    refused in the deployment's words (Refused): a record that committed is never stubbed, a 1011 from a query or another call refuses no valid write, a record whose failure is deterministic is
-    refused the first time it fails alone, and none is retried forever. A stub that fails untyped ends replication (Ended; Untyped). A call whose error's data holds its record's refusal files nothing (Refused): the device stores the refusal with the record, then sends it to be filed (its counter, seed, error and claims) in place of its next record, again until answered, across restarts, and tells no refusal before that answer, else a carried copy commits after its caller was told it failed (`lean/Embedded/Pending.lean`, `early_tells_both`); a receipt with an error keeps the write as a `rejected` revision, and one without means a carried copy applied first, so the call answers applied and nothing of the refusal is kept; an untyped failure of that filing sends it alone (Stubbed). A record answered `filed` (Refused) asks its counter next (Reasked; mutations/admission.yaml, Asked), and is sent whole again only where the ask answers that nothing is filed. A record answered `stale` (fields/log.yaml, Prepared) is sent again once (Prepared), as its answer arrives, the same counter and seed, prepared first: a fresh call whose first crossing prepares it from the deployment's head and whose transaction runs its handler once on what it prepared, so it is never answered `stale` again and no wait follows it: its filing crossing that still finds an argument other than the one it prepared, which only a fault can cause, files the record refused `EMBEDDED_REJECTED`, the invariant its error's data (Refused), so its counter is spent in order and the device keeps it as a `rejected` revision from that receipt, its handler run no third time; one that fails untyped goes again alone, still prepared first (Isolated). Every record then queued behind it that names a field it names was made without what others wrote there too, so one `stale` speaks for all of them: each goes prepared first from its first call, in whatever state it is sent, until the last record then queued is answered. So a backlog behind another writer hears one `stale` however long it is, and one more for each `stale` answer lost before it is heard; the device keeps none of this in its store, and a restart hears `stale` once more (`lean/Embedded/Law.lean` decides one history of three records, `backlog_linear`, and the same with a `stale` answer lost, `backlog_lost`). A record answered `reseal` (sync/keys.yaml, Resealed) ends its pass as a `stale` one does, and waits (Unloaded), holding its mutation, sending nothing, for the commit that seals its values again or leaves them, then is sent again once (Named), the same counter and seed, naming the sender handles the `reseal` named, until it is answered. Once the record is answered the device sends the
-    records waiting again, each in its call (Batch). A close Convex marks as load (1013: a full queue, a conflict past
-    Convex's retries) or the network's leaves each record in the state it was. A push a reset refuses
-    (sync/reset.md, Held) ran nothing and ends the alone pass, for a session alone holds no query
-    subscription and only the identity read ends that hold; so does a root that withholds that
-    record (sync/keys.yaml, Borne), for only a read ends that hold, and the record goes alone once
-    it may. An answer a
-    socket took with it, a commit's among them, is answered again from the receipt, and what the
-    device learns of a counter is its receipt.
+    A call fails untyped when its answer is an error result no handler threw, or the socket it was
+    handed to closes 1011 (Untyped). A 1011 is also what a query's system error, another call's, the
+    sync worker's own timeout or an error after a commit raises, so no untyped failure blames a
+    record until that record has failed alone. The failure of a call with no record waits and goes
+    again (Untyped). A record's calls are the one that carries it (Batch) and the one that asks
+    about its counter (mutations/admission.yaml, Asked). After one fails untyped (Alone) the device
+    sends each on a session of its own: as it hands the call over it leaves its socket for one that
+    holds no query subscription and carries no other call, naming no writer to seal
+    (sync/reclaim.yaml, Sealed), every other call held until that one is answered and an action
+    already handed over let go (sync/link.yaml, Chains). A record that waits before it is sent waits
+    on the session with its queries. Where a call alone fails untyped and its record is not yet
+    refused, the device refuses it `EMBEDDED_REJECTED` in the failure's words, and the refusal is filed as any is, by an ask, alone
+    (Stubbed): a counter the deployment already filed answers its receipt and only a counter never
+    filed is filed refused (Refused), so a record that committed is never refused, a 1011 from a
+    query or another call refuses no valid write, a record whose call fails every time is refused
+    the first time it fails alone, and none is resent forever. That ask failing untyped alone ends
+    replication (Ended; Untyped). Which record goes alone is held in memory: a restart sends it on
+    the session first. A call whose error's data holds its record's refusal files nothing (Refused):
+    the device stores the refusal with the record, then sends it to be filed (its counter, seed,
+    error and claims) in place of its next record, again until answered, across restarts, and tells
+    no refusal before that answer, else a carried copy commits after its caller was told it failed
+    (`lean/Embedded/Pending.lean`, `early_tells_both`); a receipt with an error keeps the write as a
+    `rejected` revision, and one without means a carried copy applied first, so the call answers
+    applied and nothing of the refusal is kept; an untyped failure of that filing sends it alone
+    (Stubbed). A record answered `filed` (Refused) asks its counter next (Reasked;
+    mutations/admission.yaml, Asked), and is sent whole again only where the ask answers that
+    nothing is filed. A record answered `reseal` (sync/keys.yaml, Resealed) waits (Unloaded),
+    holding its mutation, sending nothing, for the commit that seals its values again or leaves
+    them, then is sent again (Named), the same counter and seed, naming the sender handles the
+    `reseal` named, until it is answered. A close Convex marks as load (1013: a full queue, a
+    conflict past Convex's retries) or the network's leaves each record in the state it was. A push
+    a reset refuses (sync/reset.md, Held, Pushed) ran nothing and ends the alone pass, for a session
+    alone holds no query subscription and only the identity read ends that hold. An answer a socket
+    took with it, a commit's among them, is answered again from the receipt, and what the device
+    learns of a counter is its receipt.
   from: [Batch, Behind, principles.NoLoss, principles.Typed]
-  machine:
-    states:
-      Piped: {}
-      Alone: {}
-      Stubbed: {}
-      Unfiled: {}
-      Reasked: {}
-      Ended: {}
-      Prepared: {}
-      Isolated: {}
-      Unloaded: { holds: { mutation: id, generation: u32 }, ends: [Resealed] }
-      Named: { holds: { mutation: id } }
-    inputs:
-      {
-        Answered: {},
-        Untyped: {},
-        Failed: {},
-        Filed: {},
-        Again: {},
-        Held: {},
-        Stale: {},
-        Reseal: { holds: { generation: u32 } },
-        Resealed: { holds: { mutation: id } },
-      }
-    transitions:
-      Piped:
-        {
-          Answered: Piped,
-          Untyped: Alone,
-          Failed: Unfiled,
-          Filed: Reasked,
-          Again: Piped,
-          Held: Piped,
-          Stale: Prepared,
-          Reseal: Unloaded,
-        }
-      Alone:
-        {
-          Answered: Piped,
-          Untyped: Stubbed,
-          Failed: Unfiled,
-          Filed: Reasked,
-          Again: Alone,
-          Held: Piped,
-          Stale: Prepared,
-          Reseal: Unloaded,
-        }
-      Prepared:
-        {
-          Answered: Piped,
-          Untyped: Isolated,
-          Failed: Unfiled,
-          Filed: Reasked,
-          Again: Prepared,
-          Held: Prepared,
-          Reseal: Unloaded,
-        }
-      Isolated:
-        {
-          Answered: Piped,
-          Untyped: Stubbed,
-          Failed: Unfiled,
-          Filed: Reasked,
-          Again: Isolated,
-          Held: Prepared,
-          Reseal: Unloaded,
-        }
-      Stubbed: { Answered: Piped, Untyped: Ended, Again: Stubbed, Held: Piped }
-      Unfiled: { Answered: Piped, Untyped: Stubbed, Again: Unfiled, Held: Piped }
-      Reasked: { Answered: Piped, Untyped: Alone, Again: Reasked, Held: Piped }
-      Unloaded: { Untyped: Unloaded, Again: Unloaded, Held: Unloaded, Resealed: Named }
-      Named:
-        {
-          Answered: Piped,
-          Untyped: Alone,
-          Failed: Unfiled,
-          Filed: Reasked,
-          Again: Named,
-          Held: Named,
-          Stale: Prepared,
-          Reseal: Unloaded,
-        }
 
 Behind:
   rule: >-
@@ -297,7 +224,8 @@ Lost:
     (1011), never as the protocol's recovery. A 1011 can come from a call on the session other
     than the device's oldest, from a failed query, or after a call committed, so the device lays
     no failure on a record for one alone (Resent). A call whose answer was lost goes again on the
-    next socket as it was, its ids bound as its sender holds them (storage/ids.md, Bound), and a
+    next socket as it was, save a record's call a 1011 took, which goes alone (Resent), its ids
+    bound as its sender holds them (storage/ids.md, Bound), and a
     committed record is answered from its receipt, the one its writer's admission row holds or a
     page it moved to, an own or a carried record's alike (mutations/admission.yaml, Resend), or
     reclaimed once the receipt retired (sync/reclaim.yaml,
@@ -340,16 +268,17 @@ Durable:
 Untyped:
   rule: >-
     A call the deployment failed with an error no handler threw is untyped: its answer is an error
-    result or a 1011 close, and the device sends its first record again in a smaller call, at last alone (Resent); a second such
-    failure of a record alone, the one call of its session, sends it as a stub, which the push files refused
-    `EMBEDDED_REJECTED` in the deployment's words unless its counter is filed, its counter spent,
-    its after-image kept as a `rejected` revision (mutations/revisions.yaml), and the calls behind
-    it go on. A stub's own untyped failure, which no record explains, ends replication
-    `EMBEDDED_INVARIANT` in the deployment's words, its records kept queued for the next start
-    (sync/replication.yaml, Terminal). A call with no record, as the one that seals a retired writer
-    (sync/reclaim.yaml, Sealed), never ends replication however often it fails untyped: the device
-    waits on its reconnect clock (sync/remote.yaml, Clocked, Retried) and sends what it then owes,
-    on the same socket after an error result, whose queries stand, and on the next after a 1011.
+    result or a 1011 close, and the device sends its record again alone (Resent); a second such
+    failure, of the one call of its session, refuses the record `EMBEDDED_REJECTED` in the
+    deployment's words unless its counter is filed, its counter spent, its after-image kept as a
+    `rejected` revision (mutations/revisions.yaml) and the local jobs it scheduled failed
+    (mutations/scheduler.yaml, Mapped), and the calls behind it go on. The untyped failure of that
+    refusal's filing alone, which no record explains, ends replication `EMBEDDED_INVARIANT` in the
+    deployment's words, its records kept queued for the next start (sync/replication.yaml,
+    Terminal). A call with no record, as the one that seals a retired writer (sync/reclaim.yaml,
+    Sealed), never ends replication however often it fails untyped: the device waits on its
+    reconnect clock (sync/remote.yaml, Clocked, Retried) and sends what it then owes, on the same
+    socket after an error result, whose queries stand, and on the next after a 1011.
   from:
     [
       Batch,
@@ -390,12 +319,6 @@ Forward:
       mutations/online.Barrier,
       sync/auth/switch.PartitionedLane,
     ]
-
-Latest:
-  rule: >-
-    A commit keeps the record it queued, as a read of the queue would answer it, and the device
-    sends that record from it while it is the queue's front. A write or delete of any of the push's own rows drops it, whoever writes the row; its base rows are written once and the runtime list only grows while a call is queued. A parked or claimed commit keeps none.
-  from: [Queued, principles.Cost]
 
 Queued:
   rule: >-

@@ -18,5 +18,3 @@ const $transports = new Transports($app, "members").register([
 ]);
 
 export const { create, dismiss, list, named, refused, remove, update } = $transports;
-
-export const embeddedRun = new Transports($app, "members").runs();

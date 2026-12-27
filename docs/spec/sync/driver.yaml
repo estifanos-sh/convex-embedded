@@ -240,21 +240,13 @@ Down:
 
 Heard:
   rule: >-
-    The device keeps which held pages return each row, read when a landed page carries or removes
-    the row or a page closes, a page's first landing after the device opens reading every row it
-    lists. It numbers each answer it is owed when it comes to be owed, sent for or not: a page's
-    next landing, and the first landing of a query it holds no page of. A landing ends the number,
-    a page still owing one taking a new one; an answer that needs no landing, the page leaving and
-    the query closing each end it too, so a query opened again is owed anew. A wait records the
-    newest number when it begins and passes once none at or below it stands, so nothing opened
-    later lengthens it, and it costs one look at the oldest number however many pages the device
-    holds (principles.Cost). A record of this device waiting for its field's keys
-    (sync/remote.yaml, Keyless) waits so; then each held page that returns the field's row, one
-    asleep woken for it (sync/pages.yaml, Closed), is asked again once naming the row, and the wait
-    passes once each of those has answered or left. A page so asked keeps its number until the ask
-    that names the row is answered, the one exception to a landing ending it, for an ask sent
-    before may land first. Chunks that key the record, brought meanwhile (sync/pages.yaml,
-    Brought), end the wait; with none brought the record is refused (fields/log.yaml, Unshown).
+    A record of this device waiting for its field's keys (sync/remote.yaml, Keyless) waits until no
+    held page that returns the field's row owes an answer; each is then asked again once naming the
+    row, and the wait passes once each of those has answered or left. Chunks that key the record,
+    brought meanwhile (sync/pages.yaml, Brought), end the wait; with none brought the record is
+    refused (fields/log.yaml, Unshown). Where no held page returns the row, the record is refused
+    once every subscribed page has answered, one at least; with none subscribed it waits for one.
+    Offline it waits.
   from: [fields/log.Unlanded, Ends, principles.Cost, principles.Explicit, principles.Events]
 
 Url:

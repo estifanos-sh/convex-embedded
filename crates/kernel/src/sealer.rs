@@ -7,7 +7,6 @@ pub(crate) mod queue;
 mod unsent;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Bound;
 use std::sync::Arc;
 
 use binding::{CoreAnswer, Failure, KeysDevice, KeysReport, KeysState};
@@ -708,13 +707,7 @@ impl Sealer {
         };
         let mut unread = None;
         if let Some(keys) = self.held.keys_mut() {
-            keys.restored(
-                store
-                    .remote()
-                    .envelope()
-                    .span()
-                    .map_or_default(|(_, newest)| newest.cast_unsigned()),
-            );
+            keys.restored(store.writes().last().ok().flatten().unwrap_or_default());
             keys.label(&self.label);
             self.sessions += 1;
             keys.session = self.sessions;
@@ -778,7 +771,7 @@ impl Sealer {
         store: &storage::Step<'_>,
     ) -> Result<Option<u64>, storage::StorageError> {
         self.caught(store)?;
-        let envelope = store.remote().envelope();
+        let writes = store.writes();
         // docs/spec/sync/keys.yaml, Borne
         let queue = &self.queue;
         let borne = match self
@@ -788,15 +781,12 @@ impl Sealer {
             .transpose()?
         {
             Some(Some(keys::Barred::Every)) => {
-                envelope.borne(Bound::Unbounded)?.map(|borne| borne.counter)
+                writes.after(None)?.map(|(_, record)| record.push.counter)
             }
-            Some(Some(keys::Barred::From(seq))) => {
-                let seq = i64::try_from(seq).unwrap_or(i64::MAX);
-                envelope
-                    .borne(Bound::Included(seq))?
-                    .filter(|borne| borne.seq == seq)
-                    .map(|borne| borne.counter)
-            }
+            Some(Some(keys::Barred::From(seq))) => writes
+                .after(seq.checked_sub(1))?
+                .filter(|(found, _)| *found == seq)
+                .map(|(_, record)| record.push.counter),
             Some(None) | None => None,
         };
         // docs/spec/sync/keys.yaml, Borne
@@ -814,29 +804,19 @@ impl Sealer {
             None => None,
             Some(keys) => match keys.withheld() {
                 Some(floor) => {
-                    let floor = i64::try_from(floor).unwrap_or(i64::MAX);
-                    envelope
+                    let writes = store.writes();
+                    let barrier = writes.barrier()?;
+                    writes
                         .after(floor.checked_sub(1))?
-                        .map(|queued| queued.push.counter)
+                        .filter(|(seq, _)| {
+                            barrier.is_none_or(|barrier| seq.cast_signed() <= barrier)
+                        })
+                        .map(|(_, record)| record.push.counter)
                 }
                 None => None,
             },
         };
         Ok(held.into_iter().chain(borne).min())
-    }
-
-    /// docs/spec/storage/outbox.md, Hidden
-    pub(crate) fn liftable(&mut self, store: &EmbeddedStore) -> bool {
-        match self.held.phase() {
-            Some(Unready::Unslotted | Unready::Failed { .. }) => {
-                self.unsent.as_ref().is_some_and(Unsent::sends)
-            }
-            Some(Unready::Unloaded | Unready::Unnamed { .. } | Unready::Unread) => true,
-            None => {
-                self.held.keys().is_some_and(Keys::sends)
-                    || !matches!(self.status(store), Ok(Some(status)) if !status.unlocked)
-            }
-        }
     }
 
     /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
@@ -886,6 +866,44 @@ impl Sealer {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Told
+    pub(crate) fn told(&mut self, push: u64, removals: &[remote::Removal]) -> Option<bool> {
+        let Some(keys) = self.held.keys_mut() else {
+            return (!self.sealing() || self.unloadable()).then_some(true);
+        };
+        let mut owed = Vec::with_capacity(removals.len());
+        let mut waits = false;
+        for removal in removals {
+            let Some(readers) = self.readers.get(&removal.members) else {
+                return Some(true);
+            };
+            let debt = storage::KeyringOwed {
+                table: readers.table.clone(),
+                row: removal.row.clone(),
+                user: removal.user.clone(),
+                verified: readers.verified,
+                removed: true,
+                members: removal.members.clone(),
+                member: removal.member.clone(),
+                push,
+                at: keys.length(&readers.table, Some(removal.row.clone())),
+                settled: false,
+            };
+            match keys.orders(&debt) {
+                Some(true) => owed.push(debt),
+                Some(false) => return Some(true),
+                None => waits = true,
+            }
+        }
+        if waits {
+            return None;
+        }
+        for debt in owed {
+            keys.owe(debt);
+        }
+        Some(false)
+    }
+
     /// docs/spec/storage/outbox.md, Seals
     fn replayed_owes(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         let Some(keys) = self.held.keys_mut() else {
@@ -909,15 +927,6 @@ impl Sealer {
             placed((&self.readers, &*self.audiences), store, keys)?;
         }
         Ok(())
-    }
-
-    /// docs/spec/fields/sealed.yaml, File; docs/spec/sync/sealer.yaml, Declared
-    pub(crate) fn filed(&self) -> BTreeSet<String> {
-        self.fields
-            .iter()
-            .filter(|(_, fields)| fields.iter().any(|field| field.file))
-            .map(|(table, _)| table.clone())
-            .collect()
     }
 
     /// docs/spec/fields/sealed.yaml, Attached
@@ -1320,12 +1329,12 @@ impl Sealer {
                 return Ok(Noted { met, member: None });
             };
             let row = named(store, &readers.table, audience)?.unwrap_or_else(|| audience.clone());
-            let (_, newest) = store.remote().envelope().span()?;
+            let newest = store.writes().last()?.unwrap_or_default();
             let member = Note::Deleted {
                 table: table.to_owned(),
                 held,
                 row,
-                queued: newest.cast_unsigned(),
+                queued: newest,
             };
             return Ok(Noted {
                 met,
@@ -3103,7 +3112,6 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
-    #[cfg(feature = "counters")]
     pub(crate) const fn online(&self) -> bool {
         self.stance.online()
     }
@@ -3536,11 +3544,11 @@ fn seatings(
     if !waiting {
         return Ok(seated);
     }
-    let envelope = store.remote().envelope();
-    let mut previous: Option<i64> = None;
-    while let Some(queued) = envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))? {
+    let writes = store.writes();
+    let mut previous = None;
+    while let Some((seq, queued)) = writes.after(previous)? {
         let push = queued.push;
-        previous = Some(push.commit_seq);
+        previous = Some(seq);
         for image in &push.after_images {
             let storage::push::Image::Value {
                 table,
@@ -3610,10 +3618,10 @@ fn queued(
     keys: &mut Keys,
 ) -> Result<(), storage::StorageError> {
     let (readers, _) = tables;
-    let envelope = store.remote().envelope();
+    let writes = store.writes();
     let mut images: BTreeMap<(String, String), Value> = BTreeMap::new();
     let mut named: BTreeSet<(bool, String, String, u64)> = BTreeSet::new();
-    let mut previous: Option<i64> = None;
+    let mut previous = None;
     let hosting = |table: &str, row: &str| self::named(store, table, row);
     let mut owing = |keys: &mut Keys,
                      table: &str,
@@ -3634,9 +3642,9 @@ fn queued(
         }
         owe(keys, &hosting, readers, (table, member), doc, owed)
     };
-    while let Some(queued) = envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))? {
+    while let Some((seq, queued)) = writes.after(previous)? {
         let push = queued.push;
-        let seq = push.commit_seq.cast_unsigned();
+        previous = Some(seq);
         let inserted: BTreeSet<(&str, &str)> = push
             .inserts
             .iter()
@@ -3657,7 +3665,7 @@ fn queued(
                     }
                     let before = match images.remove(&(table.clone(), row_id.clone())) {
                         Some(doc) => Some(doc),
-                        None => store.remote().doc().base(&table, &row_id)?,
+                        None => writes.base(&table, &row_id)?.map(Value::Object),
                     };
                     if let Some(doc) = before {
                         need(tables, store, keys, (&table, &row_id), &doc)?;
@@ -3674,7 +3682,7 @@ fn queued(
                     if !inserted.contains(&(table.as_str(), row_id.as_str())) {
                         let before = match images.get(&(table.clone(), row_id.clone())) {
                             Some(doc) => Some(doc.clone()),
-                            None => store.remote().doc().base(&table, &row_id)?,
+                            None => writes.base(&table, &row_id)?.map(Value::Object),
                         };
                         if let Some(before) = before {
                             if named_by(tables, (&table, &row_id), &before)
@@ -3695,7 +3703,6 @@ fn queued(
                 storage::push::Image::Value { .. } => {}
             }
         }
-        previous = Some(push.commit_seq);
     }
     keys.sweep(&named);
     Ok(())

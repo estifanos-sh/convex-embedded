@@ -254,7 +254,7 @@ impl MaterializePhase<'_> {
                     "candidate materialization requires that generation to be bound".to_owned(),
                 ));
             }
-            txn.materialize_candidate_step(generation)
+            txn.materialize_candidate_step()
         })
     }
 }
@@ -299,7 +299,7 @@ impl DeletePhase<'_> {
             let budget = lsm::STEP;
             let deleted = txn.atomic(|| {
                 txn.driver
-                    .keys(&mut |keys| keys.origin_delete_page(generation, None, budget))
+                    .keys(&mut |keys| keys.origin_delete_page(generation, budget))
             })?;
             if deleted > 0 {
                 return Ok(MigrationStep {

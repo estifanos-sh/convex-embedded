@@ -51,3 +51,5 @@ export const rows = replicated.query({
       )
       .collect(),
 });
+
+export const experimental_reuseContext = true;

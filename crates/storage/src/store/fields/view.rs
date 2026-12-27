@@ -1,12 +1,9 @@
 use sequence::Writer;
+use value::QueryKey;
 
 use crate::store::StorageError;
 use crate::store::receivers::scoped;
 
-/// docs/spec/sync/pages.yaml, Rewritten
-type Unprinted = Vec<(String, [u8; 8])>;
-
-type RowGrant = (String, String, Vec<(String, String, i64)>);
 /// docs/spec/sync/reclaim.yaml, Ahead
 type Transitioned<T> = (T, crate::store::Passed);
 
@@ -28,11 +25,11 @@ impl Fields<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Closed
-    pub fn disclosed(&self, subscription: &str) -> Result<Vec<String>, StorageError> {
-        self.store.read(|txn| txn.fields_disclosed(subscription))
+    pub fn disclosed(&self, query: QueryKey) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| txn.fields_disclosed(query))
     }
 
-    pub fn disclosers(&self, table: &str, row: &str) -> Result<Vec<String>, StorageError> {
+    pub fn disclosers(&self, table: &str, row: &str) -> Result<Vec<QueryKey>, StorageError> {
         self.store.read(|txn| txn.fields_disclosers(table, row))
     }
 
@@ -73,47 +70,6 @@ impl Fields<'_> {
     pub fn reclaimed(&self, through: u64) -> Result<(), StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.fields_reclaimed(through)))
-    }
-
-    /// docs/spec/fields/feeds.yaml, Reasked
-    pub fn read_grant(
-        &self,
-        table: &str,
-        row: &str,
-        field: &str,
-    ) -> Result<Option<(String, i64)>, StorageError> {
-        self.store
-            .read(|txn| txn.fields_read_grant(table, row, field))
-    }
-
-    /// docs/spec/fields/feeds.yaml, Reasked, Birth
-    pub fn grants(&self, grants: &[RowGrant]) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                for (table, server_row, caps) in grants {
-                    if let Some(row) = txn.id_hosted(table, server_row)?
-                        && txn.doc_has(table, &row.local_id)?
-                    {
-                        txn.fields_births(table, &row.local_id, caps)?;
-                    }
-                }
-                Ok(())
-            })
-        })
-    }
-
-    pub fn grant_all(
-        &self,
-        grants: &[(String, String, String, String, i64)],
-    ) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                for (table, row, field, cap, up_to) in grants {
-                    txn.fields_grants(table, row, &[(field.clone(), cap.clone(), *up_to)])?;
-                }
-                Ok(())
-            })
-        })
     }
 
     /// docs/spec/fields/base.yaml, Landed
@@ -240,33 +196,12 @@ impl Fields<'_> {
         self.store.read(|txn| txn.held_replaced())
     }
 
-    /// docs/spec/sync/pages.yaml, Rewritten
-    fn unprinted(
-        &self,
-        unprint: &mut dyn FnMut(
-            &crate::store::txn::Txn<'_>,
-            &mut Unprinted,
-        ) -> Result<(), StorageError>,
-    ) -> Result<Unprinted, StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let mut unprinted = Vec::new();
-                unprint(txn, &mut unprinted)?;
-                Ok(unprinted)
-            })
-        })
-    }
-
-    /// docs/spec/sync/pages.yaml, Rewritten
-    pub fn unprint(&self, table: &str, row: &str) -> Result<Unprinted, StorageError> {
-        self.unprinted(&mut |txn, unprinted| txn.remote_row_unprint(table, row, unprinted))
-    }
-
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method path is not higher-ranked over the transaction's lifetimes"
+    )]
     pub fn acked(&self) -> Result<Option<u64>, StorageError> {
-        self.store.read(|txn| {
-            let replica = txn.read_replica_for_identity(&txn.identity_key.read())?;
-            txn.fields_acked(replica.as_ref())
-        })
+        self.store.read(|txn| txn.fields_acked())
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait

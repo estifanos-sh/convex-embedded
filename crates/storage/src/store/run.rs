@@ -814,10 +814,8 @@ impl Txn<'_> {
                     self.driver
                         .outbox_stage(crate::outbox::Frame::Settled(laid.mutation_id.clone()))?;
                     // docs/spec/storage/outbox.md, Crossed
-                    self.origin_delete(
-                        crate::types::OriginKind::PushLaid,
-                        laid.mutation_id.as_bytes(),
-                    )?;
+                    self.writes()
+                        .uncommitted_remove(&self.identity_key.read(), &laid.mutation_id)?;
                 }
                 Ok(receipt)
             })?,
@@ -865,8 +863,9 @@ impl Txn<'_> {
 
     /// docs/spec/queries/watches.yaml, Rebuilt; docs/spec/sync/pages.yaml, Rejected
     fn run_answered(&self, table: &str, id: &str) -> Result<(), StorageError> {
-        let change = match self.origin_answered_row(table, id)? {
-            Some((Value::Object(mut data), _)) => {
+        let writes = self.writes();
+        let change = match writes.answered(writes.doc(table, id)?)? {
+            Some(mut data) => {
                 data.remove("_id");
                 let creation_time = match data.remove("_creationTime") {
                     Some(Value::Float64(at)) => at,
@@ -881,7 +880,7 @@ impl Txn<'_> {
                     data_only: None,
                 })
             }
-            _ => Change::Deleted,
+            None => Change::Deleted,
         };
         self.with_run(&mut |run| {
             let index = run.touch(table, id, false, change.clone());
@@ -895,15 +894,8 @@ impl Txn<'_> {
         if self.store().runtime(table)?.def.placement != TablePlacement::Replicated {
             return Ok(false);
         }
-        if self.row_has_pending_edit(table, id)? || self.origin_projection(table, id)?.is_some() {
-            return Ok(true);
-        }
-        match self.remote_doc_read(table, id)? {
-            Some(head) => Ok(self
-                .remote_settled_at(table, &head.server_document_id)?
-                .is_some()),
-            None => self.doc_has(table, id),
-        }
+        let writes = self.writes();
+        Ok(self.row_has_pending_edit(table, id)? || writes.stands(writes.doc(table, id)?)?)
     }
 
     fn with_run<T>(
@@ -1078,7 +1070,7 @@ impl Txn<'_> {
     /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/sync/reclaim.yaml, Fresh
     pub(super) fn run_acked(&self) -> Result<Option<u64>, StorageError> {
         let replica = self.read_replica_for_identity(&self.identity_key.read())?;
-        let acked = self.fields_acked(replica.as_ref())?;
+        let acked = self.fields_acked()?;
         let named = self.store().replica_id.lock().is_some();
         self.store().run.lock().as_mut().ok_or_else(no_run)?.replica = replica.filter(|_| named);
         Ok(acked)
@@ -1625,6 +1617,7 @@ impl Txn<'_> {
             mutation_result_commit_ts: result_commit_ts && terminal,
         };
         let changed_tables = batch.tables();
+        let pushes = options.push.is_some();
         let commit = self.commit_batch(&mut batch, options)?;
         run.doc_writes = std::mem::take(&mut batch.doc_writes);
         if let Some(timestamp) = commit.commit_ts {
@@ -1641,6 +1634,7 @@ impl Txn<'_> {
             #[cfg(feature = "counters")]
             commit_seq: commit.commit_seq,
             commit_ts: commit.commit_ts,
+            queued: pushes.then(|| commit.commit_seq.cast_unsigned()),
             changes: changed,
             changed_tables,
             maintenance: 0,

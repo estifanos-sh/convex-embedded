@@ -54,13 +54,6 @@ pub(super) fn lock_key(path: &str) -> String {
     path.to_owned()
 }
 
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn nested() -> StorageError {
-    StorageError::Invariant("a held write ran inside another transaction".to_owned())
-}
-
 fn unreadable(error: &StorageError) -> bool {
     matches!(
         error,
@@ -183,7 +176,6 @@ impl EmbeddedStore {
                 writers: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),
                 shapes: Guarded::new(FxHashMap::default()),
-                barrier: Guarded::new(None),
             });
             let (error, carried) = match store {
                 Ok(store) => match store.admitted(selector_key) {
@@ -761,17 +753,6 @@ impl Txn<'_> {
         self.transact(write, |_| true)
     }
 
-    /// docs/spec/sync/pages.yaml, Untaken
-    pub(super) fn whole<T>(
-        &self,
-        write: impl FnOnce() -> Result<T, StorageError>,
-    ) -> Result<T, StorageError> {
-        if self.scope() != Some(super::txn::Scope::Outside) {
-            return Err(nested());
-        }
-        self.transact(write, |_| true)
-    }
-
     fn transact<T>(
         &self,
         write: impl FnOnce() -> Result<T, StorageError>,
@@ -826,7 +807,7 @@ impl Txn<'_> {
         generation: i64,
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
-            let mut kept = vec![Table::Replicas, Table::RemoteHeldPages];
+            let mut kept = vec![Table::Replicas];
             kept.extend(Table::CARRIED);
             keys.tables_drop_except(generation, &kept);
             keys.documents_drop_generation(generation);
@@ -972,12 +953,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn commit_high(&self, identity: &str) -> Result<i64, StorageError> {
-        let queued = self
-            .driver
-            .keys(&mut |keys| keys.remote_seq_high(identity))?;
-        Ok(self
-            .commit_mark(identity)?
-            .map_or(queued, |high| high.max(queued)))
+        Ok(self.commit_mark(identity)?.unwrap_or(0))
     }
 
     pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {
@@ -987,7 +963,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {
-        let (creation_time, commit_seq, queued) = self.driver.pending();
+        let (creation_time, commit_seq) = self.driver.pending();
         let unmarked = {
             let mut clock = self.store().clock.lock();
             clock.observe(creation_time);
@@ -996,9 +972,7 @@ impl Txn<'_> {
         if let Some(reading) = unmarked {
             self.creation_time_floor_raise(reading)?;
         }
-        if queued != commit_seq {
-            self.commit_seq_high_raise(commit_seq)?;
-        }
+        self.commit_seq_high_raise(commit_seq)?;
         self.driver.commit()?;
         self.store().held.lock().committed();
         self.store().rooms.lock().committed();

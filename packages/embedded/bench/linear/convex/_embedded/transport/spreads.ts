@@ -10,5 +10,3 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "spreads").register(["place", "rows", "seed", "spread"]);
 
 export const { place, rows, seed, spread } = $transports;
-
-export const embeddedRun = new Transports($app, "spreads").runs();

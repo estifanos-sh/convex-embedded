@@ -44,5 +44,3 @@ export const {
   shown,
   unpublish,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "settled").runs();

@@ -6,7 +6,6 @@ use std::sync::Arc;
 use hashbrown::HashTable;
 use rustc_hash::FxBuildHasher;
 
-use super::heard::Filed;
 use super::readers::{Place, Placed, Reader, Scan, Within};
 use crate::few::Few;
 use crate::handlers::tracker::{Key, Probe, ReadSet};
@@ -88,10 +87,6 @@ pub(super) enum Role {
     Unnamed,
     /// docs/spec/runtime/dispatch.yaml, Localized
     Paired,
-    /// docs/spec/queries/watches.yaml, Unreturned
-    Edit,
-    /// docs/spec/queries/watches.yaml, Unreturned
-    Result,
     /// docs/spec/queries/watches.yaml, Copied
     Shown,
 }
@@ -506,101 +501,11 @@ impl Records {
         }
     }
 
-    pub(super) fn number(&self, id: &str) -> Option<u32> {
-        self.number_at(Probe::Text(id))
-    }
-
     /// docs/spec/sync/pages.yaml, Fingerprint
     pub(super) fn named_id(&self, number: u32) -> Option<&Arc<str>> {
         match &self.rows.get(number)?.id {
             Key::Text(id) => Some(id),
             Key::Value(_) => None,
         }
-    }
-
-    pub(super) fn id(&self, number: u32) -> Option<&str> {
-        self.named_id(number).map(|id| &**id)
-    }
-
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) fn hear(&mut self, id: &str, shared: Option<&Arc<str>>, watch: Reader) -> u32 {
-        let number = match self.number(id) {
-            Some(number) => number,
-            None => self.enter(&shared.map_or_else(|| Arc::from(id), Arc::clone)),
-        };
-        self.change(number, |row| {
-            row.hold(Role::Edit, watch);
-        });
-        number
-    }
-
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) fn unhear(&mut self, number: u32, watch: Reader) {
-        self.change(number, |row| {
-            row.drop(Role::Edit, watch);
-        });
-    }
-
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) fn results(&mut self, watch: Reader, filed: &mut Filed, ids: &[Arc<str>]) {
-        let mut now: Vec<u32> = ids.iter().map(|id| self.enter(id)).collect();
-        now.sort_unstable();
-        now.dedup();
-        let held = std::mem::take(&mut filed.results);
-        let (mut gone, mut came) = (held.iter().peekable(), now.iter().peekable());
-        loop {
-            let order = match (gone.peek(), came.peek()) {
-                (None, None) => break,
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (Some(left), Some(right)) => left.cmp(right),
-            };
-            match order {
-                std::cmp::Ordering::Less => {
-                    if let Some(number) = gone.next() {
-                        self.change(*number, |row| {
-                            row.drop(Role::Result, watch);
-                        });
-                    }
-                }
-                std::cmp::Ordering::Greater => {
-                    if let Some(number) = came.next() {
-                        self.change(*number, |row| {
-                            row.hold(Role::Result, watch);
-                        });
-                    }
-                }
-                std::cmp::Ordering::Equal => {
-                    gone.next();
-                    came.next();
-                }
-            }
-        }
-        filed.results = now;
-    }
-
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) fn unfile(
-        &mut self,
-        watch: Reader,
-        filed: &mut Filed,
-        edits: impl Iterator<Item = u32>,
-    ) {
-        for number in edits {
-            self.unhear(number, watch);
-        }
-        self.results(watch, filed, &[]);
-    }
-
-    /// docs/spec/queries/watches.yaml, Upgraded
-    pub(super) fn returned(&self, id: &str) -> Option<Reader> {
-        self.get(id)?.holding(&[Role::Result]).next()
-    }
-
-    /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) fn heard(&self, id: &str) -> impl Iterator<Item = Reader> + use<'_> {
-        self.get(id)
-            .into_iter()
-            .flat_map(|row| row.holding(&[Role::Edit, Role::Result]))
     }
 }

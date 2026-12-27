@@ -11,7 +11,7 @@ use binding::{
 use remote::push::RejectionCode;
 use remote::{
     AcceptedIdentity, Answered, Command, Effect, Input, Operations, RemoteConfig, RemoteDriver,
-    RemoteError, RemoteExit, RemoteScope, RemoteTick, Route, Wake,
+    RemoteError, RemoteExit, RemoteTick, Route, Wake,
 };
 use storage::EmbeddedStore;
 use value::{Entropy, Time, Value};
@@ -20,7 +20,7 @@ use crate::broken::Broken;
 use crate::calls::CallId;
 use crate::hosted::Asked;
 use crate::outbox::{On, Outbox};
-use crate::watches::{Uploaded, Watches};
+use crate::watches::Watches;
 
 /// docs/spec/runtime/kernel.yaml, Driven
 pub(crate) type Arrived<'a> = (u64, u32, Cow<'a, str>);
@@ -91,6 +91,10 @@ pub(crate) struct Client {
     lookups: BTreeMap<u32, Vec<(String, String)>>,
     /// docs/spec/fields/sealed.yaml, Looked
     looked: Vec<Looked>,
+    /// docs/spec/sync/peers.yaml, Landed
+    roomed: storage::room::LandedUnits,
+    /// docs/spec/mutations/online.yaml, Woken
+    landed: bool,
     report: Report,
 }
 
@@ -107,8 +111,6 @@ pub(crate) struct Report {
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) logs: Vec<(Owner, remote::sync::Logged)>,
     pub(crate) answers: Vec<(String, String, CoreAnswer)>,
-    /// docs/spec/runtime/kernel.yaml, Supervised
-    pub(crate) uploaded: Uploaded,
 }
 
 /// docs/spec/fields/sealed.yaml, Looked
@@ -229,6 +231,8 @@ impl Client {
             queries: BTreeMap::new(),
             lookups: BTreeMap::new(),
             looked: Vec::new(),
+            roomed: Vec::new(),
+            landed: false,
             report: Report::default(),
         })
     }
@@ -255,9 +259,7 @@ impl Client {
         moved: remote::link::room::Moved,
         (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
     ) {
-        watches.paired(moved.paired.iter().map(String::as_str), outbox);
-        watches.placed(&moved.rows, outbox, broken);
-        self.driver.unprint(watches.turn(now), &moved.unprinted);
+        watches.placed(&moved.rows);
         let released = self.driver.waited(watches.turn(now));
         if moved.placed.is_empty()
             && moved.left.is_empty()
@@ -279,6 +281,19 @@ impl Client {
         self.driver.key(watches.turn(now), key);
     }
 
+    /// docs/spec/runtime/kernel.yaml, Barred
+    pub(crate) fn bar(
+        &mut self,
+        now: Time,
+        barrier: Option<i64>,
+        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+    ) {
+        self.driver.bar(watches.turn(now), barrier);
+        for effect in self.driver.effects() {
+            self.release(effect, store, outbox, watches, broken);
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Return; docs/spec/sync/keys.yaml, Withheld
     pub(crate) fn share(
         &mut self,
@@ -290,23 +305,6 @@ impl Client {
         for effect in self.driver.effects() {
             self.release(effect, store, outbox, watches, broken);
         }
-    }
-
-    /// docs/spec/storage/outbox.md, Hidden
-    pub(crate) fn relist(
-        &mut self,
-        now: Time,
-        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
-    ) {
-        self.driver.relist(watches.turn(now));
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken);
-        }
-    }
-
-    /// docs/spec/storage/outbox.md, Hidden
-    pub(crate) fn paced(&self, liftable: bool) -> (bool, Option<i64>) {
-        self.driver.paced(liftable)
     }
 
     pub(crate) fn listed(&mut self) -> bool {
@@ -349,6 +347,24 @@ impl Client {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Told
+    pub(crate) fn told(&self) -> Option<(String, u64, Vec<remote::Removal>)> {
+        self.driver.told()
+    }
+
+    /// docs/spec/sync/keys.yaml, Told
+    pub(crate) fn answered_told(
+        &mut self,
+        now: Time,
+        declined: bool,
+        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
+    ) {
+        self.driver.answered_told(watches.turn(now), declined);
+        for effect in self.driver.effects() {
+            self.release(effect, store, outbox, watches, broken);
+        }
+    }
+
     /// docs/spec/sync/keys.yaml, Resealed
     pub(crate) fn resealing(&self) -> Option<(String, Vec<remote::Reseal>)> {
         self.driver.resealing()
@@ -371,11 +387,6 @@ impl Client {
         self.driver.carried()
     }
 
-    /// docs/spec/sync/peers.yaml, Landed
-    pub(crate) fn rooms(&mut self) -> Vec<(String, String, Vec<u8>)> {
-        self.driver.rooms()
-    }
-
     #[inline(never)]
     pub(crate) fn report(&mut self) -> Report {
         std::mem::take(&mut self.report)
@@ -384,38 +395,6 @@ impl Client {
     /// docs/spec/fields/sealed.yaml, Looked
     pub(crate) fn looked(&mut self) -> Vec<Looked> {
         std::mem::take(&mut self.looked)
-    }
-
-    /// docs/spec/mutations/online.yaml, Woken
-    pub(crate) fn page_stand(&self, page: &str) -> storage::PageStand {
-        self.driver.page_stand(page)
-    }
-
-    /// docs/spec/mutations/online.yaml, Woken
-    pub(crate) fn unconfirmable(&self) -> bool {
-        self.driver.unconfirmable()
-    }
-
-    /// docs/spec/mutations/online.yaml, Woken
-    pub(crate) fn woken_moved(&mut self) -> bool {
-        self.driver.woken_moved()
-    }
-
-    /// docs/spec/mutations/online.yaml, Roused
-    pub(crate) fn wake_pages(&mut self, pages: Vec<String>) {
-        self.wait(Input::Call {
-            call: Caller::Nobody.id(),
-            command: Command::Wake(pages),
-        });
-        self.pull(false);
-    }
-
-    pub(crate) fn awake(&self, key: &str) -> bool {
-        self.driver.awake(key)
-    }
-
-    pub(crate) fn current(&self, key: &str) -> bool {
-        self.driver.current(key)
     }
 
     pub(crate) fn ended(&self) -> bool {
@@ -444,6 +423,16 @@ impl Client {
     /// docs/spec/runtime/kernel.yaml, Counted
     pub(crate) const fn connected(&self) -> bool {
         self.driver.connected()
+    }
+
+    /// docs/spec/sync/peers.yaml, Landed
+    pub(crate) fn rooms(&mut self) -> storage::room::LandedUnits {
+        std::mem::take(&mut self.roomed)
+    }
+
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(crate) fn landed(&mut self) -> bool {
+        std::mem::take(&mut self.landed)
     }
 
     /// docs/spec/sync/peers.yaml, Answered
@@ -484,8 +473,8 @@ impl Client {
         self.driver.operations_mut()
     }
 
-    pub(crate) fn retire(self, watches: &mut Watches) -> Operations {
-        self.driver.retire(watches.names())
+    pub(crate) fn retire(self) -> Operations {
+        self.driver.retire()
     }
 
     /// docs/spec/runtime/kernel.yaml, Woken
@@ -706,11 +695,11 @@ impl Client {
         self.wait(Input::Resumed);
     }
 
-    /// docs/spec/runtime/kernel.yaml, Supervised
-    pub(crate) fn scope(&mut self, scope: RemoteScope) {
+    /// docs/spec/sync/pages.yaml, Watch, Closed
+    pub(crate) fn command(&mut self, command: Command) {
         self.wait(Input::Call {
             call: Caller::Nobody.id(),
-            command: Command::Scope(scope),
+            command,
         });
         self.pull(false);
     }
@@ -972,9 +961,13 @@ impl Client {
                 return;
             }
             Effect::Log { route, logged } => return self.logged(route, &logged),
+            Effect::Landed(mut landed) => {
+                self.roomed.append(&mut landed.units);
+                self.landed = true;
+                watches.landed(&landed, (outbox, broken));
+                return;
+            }
             Effect::Tick(tick) => {
-                let uploaded = watches.remote(&tick, outbox, broken);
-                self.report.uploaded.then(uploaded);
                 if tick.reconnected {
                     self.report.connections = self.report.connections.saturating_add(1);
                 }
@@ -1282,7 +1275,7 @@ pub(crate) fn exited(exit: &RemoteExit) -> Failure {
 
 impl storage::room::Covers for Client {
     /// docs/spec/sync/peers.yaml, Answered
-    fn covers(&self, page: &str) -> bool {
+    fn covers(&self, page: value::QueryKey) -> bool {
         self.driver.covers(page)
     }
 }

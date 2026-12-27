@@ -1,7 +1,5 @@
 //! docs/spec/sync/peers.yaml, Scope
 
-use std::ops::Bound;
-
 use super::{BTreeMap, Device, Digest, Era, Member, Scope, Seated};
 use remote::link::room::{Author, Rule, Tables};
 
@@ -75,6 +73,7 @@ impl super::Rooms {
         &mut self,
         store: &storage::Step<'_>,
         up: bool,
+        deferred: Option<i64>,
     ) -> Result<Vec<remote::Carry>, storage::StorageError> {
         let Some(scope) = self
             .held
@@ -96,19 +95,19 @@ impl super::Rooms {
             let (current, origin) = (store.replica().own()?, store.replica().root()?);
             // docs/spec/sync/reclaim.yaml, Fresh, Owners
             let retired = store.replica().retired()?;
-            let envelope = store.remote().envelope();
-            let barrier = store.barrier().read();
-            while let Some(queued) =
-                envelope.whole(self.custodied.map_or(Bound::Unbounded, Bound::Excluded))?
+            let outbound = store.writes();
+            let barrier = outbound.barrier()?.into_iter().chain(deferred).min();
+            while let Some((seq, queued)) =
+                outbound.after(self.custodied.map(i64::cast_unsigned))?
             {
                 let push = queued.push;
                 // docs/spec/runtime/kernel.yaml, Barred
-                if barrier.is_some_and(|barrier| push.commit_seq > barrier) {
+                if barrier.is_some_and(|barrier| seq.cast_signed() > barrier) {
                     break;
                 }
                 let writer = retired
                     .iter()
-                    .find(|(_, through)| push.commit_seq <= *through)
+                    .find(|(_, through)| seq.cast_signed() <= *through)
                     .map_or(current, |(replica, _)| *replica);
                 let replica = remote::link::wire::Replica {
                     id: writer.id,
@@ -117,7 +116,7 @@ impl super::Rooms {
                 };
                 // docs/spec/files/upload.yaml, Order
                 // docs/spec/fields/base.yaml, Restart
-                if queued.crossed
+                if queued.replayed.is_some()
                     || !push.held.is_empty()
                     || !queued.sealed.is_empty()
                     || !push.files.is_empty()
@@ -135,14 +134,17 @@ impl super::Rooms {
                 {
                     break;
                 }
-                self.custodied = Some(push.commit_seq);
+                self.custodied = Some(seq.cast_signed());
             }
         }
         if room.stream.carries().is_empty() {
             return Ok(Vec::new());
         }
         let scope = scope.clone();
-        let (_, after) = store.remote().envelope().span()?;
+        let after = store
+            .writes()
+            .last()?
+            .map_or_default(storage::CommitSeq::cast_signed);
         let Some(room) = self.held.get(&scope) else {
             return Ok(Vec::new());
         };

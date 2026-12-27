@@ -38,22 +38,10 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))
     }
 
-    /// docs/spec/storage/ids.md, First
-    pub(super) fn id_landed(
-        &self,
-        mapping: &IdMap,
-        head: &crate::types::RowHead,
-    ) -> Result<(), StorageError> {
-        self.refs_file(mapping)?;
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.id_mapping_fresh(&identity, mapping, Some(head)))
-    }
-
     pub(super) fn id_minted(&self, mapping: &IdMap) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.id_mapping_fresh(&identity, mapping, None))
+            .keys(&mut |keys| keys.id_mapping_fresh(&identity, mapping))
     }
 
     pub(super) fn hosted_number_note(
@@ -655,36 +643,30 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let found = self
             .driver
-            .keys(&mut |keys| keys.id_mapping_hosted(&identity, table, convex_id))?;
+            .keys(&mut |keys| keys.id_mapping_hosted(&identity, table, (convex_id, true)))?;
         Ok(Self::hosted_local(table, convex_id, found))
     }
 
-    /// docs/spec/storage/ids.md, First
-    pub(super) fn id_hosted_headed(
-        &self,
-        table: &str,
-        convex_id: &str,
-    ) -> Result<super::remote::Found, StorageError> {
-        let identity = self.identity_key.read();
-        let (found, head) = self
-            .driver
-            .keys(&mut |keys| keys.id_mapping_headed(&identity, table, convex_id))?;
-        let mapping = Self::hosted_local(table, convex_id, found);
-        Ok(super::remote::Found {
-            head: head.filter(|_| mapping.is_some()),
-            mapping,
-        })
-    }
-
-    /// docs/spec/storage/ids.md, First
-    pub(super) fn id_projected(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<Option<(IdMap, Option<crate::types::RowHead>)>, StorageError> {
+    /// docs/spec/storage/ids.md, Kept
+    pub(super) fn id_deleted(&self, table: &str) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.id_mapping_projected(&identity, table, local_id))
+            .keys(&mut |keys| keys.id_mappings_deleted(&identity, table))
+    }
+
+    /// docs/spec/storage/ids.md, First, Cost
+    pub(super) fn id_found(
+        &self,
+        table: &str,
+        (convex_id, deleted): (&str, bool),
+    ) -> Result<super::remote::Found, StorageError> {
+        let identity = self.identity_key.read();
+        let found = self
+            .driver
+            .keys(&mut |keys| keys.id_mapping_hosted(&identity, table, (convex_id, deleted)))?;
+        Ok(super::remote::Found {
+            mapping: Self::hosted_local(table, convex_id, found),
+        })
     }
 
     fn hosted_local(table: &str, convex_id: &str, found: Option<IdMap>) -> Option<IdMap> {

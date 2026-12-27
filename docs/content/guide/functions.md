@@ -78,8 +78,10 @@ keys.
 Convex normally builds a new JavaScript context for each call of a function, and evaluates the
 function's module and all it imports in it. A replicated module imports the Embedded runtime, so
 calling one of its functions directly on the deployment, from a plain Convex client, an HTTP action
-or the scheduler, pays for that evaluation each time. Export this constant from each replicated
-module and Convex keeps the context for the module's next call:
+or the scheduler, would pay for that evaluation each time. The bundler therefore adds this export
+to each replicated module and to `convex/embedded.ts`, and Convex keeps the context for the
+module's next call. A module that already declares `experimental_reuseContext` is left as it is, so
+`false` turns it off for that module:
 
 <!-- sample: demos/notes/convex/pages.ts -->
 
@@ -105,6 +107,8 @@ An Embedded device's own pushes and page reads take the same time with or withou
 module through its generated transport, which always keeps its context. So a value stored outside a
 function carries over between pushes in every replicated module, and the rule below holds for each
 one, with the export or without it.
+
+Actions get a new context each time.
 
 **Convex calls this setting experimental, and in any replicated module a value stored outside a
 function can carry over into the next request, including another person's.** This module would hand

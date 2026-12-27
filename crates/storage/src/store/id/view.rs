@@ -66,11 +66,6 @@ impl Id<'_> {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    pub fn made(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.remote_made(table, id))
-    }
-
     /// docs/spec/queries/watches.yaml, Named
     pub fn foreign(&self, id: &str) -> Result<bool, StorageError> {
         let Some(minted) = value::Minted::decode(id) else {

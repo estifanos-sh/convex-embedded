@@ -48,6 +48,10 @@
     "dist/internal/local.d.mts",
     "dist/internal/local.mjs",
     "dist/internal/platform.mjs",
+    "dist/internal/pull.d.mts",
+    "dist/internal/pull.mjs",
+    "dist/internal/queried.d.mts",
+    "dist/internal/queried.mjs",
     "dist/internal/replicated.d.mts",
     "dist/internal/replicated.mjs",
     "dist/internal/settle.d.mts",
@@ -191,6 +195,14 @@
     "./internal/local": {
       "types": "./dist/internal/local.d.mts",
       "import": "./dist/internal/local.mjs"
+    },
+    "./internal/pull": {
+      "types": "./dist/internal/pull.d.mts",
+      "import": "./dist/internal/pull.mjs"
+    },
+    "./internal/queried": {
+      "types": "./dist/internal/queried.d.mts",
+      "import": "./dist/internal/queried.mjs"
     },
     "./internal/replicated": {
       "types": "./dist/internal/replicated.d.mts",

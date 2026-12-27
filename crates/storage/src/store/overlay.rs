@@ -1,19 +1,18 @@
 //! docs/spec/sync/peers.yaml, Overlaid, Ranked, Departed
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use value::{Object, Value};
 
-use super::fields::Stored;
-use super::origin::Projection;
+use super::origin::RoomRow;
 use super::{
     CommitOptions, CommitSource, DeleteIn, DocWrite, Rendered, RowKey, StorageError, Txn,
     WriteBatch,
 };
 use crate::keyspace::counts::Count;
-use crate::push::Image;
-use crate::room::{Shown, Unswitched, Whose, Wrote};
+use crate::keyspace::writes::Copy;
+use crate::room::{Shown, Unswitched, Whose};
 use crate::types::{BoundIds, Locus, MergeFieldKind, Residue, Rowed};
 
 const CREATED: &str = "_creationTime";
@@ -46,7 +45,6 @@ impl Txn<'_> {
             rendered.placed.extend(shown.placed);
             rendered.left.extend(shown.left);
             rendered.unlanded.extend(shown.unlanded);
-            rendered.unprinted.extend(shown.unprinted);
             if shown.moved {
                 rendered.moved = true;
                 moved.push((row.table.clone(), row.id.clone()));
@@ -77,20 +75,18 @@ impl Txn<'_> {
         named: Option<&[(String, String)]>,
     ) -> Result<(Vec<(String, String)>, Rendered), StorageError> {
         let mut moved = Vec::new();
-        let mut rendered = Rendered::default();
+        let rendered = Rendered::default();
         if !self.rooms_rowed()? {
             return Ok((moved, rendered));
         }
-        let mut under = self.room_under(named)?;
+        let under = self.room_under(named)?;
         if under.is_empty() {
             return Ok((moved, rendered));
         }
-        self.room_queued(&mut under)?;
         let mut written = Vec::new();
-        for ((table, id), queued) in &under {
+        for (table, id) in &under {
             let row = (table.as_str(), id.as_str());
-            if self.room_lifted(row, queued, &mut written)? {
-                self.remote_row_unprint(table, id, &mut rendered.unprinted)?;
+            if self.room_lifted(row, &mut written)? {
                 moved.push((table.clone(), id.clone()));
             }
         }
@@ -102,7 +98,7 @@ impl Txn<'_> {
     fn room_under(
         &self,
         named: Option<&[(String, String)]>,
-    ) -> Result<BTreeMap<(String, String), Queued>, StorageError> {
+    ) -> Result<BTreeSet<(String, String)>, StorageError> {
         let held;
         let rows = if let Some(rows) = named {
             rows
@@ -113,7 +109,7 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.room_rowed_rows(&identity))?;
             &held
         };
-        let mut under = BTreeMap::new();
+        let mut under = BTreeSet::new();
         for (table, row) in rows {
             if self.store().replicated_def(table).is_err() {
                 continue;
@@ -129,74 +125,23 @@ impl Txn<'_> {
                 self.origin_standing(table, &id)?.rowed,
                 Some(Rowed::Shown(_) | Rowed::Deleted(_))
             ) {
-                under.insert((table.clone(), id), Queued::default());
+                under.insert((table.clone(), id));
             }
         }
         Ok(under)
-    }
-
-    /// docs/spec/sync/peers.yaml, Unseated; docs/spec/storage/outbox.md, Rejected
-    fn room_queued(
-        &self,
-        under: &mut BTreeMap<(String, String), Queued>,
-    ) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        let queued = self.driver.keys(&mut |keys| {
-            keys.remote_queued(&identity, std::ops::Bound::Unbounded, usize::MAX)
-        })?;
-        drop(identity);
-        for (_, mutation_id) in queued {
-            let Some(record) = self.queued_record(&mutation_id)? else {
-                continue;
-            };
-            let mut written = self.queued_written(&mutation_id)?.unwrap_or_default();
-            if !written.0.is_empty() && self.queued_replayed(&mutation_id)?.is_some() {
-                written = self.replayed_written(written)?;
-            }
-            for (image, wrote) in self.queued_pushed(&mutation_id, &record)?.wrote(&written) {
-                let (table, row) = image.row();
-                if let Some(queued) = under.get_mut(&(table.to_owned(), row.to_owned())) {
-                    queued.then(image, wrote);
-                }
-            }
-        }
-        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Unseated
     fn room_lifted(
         &self,
         (table, id): (&str, &str),
-        queued: &Queued,
         written: &mut Vec<RowKey>,
     ) -> Result<bool, StorageError> {
-        let projection = self.origin_projection(table, id)?;
-        if matches!(queued, Queued::Patched(cells) if !cells.is_empty())
-            && projection
-                .as_ref()
-                .is_none_or(|projection| projection.head.is_none())
-            && self.remote_doc_read(table, id)?.is_none()
-        {
-            return Ok(false);
-        }
-        let own = match queued {
-            Queued::Patched(_) => Shown::Landed,
-            Queued::Inserted(image) => Shown::Value(Some(Value::Object(image.clone()))),
-            Queued::Deleted => Shown::Deleted,
-        };
-        let cells: Vec<(&str, Shown)> = match queued {
-            Queued::Patched(cells) => cells
-                .iter()
-                .map(|(field, value)| (field.as_str(), Shown::Value(value.clone())))
-                .collect(),
-            Queued::Inserted(_) | Queued::Deleted => Vec::new(),
-        };
-        let plain: Vec<(&str, &Shown)> =
-            cells.iter().map(|(field, shown)| (*field, shown)).collect();
+        let projection = self.origin_row(table, id)?;
         let landing = self.room_row(
             (table, id),
-            &own,
-            &plain,
+            &Shown::Landed,
+            &[],
             (None, projection.as_ref()),
             written,
         )?;
@@ -218,9 +163,11 @@ impl Txn<'_> {
             };
             let id = filing.id().to_owned();
             let switched = self.origin_standing(table, &id)?.switched;
-            let image = match self.doc_image(table, &id)? {
-                Some(image) => Some(image),
-                None => self.origin_accepted_row(table, &id)?,
+            let image = if let Some(image) = self.doc_image(table, &id)? {
+                Some(image)
+            } else {
+                let writes = self.writes();
+                writes.advanced(writes.doc(table, &id)?)?.map(Value::Object)
             };
             states.push(Some(crate::room::RowState {
                 id,
@@ -256,11 +203,11 @@ impl Txn<'_> {
                 Shown::Value(_) | Shown::Deleted | Shown::Withheld => true,
             });
         let projection = if layered || self.rooms_rowed()? {
-            self.origin_projection(table, id)?
+            self.origin_row(table, id)?
         } else {
             None
         };
-        let landing = if self.room_draws((table, id), (own, layered), projection.as_ref())? {
+        let landing = if layered || rowed(projection.as_ref()) {
             self.room_row(
                 (table, id),
                 own,
@@ -292,16 +239,6 @@ impl Txn<'_> {
             moved,
             ..Rendered::default()
         };
-        // docs/spec/sync/pages.yaml, Rewritten
-        let placed = cells
-            .iter()
-            .any(|(_, shown)| matches!(shown, Shown::Held { placed, .. } if !placed.is_empty()));
-        let switched = projection
-            .as_ref()
-            .is_some_and(|projection| projection.standing.switched);
-        if (layered || placed) && !switched {
-            self.remote_row_unprint(table, id, &mut rendered.unprinted)?;
-        }
         if !present {
             return Ok(rendered);
         }
@@ -329,40 +266,12 @@ impl Txn<'_> {
         Ok(rendered)
     }
 
-    /// docs/spec/sync/peers.yaml, Overlaid; docs/spec/sync/pages.yaml, Applied, Dropped
-    fn room_draws(
-        &self,
-        (table, id): (&str, &str),
-        (own, layered): (&Shown, bool),
-        projection: Option<&Projection>,
-    ) -> Result<bool, StorageError> {
-        if !layered && !rowed(projection) {
-            return Ok(false);
-        }
-        let (
-            Shown::Landed,
-            Some(Projection {
-                head: Some(head),
-                row: None,
-                applied: None,
-                ..
-            }),
-        ) = (own, projection)
-        else {
-            return Ok(true);
-        };
-        Ok(self
-            .remote_settled_at(table, &head.server_document_id)?
-            .is_none()
-            || !self.doc_has(table, id)?)
-    }
-
     /// docs/spec/sync/peers.yaml, Overlaid; docs/spec/storage/layout.md, `RoomKeys`
     fn room_linked(
         &self,
         (room, render): (&str, &crate::room::Render),
         landing: &Lodged,
-        projection: Option<&Projection>,
+        projection: Option<&RoomRow>,
     ) -> Result<(), StorageError> {
         let (table, id) = (&*render.table, &*render.id);
         let layered = matches!(landing, Lodged::Rowed { rowed: true, .. });
@@ -385,7 +294,7 @@ impl Txn<'_> {
         (table, id): (&str, &str),
         own: &Shown,
         plain: &[(&str, &Shown)],
-        (layer, projection): (Option<Whose>, Option<&Projection>),
+        (layer, projection): (Option<Whose>, Option<&RoomRow>),
         written: &mut Vec<RowKey>,
     ) -> Result<Lodged, StorageError> {
         let runtime = self.store().runtime(table)?;
@@ -409,10 +318,9 @@ impl Txn<'_> {
             }),
             ..before
         };
-        let (landed, kept) = self.room_landed_copy(
+        let landed = self.room_landed_copy(
             (table, id),
             (layered, before.rowed.is_some() || image.is_some()),
-            (projection, standing),
             held.as_ref(),
         )?;
         let inserted = landed.is_none() && image.is_some();
@@ -448,7 +356,9 @@ impl Txn<'_> {
                 // docs/spec/sync/peers.yaml, Overlaid
                 if held.is_none() && !inserted {
                     let mut row = value::Shared::from(&Value::Object(fields));
-                    bound = self.fields_overlay(table, id, &mut row, (kept_ids, Stored::Maybe))?;
+                    let before = self.doc_before(table, id)?;
+                    bound =
+                        self.fields_overlay(table, id, &mut row, (kept_ids, before.as_ref()))?;
                     let Ok(Value::Object(overlaid)) = row.value() else {
                         return Err(StorageError::corrupt("an overlaid row", id.to_owned()));
                     };
@@ -468,13 +378,10 @@ impl Txn<'_> {
                 document_id: id.to_owned(),
             });
         }
-        if kept {
-            self.origin_standing_count(before, standing)?;
-        } else {
-            self.origin_standing_write((table, id), projection, standing)?;
-        }
-        if !layered && !self.row_has_pending_edit(table, id)? {
-            self.origin_base_forget(table, id)?;
+        self.origin_standing_write((table, id), projection, standing)?;
+        if !layered {
+            let writes = self.writes();
+            writes.forget(writes.doc(table, id)?)?;
         }
         Ok(Lodged::Rowed {
             present,
@@ -518,7 +425,7 @@ impl Txn<'_> {
             },
             (None, None) => return Ok(false),
         };
-        self.rows_write(&mut batch, CommitSource::Remote)?;
+        self.rows_write(&mut batch)?;
         Ok(true)
     }
 
@@ -527,51 +434,34 @@ impl Txn<'_> {
         &self,
         (table, id): (&str, &str),
         (layered, brought): (bool, bool),
-        (projection, standing): (Option<&Projection>, Residue),
         document: Option<&(Object, f64)>,
-    ) -> Result<(Landed, bool), StorageError> {
-        if let Some(row) = Self::origin_landed(projection) {
-            let landed = match row {
-                Value::Object(mut fields) => {
-                    fields.remove("_id");
-                    let created = match fields.remove(CREATED) {
-                        Some(Value::Float64(created)) => created,
-                        _ => document.map_or(0.0, |(_, at)| *at),
-                    };
-                    Some((fields, created))
+    ) -> Result<Landed, StorageError> {
+        let writes = self.writes();
+        let doc = writes.doc(table, id)?;
+        let row = match writes.copy(doc)? {
+            Some(Copy::Row { row, .. }) => row,
+            Some(Copy::Gone { .. } | Copy::Unmade) => return Ok(None),
+            None => {
+                if layered && let Some((fields, created)) = document {
+                    let mut row = fields.clone();
+                    row.insert(CREATED, Value::Float64(*created));
+                    writes.hold(doc, &row)?;
                 }
-                _ => None,
-            };
-            return Ok((landed, false));
-        }
-        let Some(head) = self.remote_doc_read(table, id)? else {
-            return Ok((if brought { None } else { document.cloned() }, false));
+                return Ok(if brought { None } else { document.cloned() });
+            }
         };
-        if layered && !self.row_has_pending_edit(table, id)? {
-            let none = crate::types::Units::new();
-            let units = projection.map_or(&none, |projection| &projection.units);
-            self.origin_landed_keep(table, id, &head, (standing, units))?;
-            return Ok((document.cloned(), true));
-        }
-        Ok((document.cloned(), false))
+        let mut fields = row;
+        fields.remove("_id");
+        let created = match fields.remove(CREATED) {
+            Some(Value::Float64(created)) => created,
+            _ => document.map_or(0.0, |(_, at)| *at),
+        };
+        Ok(Some((fields, created)))
     }
 
     /// docs/spec/sync/peers.yaml, Switched
     pub(super) fn room_rowed(&self, table: &str, id: &str) -> Result<bool, StorageError> {
         Ok(self.origin_standing(table, id)?.rowed.is_some())
-    }
-
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(super) fn room_shown_in(&self, tables: &[&str]) -> Result<bool, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            for table in tables {
-                if keys.room_shown_in(&identity, table)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
     }
 
     /// docs/spec/sync/peers.yaml, Scope; docs/spec/storage/ids.md, Bound
@@ -656,7 +546,7 @@ impl Txn<'_> {
         (holds, rooms): (bool, &[String]),
     ) -> Result<bool, StorageError> {
         let projection = if holds || self.rooms_rowed()? {
-            self.origin_projection(table, id)?
+            self.origin_row(table, id)?
         } else {
             None
         };
@@ -667,11 +557,8 @@ impl Txn<'_> {
             return Ok(false);
         }
         // docs/spec/sync/peers.yaml, Overlaid
-        if projection
-            .as_ref()
-            .is_none_or(|projection| projection.head.is_none())
-            && self.remote_doc_read(table, id)?.is_none()
-        {
+        let writes = self.writes();
+        if writes.answered(writes.doc(table, id)?)?.is_none() {
             return Ok(false);
         }
         self.origin_standing_write(
@@ -706,7 +593,7 @@ impl Txn<'_> {
             .collect();
         let rows: Vec<(&str, &str)> = rows.into_iter().collect();
         let mut switched = Vec::new();
-        self.origin_projections(&rows, &mut |at, projection| {
+        self.origin_rows(&rows, &mut |at, projection| {
             if projection.standing.switched {
                 switched.push((at, projection));
             }
@@ -726,47 +613,6 @@ impl Txn<'_> {
             )?;
         }
         Ok(unswitched)
-    }
-}
-
-/// docs/spec/sync/peers.yaml, Unseated
-enum Queued {
-    Patched(BTreeMap<String, Option<Value>>),
-    Inserted(Object),
-    Deleted,
-}
-
-impl Default for Queued {
-    fn default() -> Self {
-        Self::Patched(BTreeMap::new())
-    }
-}
-
-impl Queued {
-    fn then(&mut self, image: &Image, wrote: Wrote<'_>) {
-        match wrote {
-            Wrote::Deleted => *self = Self::Deleted,
-            Wrote::Inserted => *self = Self::Inserted(image.plain()),
-            Wrote::Patched { set, unset } => match self {
-                Self::Patched(cells) => {
-                    for (field, value) in set.iter() {
-                        cells.insert(field.to_owned(), Some(value.clone()));
-                    }
-                    for field in unset {
-                        cells.insert(field.clone(), None);
-                    }
-                }
-                Self::Inserted(row) => {
-                    for (field, value) in set.iter() {
-                        row.insert(field, value.clone());
-                    }
-                    for field in unset {
-                        row.remove(field);
-                    }
-                }
-                Self::Deleted => {}
-            },
-        }
     }
 }
 
@@ -848,7 +694,7 @@ fn added(held: Option<&Value>, sum: i64) -> Value {
 }
 
 /// docs/spec/sync/peers.yaml, Overlaid
-fn rowed(projection: Option<&Projection>) -> bool {
+fn rowed(projection: Option<&RoomRow>) -> bool {
     projection.is_some_and(|projection| projection.standing.rowed.is_some())
 }
 

@@ -16,5 +16,3 @@ const $transports = new Transports($app, "invites").register([
 ]);
 
 export const { create, get, list, members, remove } = $transports;
-
-export const embeddedRun = new Transports($app, "invites").runs();

@@ -12,6 +12,8 @@ const PAGE = 64;
 const url = new URLSearchParams(location.search).get("convex") ?? "";
 const token = `__convexAuthJWT_${url.replace(/[^a-zA-Z0-9]/g, "")}`;
 const list = makeFunctionReference<"query">("plain:list");
+const edits = makeFunctionReference<"query">("plain:edits");
+const children = makeFunctionReference<"query">("plain:children");
 type Row = { _id: string; text: string; updatedAt: number };
 
 function More(props: { status: string; onMore: () => void }): ReactElement | null {
@@ -34,6 +36,8 @@ function More(props: { status: string; onMore: () => void }): ReactElement | nul
 
 function Space(props: { space: string }): ReactElement {
   const pages = usePaginatedQuery(list, { space: props.space }, { initialNumItems: PAGE });
+  usePaginatedQuery(edits, { space: props.space }, { initialNumItems: PAGE });
+  usePaginatedQuery(children, { space: props.space, parent: null }, { initialNumItems: PAGE });
   const rows = pages.results as Row[];
   return h(
     "div",

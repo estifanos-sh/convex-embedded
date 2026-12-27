@@ -10,5 +10,3 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "lates").register(["held", "one", "seed", "set"]);
 
 export const { held, one, seed, set } = $transports;
-
-export const embeddedRun = new Transports($app, "lates").runs();

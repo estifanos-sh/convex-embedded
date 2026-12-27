@@ -17,7 +17,7 @@ fn main() -> ExitCode {
     match args.split_first() {
         Some((measure, rest)) if measure == "merge" => merge::run(rest),
         _ => {
-            eprintln!("usage: bench-merge merge chunk ... | fold ...");
+            eprintln!("usage: bench-merge merge chunk ...");
             ExitCode::FAILURE
         }
     }

@@ -9,7 +9,6 @@ import {
 import { v } from "convex/values";
 
 import type { Framed } from "../component/chunked/patched";
-import type { Version } from "../component/chunked/version";
 import { DocumentSize } from "../lib/size";
 import { EMBEDDED, Embedded } from "../schema/embedded";
 import type { Hold, Slice } from "../../../../docs/spec/fields/log.yaml";
@@ -18,8 +17,6 @@ import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
 
 type Query = GenericQueryCtx<GenericDataModel>;
-
-const ENTRY: Version = { counter: 0, nonce: "0".repeat(16) };
 
 export class Folds {
   /** {@link Stale}, {@link Started} */
@@ -65,8 +62,7 @@ export class Folds {
     const entries: Record<string, unknown> = { ...embedded.versions };
     const stored = new Map<string, number>();
     for (const name of names) {
-      const value: unknown = row[name];
-      stored.set(name, value === undefined ? 0 : Folds.#size(name) + DocumentSize.value(value));
+      stored.set(name, DocumentSize.entry(name, row[name]));
       delete framed[name];
       delete entries[name];
     }
@@ -74,21 +70,5 @@ export class Folds {
     const versioned = DocumentSize.value({ ...framed, [EMBEDDED]: { versions: {}, ...kept } });
     const base = embedded.shown === undefined ? DocumentSize.value(framed) : versioned;
     return { base, versions: versioned - base, stored };
-  }
-
-  static #size(this: void, name: string): number {
-    const size = new DocumentSize();
-    size.key(name);
-    return size.bytes;
-  }
-
-  static rest(this: void, row: GenericDocument | null, name: string): number {
-    if (row === null) return 0;
-    const embedded = Embedded.decode(row);
-    return DocumentSize.value({
-      ...row,
-      [name]: "",
-      [EMBEDDED]: embedded.with({ ...embedded.versions, [name]: ENTRY }).value ?? {},
-    });
   }
 }

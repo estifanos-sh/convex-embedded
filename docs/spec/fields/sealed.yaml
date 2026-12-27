@@ -274,7 +274,7 @@ Audience:
     field one member must not read is kept in another room or in a table that names no audience; an
     invite's token, linking the row that holds it to its invite, is kept sealed or in such a table
     (sync/keys.yaml, Invited). Online, what a member's query returns is still
-    the deployment's answer (fields/disclosure.yaml, Capability). An audience decides five things
+    the deployment's answer (principles.yaml, Authorization). An audience decides five things
     alone: who is admitted (sync/keys.yaml, Added, Invited), which devices link as its room
     (sync/peers.yaml, Room), what crosses between them, its rows whole (sync/peers.yaml,
     Projected), the keyring its sealed fields seal under, and the domain a room write ranks in

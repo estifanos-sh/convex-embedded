@@ -112,5 +112,3 @@ export const {
   wide,
   write,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "nests").runs();

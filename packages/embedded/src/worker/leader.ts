@@ -3,7 +3,7 @@ import { EmbeddedError, EmbeddedInvariantError, IndeterminateMutationError } fro
 import type { Span } from "../client/trace";
 import { ensureSameRuntimeIdentity } from "./identity";
 import type { AuthSource } from "../storage/types";
-import type { Carried, Fate } from "../storage/call";
+import type { Carried, Fate, Sourced } from "../storage/call";
 import {
   deserializeError,
   serializeError,
@@ -310,7 +310,7 @@ export class Leader {
         case "install":
           return this.runtime.store.identity.set(
             this.provider(runner),
-            request.source ? this.source(runner) : undefined,
+            request.source === "none" ? undefined : this.source(runner, request.source),
             request.fresh,
           );
         case "watch.open":
@@ -357,8 +357,9 @@ export class Leader {
   }
 
   /** {@link Signed} */
-  private source(runner: RunnerState): AuthSource {
+  private source(runner: RunnerState, sourced: Exclude<Sourced, "none">): AuthSource {
     return {
+      sourced: () => sourced,
       token: (forceRefreshToken) =>
         new Promise<string | null>((resolve, reject) => {
           if (runner.attach.gone.signal.aborted) return reject(left());

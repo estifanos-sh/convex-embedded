@@ -9,13 +9,11 @@ import type {
   GenericQueryCtx,
 } from "convex/server";
 
-import { Seal } from "../lib/seal";
 import type { EmbeddedComponent } from "./define";
 import { referencePath } from "./hosted";
 import { Principal } from "./principal";
 import { GET_SESSION, Session } from "./session";
 import type { Abreast, Caller, Sealed } from "../../../../docs/spec/sync/pages.yaml";
-import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
 type Keys = EmbeddedComponent["rows"]["page"];
 type Texts = EmbeddedComponent["chunks"]["abreast"];
@@ -24,7 +22,6 @@ type Texts = EmbeddedComponent["chunks"]["abreast"];
 export class Bounds {
   readonly #users = new Map<string, string | undefined>();
   #sessioned = false;
-  #caps: Promise<Seal> | undefined;
   #ring: Promise<FunctionReturnType<Keys>> | undefined;
   #observed = false;
 
@@ -101,11 +98,5 @@ export class Bounds {
     const crossed = this.ctx.runQuery(texts, asked);
     this.#ring ??= crossed;
     return (await crossed).texts;
-  }
-
-  /** {@link Capability} */
-  async caps(): Promise<Seal> {
-    this.#caps ??= this.ring().then(({ caps }) => new Seal(new Uint8Array(caps)));
-    return await this.#caps;
   }
 }

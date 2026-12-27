@@ -307,6 +307,8 @@ export default defineSchema({
     adopted: v.optional(v.number()),
     /** docs/spec/fields/merge.yaml, Floor; docs/spec/fields/log.yaml, Keeps */
     folds: v.optional(v.bytes()),
+    /** docs/spec/fields/hosted.yaml, Counter */
+    hosted: v.optional(v.object({ counter: v.number(), index: v.number() })),
     /** docs/spec/sync/peers.yaml, Indexed */
     last: v.optional(
       v.object({
@@ -314,6 +316,8 @@ export default defineSchema({
         index: v.number(),
         folded: v.number(),
         name: v.optional(v.id("chunkNames")),
+        /** docs/spec/fields/merge.yaml, Turn */
+        corrected: v.optional(v.number()),
       }),
     ),
     /** docs/spec/fields/merge.yaml, Floor */
@@ -324,7 +328,6 @@ export default defineSchema({
         collected: v.optional(v.number()),
       }),
     ),
-    /** docs/spec/fields/feeds.yaml, Renewed */
     at: v.optional(v.commitTs()),
   })
     .index("by_field", ["field"])
@@ -353,11 +356,12 @@ export default defineSchema({
     index: v.number(),
     /** docs/spec/sync/peers.yaml, Placed */
     folded: v.optional(v.number()),
+    /** docs/spec/fields/merge.yaml, Turn */
+    corrected: v.optional(v.number()),
   })
     .index("by_writer", ["field", "writer"])
     .index("by_index", ["field", "index"])
     .index("by_row", ["writer", "rowId", "field"]),
-  chunkHosted: defineTable({ field: v.string(), counter: v.number() }).index("by_field", ["field"]),
   /** {@link Members} */
   directory: defineTable({
     key: v.string(),

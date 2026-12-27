@@ -202,31 +202,29 @@ client's direct call) writes each field as a row of the field's hosted writer at
 mutation's own transaction, so every later mutation reads its write, and every query once its settle
 folds it.
 
-## Disclosure, capabilities and retention
+## Disclosure and retention
 
-A query discloses exactly what its handler returns. A page returning a row whole discloses, for
-each collaborative field of it, a capability: the deployment's keyed seal of the caller's identity,
-the field and the page run's snapshot. A field's feed and snapshot answer only a caller showing a
-capability minted for it, and answer only rows at or below that snapshot, so losing access stops
-what a device can read at the last page it was given. A row the run read and did not return whole is
-withheld: nothing of it goes down, not even its table or id, and the answer carries only a digest
-of the set of such rows. An optional field no write has
-started is absent, as Convex holds an optional field no write set: no page discloses it, and every
-read, online or offline, answers the row without it. A query whose result withheld rows runs on the device, its
-own writes included, while the rows its own run read and did not return have the same digest, and
-otherwise shows the deployment's answer, online and offline. A write of the device's
-that turns a query to rows it did not read before, such as the pages of another space, does not
-show there until the deployment answers: the device cannot tell which rows it lacks, so the query
-keeps the answer it last showed while a write in it waits, and otherwise shows the deployment's.
-Under a page or space made on the device nothing is missing, so what is written there shows at once.
-Two cases differ from Convex. Where one write in a kept answer is refused, its caller hears at once,
-but what it showed leaves the screen only with the other writes in that answer. Where the push of a
-page made here ran and its reply was lost, a count under that page leaves out what other clients
-wrote there until the reply comes. A query that read by id a row the device does not hold,
-or a field it holds only as a manifest, loads while connected and is refused `EMBEDDED_UNHELD` offline. A mutation writing a row
+A query discloses exactly what its handler returns. Access is the application's code, as in plain
+Convex: a mutation that takes a row's field as an argument may be handed the field's current value,
+whatever row it names, so its handler checks that the caller may write it, and, where it also returns, logs, schedules or copies that argument, that the caller may read it. A row the run read and
+did not return whole is withheld: nothing of it goes down, not even its table or id, and the answer
+carries only a digest of the set of such rows. An optional field no write has started is absent, as
+Convex holds an optional field no write set: no page discloses it, and every read, online or
+offline, answers the row without it. A query whose result withheld rows runs on the device, its own
+writes included, while the rows its own run read and did not return have the same digest, and
+otherwise shows the deployment's answer, online and offline. A write of the device's that turns a
+query to rows it did not read before, such as the pages of another space, does not show there until
+the deployment answers: the device cannot tell which rows it lacks, so the query keeps the answer it
+last showed while a write in it waits, and otherwise shows the deployment's. Under a page or space
+made on the device nothing is missing, so what is written there shows at once. Two cases differ from
+Convex. Where one write in a kept answer is refused, its caller hears at once, but what it showed
+leaves the screen only with the other writes in that answer. Where the push of a page made here ran
+and its reply was lost, a count under that page leaves out what other clients wrote there until the
+reply comes. A query that read by id a row the device does not hold, or a field it holds only as a
+manifest, loads while connected and is refused `EMBEDDED_UNHELD` offline. A mutation writing a row
 the device does not hold commits nothing on the device: the deployment runs it, once it is reached
-where the device is offline. One reading a field not yet landed commits nothing
-and runs again once it lands while connected; offline it waits for the deployment the same way.
+where the device is offline. One reading a field not yet landed commits nothing and runs again once
+it lands while connected; offline it waits for the deployment the same way.
 
 The deployment keeps a field's log above its floor, the frontier every writer's latest row covers.
 A deleted character, item or node below the floor is dead: its text goes, and its position stays so
@@ -332,10 +330,6 @@ feed page whose ids do not hold writes nothing and installs a snapshot of the fi
   gives. There are no aliases.
 - A record names every field it writes; a feed or snapshot answers one field, and the device applies
   a row only to the field whose feed delivered it.
-- An `open` naming a field under no capability, or another caller's or field's, is refused
-  `capabilityMissing` or `capabilityForeign`: each `EMBEDDED_INVALID_ARGUMENT` carrying its code as
-  `refusal` (`CapabilityCode`), and none lands anything. The device drops that capability until a
-  page discloses the field under another, and stays online.
 - A list item's or tree node's `_id` is opaque: an application reads it and writes it back, never
   builds it. An `_id` a write names that the field does not hold is `EMBEDDED_INVALID_ARGUMENT`.
 - An id inside a collaborative value is written into the record as the row's lineage id; each side
@@ -503,9 +497,7 @@ as the handler threw it. [Errors](../reference/errors.md) lists every code.
 
 A write past a bound, on the device or the deployment, is `EMBEDDED_INADMISSIBLE` with a `refusal`
 from the one vocabulary both sides share (`AdmissionCode`, `limitExceeded`): `data.refusal` names
-the same bound for the same write on either side. A capability
-refusal is `EMBEDDED_INVALID_ARGUMENT` with its `refusal` from `CapabilityCode`
-(`capabilityMissing`, `capabilityForeign`). The authoring limits and the refusal each one answers
+the same bound for the same write on either side. The authoring limits and the refusal each one answers
 are listed under [Collaborative fields](./collaborative-fields.md#limits).
 
 A failure of the replication driver's own, or an answer of the deployment's the device cannot take,

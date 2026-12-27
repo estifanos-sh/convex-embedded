@@ -74,8 +74,12 @@ Opaque:
   rule: >-
     An `_id` is opaque: read and written back, never built or parsed; one the base lacks, or one
     written twice in a write, is `EMBEDDED_INVALID_ARGUMENT`, and every new `_id` is assigned at
-    commit, carried by the next read.
-  from: [fields/ids.Expected, principles.Typed]
+    commit, carried by the next read. A new item of a pushed handler's write takes the `_id` the
+    record's ops gave a new item, one alike first, then in the order each holds them, as inserted
+    rows are matched by ordinal, so a write queued behind it reaches it. An item the row holds
+    without an `_id` is written back without one, and a write naming none over it is that item,
+    matched the same way, so a record keyed on its `_id` still reaches it.
+  from: [fields/ids.Expected, principles.Typed, principles.NoLoss]
 
 Composed:
   rule: >-

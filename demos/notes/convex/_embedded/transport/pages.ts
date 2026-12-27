@@ -56,5 +56,3 @@ export const {
   update,
   visit,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "pages").runs();

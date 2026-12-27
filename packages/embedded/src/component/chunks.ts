@@ -1,34 +1,25 @@
 import { type Infer, v } from "convex/values";
 
-import { EmbeddedInadmissibleError, hostedError } from "../lib/error";
+import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { stateRefused } from "../contract/wire";
 import { Contract } from "./contract";
 import { Secret } from "./sequenced/secret";
 import { Reserved } from "./reserved";
-import type { Usage } from "../lib/limit";
-import { mutation, type MutationCtx, query, type QueryCtx } from "./server";
+import { query, type QueryCtx } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
-import { Folder } from "./chunked/fold";
-import { Host } from "./chunked/hosted";
 import { ConvexReads } from "./chunked/reads";
-import { ConvexStore, stored } from "./chunked/store";
+import { stored } from "./chunked/store";
 import type { Dictionary } from "./chunked/dictionary";
 import { ensureKind, kindValidator } from "./chunked/kind";
-import { framedValidator, Patched } from "./chunked/patched";
 import { versionValidator } from "./chunked/version";
 import { startedValidator } from "../server/batch";
-import { fieldedValidator, type Held, heldValidator } from "./chunked/holder";
 import { Ancestry } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
 import { Meter } from "./meter";
-import { handlesValidator } from "./handles";
-import { Stamp } from "./stamp";
 import { memberValidator, nextValidator, statusAnswerValidator } from "./status";
-import type { Hold, Hosted as HostedLaw } from "../../../../docs/spec/fields/log.yaml";
 import type { Indexed, Moved, Status } from "../../../../docs/spec/sync/peers.yaml";
-import type { Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Abreast, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
@@ -82,128 +73,6 @@ const shipped = (
   ...(answer.raw === undefined ? {} : { raw: answer.raw }),
 });
 
-export type HostedField =
-  | "unchanged"
-  | {
-      folded: Held;
-      row: { writer: string; index: number; records: ArrayBuffer };
-      outweighed?: true;
-    };
-
-/** {@link Hold} */
-export const hostingFieldValidator = () =>
-  v.object({
-    ...fieldedValidator(),
-    written: v.any(),
-    framed: framedValidator(),
-  });
-
-/** docs/spec/runtime/limits/transactions.yaml, Ranged */
-export const owedValidator = () =>
-  v.object({ bytesWritten: v.optional(v.number()), documentsWritten: v.optional(v.number()) });
-
-export const hostedFieldValidator = () =>
-  v.union(
-    v.literal("unchanged"),
-    v.object({
-      folded: heldValidator(v.optional(v.any())),
-      row: v.object({ writer: v.string(), index: v.number(), records: v.bytes() }),
-      /** docs/spec/fields/merge.yaml, Floor */
-      outweighed: v.optional(v.literal(true)),
-    }),
-  );
-
-/** {@link Hold}; {@link HostedLaw} */
-export const hostedFields = async (
-  ctx: MutationCtx,
-  fields: readonly Infer<ReturnType<typeof hostingFieldValidator>>[],
-  owing?: Infer<ReturnType<typeof owedValidator>>,
-): Promise<HostedField[]> => {
-  if (fields.length === 0) return [];
-  const out: HostedField[] = [];
-  const patched = new Patched();
-  const folders: Folder[] = [];
-  let owed: Partial<Usage> = owing ?? {};
-  const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
-  for (const { rest, framed, ...args } of fields) {
-    const hosted = { ...args, kind: ensureKind(args.kind) };
-    const read = await store.head(args.field);
-    const written = await new Host(store).write(hosted, read);
-    const patch = {
-      name: args.name,
-      kind: hosted.kind,
-      value: args.value,
-      entry: args.entry,
-      framed,
-    };
-    if (typeof written === "string") {
-      owed = Meter.plus(owed, patched.add({ ...patch, restored: false }, { kind: "idle" }));
-      out.push(written);
-      continue;
-    }
-    const { field, table, rowId, name, value, entry } = args;
-    const folding = new Folder(store);
-    folders.push(folding);
-    const folded = await folding.fold(
-      {
-        field,
-        table,
-        rowId,
-        name,
-        kind: hosted.kind,
-        value,
-        rest,
-        ...(entry === undefined ? {} : { entry }),
-        own: [written],
-      },
-      read,
-    );
-    const index = folding.named(written.writer);
-    if (index === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "a hosted run's row its field's fold did not take");
-    const restored = folded.kind === "folded" && folded.entered && !folded.shown;
-    owed = Meter.plus(owed, patched.add({ ...patch, restored }, folded));
-    out.push({
-      folded:
-        folded.kind === "folded" && folded.shown && folding.unmoved()
-          ? Folder.kept(folded)
-          : folded,
-      row: { writer: written.writer, index, records: written.records },
-      ...(owing === undefined && folding.outweighed ? { outweighed: true as const } : {}),
-    });
-  }
-  if (owing === undefined) await Folder.leave(folders);
-  else await Folder.close(folders, owed);
-  return out;
-};
-
-/** {@link Hold}; {@link HostedLaw}; {@link HostedReset}; docs/spec/sync/reset.md, Minted */
-export const hosted = mutation({
-  get args() {
-    return {
-      fields: v.array(hostingFieldValidator()),
-      handles: v.optional(handlesValidator()),
-    };
-  },
-  get returns() {
-    return v.union(
-      v.literal("reset"),
-      v.object({ reminting: v.number() }),
-      v.array(hostedFieldValidator()),
-    );
-  },
-  handler: async (
-    ctx,
-    { fields, handles },
-  ): Promise<"reset" | { reminting: number } | HostedField[]> => {
-    if (!(await Stamp.stands(ctx, handles))) {
-      const reminting = await Stamp.reminting(ctx.db);
-      return reminting === undefined ? "reset" : { reminting: reminting.index ?? 0 };
-    }
-    return await hostedFields(ctx, fields);
-  },
-});
-
 const abreastValidator = () =>
   v.union(
     v.object({ kind: v.literal("unstarted") }),
@@ -237,7 +106,7 @@ export const abreast = query({
     };
   },
   get returns() {
-    return v.object({ caps: v.bytes(), texts: v.array(abreastValidator()) });
+    return v.object({ mac: v.bytes(), texts: v.array(abreastValidator()) });
   },
   handler: async (ctx, { writer, members, texts }) => {
     const contract = await Contract.open(ctx.db);

@@ -12,12 +12,11 @@ field's maps, so the maps deleted before are never read again.
 
 Whether the maps outweigh the field's stored bytes (`weight`) is decided from the control alone, on
 every fold. A fold whose maps outweigh the field, and whose field has no logged row waiting
-unfolded (`waiting`, the guard `store.oldest` reads), walks them from the least incarnation with
-room `room`, the documents the transaction has left past its step's reserve after that guard
-(`docs/spec/runtime/limits/transactions.yaml, Ranged`). It deletes a map unless the maps no longer
-outweigh the field or the map is one its own fold wrote (`cut`), and spends its last read on the map
-past the last it deleted, so the least incarnation it writes is exact; a fold out of room leaves
-the rest outweighing the field for the folds after it.
+unfolded (`waiting`, the guard `store.oldest` reads), walks them from the least incarnation and
+deletes at most one map more than it wrote: the cut runs at the room `bound` gives, those
+deletions and one read. It deletes a map unless the maps no longer outweigh the field or the map is
+one its own fold wrote (`cut`), and spends its last read on the map past the last it deleted, so the
+least incarnation it writes is exact. The theorems below hold for every room, `bound`'s among them.
 
 The theorems: a fold reads at most the maps it deletes and one more, and never past its room
 (`fold_reads`); the control's running total is the kept maps' total (`fold_held`); the kept maps
@@ -26,7 +25,8 @@ never deletes a map it wrote (`fold_keeps_written`); every map deleted was writt
 control's `collected`, which never falls (`fold_collected`); a fold while a row waits deletes none
 (`fold_waiting`); and a fold that deletes fewer than its room allows stops because the maps no
 longer outweigh the field, because the next is its own, or because none is left (`fold_stops`).
-At a fixed weight, folds that write no map drain the excess with no job of their own: they delete
+A fold at `bound` deletes and reads a count its own maps give (`bounded_cost`). At a fixed weight,
+folds that write no map drain the excess with no job of their own (`bounded_drains`): they delete
 what one cut of the rooms they could spend deletes (`drain_same`), so once those rooms add up to
 the maps an unbounded cut deletes (`need`, at most the maps kept: `need_le`), the maps no longer
 outweigh the field (`drain`). A weight that falls between folds can leave maps outweighing it
@@ -458,5 +458,42 @@ theorem drain (f : Field) (weight c : Nat) (steps : List Step)
   · exact cut_whole c weight _ f.held f.collected f.maps cover held fresh
   · rw [cut_ge c weight _ f.maps.length f.held f.collected f.maps (by omega) enough]
     exact cut_whole c weight _ f.held f.collected f.maps (Nat.le_refl _) held fresh
+
+/-- The room of a fold that deletes at most one map more than it wrote, whatever its transaction
+has left: those deletions and the read of the map past them. -/
+def bound (wrote : List Map) : Nat := wrote.length + 2
+
+theorem bounded_cost (f : Field) (c w : Nat) (waiting : Bool) (wrote merged : List Map) :
+    (fold f c w (bound wrote) waiting wrote merged).2.deleted ≤ wrote.length + 1 ∧
+      (fold f c w (bound wrote) waiting wrote merged).2.reads ≤ wrote.length + 2 := by
+  refine ⟨?_, (fold_reads f c w (bound wrote) waiting wrote merged).2⟩
+  unfold fold bound
+  simp only
+  split
+  · simp
+  · exact cut_le _ _ _ _ _ _
+
+/-- A backlog shrinks with every fold that writes no map: as many such folds, no row waiting, as an
+unbounded cut deletes maps leave them not outweighing the field. -/
+theorem bounded_drains (f : Field) (weight c : Nat) (counters : List Nat)
+    (held : f.held = total f.maps) (fresh : ∀ m ∈ f.maps, m.version ≠ c)
+    (fresh' : ∀ n ∈ counters, ∀ m ∈ f.maps, m.version ≠ n)
+    (enough : need c weight f ≤ counters.length) :
+    (drained f weight (counters.map fun n => ⟨n, bound [], false⟩)).held ≤ weight := by
+  refine drain f weight c _ held fresh ?_ ?_
+  · intro s hs m hm
+    obtain ⟨n, hn, rfl⟩ := List.mem_map.mp hs
+    exact fresh' n hn m hm
+  · have one : ∀ l : List Nat, ((l.map fun n => (⟨n, bound [], false⟩ : Step)).map eligible).sum =
+        l.length := by
+      intro l
+      induction l with
+      | nil => rfl
+      | cons n rest ih =>
+        simp only [List.map_cons, List.sum_cons, List.length_cons, ih]
+        simp [eligible, bound]
+        omega
+    rw [one]
+    exact enough
 
 end Embedded.Rekeyed

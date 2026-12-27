@@ -11,13 +11,6 @@ pub(crate) struct Stood {
     bytes: Option<Vec<u8>>,
 }
 
-/// docs/spec/storage/outbox.md, Base; docs/spec/storage/fields/cost.md, Replica
-#[derive(Clone, Copy)]
-pub(crate) enum Slot {
-    Origin,
-    Replica,
-}
-
 /// docs/spec/storage/lsm.yaml, Versioned
 #[derive(Debug, Default)]
 struct Held {
@@ -67,32 +60,24 @@ impl Held {
 /// docs/spec/storage/lsm.yaml, Versioned
 #[derive(Debug, Default)]
 pub(crate) struct Recorded {
-    slots: [Held; 2],
+    replica: Held,
 }
 
 /// docs/spec/storage/lsm.yaml, Transacted
-pub(crate) type Staged = [Option<Stood>; 2];
+pub(crate) type Staged = Option<Stood>;
 
 impl Recorded {
-    const fn slot(&mut self, slot: Slot) -> &mut Held {
-        &mut self.slots[slot as usize]
-    }
-
     /// docs/spec/storage/lsm.yaml, Transacted
     pub(crate) fn staged(&mut self, txn: &lsm::Transaction, version: Option<u64>) -> Staged {
-        self.slots.each_mut().map(|held| held.staged(txn, version))
+        self.replica.staged(txn, version)
     }
 
     pub(crate) fn commit(&mut self, version: Option<u64>, staged: Staged) {
-        for (held, record) in self.slots.iter_mut().zip(staged) {
-            held.committed = version.zip(record);
-        }
+        self.replica.committed = version.zip(staged);
     }
 
     pub(crate) fn rollback(&mut self) {
-        for held in &mut self.slots {
-            held.base = None;
-        }
+        self.replica.base = None;
     }
 }
 
@@ -100,7 +85,6 @@ impl Keys<'_> {
     /// docs/spec/storage/outbox.md, Base; docs/spec/storage/fields/cost.md, Replica
     pub(crate) fn recorded(
         &self,
-        slot: Slot,
         key: Key,
         visit: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
     ) -> Result<bool, StorageError> {
@@ -114,14 +98,14 @@ impl Keys<'_> {
         }
         let version = self.driver.commits()?;
         let recorded = self.driver.recorded();
-        if let Some(staged) = recorded.lock().slot(slot).held(version, key.as_bytes()) {
+        if let Some(staged) = recorded.lock().replica.held(version, key.as_bytes()) {
             return visited(&staged, visit);
         }
         let mut read = None;
         let spelled = key.as_bytes().to_vec();
         self.read_with(key, &mut |bytes| read = Some(bytes.to_vec()))?;
         let visited = read.as_deref().map(&mut *visit).transpose()?.is_some();
-        recorded.lock().slot(slot).base = Some(Stood {
+        recorded.lock().replica.base = Some(Stood {
             key: spelled,
             bytes: read,
         });

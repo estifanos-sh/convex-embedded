@@ -232,7 +232,6 @@ const render = (
     `pub const CURRENT_HOST_BRIDGE_CONTRACT_ID: &str =\n    ${host};\n` +
     `pub const CURRENT_STORAGE_BINDING_CONTRACT_ID: &str =\n    ${storage};\n` +
     `pub const WIRE_REASON_CHARS: usize = ${grouped(requests.reasonChars)};\n` +
-    `pub const WIRE_ENDPOINT_PULL: &str = ${JSON.stringify(endpoints.pull)};\n` +
     `pub const WIRE_ENDPOINT_PUSH: &str = ${JSON.stringify(endpoints.push)};\n` +
     `pub const WIRE_TRANSPORT_MODULE: &str = ${JSON.stringify(surface.transport)};\n` +
     `pub const WIRE_TRANSPORT_RUN: &str = ${JSON.stringify(surface.run)};\n` +
@@ -561,32 +560,5 @@ export class Contract {
         );
       }
     }
-    const row = join(import.meta.dirname, "row.json");
-    const named = device("rows", row);
-    const deployment = execFileSync(
-      "node",
-      [join(import.meta.dirname, "fixtures.ts"), join(root, "packages/embedded"), row],
-      { cwd: root, encoding: "utf8" },
-    );
-    if (named !== deployment)
-      throw new Error(
-        `a row's hashes differ: the device names ${named}, the deployment ${deployment}`,
-      );
-    const answered = join(import.meta.dirname, "answered.json");
-    const pushing = device("answered", answered);
-    const running = execFileSync(
-      "node",
-      [
-        join(import.meta.dirname, "fixtures.ts"),
-        join(root, "packages/embedded"),
-        "answered",
-        answered,
-      ],
-      { cwd: root, encoding: "utf8" },
-    );
-    if (pushing !== running)
-      throw new Error(
-        `a pushed row's digests differ: the device names ${pushing}, the deployment ${running}`,
-      );
   }
 }

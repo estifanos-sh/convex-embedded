@@ -110,6 +110,46 @@ export const signed = replicated.query({
   },
 });
 
+/**
+ * The `unreturned` gate's access check (`bench/unreturned.ts`): up to 3 rows of `group`, past the
+ * membership row `member-group` its run reads and returns nothing of
+ * (docs/spec/sync/pages.yaml, Unreturned).
+ */
+export const guarded = replicated.query({
+  args: { group: v.string() },
+  handler: async (ctx, { group }) => {
+    if ((await getAuthUserId(ctx)) === null) throw new ConvexError({ code: "NOT_SIGNED_IN" });
+    const membership = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", `member-${group}`))
+      .unique();
+    if (membership === null) throw new ConvexError({ code: "FORBIDDEN" });
+    return await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", group))
+      .take(3);
+  },
+});
+
+/** The membership row {@link guarded} reads, returned, so the device that asks holds it. */
+export const mine = replicated.query({
+  args: { group: v.string() },
+  handler: async (ctx, { group }) =>
+    await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", `member-${group}`))
+      .take(1),
+});
+
+/** Rewrites row `id`'s body, read by its id. */
+export const set = replicated.mutation({
+  args: { id: v.id("watch"), body: v.string() },
+  handler: async (ctx, { id, body }) => {
+    if ((await ctx.db.get(id)) !== null) await ctx.db.patch(id, { body });
+    return null;
+  },
+});
+
 /** The rows of `run` with `lo <= n < hi`. */
 export const window = replicated.query({
   args: { run: v.string(), lo: v.number(), hi: v.number() },
@@ -473,3 +513,5 @@ export const flagged = replicated.query({
     return { ...result, pageStatus: flagged ? ("SplitRequired" as const) : null };
   },
 });
+
+export const experimental_reuseContext = true;

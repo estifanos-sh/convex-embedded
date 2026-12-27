@@ -8,8 +8,7 @@ use runtime::Kind;
 use value::{Time, Value};
 
 use crate::broken::Took;
-use crate::calls::{Account, Arrival, CallId, Calls, Parks, Ready, Until};
-use crate::client::Client;
+use crate::calls::{Account, Arrival, CallId, Parks, Ready, Until};
 use crate::fan::FIRST;
 use crate::handlers::{
     Advanced, Call, Commit, Context, Done, Handlers, Options, Parked, Pins, Push, Pushed, Ran,
@@ -18,7 +17,6 @@ use crate::handlers::{
 use crate::outbox::On;
 use crate::quoted::Recorded;
 use crate::schedule::Outcome;
-use crate::watches::Lens;
 use crate::{ClientState, Core};
 use storage::{Owed, StorageError};
 
@@ -115,7 +113,7 @@ impl Core {
             }
             // docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/durability.md, Marker
             if ready.request.kind == CallKind::Mutation
-                && (self.calls.loading() || self.slot.unanswered(&self.store))
+                && (self.calls.held_behind() || self.slot.unanswered(&self.store))
             {
                 self.load(
                     ready.call,
@@ -511,7 +509,10 @@ impl Core {
         let waited = self.outbox.waited(call).map(str::to_owned);
         let witness = self.outbox.witness(call);
         let stored = self.stored(&mut |step| {
-            let (_, high) = step.remote().envelope().span()?;
+            let high = step
+                .writes()
+                .last()?
+                .map_or_default(storage::CommitSeq::cast_signed);
             let forward = storage::Forward {
                 replica: step.replica().own()?,
                 receipt: receipt.clone(),
@@ -638,8 +639,8 @@ impl Core {
                 .outbox
                 .settle((&self.store, &mut self.broken), call, answer),
             Ok(None) => {
-                let barrier = match self.stored(&mut |step| step.remote().envelope().span()) {
-                    Ok((_, high)) => high,
+                let barrier = match self.stored(&mut |step| step.writes().last()) {
+                    Ok(last) => last.map_or_default(storage::CommitSeq::cast_signed),
                     Err(error) => return self.unstored(call, error),
                 };
                 let provider = crate::provider_of(&request.stand);
@@ -807,15 +808,51 @@ impl Core {
     fn rouses(&mut self, loading: &crate::handlers::Unready) {
         match loading {
             crate::handlers::Unready::Unmapped(_) => self.hosted.stir(),
-            crate::handlers::Unready::Dormant(pages) if !pages.is_empty() => {
+            crate::handlers::Unready::Unlanded | crate::handlers::Unready::Unheld => {}
+            crate::handlers::Unready::Dormant { pages, .. } => {
                 if let ClientState::Active(client) = &mut self.client {
-                    client.wake_pages(pages.clone());
+                    client.command(remote::Command::Wake {
+                        pages: pages.clone(),
+                    });
                 }
             }
-            crate::handlers::Unready::Dormant(_)
-            | crate::handlers::Unready::Unlanded
-            | crate::handlers::Unready::Unheld => {}
         }
+    }
+
+    /// docs/spec/mutations/online.yaml, Woken, Roused
+    pub(crate) fn woken(&mut self) {
+        let ClientState::Active(client) = &mut self.client else {
+            return;
+        };
+        if !client.landed() {
+            return;
+        }
+        let rows = self.calls.dormant();
+        let Some(live) = client.paged().filter(|_| !rows.is_empty()) else {
+            return;
+        };
+        let rows: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|(table, id)| (table.as_str(), id.as_str()))
+            .collect();
+        let read = self
+            .broken
+            .read(&self.store, &mut self.budgets.woken, |step| {
+                step.pages().dormant(&rows, &|query| live.covers(query))
+            });
+        let Some(dormant) = read else {
+            return;
+        };
+        if dormant.listed.is_empty() {
+            return self.calls.landed();
+        }
+        client.command(remote::Command::Wake {
+            pages: dormant
+                .pages
+                .into_iter()
+                .map(|(query, request)| (query, std::sync::Arc::new(request)))
+                .collect(),
+        });
     }
 
     /// docs/spec/storage/outbox.md, Parked
@@ -880,13 +917,12 @@ impl Core {
         Some(worked)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Owned; docs/spec/mutations/online.yaml, Woken
+    /// docs/spec/runtime/kernel.yaml, Owned
     fn lent<T>(
         &mut self,
         now: Time,
         work: impl FnOnce(&mut Handlers, &mut Context<'_, storage::EmbeddedStore>) -> T,
     ) -> Option<T> {
-        let reaches = self.reaches();
         let handlers = self.handlers.as_mut()?;
         let mut cx = Context {
             store: &*self.store,
@@ -896,7 +932,10 @@ impl Core {
             sealer: &mut self.outbox.sealer,
             sealing: &mut self.sealing,
             rooms: &mut self.peers.rooms,
-            pages: self.client.unconfirmable(reaches),
+            live: match &self.client {
+                ClientState::Active(client) => client.paged(),
+                ClientState::Idle(_) => None,
+            },
         };
         Some(work(handlers, &mut cx))
     }
@@ -910,6 +949,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/lifecycle.yaml, Stepped
     pub(crate) fn land(&mut self, now: Time) {
         self.reseal(now);
+        self.told(now);
         // docs/spec/sync/keys.yaml, Borne
         if !self.landings.is_empty()
             && let ClientState::Active(client) = &mut self.client
@@ -947,6 +987,43 @@ impl Core {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Told
+    fn told(&mut self, now: Time) {
+        let ClientState::Active(client) = &mut self.client else {
+            self.telling = None;
+            return;
+        };
+        // docs/spec/sync/keys.yaml, Told
+        let told = client.told().filter(|_| self.outbox.sealer.online());
+        let Some((mutation_id, seq, removals)) = told else {
+            self.telling = None;
+            return;
+        };
+        let seen = self.outbox.sealer.seen();
+        let unloadable = self.outbox.sealer.unloadable();
+        if !unloadable
+            && self
+                .telling
+                .as_ref()
+                .is_some_and(|(waiting, at)| *waiting == mutation_id && *at == seen)
+        {
+            return;
+        }
+        let declined = self.outbox.sealer.told(seq, &removals);
+        self.telling = declined.is_none().then_some((mutation_id, seen));
+        let lent = (
+            &*self.store,
+            &mut self.outbox,
+            &mut self.watches,
+            &mut self.broken,
+        );
+        match declined {
+            Some(declined) => client.answered_told(now, declined, lent),
+            // docs/spec/sync/sealer.yaml, Needed
+            None => client.keyrings(now, lent),
+        }
+    }
+
     /// docs/spec/sync/keys.yaml, Resealed
     fn reseal(&mut self, now: Time) {
         let ClientState::Active(client) = &mut self.client else {
@@ -979,8 +1056,8 @@ impl Core {
                 if swaps.is_some() {
                     return Ok(());
                 }
-                let envelope = step.remote().envelope();
-                let Some(push) = envelope.resealing(&mutation_id)? else {
+                let writes = step.writes();
+                let Some(push) = writes.resealing(&mutation_id)? else {
                     swaps = Some(Vec::new());
                     return Ok(());
                 };
@@ -988,7 +1065,7 @@ impl Core {
                     handlers.map_or_else(Vec::new, |handlers| handlers.placed(sealer, &push));
                 swaps = sealer.reseal_push(step, entropy, placed, &reseals)?;
                 if let Some(swaps) = swaps.as_ref().filter(|swaps| !swaps.is_empty()) {
-                    envelope.resealed(&mutation_id, swaps)?;
+                    writes.resealed(&mutation_id, swaps)?;
                 }
                 Ok(())
             },
@@ -1016,7 +1093,10 @@ impl Core {
         self.recover();
         while let Some(Tail { settles, commit }) = self.landings.pop_front() {
             let commit = commit.into_input();
-            let at = self.watches.delivered(&commit.change, &mut self.outbox);
+            if let Some(seq) = commit.queued {
+                self.watches.committed(seq);
+            }
+            let at = self.watches.moved(&commit.change);
             let Some((call, answer)) = settles else {
                 continue;
             };
@@ -1059,7 +1139,10 @@ impl Core {
             self.schedule.stale();
         }
         self.replication.owe();
-        let at = self.watches.delivered(&commit.change, &mut self.outbox);
+        if let Some(seq) = commit.queued {
+            self.watches.committed(seq);
+        }
+        let at = self.watches.moved(&commit.change);
         let Some((call, answer)) = settles else {
             return;
         };
@@ -1164,10 +1247,15 @@ impl Core {
             return;
         }
         self.route();
+        // docs/spec/files/reads.yaml, Uninstalled
+        self.watches.fetch((&mut self.outbox, &mut self.broken));
         while let Some(due) = self.watches.next() {
             #[cfg(feature = "counters")]
             self.stood();
-            let outcome = if self.calls.serves(&due.request.stand) {
+            // docs/spec/runtime/kernel.yaml, Admitted
+            let views = crate::provider_of(&due.request.stand)
+                .is_some_and(|provider| self.watches.views(provider));
+            let outcome = if views || self.calls.serves(&due.request.stand) {
                 let identity = self.calls.identity();
                 let partition = self.calls.partition().to_owned();
                 let mut advanced = self.start_call(
@@ -1176,8 +1264,8 @@ impl Core {
                     &due.request,
                     identity,
                     partition,
-                    (due.pins, None),
-                    due.args,
+                    (due.pins.clone(), None),
+                    due.args.clone(),
                 );
                 advanced.settled.pop().map(|settled| {
                     let Ran {
@@ -1191,53 +1279,16 @@ impl Core {
             } else {
                 None
             };
-            let lent = lens(
-                self.handlers.as_ref(),
-                &self.calls,
-                self.client.active(),
-                self.urls.directory(),
-            );
-            let Some(based) = self.watches.ran(
-                due.watch,
-                due.run,
-                outcome,
-                &lent,
-                &mut self.outbox,
-                &mut self.broken,
-            ) else {
-                continue;
+            let client = match &self.client {
+                ClientState::Active(client) if client.connected() => Some(client),
+                ClientState::Active(_) | ClientState::Idle(_) => None,
             };
-            let identity = self.calls.identity();
-            let partition = self.calls.partition().to_owned();
-            let mut advanced = self.start_call(
-                now,
-                Runner::Watch,
-                &based.request,
-                identity,
-                partition,
-                (based.pins, Some(based.rows)),
-                None,
-            );
-            let reads = advanced
-                .settled
-                .pop()
-                .and_then(|settled| settled.ran.reads)
-                .unwrap_or_else(Reads::empty);
-            self.watches.based(due.watch, reads.walked);
-            let lent = lens(
-                self.handlers.as_ref(),
-                &self.calls,
-                self.client.active(),
-                self.urls.directory(),
-            );
-            self.watches.ran(
-                due.watch,
-                due.run,
-                Some(based.outcome),
-                &lent,
-                &mut self.outbox,
-                &mut self.broken,
-            );
+            let live =
+                |query| client.is_some_and(|client| storage::room::Covers::covers(client, query));
+            let online: Option<&dyn Fn(value::QueryKey) -> bool> =
+                client.is_some().then_some(&live);
+            self.watches
+                .ran(&due, outcome, online, (&mut self.outbox, &mut self.broken));
         }
     }
 
@@ -1262,7 +1313,7 @@ impl Core {
                     .map(|job| system_row("_scheduled_jobs", job))
                     .collect(),
             };
-            self.watches.commit(&change, &mut self.outbox);
+            self.watches.moved(&change);
         }
     }
 
@@ -1365,10 +1416,9 @@ fn read(
         .iter()
         .map(|(table, id)| store.doc().image(table, id))
         .collect::<Result<_, _>>()?;
-    let seq = match commit.pushed.as_deref() {
-        Some(mutation) if sealer.binds() => store.remote().envelope().seq(mutation)?,
-        _ => None,
-    };
+    let seq = (commit.queued)
+        .filter(|_| sealer.binds())
+        .map(storage::CommitSeq::cast_signed);
     let hosts = sealer.hosts(store, &commit.change.rows, &commit.removed, &commit.moved)?;
     Ok(Read { images, seq, hosts })
 }
@@ -1393,22 +1443,6 @@ fn reranked(
                 fields: None,
             }),
         }
-    }
-}
-
-/// docs/spec/runtime/kernel.yaml, Watched
-pub(crate) fn lens<'a>(
-    handlers: Option<&'a Handlers>,
-    calls: &'a Calls,
-    client: Option<&'a Client>,
-    directory: Option<&'a str>,
-) -> Lens<'a> {
-    Lens {
-        registry: handlers.map(Handlers::registry),
-        calls,
-        hashes: handlers.map_or(("", ""), Handlers::hashes),
-        client,
-        directory,
     }
 }
 

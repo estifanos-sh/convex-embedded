@@ -17,6 +17,7 @@ import type {
   Reported,
   ScheduledJob,
   SealedFieldDef,
+  Sourced,
   Span,
   Stand,
   Status,
@@ -355,6 +356,8 @@ export interface Grant {
 
 /** {@link Providers} */
 export interface AuthSource {
+  /** {@link Admitted} */
+  readonly sourced: () => Exclude<Sourced, "none">;
   token(forceRefreshToken: boolean): Promise<string | null>;
   /** {@link Signed} */
   take(token: string | null): void;

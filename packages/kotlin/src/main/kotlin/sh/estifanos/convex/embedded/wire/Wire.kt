@@ -362,6 +362,16 @@ enum class Fate(val text: String) {
   }
 }
 
+enum class Sourced(val text: String) {
+  None("none"),
+  Opening("opening"),
+  Again("again");
+
+  companion object {
+    fun decode(text: String): Sourced? = entries.firstOrNull { it.text == text }
+  }
+}
+
 sealed interface Reported {
   data class Signed(val authenticated: Boolean) : Reported
   data class Account(val waits: Boolean) : Reported
@@ -398,7 +408,7 @@ sealed interface CoreInput {
   data class Gone(val worker: String) : CoreInput
   data class Ended(val client: String) : CoreInput
   data class Heard(val fence: String, val leader: String) : CoreInput
-  data class Auth(val call: Long, val provider: Long, val source: Boolean, val fresh: Boolean) : CoreInput
+  data class Auth(val call: Long, val provider: Long, val source: sh.estifanos.convex.embedded.wire.Sourced, val fresh: Boolean) : CoreInput
   data class Retire(val provider: Long) : CoreInput
   data class Applied(val provider: Long, val landed: Long) : CoreInput
   data class Jobs(val local: Boolean) : CoreInput
@@ -2238,6 +2248,18 @@ internal fun readFate(input: Reader): Fate {
   }
 }
 
+internal fun writeSourced(out: Writer, value: Sourced) {
+  out.u32(value.ordinal.toLong())
+}
+
+internal fun readSourced(input: Reader): Sourced {
+  return when (input.tag(3)) {
+    0 -> Sourced.None
+    1 -> Sourced.Opening
+    else -> Sourced.Again
+  }
+}
+
 internal fun writeReported(out: Writer, value: Reported) {
   when (value) {
     is Reported.Signed -> {
@@ -2453,7 +2475,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(22L)
       out.u32(value.call)
       out.u32(value.provider)
-      out.bool(value.source)
+      writeSourced(out, value.source)
       out.bool(value.fresh)
     }
     is CoreInput.Retire -> {
@@ -2739,7 +2761,7 @@ internal fun readCoreInput(input: Reader): CoreInput {
     22 -> {
       val f_call = input.u32()
       val f_provider = input.u32()
-      val f_source = input.bool()
+      val f_source = readSourced(input)
       val f_fresh = input.bool()
       CoreInput.Auth(call = f_call, provider = f_provider, source = f_source, fresh = f_fresh)
     }

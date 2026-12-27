@@ -1,9 +1,0 @@
-//! The store domain's gates, each printed as the `gate` lines
-//! `packages/embedded/bench/run.ts --race gates` reads: the device store's paths (`store.rs`), the
-//! store sealed at rest (`cipher.rs`), the outbox (`outbox.rs`), the LSM (`lsm.rs`),
-//! the index order against Convex's, and sealing's acts (`seal.rs`).
-
-#[cfg(not(target_arch = "wasm32"))]
-pub mod store;
-
-pub use bench_trace::{flat, gate, linear, none, one};

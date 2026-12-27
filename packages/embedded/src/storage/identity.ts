@@ -23,7 +23,8 @@ export class CoreIdentity {
 
   async set(provider: number, source: AuthSource | undefined, fresh: boolean): Promise<void> {
     this.host.provide(provider, source);
-    await this.loop.ask({ kind: "auth", provider, source: source !== undefined, fresh });
+    const sourced = source?.sourced() ?? "none";
+    await this.loop.ask({ kind: "auth", provider, source: sourced, fresh });
   }
 
   retire(provider: number): void {

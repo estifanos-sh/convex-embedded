@@ -15,8 +15,41 @@ use value::{Entropy, Time};
 use crate::calls::CallId;
 use crate::client::{Caller, Client, Negotiation, Owner, Read, Report, exited};
 use crate::journal::Asker;
-use crate::watches::Reach;
 use crate::{ClientState, Core, done, failed};
+
+/// docs/spec/runtime/dispatch.yaml, Reach
+#[derive(Clone, PartialEq, Default)]
+pub(crate) enum Reach {
+    #[default]
+    Unreplicated,
+    Reachable,
+    /// docs/spec/mutations/online.yaml, Offline
+    Redialed,
+    /// docs/spec/mutations/online.yaml, Offline
+    Lost,
+    /// docs/spec/mutations/online.yaml, Offline
+    Missed,
+    Offline,
+    Failed,
+    /// docs/spec/sync/replication.yaml, Terminal
+    Refused(Failure),
+}
+
+impl Reach {
+    /// docs/spec/runtime/dispatch.yaml, Reach
+    const fn online(&self) -> bool {
+        matches!(self, Self::Reachable | Self::Redialed)
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    const fn reaches(&self) -> bool {
+        matches!(self, Self::Reachable | Self::Lost)
+    }
+
+    const fn replicates(&self) -> bool {
+        !matches!(self, Self::Unreplicated)
+    }
+}
 
 /// docs/spec/sync/upgrade.yaml, Held
 #[derive(Default)]
@@ -102,6 +135,8 @@ pub(crate) struct Replication {
     queued: Option<(([u8; 16], u64), Queued)>,
     #[cfg(feature = "counters")]
     sessions: u64,
+    /// docs/spec/runtime/dispatch.yaml, Reach
+    reach: Reach,
 }
 
 /// docs/spec/sync/status.yaml, States
@@ -173,6 +208,12 @@ impl Attach {
 }
 
 impl Replication {
+    /// docs/spec/queries/watches.yaml, Connected
+    #[cfg(feature = "counters")]
+    pub(crate) const fn online(&self) -> bool {
+        self.reach.online()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) const fn attached(&self) -> bool {
         matches!(self.attach, Attach::Attached { .. })
@@ -477,6 +518,7 @@ impl Core {
         if self.startable(now) {
             self.open_client(now);
         }
+        self.tell_barrier(now);
         let moves = self.calls.moves();
         let replication = &mut self.replication;
         let ClientState::Active(client) = &mut self.client else {
@@ -499,6 +541,25 @@ impl Core {
             replication.progress = false;
         }
         client.pull(progress);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Barred
+    fn tell_barrier(&mut self, now: Time) {
+        let ClientState::Active(client) = &mut self.client else {
+            return;
+        };
+        if self.hosted.barred() {
+            client.bar(
+                now,
+                self.hosted.barrier(),
+                (
+                    &self.store,
+                    &mut self.outbox,
+                    &mut self.watches,
+                    &mut self.broken,
+                ),
+            );
+        }
     }
 
     /// docs/spec/mutations/settlement.yaml, Started
@@ -540,7 +601,11 @@ impl Core {
                 {
                     self.replication.sessions += 1;
                 }
-                self.watches.started(&mut self.outbox);
+                if let ClientState::Active(client) = &mut self.client {
+                    for command in self.watches.commands() {
+                        client.command(command);
+                    }
+                }
                 self.hosted.started();
             }
             Err(failure) => {
@@ -557,7 +622,7 @@ impl Core {
             return;
         }
         if let ClientState::Active(client) = std::mem::take(&mut self.client) {
-            self.client = ClientState::Idle(client.retire(&mut self.watches));
+            self.client = ClientState::Idle(client.retire());
         }
         self.replication.attach = match self.replication.attach {
             Attach::Reopened | Attach::Reasked(_) => Attach::Reopened,
@@ -604,11 +669,6 @@ impl Core {
     /// docs/spec/sync/peers.yaml, Return; docs/spec/storage/outbox.md, Hidden
     fn shared(&mut self, now: Time, settlement: &RemoteMutationSettlement) {
         let rejected = matches!(settlement.outcome, RemoteMutationOutcome::Rejected(_));
-        self.watches.replied(
-            &settlement.mutation_id,
-            (rejected, settlement.committed_at),
-            &mut self.outbox,
-        );
         if let Some(principal) = settlement.framed {
             self.peers.settled(
                 &self.store,
@@ -655,6 +715,7 @@ impl Core {
             .landed(&self.store, (&row.table, &row.document_id), unseated);
     }
 
+    #[expect(clippy::too_many_lines, reason = "one report, one block a field")]
     pub(crate) fn reported(&mut self, now: Time, report: Report) {
         let Report {
             tick,
@@ -665,7 +726,6 @@ impl Core {
             unsent,
             logs,
             answers,
-            uploaded,
         } = report;
         self.fence_left(unsent);
         self.print(logs);
@@ -674,6 +734,17 @@ impl Core {
         }
         self.replication.connections = self.replication.connections.saturating_add(connections);
         if let Some(tick) = tick {
+            let before = self
+                .replication
+                .pending
+                .as_ref()
+                .map_or_default(|pending| pending.uploads);
+            let uploads = tick.pending.as_ref().map(|pending| pending.uploads);
+            // docs/spec/runtime/kernel.yaml, Supervised; docs/spec/runtime/dispatch.yaml, Formed
+            let began = before == 0 && uploads.is_some_and(|uploads| uploads > 0);
+            let settled = uploads.is_some_and(|uploads| uploads < before);
+            self.watches
+                .remote(&tick, settled, (&mut self.outbox, &mut self.broken));
             for event in &tick.events {
                 match event {
                     TickEvent::Row(row) => {
@@ -709,11 +780,11 @@ impl Core {
             if tick.reconnected {
                 replication.owed = true;
             }
-            if uploaded.settled {
+            if settled {
                 self.hosted.uploaded();
             }
             if let Some(pending) = &tick.pending {
-                if pending.uploads > 0 && (uploaded.began || uploaded.settled) {
+                if pending.uploads > 0 && (began || settled) {
                     replication.owe();
                 }
                 replication.pending = Some(pending.clone());
@@ -893,7 +964,12 @@ impl Core {
 
     /// docs/spec/mutations/online.yaml, Deployment
     pub(crate) const fn reaches(&self) -> bool {
-        self.watches.reaches()
+        self.replication.reach.reaches()
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Reach, Scoped
+    pub(crate) const fn replicates(&self) -> bool {
+        self.replication.reach.replicates()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reach; docs/spec/mutations/online.yaml, Offline
@@ -915,7 +991,10 @@ impl Core {
     pub(crate) fn relink(&mut self, link: Reach) {
         let reached = self.reaches();
         let reach = self.reach(link);
-        self.watches.link(reach, &mut self.outbox);
+        if reach.online() != self.replication.reach.online() {
+            self.watches.online(reach.online());
+        }
+        self.replication.reach = reach;
         if reached != self.reaches() {
             self.calls.landed();
             self.hosted.settled();
@@ -984,16 +1063,16 @@ impl Core {
         }
         let read = self.replication.queued;
         let queued = (self.broken).read(&self.store, &mut self.budgets.counted, |step| {
-            let version = step.remote().envelope().version()?;
+            let version = step.writes().version()?;
             if let Some((at, queued)) = read
-                && version == Some(at)
+                && version == at
             {
                 return Ok((version, queued));
             }
-            Ok((version, step.remote().pending().queued()?))
+            Ok((version, step.writes().inflight()?))
         });
         if let Some((version, queued)) = queued {
-            self.replication.queued = version.map(|at| (at, queued));
+            self.replication.queued = Some((version, queued));
             self.status(queued, reach);
         }
     }

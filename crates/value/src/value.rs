@@ -839,15 +839,12 @@ impl Value {
 pub enum Path {
     /// docs/spec/fields/lineage.yaml, Inline
     Pointer,
-    /// docs/spec/fields/disclosure.yaml, Capability
-    Dotted,
 }
 
 impl Path {
     fn steps(self, path: &str) -> Option<Vec<std::borrow::Cow<'_, str>>> {
         match self {
             Self::Pointer => Some(path.strip_prefix('/')?.split('/').map(unescape).collect()),
-            Self::Dotted => Some(path.split('.').map(std::borrow::Cow::Borrowed).collect()),
         }
     }
 }

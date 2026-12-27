@@ -4,7 +4,7 @@ mod token;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use binding::{CoreEffect, Reported};
+use binding::{CoreEffect, Reported, Sourced};
 use remote::{AcceptedIdentity, Claims, Operations};
 use storage::{EmbeddedStore, StorageError};
 use value::Value;
@@ -59,6 +59,8 @@ struct Source {
     named: Named,
     /// docs/spec/runtime/kernel.yaml, Admitted
     accepted: Option<String>,
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    opened: Option<String>,
 }
 
 /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/auth/switch.yaml, Refused
@@ -146,7 +148,7 @@ struct Unadmitted {
 pub(crate) struct Identity {
     providers: BTreeMap<u32, Provider>,
     /// docs/spec/runtime/kernel.yaml, Gated
-    resumed: BTreeMap<u32, (u32, Read, bool)>,
+    resumed: BTreeMap<u32, (u32, Read, bool, Option<String>)>,
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/end.md, Failed
     unadmitted: Vec<Unadmitted>,
     /// docs/spec/runtime/kernel.yaml, Admitted
@@ -203,7 +205,11 @@ impl Identity {
                     let given = *refused
                         && matches!(entry.state, State::SignedOut | State::Admitted)
                         && *reported != Some(true);
-                    Some((*provider, (entry.source.generation, read.clone(), given)))
+                    let opened = entry.source.opened.clone();
+                    Some((
+                        *provider,
+                        (entry.source.generation, read.clone(), given, opened),
+                    ))
                 }
                 Named::Unnamed => None,
             })
@@ -230,26 +236,29 @@ impl Identity {
         );
         self.reports.moved.insert(provider);
         self.claims.arrive(provider, hosted);
-        gate(&mut self.claims, provider, Gate::Admitted, stage);
+        self.gate(provider, Gate::Admitted, stage);
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn set(
         &mut self,
         provider: u32,
-        source: bool,
+        sourced: Sourced,
         fresh: bool,
         generation: Option<u32>,
         stage: &mut Stage<'_>,
     ) -> Option<u32> {
+        let source = sourced != Sourced::None;
         let entry = self.providers.get_mut(&provider)?;
         self.reports.moved.insert(provider);
         let generation = generation.unwrap_or_else(|| entry.source.generation.wrapping_add(1));
-        let (read, refused) = self
+        let (read, refused, opened) = self
             .resumed
             .remove(&provider)
             .filter(|(held, ..)| *held == generation)
-            .map_or((Read::Unread, false), |(_, read, refused)| (read, refused));
+            .map_or((Read::Unread, false, None), |(_, read, refused, opened)| {
+                (read, refused, opened)
+            });
         entry.source = Source {
             generation,
             named: if source {
@@ -262,6 +271,8 @@ impl Identity {
             } else {
                 Named::Unnamed
             },
+            opened: (sourced == Sourced::Opening)
+                .then(|| opened.unwrap_or_else(|| stage.calls.standing().key.clone())),
             ..Source::default()
         };
         // docs/spec/sync/status.yaml, Paused
@@ -280,7 +291,7 @@ impl Identity {
         entry.state = next;
         let generation = entry.source.generation;
         self.claims.set(provider, fresh);
-        gate(&mut self.claims, provider, Gate::Awaited, stage);
+        self.gate(provider, Gate::Awaited, stage);
         stage.calls.end_unread(
             (provider, source),
             (stage.store, &mut *stage.broken),
@@ -295,9 +306,35 @@ impl Identity {
                 stage.outbox,
             );
         }
-        let rereads = stage.watches.reread(Some(provider), stage.outbox);
+        let rereads = stage.watches.reread(Some(provider));
         stage.tally.reread(rereads);
         Some(generation)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    fn gate(&mut self, provider: u32, gate: Gate, stage: &mut Stage<'_>) {
+        stage.calls.gate(
+            provider,
+            gate,
+            (stage.store, &mut *stage.broken),
+            stage.outbox,
+        );
+        let views = gate == Gate::Admitted || self.guesses(provider, stage.calls);
+        stage
+            .watches
+            .gate(provider, views, (&mut *stage.outbox, &mut *stage.broken));
+        self.claims.serve(provider, gate == Gate::Admitted);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    fn guesses(&self, provider: u32, calls: &Calls) -> bool {
+        self.providers
+            .get(&provider)
+            .is_some_and(|entry| entry.source.opened.as_ref() == Some(&calls.standing().key))
+            && matches!(
+                self.account(provider, calls.identity().as_ref()),
+                Some(crate::calls::Account::Guessed { .. })
+            )
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/auth/claims.yaml, Shown
@@ -497,9 +534,35 @@ impl Identity {
             return;
         };
         let subject = token.and_then(Subject::of);
+        let renamed = !matches!(read, Read::Named(before) if *before == subject);
         *read = Read::Named(subject.clone());
         self.reports.moved.insert(provider);
         self.named_by((provider, generation), subject.as_ref(), stage);
+        if renamed {
+            self.renamed(provider, stage);
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    fn renamed(&mut self, provider: u32, stage: &mut Stage<'_>) {
+        let key = stage.calls.standing().key.clone();
+        let identity = stage.calls.identity();
+        let Some(entry) = self.providers.get_mut(&provider) else {
+            return;
+        };
+        entry.source.accepted = None;
+        for unadmitted in &mut self.unadmitted {
+            unadmitted.session = unadmitted.session.filter(|(of, _)| *of != provider);
+        }
+        if entry.state != State::Admitted {
+            let views = self.guesses(provider, stage.calls);
+            stage
+                .watches
+                .gate(provider, views, (&mut *stage.outbox, &mut *stage.broken));
+        } else if !entry.owns(&key, identity.as_ref()) {
+            entry.state = State::Awaited;
+            self.gate(provider, Gate::Awaited, stage);
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
@@ -535,10 +598,14 @@ impl Identity {
             self.admit(provider, true, true, stage);
         } else if entry.hosted && deployed {
             entry.state = State::Awaited;
+            let views = self.guesses(provider, stage.calls);
+            stage
+                .watches
+                .gate(provider, views, (&mut *stage.outbox, &mut *stage.broken));
         } else {
             entry.state = State::Offline;
-            gate(&mut self.claims, provider, Gate::Offline, stage);
-            let rereads = stage.watches.reread(Some(provider), stage.outbox);
+            self.gate(provider, Gate::Offline, stage);
+            let rereads = stage.watches.reread(Some(provider));
             stage.tally.reread(rereads);
         }
     }
@@ -550,14 +617,19 @@ impl Identity {
         } else {
             (State::Awaited, State::Offline, Gate::Offline)
         };
-        for (&provider, entry) in &mut self.providers {
-            if !entry.hosted || entry.state != from {
-                continue;
+        let moving: Vec<u32> = self
+            .providers
+            .iter()
+            .filter(|(_, entry)| entry.hosted && entry.state == from)
+            .map(|(provider, _)| *provider)
+            .collect();
+        for provider in moving {
+            if let Some(entry) = self.providers.get_mut(&provider) {
+                entry.state = to;
             }
-            entry.state = to;
             self.reports.moved.insert(provider);
-            gate(&mut self.claims, provider, judged, stage);
-            let rereads = stage.watches.reread(Some(provider), stage.outbox);
+            self.gate(provider, judged, stage);
+            let rereads = stage.watches.reread(Some(provider));
             stage.tally.reread(rereads);
         }
     }
@@ -663,7 +735,7 @@ impl Identity {
         if own {
             entry.source.named.refuse();
             entry.state = State::SignedOut;
-            gate(&mut self.claims, provider, Gate::Awaited, stage);
+            self.gate(provider, Gate::Awaited, stage);
         }
         if admitted {
             self.report(provider, false, stage);
@@ -688,7 +760,13 @@ impl Identity {
             let filed: Vec<(String, String)> = (step.outbox().file_refused()?.into_iter())
                 .map(|row| (row.table, row.document_id))
                 .collect();
-            stage.watches.placed(&filed, stage.outbox, stage.broken);
+            stage.watches.placed(&filed);
+        }
+        if standing.key != key {
+            stage.watches.emptied(
+                (&standing.key, &key),
+                (&mut *stage.outbox, &mut *stage.broken),
+            );
         }
         let moved = stage.calls.stood(
             Tenure {
@@ -701,7 +779,7 @@ impl Identity {
         if moved {
             stage.outbox.effect(&CoreEffect::Moved { key });
             self.verify(stage);
-            let rereads = stage.watches.switched(stage.outbox);
+            let rereads = stage.watches.reread(None);
             stage.tally.reread(rereads);
         }
         Ok(())
@@ -766,7 +844,12 @@ impl Identity {
             {
                 entry.state = State::Awaited;
                 self.reports.moved.insert(provider);
-                gate(&mut self.claims, provider, Gate::Awaited, stage);
+                self.gate(provider, Gate::Awaited, stage);
+            } else {
+                let views = self.guesses(provider, stage.calls);
+                stage
+                    .watches
+                    .gate(provider, views, (&mut *stage.outbox, &mut *stage.broken));
             }
         }
     }
@@ -786,9 +869,9 @@ impl Identity {
         let was = entry.state == State::Admitted;
         entry.state = State::Admitted;
         self.reports.moved.insert(provider);
-        gate(&mut self.claims, provider, Gate::Admitted, stage);
+        self.gate(provider, Gate::Admitted, stage);
         if reread && !was {
-            let rereads = stage.watches.reread(Some(provider), stage.outbox);
+            let rereads = stage.watches.reread(Some(provider));
             stage.tally.reread(rereads);
         }
         self.report(provider, authenticated, stage);
@@ -856,15 +939,4 @@ impl Identity {
             });
         }
     }
-}
-
-/// docs/spec/runtime/kernel.yaml, Admitted
-fn gate(claims: &mut Claims, provider: u32, gate: Gate, stage: &mut Stage<'_>) {
-    stage.calls.gate(
-        provider,
-        gate,
-        (stage.store, &mut *stage.broken),
-        stage.outbox,
-    );
-    claims.serve(provider, gate == Gate::Admitted);
 }

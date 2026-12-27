@@ -788,17 +788,21 @@ export class Rust {
         return `${pascal(name)}${held && ` {${held}}`},`;
       })
       .join("");
+    // An untagged union's variant is the arguments of its own function.
+    const enveloped = (name: string, fields: Fields): string =>
+      shape.tag === ""
+        ? `${inserted(fields, "")}.arguments()`
+        : `.text("${shape.tag}", "${name}")${inserted(fields, "")}.request()`;
     const arms = shape.variants
       .map(
         ([name, fields]) =>
-          `Self::${pascal(name)}${this.bind(fields)} => Object::default()` +
-          `.text("${shape.tag}", "${name}")${inserted(fields, "")}.request(),`,
+          `Self::${pascal(name)}${this.bind(fields)} => Object::default()${enveloped(name, fields)},`,
       )
       .join("\n");
     return (
       `pub(crate) enum ${shape.name}${lifetime} {${variants}}\n` +
       `impl ${shape.name}${anonymous} {\n` +
-      "/// The mutation's arguments, the envelope as their `request`.\n" +
+      (shape.tag === "" ? "" : "/// The mutation's arguments, the envelope as their `request`.\n") +
       `pub(crate) fn args(self) -> ConvexArgs {\nmatch self {\n${arms}\n}\n}\n}\n`
     );
   }

@@ -4,10 +4,9 @@ import type { MutationCtx, QueryCtx } from "../server";
 import { Contract } from "../contract";
 import type { Stood } from "../stamp";
 import type { Rotated } from "../../../../../docs/spec/sync/drift.yaml";
-import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml";
 import type { Sealed } from "../../../../../docs/spec/sync/pages.yaml";
 
-/** {@link Capability} */
+/** {@link Sealed} */
 export class Secret {
   static readonly BYTES = 32;
 
@@ -19,26 +18,14 @@ export class Secret {
   }
 
   /** {@link Sealed} */
-  static keys(this: void, row: Stood): { caps: ArrayBuffer } {
-    const caps = Secret.decode(row)?.caps;
-    if (caps === undefined) throw Contract.unsealed();
-    return { caps: caps.slice().buffer };
+  static keys(this: void, row: Stood): { mac: ArrayBuffer } {
+    const mac = Secret.decode(row)?.mac;
+    if (mac === undefined) throw Contract.unsealed();
+    return { mac: mac.slice().buffer };
   }
 
   static async find(this: void, db: QueryCtx["db"]): Promise<Secret | undefined> {
     return Secret.decode((await Contract.open(db)).row);
-  }
-
-  static async open(this: void, db: MutationCtx["db"]): Promise<Secret> {
-    const { row } = await Contract.open(db);
-    const held = Secret.decode(row);
-    if (held !== undefined) return held;
-    const bytes = Secret.mint();
-    const secret = bytes.slice().buffer;
-    if (row === null)
-      await db.insert("contracts", { wire: "", status: { kind: "unbegun" }, secret });
-    else await db.patch("contracts", row._id, { secret });
-    return new Secret(bytes);
   }
 
   /** {@link Rotated} */
@@ -53,8 +40,8 @@ export class Secret {
     await db.patch("contracts", row._id, { secret: Secret.mint().buffer });
   }
 
-  /** {@link Capability} */
-  get caps(): Uint8Array {
-    return Hasher.keyed(Keyed.CAPABILITY, this.bytes).fixed(Uint8Array.of(0)).finish();
+  /** {@link Sealed} */
+  get mac(): Uint8Array {
+    return Hasher.keyed(Keyed.MAC, this.bytes).fixed(Uint8Array.of(0)).finish();
   }
 }

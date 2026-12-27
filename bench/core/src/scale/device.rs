@@ -2,6 +2,7 @@
 //! feeds the core its inputs and collects what it published and settled, with a deployment
 //! configured that never answers unless the row plays one (`heavy.rs`'s `Socket`, `landed.rs`).
 
+use binding::Sourced;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -610,11 +611,11 @@ impl Driven {
                         ..
                     } => {
                         self.given.remove(provider);
-                        if *source {
-                            self.sourceless.remove(provider);
-                        } else {
+                        if *source == Sourced::None {
                             self.sourceless
                                 .insert(*provider, Cleared::Asked { call: *call });
+                        } else {
+                            self.sourceless.remove(provider);
                         }
                     }
                     CoreInput::Watch {

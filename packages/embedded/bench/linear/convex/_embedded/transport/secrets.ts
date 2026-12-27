@@ -12,5 +12,3 @@ const $transports = new Transports($app, "secrets").register(["default", "named"
 export const { named } = $transports;
 
 export default $transports.default;
-
-export const embeddedRun = new Transports($app, "secrets").runs();

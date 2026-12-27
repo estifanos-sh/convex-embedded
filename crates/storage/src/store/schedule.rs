@@ -1,8 +1,9 @@
 pub(crate) mod view;
 
 use super::documents::Carry;
-use super::{IdMap, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Txn};
+use super::{ScheduledJob, ScheduledState, StorageError, Txn};
 use crate::keyspace::schedules::SCHEDULED_FUNCTIONS;
+use crate::types::{IdMap, IdMappingContent};
 
 impl Txn<'_> {
     pub(super) fn schedule_transition(
@@ -42,7 +43,7 @@ impl Txn<'_> {
         self.items_lay(&items)
     }
 
-    /// docs/spec/storage/outbox.md, Kept; docs/spec/mutations/scheduler.yaml, Ended
+    /// docs/spec/mutations/scheduler.yaml, Mapped, Ended
     pub(super) fn schedule_settled<'j>(
         &self,
         jobs: impl Iterator<Item = &'j str>,
@@ -57,6 +58,81 @@ impl Txn<'_> {
             }
         }
         self.items_lay(&items)
+    }
+
+    /// docs/spec/mutations/scheduler.yaml, Mapped, Retention, Unreplicated
+    pub(super) fn schedule_hosted(
+        &self,
+        job_id: &str,
+        hosted: &str,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        let held = self.id_read(SCHEDULED_FUNCTIONS, job_id)?;
+        if held
+            .as_ref()
+            .is_some_and(|mapping| mapping.convex_id() != Some(hosted))
+        {
+            return Err(StorageError::Unsatisfiable(
+                "local schedule id is already bound to a different hosted id".to_owned(),
+            ));
+        }
+        let Some(current) = self.schedule_read(job_id)? else {
+            return Ok(());
+        };
+        if !current.state.finished()
+            && self
+                .schedule_state(
+                    job_id,
+                    current.state.as_str(),
+                    ScheduledState::Complete,
+                    now_ms,
+                    None,
+                )?
+                .is_none()
+        {
+            return Err(StorageError::Invariant(
+                "remote schedule state changed during completion".to_owned(),
+            ));
+        }
+        if held.is_none() {
+            self.id_write(&IdMap {
+                table: SCHEDULED_FUNCTIONS.to_owned(),
+                local_id: job_id.to_owned(),
+                mapping: IdMappingContent::Mapped {
+                    convex_id: hosted.to_owned(),
+                },
+                created_time: now_ms,
+                updated_time: now_ms,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/mutations/scheduler.yaml, Mapped, Once
+    pub(super) fn schedule_refused(
+        &self,
+        jobs: &[String],
+        now_ms: i64,
+        error: &str,
+    ) -> Result<(), StorageError> {
+        self.schedule_settled(jobs.iter().map(String::as_str))?;
+        for job_id in jobs {
+            for expected in [ScheduledState::IN_PROGRESS, ScheduledState::PENDING] {
+                if self
+                    .schedule_state(
+                        job_id,
+                        expected,
+                        ScheduledState::Failed,
+                        now_ms,
+                        Some(error),
+                    )?
+                    .is_some()
+                {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -159,96 +235,6 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| keys.schedule_read(&identity, job_id))
-    }
-
-    /// docs/spec/mutations/scheduler.yaml, Mapped
-    pub(super) fn schedule_remote_complete(
-        &self,
-        mappings: &[crate::types::RemoteScheduleMap],
-        now_ms: i64,
-    ) -> Result<Vec<ScheduledJob>, StorageError> {
-        let table = "_scheduled_functions";
-        let mut completed = Vec::with_capacity(mappings.len());
-        for mapping in mappings {
-            let job_id = &mapping.local_id;
-            let convex_id = &mapping.server_id;
-            let existing_mapping = self.id_read(table, job_id)?;
-            if let Some(mapping) = &existing_mapping
-                && mapping.convex_id() != Some(convex_id)
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "local schedule id is already bound to a different hosted id".to_owned(),
-                ));
-            }
-
-            // docs/spec/mutations/scheduler.yaml, Retention
-            let Some(current) = self.schedule_read(job_id)? else {
-                continue;
-            };
-            match &current.state {
-                ScheduledState::Pending | ScheduledState::InProgress { .. } => {
-                    if self
-                        .schedule_state(
-                            job_id,
-                            current.state.as_str(),
-                            ScheduledState::Complete,
-                            now_ms,
-                            None,
-                        )?
-                        .is_none()
-                    {
-                        return Err(StorageError::Invariant(
-                            "remote schedule state changed during completion".to_owned(),
-                        ));
-                    }
-                }
-                // docs/spec/mutations/scheduler.yaml, Unreplicated
-                ScheduledState::Complete | ScheduledState::Failed | ScheduledState::Canceled => {}
-            }
-
-            if existing_mapping.is_none() {
-                let mapping = IdMap {
-                    table: table.to_owned(),
-                    local_id: job_id.clone(),
-                    mapping: IdMappingContent::Mapped {
-                        convex_id: convex_id.clone(),
-                    },
-                    created_time: now_ms,
-                    updated_time: now_ms,
-                };
-                self.id_write(&mapping)?;
-            }
-            let job = self.schedule_read(job_id)?.ok_or_else(|| {
-                StorageError::Invariant("completed remote schedule disappeared".to_owned())
-            })?;
-            completed.push(job);
-        }
-        Ok(completed)
-    }
-
-    /// docs/spec/mutations/scheduler.yaml, Mapped
-    pub(super) fn schedule_fail(
-        &self,
-        job_id: &str,
-        now_ms: i64,
-        error: &str,
-    ) -> Result<Option<ScheduledJob>, StorageError> {
-        if let Some(job) = self.schedule_state(
-            job_id,
-            ScheduledState::IN_PROGRESS,
-            ScheduledState::Failed,
-            now_ms,
-            Some(error),
-        )? {
-            return Ok(Some(job));
-        }
-        self.schedule_state(
-            job_id,
-            ScheduledState::PENDING,
-            ScheduledState::Failed,
-            now_ms,
-            Some(error),
-        )
     }
 
     fn schedule_state(

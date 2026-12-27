@@ -258,3 +258,5 @@ export const spend = replicated.mutation({
     return id;
   },
 });
+
+export const experimental_reuseContext = true;

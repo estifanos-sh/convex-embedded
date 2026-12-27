@@ -1045,6 +1045,12 @@ extension Wire {
     case carried = "carried"
   }
 
+  enum Sourced: String {
+    case none = "none"
+    case opening = "opening"
+    case again = "again"
+  }
+
   enum Reported {
     case signed(authenticated: Bool)
     case account(waits: Bool)
@@ -1135,7 +1141,7 @@ extension Wire {
     case gone(worker: String)
     case ended(client: String)
     case heard(fence: String, leader: String)
-    case auth(call: UInt32, provider: UInt32, source: Bool, fresh: Bool)
+    case auth(call: UInt32, provider: UInt32, source: Sourced, fresh: Bool)
     case retire(provider: UInt32)
     case applied(provider: UInt32, landed: Int64)
     case jobs(local: Bool)
@@ -2919,6 +2925,22 @@ extension Wire {
     }
   }
 
+  static func writeSourced(_ out: Writer, _ value: Sourced) throws {
+    switch value {
+      case .none: out.u32(0)
+      case .opening: out.u32(1)
+      case .again: out.u32(2)
+    }
+  }
+
+  static func readSourced(_ input: Reader) throws -> Sourced {
+    switch try input.tag(3) {
+      case 0: return .none
+      case 1: return .opening
+      default: return .again
+    }
+  }
+
   static func writeReported(_ out: Writer, _ value: Reported) throws {
     switch value {
       case .signed(let f_authenticated):
@@ -3108,7 +3130,7 @@ extension Wire {
       out.u32(22)
       out.u32(f_call)
       out.u32(f_provider)
-      out.bool(f_source)
+      try Wire.writeSourced(out, f_source)
       out.bool(f_fresh)
       case .retire(let f_provider):
       out.u32(23)
@@ -3340,7 +3362,7 @@ extension Wire {
       case 22:
       let f_call = try input.u32()
       let f_provider = try input.u32()
-      let f_source = try input.bool()
+      let f_source = try Wire.readSourced(input)
       let f_fresh = try input.bool()
       return .auth(call: f_call, provider: f_provider, source: f_source, fresh: f_fresh)
       case 23:

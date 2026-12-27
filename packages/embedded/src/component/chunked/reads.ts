@@ -3,17 +3,14 @@ import type { IndexRange } from "convex/server";
 
 import type { Doc, QueryCtx } from "../server";
 import { Cells } from "../../lib/cells";
-import type { Usage } from "../../lib/limit";
 import { Rows } from "../../lib/rows";
 import { first } from "../first";
-import { Meter } from "../meter";
 import { Replicas } from "../sequenced/replicas";
 import type { Chunked, Reads } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Reseeded, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Ranged } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ranges<T> = Rows<Promise<Map<string, T[]>>>;
 
@@ -167,11 +164,6 @@ export class ConvexReads implements Reads {
     });
   }
 
-  /** {@link Ranged} */
-  async room(owed: Partial<Usage>): Promise<number> {
-    return await new Meter(this.ctx, owed).room(Number.MAX_SAFE_INTEGER);
-  }
-
   async parts(
     field: string,
     incs: readonly number[],
@@ -288,13 +280,6 @@ export class ConvexReads implements Reads {
         q.eq("field", field).eq("generation", generation).gt("version", since),
       )
       .collect();
-  }
-
-  hosted(field: string): Promise<Doc<"chunkHosted"> | null> {
-    return this.ctx.db
-      .query("chunkHosted")
-      .withIndex("by_field", (q) => q.eq("field", field))
-      .first();
   }
 
   admission(writer: string): Promise<Doc<"admissions"> | null> {

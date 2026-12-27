@@ -1,8 +1,4 @@
-use crate::{
-    RemoteError, RemoteResult,
-    codec::Number,
-    sync::{Timestamp, Value},
-};
+use crate::{RemoteError, RemoteResult, codec::Number, sync::Value};
 
 /// docs/spec/sync/pages.yaml, Lean
 #[derive(Clone)]
@@ -54,14 +50,6 @@ impl<'a> Spans<'a> {
         };
         fields.reopen(bytes)?;
         Ok(fields)
-    }
-
-    /// docs/spec/sync/link.yaml, Decoded
-    pub(crate) const fn unread(what: &'static str) -> Self {
-        Self {
-            fields: Vec::new(),
-            what,
-        }
     }
 
     /// docs/spec/sync/link.yaml, Decoded
@@ -122,11 +110,6 @@ impl<'a> Spans<'a> {
     #[inline(never)]
     pub(crate) fn invalid(&self, name: &str, expected: &str) -> RemoteError {
         Self::refuse(self.what, name, expected)
-    }
-
-    /// docs/spec/sync/link.yaml, Decoded
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (&'a str, &'a [u8])> + '_ {
-        self.fields.iter().copied()
     }
 
     /// docs/spec/sync/link.yaml, Decoded
@@ -230,13 +213,6 @@ impl<'a> Spans<'a> {
     }
 
     /// docs/spec/sync/link.yaml, Decoded
-    pub(crate) fn optional_array(&self, name: &str) -> RemoteResult<Option<Items<'a>>> {
-        self.optional(name)
-            .map(|bytes| Items::decode(bytes).ok_or_else(|| self.invalid(name, "an array")))
-            .transpose()
-    }
-
-    /// docs/spec/sync/link.yaml, Decoded
     pub(crate) fn integer(&self, name: &str) -> RemoteResult<i64> {
         self.required(name)?;
         match self.scalar(name)? {
@@ -245,12 +221,6 @@ impl<'a> Spans<'a> {
             _ => None,
         }
         .ok_or_else(|| self.invalid(name, "an integer"))
-    }
-
-    /// docs/spec/sync/link.yaml, Decoded
-    pub(crate) fn index(&self, name: &str) -> RemoteResult<usize> {
-        usize::try_from(self.integer(name)?)
-            .map_err(|_| self.invalid(name, "a nonnegative integer"))
     }
 
     /// docs/spec/sync/link.yaml, Decoded
@@ -264,13 +234,6 @@ impl<'a> Spans<'a> {
             return Ok(None);
         }
         self.count(name).map(Some)
-    }
-
-    /// docs/spec/sync/link.yaml, Decoded
-    pub(crate) fn optional_timestamp(&self, name: &str) -> RemoteResult<Option<Timestamp>> {
-        self.optional_count(name)?
-            .map(Timestamp::decode)
-            .transpose()
     }
 
     pub(crate) fn bytes(&self, name: &str) -> RemoteResult<Vec<u8>> {

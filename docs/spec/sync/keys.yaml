@@ -1469,15 +1469,27 @@ Forwarded:
     (fields/sealed.yaml, Unkeyed): where the run would let the deployment decide it
     (mutations/online.yaml, Deployment; fields/disclosure.yaml, Forwarded) it refuses
     `EMBEDDED_UNHELD` instead, committing nothing, until the device holds what the run reads; and a
-    call whose run on the deployment inserts into, deletes from or moves a row of one that its
-    device's record does not name by its row digest as that run leaves it (sync/push.yaml,
-    Answered), every such row of a call a device forwarded (its arguments naming a row the device
-    did not hold, or its handler having thrown there) or the deployment's own run made, and one a
-    device's run missed for a range it read without holding the row, refuses `EMBEDDED_UNHELD` on
-    the deployment, writing nothing, the device keeping it `rejected`, so the deployment never
-    chooses whom a device wraps or re-keys away. A device run that deletes from a membership table
-    refuses `EMBEDDED_UNHELD` where the deployment would decide it, as an insert does.
+    call the deployment decides outside a push, its arguments naming a row the device did not
+    hold, its handler having thrown there or the deployment's own run made, that inserts into,
+    deletes from or moves a row of one refuses `EMBEDDED_UNHELD`, writing nothing, the device
+    keeping it `rejected`. So the deployment never chooses whom a device wraps: a device owes an
+    `Add` from its own run alone (Added), and a push's removal it did not see is named to it
+    (Told). A device run that deletes from a membership table refuses `EMBEDDED_UNHELD` where the
+    deployment would decide it, as an insert does.
   from: [Added, Refused]
+
+Told:
+  rule: >-
+    A push whose run on the deployment deletes a membership row, or moves one to another user or
+    audience, while the newest keyring of the audience row it named holds that row's user a
+    member, writes nothing: its `rekey` answer names each such removal, by membership table and
+    row, the audience row's lineage and the user, unless the run deletes the audience row too
+    (Gone). The device owes each one's `Remove` as its own run's (Removed), so the push waits for
+    it (Preceded); a device that can order none sends the record again `declined`, and the
+    deployment refuses it `EMBEDDED_UNHELD`. So no membership row goes while the log names its
+    user, whatever the removing device held, and the deployment only ever takes access away
+    (`lean/Embedded/Told.lean`, `removed_first`, `drains`).
+  from: [Removed, Preceded, principles.Convex, principles.NoLoss]
 
 Once:
   rule: >-
@@ -1826,8 +1838,8 @@ Resealed:
     older than the newest `Key`, or names no record, is decided in the write's own transaction by
     one read: whether the newest generation seats the writer's account. Where it does, the deployment answers the record
     `reseal`, naming each such handle with the newest generation and the audience row its keyring
-    is filed under (Rooted), since a device whose store was emptied holds no other name of it, and files nothing, as it answers
-    `stale` (fields/log.yaml, Prepared), so its counter stays unanswered and a later re-add never
+    is filed under (Rooted), since a device whose store was emptied holds no other name of it, and files nothing,
+    so its counter stays unanswered and a later re-add never
     meets a refusal filed before it; where it does not, it files the refusal `moved` at once
     (Withheld), true at its serve, and no later re-add reopens it. A write sealing to several
     audiences is decided per keyring and folded over the record: `moved` if any keyring's newest

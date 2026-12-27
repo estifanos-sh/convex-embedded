@@ -47,10 +47,10 @@ Requests:
     sends nothing, as convex-js clears auth only while it holds one. The session has synced past its
     last restart once everything that restart sent again is answered
     (`hasSyncedPastLastReconnect`); a failure the deployment closed a connection with lays no
-    failure on a record by itself: the first record handed to it unanswered goes again alone, on
-    a session of its own, then as a stub only where it fails untyped there too, and a stub that
-    fails untyped ends replication, the states Alone, Isolated, Stubbed and Ended of the
-    resend's machine (sync/push.yaml, Resent); none goes so while an action is handed over unanswered.
+    failure on a record by itself: a record handed to it unanswered goes again alone, on
+    a session of its own, is refused only where it fails untyped there too, and that refusal's filing
+    failing untyped ends replication, the states Alone, Stubbed and Ended of the resend's machine
+    (sync/push.yaml, Resent).
   from:
     [
       Chains,
@@ -158,10 +158,10 @@ Counted:
 
 Called:
   rule: >-
-    A held writer sends every record waiting in one call and the next on its answer (sync/push.yaml,
+    A held writer sends one record a call and the next on its answer (sync/push.yaml,
     Batch, Serial), and nothing in sending waits on a fold or a page watch. A call of one record that
     fails untyped goes again alone, on a session holding no query and no
-    other call, and only one that fails untyped again there goes as a stub carrying its record's seed (sync/push.yaml, Resent); a record answered `out-of-order` wrote nothing and goes again behind the one before it, as minted, byte for byte (sync/push.yaml, Behind).
+    other call, and only one that fails untyped again there is refused and filed (sync/push.yaml, Resent); a record answered `out-of-order` wrote nothing and goes again behind the one before it, as minted, byte for byte (sync/push.yaml, Behind).
   from: [sync/push.Batch, sync/push.Serial, sync/push.Resent, sync/push.Untyped]
 
 Folded:

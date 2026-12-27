@@ -2,47 +2,59 @@
 
 use crate::error::StorageError;
 use crate::store::Txn;
-use crate::types::RemoteMember;
+use std::ops::ControlFlow;
+
+use value::QueryKey;
+
+use crate::keyspace::codec::Field as _;
+use crate::keyspace::pages::{Pages, PagesByDoc};
+use crate::store::pages::{packed, spelled};
 
 impl Txn<'_> {
-    pub(crate) fn fields_disclosed(&self, subscription: &str) -> Result<Vec<String>, StorageError> {
-        let identity = self.fields_identity();
-        let members = self
-            .driver
-            .keys(&mut |keys| keys.memberships(&identity, subscription))?;
-        self.fields_named(&members, &crate::store::remote::Ids::default())
-    }
-
-    /// docs/spec/sync/remote.yaml, Transited; docs/spec/storage/ids.md, Cost
-    pub(in crate::store) fn fields_named(
-        &self,
-        members: &[RemoteMember],
-        ids: &crate::store::remote::Ids,
-    ) -> Result<Vec<String>, StorageError> {
+    /// docs/spec/sync/pages.yaml, Closed
+    pub(crate) fn fields_disclosed(&self, query: QueryKey) -> Result<Vec<String>, StorageError> {
+        let rows = self.paged(&mut |keys, partition| {
+            let Some(page) = keys.get::<Pages>(&(partition, query))? else {
+                return Ok(Vec::new());
+            };
+            page.body
+                .docs()
+                .iter()
+                .map(|member| spelled(keys, member.doc))
+                .collect()
+        })?;
         let mut names = Vec::new();
-        for member in members {
-            let runtime = match self.store().runtime(&member.table) {
+        for (table, row) in rows {
+            let runtime = match self.store().runtime(&table) {
                 Ok(runtime) => runtime,
                 Err(StorageError::InvalidIdent(_)) => continue,
                 Err(error) => return Err(error),
             };
-            if runtime.def.merge_fields.is_empty() {
-                continue;
-            }
-            let row = match ids.get(&member.table, &member.server_document_id) {
-                Some(filing) => filing.local().map(str::to_owned),
-                None => self
-                    .id_hosted(&member.table, &member.server_document_id)?
-                    .map(|mapping| mapping.local_id),
-            };
-            let Some(row) = row else {
-                continue;
-            };
             for def in &runtime.def.merge_fields {
-                names.push(crate::store::reference(&member.table, &row, &def.field));
+                names.push(crate::store::reference(&table, &row, &def.field));
             }
         }
         Ok(names)
+    }
+
+    /// docs/spec/sync/pages.yaml, Closed
+    pub(crate) fn fields_disclosers(
+        &self,
+        table: &str,
+        row: &str,
+    ) -> Result<Vec<QueryKey>, StorageError> {
+        self.paged(&mut |keys, partition| {
+            let doc = packed(keys, table, row)?;
+            let mut queries = Vec::new();
+            keys.each::<PagesByDoc, QueryKey>(
+                &|key| doc.put(partition.put(key)),
+                &mut |query, _| {
+                    queries.push(query);
+                    Ok(ControlFlow::Continue(()))
+                },
+            )?;
+            Ok(queries)
+        })
     }
 
     /// docs/spec/sync/pages.yaml, Abreast
@@ -65,16 +77,5 @@ impl Txn<'_> {
             .id_read(table, row)?
             .and_then(|mapping| mapping.mapping.into_convex_id())
             .unwrap_or_else(|| row.to_owned()))
-    }
-
-    pub(crate) fn fields_disclosers(
-        &self,
-        table: &str,
-        row: &str,
-    ) -> Result<Vec<String>, StorageError> {
-        let identity = self.fields_identity();
-        let hosted = self.fields_hosted(table, row)?;
-        self.driver
-            .keys(&mut |keys| keys.membership_row_subscriptions(&identity, table, &hosted))
     }
 }

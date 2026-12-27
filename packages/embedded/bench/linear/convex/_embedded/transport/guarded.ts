@@ -17,5 +17,3 @@ const $transports = new Transports($app, "guarded").register([
 ]);
 
 export const { create, give, hidden, read, set, short } = $transports;
-
-export const embeddedRun = new Transports($app, "guarded").runs();

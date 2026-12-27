@@ -1,3 +1,4 @@
+import { Value } from "../client/value";
 import { reach } from "../contract/reach";
 import { hostedError } from "../lib/error";
 import { Hasher } from "../lib/digest";
@@ -33,7 +34,8 @@ export class Opens {
   }
 
   /** {@link Opened} */
-  open(inputs: unknown, compute: unknown): Promise<unknown> {
+  open(authored: unknown, compute: unknown): Promise<unknown> {
+    const inputs = Value.clone(authored);
     if (!Array.isArray(inputs) || typeof compute !== "function")
       return Promise.reject(hostedError("EMBEDDED_INVALID_ARGUMENT", reach("open", "")));
     if (!inputs.some((input) => input instanceof ArrayBuffer)) {

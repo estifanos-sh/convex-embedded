@@ -18,6 +18,9 @@ export class Watched {
   /** {@link SupersededLaw} */
   #handing: GenericDocument | undefined;
 
+  /** `every` watches unroomed tables too, as an accounted record's claims need. */
+  constructor(readonly every = false) {}
+
   seal(): void {
     this.#sealed = true;
   }

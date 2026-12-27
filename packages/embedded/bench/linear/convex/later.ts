@@ -36,3 +36,5 @@ export const jobs = replicated.query({
   args: {},
   handler: async (ctx) => await ctx.db.system.query("_scheduled_functions").collect(),
 });
+
+export const experimental_reuseContext = true;

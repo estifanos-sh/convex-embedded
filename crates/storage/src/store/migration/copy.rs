@@ -38,6 +38,13 @@ impl ReplicaCursor {
     }
 }
 
+/// docs/spec/storage/migration.md, Carried
+#[derive(Default)]
+struct Kept {
+    replicated: FxHashSet<String>,
+    held: FxHashSet<(String, String)>,
+}
+
 struct CandidateReplica {
     identity_key: String,
     replica: ReplicaRecord,
@@ -180,7 +187,7 @@ impl Txn<'_> {
         let budget = lsm::STEP;
         let mut copied: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         let mut bytes = 0;
-        let mut texts = None;
+        let mut schema = None;
         while let Some(table) = Table::CARRIED.get(at) {
             let from = Keys::table_at(*table, source_generation).into_bytes();
             let to = Keys::table_at(*table, candidate_generation).into_bytes();
@@ -214,19 +221,12 @@ impl Txn<'_> {
                         *table,
                         rest,
                         candidate_generation,
-                        &mut texts,
+                        &mut schema,
                     )?
                 {
                     continue;
                 }
                 bytes += key.len() + value.len();
-                if *table == Table::Subscriptions {
-                    copied.push(Keys::subscription_carried(
-                        candidate_generation,
-                        rest,
-                        &value,
-                    )?);
-                }
                 let mut moved = to.clone();
                 moved.extend_from_slice(rest);
                 copied.push((moved, value));
@@ -322,45 +322,55 @@ impl Txn<'_> {
         table: Table,
         rest: &[u8],
         candidate_generation: i64,
-        held: &mut Option<FxHashSet<(String, String)>>,
+        schema: &mut Option<Kept>,
     ) -> Result<bool, StorageError> {
-        if matches!(table, Table::DirtyHeads | Table::DirtyHeadsByCommit) {
-            return self.driver.keys(&mut |keys| {
-                let mut fields = Fields::new(rest, 0);
-                fields.ordinal()?;
-                if table == Table::DirtyHeadsByCommit {
-                    fields.int()?;
-                }
-                Ok(keys.table_of(&mut fields)? == REVISIONS)
-            });
-        }
-        if !matches!(
+        let rowed = matches!(
+            table,
+            Table::DirtyHeads
+                | Table::DirtyHeadsByCommit
+                | Table::PendingByDoc
+                | Table::Copies
+                | Table::Uncarried
+        );
+        let held = matches!(
             table,
             Table::FieldHeld
                 | Table::FieldHeldDocs
                 | Table::FieldHeldRecords
                 | Table::FieldReplaced
-        ) {
+        );
+        if !rowed && !held {
             return Ok(true);
         }
-        let held = match held {
-            Some(held) => held,
-            None => held.insert(self.candidate_held(candidate_generation)?),
+        let schema = match schema {
+            Some(schema) => schema,
+            None => schema.insert(self.candidate_kept(candidate_generation)?),
         };
-        let named = self.driver.keys(&mut |keys| {
+        let (name, field) = self.driver.keys(&mut |keys| {
             let mut fields = Fields::new(rest, 0);
             fields.ordinal()?;
-            let table = keys.named(Kind::Table, fields.ordinal()?)?;
-            read_id(&mut fields, &table)?;
-            Ok((table, keys.named(Kind::Field, fields.ordinal()?)?))
+            if table == Table::DirtyHeadsByCommit {
+                fields.int()?;
+            }
+            let name = keys.table_of(&mut fields)?;
+            if !held {
+                return Ok((name, None));
+            }
+            read_id(&mut fields, &name)?;
+            let field = keys.named(Kind::Field, fields.ordinal()?)?;
+            Ok((name, Some(field)))
         })?;
-        Ok(held.contains(&named))
+        Ok(match field {
+            Some(field) => schema.held.contains(&(name, field)),
+            None => {
+                schema.replicated.contains(&name)
+                    || name == REVISIONS
+                        && matches!(table, Table::DirtyHeads | Table::DirtyHeadsByCommit)
+            }
+        })
     }
 
-    fn candidate_held(
-        &self,
-        candidate_generation: i64,
-    ) -> Result<FxHashSet<(String, String)>, StorageError> {
+    fn candidate_kept(&self, candidate_generation: i64) -> Result<Kept, StorageError> {
         let bound = self.driver.generation();
         self.driver.generation_write(candidate_generation);
         let schema = self.stored_schema_manifest();
@@ -370,16 +380,17 @@ impl Txn<'_> {
                 "the candidate generation has no stored schema manifest".to_owned(),
             )
         })?;
-        let mut held = FxHashSet::default();
+        let mut kept = Kept::default();
         for table in &schema.tables {
             if table.placement != TablePlacement::Replicated {
                 continue;
             }
+            kept.replicated.insert(table.name.clone());
             for field in &table.merge_fields {
-                held.insert((table.name.clone(), field.field.clone()));
+                kept.held.insert((table.name.clone(), field.field.clone()));
             }
         }
-        Ok(held)
+        Ok(kept)
     }
 
     fn candidate_replica_cursor_read(&self) -> Result<ReplicaCursor, StorageError> {
@@ -450,11 +461,13 @@ fn carried(table: Table, rest: &[u8]) -> Result<bool, StorageError> {
     Ok(match table {
         Table::Counts => {
             let name = name(rest)?;
-            name == Count::Uploads.name() || name == Count::Stood.name()
+            name == Count::Uploads.name()
+                || name == Count::Stood.name()
+                || name == Count::Envelopes.name()
         }
         Table::Meta => {
             let name = name(rest)?;
-            name == IDENTITY_STATE_META || name == crate::keyspace::results::CONFIRMED_META
+            name == IDENTITY_STATE_META
         }
         _ => true,
     })

@@ -10,5 +10,3 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "refs").register(["insert", "keep", "list"]);
 
 export const { insert, keep, list } = $transports;
-
-export const embeddedRun = new Transports($app, "refs").runs();

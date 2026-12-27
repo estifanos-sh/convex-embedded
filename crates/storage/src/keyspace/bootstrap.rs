@@ -90,9 +90,6 @@ states! {
 states! {
     PolicyState {
         Collection = "collection",
-        Associate = "associate",
-        Apply = "apply",
-        Cleanup = "cleanup",
         Complete = "complete",
     }
 }

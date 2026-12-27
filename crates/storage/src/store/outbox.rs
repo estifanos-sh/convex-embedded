@@ -1,6 +1,5 @@
 //! docs/spec/storage/outbox.md, Reconcile
 
-use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::arena::Arenas;
@@ -12,13 +11,13 @@ use crate::outbox::{
 use crate::push::Image;
 use crate::store::id::Alias;
 use crate::store::receivers::scoped;
-use crate::store::revision::{Left, Refused, Subject};
+use crate::store::revision::{Left, Refused};
 use crate::store::{
     CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMap, IdMappingContent,
     StorageError, Txn, WriteBatch,
 };
-use crate::types::Origin;
 use crate::types::REVISIONS;
+use crate::types::write::Uncommitted;
 use crate::types::{CommitChanges, CommitPush, Forwarded, OriginKind, TablePlacement, Under};
 use value::Value;
 
@@ -271,13 +270,12 @@ impl Outbox<'_> {
                     &crate::outbox::Outcome::Forwarded(forward.clone()),
                 )?;
                 // docs/spec/fields/base.yaml, Restart
-                if witness.crossed() {
-                    txn.laid_write(mutation_id, Waited::LOST)?;
-                }
-                txn.origin_record_put(
-                    mutation_id.as_bytes(),
-                    &crate::types::Origin::PushForwarded(forwarded),
-                )
+                let call = Uncommitted::Forwarded {
+                    barrier: forwarded.barrier,
+                    witness,
+                };
+                txn.writes()
+                    .uncommitted_put(&txn.identity_key.read(), mutation_id, call)
             })
         })
     }
@@ -294,13 +292,14 @@ impl Outbox<'_> {
                 txn.forward_queue(mutation_id, call, parked)?;
                 // docs/spec/storage/outbox.md, Crossed
                 let identity = txn.identity_key.read();
-                if txn.laid_read(&identity, mutation_id)?.is_none() {
+                if txn.writes().uncommitted(&identity, mutation_id)?.is_none() {
                     // docs/spec/fields/base.yaml, Restart
                     let waited = match waited.landed {
                         Some(landed) if !txn.landing_named(landed)? => Waited::LOST,
                         _ => waited,
                     };
-                    txn.laid_write(mutation_id, waited)?;
+                    let call = Uncommitted::Parked { laid: waited };
+                    txn.writes().uncommitted_put(&identity, mutation_id, call)?;
                 }
                 Ok(())
             })
@@ -319,16 +318,25 @@ impl Outbox<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Forwarded, Crossed
-    pub fn placed(&self, mutation_id: &str, forwarded: Forwarded) -> Result<Witness, StorageError> {
+    pub fn placed(
+        &self,
+        mutation_id: &str,
+        forwarded: &Forwarded,
+    ) -> Result<Witness, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
-                let waited = txn.laid_carry(&identity, mutation_id)?;
-                txn.origin_record_put(
-                    mutation_id.as_bytes(),
-                    &crate::types::Origin::PushForwarded(forwarded),
-                )?;
-                Ok(waited.witness)
+                let witness = match txn.writes().uncommitted(&identity, mutation_id)? {
+                    Some(Uncommitted::Parked { laid }) => laid.witness,
+                    Some(Uncommitted::Forwarded { witness, .. }) => witness,
+                    None => Witness::Crossed,
+                };
+                let call = Uncommitted::Forwarded {
+                    barrier: forwarded.barrier,
+                    witness,
+                };
+                txn.writes().uncommitted_put(&identity, mutation_id, call)?;
+                Ok(witness)
             })
         })
     }
@@ -393,37 +401,21 @@ impl Outbox<'_> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
-                let ids = txn.driver.keys(&mut |keys| {
-                    keys.remote_queued(&identity, std::ops::Bound::Unbounded, usize::MAX)
-                })?;
-                let (mut queued, mut cut) = (Vec::with_capacity(ids.len()), Vec::new());
-                for (_, id) in ids {
-                    match txn.queued_origin(OriginKind::PushCut, id.as_bytes())? {
-                        Some(Origin::PushCut(envelope)) => cut.push((id, envelope)),
-                        _ => queued.push(id),
-                    }
-                }
-                txn.queued_laid(&queued)?;
-                let held: FxHashSet<&str> = queued
-                    .iter()
-                    .chain(cut.iter().map(|(id, _)| id))
-                    .map(String::as_str)
-                    .collect();
                 let (mut replays, mut waiting) = (Vec::new(), Vec::new());
-                let answering = txn.queued_hidden(&queued)?;
-                let skipped = |id: &str| held.contains(id) || carrying.contains(&id);
+                let skipped = |id: &str| carrying.contains(&id);
                 for (id, strayed) in txn.put_back(&identity, &skipped)? {
                     if strayed {
                         replays.push(id);
                         continue;
                     }
-                    if let Some(forwarded) = txn.forward_read(&identity, &id)? {
-                        waiting.push((id, forwarded));
+                    if let Some(Uncommitted::Forwarded { barrier, witness }) =
+                        txn.writes().uncommitted(&identity, &id)?
+                    {
+                        waiting.push((id, (Forwarded { barrier }, witness)));
                         continue;
                     }
                     replays.push(id);
                 }
-                let (mut undone, refused) = txn.cut_settle(cut)?;
                 let mut unqueued = Vec::new();
                 let (mut requeued, loading) = txn.driver.outbox_read(&mut |outbox| {
                     let mut requeued = Requeued {
@@ -435,11 +427,6 @@ impl Outbox<'_> {
                     for id in given {
                         if !outbox.holds(id)? {
                             requeued.gone.push((*id).to_owned());
-                        }
-                    }
-                    for id in &answering {
-                        if let Some(call) = outbox.read(id)? {
-                            requeued.replayed.insert(call.id.clone(), call.tables());
                         }
                     }
                     for id in &replays {
@@ -471,11 +458,11 @@ impl Outbox<'_> {
                     }
                     Ok((requeued, loading))
                 })?;
-                undone.extend(txn.cut_unqueued(&identity, unqueued)?);
+                let (undone, cut) = txn.cut_unqueued(&identity, unqueued)?;
                 requeued.named = txn.held_awaited()?;
                 requeued.filed = txn.refused_file()?;
                 requeued.filed.extend(undone);
-                requeued.cut = refused;
+                requeued.cut = cut;
                 // docs/spec/storage/outbox.md, Crossed
                 for call in loading {
                     let waited = txn.laid_carry(&identity, &call.id)?;
@@ -509,18 +496,18 @@ impl Outbox<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Claim, Validator, Decided
-    pub fn replay(&self, replayed: Replayed) -> Result<(), StorageError> {
+    pub fn replay(&self, replayed: Replayed) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 // docs/spec/storage/outbox.md, Reconcile
                 if txn.queued_push_held(&replayed.id)?.is_some() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let Some(call) = txn
                     .driver
                     .outbox_read(&mut |outbox| outbox.read(&replayed.id))?
                 else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 let claim = replayed_claim(&call.outcome)?;
                 let principal = txn.store().identity_key.read();
@@ -601,13 +588,11 @@ impl Outbox<'_> {
                     mutation_result_commit_ts: false,
                 };
                 let committed = txn.commit_batch(&mut batch, options)?;
-                // docs/spec/storage/outbox.md, Rejected
-                txn.origin_record_put(
-                    replayed.id.as_bytes(),
-                    &crate::types::Origin::PushReplayed(replayed.quotes),
-                )?;
+                let seq = committed.commit_seq.cast_unsigned();
+                txn.writes().replayed(seq, replayed.quotes)?;
                 txn.replayed_owed(&owed, committed.commit_seq)?;
-                txn.replica_replayed(&claim, committed.commit_seq)
+                txn.replica_replayed(&claim, committed.commit_seq)?;
+                Ok(true)
             })
         })
     }
@@ -692,49 +677,6 @@ impl Txn<'_> {
         Ok(sealed)
     }
 
-    /// docs/spec/storage/migration.md, Policy
-    fn cut_settle(
-        &self,
-        cut: Vec<(String, Vec<u8>)>,
-    ) -> Result<(Vec<crate::types::RowKey>, Vec<CutFrames>), StorageError> {
-        if cut.is_empty() {
-            return Ok(Default::default());
-        }
-        let mut ids = Vec::with_capacity(cut.len());
-        let (mut pushes, mut envelopes) = (Vec::new(), Vec::new());
-        for (id, envelope) in cut {
-            pushes.push(self.queued_pushed(&id, &envelope)?);
-            envelopes.push(envelope);
-            ids.push(id);
-        }
-        let mut shows = self.held_cut(&ids)?;
-        let now_ms = crate::clock::millis(self.store().clock.lock().next());
-        let mut undone = self.rev_cut(&pushes, now_ms)?;
-        let mut places = Vec::with_capacity(ids.len());
-        for (push, envelope) in pushes.into_iter().zip(envelopes) {
-            places.push(push.commit_seq);
-            let mutation_id = push.mutation_id.clone();
-            let view = crate::store::codec::push_view(&envelope)?;
-            let whole = std::cell::OnceCell::from(push);
-            let mut settling = Subject::new(&mutation_id, Some((&envelope, &view)), &whole);
-            settling.left = Left::new(shows.remove(&mutation_id).unwrap_or_default());
-            if let Some(filed) = self.cut_file(&settling, now_ms)? {
-                undone.extend(filed.rows);
-            }
-        }
-        let mut refused = Vec::new();
-        for (id, commit_seq) in ids.into_iter().zip(places) {
-            self.header_delete(commit_seq)?;
-            refused.extend(self.cut_frames_settle(&id)?);
-            self.origin_delete(OriginKind::PushCut, id.as_bytes())?;
-            self.origin_delete(OriginKind::PushLaid, id.as_bytes())?;
-            self.push_records_delete(&id)?;
-            self.driver.outbox_stage(Frame::Settled(id))?;
-        }
-        self.queued_drain()?;
-        Ok((undone, refused))
-    }
-
     /// docs/spec/storage/outbox.md, Reconcile, Rejected
     #[cold]
     #[optimize(size)]
@@ -743,8 +685,19 @@ impl Txn<'_> {
         &self,
         identity: &str,
         calls: Vec<Carried>,
-    ) -> Result<Vec<crate::types::RowKey>, StorageError> {
-        let mut rows = Vec::new();
+    ) -> Result<(Vec<crate::types::RowKey>, Vec<CutFrames>), StorageError> {
+        let (mut rows, mut frames) = (Vec::new(), Vec::new());
+        if calls.is_empty() {
+            return Ok((rows, frames));
+        }
+        let entries: rustc_hash::FxHashMap<String, crate::types::CommitSeq> =
+            self.writes().cuts()?.into_iter().collect();
+        let ids: Vec<String> = (calls.iter())
+            .filter(|call| entries.contains_key(&call.id))
+            .map(|call| call.id.clone())
+            .collect();
+        let mut shows = self.held_cut(&ids)?;
+        let now_ms = crate::clock::millis(self.store().clock.lock().next());
         for call in calls {
             if let Outcome::Answered(receipt, _) = &call.outcome {
                 self.receipt_write(&receipt.owner, &receipt.mutation, &receipt.result)?;
@@ -757,10 +710,17 @@ impl Txn<'_> {
                 false,
             )?;
             rows.extend(kept.rows);
-            self.origin_delete(OriginKind::PushLaid, call.id.as_bytes())?;
-            self.driver.outbox_stage(Frame::Settled(call.id))?;
+            self.writes().uncommitted_remove(identity, &call.id)?;
+            // docs/spec/storage/migration.md, Policy
+            let Some(&seq) = entries.get(&call.id) else {
+                self.driver.outbox_stage(Frame::Settled(call.id))?;
+                continue;
+            };
+            frames.extend(self.cut_frames_settle(&call.id)?);
+            let left = Left::new(shows.remove(&call.id).unwrap_or_default());
+            self.writes().cut(seq, &left, now_ms)?;
         }
-        Ok(rows)
+        Ok((rows, frames))
     }
 
     pub(crate) fn replayed_images(&self, images: Vec<Image>) -> Result<Vec<Image>, StorageError> {
@@ -799,19 +759,6 @@ impl Txn<'_> {
             }
             Ok(())
         })
-    }
-
-    pub(crate) fn replayed_written(
-        &self,
-        written: crate::types::Writes,
-    ) -> Result<crate::types::Writes, StorageError> {
-        let mut out = Vec::with_capacity(written.0.len());
-        for mut row in written.0 {
-            if self.replayed_row((&mut row.table, &mut row.row_id, Some(&mut row.set)))? {
-                out.push(row);
-            }
-        }
-        Ok(crate::types::Writes(out))
     }
 
     fn replayed_row(
@@ -1340,9 +1287,7 @@ impl Txn<'_> {
         mutation_id: &str,
         value: &[u8],
     ) -> Result<Option<String>, StorageError> {
-        let queued = self
-            .queued_origin(OriginKind::PushEnvelope, mutation_id.as_bytes())?
-            .is_some();
+        let queued = self.writes().queued(mutation_id)?.is_some();
         if !queued && !self.rev_refused(mutation_id)? {
             return Ok(None);
         }

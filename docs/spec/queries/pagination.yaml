@@ -19,8 +19,7 @@ Journal:
     first run, the rows past the end change between runs, and the deployment keeps nothing of a
     page (sync/pages.yaml, Stateless). The journal is Convex's value, opaque to the device, which
     keeps two of it. A query's live journal is the one its latest result carried, replaced by
-    every result and never by the device, and subscribes its later chunks (sync/pages.yaml,
-    Chunked) and its reconnect, as Convex's client resubscribes with it. A page's copy keeps the
+    every result and never by the device, and subscribes its reconnect, as Convex's client resubscribes with it. A page's copy keeps the
     journal of the answer it landed, written as an answer lands and never before, so an end pins
     online only at landing (runtime/dispatch.yaml, Pinned), and subscribes every reread of the page
     (queries/watches.yaml, Behind). It subscribes the watch of a reopened store, in this process or
@@ -138,8 +137,7 @@ Pass:
     A page is one evaluation of its query, one Convex `paginate` (Single), at the count its
     `paginationOpts` ask, or to the end its journal pins; its read limits and splits are Convex's
     own (Grown). A query has no clock (its `Date.now` is frozen for the transaction), and an
-    evaluation is fixed by its snapshot, its journal, its seed and its clock, so every run of one
-    evaluation, each chunk of its answer among them (sync/pages.yaml, Chunked), answers one result.
+    evaluation is fixed by its snapshot, its journal, its seed and its clock, so every run of one evaluation answers one result.
   from: [Single, principles.Convex, principles.Cost, principles.Deterministic]
 
 Unnamed:
@@ -188,21 +186,6 @@ Provisional:
     page's pin, told apart by the pagination `id` each list's options carry.
   from: [Pin, principles.Deterministic]
 
-Repin:
-  rule: >-
-    A moved pin keeps the pages already ending there, reopens the others in place, and releases
-    what it leaves only behind the new pages' writes, so no answered row or field leaves the store
-    or its feed. A pin that
-    moves while its entry's first page is on the wire, opened at the old pin, moves the pages that
-    read lands.
-  from: [Pin, sync/pages.Release, sync/pages.Order]
-
-Keep:
-  rule: >-
-    A page that leaves keeps its part and rows until its query's result is next written, so a
-    reopened result never shrinks before it grows.
-  from: [principles.Deterministic]
-
 Single:
   rule: >-
     A query makes at most one paginated read, a nested query that returns sharing its caller's
@@ -244,24 +227,13 @@ Split:
       principles.Events,
     ]
 
-Halved:
-  rule: >-
-    A replicated function's page run in a watch the deployment serves that took another
-    `pageStatus` or `splitCursor` than the copy its key holds when it answers (a kept run, a late
-    holder's first run, or a pinned own-write run) publishes no value of its own: the copy answers
-    where it serves the watch (runtime/dispatch.yaml, Served), else the query runs again. So every
-    answer it publishes names its copy's pair as that copy last landed (Split; sync/pages.yaml,
-    Sealed).
-  from: [Split, sync/pages.Sealed, queries/watches.Kept, principles.Events]
-
 Grown:
   rule: >-
     A page's read reads and returns within Convex's own limits, as Convex's `paginate` bounds them:
     a page grown past what one read holds is split by Convex's `pageStatus` and `splitCursor`
     (Split), and a run whose handler returns more than Convex's return limit is refused
-    `limitExceeded` as Convex refuses it, its value sized before its answer is built. What the
-    read adds beside the handler's value (the rows' capabilities, fingerprints and parts) neither
-    refuses nor splits a page: the answer crosses in chunks (sync/pages.yaml, Chunked).
+    `limitExceeded` as Convex refuses it, its value sized before its answer is built. The read's whole answer, what it adds beside the handler's value included, is held to Convex's return
+    limit (sync/pages.yaml, Text).
   from: [Pin, Single, principles.Convex, principles.OnePath, runtime/limits/transactions.Line]
 
 Asked:

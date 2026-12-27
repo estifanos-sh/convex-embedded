@@ -52,5 +52,3 @@ export const {
   stand,
   write,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "kinds").runs();

@@ -193,3 +193,5 @@ export const sign = replicated.mutation({
   handler: async (_ctx, { subject }) =>
     await signJwt({ claims: { sub: subject, aud: AUDIENCE }, expiresInSeconds: 60 }),
 });
+
+export const experimental_reuseContext = true;

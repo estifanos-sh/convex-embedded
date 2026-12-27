@@ -1,0 +1,383 @@
+import { ConvexError, type Infer, type Value, v } from "convex/values";
+
+import { hostedError, inadmissible, unwound } from "../lib/error";
+import { LIMITS } from "../lib/limits";
+import { containerRowValidator, pairValidator } from "../lib/write";
+import { type Edited, Fold } from "../sequence/chunk/fold";
+import { Row } from "../sequence/chunk/op";
+import { emptyValue, type Kind } from "../sequence/schema";
+import { equalValues } from "../sequence/values";
+import type { Writer } from "../sequence/writer";
+import { heldWriteValidator } from "../server/ran";
+import { Paged, pagedValidator } from "../server/paged";
+import { Unminted } from "../server/unminted";
+import { type Asked, Folder } from "./chunked/fold";
+import { Folds } from "./chunked/folds";
+import { Head } from "./chunked/head";
+import { Imprint } from "./chunked/imprint";
+import { ensureKind, kindValidator } from "./chunked/kind";
+import { type Logged, Records, writerTie } from "./chunked/records";
+import { Snapshot } from "./chunked/snapshot";
+import { ConvexStore } from "./chunked/store";
+import { digest, FIRST, sameVersion, versionValidator } from "./chunked/version";
+import type { Room } from "./room";
+import type { Bare } from "./sequenced/answers";
+import { Lineage } from "./sequenced/lineage";
+import { Mentions } from "./sequenced/mentions";
+import type { MutationCtx } from "./server";
+import type { Born, Hold, Prepared, Removed } from "../../../../docs/spec/fields/log.yaml";
+import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
+import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
+
+/** {@link Hold} */
+export const fieldWriteValidator = () =>
+  v.object({
+    field: v.string(),
+    table: v.string(),
+    rowId: v.string(),
+    name: v.string(),
+    kind: kindValidator(),
+    counter: v.number(),
+    rows: pagedValidator(containerRowValidator()),
+    pair: pairValidator(),
+    emptied: v.optional(v.literal(true)),
+    /** {@link Prepared} */
+    argument: v.optional(v.any()),
+    /** docs/spec/fields/lineage.yaml, Respelled */
+    respelled: v.optional(pagedValidator(v.object({ minted: v.string(), hosted: v.string() }))),
+    before: heldWriteValidator().fields.before,
+    rest: v.number(),
+    written: v.optional(heldWriteValidator().fields.written),
+    restored: v.optional(v.literal(true)),
+    /** docs/spec/mutations/revisions.yaml, Displaced */
+    gone: v.optional(v.literal(true)),
+    /** {@link Born}; docs/spec/fields/log.yaml, Inserted */
+    born: v.optional(v.object({ value: v.any() })),
+    /** docs/spec/sync/peers.yaml, Folded */
+    room: v.optional(v.string()),
+  });
+export type NamedWrite = Infer<ReturnType<typeof fieldWriteValidator>>;
+
+/** {@link Versioned} */
+export const enteredValidator = () =>
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    name: v.string(),
+    kind: kindValidator(),
+    value: v.optional(v.any()),
+    version: versionValidator(),
+  });
+export type Entered = Infer<ReturnType<typeof enteredValidator>>;
+
+export interface Folded {
+  readonly entered?: Entered;
+  readonly bare?: Bare;
+  /** docs/spec/mutations/revisions.yaml, Displaced */
+  readonly merged?: Value;
+  readonly argued?: Value;
+}
+
+/** {@link Hold}, {@link Prepared} */
+export class FieldWrite {
+  readonly #store: ConvexStore;
+  #commands = 0;
+  #deployed: number;
+
+  constructor(
+    private readonly ctx: MutationCtx,
+    private readonly record: {
+      readonly writer: Writer;
+      readonly counter: number;
+      readonly seed: string;
+      readonly principal?: string | undefined;
+    },
+    private readonly room: Room,
+    deployed: number,
+    rows: ReadonlyMap<string, string>,
+  ) {
+    this.#store = new ConvexStore(ctx, rows);
+    this.#deployed = deployed;
+  }
+
+  /** docs/spec/fields/log.yaml, Snapshot */
+  get deployed(): number {
+    return this.#deployed;
+  }
+
+  async write(named: NamedWrite): Promise<Folded> {
+    const kind = ensureKind(named.kind);
+    const { writer } = this.record;
+    const tie = writerTie(writer.hex);
+    const rows = Paged.decode(named.rows);
+    const edits = rows.map(({ address, row }) => ({
+      address,
+      ops: Row.decode(new Uint8Array(row), Row.OWN, tie).ops,
+    }));
+    this.#commanded(edits);
+    if (named.born !== undefined) return await this.#born(named, kind, edits, named.born.value);
+    const { field, table, rowId, name, before, pair } = named;
+    const head = await Head.open(
+      this.#store,
+      {
+        field,
+        writer: writer.hex,
+        digest: digest(before.value),
+        deployed: this.#deployed,
+      },
+      kind,
+      before.value,
+    );
+    /** docs/spec/fields/log.yaml, Reseeded */
+    if (head.replaced(pair)) throw unwound({ kind: "rekey" });
+    if (head.restored(pair, before.entry)) throw FieldWrite.#refused("restored");
+    /** docs/spec/mutations/revisions.yaml, Displaced */
+    const { logged, ...displaced } = await this.#logged(named, kind, head, edits);
+    if (named.gone === true) return displaced;
+    this.#deployed = Math.max(this.#deployed, head.counter);
+    const records = new Records([logged]).encode(writer.hex).slice().buffer;
+    const asked: Asked = {
+      field,
+      table,
+      rowId,
+      name,
+      kind,
+      value: before.value,
+      digest: digest(before.value),
+      ...(named.written === undefined
+        ? {}
+        : {
+            stands:
+              named.written.kind === "removed" ? (emptyValue(kind) ?? null) : named.written.value,
+          }),
+      rest: named.rest,
+      ...(before.entry === undefined ? {} : { entry: before.entry }),
+      own: [
+        {
+          writer: writer.hex,
+          records,
+          sent: [{ seed: this.record.seed, rows: new Imprint(this.record.seed).rows(rows) }],
+          ...(head.started ? {} : { seed: digest(before.value) }),
+          ...(pair === undefined ? {} : { pair }),
+          ...(this.record.principal === undefined ? {} : { principal: this.record.principal }),
+        },
+      ],
+    };
+    const { room } = named;
+    const folder = new Folder(
+      this.#store,
+      room === undefined ? undefined : { order: this.room, room },
+    );
+    const folded = await folder.fold(asked, head.started ? undefined : null);
+    if (room !== undefined) await this.room.folded({ table, rowId, name }, folder.taken, room);
+    await Folder.close([folder]);
+    if (folded.kind !== "folded" || !folded.entered) return displaced;
+    return {
+      ...displaced,
+      entered: {
+        table,
+        rowId,
+        name,
+        kind,
+        version: folded.version,
+        ...(folded.shown && folded.value !== undefined ? { value: folded.value } : {}),
+      },
+    };
+  }
+
+  /** {@link Born} */
+  async #born(
+    { field }: NamedWrite,
+    kind: Kind,
+    edits: readonly Edited[],
+    value: Value,
+  ): Promise<Folded> {
+    const empty = emptyValue(kind) ?? null;
+    const head = await Head.open(
+      new Snapshot(Snapshot.born(field, this.ctx.meta.getSnapshotTs())),
+      {
+        field,
+        writer: this.record.writer.hex,
+        digest: digest(empty),
+        deployed: this.#deployed,
+        floor: await this.#store.floor(),
+      },
+      kind,
+      empty,
+    );
+    const check = await head.admit(edits);
+    if (head.refusal(check) !== undefined) throw FieldWrite.#refused(head.reason(check));
+    return {
+      bare: { field, digest: digest(value), own: head.own },
+    };
+  }
+
+  /** {@link Prepared}, {@link Removed}; docs/spec/fields/lineage.yaml, Respelled;
+   * docs/spec/mutations/revisions.yaml, Displaced */
+  async #logged(
+    named: NamedWrite,
+    kind: Kind,
+    head: Head,
+    edits: readonly Edited[],
+  ): Promise<{ logged: Logged; merged?: Value; argued?: Value }> {
+    const { counter, written, emptied, argument, before } = named;
+    const at = { counter, record: this.record.counter };
+    const moved = head.moved(named.pair);
+    const retracted: Logged = { ...at, ops: edits, retracted: true };
+    const beside = (logged: Logged, merged: Value, standing: Value) =>
+      equalValues(merged, standing) ? { logged } : { logged, merged };
+    /** docs/spec/fields/merge.yaml, Turn */
+    const behind =
+      head.corrected !== undefined && (named.pair.control?.counter ?? 0) < head.corrected;
+    /** docs/spec/mutations/revisions.yaml, Displaced */
+    const argued = async (shown: Value, standing: Value): Promise<{ argued?: Value }> => {
+      if (argument === undefined || moved) return {};
+      if (!behind && !FieldWrite.#unshown(edits, kind, head.own, shown)) return {};
+      const sent = await this.#spelled(named, argument);
+      return equalValues(sent, standing) ? {} : { argued: sent };
+    };
+    if (written === undefined) {
+      const check = await head.admit(edits);
+      if (head.refusal(check) !== undefined) throw FieldWrite.#refused(head.reason(check));
+      const merged = moved
+        ? (argument ?? before.value)
+        : await this.#spelled(named, await head.render());
+      return {
+        ...beside(retracted, merged, before.value),
+        ...(await argued(merged, before.value)),
+      };
+    }
+    const empty = emptyValue(kind) ?? null;
+    const wanted = written.kind === "removed" ? empty : written.value;
+    const fresh = new Unminted(kind, before.value);
+    const unminted = fresh.written(wanted) ?? wanted;
+    const sent =
+      (emptied === true && equalValues(wanted, empty)) ||
+      (argument !== undefined &&
+        (equalValues(wanted, argument) || equalValues(unminted, argument))) ||
+      (named.restored === true && (await this.#faithful(named, kind, edits, wanted)));
+    /** docs/spec/fields/log.yaml, Unlanded */
+    if (moved && sent) return beside(retracted, wanted, before.value);
+    let merged = before.value;
+    let standing = before.value;
+    const verdict = await head.verdict(at, moved ? [] : edits, async (expected) => {
+      merged = await this.#spelled(named, expected);
+      const own = sent
+        ? merged
+        : fresh.named(Unminted.held(kind, wanted, merged, head.own), merged);
+      standing = equalValues(own, merged) ? merged : own;
+      return standing;
+    });
+    if (verdict.kind === "refused") throw FieldWrite.#refused(verdict.reason);
+    return { ...beside(verdict.logged, merged, standing), ...(await argued(merged, standing)) };
+  }
+
+  /** docs/spec/fields/conflicts.yaml, Tombstone */
+  static #unshown(edits: readonly Edited[], kind: Kind, own: number, shown: Value): boolean {
+    const held = new Unminted(kind, shown);
+    const fold = new Fold(kind);
+    const ops = edits.flatMap(({ address, ops }) =>
+      ops.map((each) => ({
+        address: Fold.named(address, [own]) ?? address,
+        op: each.kind === "ahead" ? each.op : each,
+      })),
+    );
+    const dropped = new Set(
+      ops.flatMap(({ op }) =>
+        op.kind === "drop" ? op.items.ids.map((id) => id.resolved([own]).text) : [],
+      ),
+    );
+    return ops.some(({ address, op }) => {
+      const part = fold.at(address);
+      /** docs/spec/fields/kinds.yaml, Opaque */
+      const bare = part.kind === "list" && part.item.kind !== "map";
+      const items =
+        op.kind === "set" || op.kind === "move"
+          ? [op.id]
+          : op.kind === "hang"
+            ? [op.id, op.parent]
+            : op.kind === "nest"
+              ? [op.parent]
+              : op.kind === "keyed"
+                ? [op.item]
+                : [];
+      const targets = [
+        ...address.flatMap((key) => (key.startsWith("$") ? [key.slice(1)] : [])),
+        ...(bare ? [] : items.flatMap((id) => (id ? [id.resolved([own]).text] : []))),
+      ];
+      return targets.some((id) => !dropped.has(id) && !held.holds(id));
+    });
+  }
+
+  /** {@link Patch} */
+  async #faithful(
+    named: NamedWrite,
+    kind: Kind,
+    edits: readonly Edited[],
+    written: Value,
+  ): Promise<boolean> {
+    const { field, before, pair } = named;
+    const stored = await this.#store.head(field);
+    const at = pair?.control ?? FIRST;
+    let parts: Uint8Array[] | undefined = [];
+    if (stored !== null && !(pair?.seed === undefined && sameVersion(stored.version, at))) {
+      const folds = Folds.decode(stored);
+      const version = pair?.seed === undefined ? at : folds.rendered(pair.seed);
+      parts =
+        version === undefined
+          ? undefined
+          : sameVersion(stored.version, version)
+            ? []
+            : folds.since(version);
+    }
+    const undone = parts === undefined ? undefined : Folds.undone(parts, this.record.writer.hex);
+    if (undone === undefined) return false;
+    const head = await Head.open(
+      this.#store,
+      {
+        field,
+        writer: this.record.writer.hex,
+        digest: digest(before.value),
+        deployed: this.#deployed,
+      },
+      kind,
+      before.value,
+    );
+    await head.field.write([{ edits, own: head.own, judge: "bytes" }]);
+    for (const { index, edits: back } of undone)
+      await head.field.write([{ edits: back, own: index, judge: "bytes" }]);
+    const rendered = await this.#spelled(named, await head.render());
+    return (
+      equalValues(rendered, written) ||
+      equalValues(new Unminted(kind, before.value).written(rendered) ?? rendered, written)
+    );
+  }
+
+  /** docs/spec/fields/lineage.yaml, Respelled */
+  async #spelled({ respelled = [] }: NamedWrite, value: Value): Promise<Value> {
+    const mentions = new Mentions(value);
+    const hosted = new Map(Paged.decode(respelled).map((pair) => [pair.minted, pair.hosted]));
+    const asked = [...mentions.minted]
+      .filter(([lineage]) => !hosted.has(lineage))
+      .map(([lineage, table]) => ({ table, lineage }));
+    const found = await new Lineage(this.ctx.db).hosted(asked);
+    for (const [at, { lineage }] of asked.entries()) {
+      const id = found[at];
+      if (typeof id === "string") hosted.set(lineage, id);
+    }
+    return mentions.respell(hosted);
+  }
+
+  /** {@link Commands} */
+  #commanded(edits: readonly Edited[]): void {
+    for (const { ops } of edits) this.#commands += ops.length;
+    if (this.#commands > LIMITS.recordCommands)
+      throw inadmissible("limitExceeded", "A record writes too many commands.");
+  }
+
+  /** docs/spec/fields/merge.yaml, Verdicts */
+  static #refused(this: void, cause: string): ConvexError<{ code: string; message: string }> {
+    return hostedError("EMBEDDED_REJECTED", `a held field refused (${cause})`);
+  }
+}

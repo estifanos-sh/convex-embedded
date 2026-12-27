@@ -79,19 +79,6 @@ impl Record {
     }
 
     #[must_use]
-    pub(crate) fn text_after(self, previous: &str, value: &str) -> Self {
-        let mut shared = previous
-            .bytes()
-            .zip(value.bytes())
-            .take_while(|(left, right)| left == right)
-            .count();
-        while !value.is_char_boundary(shared) {
-            shared -= 1;
-        }
-        self.count(shared).text(&value[shared..])
-    }
-
-    #[must_use]
     pub(crate) fn packed(mut self, value: &str) -> Self {
         if let Some((bytes, len)) = Hosted::fixed(value) {
             return self.bytes(&bytes[..len]);
@@ -204,16 +191,6 @@ pub(crate) struct Values<'a>(value::Reader<'a>);
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn unshared() -> StorageError {
-    StorageError::corrupt(
-        "a text column's shared prefix",
-        "a prefix the text before it does not hold".to_owned(),
-    )
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
 fn corrupt(_: value::Refusal) -> StorageError {
     StorageError::corrupt("stored record", "a malformed record".to_owned())
 }
@@ -239,40 +216,12 @@ impl<'a> Values<'a> {
         self.text_ref().map(str::to_owned)
     }
 
-    pub(crate) fn text_after(&mut self, previous: &str) -> Result<String, StorageError> {
-        let shared = usize::try_from(self.int()?).map_err(|_| unshared())?;
-        let head = previous.get(..shared).ok_or_else(unshared)?;
-        let rest = self.text_ref()?;
-        let mut text = String::with_capacity(shared + rest.len());
-        text.push_str(head);
-        text.push_str(rest);
-        Ok(text)
-    }
-
     pub(crate) fn flag(&mut self) -> Result<bool, StorageError> {
         self.0.bool().map_err(corrupt)
     }
 
     pub(crate) fn packed(&mut self) -> Result<String, StorageError> {
         Hosted::uncolumn(self.bytes()?).ok_or_else(packed_corrupt)
-    }
-
-    pub(crate) fn opt_packed(&mut self) -> Result<Option<String>, StorageError> {
-        if self.flag()? {
-            self.packed().map(Some)
-        } else {
-            Ok(None)
-        }
-    }
-
-    pub(crate) fn opt_packed_ref(&mut self) -> Result<Option<&'a [u8]>, StorageError> {
-        if self.flag()? {
-            Hosted::columned(self.bytes()?)
-                .ok_or_else(packed_corrupt)
-                .map(Some)
-        } else {
-            Ok(None)
-        }
     }
 
     pub(crate) fn opt_text(&mut self) -> Result<Option<String>, StorageError> {

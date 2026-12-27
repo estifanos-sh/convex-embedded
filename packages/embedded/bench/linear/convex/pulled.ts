@@ -74,3 +74,5 @@ export const gated = replicated.query({
     return row;
   },
 });
+
+export const experimental_reuseContext = true;

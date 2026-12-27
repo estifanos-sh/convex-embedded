@@ -72,7 +72,19 @@ import {
   paginationOptsValidator,
   queryGeneric,
 } from "convex/server";
-import { ConvexError, type GenericId, type Infer, type Value, v } from "convex/values";
+import {
+  ConvexError,
+  type GenericId,
+  type GenericValidator,
+  type Infer,
+  type Value,
+  v,
+} from "convex/values";
+
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
+import type { HeldField } from "../../src/lib/write";
+import { Paged } from "../../src/server/paged";
 
 import { encodeAnalysis } from "../../src/schema/analysis";
 import { stampManifest } from "../../src/schema/stamp";
@@ -83,15 +95,18 @@ import { type EmbeddedComponent, defineEmbedded } from "../../src/server/define"
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Keyrings } from "../../src/keyrings/keyrings";
-import type { Runs } from "../../src/server/runs";
+import { Pull } from "../../src/server/pull";
 import { Settle } from "../../src/server/settle";
 import { Transport } from "../../src/server/transport";
 import { Transports } from "../../src/server/transports";
+import { Writers } from "../../src/server/writers";
 import { EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
 import { LIMITS } from "../../src/lib/limits";
 import { record } from "../../src/lib/record";
 import type { Kind } from "../../src/sequence/schema";
-import type { Registry } from "./registry";
+import type { Kind as Drawn } from "./model";
+import { Registry } from "./registry";
+import { Tokens } from "./values";
 import { WALKED } from "./walked";
 
 /** What a `heavy` row costs beside its `pin`: its writes leave their room within it. */
@@ -277,7 +292,7 @@ const schema = defineEmbeddedSchema({
     up: v.optional(v.id("parents")),
     alias: v.optional(v.union(v.id("blocks"), v.string())),
     beside: v.optional(v.id("parents")),
-    /** docs/spec/fields/lineage.yaml, Inline: parents named in a plain array, no capability. */
+    /** docs/spec/fields/lineage.yaml, Inline: parents named in a plain array. */
     trail: v.optional(v.array(v.id("parents"))),
   }).index("by_key", ["key"]),
   /** docs/spec/sync/keys.yaml, Borne: an audience row, keyless while `kind` is shared. */
@@ -1176,7 +1191,6 @@ const overfit = (key: string) => ({
   props: {},
   meta: {},
 });
-const jotted = makeFunctionReference<"mutation", { id: string; note: string }, null>("notes:jot");
 const jottedBody = makeFunctionReference<"mutation", { id: string; body: string }, null>(
   "notes:jot",
 );
@@ -1515,7 +1529,7 @@ const notes = {
       return mutate === "key" ? Object.assign(row, { added: 1 }) : row;
     },
   }),
-  /** docs/spec/fields/disclosure.yaml, Capability: a note, and nothing to a reader its `label` bars. */
+  /** docs/spec/principles.yaml, Authorization: a note, and nothing to a reader its `label` bars. */
   admitted: replicated.query({
     args: { id: v.id("notes") },
     handler: async (ctx, { id }) => {
@@ -1759,7 +1773,7 @@ const notes = {
       throw Draws.thrown();
     },
   }),
-  /** docs/spec/sync/pages.yaml, Chunked: what `drawingOver` answers and `drawingThrown` throws
+  /** docs/spec/runtime/globals.yaml, Drawn: what `drawingOver` answers and `drawingThrown` throws
    * beside this run's own clock and snapshot, and `size` quotes, which its text escapes. */
   drawings: replicated.query({
     args: { size: v.number() },
@@ -2350,7 +2364,7 @@ const notes = {
     args: { thrown: v.boolean() },
     handler: async (ctx, args) => await ctx.runQuery(known, args),
   }),
-  /** docs/spec/sync/pages.yaml, Caller, Chunked: `size` quotes, past a `known` or, `over` it, a
+  /** docs/spec/sync/pages.yaml, Caller: `size` quotes, past a `known` or, `over` it, a
    * `knownOver` whose answer it drops and whose throw it catches. */
   knowing: replicated.query({
     args: { thrown: v.boolean(), over: v.boolean(), size: v.number() },
@@ -2582,7 +2596,7 @@ const notes = {
     args: { paginationOpts: paginationOptsValidator, pad: v.number() },
     handler: async (ctx, args) => await ctx.runQuery(padded, args),
   }),
-  /** docs/spec/sync/pages.yaml, Chunked: a page of `notes` beside `pad` characters a row it
+  /** docs/spec/sync/pages.yaml, Text: a page of `notes` beside `pad` characters a row it
    * returns, so its value can sit just within Convex's return limit while its answer does not;
    * with `drawn`, beside what its run draws (docs/spec/queries/pagination.yaml, Pass). */
   padded: replicated.query({
@@ -2650,7 +2664,7 @@ const notes = {
       return page;
     },
   }),
-  /** docs/spec/sync/pages.yaml, Chunked: `pad` characters for each of up to two notes under
+  /** docs/spec/sync/pages.yaml, Text: `pad` characters for each of up to two notes under
    * `prefix`, reading the caller's identity only once three are there. */
   branched: replicated.query({
     args: { prefix: v.string(), pad: v.number() },
@@ -3304,26 +3318,8 @@ const notes = {
     },
   }),
   heavy: replicated.mutation({
-    args: {
-      key: v.string(),
-      room: v.number(),
-      value: v.number(),
-      id: v.optional(v.id("notes")),
-      body: v.optional(v.string()),
-      note: v.optional(v.string()),
-      beside: v.optional(v.id("notes")),
-      label: v.optional(v.string()),
-      blocks: v.optional(v.array(v.object({ t: v.string() }))),
-      items: v.optional(v.array(v.object({ k: v.string() }))),
-      refs: v.optional(v.array(v.object({ t: v.string(), ref: v.id("blocks") }))),
-      over: v.optional(v.object({ note: v.string(), nested: v.boolean() })),
-    },
-    handler: async (
-      ctx,
-      { key, room, value, id, body, note, beside, label, blocks, items, refs, over },
-    ) => {
-      if (id !== undefined)
-        await ctx.db.patch("notes", id, { ...(body === undefined ? {} : { body }), note });
+    args: { key: v.string(), room: v.number(), value: v.number() },
+    handler: async (ctx, { key, room, value }) => {
       for (
         let left = (await ctx.meta.getTransactionMetrics()).bytesWritten.remaining - room;
         left > PADDED;
@@ -3334,17 +3330,6 @@ const notes = {
           n: 0,
           pin: "p".repeat(Math.min(left - PADDED, LIMITS.documentBytes / 2)),
         });
-      if (beside !== undefined)
-        await ctx.db.patch("notes", beside, {
-          label,
-          ...(blocks === undefined ? {} : { blocks }),
-          ...(items === undefined ? {} : { items }),
-          ...(refs === undefined ? {} : { refs }),
-        });
-      if (id !== undefined && over?.nested === true)
-        await ctx.runMutation(jotted, { id, note: over.note });
-      else if (id !== undefined && over !== undefined)
-        await ctx.db.patch("notes", id, { note: over.note });
       return "v".repeat(value);
     },
   }),
@@ -4441,8 +4426,11 @@ export class App {
   static readonly PLAIN = "plain";
   /** The keyrings module's append, which a device's direct appends call. */
   static readonly APPEND = "_embedded/keyrings:append";
-  /** The module's run, which a push hands its records ({@link Runs}). */
-  static readonly RUN = `${Transport.MODULE}/${MODULE}:${Transport.RUN}`;
+  /** The module's write endpoints, one a public mutation, which a push sends its record to
+   * (docs/spec/mutations/replay.yaml, Transport). */
+  static readonly WRITE = `${Transport.WRITES}/${MODULE}`;
+  /** The writer's asked questions, `_embedded/writer:ask`. */
+  static readonly ASK = "_embedded/writer:ask";
 
   /** Each held field's kind as the engine reads it. */
   readonly kinds: ReadonlyMap<Viewable, Kind>;
@@ -4494,7 +4482,9 @@ export class App {
   /** Every function of the application into `registry`, under the names Convex gives them. */
   register(registry: Registry): void {
     registry.add(App.PUSH, embedded.push);
-    registry.add("embedded:pull", embedded.pull);
+    const pulls = new Pull(component);
+    for (const [kind, name] of Object.entries(Registry.PULLS))
+      registry.add(name, Reflect.get(pulls, kind));
     registry.add(App.APPEND, new Keyrings(component).append);
     for (const [name, registration] of Object.entries(notes))
       registry.add(`${MODULE}:${name}`, registration);
@@ -4505,7 +4495,18 @@ export class App {
     const transports = moduleTransports.register(NAMES);
     for (const [name, registration] of Object.entries(transports))
       registry.add(`${Transport.MODULE}/${MODULE}:${name}`, registration);
-    registry.add(App.RUN, moduleTransports.runs());
+    const written = moduleTransports.writes(
+      NAMES.filter(
+        (name) =>
+          manifest.notes[name].kind === "mutation" && manifest.notes[name].visibility === "public",
+      ),
+    );
+    for (const [name, registration] of Object.entries(written))
+      registry.add(`${App.WRITE}:${name}`, registration);
+    registry.add(
+      App.ASK,
+      new Writers({ component, analysis: encodeAnalysis(schema.analysis) }).ask,
+    );
     registry.add("other:touch", other.touch);
     registry.add("other:peek", other.peek);
     for (const [name, registration] of Object.entries(
@@ -4525,5 +4526,146 @@ export class App {
     };
     for (const [name, registration] of Object.entries(settled))
       registry.add(`${Transport.MODULE}/_settle:${name}`, registration);
+  }
+}
+
+/** A held field as a device sends it, its container rows not yet paged. */
+export type Keyed = Omit<HeldField, "rows"> & {
+  readonly rows: { address: string[]; row: ArrayBuffer }[];
+};
+
+/** `system.ts`'s and `growth.ts`'s application: one replicated `notes` table holding `fields`,
+ * written by `write` of its `body` as a history's handler does (docs/spec/fields/log.yaml,
+ * Prepared: its argument, its argument and a write of its own, or nothing, else refused), read by
+ * `read`, and by `wide`, which writes nothing. */
+export class Sheet {
+  readonly #installation;
+  readonly #analysis;
+  readonly #mutations;
+
+  constructor(fields: Record<string, GenericValidator>) {
+    const schema = defineEmbeddedSchema({ notes: replicatedTable(fields) });
+    this.#analysis = encodeAnalysis(schema.analysis);
+    this.#installation = new Installation({ component, schema: new Computed(schema) });
+    const { mutation } = defineEmbedded({ component, schema }).replicated;
+    this.#mutations = {
+      write: mutation({
+        args: {
+          id: v.id("notes"),
+          value: v.any(),
+          how: v.union(v.literal("as"), v.literal("more"), v.literal("kept"), v.literal("refused")),
+          more: v.optional(v.any()),
+        },
+        handler: async (ctx, { id, value, how, more }) => {
+          if (how === "refused") throw new ConvexError("oracle: the handler refuses the write");
+          if (how !== "kept")
+            await ctx.db.patch("notes", id, { body: how === "more" ? more : value });
+          return null;
+        },
+      }),
+      read: mutation({
+        args: { id: v.id("notes") },
+        handler: async (ctx, { id }) => (await ctx.db.get("notes", id))?.["body"] ?? null,
+      }),
+      wide: mutation({ args: {}, handler: async () => await Promise.resolve(null) }),
+    };
+  }
+
+  /** The field a history of `kind` writes, a map's keys the first `keys` a history draws. */
+  static body(this: void, kind: Drawn, keys = 4): GenericValidator {
+    const plain = Object.fromEntries(
+      Array.from({ length: keys }, (_, at) => [Tokens.key(at), v.optional(v.string())]),
+    );
+    const list = e.list(v.object({ k: v.string(), v: v.number() }));
+    const tree = e.tree(v.object({ k: v.string(), v: v.number(), n: e.count() }));
+    switch (kind) {
+      case "text":
+        return e.text();
+      case "list":
+        return list;
+      case "tree":
+        return tree;
+      case "map":
+        return e.object(v.object(plain));
+      case "object":
+        return e.object(
+          v.object({
+            ...plain,
+            title: v.optional(e.text()),
+            items: v.optional(list),
+            nodes: v.optional(tree),
+            meta: v.optional(e.object(v.object({ ...plain, note: v.optional(e.text()) }))),
+          }),
+        );
+    }
+  }
+
+  /** The kind of the held field `name`, as the deployment's installation reads it. */
+  kind(name: string): Kind {
+    const kind = this.#installation.kinds.get(App.TABLE)?.get(name);
+    if (kind === undefined) throw new EmbeddedInvariantError(`oracle sheet: no kind ${name}`);
+    return kind;
+  }
+
+  register(registry: Registry): void {
+    const pulls = new Pull(component);
+    for (const [kind, name] of Object.entries(Registry.PULLS))
+      registry.add(name, Reflect.get(pulls, kind));
+    const analysis = this.#analysis;
+    registry.add(App.ASK, new Writers({ component, analysis }).ask);
+    for (const [name, registration] of Object.entries(this.#mutations))
+      registry.add(`${MODULE}:${name}`, registration);
+    for (const [name, registration] of Object.entries(
+      new Transports(this.#mutations, MODULE).writes(["write", "read", "wide"]),
+    ))
+      registry.add(`${App.WRITE}:${name}`, registration);
+    const settle = new Settle({ component, analysis });
+    for (const [name, registration] of Object.entries({
+      rows: settle.rows,
+      remint: settle.remint,
+      loads: settle.loads,
+    }))
+      registry.add(`${Transport.MODULE}/_settle:${name}`, registration);
+  }
+
+  /** The seed a record of `replica` at `counter` is sent under. */
+  static seed(this: void, replica: string, counter: number): string {
+    return `${replica}:${counter}`;
+  }
+
+  /** A write endpoint's arguments for `replica`'s record at `counter`, as a signed-out device sends
+   * them (docs/spec/sync/push.yaml, Batch): its held fields and its mutation's own `args`. */
+  static sent(
+    this: void,
+    replica: string,
+    counter: number,
+    held: readonly Keyed[],
+    args: Record<string, Value>,
+  ): Record<string, unknown> {
+    return {
+      [Transport.WRITE]: {
+        contract: CURRENT_WIRE_CONTRACT_ID,
+        push: {
+          kind: "own",
+          standing: Sheet.standing(replica),
+          record: {
+            seed: Sheet.seed(replica, counter),
+            counter,
+            clock: counter,
+            time: 1_700_000_000_000 + counter,
+            held: Paged.encode(held.map((each) => ({ ...each, rows: Paged.encode(each.rows) }))),
+          },
+        },
+      },
+      [Transport.ARGS]: args,
+    };
+  }
+
+  static standing(this: void, replica: string) {
+    return {
+      kind: "partition" as const,
+      partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+      replica,
+    };
   }
 }

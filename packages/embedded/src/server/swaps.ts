@@ -1,35 +1,38 @@
 import { ConvexError } from "convex/values";
 
-import { Hasher } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import type { SealedImage } from "./batch";
-import type { Recorder } from "./recorder";
+import { Hasher } from "../lib/digest";
+import type { WriteRecord } from "../lib/write";
 import type { Opens } from "./opens";
+import type { Writer } from "./writer";
 import type { Audience, Image, Opened } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Superseded } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Departed } from "../../../../docs/spec/sync/peers.yaml";
 
+type Images = NonNullable<WriteRecord["sealed"]>;
+
 /** {@link Image}, {@link Superseded}, {@link Departed}, {@link Audience}, {@link Opened} */
 export class Swaps {
-  constructor(private readonly capture: Recorder) {}
+  constructor(private readonly writer: Writer) {}
 
-  async apply(images: readonly SealedImage[], opens: Opens): Promise<void> {
+  async apply(images: Images, opens: Opens): Promise<void> {
     await this.#swap(images, opens);
     await this.#filled(opens);
   }
 
-  async #swap(images: readonly SealedImage[], opens: Opens): Promise<void> {
+  async #swap(images: Images, opens: Opens): Promise<void> {
     if (images.length === 0) return;
     const hasher = new Hasher(Domain.VALUE);
-    for (const { table, rowId, field, reads, envelope } of await this.capture.lineages.bindFields(
+    for (const { table, rowId, field, reads, envelope } of await this.writer.ids.bindFields(
       images,
     )) {
-      const id = this.capture.normalized(table, rowId);
+      const id = this.writer.normalizeId(table, rowId);
       const row =
-        id === null || !this.capture.seals(table, id, field)
-          ? undefined
-          : await this.capture.row(table, id);
-      if (id === null || !row || (await this.capture.keylessly(table, field, row)))
+        id === null || !this.writer.sealed(table, id, field)
+          ? null
+          : await this.writer.stored(table, id);
+      const sealed = this.writer.installation.sealed.get(table)?.get(field);
+      if (id === null || row === null || sealed === undefined || (await this.#keyless(sealed, row)))
         throw new ConvexError({
           code: "EMBEDDED_REJECTED",
           reason: "superseded",
@@ -39,7 +42,8 @@ export class Swaps {
       const computed = opens.reads(held);
       const met =
         computed ??
-        (held instanceof ArrayBuffer && (opens.argued(held) || this.capture.moved(table, id, field))
+        (held instanceof ArrayBuffer &&
+        (opens.argued(held) || (await this.writer.moved(table, id, field)))
           ? [hasher.reset(Domain.VALUE).fixed(new Uint8Array(held)).finish()]
           : undefined);
       if (met === undefined || !Swaps.#same(met, reads))
@@ -51,17 +55,26 @@ export class Swaps {
               ? "A moved row's sealed field holds an envelope other than the one its mover sealed again."
               : "A sealed value was computed over envelopes other than the ones its row holds.",
         });
-      await this.capture.patch(table, id, { [field]: envelope });
+      await this.writer.patch(table, id, { [field]: envelope });
     }
+  }
+
+  /** {@link Image} */
+  async #keyless(
+    { table, audience }: { readonly table: string; readonly audience: string },
+    row: Record<string, unknown>,
+  ): Promise<boolean> {
+    const named = row[audience];
+    const id = typeof named === "string" ? this.writer.normalizeId(table, named) : null;
+    return id !== null && (await this.writer.audiences.keyless(table, id));
   }
 
   /** {@link Opened} */
   async #filled(opens: Opens): Promise<void> {
     if (opens.count === 0) return;
-    for (const [table, rowId, { cells }] of this.capture.cells.entries()) {
-      const id = this.capture.normalized(table, rowId);
-      const row = id === null ? null : await this.capture.row(table, id);
-      for (const field of cells) opens.filled(row?.[field]);
+    for (const [table, rowId, field] of this.writer.written.entries()) {
+      const row = await this.writer.stored(table, rowId);
+      opens.filled(row?.[field]);
     }
   }
 

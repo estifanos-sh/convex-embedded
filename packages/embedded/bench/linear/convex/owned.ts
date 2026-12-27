@@ -44,3 +44,5 @@ export const whoami = replicated.query({
     session: (await ctx.auth.getUserIdentity())?.subject ?? null,
   }),
 });
+
+export const experimental_reuseContext = true;

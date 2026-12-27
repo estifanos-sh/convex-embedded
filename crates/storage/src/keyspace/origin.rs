@@ -28,9 +28,6 @@ const RECORD_BYTES: u8 = 0xFF;
 const PUSHED: u64 = 0;
 
 /// docs/spec/storage/layout.md, `OriginLog`
-pub(crate) type Kinds<'v> = dyn FnMut(i64, &[u8]) -> Result<(), StorageError> + 'v;
-
-/// docs/spec/storage/layout.md, `OriginLog`
 pub(crate) type Frames<'v> = dyn FnMut(Vec<u8>, &[u8]) -> Result<(), StorageError> + 'v;
 
 fn record_key(fields: &mut Fields<'_>) -> Result<Vec<u8>, StorageError> {
@@ -146,57 +143,6 @@ impl Keys<'_> {
             .ordinal(kind.cast_unsigned()))
     }
 
-    /// docs/spec/storage/layout.md, `OriginLog`
-    fn origin_pushed(&self, generation: i64, identity: &str) -> Result<Key, StorageError> {
-        Ok(self.origin_identity(generation, identity)?.ordinal(PUSHED))
-    }
-
-    /// docs/spec/storage/layout.md, `OriginLog`
-    pub(super) fn origin_rows(
-        &self,
-        identity: &str,
-        mutation_id: &str,
-    ) -> Result<Key, StorageError> {
-        let pushed = self.origin_pushed(self.generation, identity)?;
-        Ok(record_spelled(pushed, mutation_id.as_bytes()))
-    }
-
-    /// docs/spec/storage/layout.md, `OriginLog`
-    pub(crate) fn origin_pushes(
-        &self,
-        generation: i64,
-        identity: &str,
-    ) -> Result<super::table::Entries, StorageError> {
-        self.entries_under(&self.origin_pushed(generation, identity)?)
-    }
-
-    /// docs/spec/storage/layout.md, `OriginLog`
-    pub(crate) fn origin_push(
-        &mut self,
-        generation: i64,
-        identity: &str,
-        mutation_id: &str,
-        visit: &mut Kinds<'_>,
-    ) -> Result<(), StorageError> {
-        #[cfg(feature = "counters")]
-        crate::Walked::read();
-        let prefix = record_spelled(
-            self.origin_pushed(generation, identity)?,
-            mutation_id.as_bytes(),
-        );
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                let kind = fields.ordinal()?.cast_signed();
-                visit(kind, Values::new(value).bytes()?)?;
-                Ok(true)
-            },
-        )
-    }
-
     pub(crate) fn origin_write(
         &mut self,
         generation: i64,
@@ -234,27 +180,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    pub(crate) fn origin_entries(
-        &self,
-        generation: i64,
-        identity: &str,
-        kind: i64,
-    ) -> Result<super::table::Entries, StorageError> {
-        self.entries_under(&self.origin_kind(generation, identity, kind)?)
-    }
-
-    pub(crate) fn origin_clear(
-        &mut self,
-        generation: i64,
-        identity: &str,
-        kind: i64,
-    ) -> Result<(), StorageError> {
-        let prefix = self.origin_kind(generation, identity, kind)?;
-        let cleared = self.clear_held(&prefix);
-        self.done(prefix.into());
-        cleared
-    }
-
     pub(crate) fn origin_read(
         &mut self,
         generation: i64,
@@ -262,8 +187,6 @@ impl Keys<'_> {
         kind: i64,
         record_key: &[u8],
     ) -> Result<Option<OriginRecord>, StorageError> {
-        #[cfg(feature = "counters")]
-        crate::Walked::read();
         let key = self.origin_key(generation, identity, kind, record_key)?;
         self.decoded(key, |bytes| {
             record_decode(identity.to_owned(), kind, record_key.to_vec(), bytes)
@@ -276,9 +199,7 @@ impl Keys<'_> {
         identity: &str,
         record_key: &[u8],
     ) -> Result<Option<Residue>, StorageError> {
-        #[cfg(feature = "counters")]
-        crate::Walked::read();
-        let kind = OriginKind::RemoteProjection as i64;
+        let kind = OriginKind::RoomRow as i64;
         let key = self.origin_key(self.generation, identity, kind, record_key)?;
         self.decoded(key, |record| Residue::leading(Values::new(record).bytes()?))
     }
@@ -322,58 +243,6 @@ impl Keys<'_> {
             self.done(key.into());
         }
         failed.map_or(Ok(()), Err)
-    }
-
-    /// docs/spec/storage/outbox.md, Base
-    pub(crate) fn origin_held<T>(
-        &mut self,
-        generation: i64,
-        (identity, kind, record_key): (&str, i64, &[u8]),
-        decode: &mut dyn FnMut(&[u8]) -> Result<T, StorageError>,
-    ) -> Result<Option<T>, StorageError> {
-        #[cfg(feature = "counters")]
-        crate::Walked::read();
-        let key = self.origin_key(generation, identity, kind, record_key)?;
-        let mut decoded = None;
-        self.recorded(super::recorded::Slot::Origin, key, &mut |bytes| {
-            decoded = Some(decode(Values::new(bytes).bytes()?)?);
-            Ok(())
-        })?;
-        Ok(decoded)
-    }
-
-    pub(crate) fn origin_bytes_read(
-        &mut self,
-        identity: &str,
-        kind: i64,
-        record_key: &[u8],
-    ) -> Result<Option<Vec<u8>>, StorageError> {
-        let mut payload = None;
-        self.origin_payload(identity, kind, record_key, &mut |bytes| {
-            payload = Some(bytes.to_vec());
-            Ok(())
-        })?;
-        Ok(payload)
-    }
-
-    pub(crate) fn origin_payload(
-        &mut self,
-        identity: &str,
-        kind: i64,
-        record_key: &[u8],
-        visit: &mut dyn FnMut(&[u8]) -> Result<(), StorageError>,
-    ) -> Result<bool, StorageError> {
-        #[cfg(feature = "counters")]
-        crate::Walked::read();
-        let key = self.origin_key(self.generation, identity, kind, record_key);
-        let mut visited = Ok(false);
-        self.read_with(key?, &mut |bytes| {
-            visited = Values::new(bytes)
-                .bytes()
-                .and_then(|payload| Values::new(payload).bytes())
-                .and_then(|payload| visit(payload).map(|()| true));
-        })?;
-        visited
     }
 
     /// docs/spec/storage/layout.md, `OriginLog`; docs/spec/sync/peers.yaml, Superseded
@@ -435,122 +304,35 @@ impl Keys<'_> {
     pub(crate) fn origin_delete_page(
         &mut self,
         generation: i64,
-        kind: Option<i64>,
         bytes: usize,
     ) -> Result<usize, StorageError> {
         let mut doomed = Vec::new();
         let mut held = 0usize;
-        match kind {
-            None => {
-                let queue = Self::queue_at(self.origin_generation(generation), generation);
-                let keys = &*self;
-                self.queue_range(
-                    &queue,
-                    None,
-                    lsm::Order::Asc,
-                    usize::MAX,
-                    &mut |mut fields, _| {
-                        let identity = keys.identity_of(&mut fields)?;
-                        let (kind, record_key) = kind_and_key(&mut fields)?;
-                        let record = (identity, kind, record_key);
-                        held = held.saturating_add(record.0.len() + record.2.len() + 8);
-                        doomed.push(record);
-                        Ok(held < bytes)
-                    },
-                )?;
-            }
-            Some(kind) => {
-                for identity in self.origin_identities(generation)? {
-                    let prefix = self.origin_kind(generation, &identity, kind)?;
-                    self.range(
-                        prefix,
-                        None,
-                        lsm::Order::Asc,
-                        usize::MAX,
-                        &mut |mut fields, _| {
-                            let record_key = record_key(&mut fields)?;
-                            held = held.saturating_add(identity.len() + record_key.len() + 8);
-                            doomed.push((identity.clone(), kind, record_key));
-                            Ok(held < bytes)
-                        },
-                    )?;
-                    if held >= bytes {
-                        break;
-                    }
-                }
-            }
-        }
+        let queue = Self::queue_at(self.origin_generation(generation), generation);
+        let keys = &*self;
+        self.queue_range(
+            &queue,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                let identity = keys.identity_of(&mut fields)?;
+                let (kind, record_key) = kind_and_key(&mut fields)?;
+                let record = (identity, kind, record_key);
+                held = held.saturating_add(record.0.len() + record.2.len() + 8);
+                doomed.push(record);
+                Ok(held < bytes)
+            },
+        )?;
         for (identity, held, record_key) in &doomed {
             self.origin_delete(generation, identity, *held, record_key)?;
         }
-        if let (None, Some((identity, held, record_key))) = (kind, doomed.last()) {
+        if let Some((identity, held, record_key)) = doomed.last() {
             let last = self.origin_key(generation, identity, *held, record_key)?;
             let queue = Self::queue_at(self.origin_generation(generation), generation);
             self.queue_past(&queue, last.as_bytes());
         }
         Ok(doomed.len())
-    }
-
-    /// docs/spec/storage/layout.md, `OriginLog`; docs/spec/storage/migration.md, Policy
-    pub(crate) fn origin_cuts(&mut self, generation: i64) -> Result<Vec<Vec<u8>>, StorageError> {
-        let mut cut = Vec::new();
-        for identity in self.origin_identities(generation)? {
-            let prefix = self.origin_pushed(generation, &identity)?;
-            self.range(
-                prefix,
-                None,
-                lsm::Order::Asc,
-                usize::MAX,
-                &mut |mut fields, _| {
-                    let mutation_id = record_key(&mut fields)?;
-                    if fields.ordinal()?.cast_signed() == OriginKind::PushCut as i64 {
-                        cut.push(mutation_id);
-                    }
-                    Ok(true)
-                },
-            )?;
-        }
-        Ok(cut)
-    }
-
-    pub(crate) fn origin_kind_has(
-        &mut self,
-        generation: i64,
-        kind: i64,
-    ) -> Result<bool, StorageError> {
-        for identity in self.origin_identities(generation)? {
-            let prefix = self.origin_kind(generation, &identity, kind)?;
-            if self.held(&prefix)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    fn origin_identities(&mut self, generation: i64) -> Result<Vec<String>, StorageError> {
-        let scope = self.origin_generation(generation);
-        let mut from = scope.as_bytes().to_vec();
-        let mut identities = Vec::new();
-        loop {
-            let mut found = None;
-            self.range_from(
-                &scope,
-                &from,
-                None,
-                lsm::Order::Asc,
-                1,
-                lsm::Admit::Cache,
-                &mut |mut fields, _| {
-                    found = Some(fields.ordinal()?);
-                    Ok(false)
-                },
-            )?;
-            let Some(ordinal) = found else {
-                return Ok(identities);
-            };
-            from = scope.clone().ordinal(ordinal).end();
-            identities.push(self.named(Kind::Identity, ordinal)?);
-        }
     }
 
     pub(crate) fn origin_identity_clear(&mut self, identity: &str) -> Result<(), StorageError> {

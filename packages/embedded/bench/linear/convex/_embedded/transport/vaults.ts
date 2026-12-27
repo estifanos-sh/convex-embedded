@@ -256,5 +256,3 @@ export const {
   unline,
   unlink,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "vaults").runs();

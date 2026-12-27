@@ -424,10 +424,18 @@ export class Coordinator {
     const cut = asked.findIndex(({ request, sent }) => request.op === "reset" && !sent);
     const due = cut < 0 ? asked : asked.slice(0, cut);
     const waiting = install !== undefined && !this.pending.has(install.request.id);
-    if (install !== undefined && waiting) carried.push(install);
+    // docs/spec/runtime/kernel.yaml, Admitted
+    const first = install !== undefined && (waiting || due.includes(install)) ? install : undefined;
+    if (first !== undefined && (waiting || first.sent) && first.request.op === "install")
+      // docs/spec/runtime/kernel.yaml, Admitted
+      first.request = {
+        ...first.request,
+        source: first.request.source === "none" ? "none" : "again",
+      };
+    if (first !== undefined) carried.push(waiting ? first : { ...first });
     for (const open of this.watches.values())
       if (!this.pending.has(open.id)) carried.push({ request: open, sent: false });
-    for (const held of due) carried.push({ ...held });
+    for (const held of due) if (held !== first) carried.push({ ...held });
     if (install !== undefined && (waiting || due.includes(install))) install.sent = true;
     for (const held of due) held.sent = true;
     return carried;

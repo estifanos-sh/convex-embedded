@@ -497,7 +497,10 @@ Admitted:
     while it is stopped is laid as one made offline is (mutations/online.yaml, Offline), and a start
     judges each such provider the deployment's to accept again. A set source and `clear` withdraw what the one before admitted at once: calls and uploads wait and
     watches load until the next identity is admitted, none running as the old identity or in its
-    partition, and `clear` admits signed out at once, offline. A waiting replicated
+    partition, and `clear` admits signed out at once, offline. A page's first source whose token read
+    fails watches the account the store held as it was set and no other, loading once the store
+    moves; no later source does, nor one handed on to another leader, nor the first once its
+    tokens have named two accounts. A waiting replicated
     mutation is laid in the outbox before it waits (Gated, Loaded), so a restart keeps it and an
     open puts it back to wait, though Convex's own client drops a mutation it never sent; a waiting
     call no outbox holds ends with its caller at a restart, and nothing was ever answered applied. A set source's token is read, a token

@@ -18,5 +18,3 @@ const $transports = new Transports($app, "spaces").register([
 ]);
 
 export const { create, get, join, list, remove, seat, sweep } = $transports;
-
-export const embeddedRun = new Transports($app, "spaces").runs();

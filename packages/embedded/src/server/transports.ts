@@ -5,26 +5,22 @@ import {
   type RegisteredMutation,
   type RegisteredQuery,
 } from "convex/server";
-import { v, type Infer } from "convex/values";
+import { v } from "convex/values";
 
-import { EmbeddedDefinitionError, hostedError, inadmissible } from "../lib/error";
+import { EmbeddedDefinitionError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { Push } from "./push";
 import { Evaluation } from "./evaluation";
 import { Meter } from "../component/meter";
 import { worded, validateJson } from "../client/validate";
 import { Value } from "../client/value";
-import { Mutation } from "./mutation";
-import { Chunks, readChunkValidator, type Chunk } from "./chunks";
-import { Readings, tapeCrossing } from "./readings";
+import { Write } from "./write";
 import { Watched } from "./watched";
 import { Nest, nestedAnswerCrossing, nestedQueryCrossing } from "./nest";
-import { Page, readRequestValidator } from "./page";
-import { Queries } from "./queries";
-import { componentIdentity, QueryRun } from "./query";
-import { Replays } from "./replays";
+import { readAnswerValidator, readValidator, type Read as ReadRequest } from "../lib/read";
+import { Read } from "./read";
+import { QueryRun } from "./query";
 import { Transport } from "./transport";
 import type { Nested, Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
 import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
@@ -53,15 +49,11 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
     names: Names,
   ): { readonly [Name in Names[number]]: Carried<App[Name]> };
   register(names: readonly string[]): Readonly<Record<string, unknown>> {
-    const generated = new Set(names);
-    const carried = new Map(
-      Object.entries(this.app).flatMap(([name, value]) => {
-        const transport = Transports.#registered(value);
-        return transport === undefined ? [] : [[name, transport]];
-      }),
-    );
-    this.#current(Transport.MODULE, carried, generated);
-    return Object.fromEntries(carried);
+    const carried = Object.entries(this.app).flatMap(([name, value]) => {
+      const transport = Transports.#registered(value);
+      return transport === undefined ? [] : [[name, transport] as const];
+    });
+    return this.#current(Transport.MODULE, carried, names);
   }
 
   /** {@link TransportLaw}, {@link Nested} */
@@ -71,24 +63,54 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
     readonly [Name in Names[number]]: RegisteredQuery<"public", Record<string, unknown>, unknown>;
   };
   reads(names: readonly string[]): Readonly<Record<string, unknown>> {
-    const generated = new Set(names);
-    const queries = new Queries({ modules: { [this.module]: this.app } });
-    const read = new Map(
-      Object.entries(this.app).flatMap(([name, value]) => {
-        if (typeof value !== "function" && (typeof value !== "object" || value === null)) return [];
-        const held = Transport.KEY in value ? value[Transport.KEY] : undefined;
-        if (!(held instanceof QueryRun) || Transport.visibility(value) !== "public") return [];
-        const page = new Page(held.installation, queries);
-        const spelled = name === "default" ? this.module : `${this.module}:${name}`;
-        return [[name, Transports.#read(page, spelled)] as const];
-      }),
+    const read = this.#public(QueryRun).map(
+      ([name, run, spelled]) => [name, Transports.#read(run, spelled)] as const,
     );
-    this.#current(Transport.READS, read, generated);
-    return Object.fromEntries(read);
+    return this.#current(Transport.READS, read, names);
+  }
+
+  /** {@link ReplayTransport} */
+  writes<const Names extends readonly (keyof App & string)[]>(
+    names: Names,
+  ): {
+    readonly [Name in Names[number]]: RegisteredMutation<
+      "public",
+      Record<string, unknown>,
+      unknown
+    >;
+  };
+  writes(names: readonly string[]): Readonly<Record<string, unknown>> {
+    const pushed = this.#public(Write).map(
+      ([name, write, spelled]) => [name, write.push(spelled)] as const,
+    );
+    return this.#current(Transport.WRITES, pushed, names);
+  }
+
+  #public<Held>(
+    kind: abstract new (...args: never) => Held,
+  ): (readonly [name: string, held: Held, spelled: string])[] {
+    return Object.entries(this.app).flatMap(([name, value]) => {
+      const held = Transports.#held(value);
+      if (!(held instanceof kind) || Transport.visibility(value) !== "public") return [];
+      const spelled = name === "default" ? this.module : `${this.module}:${name}`;
+      return [[name, held, spelled] as const];
+    });
+  }
+
+  static #held(this: void, value: unknown): unknown {
+    if (typeof value !== "function" && (typeof value !== "object" || value === null))
+      return undefined;
+    return Transport.KEY in value ? value[Transport.KEY] : undefined;
   }
 
   /** {@link Stale} */
-  #current(dir: string, held: ReadonlyMap<string, unknown>, generated: ReadonlySet<string>): void {
+  #current(
+    dir: string,
+    entries: readonly (readonly [string, unknown])[],
+    names: readonly string[],
+  ): Readonly<Record<string, unknown>> {
+    const held = new Map(entries);
+    const generated = new Set(names);
     const stale = [...new Set([...held.keys(), ...generated])].filter(
       (name) => held.has(name) !== generated.has(name),
     );
@@ -96,61 +118,30 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
       throw new EmbeddedDefinitionError(
         `${dir}/${this.module} was generated for another version of ${this.module} (${stale.map((name) => `${this.module}:${name}`).join(", ")}): run the Convex Embedded bundler (\`vite build\`, or the Metro or unplugin build) before deploying.`,
       );
+    return Object.fromEntries(held);
   }
 
   /** {@link TransportLaw} {@link Arguments} */
   static #read(
     this: void,
-    page: Page,
+    run: QueryRun,
     name: string,
   ): RegisteredQuery<"public", Record<string, unknown>, unknown> {
     return queryGeneric({
       get args() {
-        return { [Transport.READ]: readRequestValidator(), [Transport.ARGS]: v.any() };
+        return { [Transport.READ]: readValidator(), [Transport.ARGS]: v.any() };
       },
       get returns() {
-        return readChunkValidator();
+        return readAnswerValidator();
       },
       handler: async (
         ctx,
         {
           [Transport.READ]: request,
           [Transport.ARGS]: authored,
-        }: {
-          [Transport.READ]: Infer<ReturnType<typeof readRequestValidator>>;
-          [Transport.ARGS]: unknown;
-        },
-      ) => await page.serve(ctx, name, authored, request),
+        }: { [Transport.READ]: ReadRequest; [Transport.ARGS]: unknown },
+      ) => await new Read(Transport.ctx(ctx, "public", name), run, request, name).run(authored),
     });
-  }
-
-  /** {@link ReplayTransport} */
-  runs(): ReturnType<Push["records"]> {
-    if (Object.hasOwn(this.app, Transport.RUN))
-      throw new EmbeddedDefinitionError(`${this.module}:${Transport.RUN} is reserved.`);
-    const replaying = new Map(
-      Object.entries(this.app).flatMap(([name, value]) => {
-        const held =
-          (typeof value === "function" || (typeof value === "object" && value !== null)) &&
-          Transport.KEY in value
-            ? value[Transport.KEY]
-            : undefined;
-        return held instanceof Mutation && Transport.visibility(value) === "public"
-          ? [
-              [
-                name === "default" ? this.module : `${this.module}:${name}`,
-                new Replays(held, true),
-              ] as const,
-            ]
-          : [];
-      }),
-    );
-    const [first] = replaying.values();
-    if (first === undefined)
-      throw new EmbeddedDefinitionError(`${this.module} has no replicated mutation to run.`);
-    const run = new Push(first.installation, replaying).records(this.module);
-    Object.assign(run, { __embeddedPlacement: "transport" });
-    return run;
   }
 
   static #registered(
@@ -160,12 +151,16 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
     | RegisteredMutation<"internal", Record<string, unknown>, unknown>
     | RegisteredQuery<"internal", Record<string, unknown>, unknown>
     | undefined {
-    if (typeof value !== "function" && (typeof value !== "object" || value === null))
-      return undefined;
-    const held = Transport.KEY in value ? value[Transport.KEY] : undefined;
+    const held = Transports.#held(value);
     const visibility = Transport.visibility(value);
-    if (held instanceof Mutation && "isMutation" in value && value.isMutation === true)
-      return new Replays(held, visibility === "public").registered();
+    if (
+      held instanceof Write &&
+      (typeof value === "function" || typeof value === "object") &&
+      value !== null &&
+      "isMutation" in value &&
+      value.isMutation === true
+    )
+      return held.transport(visibility);
     if (held instanceof QueryRun) return Transports.#query(held, visibility);
     return undefined;
   }
@@ -187,120 +182,41 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           [Transport.ARGS]: authored,
         }: { [Transport.FIELD]: unknown; [Transport.ARGS]: Record<string, unknown> },
       ): Promise<unknown> => {
-        const start = await ctx.meta.getTransactionMetrics();
-        const {
-          token,
-          watched,
-          transport,
-          budget,
-          drawn,
-          framed,
-          loaded,
-          stale: snapshot,
-        } = nestedQueryCrossing.decode(crossed);
-        const { chunk, seen, tape, spare, stale } = framed;
+        const { token, drawn, every } = nestedQueryCrossing.decode(crossed);
         const evaluation = Evaluation.decode(drawn);
-        const readings = new Readings(seen, tape);
-        const base = Nest.anchored(ctx, seen, start, readings);
-        const guarded = await Nest.metered(
-          Transport.ctx(
-            Meter.guard(
-              base,
-              new Loaded(
-                base.meta,
-                run.installation.loads,
-                snapshot === true ? { kind: "unstarted" } : { kind: "handed", mask: loaded },
-              ),
-            ),
+        const watched = new Watched(every === true);
+        const answer = async () => {
+          const guarded = Transport.ctx(
+            Meter.guard(ctx, new Loaded(ctx.meta, run.installation.loads, { kind: "unstarted" })),
             visibility,
-          ),
-          budget,
-          ctx,
-        );
-        const { name } = await guarded.meta.getFunctionMetadata();
-        if (
-          transport !== undefined &&
-          (transport.stack.includes(name) ||
-            componentIdentity(run.installation.component) !== transport.installation)
-        )
-          throw hostedError("EMBEDDED_DEFINITION", "nested query is not local-capable.");
-        const ran =
-          transport === undefined
-            ? await run.hosted(guarded, authored, watched === true, evaluation, readings)
-            : await run.carried(
-                guarded,
-                authored,
-                transport,
-                [...transport.stack, name],
-                evaluation,
-                readings,
-              );
-        const modules = snapshot === true ? "" : ((await Loaded.decode(guarded)?.delta()) ?? "");
-        if (ran.kind === "thrown") {
-          const { error, capture } = ran;
-          const spelled = () => Nest.thrown(error, token, capture, modules);
-          throw await (evaluation?.run(spelled) ?? spelled());
-        }
-        const paging = transport === undefined ? undefined : ran.capture.paging;
-        let answered: Chunk;
-        try {
-          const value = ran.walked.value ?? null;
+          );
+          const value = (await run.called(guarded, authored, watched)) ?? null;
+          const { name } = await guarded.meta.getFunctionMetadata();
           /** {@link Bounded} */
           const crossed = Limit.crossed(value);
           if (crossed !== undefined)
             throw inadmissible("limitExceeded", Limit.returned(name, crossed));
           const json = Value.json(value);
           const { returns } = run.declared;
-          if (returns !== undefined) validateJson(value, returns, worded.returned, ran.capture);
-          const rows = transport === undefined ? [] : ran.capture.crossing(value);
-          const read = Watched.listed(ran.capture.fields);
-          const minted = transport === undefined ? [] : ran.capture.minted;
-          const asked = transport === undefined ? [] : ran.capture.asked.listed;
-          const answer = nestedAnswerCrossing.encode({
+          if (returns !== undefined)
+            validateJson(value, returns, worded.returned, run.lineages(guarded));
+          const read = Watched.listed(watched.fields);
+          const spelled = nestedAnswerCrossing.encode({
             value: Value.convex(json),
             ...(read.length === 0 ? {} : { read }),
-            ...(rows.length === 0 ? {} : { rows }),
-            ...(paging === undefined ? {} : { paging }),
-            ...(minted.length === 0 ? {} : { minted }),
-            ...(asked.length === 0 ? {} : { asked }),
-            ...(ran.capture.bounds.observed ? { caller: true as const } : {}),
-            loaded: modules,
           });
-          const reserve =
-            DocumentSize.value({ tape: tapeCrossing.encode(readings.tape), past: 0, asked: 0 }) -
-            DocumentSize.value({});
-          answered = Chunks.encode(JSON.stringify(Value.convexJson(answer)), chunk, reserve);
-          const crossing =
-            DocumentSize.value({ tape: tapeCrossing.encode(readings.tape) }) -
-            DocumentSize.value({});
-          if (readings.replayed === undefined && answered.part !== undefined && crossing > spare)
-            throw inadmissible(
-              "limitExceeded",
-              Limit.arguments(name, LIMITS.functionArgumentBytes - spare + crossing),
-            );
-          const { past } = readings;
-          if (past !== undefined && answered.part !== undefined)
-            throw inadmissible("limitExceeded", Limit.arguments(name, past));
-          if (readings.replayed === undefined && answered.part !== undefined)
-            Nest.fits(
-              Nest.usage(seen.used),
-              Nest.usage(seen.remaining),
-              Meter.usage(Nest.anchor(seen, start, await ctx.meta.getTransactionMetrics())),
-              stale === true ? 1 : answered.part.chunks,
-            );
+          const answered = { text: JSON.stringify(Value.convexJson(spelled)) };
+          const size = DocumentSize.value(answered);
+          if (size > LIMITS.functionResultBytes)
+            throw inadmissible("limitExceeded", Limit.result(name, size));
+          return answered;
+        };
+        try {
+          return await (evaluation?.run(answer) ?? answer());
         } catch (error) {
-          throw Nest.thrown(error, token, ran.capture, modules);
+          const thrown = () => Nest.thrown(error, token, watched);
+          throw await (evaluation?.run(thrown) ?? thrown());
         }
-        const { recorded, past } = readings;
-        const asked = ran.capture.tally?.asked;
-        if (chunk === 0)
-          return {
-            ...answered,
-            ...(recorded === undefined ? {} : { tape: tapeCrossing.encode(recorded) }),
-            ...(past === undefined ? {} : { past }),
-            ...(asked === undefined ? {} : { asked }),
-          };
-        throw Nest.part(token, answered);
       },
     });
   }

@@ -90,3 +90,5 @@ export const rows = replicated.query({
       .withIndex("by_run", (q) => q.eq("run", run))
       .collect(),
 });
+
+export const experimental_reuseContext = true;

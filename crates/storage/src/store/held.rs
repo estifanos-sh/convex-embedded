@@ -6,20 +6,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::MutexGuard;
 
 use sequence::Kind;
+use sequence::chunk::fold::Edited;
+use sequence::chunk::op::Row;
 use value::Value;
 
 use super::Txn;
 use super::batch::BatchRows;
-use super::fields::Stored;
 use super::replaced::{Kept, Named, Replaced};
 use crate::error::StorageError;
 use crate::fields::Kinds;
 use crate::held::{Basis, Field, Mutation, Phase, Rendition, SHOWN, Shows, Unkeyed};
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::push::HeldRow;
-use crate::store::codec::push_seq;
 use crate::types::{
-    CommitResult, DeleteIn, FieldWrite, OriginKind, Rejection, RetainedRevision, RowKey, WriteBatch,
+    CommitResult, DeleteIn, FieldWrite, Rejection, Reminted, RetainedRevision, RowKey, WriteBatch,
 };
 
 /// docs/spec/sync/peers.yaml, Enrolled
@@ -46,8 +46,6 @@ pub struct Rendered {
     pub left: Vec<LeftHeld>,
     /// docs/spec/sync/peers.yaml, Placed
     pub unlanded: Vec<(String, String)>,
-    /// docs/spec/sync/pages.yaml, Rewritten
-    pub unprinted: Vec<(String, [u8; 8])>,
 }
 
 /// docs/spec/sync/peers.yaml, Placed
@@ -736,9 +734,6 @@ impl Txn<'_> {
             let runtime = self.store().runtime(table)?;
             let mut doc = None;
             for def in &runtime.def.merge_fields {
-                if self.fields_grant(table, row, &def.field)?.is_none() {
-                    continue;
-                }
                 // docs/spec/fields/sealed.yaml, Unindexed
                 if doc.is_none() {
                     doc = Some(self.doc_before(table, row)?);
@@ -946,32 +941,6 @@ fn argument<'a>(
         .or_else(|| named.find(|arg| equal(arg)))
 }
 
-/// docs/spec/fields/log.yaml, Prepared
-enum Shown {
-    Every,
-    Answered(BTreeSet<String>),
-}
-
-/// docs/spec/fields/log.yaml, Prepared
-type Worked = (Shown, Passed);
-
-impl Shown {
-    fn answering(&self, before: &BTreeMap<String, u64>) -> BTreeMap<String, u64> {
-        match self {
-            Self::Every => before.clone(),
-            Self::Answered(shown) => before
-                .iter()
-                .filter(|(name, _)| {
-                    #[cfg(feature = "counters")]
-                    crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    shown.contains(*name)
-                })
-                .map(|(name, sequence)| (name.clone(), *sequence))
-                .collect(),
-        }
-    }
-}
-
 /// docs/spec/sync/reclaim.yaml, Rotate
 #[derive(Debug, Default)]
 pub struct Retaken {
@@ -1001,7 +970,7 @@ impl Txn<'_> {
     ) -> Result<Written, StorageError> {
         self.held_pass(names, &mut |holds| {
             work(holds)?;
-            Ok((Shown::Every, Passed::default()))
+            Ok(Passed::default())
         })
     }
 
@@ -1013,13 +982,10 @@ impl Txn<'_> {
     ) -> Result<Written, StorageError> {
         self.held_pass(names, &mut |holds| {
             let rejected = work(holds)?;
-            Ok((
-                Shown::Every,
-                Passed {
-                    rejected,
-                    ..Passed::default()
-                },
-            ))
+            Ok(Passed {
+                rejected,
+                ..Passed::default()
+            })
         })
     }
 
@@ -1029,14 +995,14 @@ impl Txn<'_> {
         names: &[String],
         work: &mut dyn FnMut(&mut Holds) -> Result<Passed, StorageError>,
     ) -> Result<Written, StorageError> {
-        self.held_pass(names, &mut |holds| Ok((Shown::Every, work(holds)?)))
+        self.held_pass(names, &mut |holds| work(holds))
     }
 
     #[inline(never)]
     fn held_pass(
         &self,
         names: &[String],
-        work: &mut dyn FnMut(&mut Holds) -> Result<Worked, StorageError>,
+        work: &mut dyn FnMut(&mut Holds) -> Result<Passed, StorageError>,
     ) -> Result<Written, StorageError> {
         #[cfg(feature = "counters")]
         let _phase = crate::Phase::enter("held pass");
@@ -1048,15 +1014,14 @@ impl Txn<'_> {
         let before = holds.states(names);
         holds.showing(&before)?;
         let began = holds.began(&before);
-        let (shown, passed) = work(&mut holds)?;
+        let passed = work(&mut holds)?;
         let withdrawn = passed.withdrawn(began);
         let Passed {
             rejected, unborn, ..
         } = passed;
         self.held_landed(&mut holds, &before, true)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
-        let answered = shown.answering(&before);
-        let (moved, filed) = holds.moved(&answered, &unborn, &withdrawn)?;
+        let (moved, filed) = holds.moved(&before, &unborn, &withdrawn)?;
         #[cfg(feature = "counters")]
         let refused = rejected
             .iter()
@@ -1109,7 +1074,7 @@ impl Txn<'_> {
             committed.push(self.commit_rendered(write)?);
         }
         self.held_filed(names, &before, &filed, &rendered)?;
-        self.store().held.lock().put_out(answered.keys());
+        self.store().held.lock().put_out(before.keys());
         #[cfg(feature = "counters")]
         if refused && crate::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
             return Err(StorageError::withdrawn());
@@ -1221,18 +1186,6 @@ impl Txn<'_> {
         )
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
-    pub(super) fn held_stood(
-        &self,
-        targets: &[crate::types::RemoteRowTarget],
-    ) -> Result<(), StorageError> {
-        self.held_moved(
-            &mut targets
-                .iter()
-                .map(|target| (target.table, &*target.local_document_id)),
-        )
-    }
-
     #[inline(never)]
     fn held_moved(&self, rows: &mut dyn Iterator<Item = (&str, &str)>) -> Result<(), StorageError> {
         let mut rows = rows.peekable();
@@ -1255,29 +1208,39 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Prepared
-    pub(crate) fn held_unfolded(
+    /// docs/spec/mutations/admission.yaml, Reminted
+    pub(super) fn held_reminted(
         &self,
-        rows: &[(String, String)],
-    ) -> Result<Vec<(String, String, String)>, StorageError> {
-        let mut out = Vec::new();
-        if rows.is_empty() {
-            return Ok(out);
+        pushed: &[HeldRow],
+        reminted: &[Reminted],
+    ) -> Result<Written, StorageError> {
+        if reminted.is_empty() {
+            return Ok(Written::default());
         }
-        let held = self.holds()?;
-        for (table, id) in rows {
-            let runtime = self.store().runtime(table)?;
-            for def in &runtime.def.merge_fields {
-                if held
-                    .fields
-                    .get(&super::reference(table, id, &def.field))
-                    .is_some_and(Field::pending)
-                {
-                    out.push((table.clone(), id.clone(), def.field.clone()));
+        let tie = self.fields_writer()?.1.tie();
+        let names: Vec<String> = reminted.iter().map(|each| each.field.clone()).collect();
+        self.held_settled(&names, &mut |holds| {
+            for each in reminted {
+                let counter = (pushed.iter())
+                    .find(|row| row.field == each.field)
+                    .ok_or_else(unheld)?
+                    .counter;
+                let mut edits = Vec::with_capacity(each.rows.len());
+                for (address, row) in &each.rows {
+                    let ops = Row::decode(row, Row::OWN, Some(tie))
+                        .map_err(|refusal| StorageError::unread("a reminted row", &refusal))?
+                        .ops;
+                    edits.push(Edited {
+                        address: address.clone(),
+                        ops,
+                    });
                 }
+                (holds.fields.get_mut(&each.field))
+                    .ok_or_else(unheld)?
+                    .reminted(counter, edits)?;
             }
-        }
-        Ok(out)
+            Ok(Vec::new())
+        })
     }
 
     /// docs/spec/fields/merge.yaml, Assigned; docs/spec/fields/log.yaml, Unstarted;
@@ -1343,28 +1306,16 @@ impl Txn<'_> {
         Ok((written, refused, unsent))
     }
 
-    /// docs/spec/fields/log.yaml, Prepared
-    pub(crate) fn held_verdicts(
-        &self,
-        verdicts: &mut dyn RemoteVerdicts,
-    ) -> Result<Written, StorageError> {
-        let names = verdicts.names();
-        self.held_pass(&names, &mut |holds| {
-            let (shown, rejected) = verdicts.answer(holds)?;
-            Ok((
-                Shown::Answered(shown),
-                Passed {
-                    rejected,
-                    ..Passed::default()
-                },
-            ))
-        })
-    }
-
     pub(crate) fn held_fallen(&self) -> Vec<String> {
         std::mem::take(&mut self.store().held.lock().fallen)
             .into_iter()
             .collect()
+    }
+
+    /// docs/spec/fields/merge.yaml, Holds
+    pub(super) fn held_none(&self) -> Result<bool, StorageError> {
+        let holds = self.holds()?;
+        Ok(holds.places.is_empty() && holds.fields.is_empty())
     }
 
     fn held_places(&self, names: &[String]) -> Result<Vec<Option<HeldPlace>>, StorageError> {
@@ -1503,28 +1454,13 @@ impl Txn<'_> {
             return Ok(None);
         };
         let mut field = Field::open(&self.fields_kind(&place.table, &place.name)?, &stored)?;
-        let sent: Vec<(i64, String)> = field
+        let sent: Vec<i64> = field
             .recorded()
             .filter(|record| record.stage.phase() != Phase::Local)
-            .map(|record| (record.counter, record.mutation.id.clone()))
+            .map(|record| record.counter)
             .collect();
-        for (counter, id) in sent {
-            let queued = self.driver.keys(&mut |keys| {
-                let Some(bytes) = keys.origin_bytes_read(
-                    identity,
-                    OriginKind::PushEnvelope as i64,
-                    id.as_bytes(),
-                )?
-                else {
-                    return Ok(false);
-                };
-                Ok(keys
-                    .remote_read(identity, push_seq(&bytes)?)?
-                    .is_some_and(|header| header.mutation_id == id))
-            })?;
-            if !queued {
-                field.answered(counter);
-            }
+        for counter in sent {
+            field.answered(counter);
         }
         let own = (*self.store().replica_id.lock()).map(|replica| replica.writer());
         if let Some(own) = own {
@@ -1580,36 +1516,14 @@ impl Txn<'_> {
         if names.is_empty() {
             return Ok(Retaken::default());
         }
-        let queued = self.held_queued()?;
-        let (written, _, unsent) = self.held_unkeying(&names, &mut |name, field| {
-            let carried = queued.get(name);
-            let (_, refused) = field.retaken(own, &sealed, &|counter| {
-                carried.is_some_and(|carried| carried.contains(&counter))
-            })?;
+        let (written, _, unsent) = self.held_unkeying(&names, &mut |_, field| {
+            let (_, refused) = field.retaken(own, &sealed, &|_| false)?;
             Ok(refused)
         })?;
         Ok(Retaken {
             unkeyed: unsent,
             written,
         })
-    }
-
-    fn held_queued(&self) -> Result<BTreeMap<String, BTreeSet<i64>>, StorageError> {
-        let identity = self.identity_key.read();
-        let queue = self.driver.keys(&mut |keys| {
-            keys.remote_queued(&identity, std::ops::Bound::Unbounded, usize::MAX)
-        })?;
-        drop(identity);
-        let mut queued: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
-        for (_, id) in queue {
-            let Some(push) = self.queued_push_held(&id)? else {
-                continue;
-            };
-            for row in push.held {
-                queued.entry(row.field).or_default().insert(row.counter);
-            }
-        }
-        Ok(queued)
     }
 
     /// docs/spec/sync/peers.yaml, Folded
@@ -1748,7 +1662,7 @@ impl Txn<'_> {
         let written = self.held_pass(std::slice::from_ref(&name), &mut |holds| {
             let mut passed = Passed::default();
             let Some(held) = holds.fields.get_mut(&name) else {
-                return Ok((Shown::Every, passed));
+                return Ok(passed);
             };
             let dropped = dropped.iter().map(|gone| (gone, false));
             for ((writer, counter), landed) in dropped.chain(taken.iter().map(|gone| (gone, true)))
@@ -1785,7 +1699,7 @@ impl Txn<'_> {
                     });
                 }
             }
-            Ok((Shown::Every, passed))
+            Ok(passed)
         })?;
         Ok(Placement {
             moved: !written.committed.is_empty(),
@@ -1850,7 +1764,7 @@ impl Txn<'_> {
         &self,
         (table, row, field): (&str, &str, &str),
         value: Option<&Value>,
-        stored: Stored,
+        before: Option<&value::Object>,
     ) -> Result<Option<Value>, StorageError> {
         let name = super::reference(table, row, field);
         let runtime = self.store().runtime(table)?;
@@ -1865,10 +1779,7 @@ impl Txn<'_> {
                 held.stands(),
             )
         } else {
-            let filed = match stored {
-                Stored::Maybe => self.doc_at(table, row, field)?,
-                Stored::Never => None,
-            };
+            let filed = before.map(|doc| crate::data::at_path(doc, field).cloned());
             if let Some(was) = filed
                 && was.as_ref() != value
             {

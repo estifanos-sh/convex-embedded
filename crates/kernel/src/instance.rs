@@ -7,7 +7,7 @@ use value::Time;
 
 #[cfg(unix)]
 use super::operations;
-use super::{ClientState, Core, IDLE, Phase, Phased, Step, dispatch, failed, indeterminate};
+use super::{ClientState, Core, IDLE, Phase, Phased, Step, failed, indeterminate};
 use crate::calls::CallId;
 use crate::journal::{Asker, Replayed};
 
@@ -58,8 +58,6 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Driven; docs/spec/sync/pages.yaml, Held
     pub(super) fn close_client(&mut self) {
         if let ClientState::Active(client) = &mut self.client {
-            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None, None);
-            self.watches.write(&lens, client, &mut self.broken);
             client.close();
         }
     }
@@ -67,8 +65,6 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Driven; docs/spec/sync/pages.yaml, Held
     pub(crate) fn stop_client(&mut self, call: crate::client::Caller) {
         if let ClientState::Active(client) = &mut self.client {
-            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None, None);
-            self.watches.write(&lens, client, &mut self.broken);
             client.stop(call);
         }
     }
@@ -167,7 +163,7 @@ impl Core {
         fresh.outbox.sealer.unload();
         fresh.outbox.refenced(fresh.store.fences());
         fresh.peers.follow(&mut self.peers, &mut fresh.outbox);
-        fresh.watches.follow(&self.watches, emptied);
+        fresh.watches.follow(&self.watches);
         fresh.replication.follow(&self.replication);
         std::mem::swap(&mut fresh.client, &mut self.client);
         fresh.store.session().follow(self.store.session().open());
@@ -186,8 +182,6 @@ impl Core {
         }
         fresh.hosted.carry(&mut self.hosted);
         fresh.calls.follow(&mut self.calls);
-        // docs/spec/runtime/kernel.yaml, Barred
-        fresh.store.barrier().hold(fresh.hosted.barrier());
         fresh.unread = self.unread.take();
         #[cfg(feature = "counters")]
         fresh.store.carry_fault(&self.store);
@@ -305,7 +299,8 @@ impl Core {
         }
         let open = self.phase == Phase::Open;
         let at = if open {
-            self.watches.owe_watched(&mut self.outbox)
+            self.watches.reread(None);
+            self.watches.sequence()
         } else {
             0
         };

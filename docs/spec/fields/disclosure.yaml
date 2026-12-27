@@ -21,30 +21,6 @@ Lazy:
     it; no run counts a read field empty.
   from: [sync/pages.Unreturned, principles.Cost, principles.Deterministic]
 
-Capability:
-  rule: >-
-    A page discloses its run's snapshot `upTo` once and `{field, tag}` for each field of a row it
-    returns (Returned; sync/pages.yaml, Unreturned): `tag` is the deployment's keyed seal of
-    identity, the field (its row's table and hosted id, fields/lineage.yaml, FieldRef, and its
-    name), `upTo` and the digest of the value the page returns at the field's path, under a key
-    derived from its secret that the page read already holds (sync/pages.yaml, Sealed), never
-    because the run read or returned the field on another row. The device holds and presents
-    `cap(I, F, upTo)`, the tag followed by that digest, which it hashes from the value it was
-    handed, so the page sends no digest or bound the device can derive. A
-    seal names the field, not its row: a field's bound moves alone (fields/log.yaml, Seeded) and an
-    absent field is disclosed by no page (Absent), so a row's seal would pass a field the row
-    never disclosed at that bound. A request naming a field names its row and name, against which
-    its capability is checked. A
-    field's tail is read only under its capability, which the one check a follow makes verifies,
-    and only up to its `upTo` (fields/feeds.yaml, Tail), and a held field's follow answers its
-    state only while nothing past its run's snapshot moved it (fields/feeds.yaml, Renewed), so
-    losing access stops what a device can read at the last page it was given: it reads no later row
-    or state, and no capability is refused for age, a stale one simply reading what it named. A row
-    the run read and did not return is withheld: no
-    capability, manifest or value of it goes down. On the device a first read of a key builds it in every row handed with it in one store read, a row
-    whose field the store lacks left to its own read, which alone refuses (Unbuilt).
-  from: [sync/pages.Unreturned, principles.Authorization, principles.Cost]
-
 Unbuilt:
   rule: >-
     A required collaborative field a row was handed without, its key standing as `null`, is read
@@ -80,7 +56,7 @@ Returned:
     nested query's result is its caller's data, so its run reads what it returns. What crosses peer
     to peer between a room's members is not a page's disclosure: every member's devices receive the
     room's rows whole (sync/peers.yaml, Projected).
-  from: [Accessors, Capability, sync/peers.Projected, principles.Cost, principles.Convex]
+  from: [Accessors, sync/peers.Projected, principles.Cost, principles.Convex]
 
 Absent:
   rule: >-
@@ -88,7 +64,7 @@ Absent:
     set: no read builds it, no page discloses it, the device holds nothing of it and a handler's row
     has no key for it, on the deployment and the device, online, offline and reopened. A field the
     device holds nothing of is absent there. A write of a value starts an absent field as any field
-    starts, offline too, under no capability; a required field is never absent.
+    starts, offline too; a required field is never absent.
     A row a search reads that lacks a required field is unheld, and only the row the read itself
     names refuses it.
   from: [principles.Convex, principles.Deterministic]
@@ -145,12 +121,7 @@ Unlanded:
   from: [Forwarded, principles.Deterministic, principles.Events]
 
 Behind:
-  rule: Mutations called after a waiting one run behind it, in order, as Convex's client runs them.
-  from: [principles.Convex]
-
-Compared:
   rule: >-
-    A capability a request names is compared with the one the deployment would issue for its
-    identity, field and bound at a cost that does not depend on how many leading characters
-    match, so no refusal tells a forger how near a guess came.
-  from: [Capability, principles.Authorization]
+    Mutations called after a waiting one run behind it, in order, as Convex's client runs them. A
+    waiting approval (sync/keys.yaml, Approved) holds none behind it: it writes nothing they read.
+  from: [principles.Convex, sync/keys.Approved]

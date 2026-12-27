@@ -10,7 +10,7 @@ Lag:
     client reading the row reads it without the pure record, as it reads a Convex mutation not yet
     committed. Its device reads
     `queued` until its feed brings the record's row, every collaborative kind alike, and shows its
-    own write meanwhile, never the field without it (fields/log.yaml, Feed, Reread). A row no
+    own write meanwhile, never the field without it. A row no
     watched page lists has no page coming, so it holds no `idle` once it leaves the last of them,
     nor does a row the device no longer holds (fields/log.yaml, Collected).
     A wake folds rather than an action since a fold in a mutation is one transaction with its row.
@@ -19,14 +19,7 @@ Lag:
     are noted none: a driver counts every field at its first count, and a settlement's refile names
     them by the row's filing at their first read.
   from:
-    [
-      fields/log.Control,
-      fields/log.Adopted,
-      fields/log.Hold,
-      fields/log.Settled,
-      fields/log.Reread,
-      sync/push.Settles,
-    ]
+    [fields/log.Control, fields/log.Adopted, fields/log.Hold, fields/log.Settled, sync/push.Settles]
 
 Spelled:
   rule: >-

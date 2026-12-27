@@ -3,7 +3,6 @@
 use sequence::Writer;
 
 use crate::error::StorageError;
-use crate::fields::Move;
 use crate::store::Txn;
 use crate::types::WriteBatch;
 
@@ -124,58 +123,28 @@ impl Txn<'_> {
     /// docs/spec/sync/reclaim.yaml, Rotate
     pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
         let mut replica = self.fields_replica()?;
-        let queue = self.fields_queued()?;
-        let Some(from) = replica.writer else {
+        let Some(_from) = replica.writer else {
             replica.writer = Some(to);
             replica.clock = 1;
             replica.rows = 0;
             self.fields_replica_write(&replica)?;
             return Ok(());
         };
-        let mut pushes = Vec::with_capacity(queue.len());
-        for id in queue {
-            if let Some(push) = self.queued_uncut(&id)? {
-                pushes.push((id, push));
-            }
-        }
-        let moved = pushes.first().map(|(_, push)| push.counter);
-        let mut next = 0;
-        for (id, push) in &mut pushes {
-            push.counter = next;
-            next += 1;
-            self.queued_push_moved(id, push)?;
-        }
         replica.writer = Some(to);
         replica.rows = 0;
-        (replica.base, replica.next) = (replica.base + moved.unwrap_or(replica.next), next);
+        (replica.base, replica.next) = (replica.base + replica.next, 0);
         replica.reclaimed = None;
-        replica.moved = moved.map(|counter| Move {
-            writer: to,
-            from: counter,
-            succeeds: from,
-        });
+        replica.moved = None;
         self.fields_replica_write(&replica)
     }
 
     /// docs/spec/mutations/admission.yaml, Clock
-    pub(crate) fn fields_reclock(&self, counter: u64, clock: u64) -> Result<(), StorageError> {
+    pub(crate) fn fields_reclock(&self, _counter: u64, clock: u64) -> Result<(), StorageError> {
         let mut replica = self.fields_replica()?;
         if replica.writer.is_none() {
             return Ok(());
         }
-        let mut next = clock;
-        for id in self.fields_queued()? {
-            let Some(mut push) = self.queued_uncut(&id)? else {
-                continue;
-            };
-            if push.counter < counter {
-                continue;
-            }
-            push.clock = i64::try_from(next).unwrap_or(i64::MAX);
-            next += u64::try_from(push.minted).unwrap_or(0);
-            self.queued_push_held_write(&id, &push)?;
-        }
-        replica.clock = next;
+        replica.clock = clock;
         self.fields_replica_write(&replica)
     }
 }

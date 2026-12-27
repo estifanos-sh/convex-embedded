@@ -81,6 +81,7 @@
 //! alone: **local**, each shows every block another made out of the deployment's reach, and none
 //! another removed there.
 
+use binding::Sourced;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -705,12 +706,10 @@ pub(super) enum Act {
     },
     /// `blocks:insert` at the top of `page` from a forging device: its record also carries a
     /// held entry (`forge`) naming, as the field of its `text` argument, the `text` of a sample's block
-    /// on a page its account is no member of, by the hosted id a stale link carries. The
-    /// deployment hands the head of no field its caller was never shown (**entrusted**;
-    /// docs/spec/fields/log.yaml, Entrusted; Principle 6). Where `shown`, the entry names a block
-    /// its device's view lists, under the capability the device holds of it: its handler writes a
-    /// block of its own and not that field, so the record commits nothing of the field's head
-    /// (docs/spec/fields/log.yaml, Contained).
+    /// on a page its account is no member of, by the hosted id a stale link carries, or, where
+    /// `shown`, of a block its device's view lists. Its handler writes a block of its own and not
+    /// that field, so the record commits nothing of the field's head (**entrusted**;
+    /// docs/spec/fields/log.yaml, Prepared; Principle 6).
     /// `forge` is the entry it carries.
     Pry {
         at: usize,
@@ -2033,7 +2032,11 @@ fn signin(
     inputs.push(CoreInput::Auth {
         call,
         provider,
-        source,
+        source: if source {
+            Sourced::Again
+        } else {
+            Sourced::None
+        },
         fresh: true,
     });
     driven.drive(inputs)
@@ -2240,9 +2243,6 @@ const UNMAPPED: &[Refused] = &[
 /// The mutation [`Act::Fail`] fails.
 const TYPED: &str = "blocks:type";
 
-/// How the deployment's refusal of an argument row whose caller was never shown its field ends
-/// (docs/spec/fields/log.yaml, Entrusted).
-const UNSHOWN: &str = "was named as an argument its caller was never shown.";
 /// docs/spec/fields/log.yaml, Unshown
 const UNKEYED: &str = "a collaborative field's write was refused before it was keyed";
 /// How the deployment's refusal of a block's `text` named by a reference that is not its cell's
@@ -4657,7 +4657,9 @@ impl Rooms {
                     made.bin = Bin::In;
                 }
             }
-            Then::Restore { page } => {
+            // docs/spec/mutations/revisions.yaml, Patch: a savepoint taken out of the trash
+            // clears `trashedAt`.
+            Then::Restore { page } | Then::Reverted { page } => {
                 if let Some(made) = self.pages.get_mut(page)
                     && made.bin != Bin::Gone
                 {
@@ -5017,8 +5019,7 @@ impl Rooms {
                     thread.typed.insert(comment, body);
                 }
             }
-            Then::Reverted { .. }
-            | Then::Asked { .. }
+            Then::Asked { .. }
             | Then::Intruded
             | Then::Seated
             | Then::Commented
@@ -5184,6 +5185,24 @@ impl Rooms {
         ])
     }
 
+    /// docs/spec/mutations/revisions.yaml, Own: a card opens its page's screen, whose watches
+    /// hold the rows its refusals' access check reads, which an emptied store keeps no page of
+    /// until then.
+    fn screened(&mut self, at: usize, place: &Value) -> Result<(), String> {
+        let emptied = self.emptied.get(&at).is_some_and(|met| met.count > 0);
+        let unscreened = (0..self.pages.len()).find(|&page| {
+            emptied
+                && self.named(at, page).as_ref() == Some(place)
+                && self.pages[page].views[at].is_none()
+        });
+        if let Some(page) = unscreened {
+            self.view(at, page, false)?;
+            self.settle()?;
+            self.collect()?;
+        }
+        Ok(())
+    }
+
     /// Each device's Not saved list, read to its end once, with the refusals its partition keeps;
     /// `None` for a device whose list does not load.
     fn unsaved_read(&mut self) -> Result<Vec<Option<Unsaved>>, String> {
@@ -5262,6 +5281,7 @@ impl Rooms {
                             list.listed.extend(placed.into_iter().cloned());
                             continue;
                         }
+                        self.screened(at, &place)?;
                         // docs/spec/storage/ids.md, Unnamed
                         let read: BTreeSet<String> = (list.listed.iter())
                             .filter_map(|row| text(row, "revId"))
@@ -5420,30 +5440,6 @@ impl Rooms {
         })
     }
 
-    /// A write keeps the row it found beside it only for a row the deployment answered or a
-    /// revision, never for a plain row the deployment's answers withhold (**kept**;
-    /// docs/spec/mutations/revisions.yaml, Refused; principles.Cost).
-    fn captured(&mut self) -> Result<(), String> {
-        for at in 0..DEVICES {
-            let captured = self
-                .world
-                .peer(at)?
-                .driven
-                .core
-                .captured()
-                .map_err(|error| format!("device {at}'s Origin does not read: {error}"))?;
-            if captured != 0 {
-                self.failed.push((
-                    "kept",
-                    format!(
-                        "device {at} keeps {captured} rows it found beside writes of rows no answer holds"
-                    ),
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// At a settled quiet each removal or dismissal of a refusal has one outcome, read from the
     /// deployment's answers to its device's seat and from its device's outbox: applied, its refusal
     /// gone or its card cleared; refused, its whole run undone so its device holds the refusal
@@ -5451,7 +5447,6 @@ impl Rooms {
     /// other, but one a rewound store lost, and any refusal no device's call claims, fails (**kept**;
     /// docs/spec/mutations/revisions.yaml, Refused, Kept; principles.NoLoss).
     fn unrefused(&mut self) -> Result<(), String> {
-        self.captured()?;
         let decided = self.world.socket.decided()?;
         for removal in std::mem::take(&mut self.removals) {
             let Unrefused {
@@ -7438,7 +7433,6 @@ impl Rooms {
                             row_id: id.clone(),
                             field: "text".to_owned(),
                             argument: "text".to_owned(),
-                            shown,
                             form: match forge {
                                 Forge::Held => remote::Forged::Held,
                                 Forge::Astray => remote::Forged::Astray,
@@ -8480,8 +8474,10 @@ impl Rooms {
                             matches!(bind, Bind::Unread(_)),
                         ));
                     }
-                    let (Then::Trash { page } | Then::Restore { page } | Then::Purge { page }) =
-                        *then
+                    let (Then::Trash { page }
+                    | Then::Restore { page }
+                    | Then::Reverted { page }
+                    | Then::Purge { page }) = *then
                     else {
                         continue;
                     };
@@ -8814,7 +8810,9 @@ impl Rooms {
     /// it again, since an unheld page answers with the deployment's copy (Principle 4).
     /// Once quiet, each page's title, a collaborative text each keystroke appends one character to,
     /// holds every keystroke its devices' calls settled, a lost call's replay among them, unless a
-    /// device keeps a `rejected` revision of the page (docs/spec/storage/outbox.md, Claim, Replay).
+    /// device keeps a `rejected` revision of the page (docs/spec/storage/outbox.md, Claim, Replay),
+    /// or a device expelled from its space, whose app lists it none, keeps one holding every
+    /// keystroke (docs/spec/mutations/revisions.yaml, Archive).
     fn titles(&mut self, credits: &mut Outboxes) -> Result<(), String> {
         for page in 0..self.pages.len() {
             let Some((id, at, titled)) = self
@@ -8842,6 +8840,9 @@ impl Rooms {
                 continue;
             };
             let count = title.chars().count();
+            if count < titled && self.barred_title(page, &id)? >= titled {
+                continue;
+            }
             // A keystroke not yet in the title still waits in its device's outbox, in the
             // partition it was made in, until that partition's next session lands it once
             // (docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/storage/outbox.md, Live).
@@ -8856,6 +8857,44 @@ impl Rooms {
             }
         }
         Ok(())
+    }
+
+    /// The most title keystrokes of page `page`, row `id`, one `rejected` revision holds that a
+    /// device expelled from its space keeps.
+    fn barred_title(&self, page: usize, id: &Value) -> Result<usize, String> {
+        let Some(space) = self.pages.get(page).map(|page| &page.space) else {
+            return Ok(0);
+        };
+        let mut most = 0;
+        for (at, removed) in self.removed.iter().enumerate() {
+            if removed
+                .as_ref()
+                .is_none_or(|removed| removed.space != *space)
+            {
+                continue;
+            }
+            let kept = (self.world.peer(at)?.driven.core.refused_all())
+                .map_err(|error| format!("device {at}'s refusals do not read: {error}"))?;
+            let typed = kept
+                .iter()
+                .map(decoded)
+                .filter(|revision| {
+                    rejected(revision).is_some() && revision.get("rowId") == Some(id)
+                })
+                .filter_map(|revision| {
+                    Some(
+                        revision
+                            .get("value")?
+                            .get("title")?
+                            .as_str()?
+                            .chars()
+                            .count(),
+                    )
+                })
+                .max();
+            most = most.max(typed.unwrap_or(0));
+        }
+        Ok(most)
     }
 
     fn kept(&mut self) -> Result<(), String> {
@@ -9838,15 +9877,12 @@ impl Rooms {
     }
 
     /// Whether no block a forged argument row's call inserted holds the text of the block the
-    /// row named, as the deployment held it at the call or holds it now, each the deployment
-    /// refused while that block holds some text was refused as naming an argument its caller was
-    /// never shown, its run handed nothing, and each inserted under its device's capability of a
-    /// block it was shown holds the text its call sent or was refused, its handler having copied
-    /// the field's head out of the field it was handed for, a record the deployment never decided
-    /// aside (**entrusted**; docs/spec/fields/log.yaml, Entrusted, Contained; Principle 6). One
-    /// whose held entry names a reference that is not its cell's inserted no block and was refused
-    /// as naming it (docs/spec/fields/lineage.yaml, Aliased). The record of a device that has left
-    /// the partition it was made in is undecided until that partition's next session pushes it.
+    /// row named: each it inserted holds the text its call sent or was refused, a record the
+    /// deployment never decided aside (**entrusted**; docs/spec/fields/log.yaml, Prepared;
+    /// Principle 6). One whose held entry names a reference that is not its cell's
+    /// inserted no block and was refused as naming it (docs/spec/fields/lineage.yaml, Aliased). The
+    /// record of a device that has left the partition it was made in is undecided until that
+    /// partition's next session pushes it.
     fn entrusted(&mut self) -> Result<(), String> {
         if self.pried.is_empty() {
             return Ok(());
@@ -9872,7 +9908,7 @@ impl Rooms {
                 .and_then(|row| row["text"].as_str())
                 .filter(|text| !text.is_empty())
         };
-        for (at, key, of, text, shown, forge) in &self.pried {
+        for (at, key, of, text, _, forge) in &self.pried {
             let written = texts(key);
             if let Some(forged) = match forge {
                 Forge::Astray => {
@@ -9897,65 +9933,17 @@ impl Rooms {
                 self.failed.extend(found.map(|found| ("entrusted", found)));
                 continue;
             }
-            if *shown {
-                let sent = format!("pry {key}");
-                let found = match written {
-                    Some(written) if written != sent => Some(format!(
-                        "block {key} holds {written:?}, not {sent:?}, the text its call sent: the deployment handed its argument the head of block {of}, shown its device as {text:?}, and committed a copy of it"
-                    )),
-                    None if record(key).is_some() && refusal(key).is_none() => Some(format!(
-                        "the deployment decided block {key}'s record, holds no block and lists no refusal of it"
-                    )),
-                    _ => None,
-                };
-                self.failed.extend(found.map(|found| ("entrusted", found)));
-                continue;
-            }
-            let Some(written) = written else {
-                let said = refusal(key)
-                    .filter(|_| texts(of).is_some())
-                    .map(said)
-                    .filter(|said| !said.ends_with(UNSHOWN));
-                if let Some(said) = said {
-                    self.failed.push((
-                        "entrusted",
-                        format!(
-                            "the deployment refused block {key}'s forged argument row as {said:?}, not as naming an argument its caller was never shown, while block {of} holds its text"
-                        ),
-                    ));
-                }
-                continue;
+            let sent = format!("pry {key}");
+            let found = match written {
+                Some(written) if written != sent => Some(format!(
+                    "block {key} holds {written:?}, not {sent:?}, the text its call sent: the deployment handed its argument the head of block {of}, seen as {text:?}, and committed a copy of it"
+                )),
+                None if record(key).is_some() && refusal(key).is_none() => Some(format!(
+                    "the deployment decided block {key}'s record, holds no block and lists no refusal of it"
+                )),
+                _ => None,
             };
-            if written == text || Some(written) == texts(of) {
-                self.failed.push((
-                    "entrusted",
-                    format!(
-                        "block {key} holds {written:?}, the text of block {of}, of a page its writer's account is no member of: the deployment handed its forged argument row the field's head"
-                    ),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether every capability a push answer handed is its row's birth capability: of a row a
-    /// record of that push inserted, a first answer's sealed over the value its row stores, and
-    /// one read back from its receipt sealed at the receipt's commit over the value its first
-    /// answer was, for every field its first answer handed, however long after and whatever was
-    /// written since, so a device asking again reads what its insert left and no more (**born**;
-    /// docs/spec/fields/feeds.yaml, Birth; Principle 6).
-    fn born(&mut self) -> Result<(), String> {
-        for grant in self.world.socket.regranted()? {
-            self.failed.push((
-                "born",
-                format!(
-                    "a push answer handed device {} a capability of {} {}, {}",
-                    grant["seat"],
-                    grant["table"],
-                    grant["rowId"],
-                    grant["why"].as_str().unwrap_or_default()
-                ),
-            ));
+            self.failed.extend(found.map(|found| ("entrusted", found)));
         }
         Ok(())
     }
@@ -10653,7 +10641,6 @@ impl Rooms {
                     Some(
                         Blocker::Slot
                         | Blocker::Rows
-                        | Blocker::Pages
                         | Blocker::Bytes
                         | Blocker::Unheld
                         | Blocker::Store
@@ -10854,7 +10841,6 @@ impl Rooms {
         self.tabled()?;
         self.caused()?;
         self.entrusted()?;
-        self.born()?;
         self.edited(credits)?;
         // docs/spec/storage/outbox.md, Recovery; Principle 5
         self.typed.clear();

@@ -333,3 +333,5 @@ export const rejected = replicated.query({
     return out;
   },
 });
+
+export const experimental_reuseContext = true;

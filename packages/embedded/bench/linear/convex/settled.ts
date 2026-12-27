@@ -197,3 +197,5 @@ export const feed = replicated.query({
     return feed === null ? null : { path: `/calendar/${feed.token}` };
   },
 });
+
+export const experimental_reuseContext = true;

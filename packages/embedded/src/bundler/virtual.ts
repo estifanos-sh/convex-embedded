@@ -15,6 +15,8 @@ export const VIRTUAL_SERVER_MODULE_ID = "virtual:convex-embedded/server";
 export const SERVER_ENTRY = "@estifanos-sh/convex-embedded/server";
 /** {@link Bundled} {@link Deployment} */
 export const MODULE_ENTRY = "@estifanos-sh/convex-embedded/internal/replicated";
+/** {@link Bundled} {@link Deployment} */
+export const QUERIES_ENTRY = "@estifanos-sh/convex-embedded/internal/queried";
 /** {@link Bundled} {@link Device} */
 export const DEVICE_SERVER_ENTRY = "@estifanos-sh/convex-embedded/internal/device";
 

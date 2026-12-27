@@ -1,7 +1,6 @@
 //! docs/spec/sync/keys.yaml, Rooted, Recovery
 
 use std::collections::BTreeSet;
-use std::ops::Bound;
 
 use storage::StorageError;
 
@@ -599,12 +598,6 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Unfiled, Withheld
-    #[must_use]
-    pub(crate) fn sends(&self) -> bool {
-        !self.unsent.is_empty()
-    }
-
     /// docs/spec/sync/keys.yaml, Borne
     #[must_use]
     pub(crate) fn signs(&self) -> bool {
@@ -745,13 +738,11 @@ impl Keys {
         if let Some(doc) = store.doc().image(table, row)? {
             return Ok(Some(doc.get(field) == Some(keyed)));
         }
-        let seq = i64::try_from(push).unwrap_or(i64::MAX);
         let queued = store
-            .remote()
-            .envelope()
-            .whole(Bound::Included(seq))?
-            .filter(|queued| queued.push.commit_seq == seq);
-        Ok(queued.and_then(|queued| {
+            .writes()
+            .after(push.checked_sub(1))?
+            .filter(|(seq, _)| *seq == push);
+        Ok(queued.and_then(|(_, queued)| {
             queued
                 .push
                 .after_images

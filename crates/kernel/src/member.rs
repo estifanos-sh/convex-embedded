@@ -6,6 +6,7 @@ use crate::outbox::{Ended, On};
 use crate::quoted::Recorded;
 use crate::receipts::Receipt;
 use crate::scope::{Attachment, Claim};
+use binding::Sourced;
 use binding::{CoreAnswer, CoreInput, Failure};
 use value::{Time, Value};
 
@@ -147,8 +148,7 @@ impl Core {
             .into_iter()
             .map(|row| (row.table, row.document_id))
             .collect();
-        self.watches
-            .placed(&kept, &mut self.outbox, &mut self.broken);
+        self.watches.placed(&kept);
     }
 
     /// docs/spec/storage/outbox.md, Forwarded; docs/spec/mutations/revisions.yaml, Called
@@ -287,7 +287,7 @@ impl Core {
     pub(super) fn set_source(
         &mut self,
         provider: u32,
-        source: bool,
+        source: Sourced,
         fresh: bool,
         generation: Option<u32>,
     ) {
@@ -413,7 +413,7 @@ impl Core {
             }
             CoreInput::Commit { call, change } => {
                 self.replication.owe();
-                let at = self.watches.commit(&change, &mut self.outbox);
+                let at = self.watches.moved(&change);
                 self.outbox.settle_at(
                     (&self.store, &mut self.broken),
                     CallId::Made(call),

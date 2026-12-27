@@ -5,7 +5,7 @@ import { reach } from "../contract/reach";
 import { revisionAddress } from "../lib/hash";
 import { Value } from "../client/value";
 import { record } from "../lib/record";
-import type { Capture } from "./capture";
+import type { Writer } from "./writer";
 import type { Installation } from "./installation";
 import { projectRevision } from "./query";
 import { type Checkpoint, Locator } from "../component/viewed";
@@ -45,7 +45,7 @@ export class RevisionCapture {
   #nextNamed = 0;
 
   constructor(
-    private readonly capture: Capture,
+    private readonly writer: Writer,
     private readonly ctx: Ctx,
     private readonly installation: Installation,
     private readonly replay: Replayed | null,
@@ -104,7 +104,7 @@ export class RevisionCapture {
     /** {@link ReplayedLaw} */
     const restored = this.project(carried ?? (await this.invoked(ref, args)));
     if (record(record(restored)?.value) !== undefined)
-      this.capture.restore(String(args.table), String(args.rowId));
+      this.writer.restore(String(args.table), String(args.rowId));
     return restored;
   }
 
@@ -170,7 +170,7 @@ export class RevisionCapture {
   private async current(args: Record<string, unknown>): Promise<RevisionRow> {
     const table = String(args.table);
     const rowId = String(args.rowId);
-    const current = await this.capture.visible(table, rowId);
+    const current = await this.writer.visible(table, rowId);
     if (current === null) return { table, rowId, deleted: true };
     const { _id, _creationTime, ...value } = current;
     return this.row({ table, rowId, deleted: false, value });
@@ -184,7 +184,7 @@ export class RevisionCapture {
 
   /** {@link Derived} */
   private async addressed(row: RevisionRow): Promise<string> {
-    const named = await this.capture.lineages.row(row.table, row.rowId, row.value);
+    const named = await this.writer.ids.row(row.table, row.rowId, row.value);
     return revisionAddress({
       table: row.table,
       lineage: named.id,
@@ -205,7 +205,7 @@ export class RevisionCapture {
     revId?: string,
   ): Promise<Checkpoint | undefined> {
     if (this.replay === null) return undefined;
-    const place = operation === "restore" ? undefined : this.capture.ledger.place(rowId);
+    const place = operation === "restore" ? undefined : this.writer.place(rowId);
     const checkpoint = await this.replay.take(
       new Locator({
         operation,
@@ -216,7 +216,7 @@ export class RevisionCapture {
       }),
     );
     if (checkpoint !== undefined && checkpoint.rowId !== rowId)
-      this.capture.lineages.inserted(table, rowId, checkpoint.rowId);
+      this.writer.ids.inserted(table, rowId, checkpoint.rowId);
     return checkpoint;
   }
 }

@@ -34,6 +34,3 @@ impl RevLifecycle {
 
 /// docs/spec/sync/retention.yaml, Revisions
 pub const REVISIONS: &str = "__e_revisions";
-
-/// docs/spec/sync/pages.yaml, Applied
-pub(crate) const SETTLED: i64 = 0;

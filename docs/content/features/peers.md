@@ -136,7 +136,7 @@ browsers need none either.
 1. Export `admit` beside `push` and `pull` in `convex/embedded.ts`:
 
    ```ts
-   export const { push, pull, admit } = embedded;
+   export const { push, admit } = embedded;
    ```
 
    `embedded:admit` answers `true` if any user's directory lists a key, and `false` if not, with

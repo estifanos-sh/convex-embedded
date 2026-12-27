@@ -6,11 +6,9 @@ import { Contract } from "../contract";
 import type { Admitted, Logged } from "../chunked/log";
 import type { Fields, Patch } from "../chunked/store";
 import type { Admission } from "./answers";
-import { Capabilities } from "./capabilities";
 import { type Skip, type Skipped, Skips } from "./skips";
 import { Receipts } from "./receipts";
 import { type Claimed, Replicas } from "./replicas";
-import { Secret } from "./secret";
 import type {
   Admission as AdmissionLaw,
   Retired,
@@ -50,9 +48,7 @@ type Row =
 /** {@link AdmissionLaw}, {@link Runs}, {@link Held}, {@link Hold} */
 export class Admissions implements Admitted<Logged> {
   #replicas: Replicas | undefined;
-  #from = 0;
   #row: Row | undefined;
-  #capabilities: Promise<Capabilities> | undefined;
   readonly #receipts = new Map<string, Receipts>();
   readonly #raised = new Map<string, Partial<Record<Skipped, number>>>();
 
@@ -71,7 +67,6 @@ export class Admissions implements Admitted<Logged> {
     const following = this.#replicas?.next(claimed);
     if (following !== undefined) return (this.#replicas = following);
     await this.close();
-    this.#from = claimed.envelope.mutationId + 1;
     return (this.#replicas = await Replicas.open(
       this.ctx,
       claimed,
@@ -120,8 +115,10 @@ export class Admissions implements Admitted<Logged> {
       : { minted: { kind: "through", counter: minted } };
   }
 
-  get from(): number {
-    return this.#from;
+  /** {@link Held} */
+  get id(): Id<"admissions"> | undefined {
+    const row = this.#row;
+    return row === undefined || row.kind === "new" ? undefined : row.id;
   }
 
   /** {@link Held}, {@link Hold} */
@@ -141,22 +138,6 @@ export class Admissions implements Admitted<Logged> {
   async deployed(writer: string): Promise<number> {
     const row = this.viewed === undefined ? await this.#merged(writer) : this.viewed.admission;
     return row?.deployed ?? 0;
-  }
-
-  capabilities(): Promise<Capabilities> {
-    const stood = this.#stood;
-    this.#capabilities ??= (
-      stood === undefined ? Secret.find(this.ctx.db) : Promise.resolve(stood)
-    ).then((secret) => new Capabilities(secret));
-    return this.#capabilities;
-  }
-
-  async secret(): Promise<Secret> {
-    return this.#stood ?? (await Secret.open(this.ctx.db));
-  }
-
-  get #stood(): Secret | undefined {
-    return Secret.decode(this.viewed?.stood ?? null);
   }
 
   /** {@link Retired} {@link Convex} */

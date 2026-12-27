@@ -17,5 +17,3 @@ const $transports = new Transports($app, "deferred").register([
 ]);
 
 export const { cancel, defer, logged, plain, read, state } = $transports;
-
-export const embeddedRun = new Transports($app, "deferred").runs();

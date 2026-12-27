@@ -2,11 +2,13 @@
 
 mod doc;
 mod landed;
+pub mod landing;
 mod lease;
 mod migration;
 mod mutation;
 pub(crate) mod origin;
 mod packed;
+pub mod page;
 mod plan;
 pub mod push;
 mod remote;
@@ -19,9 +21,10 @@ mod seals;
 mod size;
 mod sort;
 mod upload;
+pub(crate) mod write;
 
 pub use doc::*;
-pub use landed::{Answer, Changed, Committed, Landed, RunChange};
+pub use landed::{Answered, Changed, CommitSeq, Committed, Released, RunChange};
 pub use lease::Lease;
 pub use migration::*;
 pub use mutation::*;
@@ -37,3 +40,4 @@ pub use schedule::*;
 pub use seals::{SealEntry, Seals, Secret};
 pub use size::DocumentSize;
 pub use upload::*;
+pub use write::{Facts, Failure, Receipt, Record, Reminted, Settled, Unreleased, WriteOutcome};

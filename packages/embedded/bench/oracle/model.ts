@@ -360,10 +360,11 @@ export class Model {
     return depth > 0 && this.#stands(held.parent, depth - 1);
   }
 
-  /** How `observed` differs from the model, or `undefined` where it does not. */
-  differs(observed: Observed): string | undefined {
+  /** How `observed` differs from the model, or `undefined` where it does not. A `covering` look
+   * allows tokens the model does not hold, in any order. */
+  differs(observed: Observed, covering = false): string | undefined {
     for (const [part, model] of this.#parts) {
-      const differs = model.differs(observed.parts?.get(part) ?? NOTHING);
+      const differs = model.differs(observed.parts?.get(part) ?? NOTHING, covering);
       if (differs !== undefined) return `${part}: ${differs}`;
     }
     const at = new Map<string, number>();
@@ -384,10 +385,11 @@ export class Model {
     const extra = observed.order.filter((shown) => {
       return !this.#stands(this.#standing(shown) ?? shown);
     });
-    if (extra.length > 0)
+    if (extra.length > 0 && !covering)
       return `${extra.length} token(s) shown that no write left: ${show(extra)}`;
     const pairs: (readonly [string, string])[] = [];
-    for (let each = this.#before; each !== undefined; each = each.rest) pairs.push(each.pair);
+    for (let each = covering ? undefined : this.#before; each !== undefined; each = each.rest)
+      pairs.push(each.pair);
     for (const [x, y] of pairs.reverse()) {
       const [ax, ay] = [at.get(x), at.get(y)];
       if (ax !== undefined && ay !== undefined && ax > ay)

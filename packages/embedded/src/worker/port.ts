@@ -18,6 +18,7 @@ import { functionName } from "../client/service";
 import type { ConnectionFrame } from "../client/connection";
 import type { EmbeddedRunner } from "../client/client";
 import type { AuthSource, UploadBody } from "../storage/types";
+import type { Sourced } from "../storage/call";
 import type { FunctionReference } from "../client/functions";
 import {
   asError,
@@ -172,7 +173,7 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
   /** {@link Device} */
   protected landed: number | undefined;
   /** {@link Signed} {@link Suspended} */
-  private installed: { source: AuthSource | undefined; taken: boolean } | undefined;
+  private installed: { source: AuthSource | undefined; taken: boolean; sent?: Sourced } | undefined;
   /** {@link Signed} */
   private reinstalled: PromiseWithResolvers<void> | undefined;
 
@@ -694,12 +695,11 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     waiting: PromiseWithResolvers<void>,
   ): PendingRequest<L> {
     const installed = this.installed;
-    const request: WorkerRequest = {
-      fresh,
-      id: this.nextId++,
-      op: "install",
-      source: installed?.source !== undefined,
-    };
+    const named = installed?.source?.sourced() ?? "none";
+    // docs/spec/runtime/kernel.yaml, Admitted
+    const source = installed?.taken === true && named === "opening" ? "again" : named;
+    if (installed !== undefined) installed.sent = source;
+    const request: WorkerRequest = { fresh, id: this.nextId++, op: "install", source };
     const pending: PendingRequest<L> = {
       kept: false,
       link,
@@ -1039,6 +1039,12 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
           source?.take(token);
           if (source === this.installed?.source) this.tokened(token, forceRefreshToken);
           answer({ authRequestId, op: "auth", token });
+          // docs/spec/runtime/kernel.yaml, Admitted
+          const installed = this.installed;
+          if (installed?.sent === "opening" && installed.source?.sourced() === "again") {
+            const install = this.reinstall(link, false);
+            if (install !== undefined) this.post(install);
+          }
         },
         (error) => {
           if (source === this.installed?.source) this.untokened(asError(error));

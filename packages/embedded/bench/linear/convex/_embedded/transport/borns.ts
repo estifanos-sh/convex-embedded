@@ -54,5 +54,3 @@ export const {
   unsetRequired,
   write,
 } = $transports;
-
-export const embeddedRun = new Transports($app, "borns").runs();

@@ -35,3 +35,5 @@ export const write = replicated.mutation({
     return null;
   },
 });
+
+export const experimental_reuseContext = true;

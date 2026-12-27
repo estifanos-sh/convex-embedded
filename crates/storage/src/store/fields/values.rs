@@ -11,7 +11,7 @@ pub(super) fn paged(row: &value::Shared, path: &str) -> Result<Option<Value>, St
     entry_at(value::Entries::new(row.bytes()).map_err(refused)?, path).map_err(refused)
 }
 
-pub(in crate::store) fn entry_at<'a>(
+fn entry_at<'a>(
     mut entries: impl Iterator<Item = (&'a str, &'a [u8])>,
     path: &str,
 ) -> Result<Option<Value>, value::Refusal> {

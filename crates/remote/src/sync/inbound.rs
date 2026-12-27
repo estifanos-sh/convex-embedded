@@ -16,7 +16,8 @@ use crate::{RemoteError, RemoteResult};
 pub enum StateModification {
     QueryUpdated {
         query_id: QueryId,
-        value: Returned,
+        /// docs/spec/sync/pages.yaml, Transport
+        value: Box<str>,
         log_lines: LogLinesMessage,
         journal: Option<String>,
     },
@@ -233,7 +234,7 @@ impl<'de> Deserialize<'de> for Modification {
 struct Modified {
     kind: Option<&'static str>,
     query_id: Option<i64>,
-    value: Option<Returned>,
+    value: Option<Box<str>>,
     log_lines: Option<Vec<String>>,
     error_message: Option<String>,
     error_data: Option<Value>,
@@ -294,8 +295,7 @@ impl<'de> Visitor<'de> for Modified {
                 Some("type") => self.kind = Some(fields.next_value_seed(Self::KINDS)?),
                 Some("queryId") => self.query_id = fields.next_value()?,
                 Some("value") => {
-                    let text = fields.next_value::<&Raw>()?;
-                    self.value = Some(Returned::read(text.get()).map_err(de::Error::custom)?);
+                    self.value = Some(Box::from(fields.next_value::<&Raw>()?.get()));
                 }
                 Some("logLines") => self.log_lines = fields.next_value()?,
                 Some("errorMessage") => self.error_message = fields.next_value()?,

@@ -9,8 +9,8 @@ import {
   type EmbeddedErrorCode,
 } from "../lib/error";
 import type { ConnectionFrame, EmbeddedLocalConnectionState } from "../client/connection";
-import type { AdmissionCode, CapabilityCode, StorageCode } from "../lib/refusal";
-import type { Reported } from "../storage/call";
+import type { AdmissionCode, StorageCode } from "../lib/refusal";
+import type { Reported, Sourced } from "../storage/call";
 import type { Program } from "../browser/program";
 
 /** {@link Persisted} */
@@ -146,7 +146,7 @@ type Asked =
       token?: string | null;
     }
   // docs/spec/runtime/client.yaml, Signed; docs/spec/runtime/tabs.yaml, Tokens
-  | { fresh: boolean; id: number; op: "install"; source: boolean }
+  | { fresh: boolean; id: number; op: "install"; source: Sourced }
   // docs/spec/runtime/client.yaml, Instance
   | { id: number; op: "program"; program?: ProgramImage }
   | { id: number; op: "close" }
@@ -190,7 +190,7 @@ export type WorkerResponse =
 
 export interface SerializedError {
   embeddedCode?: EmbeddedErrorCode;
-  refusal?: AdmissionCode | CapabilityCode | StorageCode;
+  refusal?: AdmissionCode | StorageCode;
   /** {@link Port} {@link Denial} */
   data?: ConvexValue;
   message: string;

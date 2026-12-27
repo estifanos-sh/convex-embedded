@@ -9,6 +9,7 @@
  * more documents of a table than what it touches allows is over its bound (principles.Cost).
  */
 import schema from "../../src/component/schema";
+import { Transport } from "../../src/server/transport";
 import type { Op } from "./registry";
 import { type Conflict, type Read, Versions } from "./store";
 import type { Failure } from "./system";
@@ -71,7 +72,7 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
 const ROWS = 2;
 
 /** The component functions a handler calls itself ({@link Costs.judge}). */
-const ASKED: ReadonlySet<string> = new Set(["fields:view", "rows:named", "chunks:unfolded"]);
+const ASKED: ReadonlySet<string> = new Set(["fields:view", "chunks:unfolded"]);
 
 /** The component's tables: an application table's reads and writes are its handlers', which plain
  * Convex's mutation pays alike, and the scheduler's are Convex's own. */
@@ -105,7 +106,7 @@ export class Costs {
   conflicts(step: number): string[] {
     const fresh = this.store.conflicts.slice(this.#seen);
     const own = ({ read, reader, rewrote }: Conflict): boolean =>
-      rewrote && reader === "push" && !COMPONENT.has(read.table);
+      rewrote && reader.startsWith(`${Transport.WRITES}/`) && !COMPONENT.has(read.table);
     const ordered = new Set(fresh.filter(own).map(({ attempt }) => attempt));
     const met = fresh.filter(
       (conflict) =>
@@ -122,8 +123,8 @@ export class Costs {
   }
 
   /** A component call a handler asks for itself, as a plain handler's nested query is its own:
-   * a view or walk of a field its call does not name, a lookup of an id it meets, a revision, or
-   * whether a row it reads lags its fold (fields/log.yaml, Hold). */
+   * a view or walk of a field its call does not name, a revision, or whether a row it reads lags
+   * its fold (fields/log.yaml, Hold). */
   static #asked(this: void, name: string): boolean {
     return ASKED.has(name) || name.startsWith("rev:");
   }

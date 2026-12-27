@@ -12,7 +12,7 @@ use crate::room::{Motion, Order};
 
 /// docs/spec/sync/peers.yaml, Answered
 pub trait Covers {
-    fn covers(&self, page: &str) -> bool;
+    fn covers(&self, page: value::QueryKey) -> bool;
 }
 
 /// docs/spec/sync/peers.yaml, Waited

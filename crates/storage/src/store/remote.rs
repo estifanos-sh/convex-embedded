@@ -2,171 +2,15 @@ pub(crate) mod view;
 
 use super::{
     AuthoritativeRow, DeleteIn, DocWrite, EmbeddedStore, FxHashMap, FxHashSet, IdMap,
-    IdMappingContent, RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite, RowHead,
-    StorageError, TableDef, Txn, WriteBatch,
+    IdMappingContent, StorageError, TableDef, WriteBatch,
 };
-
-use value::Value;
 
 mod adopt;
 mod doc;
-mod membership;
-mod page;
 mod queued;
 mod settle;
-mod settled;
-
-#[derive(Default)]
-pub(super) struct ResultDisclosure<'a> {
-    pub(super) retained: FxHashSet<RemoteMember>,
-    pub(super) released: FxHashSet<RemoteMember>,
-    pub(super) replacing: &'a [String],
-}
-
-pub(super) struct PartsDisclosure {
-    replacing: Vec<String>,
-    retained: FxHashSet<RemoteMember>,
-    released: FxHashSet<RemoteMember>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Applied<'a> {
-    ids: &'a [crate::types::RemoteIdMap],
-    dropped: &'a [crate::types::RemoteRowTarget<'a>],
-    schedules: &'a [crate::types::RemoteScheduleMap],
-    projections: &'a [AuthoritativeRow],
-    revisions: &'a [crate::types::RemoteRevisionMap],
-}
-
-fn rejected_data(rows: Option<&crate::types::SettledRows>) -> Option<&Value> {
-    match rows {
-        Some(crate::types::SettledRows::Refused { data, .. }) => data.as_deref(),
-        _ => None,
-    }
-}
 
 impl EmbeddedStore {
-    pub(super) fn validate_remote_push_settlement(
-        &self,
-        settlement: &RemoteSettlementWrite,
-    ) -> Result<(), StorageError> {
-        if settlement.mutation_id.is_empty() || settlement.expected_commit_seq < 0 {
-            return Err(StorageError::Unsatisfiable(
-                "remote push settlement requires a mutation ID and commit sequence".to_owned(),
-            ));
-        }
-        match &settlement.outcome {
-            RemoteSettlementOutcome::Applied {
-                ids,
-                dropped,
-                schedules,
-                projections,
-                ..
-            } => {
-                for target in dropped {
-                    self.replicated_def(target.table)?;
-                }
-                self.validate_remote_push_applied(ids, schedules, projections)?;
-            }
-            RemoteSettlementOutcome::Rejected {
-                schedules,
-                targets,
-                projections,
-                ..
-            } => self.validate_remote_push_rejected(schedules, targets, projections)?,
-        }
-        Ok(())
-    }
-
-    pub(super) fn validate_remote_push_applied(
-        &self,
-        ids: &[crate::types::RemoteIdMap],
-        schedules: &[crate::types::RemoteScheduleMap],
-        projections: &[AuthoritativeRow],
-    ) -> Result<(), StorageError> {
-        let mut local_ids = FxHashSet::default();
-        let mut server_ids = FxHashSet::default();
-        for mapping in ids {
-            self.replicated_def(&mapping.table)?;
-            if mapping.local_document_id.is_empty()
-                || mapping.server_document_id.is_empty()
-                || !local_ids.insert((mapping.table.as_str(), mapping.local_document_id.as_str()))
-                || !server_ids.insert((mapping.table.as_str(), mapping.server_document_id.as_str()))
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "remote push settlement contains an invalid or duplicate ID mapping".to_owned(),
-                ));
-            }
-        }
-        Self::validate_remote_schedule_mappings(schedules)?;
-        for projection in projections {
-            self.replicated_def(&projection.table)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn validate_remote_schedule_mappings(
-        schedules: &[crate::types::RemoteScheduleMap],
-    ) -> Result<(), StorageError> {
-        let mut local_ids = FxHashSet::default();
-        let mut server_ids = FxHashSet::default();
-        for mapping in schedules {
-            if mapping.local_id.is_empty()
-                || mapping.server_id.is_empty()
-                || !local_ids.insert(mapping.local_id.as_str())
-                || !server_ids.insert(mapping.server_id.as_str())
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "remote push settlement contains an invalid or duplicate schedule mapping"
-                        .to_owned(),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn validate_remote_push_rejected(
-        &self,
-        schedules: &[String],
-        targets: &[crate::types::RemoteRowTarget],
-        projections: &[AuthoritativeRow],
-    ) -> Result<(), StorageError> {
-        let mut schedule_ids = FxHashSet::default();
-        for job_id in schedules {
-            if job_id.is_empty() || !schedule_ids.insert(job_id.as_str()) {
-                return Err(StorageError::Unsatisfiable(
-                    "remote push rejection contains an invalid or duplicate schedule".to_owned(),
-                ));
-            }
-        }
-        let mut row_ids = FxHashSet::default();
-        for target in targets {
-            self.replicated_def(target.table)?;
-            if target.local_document_id.is_empty()
-                || !row_ids.insert((target.table, &*target.local_document_id))
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "remote push rejection contains an invalid or duplicate row".to_owned(),
-                ));
-            }
-        }
-        for projection in projections {
-            self.replicated_def(&projection.table)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn observe_authoritative_clocks(&self, records: &[AuthoritativeRow]) {
-        self.observe_clock(Self::authoritative_clock(records));
-    }
-
-    pub(super) fn authoritative_clock(records: &[AuthoritativeRow]) -> Option<i64> {
-        records
-            .iter()
-            .filter_map(|record| record.logical_clock)
-            .max()
-    }
-
     pub(super) fn observe_clock(&self, value: Option<i64>) {
         if let Some(value) = value {
             self.clock.lock().observe(crate::clock::creation(value));
@@ -230,26 +74,7 @@ pub(super) fn adopt_batch(
 #[derive(Default)]
 pub(super) struct Found {
     pub(super) mapping: Option<IdMap>,
-    pub(super) head: Option<RowHead>,
 }
-
-/// docs/spec/sync/pages.yaml, Unchanged, Echo
-pub(super) enum Stood {
-    Kept(RowHead),
-    Landed(RowHead),
-    Edited(RowHead),
-}
-
-impl Stood {
-    pub(super) const fn head(&self) -> &RowHead {
-        match self {
-            Self::Kept(head) | Self::Landed(head) | Self::Edited(head) => head,
-        }
-    }
-}
-
-/// docs/spec/storage/ids.md, First
-pub(super) type Located = rustc_hash::FxHashMap<RemoteMember, Stood>;
 
 /// docs/spec/storage/ids.md, Cost
 #[derive(Default)]
@@ -284,21 +109,6 @@ impl Resolved {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Deletion {
-    None,
-    Unsettled,
-    Settled,
-}
-
-pub(super) struct Membered {
-    pub(super) deleted: usize,
-    pub(super) entered: Vec<RemoteMember>,
-    pub(super) unlisted: Vec<String>,
-}
-
-impl Txn<'_> {}
-
 #[must_use]
 pub(super) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> String {
     let mut hash = value::Hasher::new(value::Domain::PROJECTION_LOCAL_ID);
@@ -307,27 +117,4 @@ pub(super) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> Str
     let mut bits = [0; 16];
     bits.copy_from_slice(&hash.finish()[..16]);
     value::Minted { table, bits }.text()
-}
-
-impl Txn<'_> {
-    #[inline(never)]
-    pub(super) fn header_write(
-        &self,
-        identity: &str,
-        commit_seq: i64,
-        mutation_id: &str,
-        (updated_time, counter): (i64, u64),
-    ) -> Result<(), StorageError> {
-        self.driver.keys(&mut |keys| {
-            keys.remote_write(identity, commit_seq, mutation_id, (updated_time, counter))
-        })?;
-        self.driver.queued_note(commit_seq);
-        Ok(())
-    }
-
-    pub(super) fn header_delete(&self, commit_seq: i64) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.remote_delete(&identity, commit_seq))
-    }
 }

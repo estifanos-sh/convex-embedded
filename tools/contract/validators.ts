@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 
 import { runnerImport } from "vite-plus";
 
-import type * as Pull from "../../packages/embedded/src/server/pull.ts";
+import type * as Pulls from "../../packages/embedded/src/server/pull.ts";
 import type * as Push from "../../packages/embedded/src/server/push.ts";
 
 const [root, endpointsJson] = process.argv.slice(2);
@@ -27,12 +27,8 @@ interface Keyring {
 }
 
 interface Read {
-  readRequestValidator: () => { json: unknown };
-  readAnsweredValidator: () => { json: unknown };
-}
-
-interface Chunks {
-  chunkValidator: () => { json: unknown };
+  readValidator: () => { json: unknown };
+  readAnswerValidator: () => { json: unknown };
 }
 
 // The endpoints' modules import the component's engine, which `tools/generate.ts` may not have
@@ -57,12 +53,10 @@ const load = async <T>(path: string): Promise<T> =>
 
 const { defineEmbedded } = await load<Server>("src/server.ts");
 const { defineEmbeddedSchema } = await load<Schema>("src/schema.ts");
-const { readRequestValidator, readAnsweredValidator } = await load<Read>("src/server/page.ts");
-const { chunkValidator } = await load<Chunks>("src/server/chunks.ts");
-const { pullReturnsValidator } = await load<typeof Pull>("src/server/pull.ts");
+const { readValidator, readAnswerValidator } = await load<Read>("src/lib/read.ts");
+const { Pull } = await load<typeof Pulls>("src/server/pull.ts");
 const { pushReturnsValidator } = await load<typeof Push>("src/server/push.ts");
 const answers: Record<string, () => object> = {
-  pull: pullReturnsValidator,
   push: pushReturnsValidator,
 };
 
@@ -95,10 +89,24 @@ for (const endpoint of ["append", "join", "reads"]) {
   validators[`${path}Args`] = exported(keyrings, endpoint);
   validators[`${path}Returns`] = exported(keyrings, endpoint, "exportReturns");
 }
+// docs/spec/sync/pages.yaml, Transport
+const pulls = new Pull({});
+for (const [module, endpoint] of [
+  ["identity", "identity"],
+  ["wire", "contract"],
+  ["lookup", "lookup"],
+  ["peers", "status"],
+  ["peers", "markers"],
+  ["peers", "directory"],
+  ["peers", "homes"],
+] as const) {
+  const name = module === "peers" ? endpoint : "read";
+  const path = `_embedded/${module}:${name}`;
+  validators[`${path}Args`] = exported(pulls, endpoint);
+  validators[`${path}Returns`] = exported(pulls, endpoint, "exportReturns");
+}
 // docs/spec/sync/pages.yaml, Transport: every query's read takes and answers these beside its own
 // arguments, so the wire digests them as an endpoint's.
-validators.readArgs = JSON.stringify(readRequestValidator().json);
-validators.readReturns = JSON.stringify(chunkValidator().json);
-// docs/spec/sync/pages.yaml, Chunked: the answer its chunks spell.
-validators.readAnswer = JSON.stringify(readAnsweredValidator().json);
+validators.readArgs = JSON.stringify(readValidator().json);
+validators.readReturns = JSON.stringify(readAnswerValidator().json);
 process.stdout.write(JSON.stringify(validators));

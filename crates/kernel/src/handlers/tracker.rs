@@ -7,7 +7,7 @@ use std::sync::Arc;
 use storage::{Bound, ColValue};
 use value::Value;
 
-use super::cursor::{Cursor, Place, Position};
+use super::cursor::{Cursor, Place};
 
 use super::meter::Interval;
 
@@ -52,14 +52,6 @@ impl ReadSet {
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked
-    pub(crate) fn reaches(&self, tables: &BTreeSet<String>) -> bool {
-        self.whole.iter().any(|table| tables.contains(table))
-            || self.docs.keys().any(|table| tables.contains(table))
-            || self.points.iter().any(|read| tables.contains(&*read.table))
-            || self.windows.iter().any(|read| tables.contains(&read.table))
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(crate) fn keep(&mut self, last: &Self) {
         for (window, was) in self.windows.iter_mut().zip(&last.windows) {
@@ -74,72 +66,6 @@ impl ReadSet {
                 point.r#match = Arc::clone(&was.r#match);
             }
         }
-    }
-
-    pub(crate) fn join(&mut self, copied: Copied) {
-        type Grouped = BTreeMap<(Arc<str>, BTreeSet<String>), Vec<Arc<str>>>;
-        let mut shown = Grouped::new();
-        let mut tables: BTreeMap<String, Arc<str>> = BTreeMap::new();
-        let mut joined: BTreeMap<String, Vec<Arc<str>>> = BTreeMap::new();
-        for ((table, id), fields) in copied.rows {
-            joined
-                .entry(table.clone())
-                .or_default()
-                .push(Arc::clone(&id));
-            if fields.is_empty() {
-                continue;
-            }
-            let table = if let Some(shared) = tables.get(&table) {
-                Arc::clone(shared)
-            } else {
-                let shared: Arc<str> = Arc::from(table.as_str());
-                tables.insert(table, Arc::clone(&shared));
-                shared
-            };
-            shown.entry((table, fields)).or_default().push(id);
-        }
-        self.shown = shown
-            .into_iter()
-            .map(|((table, fields), ids)| ReadShown {
-                table,
-                fields: fields.into_iter().collect(),
-                ids: ids.into_boxed_slice(),
-            })
-            .collect();
-        for (table, mut ids) in joined {
-            if let Some(held) = self.docs.remove(&table) {
-                ids.extend(held);
-            }
-            ids.sort_unstable();
-            ids.dedup();
-            self.docs.insert(table, ids.into_boxed_slice());
-        }
-    }
-}
-
-/// docs/spec/queries/watches.yaml, Copied; docs/spec/fields/sealed.yaml, Served
-#[derive(Clone, Default)]
-pub(crate) struct Copied {
-    rows: BTreeMap<(String, Arc<str>), BTreeSet<String>>,
-}
-
-impl Copied {
-    pub(crate) fn row<'f>(&mut self, table: &str, id: &str, fields: impl Iterator<Item = &'f str>) {
-        let shown = self
-            .rows
-            .entry((table.to_owned(), Arc::from(id)))
-            .or_default();
-        shown.extend(fields.map(str::to_owned));
-    }
-
-    pub(crate) fn join(&mut self, other: Self) {
-        for (row, fields) in other.rows {
-            self.rows.entry(row).or_default().extend(fields);
-        }
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.rows.is_empty()
     }
 }
 
@@ -303,38 +229,15 @@ pub(crate) struct ReadWindow {
 /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
 #[derive(Clone)]
 pub(crate) struct Paged {
-    /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
-    pub(crate) key: String,
-    pub(crate) continue_cursor: String,
-    pub(crate) is_done: bool,
-    /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
-    pub(crate) pinned: bool,
     pub(crate) fields: Vec<String>,
     /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
     pub(crate) equal: Vec<ColValue>,
     pub(crate) scope: String,
-    /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
-    pub(crate) window: Option<(usize, bool)>,
     /// docs/spec/queries/pagination.yaml, Split
     pub(crate) split: super::state::Split,
 }
 
 impl Paged {
-    /// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/sync/pages.yaml, Stand
-    pub(crate) fn ended_at(&self, ended: &str, run: Option<Position>) -> Option<Cursor> {
-        let (sealed, key) = opened(ended)?;
-        if let Some(key) = key {
-            return self.stood(key, sealed);
-        }
-        let start = self.key.split_once('\0').map_or_default(|(_, start)| start);
-        let position = match run {
-            Some(run) => Place::At(run),
-            None if start.is_empty() => Place::Start,
-            None => Cursor::decode(start)?.position,
-        };
-        Some(Cursor::sealed(&self.scope, position, sealed))
-    }
-
     /// docs/spec/sync/pages.yaml, Stand
     pub(crate) fn split_at(&self, split: &str) -> Option<Cursor> {
         match opened(split)? {
@@ -398,15 +301,11 @@ pub(crate) struct Tracker {
     paired: BTreeSet<String>,
     pub(crate) pages: Vec<Paged>,
     pub(crate) waiting: bool,
-    /// docs/spec/runtime/dispatch.yaml, Tracked, Readback
-    pub(crate) foreign: bool,
     pub(crate) unreturned: bool,
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(crate) unmatched: bool,
     /// docs/spec/files/reads.yaml, Uninstalled
     pub(crate) unfiled: bool,
-    /// docs/spec/fields/sealed.yaml, Served
-    pub(crate) refusals: Vec<binding::Failure>,
     pub(crate) misses: BTreeSet<String>,
     /// docs/spec/mutations/online.yaml, Crossed
     pub(crate) unvouched: bool,
@@ -461,11 +360,6 @@ impl Tracker {
         ));
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Tracked
-    pub(crate) const fn windows(&self) -> usize {
-        self.windows.len()
-    }
-
     pub(crate) fn read(&mut self, table: &str, field: &str) {
         self.disclosed
             .entry(table.to_owned())
@@ -482,26 +376,14 @@ impl Tracker {
         self.paired.insert(id.to_owned());
     }
 
-    pub(crate) fn read_point(&mut self, present: bool, id: Option<&str>) {
-        if present {
-            return;
-        }
-        match id {
-            None => self.foreign = true,
-            Some(id) => {
-                self.misses.insert(id.to_owned());
-            }
-        }
-    }
-
-    pub(crate) fn read_range(&mut self, indexed: bool) {
-        if !indexed {
-            self.foreign = true;
+    pub(crate) fn read_point(&mut self, present: bool, id: &str) {
+        if !present {
+            self.misses.insert(id.to_owned());
         }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Tracked
-    pub(crate) fn wire(self) -> (ReadSet, Vec<Paged>, Vec<String>) {
+    pub(crate) fn wire(self) -> (ReadSet, Vec<String>) {
         let mut whole = self.whole;
         let mut windows = Vec::with_capacity(self.windows.len());
         let mut wired = Vec::with_capacity(self.points.len());
@@ -577,6 +459,6 @@ impl Tracker {
             paired: self.paired.into_iter().map(Arc::from).collect(),
             shown: Vec::new(),
         };
-        (set, self.pages, self.misses.into_iter().collect())
+        (set, self.misses.into_iter().collect())
     }
 }

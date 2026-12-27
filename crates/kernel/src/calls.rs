@@ -58,6 +58,18 @@ enum Look {
     Exceeded(Arc<BTreeSet<(String, String)>>),
 }
 
+/// docs/spec/fields/disclosure.yaml, Behind; docs/spec/sync/keys.yaml, Approved
+fn approval(request: &CallRequest) -> bool {
+    request.name == "_embedded/keys:unlock"
+        && matches!(
+            value::Value::decode(&request.args),
+            Ok(value::Value::Object(args)) if matches!(
+                args.get("value"),
+                Some(value::Value::String(text)) if seal::Request::decode(text).is_some()
+            )
+        )
+}
+
 /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Looked
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Parks {
@@ -136,10 +148,6 @@ impl Account {
 pub(crate) enum Until {
     Turn,
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/mutations/online.yaml, Unheld, Woken
-    #[cfg_attr(
-        not(feature = "counters"),
-        expect(dead_code, reason = "docs/spec/runtime/kernel.yaml, Gauged")
-    )]
     Met(Unready),
     /// docs/spec/runtime/kernel.yaml, Loaded
     Unheld,
@@ -169,7 +177,6 @@ pub enum Blocker {
     Turn,
     Slot,
     Rows,
-    Pages,
     Bytes,
     Unheld,
     Store,
@@ -184,8 +191,7 @@ impl From<&Unready> for Blocker {
         match unready {
             Unready::Unlanded => Self::Bytes,
             Unready::Unheld => Self::Unheld,
-            Unready::Unmapped(_) => Self::Rows,
-            Unready::Dormant(_) => Self::Pages,
+            Unready::Unmapped(_) | Unready::Dormant { .. } => Self::Rows,
         }
     }
 }
@@ -566,6 +572,23 @@ impl Calls {
         }
     }
 
+    /// docs/spec/mutations/online.yaml, Woken
+    pub(crate) fn dormant(&self) -> Vec<(String, String)> {
+        self.records
+            .tickets(Queue::All(Kind::Unlanded))
+            .filter_map(|ticket| match &ticket.until {
+                Until::Met(Unready::Dormant { rows, .. })
+                | Until::Parked(Parked {
+                    loading: Unready::Dormant { rows, .. },
+                    ..
+                }) => Some(rows),
+                _ => None,
+            })
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Loaded, Gauged
     #[cfg(feature = "counters")]
     pub(crate) fn waits_on(&self, named: &dyn Fn(CallId) -> bool, slot: bool) -> Option<Blocker> {
@@ -591,6 +614,13 @@ impl Calls {
         (self.records.tickets(Queue::Deferred))
             .any(|ticket| named(ticket.call))
             .then_some(Blocker::Deployment)
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Behind
+    pub(crate) fn held_behind(&self) -> bool {
+        self.records
+            .tickets(Queue::All(Kind::Unlanded))
+            .any(|ticket| !approval(&ticket.request))
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
@@ -674,7 +704,7 @@ impl Calls {
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Looked
     pub(crate) fn parks(&mut self, loading: &Unready) -> Parks {
         let rows = match loading {
-            Unready::Unlanded | Unready::Dormant(_) => return Parks::Parked,
+            Unready::Unlanded | Unready::Dormant { .. } => return Parks::Parked,
             Unready::Unheld => return Parks::Refused,
             Unready::Unmapped(rows) => rows,
         };

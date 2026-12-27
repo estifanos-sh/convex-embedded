@@ -14,6 +14,7 @@ import { Plugin } from "./plugin";
 import {
   DEVICE_SERVER_ENTRY,
   MODULE_ENTRY,
+  QUERIES_ENTRY,
   SERVER_ENTRY,
   Virtual,
   VIRTUAL_IDENTITY_MODULE_ID,
@@ -182,7 +183,7 @@ class Metro {
     if (moduleName === VIRTUAL_IDENTITY_MODULE_ID) {
       return this.forward(context, this.identityPath, platform);
     }
-    if (moduleName === SERVER_ENTRY || moduleName === MODULE_ENTRY)
+    if ([SERVER_ENTRY, MODULE_ENTRY, QUERIES_ENTRY].includes(moduleName))
       return this.forward(context, DEVICE_SERVER_ENTRY, platform);
     if (moduleName.startsWith(Virtual.source.prefix)) {
       const source = Virtual.source.decode(moduleName);

@@ -1,15 +1,15 @@
 /**
- * The growth sweep's calls of the application's whole push path: each call is the application's
- * `embedded:push` (`server/push.ts`), whose `Call` prepares its records, runs them through the
- * module's real run (`Runs`, `Replays`, `Capture`, `Ledger`) over the {@link App}'s handlers and
- * logs, holds and answers them through the component's own functions, every one run by its
- * registered handler over a {@link Versions} store by the {@link Registry}; a settle is every job
- * the calls scheduled run until none is left. The device is the engine's TypeScript port
- * authoring each held write over its view of the field as the deployment holds it once settled.
- * {@link Replay.split} sends a call of records each inserting a block and placing it in a held
+ * The growth sweep's calls of the application's whole push path: each record is sent to its
+ * mutation's write endpoint (`server/write.ts`, `server/replay.ts`), which runs the {@link App}'s
+ * handler and crosses into the component, a refusal filed through `_embedded/writer:ask`, every
+ * function run by its registered handler over a {@link Versions} store by the {@link Registry}; a
+ * settle is every job the calls scheduled run until none is left. The device is the engine's
+ * TypeScript port authoring each held write over its view of the field as the deployment holds it
+ * once settled. {@link Replay.split} sends records each inserting a block and placing it in a held
  * order, {@link Replay.labels} a `jot` then plain `label`s of its row, each counted by the
- * transport functions they cross (`Registry.crossings`) and held to plain Convex's rows.
+ * functions they cross (`Registry.crossings`) and held to plain Convex's rows.
  */
+import { Pointer } from "../../src/lib/pointer";
 import { ConvexError, type Value } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
@@ -17,18 +17,13 @@ import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/
 import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Admissions } from "../../src/component/sequenced/admissions";
-import { Capabilities } from "../../src/component/sequenced/capabilities";
-import { Secret } from "../../src/component/sequenced/secret";
-import type { Frame } from "../../src/component/viewed";
 import { writerTie } from "../../src/component/chunked/records";
 import { digest } from "../../src/component/chunked/version";
 import { Meter } from "../../src/component/meter";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
-import { Value as Values } from "../../src/client/value";
-import { Hasher, Hex } from "../../src/lib/digest";
-import { Domain } from "../../src/lib/domain";
+import { Hex } from "../../src/lib/digest";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { LIMITS } from "../../src/lib/limits";
@@ -36,7 +31,6 @@ import { Minted } from "../../src/lib/minted";
 import { record } from "../../src/lib/record";
 import { DocumentSize } from "../../src/lib/size";
 import { Writer } from "../../src/sequence/writer";
-import { Writer as Bytes } from "../../src/lib/writer";
 import { Author } from "../../src/sequence/chunk/author";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
@@ -49,12 +43,10 @@ import {
   valueObject,
   valueText,
 } from "../../src/sequence/values";
-import { Push } from "../../src/component/chunked/push";
-import { Packed } from "../../src/server/packed";
+import type { Stated, WriteRecord } from "../../src/lib/write";
 import { Installation } from "../../src/server/installation";
 import { ValueHasher } from "../../src/lib/hash";
-import { EMBEDDED, Embedded } from "../../src/schema/embedded";
-import { Pairs } from "../../src/schema/pairs";
+import { Embedded } from "../../src/schema/embedded";
 import { Paged } from "../../src/server/paged";
 import { Transport } from "../../src/server/transport";
 import { Nested } from "../walker/nested";
@@ -75,7 +67,6 @@ import {
   TEXTS,
 } from "./app";
 import { Validator } from "./validator";
-import type { RoomClaim } from "../../src/component/room";
 import { Registry } from "./registry";
 import type { Applies } from "./applies";
 import { type Ctx, type Doc, Versions } from "./store";
@@ -84,6 +75,7 @@ import type { Failure } from "./system";
 
 const EPOCH = 1_700_000_000_000;
 const REPLICA = "d1".repeat(16);
+const SEED = "0".repeat(32);
 
 /** An item of what a value must leave: its text, the held item whose `_id` it keeps or none, and
  * the place in `gives` of the node it stands under. */
@@ -222,26 +214,6 @@ const ANSWERED = 1_000_000;
 const NAMED = 300;
 /** {@link Replay.crowded}: the pushes that each write every text. */
 const CROWDED = 4;
-/** {@link Replay.trailing}: the re-key maps kept, more than any push there may retire, and the ids its
- * record mints, past the rows its inserts take. */
-const TRAILING = 12;
-/** The minted rows a `paired` run names, each a pair its row's patch keeps. */
-const PAIRED = 1000;
-export type Trailed =
-  | "held"
-  | "unheld"
-  | "beside"
-  | "before"
-  | "over"
-  | "nested"
-  | "hosted"
-  | "same"
-  | "later"
-  | "paired"
-  | "kept";
-/** What an `over` or `nested` run writes over the short text its record holds. */
-const OVERWRITTEN = "seedy";
-const TRAILING_ROWS = 32;
 /** The inserts of each record {@link Replay.minting} pushes. */
 const MINTING = 20;
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
@@ -337,35 +309,38 @@ interface Sent {
   readonly fails: boolean;
   readonly local?: string;
   readonly held: HeldSent[];
-  /** Its writes of fields the sequenced log holds (`w`, fields/log.yaml, Faithful). */
-  readonly logged?: readonly LoggedSent[];
-  /** The ids it mints past its inserts' (`m`): a written text's characters. */
+  /** The ids it mints past its inserts': a written text's characters. */
   readonly minted?: number;
-  /** Its clock (`k`) where it is not its counter: past every id its device minted before. */
+  /** Its clock where it is not its counter: past every id its device minted before. */
   readonly clock?: number;
   /** What plain Convex's run of it does to the model's rows. */
   readonly apply: (rows: Map<string, Row>) => void;
   /** Its answer is its shape's to judge: recorded, never failed on. */
   readonly asked?: true;
-  /** The foreign room records' cells it claims (`z`, sync/peers.yaml, Superseded). */
-  readonly claims?: readonly RoomClaim[];
-  /** The files its run stored, by the hosted id each upload bound (`f`). */
-  readonly files?: readonly { ordinal: number; storageId: string; frame: Frame }[];
-  /** Sent again prepared first, once answered `stale` (`v`, fields/log.yaml, Hold). */
-  readonly prepared?: true;
 }
 
-interface LoggedSent {
-  readonly table: string;
-  readonly rowId: string;
-  readonly field: string;
-  readonly row: ArrayBuffer;
-  /** docs/spec/fields/log.yaml, Second */
-  readonly delta?: ArrayBuffer;
-  readonly argument?: string;
-  /** docs/spec/fields/disclosure.yaml, Capability: what its field's open granted. */
-  readonly cap?: string;
-  readonly upTo?: bigint;
+/** Who sends a record, and how (docs/spec/sync/push.yaml, Batch). */
+interface Sender {
+  readonly replica: string;
+  readonly root?: string;
+  readonly moved?: { readonly from: number; readonly succeeds: string };
+  readonly replayed?: true;
+  /** The writer's acknowledged counter, which only a seated writer states. */
+  readonly acked?: number;
+  /** Its handler throws, so its call rolls back before it crosses. */
+  readonly throws?: boolean;
+  readonly at?: number | undefined;
+}
+
+/** A record's answer as its device hears it: `applied`, `rejected`, `limitExceeded`, or the
+ * admission's answer by the wire's name for it. */
+interface Answer {
+  readonly outcome: string;
+  readonly error?: Value | undefined;
+  /** An applied record's inserted ids, paged. */
+  readonly ids?: Value | undefined;
+  /** The chunk answers of the fields its call wrote, paged. */
+  readonly chunks?: Value | undefined;
 }
 
 interface HeldSent {
@@ -376,9 +351,6 @@ interface HeldSent {
   readonly counter: number;
   readonly rows: { address: string[]; row: ArrayBuffer }[];
   readonly argument?: string;
-  /** docs/spec/fields/log.yaml, Entrusted */
-  readonly cap?: string;
-  readonly upTo?: bigint;
   readonly pair: Record<string, unknown>;
   /** docs/spec/fields/log.yaml, Removed */
   readonly emptied?: true;
@@ -463,11 +435,9 @@ const painted = (value: Value | undefined): Value => {
   return { marks, text };
 };
 
-/** What the `split` shape left ({@link Replay.split}): each record's held verdicts and the first
- * block's order. */
+/** What the `split` shape left ({@link Replay.split}): the first block's order. */
 export interface Split {
   readonly failure?: Failure;
-  readonly verdicts: readonly string[];
   readonly order: Value;
   /** The bytes the device's push and its settle wrote, by table. */
   readonly written: ReadonlyMap<string, number>;
@@ -499,16 +469,14 @@ export class Replay {
   readonly #model = new Map<string, Row>();
   /** Each row's hosted id, as its insert's answer named it, by key. */
   readonly #ids = new Map<string, string>();
-  /** The held fields of each row the device holds an applied record of that no fold folded yet,
-   * which a settle folds: `Field::pending` in `crates/storage`. */
-  readonly #unfolded = new Map<string, Set<string>>();
+  readonly #answeredIds = new Map<string, string>();
+  /** The seat the deployment answered each replica, which its later calls stand on. */
+  readonly #seats = new Map<string, string>();
   readonly #offs = { next: 0 };
   readonly #outcomes: Record<string, number> = {};
   /** The records plain Convex's run applied, by counter. */
   readonly #applied = new Set<number>();
   readonly #origins = new Map<number, string>();
-  /** Each answered record's held verdicts, by counter: none where every one applied. */
-  readonly #verdicts = new Map<number, string[]>();
   /** Each answered record's outcome, code and refusal, by counter. */
   readonly #answers = new Map<number, string>();
   /** The last counter the device spent: a replica's first record is its push 0. */
@@ -518,7 +486,7 @@ export class Replay {
   /** Whether every job a call scheduled ran since the last call. */
   #settled = true;
   #step = 0;
-  /** The epoch the device's store replicates, which its pushes name: none until a reset's
+  /** The epoch the device's store replicates, which its calls name: none until a reset's
    * (docs/spec/sync/reset.md, Pushed). */
   #epoch: string | undefined;
   readonly #log: string[] = [];
@@ -528,17 +496,12 @@ export class Replay {
     this.#app.register(this.#registry);
   }
 
-  /** {@link Costs}: the operations committed since the last look judged, `records` the push's
-   * where the last is one. */
-  #cost(records?: readonly Sent[]): void {
+  /** {@link Costs}: the operations committed since the last look judged, a write endpoint's call
+   * and an ask each a push of one record. */
+  #cost(): void {
     for (const op of this.#registry.costs()) {
-      const push = op.name === App.PUSH || op.name === App.RUN;
-      for (const line of this.#costs.judge(
-        op,
-        this.#step,
-        push,
-        push ? (records?.length ?? 0) : op.units,
-      ))
+      const push = op.name.startsWith(`${Transport.WRITES}/`) || op.name === App.ASK;
+      for (const line of this.#costs.judge(op, this.#step, push, push ? 1 : op.units))
         this.#say(`cost: ${line}`);
     }
     for (const line of this.#costs.conflicts(this.#step)) this.#say(`cost: ${line}`);
@@ -582,7 +545,6 @@ export class Replay {
         if (doc === undefined) this.#fail("threw", `no block ${named}`);
         return String(doc._id);
       };
-      const verdicts: string[] = [];
       const written = new Map<string, number>();
       const crossed = new Map<string, { calls: number; args: number; result: number }>();
       try {
@@ -645,18 +607,7 @@ export class Replay {
           for (const [table, bytes] of this.#store.written)
             if (bytes !== (before.get(table) ?? 0))
               written.set(table, bytes - (before.get(table) ?? 0));
-          for (const record of sent) {
-            const each = this.#verdicts.get(record.counter) ?? [];
-            verdicts.push(...record.held.map((_, at) => each[at] ?? "applied"));
-          }
-          this.#say(
-            `${splits} split(s) of ${key}: ${verdicts.join(" ")}; order ${JSON.stringify(order())}`,
-          );
-          if (verdicts.some((verdict) => verdict !== "applied"))
-            this.#fail(
-              "refused",
-              `${splits} split(s) naming the rows they insert: ${verdicts.join(" ")}, plain Convex applies each`,
-            );
+          this.#say(`${splits} split(s) of ${key}: order ${JSON.stringify(order())}`);
           const want = [first, ...placed, ...middle, last].map(
             (each) => this.#ids.get(each) ?? each,
           );
@@ -679,10 +630,10 @@ export class Replay {
                 `the block's order ${what} holds ${JSON.stringify(held)}, plain Convex ${JSON.stringify(want)}`,
               );
         });
-        return { verdicts, order: order(), written, crossed };
+        return { order: order(), written, crossed };
       } catch (error) {
         if (error instanceof Stop)
-          return { failure: error.failure, verdicts, order: order(), written, crossed };
+          return { failure: error.failure, order: order(), written, crossed };
         throw error;
       }
     });
@@ -783,10 +734,7 @@ export class Replay {
           if (modeled !== undefined) this.#model.set(key, { ...modeled, body: value });
           await this.#settle();
           const refused = sent.filter(
-            ({ counter }) =>
-              !["merge", "head", "none"].includes(
-                (this.#answers.get(counter) ?? "none").split(" ")[0] ?? "",
-              ),
+            ({ counter }) => (this.#answers.get(counter) ?? "applied") !== "applied",
           );
           const label = valueText(Registry.value(this.#row(key).label ?? ""));
           const body = valueText(Registry.value(this.#row(key).body ?? ""));
@@ -1106,143 +1054,6 @@ export class Replay {
     });
   }
 
-  /** docs/spec/runtime/limits/transactions.yaml, Ranged: a run writing a text of {@link GROWN}
-   * characters, then a short one of the same row whose {@link TRAILING} re-key maps outweigh it,
-   * leaving `room` bytes to write: the maps its fold read and retired, and the bytes the commit wrote. The
-   * run is a push that holds both texts (`held`), one that holds neither (`unheld`), one that
-   * holds the first alone, then a short one, and writes another row's label of {@link GROWN}
-   * characters (`beside`), one that holds both, the short one first (`before`), one that holds both
-   * and writes the short one again, a value its record does not hold, itself (`over`) or in a
-   * nested call (`nested`), the application's
-   * own call (`hosted`), or its own call writing a list too: half as long beside the short text
-   * (`same`), another row's held one as long
-   * (`later`), or another row's naming {@link PAIRED} rows devices minted (`paired`).
-   * In `kept` both texts are short and outweighed and hold no kept fold, and the second, its maps
-   * written at the version this fold takes, retires none and keeps its first. */
-  async trailing(
-    room: number,
-    run: Trailed,
-  ): Promise<{
-    failure?: Failure;
-    read: number;
-    retired: number;
-    written: number;
-  }> {
-    const out = { read: 0, retired: 0, written: 0 };
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          const { key, id } =
-            run === "beside" || run === "kept" ? await this.#inserted() : await this.#grown();
-          await this.#push([await this.#jot(key, ["body", NOTE], "seed")]);
-          await this.#settle();
-          const body = Lineage.ref(App.TABLE, id, "body");
-          const field = run === "kept" ? body : Lineage.ref(App.TABLE, id, NOTE);
-          const maps = () =>
-            this.#store.docs("chunkMaps").filter((doc) => doc.field === field).length;
-          await this.#outweigh(field, TRAILING);
-          if (run === "kept") {
-            const note = Lineage.ref(App.TABLE, id, NOTE);
-            await this.#outweigh(note, 1, this.#control(note).version + 1);
-            for (const each of [field, note]) await this.#unkept(each);
-          }
-          const before = maps();
-          const beside = ["beside", "later", "paired"].includes(run)
-            ? await this.#inserted()
-            : undefined;
-          const refs = run === "paired" ? await this.#paired(PAIRED) : undefined;
-          const jot = await this.#jot(
-            key,
-            run === "same" ? [NOTE] : run === "before" ? [NOTE, "body"] : ["body", NOTE],
-            "x",
-          );
-          const args = {
-            ...jot.args,
-            key: this.#key(),
-            room,
-            value: 0,
-            ...(beside === undefined ? {} : { beside: beside.id }),
-            ...(run === "beside" ? { label: "l".repeat(GROWN) } : {}),
-            ...(run === "later" ? { items: [{ k: "i".repeat(GROWN) }] } : {}),
-            ...(refs === undefined ? {} : { refs: refs.map((ref) => ({ t: "", ref })) }),
-            ...(run === "over" || run === "nested"
-              ? { over: { note: OVERWRITTEN, nested: run === "nested" } }
-              : {}),
-            ...(run === "same" ? { beside: id, blocks: [{ t: "b".repeat(GROWN / 2) }] } : {}),
-          };
-          const holds = ["held", "before", "over", "nested"].includes(run);
-          const pushed = holds || run === "unheld" || run === "beside";
-          if (!pushed) await this.#registry.mutation("notes:heavy", args);
-          else
-            await this.#push([
-              {
-                ...jot,
-                name: "heavy",
-                args,
-                minted: TRAILING_ROWS,
-                held: jot.held.filter(({ name }) => holds || (run === "beside" && name !== NOTE)),
-                ...(run === "held" || run === "before" ? {} : { apply: () => {} }),
-              },
-            ]);
-          if (run === "over" || run === "nested") {
-            const note = valueText(Registry.value(this.#row(key)[NOTE] ?? ""));
-            if (note !== OVERWRITTEN)
-              this.#fail("lost", `${field} holds ${note}, plain Convex holds ${OVERWRITTEN}`);
-          }
-          const kept = this.#store
-            .docs("chunkMaps")
-            .flatMap((doc) =>
-              doc.field === field && doc.map instanceof ArrayBuffer ? [doc.map.byteLength] : [],
-            )
-            .reduce((sum, bytes) => sum + bytes, 0);
-          if (this.#control(field).mapped !== kept)
-            this.#fail(
-              "invariant",
-              `${field} counts ${this.#control(field).mapped} B of maps and keeps ${kept} B`,
-            );
-          out.retired = before - maps();
-          out.read = this.#store.tabled.read["chunkMaps"] ?? 0;
-          out.written = this.#store.spent?.bytesWritten ?? 0;
-          if (run === "kept") {
-            const note = Lineage.ref(App.TABLE, id, NOTE);
-            const head = this.#store.docs("chunkHeads").find((doc) => doc.field === note);
-            if (head?.folds === undefined)
-              this.#fail("threw", "the text folded beside kept no fold");
-          }
-        });
-        return out;
-      } catch (error) {
-        if (error instanceof Stop) return { failure: error.failure, ...out };
-        throw error;
-      }
-    });
-  }
-
-  /** `n` blocks filed under lineages a device minted, so a row naming one keeps its pair. */
-  async #paired(n: number): Promise<string[]> {
-    return await this.#store.write(async (ctx) => {
-      const ids: string[] = [];
-      for (let ordinal = 0; ordinal < n; ordinal += 1) {
-        const lineage = Replay.#minted(App.BLOCKS, REPLICA, ordinal, 1);
-        const rowId = await ctx.app.insert(App.BLOCKS, {
-          key: this.#key(),
-          order: [],
-          [EMBEDDED]: Embedded.decode({}).filed(lineage, Pairs.NONE).value,
-        });
-        await ctx.db.insert("insertions", {
-          table: App.BLOCKS,
-          rowId,
-          owner: "",
-          counter: 0,
-          ordinal,
-          lineage,
-        });
-        ids.push(rowId);
-      }
-      return ids;
-    });
-  }
-
   /** docs/spec/mutations/admission.yaml, Slot, Retired; docs/spec/storage/outbox.md, Twice: a push
    * refused with `data` characters, whose acknowledgement covers {@link FORWARDED} forwarded calls'
    * kept values, the first's id one character and every later one's {@link NAMED}: the bytes its
@@ -1369,7 +1180,7 @@ export class Replay {
 
   /** docs/spec/sync/pages.yaml, Unreturned; docs/spec/principles.yaml, Cost: a hosted page of
    * `rows` notes read through `notes:listed`, which returns them, and `notes:summed`, which reads
-   * them and returns none: the capability digests and refs each read derives, a read. */
+   * them and returns none: the digests and refs each read derives, a read. */
   async derived(
     rows: number,
   ): Promise<{ query: string; returned: number; digests: number; refs: number }[]> {
@@ -1400,61 +1211,35 @@ export class Replay {
         let page: Value;
         try {
           page = await this.#landed(`${Transport.READS}/notes:${query}`, {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: {
-              paginationOpts: { numItems: rows, cursor: null },
-              ...(query === "listed" ? { fail: false } : {}),
-            },
+            paginationOpts: { numItems: rows, cursor: null },
+            ...(query === "listed" ? { fail: false } : {}),
           });
         } finally {
           ValueHasher.prototype.digest = digest;
           Installation.prototype.refs = refs;
         }
-        const returned = valueItems(valueField(page, "changes") ?? []).length;
+        const returned = Replay.#placed(page).length;
         counted.push({ query, returned, digests, refs: walked });
       }
       return counted;
     });
   }
 
-  /** docs/spec/fields/disclosure.yaml, Capability; principles.Cost: the texts a hosted read of a
-   * page of `rows` notes absorbs into its capability seals past the ones each answered row needs,
-   * its table and id and each tag's name and digest. */
-  async identified(rows: number): Promise<{ rows: number; capped: number; extra: number }> {
-    return await this.#quiet(async () => {
-      await this.#registry.mutation(App.PUSH, {
-        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-      });
-      await this.#registry.drain(JOBS);
-      const key = this.#key();
-      for (let at = 0; at < rows; at += ABSORBED)
-        await this.#registry.mutation("notes:fill", { key, count: Math.min(ABSORBED, rows - at) });
-      await this.#registry.drain(JOBS);
-      // oxlint-disable-next-line typescript/unbound-method -- restored below
-      const text = Hasher.prototype.text;
-      let texts = 0;
-      Hasher.prototype.text = function (this: Hasher, part: string) {
-        if (new Error().stack?.includes("/src/lib/seal.ts") === true) texts += 1;
-        return Reflect.apply(text, this, [part]);
-      };
-      let page: Value;
-      try {
-        page = await this.#landed(`${Transport.READS}/notes:listed`, {
-          [Transport.READ]: { kind: "open" },
-          [Transport.ARGS]: { paginationOpts: { numItems: rows, cursor: null }, fail: false },
-        });
-      } finally {
-        Hasher.prototype.text = text;
-      }
-      let [capped, needed] = [0, 0];
-      for (const change of valueItems(valueField(page, "changes") ?? [])) {
-        const caps = valueItems(valueField(change, "caps") ?? []).length;
-        if (caps === 0) continue;
-        capped += 1;
-        needed += 2 + 2 * caps;
-      }
-      return { rows, capped, extra: texts - needed };
-    });
+  /** docs/spec/sync/pages.yaml, Transport: what the read `name` answers `args`. */
+  async #landed(name: string, args: Record<string, unknown>): Promise<Value> {
+    return Registry.value(
+      await this.#registry.query(name, {
+        [Transport.READ]: { contract: CURRENT_WIRE_CONTRACT_ID },
+        [Transport.ARGS]: args,
+      }),
+    );
+  }
+
+  /** docs/spec/sync/pages.yaml, Projected: where a read's answer places its rows. */
+  static #placed(this: void, answer: Value): Value[] {
+    return [...valueItems(valueField(answer, "rows") ?? [])].flatMap((page) => [
+      ...valueItems(page),
+    ]);
   }
 
   /** docs/spec/sync/peers.yaml, Housed; principles.Cost: a hosted read of `rows` tallies of one
@@ -1489,10 +1274,7 @@ export class Replay {
       };
       let page: Value;
       try {
-        page = await this.#landed(`${Transport.READS}/notes:housed`, {
-          [Transport.READ]: { kind: "open" },
-          [Transport.ARGS]: { room },
-        });
+        page = await this.#landed(`${Transport.READS}/notes:housed`, { room });
       } finally {
         Object.defineProperty(Embedded.prototype, "units", units);
         Embedded.encode = encode;
@@ -1506,10 +1288,12 @@ export class Replay {
         return kept;
       });
       let [held, other] = [0, 0];
-      for (const change of valueItems(valueField(page, "changes") ?? [])) {
-        const bytes = valueField(change, "units");
+      const result: unknown = JSON.parse(valueText(valueField(page, "text") ?? null));
+      for (const row of Replay.#placed(page)) {
+        const bytes = valueField(row, "units");
         if (bytes instanceof ArrayBuffer) held += 1;
-        const want = stored.get(valueText(valueField(change, "rowId")));
+        const at = new Pointer(valueText(valueField(row, "path") ?? null)).read(result);
+        const want = stored.get(String(Reflect.get(Object(at), "_id")));
         const got = bytes instanceof ArrayBuffer ? Hex.encode(new Uint8Array(bytes)) : undefined;
         if (got !== want) other += 1;
       }
@@ -1525,13 +1309,12 @@ export class Replay {
   async marked(): Promise<{ failed: string[]; reads: { mints: number } }> {
     return await this.#quiet(async () => {
       const failed: string[] = [];
-      let epoch: string | undefined;
       await this.#registry.mutation(App.PUSH, {
         request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
       });
       await this.#registry.drain(JOBS);
       const pushed = async (
-        replicaId: string,
+        replica: string,
         counter: number,
         sent: {
           readonly name?: string;
@@ -1542,50 +1325,32 @@ export class Replay {
           readonly moved?: { readonly from: number; readonly succeeds: string };
         },
       ): Promise<string> => {
-        const answer = await this.#pushed({
-          kind: "push",
-          contract: CURRENT_WIRE_CONTRACT_ID,
-          replicaId,
-          replicaRoot: sent.root ?? replicaId,
-          partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-          ...(sent.acked === undefined ? {} : { acked: sent.acked }),
-          ...(epoch === undefined ? {} : { epoch }),
-          ...sent.moved,
-          records: [
-            {
-              n: `notes:${sent.name ?? "insert"}`,
-              a: sent.args ?? { key: this.#key() },
-              c: counter,
-              k: counter * MINTING * MINTING,
-              s: "0".repeat(32),
-              t: EPOCH + counter,
-              p: new ArrayBuffer(8),
-              ...(sent.ids === undefined ? {} : { i: sent.ids.join(","), m: MINTING }),
-            },
-          ],
-        }).then(
-          (value) => valueItems(valueField(Registry.value(value), "answers"))[0] ?? null,
-          (error: unknown) => {
-            if (!(error instanceof ConvexError)) throw error;
-            return { outcome: "rejected", error: error.data } satisfies Value;
+        const { outcome } = await this.#pushed(
+          sent.name ?? "insert",
+          sent.args ?? { key: this.#key() },
+          {
+            seed: SEED,
+            counter,
+            clock: counter * MINTING * MINTING,
+            time: EPOCH + counter,
+            ...(sent.ids === undefined ? {} : { inserts: sent.ids.join(","), minted: MINTING }),
+          },
+          {
+            replica,
+            ...(sent.root === undefined ? {} : { root: sent.root }),
+            ...(sent.moved === undefined ? {} : { moved: sent.moved }),
+            ...(sent.acked === undefined ? {} : { acked: sent.acked }),
           },
         );
-        return ["outcome", "code"]
-          .map((name) =>
-            valueText(
-              valueField(name === "code" ? (valueField(answer, "error") ?? null) : answer, name),
-            ),
-          )
-          .join(" ")
-          .trim();
+        return outcome;
       };
       const applied = async (what: string, answer: Promise<string>): Promise<void> => {
         const said = await answer;
-        if (!/^(?:merge|head|none)$/u.test(said)) failed.push(`${what} answered ${said}`);
+        if (said !== "applied") failed.push(`${what} answered ${said}`);
       };
       const again = async (what: string, replica: string, counter: number, id: string) => {
         const said = await pushed(replica, counter, { ids: [id] });
-        if (!said.startsWith("rejected"))
+        if (said !== "rejected")
           failed.push(`${what}, claimed again by the writer that minted it, answered ${said}`);
       };
       const hex = (replica: string): string => Hex.encode(Writer.replica(replica).bytes);
@@ -1600,100 +1365,80 @@ export class Replay {
         "a6",
         "a7",
       ].map((each) => each.repeat(16));
+      const reads = { mints: 0 };
 
-      await applied("a first insert", pushed(plain, 0, { ids: [id(plain, 1)] }));
-      await applied("a second insert", pushed(plain, 1, { ids: [id(plain, 401)], acked: 0 }));
-      const reads = {
-        mints: this.#store.tabled.ranged["mints"] ?? 0,
-      };
+      await this.#redden(failed, async () => {
+        await applied("a first insert", pushed(plain, 0, { ids: [id(plain, 1)] }));
+        await applied("a second insert", pushed(plain, 1, { ids: [id(plain, 401)], acked: 0 }));
+        reads.mints = this.#store.tabled.ranged["mints"] ?? 0;
 
-      await applied("a writer's first push", pushed(first, 0, { ids: [id(first, 7)] }));
-      await again("an id a writer's first push filed", first, 1, id(first, 7));
+        await applied("a writer's first push", pushed(first, 0, { ids: [id(first, 7)] }));
+        await again("an id a writer's first push filed", first, 1, id(first, 7));
 
-      await applied("a writer's insert", pushed(left, 0, { ids: [id(left, 1)] }));
-      await applied(
-        "a moved record",
-        pushed(moved, 0, {
-          root: left,
-          ids: [id(left, 9)],
-          moved: { from: 0, succeeds: hex(left) },
-        }),
-      );
-      await again("an id a record moved off a writer filed", left, 1, id(left, 9));
-      await applied(
-        "a record moved twice",
-        pushed(far, 0, {
-          root: left,
-          ids: [id(left, 11)],
-          moved: { from: 0, succeeds: hex(moved) },
-        }),
-      );
-      await again("an id a record moved twice filed", left, 2, id(left, 11));
+        await applied("a writer's insert", pushed(left, 0, { ids: [id(left, 1)] }));
+        await applied(
+          "a moved record",
+          pushed(moved, 0, {
+            root: left,
+            ids: [id(left, 9)],
+            moved: { from: 0, succeeds: hex(left) },
+          }),
+        );
+        await again("an id a record moved off a writer filed", left, 1, id(left, 9));
+        await applied(
+          "a record moved twice",
+          pushed(far, 0, {
+            root: left,
+            ids: [id(left, 11)],
+            moved: { from: 0, succeeds: hex(moved) },
+          }),
+        );
+        await again("an id a record moved twice filed", left, 2, id(left, 11));
 
-      await applied("a writer's insert", pushed(wide, 0, { ids: [id(wide, 1)] }));
-      await applied(
-        "a moved record of two tables",
-        pushed(taker, 0, {
-          root: wide,
-          name: "coupled",
-          ids: [id(wide, 40), id(wide, 20, App.PARENTS)],
-          moved: { from: 0, succeeds: hex(wide) },
-        }),
-      );
-      await again("an id a moved record filed beside a lower one", wide, 1, id(wide, 40));
+        await applied("a writer's insert", pushed(wide, 0, { ids: [id(wide, 1)] }));
+        await applied(
+          "a moved record of two tables",
+          pushed(taker, 0, {
+            root: wide,
+            name: "coupled",
+            ids: [id(wide, 40), id(wide, 20, App.PARENTS)],
+            moved: { from: 0, succeeds: hex(wide) },
+          }),
+        );
+        await again("an id a moved record filed beside a lower one", wide, 1, id(wide, 40));
 
-      await this.#store.write(async (ctx) => {
-        const stamp = await ctx.db.query("contracts").first();
-        if (stamp !== null)
-          await ctx.db.patch("contracts", stamp._id, { wire: "another contract" });
+        await this.#store.write(async (ctx) => {
+          const stamp = await ctx.db.query("contracts").first();
+          if (stamp !== null)
+            await ctx.db.patch("contracts", stamp._id, { wire: "another contract" });
+        });
+        await this.#registry.mutation(App.PUSH, {
+          request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+        });
+        await this.#registry.drain(JOBS);
+        const [stamp] = this.#store.docs("contracts");
+        const begun = valueField(Registry.value(stamp?.status ?? null), "epoch");
+        if (typeof begun !== "string") throw new TypeError("a reset began no epoch");
+        this.#epoch = begun;
+        await again("an id filed before a reset", first, 2, id(first, 7));
       });
-      await this.#registry.mutation(App.PUSH, {
-        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-      });
-      await this.#registry.drain(JOBS);
-      const [stamp] = this.#store.docs("contracts");
-      const begun = valueField(Registry.value(stamp?.status ?? null), "epoch");
-      if (typeof begun !== "string") throw new TypeError("a reset began no epoch");
-      epoch = begun;
-      await again("an id filed before a reset", first, 2, id(first, 7));
       return { failed, reads };
     });
   }
 
-  /** docs/spec/sync/push.yaml, Batch: a call of two records is refused
-   * `EMBEDDED_INVALID_ARGUMENT` and files neither, and each record's own call then files it. Each
-   * red names its case. */
+  /** docs/spec/sync/push.yaml, Batch: a write endpoint's call of two records is refused by its
+   * validator and files neither, and each record's own call then files it. Each red names its
+   * case. */
   async several(): Promise<string[]> {
     return await this.#quiet(async () => {
       const failed: string[] = [];
-      const replicaId = "c1".repeat(16);
-      const record = (counter: number) => ({
-        n: "notes:insert",
-        a: { key: this.#key() },
-        c: counter,
-        k: counter * MINTING * MINTING,
-        s: "0".repeat(32),
-        t: EPOCH + counter,
-        p: new ArrayBuffer(8),
+      const replica = "c1".repeat(16);
+      const record = (counter: number): WriteRecord => ({
+        seed: SEED,
+        counter,
+        clock: counter * MINTING * MINTING,
+        time: EPOCH + counter,
       });
-      const call = async (records: readonly ReturnType<typeof record>[]): Promise<string> =>
-        await this.#pushed({
-          kind: "push",
-          contract: CURRENT_WIRE_CONTRACT_ID,
-          replicaId,
-          replicaRoot: replicaId,
-          partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-          records: [...records],
-        }).then(
-          (value) =>
-            valueItems(valueField(Registry.value(value), "answers"))
-              .map((answer) => valueText(valueField(answer, "outcome")))
-              .join(" "),
-          (error: unknown) => {
-            if (!(error instanceof ConvexError)) throw error;
-            return `refused ${valueText(valueField(error.data, "code"))}`;
-          },
-        );
       const rows = async (): Promise<number> =>
         await this.#store.read(
           this.#store.now,
@@ -1701,18 +1446,31 @@ export class Replay {
         );
       const [first, second] = [record(0), record(1)];
       const before = await rows();
-      const both = await call([first, second]);
-      if (both !== "refused EMBEDDED_INVALID_ARGUMENT")
+      const both = await this.#registry
+        .mutation(`${App.WRITE}:insert`, {
+          [Transport.WRITE]: {
+            contract: CURRENT_WIRE_CONTRACT_ID,
+            push: { kind: "own", standing: this.#standing({ replica }), record: [first, second] },
+          },
+          [Transport.ARGS]: { key: this.#key() },
+        })
+        .then(
+          () => "answered",
+          (error: unknown) => message(error),
+        );
+      if (!both.includes("ArgumentValidationError"))
         failed.push(`a call of two records answered ${both}`);
       const refused = (await rows()) - before;
       if (refused !== 0) failed.push(`a call of two records inserted ${refused} row(s)`);
-      for (const [what, sent] of [
-        ["the first record's own call", first],
-        ["the second record's own call", second],
-      ] as const) {
-        const said = await call([sent]);
-        if (!/^(?:merge|head|none)$/u.test(said)) failed.push(`${what} answered ${said}`);
-      }
+      await this.#redden(failed, async () => {
+        for (const [what, sent] of [
+          ["the first record's own call", first],
+          ["the second record's own call", second],
+        ] as const) {
+          const { outcome } = await this.#pushed("insert", { key: this.#key() }, sent, { replica });
+          if (outcome !== "applied") failed.push(`${what} answered ${outcome}`);
+        }
+      });
       const filed = (await rows()) - before;
       if (filed !== 2) failed.push(`two records, each in its own call, inserted ${filed} row(s)`);
       return failed;
@@ -1721,49 +1479,37 @@ export class Replay {
 
   /** docs/spec/mutations/replay.yaml, Admitted: a record whose handler runs clean and whose
    * replica's admission row answers it, minting below the replica's clock or past the next counter,
-   * is answered from that row (`clock`, `out-of-order`) and files nothing.
+   * is answered from that row (`clock`, `behind`) and files nothing.
    * docs/spec/mutations/admission.yaml, Gap, Resend: a retired writer's records admitted across
    * gaps in its counters each answer a resend as they first answered. Each red names its case. */
   async gapped(): Promise<string[]> {
     return await this.#quiet(async () => {
       const failed: string[] = [];
-      const replicaId = "c3".repeat(16);
+      const replica = "c3".repeat(16);
       const record = (counter: number, clock = (counter + 1) * MINTING * MINTING) => ({
-        n: "notes:insert",
-        a: { key: this.#key() },
-        c: counter,
-        k: clock,
-        s: counter.toString(16).padStart(32, "0"),
-        t: EPOCH + counter,
-        p: new ArrayBuffer(8),
+        key: this.#key(),
+        sent: {
+          seed: counter.toString(16).padStart(32, "0"),
+          counter,
+          clock,
+          time: EPOCH + counter,
+        },
       });
-      type Sent = ReturnType<typeof record>;
-      const call = async (sent: Sent, replayed: boolean): Promise<string> =>
-        await this.#pushed({
-          kind: "push",
-          contract: CURRENT_WIRE_CONTRACT_ID,
-          replicaId,
-          replicaRoot: replicaId,
-          partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-          ...(replayed ? { replayed: true as const } : {}),
-          records: [sent],
-        }).then(
-          (value) =>
-            valueItems(valueField(Registry.value(value), "answers"))
-              .map((answer) => valueText(valueField(answer, "outcome")))
-              .join(" "),
-          (error: unknown) => {
-            if (!(error instanceof ConvexError)) throw error;
-            return `refused ${valueText(valueField(error.data, "code"))}`;
-          },
-        );
+      type Call = ReturnType<typeof record>;
+      const call = async ({ key, sent }: Call, replayed: boolean): Promise<string> =>
+        (
+          await this.#pushed("insert", { key }, sent, {
+            replica,
+            ...(replayed ? { replayed: true as const } : {}),
+          })
+        ).outcome;
       const rows = async (): Promise<number> =>
         await this.#store.read(
           this.#store.now,
           async (ctx) => (await ctx.app.query(App.TABLE).collect()).length,
         );
       const before = await rows();
-      const first = new Map<number, { sent: Sent; said: string }>();
+      const first = new Map<number, { sent: Call; said: string }>();
       const resent = async (when: string): Promise<void> => {
         for (const [counter, { sent, said }] of first) {
           const again = await call(sent, counter > 0);
@@ -1771,25 +1517,37 @@ export class Replay {
             failed.push(`counter ${counter} resent ${when} answered ${again}, and first ${said}`);
         }
       };
-      for (const counter of [0, 2, 5]) {
-        const sent = record(counter);
-        const said = await call(sent, counter > 0);
-        first.set(counter, { sent, said });
-        if (!/^(?:merge|head|none)$/u.test(said))
-          failed.push(`counter ${counter}, admitted at its own counter, answered ${said}`);
-        await resent(`after counter ${counter}`);
-        if (counter > 0) continue;
-        const behind = await call(record(1, 0), false);
-        if (behind !== "clock")
-          failed.push(`a clean record minting below its replica's clock answered ${behind}`);
-        const ahead = await call(record(3), false);
-        if (ahead !== "out-of-order")
-          failed.push(`a clean record past its writer's next counter answered ${ahead}`);
-      }
+      await this.#redden(failed, async () => {
+        for (const counter of [0, 2, 5]) {
+          const sent = record(counter);
+          const said = await call(sent, counter > 0);
+          first.set(counter, { sent, said });
+          if (said !== "applied")
+            failed.push(`counter ${counter}, admitted at its own counter, answered ${said}`);
+          await resent(`after counter ${counter}`);
+          if (counter > 0) continue;
+          const behind = await call(record(1, 0), false);
+          if (behind !== "clock")
+            failed.push(`a clean record minting below its replica's clock answered ${behind}`);
+          const ahead = await call(record(3), false);
+          if (ahead !== "behind")
+            failed.push(`a clean record past its writer's next counter answered ${ahead}`);
+        }
+      });
       const filed = (await rows()) - before;
       if (filed !== 3) failed.push(`counters 0, 2 and 5 and their resends left ${filed} row(s)`);
       return failed;
     });
+  }
+
+  /** `body`, a check it fails one more of `failed`'s. */
+  async #redden(failed: string[], body: () => Promise<void>): Promise<void> {
+    try {
+      await body();
+    } catch (error) {
+      if (!(error instanceof Stop)) throw error;
+      failed.push(`${error.failure.check}: ${error.failure.message}`);
+    }
   }
 
   /** docs/spec/runtime/limits/transactions.yaml, Guarded: the bytes a run of `calls` nested
@@ -1829,107 +1587,6 @@ export class Replay {
     this.#registry.crossings = undefined;
     const held = crossings.get(`${Transport.MODULE}/notes:still`);
     return held === undefined ? 0 : (held.args + held.result) / held.calls;
-  }
-
-  /** docs/spec/sync/pages.yaml, Chunked: the chunks of an open of `padded` over `rows` rows, padded
-   * so its value sits just within Convex's return limit, or why it did not land whole. */
-  async chunked(rows: number): Promise<number | Failure> {
-    return await this.#quiet(async () => {
-      let chunks = 0;
-      try {
-        await this.#guard(async () => {
-          for (let at = 0; at < rows; at += 1)
-            await this.#registry.mutation("notes:insert", { key: this.#key() });
-          const paginationOpts = { numItems: rows, cursor: null };
-          const bare = DocumentSize.value(
-            Registry.value(await this.#registry.query("notes:padded", { paginationOpts, pad: 0 })),
-          );
-          const pad = Math.floor((LIMITS.functionResultBytes - 1024 - bare) / rows);
-          await this.#registry.mutation(App.PUSH, {
-            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-          });
-          const path = `${Transport.READS}/notes:padded`;
-          const args = {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: { paginationOpts, pad },
-          };
-          const counted = Replay.#chunks(Registry.value(await this.#registry.query(path, args)));
-          const whole = await this.#landed(path, args);
-          const page = valueItems(valueField(valueField(whole, "result") ?? null, "page"));
-          if (page.length !== rows)
-            this.#fail(
-              "refused",
-              `padded's ${rows} rows answered ${counted} chunks of ${page.length} rows, not their rows whole`,
-            );
-          chunks = counted;
-        });
-        return chunks;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
-      }
-    });
-  }
-
-  /** What `name` answers `args`, or the text of its refusal. */
-  /** docs/spec/sync/pages.yaml, Chunked: how many chunks an answer spans, one naming no part. */
-  static #chunks(this: void, answer: Value): number {
-    const part = valueField(answer, "part");
-    if (part === undefined) return 1;
-    const chunks = valueField(part, "chunks");
-    return typeof chunks === "number" ? chunks : 0;
-  }
-
-  static #digest(this: void, answer: Value): Value | undefined {
-    return valueField(valueField(answer, "part") ?? null, "digest");
-  }
-
-  static #drawn(this: void, answer: Value): Value | undefined {
-    return valueField(valueField(answer, "part") ?? null, "drawn");
-  }
-
-  /** docs/spec/sync/pages.yaml, Chunked: a read's answer as the device lands it, each later chunk
-   * read at its index, every chunk naming one digest and the text they spell digesting to it. */
-  async #landed(name: string, args: Record<string, unknown>): Promise<Value> {
-    const request = record(args[Transport.READ]) ?? {};
-    const first = Registry.value(await this.#registry.query(name, args));
-    const drawn = Replay.#drawn(first);
-    const chunk = async (at: number) =>
-      Registry.value(
-        await this.#registry.query(name, {
-          ...args,
-          [Transport.READ]: { ...request, chunk: at, drawn },
-        }),
-      );
-    if (DocumentSize.value(first) > LIMITS.functionResultBytes)
-      this.#fail("refused", `${name}'s chunk 0 is past Convex's return limit`);
-    const digest = Replay.#digest(first);
-    const chunks = Replay.#chunks(first);
-    let text = valueText(valueField(first, "text") ?? null);
-    for (let at = 1; at < chunks; at += 1) {
-      const later = await chunk(at);
-      if (
-        Replay.#digest(later) !== digest ||
-        Replay.#chunks(later) !== chunks ||
-        DocumentSize.value(later) > LIMITS.functionResultBytes
-      )
-        this.#fail(
-          "refused",
-          `${name}'s chunk ${at} named another answer than its chunk 0, or was past the return limit`,
-        );
-      text += valueText(valueField(later, "text") ?? null);
-    }
-    if (
-      chunks > 1 &&
-      Hex.encode(new Hasher(Domain.CHUNK).fixed(Bytes.utf8(text)).finish()) !== digest
-    )
-      this.#fail("refused", `${name}'s chunks spell a text their digest does not name`);
-    const answer = Values.decodeJson(JSON.parse(text));
-    if (answer !== null && typeof answer === "object" && !Array.isArray(answer)) {
-      const { result } = answer;
-      if (typeof result === "string") answer.result = Values.decodeJson(JSON.parse(result));
-    }
-    return Values.convex(answer);
   }
 
   /** The deployment's `notes` row of `key`. */
@@ -2018,14 +1675,6 @@ export class Replay {
       await ctx.db.patch("chunkHeads", id, {
         mapped: { weight: mapped + count * (weight + OVER), least: -count },
       });
-    });
-  }
-
-  /** The held text `field` left with no kept fold, as a re-key leaves a field none followed. */
-  async #unkept(field: string): Promise<void> {
-    const { id } = this.#control(field);
-    await this.#store.write(async (ctx) => {
-      await ctx.db.patch("chunkHeads", id, { folds: undefined });
     });
   }
 
@@ -2172,7 +1821,6 @@ export class Replay {
       );
     if (failed.length > 0) this.#fail("threw", `a scheduled job failed: ${failed.join("; ")}`);
     this.#settled = true;
-    this.#unfolded.clear();
     this.#hold();
     return runs;
   }
@@ -2246,9 +1894,9 @@ export class Replay {
   }
 
   /** A push of `records`, one record a call (docs/spec/sync/push.yaml, Batch) in order, as the
-   * device sends them: the records
-   * after one whose answer named a field unstarted keyed again onto its row's value. How many their
-   * answers cover, and each field answered unstarted, with the digest of what its row holds. */
+   * device sends them: the records after one whose answer named a field unstarted keyed again onto
+   * its row's value. How many their answers cover, and each field answered unstarted, with the
+   * digest of what its row holds. */
   async #push(
     queued: readonly Sent[],
     replica = REPLICA,
@@ -2266,113 +1914,182 @@ export class Replay {
     return { answered: queued.length, unstarted };
   }
 
-  /** docs/spec/mutations/replay.yaml, Transport: `request` as the device sends it, its record to
-   * the module's transport, answered as the device hears it: a failed call's answer
-   * (sync/push.yaml, Answered), a refused record's from its stub (Resent) and a filed one's from
-   * its ask (mutations/admission.yaml, Asked). */
-  async #pushed(
-    request: {
-      readonly records: readonly Readonly<Record<string, unknown>>[];
-      readonly held?: unknown;
-      readonly [field: string]: unknown;
-    },
-    at?: number,
-  ): Promise<unknown> {
-    const [sent] = request.records;
-    if (sent === undefined) return await this.#registry.mutation(App.PUSH, { request }, at);
-    try {
-      return await this.#registry.mutation(App.RUN, { request }, at);
-    } catch (error) {
-      if (!(error instanceof ConvexError)) throw error;
-      const { embeddedAnswered, embeddedFailed } = record(error.data) ?? {};
-      const { n, c, k, m, s, t, z } = sent;
-      if (embeddedFailed !== undefined) {
-        const stub = { a: {}, n, c, k, m, s, t, z, x: { error: Registry.value(embeddedFailed) } };
-        return await this.#registry.mutation(
-          App.PUSH,
-          { request: { ...request, records: [stub] } },
-          at,
-        );
-      }
-      if (embeddedAnswered === undefined) throw error;
-      const [answer] = valueItems(valueField(Registry.value(embeddedAnswered), "answers"));
-      if (valueText(valueField(answer ?? null, "outcome")) !== "filed") return embeddedAnswered;
-      const { held: _held, records: _records, ...rest } = request;
-      return await this.#registry.mutation(
-        App.PUSH,
-        { request: { ...rest, records: [], asked: [{ counter: c, seed: s }] } },
-        at,
-      );
-    }
+  /** The application's calls of the component so far. */
+  get #crossings(): number {
+    let sum = 0;
+    for (const calls of this.#registry.entered.values()) sum += calls;
+    return sum;
   }
 
-  /** One push call carrying `record`: each field its answer named unstarted, with the digest of what its row holds. */
-  async #send(
-    record: Sent,
-    replica: string,
-    at: number | undefined,
-    whole = false,
-  ): Promise<Map<string, string>> {
-    const read = this.#read(record);
-    const held = record.held.length > 0 || read.unfolded;
-    const writer = Hex.encode(Writer.replica(replica).bytes);
-    const inserts = record.local === undefined ? [] : [record.local];
-    const request = {
-      kind: "push",
-      contract: CURRENT_WIRE_CONTRACT_ID,
-      replicaId: replica,
+  /** A call made since {@link #crossings} stood at `before` crossed `expected` times. */
+  #crossed(what: string, before: number, expected: number): void {
+    const crossed = this.#crossings - before;
+    if (crossed !== expected)
+      this.#fail("crossed", `${what} crossed the component ${crossed} times, ${expected} expected`);
+  }
+
+  /** The seat the deployment gave the writer, once it acknowledged a record, else its partition. */
+  #standing({ replica, root, acked }: Sender): Stated {
+    const seat = this.#seats.get(replica);
+    if (seat !== undefined && acked !== undefined && acked >= 0)
+      return { kind: "seat", seat, acked, replica };
+    return {
+      kind: "partition",
       partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-      ...(this.#acked >= 0 && replica === REPLICA ? { acked: this.#acked } : {}),
-      ...(this.#epoch === undefined ? {} : { epoch: this.#epoch }),
-      ...(held ? { held: { writer, members: [], whole } } : {}),
-      records: [
-        {
-          n: `notes:${record.name}`,
-          a: record.args,
-          c: record.counter,
-          k: record.clock ?? record.counter,
-          s: "0".repeat(32),
-          t: EPOCH + record.counter,
-          ...(inserts.length > 0
-            ? { i: inserts.join(","), m: record.minted ?? inserts.length }
-            : record.minted === undefined
-              ? {}
-              : { m: record.minted }),
-          ...(record.held.length > 0
-            ? {
-                h: Paged.encode(
-                  record.held.map((each) => ({ ...each, rows: Paged.encode(each.rows) })),
-                ),
-              }
-            : {}),
-          ...(record.logged === undefined ? {} : { w: Paged.encode([...record.logged]) }),
-          ...(record.claims === undefined ? {} : { z: record.claims }),
-          ...(record.files === undefined ? {} : { f: record.files }),
-          ...(record.prepared === undefined ? {} : { v: true }),
-          ...(read.q === undefined ? {} : { q: read.q }),
-        },
-      ],
+      replica,
+      ...(root === undefined ? {} : { root }),
     };
-    const pushed = await this.#pushed(request, at).then(
-      (answer) => ({ answer }),
-      (error: unknown) => {
-        if (!whole && Push.unread(error)) return { unread: true as const };
-        throw error;
+  }
+
+  #seated(replica: string, answer: unknown): void {
+    const seat = valueField(Registry.value(answer), "seat");
+    if (typeof seat === "string") this.#seats.set(replica, seat);
+  }
+
+  /** docs/spec/mutations/replay.yaml, Transport: `record` sent to `name`'s write endpoint,
+   * answered as the device hears it: a refusal once the device filed it by asking
+   * (docs/spec/sync/push.yaml, Refused), a filed one from its ask
+   * (docs/spec/mutations/admission.yaml, Asked). */
+  async #pushed(
+    name: string,
+    args: Record<string, Value>,
+    record: WriteRecord,
+    sender: Sender,
+  ): Promise<Answer> {
+    const { replica, moved, replayed, throws, at } = sender;
+    const standing = this.#standing(sender);
+    const spoken = {
+      contract: CURRENT_WIRE_CONTRACT_ID,
+      ...(this.#epoch === undefined ? {} : { epoch: this.#epoch }),
+    };
+    const what = `record #${record.counter} (${name})`;
+    const before = this.#crossings;
+    let answer: unknown;
+    let thrown: Value | undefined;
+    try {
+      answer = await this.#registry.mutation(
+        `${App.WRITE}:${name}`,
+        {
+          [Transport.WRITE]: {
+            ...spoken,
+            push: {
+              kind: "own",
+              standing,
+              ...(moved === undefined ? {} : { moved }),
+              ...(replayed === undefined ? {} : { replayed }),
+              record,
+            },
+          },
+          [Transport.ARGS]: args,
+        },
+        at,
+      );
+    } catch (error) {
+      if (!(error instanceof ConvexError)) throw error;
+      thrown = Registry.value(error.data);
+      if (valueField(thrown, "kind") === undefined) throw error;
+    }
+    const kind = thrown === undefined ? undefined : valueText(valueField(thrown, "kind"));
+    // A handler's throw rolls its call back before it crosses.
+    this.#crossed(what, before, kind === "refused" && throws === true ? 0 : 1);
+    if (thrown === undefined) {
+      this.#seated(replica, answer);
+      const wrote = Registry.value(answer);
+      return {
+        outcome: "applied",
+        ids: valueField(wrote, "ids"),
+        chunks: valueField(wrote, "chunks"),
+      };
+    }
+    if (kind === "resent") return Replay.#filed(valueField(thrown, "receipt") ?? null);
+    if (kind !== "refused" && kind !== "filed") return { outcome: kind ?? "" };
+    const asking = this.#crossings;
+    const counted = { counter: record.counter, seed: record.seed };
+    const asked = await this.#registry.mutation(App.ASK, {
+      ...spoken,
+      standing,
+      ...(kind === "filed"
+        ? { asked: [counted] }
+        : { asked: [], refused: [{ ...counted, error: valueField(thrown, "error") }] }),
+    });
+    this.#crossed(`the ask of ${what}`, asking, 1);
+    this.#seated(replica, asked);
+    const [filed] = valueItems(valueField(Registry.value(asked), "answers"));
+    const told = valueText(valueField(filed ?? null, "kind"));
+    return told === "resent"
+      ? Replay.#filed(valueField(filed ?? null, "receipt") ?? null)
+      : { outcome: told };
+  }
+
+  /** What a filed receipt answers. */
+  static #filed(this: void, receipt: Value): Answer {
+    if (valueField(receipt, "kind") === "refused") {
+      const error = valueField(receipt, "error") ?? null;
+      return {
+        outcome: valueField(error, "refusal") === "limitExceeded" ? "limitExceeded" : "rejected",
+        error,
+      };
+    }
+    return { outcome: "applied", ids: valueField(valueField(receipt, "receipt") ?? null, "ids") };
+  }
+
+  /** `value` with each minted id an earlier insert was answered for spelled as its hosted id, as
+   * the device spells a record as it sends it (docs/spec/storage/ids.md, Behind). */
+  #spelled(value: Value): Value {
+    if (typeof value === "string") return this.#answeredIds.get(value) ?? value;
+    if (Array.isArray(value)) return value.map((each) => this.#spelled(each));
+    if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return value;
+    return Object.fromEntries(
+      Object.entries(value).map(([field, each]) => [
+        field,
+        each === undefined ? each : this.#spelled(each),
+      ]),
+    );
+  }
+
+  /** One record sent: each field its answer named unstarted, with the digest of what its row
+   * holds. */
+  async #send(record: Sent, replica: string, at: number | undefined): Promise<Map<string, string>> {
+    const inserts = record.local === undefined ? [] : [record.local];
+    const answer = await this.#pushed(
+      record.name,
+      Object.fromEntries(
+        Object.entries(record.args).map(([name, value]) => [name, this.#spelled(value)]),
+      ),
+      {
+        seed: SEED,
+        counter: record.counter,
+        clock: record.clock ?? record.counter,
+        time: EPOCH + record.counter,
+        ...(inserts.length > 0
+          ? { inserts: inserts.join(","), minted: record.minted ?? inserts.length }
+          : record.minted === undefined
+            ? {}
+            : { minted: record.minted }),
+        ...(record.held.length > 0
+          ? {
+              held: Paged.encode(
+                record.held.map((each) => ({
+                  ...each,
+                  rowId: this.#answeredIds.get(each.rowId) ?? each.rowId,
+                  rows: Paged.encode(each.rows),
+                })),
+              ),
+            }
+          : {}),
+      },
+      {
+        replica,
+        ...(replica === REPLICA ? { acked: this.#acked } : {}),
+        throws: record.fails,
+        at,
       },
     );
-    if ("unread" in pushed) return await this.#send(record, replica, at, true);
-    const { answer } = pushed;
-    this.#cost([record]);
-    const answers = valueItems(valueField(Registry.value(answer), "answers"));
-    const [each] = answers;
-    if (each === undefined || answers.length !== 1)
-      this.#fail("threw", `a push of one record answered ${answers.length}`);
-    this.#judge(record, each, replica);
+    this.#cost();
+    this.#judge(record, answer);
     const unstarted = new Map<string, string>();
     for (const landed of Paged.decode(
-      valueItems(valueField(Registry.value(answer), "chunks") ?? []).map((page) =>
-        valueItems(page),
-      ),
+      valueItems(answer.chunks ?? []).map((page) => valueItems(page)),
     )) {
       const chunks = valueField(landed, "chunks");
       if (valueField(chunks, "kind") === "unstarted")
@@ -2384,82 +2101,24 @@ export class Replay {
     return unstarted;
   }
 
-  /** docs/spec/fields/log.yaml, Reads: the rows of `notes` its device's run read, past the row it
-   * inserts, by hosted id, as `crates/remote` sends them (`q`): its own row, and every row a `count`
-   * query before or after its write reads. A row a record of the call inserted, which no answer
-   * named yet, goes unsent, a superset elsewhere: a row sent it did not read is handed unread.
-   * `unfolded`: one of those rows holds a held field the record does not write that the device
-   * holds a record of no fold folded, so its call carries `held` as the device's does
-   * (`crates/remote`, `Member::Empty`). */
-  #read(record: Sent): { readonly q?: string; readonly unfolded: boolean } {
-    if (
-      record.name === "insert" ||
-      record.name === "born" ||
-      record.name === "put" ||
-      record.name === "twin" ||
-      record.name === "jot" ||
-      record.name === "strict" ||
-      record.name === "doubled" ||
-      record.name === "barred" ||
-      record.name === "memoing" ||
-      record.name === "span" ||
-      record.name === "tag" ||
-      record.name === "drained" ||
-      record.name === "label" ||
-      record.name === "relabel" ||
-      record.name === "parent" ||
-      record.name === "pin" ||
-      record.name === "lay"
-    )
-      return { unfolded: false };
-    const split =
-      record.name === "split" ||
-      record.name === "join" ||
-      record.name === "link" ||
-      record.name === "relink";
-    const table = split ? App.BLOCKS : App.TABLE;
-    const keys = split
-      ? [record.args.into, record.args.after].flatMap((each) =>
-          typeof each === "string" ? [each] : [],
-        )
-      : record.args.query === undefined
-        ? [record.key]
-        : [...this.#model.keys()];
-    const rows = keys.flatMap((key) => {
-      const rowId = this.#ids.get(key);
-      return rowId === undefined ? [] : [{ key, table, rowId }];
-    });
-    const unfolded = rows.some(({ key, rowId }) =>
-      [...(this.#unfolded.get(key) ?? [])].some(
-        (name) => !record.held.some((each) => each.rowId === rowId && each.name === name),
-      ),
-    );
-    return { ...(rows.length === 0 ? {} : { q: Packed.encode(rows) }), unfolded };
-  }
-
   /** A record's answer: the outcome its draw expects, the model moved where it applied. */
-  #judge(record: Sent, answer: Value, replica = REPLICA): void {
-    const outcome = valueText(valueField(answer, "outcome"));
-    const code = valueText(valueField(valueField(answer, "error") ?? null, "code"));
+  #judge(record: Sent, answer: Answer): void {
+    const { outcome } = answer;
+    const code = valueText(valueField(answer.error ?? null, "code"));
     this.#outcomes[outcome] = (this.#outcomes[outcome] ?? 0) + 1;
-    const refusal = valueText(valueField(valueField(answer, "error") ?? null, "refusal"));
+    const refusal = valueText(valueField(answer.error ?? null, "refusal"));
     this.#answers.set(
       record.counter,
       [outcome, code, refusal].filter((each) => each !== "").join(" "),
     );
-    if (outcome !== "stale") this.#acked = Math.max(this.#acked, record.counter);
+    if (outcome === "applied" || outcome === "rejected" || outcome === "limitExceeded")
+      this.#acked = Math.max(this.#acked, record.counter);
     this.#say(
       `#${record.counter} ${record.name} ${record.key} ${JSON.stringify(record.args, int64s).slice(0, 80)}: ${outcome}${code === "" ? "" : ` ${code}`}`,
     );
     if (code.includes("INVARIANT"))
       this.#fail("invariant", `record #${record.counter} answered ${code}`);
     if (record.asked === true) return;
-    this.#verdicts.set(
-      record.counter,
-      Paged.decode(
-        valueItems(valueField(answer, "held") ?? []).map((page) => valueItems(page)),
-      ).map((held) => valueText(valueField(held, "verdict"))),
-    );
     if (record.fails) {
       if (outcome !== "rejected" || !code.startsWith("EMBEDDED_"))
         this.#fail(
@@ -2468,24 +2127,19 @@ export class Replay {
         );
       return;
     }
-    if (outcome !== "merge" && outcome !== "head" && outcome !== "none")
+    if (outcome !== "applied")
       this.#fail(
         "refused",
-        `record #${record.counter} (${record.name} ${record.key}) answered ${outcome} ${code}: ${JSON.stringify(valueField(answer, "error") ?? null).slice(0, 300)}`,
+        `record #${record.counter} (${record.name} ${record.key}) answered ${outcome} ${code}: ${JSON.stringify(answer.error ?? null).slice(0, 300)}`,
       );
     record.apply(this.#model);
     this.#applied.add(record.counter);
-    for (const each of replica === REPLICA ? record.held : []) {
-      const fields = this.#unfolded.get(record.key) ?? new Set<string>();
-      fields.add(each.name);
-      this.#unfolded.set(record.key, fields);
-    }
     if (record.local !== undefined) {
-      const inserts = valueField(valueField(answer, "effects") ?? null, "inserts");
-      const id = Paged.decode(valueItems(inserts).map((page) => valueItems(page)))[0];
+      const id = Paged.decode(valueItems(answer.ids ?? []).map((page) => valueItems(page)))[0];
       if (typeof id !== "string")
         this.#fail("threw", `record #${record.counter}'s insert answered no hosted id`);
       this.#ids.set(record.key, id);
+      this.#answeredIds.set(record.local, id);
     }
   }
 
@@ -2618,19 +2272,6 @@ export class Replay {
     return kind;
   }
 
-  /** The grant the deployment's page of `viewed`'s row would have handed the pushing device
-   * (docs/spec/fields/log.yaml, Entrusted; fields/disclosure.yaml, Capability). */
-  async #granted(viewed: Viewed, name: string): Promise<{ cap: string; upTo: bigint }> {
-    const seen = await viewed.field.render();
-    return await this.#store.read(this.#store.now, async (ctx) => {
-      const secret: Secret | undefined = await Reflect.apply(Secret.find, undefined, [ctx.db]);
-      if (secret === undefined) this.#fail("threw", "the deployment holds no secret to grant by");
-      const upTo = BigInt(this.#store.now);
-      const row = { table: viewed.table, rowId: viewed.rowId, name };
-      return { cap: new Capabilities(secret).cap(undefined, row, upTo, digest(seen)), upTo };
-    });
-  }
-
   /** The held field a record writing `value` over `viewed` sends, its ops then applied to the view
    * as the device applies its own pending records. */
   async #held(
@@ -2646,7 +2287,6 @@ export class Replay {
     );
     const tie = writerTie(viewed.writer);
     const { field: opened, own } = viewed;
-    const granted = bare ? {} : await this.#granted(viewed, field);
     const pair = viewed.stored
       ? { control: opened.control.version }
       : { seed: digest(viewed.seed) };
@@ -2666,7 +2306,6 @@ export class Replay {
         row: buffer(new Chunk(edited.ops).encode(Chunk.OWN, tie)),
       })),
       ...(bare ? {} : { argument: "value" }),
-      ...granted,
       pair,
       ...(equalValues(value, emptyValue(opened.kind) ?? null) ? { emptied: true as const } : {}),
     };

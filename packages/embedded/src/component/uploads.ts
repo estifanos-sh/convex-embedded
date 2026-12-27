@@ -187,21 +187,23 @@ export class Uploads {
   }
 
   /** {@link Attached} */
-  static async roomed(
+  static async judge(
     this: void,
     db: QueryCtx["db"],
-    files: readonly (Vault & { readonly storageId: string })[],
-  ): Promise<boolean[]> {
-    const out: boolean[] = [];
-    for (const { storageId, table, row } of files) {
+    files: readonly (Vault & { readonly storageId: string; readonly place: string })[],
+  ): Promise<void> {
+    for (const { storageId, table, row, place } of files) {
       const bound = await Uploads.#stored(db, storageId);
       const vault =
         bound === null || bound.sealed === false
           ? undefined
           : await Uploads.#vault(db, bound.sealed, bound.status);
-      out.push(vault === undefined || (vault.table === table && vault.row === row));
+      if (vault !== undefined && (vault.table !== table || vault.row !== row))
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `${place} names a file sealed to another audience than the row's: name one sealed to it.`,
+        );
     }
-    return out;
   }
 
   /** {@link Provenance} */

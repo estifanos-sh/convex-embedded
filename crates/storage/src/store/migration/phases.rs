@@ -11,6 +11,7 @@ use crate::keyspace::bootstrap::{
 };
 use crate::keyspace::record::Values;
 use crate::store::documents::Tables;
+use crate::store::writes::carried::unsealed;
 use crate::store::{
     MigrationCandidate, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, StorageError, StoreContract,
     StoreSchema, Txn, contract_matches_current_layout,
@@ -305,14 +306,21 @@ impl Txn<'_> {
 
     /// docs/spec/storage/migration.md, Policy
     fn cut_marks(&self, generation: i64) -> Result<(), StorageError> {
-        let cut = self.driver.keys(&mut |keys| keys.origin_cuts(generation))?;
-        for record_key in cut {
-            let id = String::from_utf8(record_key).map_err(|_| {
-                StorageError::corrupt("a cut record", "its mutation id is not text".to_owned())
-            })?;
-            self.driver.outbox_stage(crate::outbox::Frame::Cut(id))?;
+        let bound = self.driver.generation();
+        let mut after = None;
+        loop {
+            self.driver.generation_write(generation);
+            let next = self.writes().walk(after);
+            self.driver.generation_write(bound);
+            let Some((at, pending)) = next? else {
+                return Ok(());
+            };
+            after = Some(at);
+            if let crate::types::Unreleased::Cut { envelope } = pending {
+                let id = unsealed(&envelope)?.push.mutation_id;
+                self.driver.outbox_stage(crate::outbox::Frame::Cut(id))?;
+            }
         }
-        Ok(())
     }
 
     fn bootstrap_activate(

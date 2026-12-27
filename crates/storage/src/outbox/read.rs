@@ -126,14 +126,6 @@ impl Outbox {
         Ok(self.rows()?.at.contains_key(id))
     }
 
-    /// docs/spec/storage/outbox.md, Reconcile
-    pub(crate) fn carrying(&self, id: &str) -> bool {
-        self.index
-            .rows
-            .rows()
-            .is_some_and(|rows| rows.at.contains_key(id))
-    }
-
     /// docs/spec/mutations/revisions.yaml, Called
     pub(crate) fn identity(&mut self, id: &str) -> Result<Option<String>, StorageError> {
         let rows = self.rows()?;

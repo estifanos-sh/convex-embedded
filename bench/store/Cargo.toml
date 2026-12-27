@@ -1,6 +1,6 @@
 [package]
 name = "bench-store"
-description = "The store domain's gates, never shipped: the device store, its cipher, outbox, LSM, search, index order, and sealing's acts"
+description = "The device twin of the growth sweep and the gates beside it, never shipped"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,10 +11,6 @@ publish.workspace = true
 
 [lib]
 doctest = false
-
-[features]
-# What the core's gates (`bench/core`) read of the store harness.
-device = []
 
 [dependencies]
 bench-trace = { workspace = true }

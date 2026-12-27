@@ -10,5 +10,3 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "shapes").register(["page", "seed", "set"]);
 
 export const { page, seed, set } = $transports;
-
-export const embeddedRun = new Transports($app, "shapes").runs();

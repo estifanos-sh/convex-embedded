@@ -20,46 +20,29 @@ import {
   replicaRefused,
   sealedArgument,
   unheldAudience,
-  unmade,
 } from "../lib/error";
+import { type Barred, type Kept, keptCrossing, keptValidator } from "./batch";
 import {
-  decodeSentPush,
-  type Barred,
-  type Kept,
-  keptCrossing,
-  keptValidator,
-  type Push as Pushing,
-  type PushAnswer,
-  pushAnswerValidator,
-  type SentPush,
-  sentPushValidator,
-} from "./batch";
-import {
-  type OpenAnswer,
-  openAnswerValidator,
   type PushRequest,
   pushRequestValidator,
   type UploadAnswer,
   uploadAnswerValidator,
 } from "../lib/envelopes";
 import type { Installation } from "./installation";
-import type { Replays } from "./replays";
 import { Lineages } from "./lineage";
 import { Settles } from "./settles";
 import { ensureReplicated } from "./query";
 import { Principal } from "./principal";
 import { Transport } from "./transport";
 import { Forwards } from "./forwards";
-import { Call } from "./call";
 import { Meter } from "../component/meter";
 import { Nest } from "./nest";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
-import type { Batch, Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Barrier } from "../../../../docs/spec/mutations/online.yaml";
-import type { Carried as CarriedLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
+import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Wire } from "../../../../docs/spec/sync/contracts.yaml";
 import type { PartitionedLane } from "../../../../docs/spec/sync/auth/switch.yaml";
 import type {
@@ -70,19 +53,13 @@ import type {
 } from "../../../../docs/spec/files/upload.yaml";
 
 /** {@link Seeded}, {@link Begin}, {@link Forward}, {@link Members}, {@link Barrier} */
-const requestValidator = () => v.union(sentPushValidator(), ...pushRequestValidator().members);
+const requestValidator = () => pushRequestValidator();
 
 /** {@link Wire} */
 export const pushReturnsValidator = () =>
-  v.union(
-    pushAnswerValidator(),
-    uploadAnswerValidator(),
-    ...keptValidator().members,
-    openAnswerValidator(),
-    v.null(),
-  );
+  v.union(uploadAnswerValidator(), ...keptValidator().members, v.null());
 
-type Request = SentPush | PushRequest;
+type Request = PushRequest;
 type ForwardKey = Pick<Extract<Request, { kind: "forward" }>, "replicaId" | "mutationId" | "next">;
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -91,26 +68,19 @@ export class Push {
   readonly mutation: RegisteredMutation<
     "public",
     { request: Request },
-    Promise<PushAnswer | UploadAnswer | Kept | OpenAnswer | null>
+    Promise<UploadAnswer | Kept | null>
   >;
 
-  constructor(
-    private readonly installation: Installation,
-    private readonly replaying: ReadonlyMap<string, Replays> = new Map(),
-  ) {
+  constructor(private readonly installation: Installation) {
     this.mutation = mutationGeneric({
       get args() {
         return { request: requestValidator() };
       },
       handler: async (ctx, { request }) => {
         switch (request.kind) {
-          case "push":
-            return await this.push(ctx, request);
           case "upload":
           case "uploaded":
             return await this.upload(ctx, request);
-          case "open":
-            return this.open(request);
           case "forward":
             return await this.forward(ctx, request);
           case "refuse":
@@ -126,50 +96,6 @@ export class Push {
         }
       },
     });
-  }
-
-  /** {@link ReplayTransport} */
-  records(
-    module: string,
-  ): RegisteredMutation<"public", { request: SentPush }, Promise<PushAnswer>> {
-    return mutationGeneric({
-      get args() {
-        return { request: sentPushValidator() };
-      },
-      handler: async (ctx, { request }) => await this.push(ctx, request, module),
-    });
-  }
-
-  /** {@link CarriedLaw}, {@link Batch} */
-  private async push(ctx: Ctx, sent: SentPush, module?: string): Promise<PushAnswer> {
-    wireContractId(sent.contract);
-    const request = decodeSentPush(sent);
-    if (
-      ReplicaName.decode(request.replicaId) === undefined ||
-      ReplicaId.decode(request.replicaRoot) === undefined ||
-      (request.retired ?? []).some((retired) => ReplicaName.decode(retired) === undefined)
-    )
-      throw replicaRefused();
-    if (request.records.length > 1)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A push call carries one record.");
-    if (request.carried === true) Push.#carried(request);
-    // docs/spec/mutations/replay.yaml, Transport
-    const [pushed] = request.records;
-    if (
-      module !== undefined &&
-      (pushed === undefined ||
-        request.asked !== undefined ||
-        new Transport(pushed.functionName).module !== module)
-    )
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "A module's transport takes one record of its own module, and asks nothing.",
-      );
-    try {
-      return await Call.push(ctx, request, this.installation, this.replaying);
-    } catch (error) {
-      throw unmade(error);
-    }
   }
 
   /** {@link Members} */
@@ -208,26 +134,6 @@ export class Push {
     } catch {
       return false;
     }
-  }
-
-  /** {@link CarriedLaw} */
-  static #carried(this: void, request: Pushing): void {
-    if (request.acked >= 0 || request.asked !== undefined || request.retired !== undefined)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "A carried push names no `acked` or retired writer and asks no answers.",
-      );
-    if (
-      request.held !== undefined ||
-      request.records.some(
-        ({ files, uploads, held }) =>
-          files.length > 0 || uploads.length > 0 || (held?.length ?? 0) > 0,
-      )
-    )
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "A carried push holds no record with files, uploads or held fields; its author pushes those.",
-      );
   }
 
   /** {@link Forward}, {@link PartitionedLane} */
@@ -389,11 +295,5 @@ export class Push {
         epoch: request.epoch,
       }),
     };
-  }
-
-  /** {@link Seeded} */
-  private open(request: Extract<Request, { kind: "open" }>): OpenAnswer {
-    wireContractId(request.contract);
-    return { fields: [] };
   }
 }
