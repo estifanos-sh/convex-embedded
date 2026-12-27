@@ -1245,6 +1245,15 @@ export class Growth {
     return { failed: failed.length };
   }
 
+  /** docs/spec/fields/base.yaml, Declared: {@link Replay.undeclared}. */
+  static async undeclared(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const failed = await new Replay(SEED).undeclared();
+    for (const line of failed) print(`growth: RED deployment ${line}`);
+    if (failed.length === 0)
+      print("growth: deployment a record naming a plain argument left the value its handler wrote");
+    return { failed: failed.length };
+  }
+
   /** docs/spec/mutations/replay.yaml, Admitted; docs/spec/mutations/admission.yaml, Gap:
    * {@link Replay.gapped}. */
   static async gapped(this: void, print: (line: string) => void): Promise<{ failed: number }> {
@@ -1957,6 +1966,7 @@ export class Growth {
       reds += (await Growth.untouched(print)).failed;
       reds += (await Growth.several(print)).failed;
       reds += (await Growth.gapped(print)).failed;
+      reds += (await Growth.undeclared(print)).failed;
       reds += (await Growth.stamping(print)).failed;
       reds += (await Growth.placed(print)).failed;
       reds += (await Growth.handed(print)).failed;

@@ -135,11 +135,11 @@ export class Handed {
     Handed.#walk(handed, nodes);
     const sums = new Map<string, number>();
     for (const { at, difference } of this.counted) {
-      const path = at.join("/");
+      const path = JSON.stringify(at);
       sums.set(path, (sums.get(path) ?? 0) + difference);
     }
     return this.counted.every(({ at, put }) => {
-      const path = at.join("/");
+      const path = JSON.stringify(at);
       if (put !== undefined) {
         const key = at.at(-1) ?? "";
         const first = Handed.#fields(put)?.[key];

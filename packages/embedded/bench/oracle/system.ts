@@ -671,6 +671,7 @@ export class System {
       sending.pair.seed !== undefined &&
       sending.pair.seed !== seed;
     const effect: Intent[] = moved || sending.handler.kind === "kept" ? [] : [sending.intent];
+    const emptied = equalValues(sending.declared, emptyValue(this.#shape) ?? null);
     const more =
       sending.handler.kind === "more"
         ? this.#tokens.write(
@@ -680,6 +681,13 @@ export class System {
             sending.handler.at,
           ).next
         : undefined;
+    // docs/spec/fields/log.yaml, Faithful, Removed: with no declared argument the handler's value
+    // stands, save an emptying, which runs the record's ops.
+    const whole =
+      more ??
+      (sending.handler.kind === "as" && this.history.kind !== "text" && !emptied
+        ? sending.declared
+        : undefined);
     const sent = Sheet.sent(device.replica, sending.counter, [this.#held(sending)], {
       id: this.#id,
       value: sending.declared,
@@ -689,6 +697,7 @@ export class System {
     this.#registry.costs();
     const crossings = this.#crossings;
     const conflicts = this.#store.conflicts.length;
+    const filed = this.#store.count("revisions");
     let thrown: unknown;
     try {
       await this.#registry.mutation(`${App.WRITE}:write`, sent, at);
@@ -741,9 +750,9 @@ export class System {
     const held = this.#model.copy();
     held.ahead([], stood);
     this.#model.ahead(effect, stood);
-    if (more !== undefined) {
+    if (whole !== undefined) {
       this.#model = new Model(this.history.kind);
-      this.#model.seed(Tokens.observe(this.history.kind, more));
+      this.#model.seed(Tokens.observe(this.history.kind, whole));
     }
     const after = await this.#read(this.#store.now);
     // docs/spec/fields/log.yaml, Hold: the push folds its record in its transaction.
@@ -763,6 +772,7 @@ export class System {
         // Order and tokens the merge lacks lose nothing, so they ask for no revision.
         merged.differs(Tokens.observe(this.history.kind, after.value), true) !== undefined,
         `${device.name}#${sending.counter}`,
+        filed,
       ));
     // Only the argument holds what the writer did, so the row is what stands.
     if (only) {
@@ -776,21 +786,21 @@ export class System {
     await this.#push(d);
   }
 
-  /** A push that left the row lacking some of its merge keeps the merge as a `replaced` revision,
-   * one written whole may keep what stood before instead; whether only the argument it sent is
-   * kept (docs/spec/mutations/revisions.yaml, Displaced). */
+  /** A push that left the row lacking some of its merge keeps the merge as a `replaced` revision
+   * it files itself, past the `filed` there were; one written whole may keep what stood before
+   * instead; whether only the argument it sent is kept (docs/spec/mutations/revisions.yaml,
+   * Displaced). */
   async #displaced(
     merged: Model,
     held: Model | undefined,
     argued: Model | undefined,
     lacks: boolean,
     pushed: string,
+    filed: number,
   ): Promise<boolean> {
-    const listed: unknown = await this.#registry.query("rev:list", {
-      where: { table: TABLE, rowId: this.#id, lineage: this.#id },
-      paginationOpts: { numItems: 1000, cursor: null },
-    });
-    const page: unknown[] = Reflect.get(Object(listed), "page") ?? [];
+    const page: unknown[] = [];
+    for (const { revId } of this.#store.docs("revisions").slice(filed))
+      page.push(await this.#registry.query("rev:get", { table: TABLE, rowId: this.#id, revId }));
     const seen = page.flatMap((revision) => {
       if (Reflect.get(Object(revision), "origin") !== "replaced") return [];
       const value = recordOf(Reflect.get(Object(revision), "value"))?.[NAME] as Value | undefined;
@@ -852,8 +862,8 @@ export class System {
     return error instanceof ConvexError && recordOf(error.data)?.[Transport.REKEY] === true;
   }
 
-  /** A record as its device sends its held field: its rows by container, its declared whole
-   * value's argument, and the pair it keyed against. */
+  /** A record as its device sends its held field: its rows by container, a text's declared
+   * argument, and the pair it keyed against. */
   #held(record: Kept): Keyed {
     return {
       table: TABLE,
@@ -865,7 +875,7 @@ export class System {
         address: [...address],
         row: buffer(row),
       })),
-      argument: "value",
+      ...(this.history.kind === "text" ? { argument: "value" } : {}),
       pair: record.pair,
       ...(equalValues(record.declared, emptyValue(this.#shape) ?? null)
         ? { emptied: true as const }

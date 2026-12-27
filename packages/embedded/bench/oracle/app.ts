@@ -3084,9 +3084,7 @@ const notes = {
     args: {
       id: v.id("notes"),
       label: v.optional(v.string()),
-      ...Object.fromEntries(
-        ["body", NOTE, ...TEXTS].map((field) => [field, v.optional(v.string())]),
-      ),
+      ...Object.fromEntries(["body", NOTE, ...TEXTS].map((field) => [field, v.optional(e.text())])),
     },
     handler: async (ctx, { id, ...values }) => {
       await ctx.db.patch("notes", id, values);
@@ -3095,7 +3093,7 @@ const notes = {
   }),
   /** docs/spec/fields/log.yaml, Snapshot: `jot`, by a nested call alone. */
   relayed: replicated.mutation({
-    args: { id: v.id("notes"), body: v.string() },
+    args: { id: v.id("notes"), body: e.text() },
     handler: async (ctx, args) => {
       await ctx.runMutation(jottedBody, args);
       return null;
@@ -4560,11 +4558,13 @@ export class Sheet {
       component,
       analysis: this.#analysis,
     }).replicated;
+    /** docs/spec/fields/base.yaml, Declared: a device names a text's `value` only declared so. */
+    const value = fields["body"]?.kind === "string" ? e.text() : v.any();
     this.#mutations = {
       write: mutation({
         args: {
           id: v.id("notes"),
-          value: v.any(),
+          value,
           how: v.union(v.literal("as"), v.literal("more"), v.literal("kept"), v.literal("refused")),
           more: v.optional(v.any()),
         },

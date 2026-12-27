@@ -478,6 +478,7 @@ export class Replay {
       const passed =
         held.kind !== "count" &&
         entry.argument !== undefined &&
+        Object.hasOwn(this.mutation.declaration.kinds, entry.argument) &&
         Object.hasOwn(bound, entry.argument)
           ? entry.argument
           : undefined;

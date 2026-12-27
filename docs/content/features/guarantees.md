@@ -174,7 +174,7 @@ leaves the run's write standing, and the device's version is never lost.
 
 Where a collaborative value differs from a plain column, it says so:
 
-- A handler that takes the field as its declared argument (`e.text()`, `e.list()`) and rewrites a
+- A handler that takes the field as its declared argument (`e.text()`, `e.rich()`) and rewrites a
   stretch of it, run by several writers together, leaves each writer's edits side by side where a
   plain column would keep the last. Taken as an undeclared argument (`v.string()`), the value is
   written whole, and a later-landing write replaces the record (`docs/spec/fields/merge.yaml, Both`).

@@ -413,7 +413,7 @@ Turn:
     correction the handler's whole write; its device shows the record re-keyed over the landed
     head until that answer arrives, then the answer, one of the swaps of a shown value Principle 4
     allows (principles.yaml, Deterministic; fields/log.yaml, Prepared), which declaring the
-    argument (`e.text()`, `e.list()`) removes. A record keyed before its writer saw a correction of
+    argument (`e.text()`, `e.rich()`) removes. A record keyed before its writer saw a correction of
     the field may name items the correction replaced, where its ops change nothing: the deployment
     keeps the argument it sent beside the merge (mutations/revisions.yaml, Displaced).
   from: [principles.Convex, principles.NoLoss]

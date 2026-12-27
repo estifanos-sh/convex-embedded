@@ -1536,6 +1536,42 @@ export class Replay {
     });
   }
 
+  /** docs/spec/fields/base.yaml, Declared; docs/spec/fields/merge.yaml, Both: a record keyed before
+   * another's write of `body`, naming `mend`'s plain argument as the field's whole value, leaves the
+   * value its handler wrote, as plain Convex's run does, never the merge of its ops. */
+  async undeclared(): Promise<string[]> {
+    return await this.#quiet(async () => {
+      const failed: string[] = [];
+      await this.#redden(failed, async () => {
+        const { key, id } = await this.#inserted();
+        const writes = (rows: Map<string, Row>, body: string): void => {
+          const row = rows.get(key);
+          if (row !== undefined) rows.set(key, { ...row, body });
+        };
+        const viewed = await this.#view(key, "body", new Map(), new Map());
+        this.#counter += 1;
+        const held = await this.#held(viewed, "body", "mine", this.#counter);
+        await this.#registry.mutation("notes:jot", { id, body: "theirs" });
+        writes(this.#model, "theirs");
+        await this.#settle();
+        await this.#push([
+          this.#sent(
+            "mend",
+            { id, body: "mine" },
+            this.#counter,
+            key,
+            false,
+            [{ ...held, argument: "body" }],
+            undefined,
+            (rows) => writes(rows, "mine"),
+          ),
+        ]);
+        await this.#settle();
+      });
+      return failed;
+    });
+  }
+
   /** `body`, a check it fails one more of `failed`'s. */
   async #redden(failed: string[], body: () => Promise<void>): Promise<void> {
     try {
