@@ -1930,14 +1930,8 @@ impl Segment {
         held: &mut Option<Arc<Part>>,
         admit: Admit,
     ) -> Result<Run, Error> {
-        let touch = admit == Admit::Cache;
-        if let Some(block) = self.cache.read(self.id, number, touch) {
+        if let Some(block) = self.cached(number, admit) {
             self.cache.probe.reach(self.id, number);
-            self.cache.hit(self.id, number, admit, &block);
-            return Ok(Run::new(number, vec![block]));
-        }
-        let pass = admit == Admit::Pass;
-        if let Some(block) = self.cache.held_block(self.id, number, admit) {
             return Ok(Run::new(number, vec![block]));
         }
         let part = self.holding(number, held, admit)?;
@@ -1969,7 +1963,8 @@ impl Segment {
                 .unwrap_or(0)
         ];
         self.file.read(start, &mut buffer)?;
-        self.cache.fetched(self.id, number..last + 1, pass);
+        self.cache
+            .fetched(self.id, number..last + 1, admit == Admit::Pass);
         let mut blocks = Vec::with_capacity(last - number + 1);
         for at in number..=last {
             self.cache.probe.reach(self.id, at);
@@ -1979,15 +1974,7 @@ impl Segment {
                 .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
             Block::unseal(self, at, part.at(at), bytes)?;
             let block = Block::decode(bytes).map(Arc::new)?;
-            self.cache.missed();
-            if touch {
-                self.cache.write(self.id, at, &block, false);
-            } else if pass {
-                self.cache.keep_block(self.id, at, &block);
-            } else {
-                self.cache.holding(self.id, at, 0);
-                self.cache.keep_used(self.id, at, &block, false);
-            }
+            self.admit(at, &block, admit, 0);
             blocks.push(block);
         }
         Ok(Run::new(number, blocks))
@@ -1996,30 +1983,44 @@ impl Segment {
     /// docs/spec/storage/lsm.yaml, Point; docs/spec/storage/segments.md, Admission
     fn block(&self, number: usize, (at, size): Site, admit: Admit) -> Result<Arc<Block>, Error> {
         self.cache.probe.reach(self.id, number);
-        let touch = admit == Admit::Cache;
-        if let Some(block) = self.cache.read(self.id, number, touch) {
-            self.cache.hit(self.id, number, admit, &block);
-            return Ok(block);
-        }
-        let pass = admit == Admit::Pass;
-        if let Some(block) = self.cache.held_block(self.id, number, admit) {
+        if let Some(block) = self.cached(number, admit) {
             return Ok(block);
         }
         let mut bytes = vec![0; size as usize];
         self.file.read(at, &mut bytes)?;
-        self.cache.fetched(self.id, number..number + 1, pass);
+        self.cache
+            .fetched(self.id, number..number + 1, admit == Admit::Pass);
         Block::unseal(self, number, at, &mut bytes)?;
         let block = Block::decode(&bytes).map(Arc::new)?;
-        self.cache.missed();
-        if touch {
-            self.cache.write(self.id, number, &block, false);
-        } else if pass {
-            self.cache.keep_block(self.id, number, &block);
-        } else {
-            self.cache.holding(self.id, number, 0);
-            self.cache.keep_used(self.id, number, &block, false);
-        }
+        self.admit(number, &block, admit, 0);
         Ok(block)
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    ///
+    /// The block as the cache or the admission's units hold it.
+    fn cached(&self, number: usize, admit: Admit) -> Option<Arc<Block>> {
+        if let Some(block) = self.cache.read(self.id, number, admit == Admit::Cache) {
+            self.cache.hit(self.id, number, admit, &block);
+            return Some(block);
+        }
+        self.cache.held_block(self.id, number, admit)
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    ///
+    /// Gives a block read from the file to what `admit` keeps, `scanned` blocks into its scan.
+    fn admit(&self, number: usize, block: &Arc<Block>, admit: Admit, scanned: usize) {
+        self.cache.missed();
+        let long = scanned >= CACHED;
+        match admit {
+            Admit::Cache => self.cache.write(self.id, number, block, long),
+            Admit::Pass => self.cache.keep_block(self.id, number, block),
+            Admit::Index => {
+                self.cache.holding(self.id, number, scanned);
+                self.cache.keep_used(self.id, number, block, long);
+            }
+        }
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
@@ -2163,13 +2164,7 @@ impl Blocks<'_> {
     fn fetch(&mut self, number: usize) -> Result<Arc<Block>, Error> {
         self.segment.cache.probe.reach(self.segment.id, number);
         let segment = self.segment;
-        let touch = self.admit == Admit::Cache;
-        if let Some(block) = segment.cache.read(segment.id, number, touch) {
-            segment.cache.hit(segment.id, number, self.admit, &block);
-            return Ok(block);
-        }
-        let pass = self.admit == Admit::Pass;
-        if let Some(block) = segment.cache.held_block(segment.id, number, self.admit) {
+        if let Some(block) = segment.cached(number, self.admit) {
             return Ok(block);
         }
         if let Some((_, block)) = self
@@ -2193,6 +2188,7 @@ impl Blocks<'_> {
                 .resize(usize::try_from(end - start).unwrap_or(0), 0);
             segment.file.read(start, &mut reader.buffer)?;
             reader.buffered = first..first + reader.places.len();
+            let pass = self.admit == Admit::Pass;
             segment
                 .cache
                 .fetched(segment.id, reader.buffered.clone(), pass);
@@ -2218,18 +2214,7 @@ impl Blocks<'_> {
             *opened = true;
         }
         let block = Block::decode(bytes).map(Arc::new)?;
-        segment.cache.missed();
-        if touch {
-            segment
-                .cache
-                .write(segment.id, number, &block, self.read >= CACHED);
-        } else if pass {
-            segment.cache.keep_block(segment.id, number, &block);
-        } else {
-            let long = self.read >= CACHED;
-            segment.cache.holding(segment.id, number, self.read);
-            segment.cache.keep_used(segment.id, number, &block, long);
-        }
+        segment.admit(number, &block, self.admit, self.read);
         reader.unpacked.rotate_right(1);
         reader.unpacked[0] = Some((number, Arc::clone(&block)));
         Ok(block)
