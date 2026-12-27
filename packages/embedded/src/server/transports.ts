@@ -140,7 +140,14 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           [Transport.READ]: request,
           [Transport.ARGS]: authored,
         }: { [Transport.READ]: ReadRequest; [Transport.ARGS]: unknown },
-      ) => await new Read(Transport.ctx(ctx, "public", name), run, request, name).run(authored),
+      ) => {
+        const guarded = Transport.ctx(
+          Meter.guard(ctx, new Loaded(ctx.meta, run.installation.loads, { kind: "unstarted" })),
+          "public",
+          name,
+        );
+        return await new Read(guarded, run, request, name).run(authored);
+      },
     });
   }
 
