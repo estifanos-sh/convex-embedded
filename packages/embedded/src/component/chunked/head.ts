@@ -7,6 +7,7 @@ import { Author } from "../../sequence/chunk/author";
 import type { Kind } from "../../sequence/schema";
 import { equalValues } from "../../sequence/values";
 import { Hex } from "../../lib/digest";
+import { EmbeddedInvariantError } from "../../lib/error";
 import type { Kept } from "./applied";
 import { Dictionary, type Entry } from "./dictionary";
 import { Field, PENDING } from "./field";
@@ -178,25 +179,27 @@ export class Head {
             if (item.id.author.resolved([this.own]).order(own) !== 0)
               return { kind: "item", said: `${op.kind} item by ${Head.#named(item.id.author)}` };
       }
-    const field = this.field;
-    await field.need(edits, this.own);
-    const tied = await field.tied(edits, this.own, this.tie);
-    switch (tied.kind) {
+    const [ran] = await this.field.write([
+      { edits, own: this.own, judge: { kind: "admit", tie: this.tie } },
+    ]);
+    const refused = ran?.refused;
+    switch (refused?.kind) {
+      case undefined:
+        return { kind: "taken" };
       case "untied":
         return {
           kind: "untied",
-          said: `index ${tied.index} spells tie ${Head.#tie(tied.spelled)}, held ${Head.#tie(tied.held)}, own ${Head.#tie(this.tie)}`,
+          said: `index ${refused.index} spells tie ${Head.#tie(refused.spelled)}, held ${Head.#tie(refused.held)}, own ${Head.#tie(this.tie)}`,
         };
       case "crowded":
       case "unnamed":
-        return { kind: tied.kind };
-      case "tied":
-        break;
-      default:
-        return tied;
+        return { kind: refused.kind };
+      case "held":
+      case "over":
+        return { kind: "held" };
+      case "collided":
+        throw new EmbeddedInvariantError("chunked: an admitted record collided");
     }
-    const [ran] = await field.write([{ edits, own: this.own, judge: "held" }]);
-    return ran?.refused === undefined ? { kind: "taken" } : { kind: "held" };
   }
 
   reason(check: Check): string {

@@ -1,7 +1,7 @@
 //! docs/engineering/shape.yaml, Engines
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use value::Value;
 #[cfg(feature = "component")]
@@ -10,7 +10,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 use super::{Bound, Fold, Folded, Split, inc_of, length, sized, unkeyed};
 use crate::chunk::codec::Chunk;
 use crate::chunk::items::{Ids, ItemId, Placed};
-use crate::chunk::key::Inc;
+use crate::chunk::key::{Inc, Tie, Who};
 use crate::chunk::keyed::{Edit, Slots};
 use crate::chunk::op::Op;
 use crate::chunk::text::Span;
@@ -154,6 +154,13 @@ fn absent() -> Error {
     Error::mismatch("a part or document the call names")
 }
 
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unrouted(inc: Inc) -> Error {
+    Error::mismatch(format!("sequence: the router holds no incarnation {inc}"))
+}
+
 impl Fold<'_> {
     /// docs/engineering/shape.yaml, Engines; docs/spec/fields/log.yaml, Valued
     pub(crate) fn resume(&mut self, residue: &Residue) {
@@ -234,6 +241,38 @@ impl Fold<'_> {
             out.push(Kept::Values(values));
         }
         Ok(out)
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed
+    pub(crate) fn beside(
+        &mut self,
+        span: &Span,
+        names: &[u32],
+        tables: &mut BTreeMap<Inc, BTreeMap<u32, Tie>>,
+    ) -> Result<Vec<Inc>, Error> {
+        let mut pieces = Vec::new();
+        self.current(span, names, &mut pieces)?;
+        let mut incs = Vec::with_capacity(pieces.len());
+        for piece in &pieces {
+            let inc = inc_of(&piece.run)?;
+            if !self.router.holds(inc) {
+                return Err(unrouted(inc));
+            }
+            if let btree_map::Entry::Vacant(vacant) = tables.entry(inc) {
+                let table = vacant.insert(BTreeMap::new());
+                for seg in &self.held(&piece.run)?.text.segs {
+                    for element in seg.run.iter() {
+                        if let (Some(author), Some(tie)) = (element.author(), element.tie())
+                            && let Who::Index(index) = author.who()
+                        {
+                            table.insert(index, tie);
+                        }
+                    }
+                }
+            }
+            incs.push(inc);
+        }
+        Ok(incs)
     }
 
     /// docs/spec/fields/log.yaml, Bounded

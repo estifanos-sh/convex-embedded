@@ -30,6 +30,7 @@ pub(crate) use splice::{Before, Splice};
 #[cfg(feature = "component")]
 pub(crate) use window::{By, Seek};
 
+mod admit;
 #[cfg(feature = "component")]
 mod splice;
 #[cfg(feature = "component")]
@@ -39,8 +40,21 @@ mod window;
 #[derive(Clone, Copy, Debug)]
 pub enum Judged {
     None,
-    Bytes { limit: Option<i64> },
-    Held { limit: Option<i64> },
+    Bytes {
+        limit: Option<i64>,
+    },
+    Held {
+        limit: Option<i64>,
+    },
+    /// docs/spec/sync/peers.yaml, Indexed
+    Admit {
+        tie: Tie,
+        limit: Option<i64>,
+    },
+    /// docs/spec/fields/merge.yaml, Born; docs/spec/sync/peers.yaml, Indexed
+    Adopt {
+        tie: Tie,
+    },
 }
 
 /// docs/spec/fields/log.yaml, Bounded
@@ -48,6 +62,16 @@ pub enum Judged {
 pub enum Refused {
     Held,
     Over,
+    /// docs/spec/sync/peers.yaml, Indexed
+    Untied {
+        index: u32,
+        spelled: Tie,
+        held: Tie,
+    },
+    Crowded,
+    Unnamed,
+    /// docs/spec/fields/merge.yaml, Born
+    Collided,
 }
 
 /// docs/spec/fields/log.yaml, Keeps
@@ -117,6 +141,8 @@ pub struct Field<'a> {
     pub bytes: i64,
     pub items: Housed,
     pub parts: Vec<Part>,
+    /// docs/spec/sync/peers.yaml, Indexed
+    pub ties: &'a [(u32, Option<Tie>)],
 }
 
 /// docs/spec/fields/log.yaml, Paged, Reseeded
@@ -607,6 +633,8 @@ pub struct Loaded<'a> {
     /// docs/spec/fields/log.yaml, Named
     named: Option<&'a str>,
     items: Housed,
+    /// docs/spec/sync/peers.yaml, Indexed
+    ties: &'a [(u32, Option<Tie>)],
     containers: BTreeMap<Address, Container>,
     maps: BTreeMap<Address, Mapped>,
     /// docs/engineering/shape.yaml, Engines
@@ -637,6 +665,8 @@ pub struct Fold<'a> {
 pub enum Ran<'a> {
     Open(Fold<'a>),
     Refused(Loaded<'a>, Refused),
+    /// docs/spec/sync/peers.yaml, Indexed
+    Unread(Vec<u32>),
 }
 
 /// docs/spec/fields/log.yaml, Paged
@@ -783,6 +813,7 @@ impl<'a> Fold<'a> {
                 floor: field.floor,
                 named: field.named,
                 items: field.items,
+                ties: field.ties,
                 containers: BTreeMap::new(),
                 maps: BTreeMap::new(),
                 parts,
@@ -1433,11 +1464,15 @@ impl<'a> Fold<'a> {
                 self.open.lacking.past(needed)?;
             }
         }
+        self = match self.checked(&changes, rows, own, judged)? {
+            Ok(fold) => fold,
+            Err(ran) => return Ok((ran, applied)),
+        };
         let text = matches!(self.loaded.kind, Kind::Text);
         let (judging, limit, refusing) = match judged {
-            Judged::None => (false, None, false),
+            Judged::None | Judged::Adopt { .. } => (false, None, false),
             Judged::Bytes { limit } => (true, limit, false),
-            Judged::Held { limit } => (true, limit, true),
+            Judged::Held { limit } | Judged::Admit { limit, .. } => (true, limit, true),
         };
         let held = if judging {
             let (held, added) = self.judged(&changes, &names, text)?;

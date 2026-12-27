@@ -32,6 +32,7 @@ const SHOWN: u8 = 2;
 const FOLDED: u8 = 0;
 const UNLENT: u8 = 1;
 const UNNAMED: u8 = 2;
+const UNREAD: u8 = 3;
 
 const ANSWERED: u8 = 0;
 const INVARIANT: u8 = 1;
@@ -313,6 +314,11 @@ impl Record {
             0 => Judged::None,
             1 => Judged::Bytes { limit },
             2 => Judged::Held { limit },
+            3 => Judged::Admit {
+                tie: reader.u64()?,
+                limit,
+            },
+            4 => Judged::Adopt { tie: reader.u64()? },
             _ => return Err(unknown()),
         };
         let count = reader.count()?;
@@ -355,11 +361,24 @@ fn stopped(stop: Stop, out: &mut Bytes) -> Result<(), Error> {
 }
 
 fn applied(out: &mut Bytes, each: &Applied, refused: Option<Refused>) -> Result<(), Error> {
-    out.byte(match refused {
-        None => 0,
-        Some(Refused::Held) => 1,
-        Some(Refused::Over) => 2,
-    });
+    match refused {
+        None => out.byte(0),
+        Some(Refused::Held) => out.byte(1),
+        Some(Refused::Over) => out.byte(2),
+        Some(Refused::Untied {
+            index,
+            spelled,
+            held,
+        }) => {
+            out.byte(3);
+            out.u32(index);
+            out.u64(spelled);
+            out.u64(held);
+        }
+        Some(Refused::Crowded) => out.byte(4),
+        Some(Refused::Unnamed) => out.byte(5),
+        Some(Refused::Collided) => out.byte(6),
+    }
     out.i64(each.bytes);
     out.bool(each.whole);
     out.bool(each.floored);
@@ -471,6 +490,12 @@ fn write(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
     for _ in 0..count {
         records.push(Record::read(reader)?);
     }
+    let count = reader.count()?;
+    let mut ties = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        let index = reader.u32()?;
+        ties.push((index, reader.bool()?.then(|| reader.u64()).transpose()?));
+    }
     let mut handed = Handed::read(&kind, reader)?;
     let field = Field {
         kind: &kind,
@@ -480,6 +505,7 @@ fn write(reader: &mut Reader<'_>, out: &mut Bytes) -> Result<(), Error> {
         bytes,
         items,
         parts,
+        ties: &ties,
     };
     match written(Fold::new(field, &mut handed), &records, finish, shown, out) {
         Ok(()) => Ok(()),
@@ -499,22 +525,30 @@ fn written(
     let mut records = records.iter();
     let tail = loop {
         let Some(record) = records.next() else {
-            break Ran::Open(fold);
+            break Ok(fold);
         };
         let (next, applied) = fold.apply(record.own, record.rank, &record.rows, record.judged)?;
         ran.push(applied);
         match next {
             Ran::Open(next) => fold = next,
-            refused @ Ran::Refused(..) => break refused,
+            Ran::Refused(loaded, refused) => break Err((loaded, refused)),
+            Ran::Unread(indexes) => {
+                out.byte(UNREAD);
+                out.count(indexes.len());
+                for index in indexes {
+                    out.u32(index);
+                }
+                return Ok(());
+            }
         }
     };
     let (refused, kept, settled, rendered) = match (tail, finish) {
-        (Ran::Open(fold), None) => {
+        (Ok(fold), None) => {
             let mut fold = fold.complete()?;
             let kept = fold.recorded()?;
             (None, kept, None, shown.then(|| fold.render()).transpose()?)
         }
-        (Ran::Open(mut fold), Some(finish)) => {
+        (Ok(mut fold), Some(finish)) => {
             let mut kept = fold.recorded()?;
             let mut settled = fold.settle(finish)?;
             let rendered = shown.then(|| settled.render()).transpose()?;
@@ -530,7 +564,7 @@ fn written(
             }
             (None, kept, Some(settled), rendered)
         }
-        (Ran::Refused(mut loaded, refused), finish) => {
+        (Err((mut loaded, refused)), finish) => {
             let mut kept = loaded.recorded()?;
             if finish.is_some() {
                 for each in &mut kept {
@@ -598,6 +632,7 @@ fn unwritten<'f>(kind: &'f Kind, floor: u32, named: Option<&'f str>) -> Field<'f
         bytes: 0,
         items: Housed::Owned,
         parts: Vec::new(),
+        ties: &[],
     }
 }
 

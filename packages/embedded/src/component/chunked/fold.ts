@@ -685,8 +685,8 @@ export class Folder {
     for (const [at, { submitted, ops }] of taken.entries()) {
       const ran = recorded[at];
       if (ran === undefined) throw new EmbeddedInvariantError("chunked: a record with no outcome");
-      if (ran.refused === "held") throw new ConvexError({ code: FLIPS.held });
-      if (ran.refused === "over") throw new ConvexError({ code: FLIPS.bound });
+      if (ran.refused?.kind === "held") throw new ConvexError({ code: FLIPS.held });
+      if (ran.refused?.kind === "over") throw new ConvexError({ code: FLIPS.bound });
       if (submitted.edits.length === 0) continue;
       if (Hex.encode(Addressed.encode(ran.ops, tie)) !== Hex.encode(Addressed.encode(ops, tie)))
         landed = false;

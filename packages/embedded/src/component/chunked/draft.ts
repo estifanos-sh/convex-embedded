@@ -23,6 +23,7 @@ import { Names } from "../../sequence/chunk/names";
 import type { Node } from "../../sequence/chunk/node";
 import { type Op, readOps, writeOps } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
+import { Tie } from "../../sequence/chunk/tie";
 import { Router } from "../../sequence/chunk/router";
 import { Directory } from "../../sequence/chunk/shelves";
 import { Slots } from "../../sequence/chunk/slots";
@@ -41,20 +42,21 @@ import type {
   Valued as Held,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Cost } from "../../../../../docs/spec/principles.yaml";
+import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
 const DOCS = ["chunk", "ids", "slots", "values"] as const;
 const MAP = 8;
 
 type Doc = (typeof DOCS)[number];
 
-const JUDGE = { none: 0, bytes: 1, held: 2 } as const;
-const REFUSED = [undefined, "held", "over"] as const;
+const JUDGE = { none: 0, bytes: 1, held: 2, admit: 3, adopt: 4 } as const;
+const REFUSED = [undefined, "held", "over", "untied", "crowded", "unnamed", "collided"] as const;
 const ITEMS = { held: 1, unheld: 2 } as const;
 export const TAGS = { chunk: 4, ids: 5, slots: 6, values: 7 } as const;
 const HOLDING = [undefined, undefined, undefined, undefined, ...DOCS] as const;
 const SHELVES = { text: undefined, keyed: 2, marks: 3, list: 1, tree: 1 } as const;
 const ROUTER = 0;
-const OUTCOME = { folded: 0, unlent: 1, unnamed: 2 } as const;
+const OUTCOME = { folded: 0, unlent: 1, unnamed: 2, unread: 3 } as const;
 
 export interface Handed {
   readonly address: Address;
@@ -111,18 +113,28 @@ export interface Change {
   readonly ops: readonly Op[];
 }
 
+/** {@link Bounded} {@link Indexed} */
+export type Judge =
+  | "none"
+  | "bytes"
+  | "held"
+  | { readonly kind: "admit" | "adopt"; readonly tie: Tie };
+
+/** {@link Bounded} {@link Indexed} */
+export type Refusal =
+  | { readonly kind: "held" | "over" | "crowded" | "unnamed" | "collided" }
+  | { readonly kind: "untied"; readonly index: number; readonly spelled: Tie; readonly held: Tie };
+
 export interface Write {
   readonly own: number;
   readonly rank: Rank | undefined;
-  /** {@link Bounded} */
-  readonly judge: keyof typeof JUDGE;
+  readonly judge: Judge;
   readonly limit: number | undefined;
   readonly changes: readonly Change[];
 }
 
 export interface Ran {
-  /** {@link Bounded} */
-  readonly refused: (typeof REFUSED)[number];
+  readonly refused: Refusal | undefined;
   readonly bytes: number;
   /** {@link Keeps} */
   readonly whole: boolean;
@@ -149,13 +161,18 @@ export interface Call {
   /** docs/spec/fields/kinds.yaml, Composed */
   readonly items: keyof typeof ITEMS;
   readonly writes: readonly Write[];
+  /** {@link Indexed} */
+  readonly ties: ReadonlyMap<number, Tie | undefined>;
   readonly bytes: number;
   readonly finish:
     | { readonly bound: Bound; readonly version: number; readonly next: number }
     | undefined;
 }
 
-export interface Outcome {
+export type Outcome = Wrote | { readonly kind: "unread"; readonly indexes: readonly number[] };
+
+export interface Wrote {
+  readonly kind: "folded";
   readonly ran: readonly Ran[];
   readonly moved: ReadonlyMap<Draft, readonly Stood[]>;
   /** {@link Paged} */
@@ -351,6 +368,11 @@ export class Draft {
       const outcome = reader.byte();
       if (outcome === OUTCOME.folded) return Draft.#outcome(call, loans, reader);
       if (outcome === OUTCOME.unnamed) throw Container.UNNAMED();
+      if (outcome === OUTCOME.unread)
+        return {
+          kind: "unread",
+          indexes: Array.from({ length: reader.count() }, () => reader.u32()),
+        };
       for (let n = reader.count(); n > 0; n--) {
         const address = readAddress(reader);
         const tag = reader.byte();
@@ -372,6 +394,14 @@ export class Draft {
       }
       for (const loan of loans) loan.whole();
     }
+  }
+
+  /** {@link Indexed} */
+  static wrote(this: void, call: Omit<Call, "ties">): Wrote {
+    const outcome = Draft.write({ ...call, ties: new Map() });
+    if (outcome.kind === "unread")
+      throw new EmbeddedInvariantError("chunked: an unjudged write asked the dictionary");
+    return outcome;
   }
 
   static #loan(this: void, loans: readonly Loan[], at: number | undefined): Loan {
@@ -437,16 +467,40 @@ export class Draft {
       out.u32(write.own);
       out.bool(write.rank !== undefined);
       write.rank?.write(out);
-      out.byte(JUDGE[write.judge]);
+      const { judge } = write;
+      out.byte(JUDGE[typeof judge === "string" ? judge : judge.kind]);
       out.bool(write.limit !== undefined);
       if (write.limit !== undefined) out.i64(write.limit);
+      if (typeof judge !== "string") Draft.#tie(out, judge.tie);
       out.count(write.changes.length);
       for (const { address, ops } of write.changes) {
         writeAddress(out, address);
         out.bytes(Bytes.encode((inner) => writeOps(inner, ops, new Names(1, 1))));
       }
     }
+    out.count(call.ties.size);
+    for (const [index, tie] of call.ties) {
+      out.u32(index);
+      out.bool(tie !== undefined);
+      if (tie !== undefined) Draft.#tie(out, tie);
+    }
     Draft.hand(out, handed, true);
+  }
+
+  static #tie(this: void, out: Bytes, tie: Tie): void {
+    out.u64((BigInt(tie.hi) << 32n) | BigInt(tie.lo));
+  }
+
+  static #untie(this: void, reader: Reader): Tie {
+    const tie = reader.u64();
+    return new Tie(Number(tie >> 32n), Number(tie & 0xffffffffn));
+  }
+
+  /** {@link Bounded} {@link Indexed} */
+  static #refusal(this: void, reader: Reader): Refusal | undefined {
+    const kind = REFUSED[reader.byte()];
+    if (kind !== "untied") return kind === undefined ? undefined : { kind };
+    return { kind, index: reader.u32(), spelled: Draft.#untie(reader), held: Draft.#untie(reader) };
   }
 
   /** {@link Cost} */
@@ -472,9 +526,9 @@ export class Draft {
       : new Loan(this.reader).read(holding, number);
   }
 
-  static #outcome(call: Call, loans: readonly Loan[], reader: Reader): Outcome {
+  static #outcome(call: Call, loans: readonly Loan[], reader: Reader): Wrote {
     const ran = Array.from({ length: reader.count() }, (): Ran => {
-      const refused = REFUSED[reader.byte()];
+      const refused = Draft.#refusal(reader);
       const bytes = reader.i64();
       const [whole, floored] = [reader.bool(), reader.bool()];
       const applied = Array.from({ length: reader.count() }, (_, change) => {
@@ -496,8 +550,8 @@ export class Draft {
     call.parts.forEach(({ draft }, part) => {
       moved.set(draft, draft.#recorded(reader, Draft.#loan(loans, part)));
     });
-    if (!finishing) return { ran, moved, same: false, next: undefined };
-    return { ran, moved, same: !split, next };
+    if (!finishing) return { kind: "folded", ran, moved, same: false, next: undefined };
+    return { kind: "folded", ran, moved, same: !split, next };
   }
 
   #lend(loan: Loan, ops: readonly Op[], own: number): void {

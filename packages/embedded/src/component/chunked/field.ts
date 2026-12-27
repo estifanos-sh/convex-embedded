@@ -28,7 +28,7 @@ import { Writer } from "../../sequence/writer";
 import type { Kept, Moved } from "./applied";
 import { Asks, type Asked } from "./asks";
 import { Authors } from "./authors";
-import { Draft, type Folded, type Handed, TAGS, type Write } from "./draft";
+import { Draft, type Folded, type Handed, type Refusal, TAGS, type Write } from "./draft";
 import { BOUND, Container, type Payload } from "./container";
 import { Dictionary } from "./dictionary";
 import type { Id } from "../server";
@@ -59,10 +59,6 @@ import type { Cost } from "../../../../../docs/spec/principles.yaml";
 
 /** {@link Indexed} */
 export const PENDING = 2 ** 30;
-
-export type Tied =
-  | { readonly kind: "tied" | "crowded" | "unnamed" }
-  | { readonly kind: "untied"; readonly index: number; readonly spelled: Tie; readonly held: Tie };
 
 /** {@link Adopted} */
 export interface Adoption {
@@ -111,8 +107,6 @@ type Splice =
   | { readonly kind: "shown"; readonly opened: Value; readonly whole: boolean };
 
 const SPLICE = { whole: 0, spliced: 1, shown: 2 } as const;
-
-const PLACING: ReadonlySet<Op["kind"]> = new Set(["insert", "put", "nest", "move", "hang"]);
 
 const incOf = (run: Run): Inc => {
   const first = run[0];
@@ -192,7 +186,13 @@ export interface Recorded {
   readonly ops: readonly Edited[];
   readonly whole: boolean;
   readonly floored: boolean;
-  readonly refused: "held" | "over" | undefined;
+  readonly refused: Refusal | undefined;
+}
+
+/** {@link Indexed} */
+interface Unread {
+  readonly kind: "unread";
+  readonly indexes: readonly number[];
 }
 
 export interface Written {
@@ -335,7 +335,7 @@ export class Field {
       throw new EmbeddedInvariantError("chunked: a born container's correction read documents");
     const ops = answer.value.edits.flatMap((edited) => edited.ops);
     if (ops.length === 0) return;
-    const outcome = Draft.write({
+    const outcome = Draft.wrote({
       kind: this.kind,
       parts: [{ draft, address: part.address, own: container.last }],
       beside: [],
@@ -535,7 +535,7 @@ export class Field {
     const finish = { bound: BOUND, version: 0, next: next.inc };
     const parts = [{ draft, address: [], own: undefined }];
     const call = { kind: { kind: "text" } as const, parts, beside: [], items: "unheld" as const };
-    next.inc = Draft.write({ ...call, writes: [], bytes: 0, finish }).next ?? next.inc;
+    next.inc = Draft.wrote({ ...call, writes: [], bytes: 0, finish }).next ?? next.inc;
     const folded = draft.finished ?? draft.unmoved;
     return { router: folded.router, chunks: folded.chunks, maps: folded.maps };
   }
@@ -821,14 +821,6 @@ export class Field {
       if (holding === "ids")
         for (const entry of container.idsAt(number)?.entries ?? [])
           yield* this.#mapping(part, incOf(entry.run));
-  }
-
-  /** {@link Composed} */
-  held(edits: readonly Edited[], own: number): Edited[] {
-    return edits.filter((edited) => {
-      const address = Fold.named(edited.address, [own]) ?? edited.address;
-      return housed(address) === undefined || this.#parts.get(named(address))?.status === "stored";
-    });
   }
 
   async knows(edits: readonly Edited[], own: number): Promise<boolean> {
@@ -1144,12 +1136,17 @@ export class Field {
     own: number,
   ): Asked<{ readonly writer: Writer; readonly edits: Edited[] } | undefined> {
     const authors = new Authors(this.field);
+    // docs/spec/fields/merge.yaml, Born
+    const born = this.#first !== undefined && this.#chain.length === 0;
     for (let again = 0; ; again++) {
       const writer = authors.adopt(this.control.version, held, again);
       const edits = yield* this.#taken(value, own, writer.tie);
       if (edits === undefined) return undefined;
-      if (!(yield* this.#loading(() => this.#collides(edits, own, writer.tie))))
-        return { writer, edits };
+      const submitted = [{ edits, own, judge: { kind: "adopt", tie: writer.tie } as const }];
+      const written = yield* this.#loading(() => this.#write(submitted, undefined, born));
+      if (!Array.isArray(written))
+        throw new EmbeddedInvariantError("chunked: an adoption asked the dictionary");
+      if (written[0]?.refused?.kind !== "collided") return { writer, edits };
     }
   }
 
@@ -1163,15 +1160,6 @@ export class Field {
       if (error instanceof EmbeddedInvalidArgumentError) return undefined;
       throw error;
     }
-  }
-
-  *#keeping(adoption: Adoption): Asked<void> {
-    this.#ties.set(adoption.index, adoption.writer.tie);
-    const submitted = [{ edits: adoption.edits, own: adoption.index, judge: "none" as const }];
-    // docs/spec/fields/merge.yaml, Born
-    const born = this.#first !== undefined && this.#chain.length === 0;
-    yield* this.#loading(() => this.#write(submitted, undefined, born));
-    this.#chain.push(adoption);
   }
 
   digest(value: Value, known?: string): string {
@@ -1203,124 +1191,11 @@ export class Field {
       this.#raw = true;
       return [];
     }
-    yield* this.#keeping(adoption);
+    this.#ties.set(adoption.index, adoption.writer.tie);
+    this.#chain.push(adoption);
     this.#raw = false;
     this.#adopted = true;
     return adoption.edits;
-  }
-
-  /** {@link Indexed} */
-  async tied(edits: readonly Edited[], own: number, tie: Tie): Promise<Tied> {
-    const dictionary = new Dictionary(this.store, this.field, this.control);
-    for (;;) {
-      const unread = new Set<number>();
-      const tied = await this.#loaded(() => {
-        unread.clear();
-        return this.#tied(edits, own, tie, unread);
-      });
-      if (tied.kind !== "tied" || unread.size === 0) return tied;
-      for (const index of unread) {
-        const writer = await dictionary.writer(index);
-        this.#ties.set(index, writer === undefined ? undefined : writerTie(writer));
-      }
-    }
-  }
-
-  /** {@link Indexed} */
-  #tied(edits: readonly Edited[], own: number, tie: Tie, unread: Set<number>): Tied {
-    let unnamed = false;
-    const tables = new Map<Draft, Map<Inc, Map<number, Tie>>>();
-    for (const edited of edits) {
-      const draft = this.#at(edited, own).draft;
-      for (const op of edited.ops) {
-        const places = PLACING.has(op.kind);
-        if (!places && op.kind !== "ahead") continue;
-        for (const span of op.spans) {
-          const beside = Field.#beside(draft, span, own, tables);
-          for (const element of span.run) {
-            if (element.kind !== "at" || typeof element.author.who !== "number") continue;
-            const index = element.author.who;
-            const held =
-              index === own
-                ? tie
-                : (beside.find((ties) => ties.has(index))?.get(index) ?? this.#ties.get(index));
-            if (held === undefined) {
-              if (this.#ties.has(index)) unnamed = true;
-              else unread.add(index);
-            } else if (!held.equal(element.tie) || (index !== own && held.equal(tie)))
-              return { kind: "untied", index, spelled: element.tie, held };
-          }
-          if (places && Field.#crowds(beside, own, tie)) return { kind: "crowded" };
-        }
-      }
-    }
-    return { kind: unnamed ? "unnamed" : "tied" };
-  }
-
-  #collides(edits: readonly Edited[], own: number, tie: Tie): boolean {
-    const tables = new Map<Draft, Map<Inc, Map<number, Tie>>>();
-    for (const edited of edits) {
-      const draft = this.#at(edited, own).draft;
-      for (const op of edited.ops)
-        for (const span of op.spans) {
-          for (const element of span.run)
-            if (
-              element.kind === "at" &&
-              typeof element.author.who === "number" &&
-              element.author.who !== own &&
-              element.tie.equal(tie)
-            )
-              return true;
-          if (
-            PLACING.has(op.kind) &&
-            Field.#crowds(Field.#beside(draft, span, own, tables), own, tie)
-          )
-            return true;
-        }
-    }
-    return false;
-  }
-
-  static #crowds(
-    this: void,
-    beside: readonly ReadonlyMap<number, Tie>[],
-    own: number,
-    tie: Tie,
-  ): boolean {
-    return beside.some((ties) => {
-      for (const [index, held] of ties) if (index !== own && held.equal(tie)) return true;
-      return false;
-    });
-  }
-
-  /** {@link Indexed} */
-  static #beside(
-    this: void,
-    draft: Draft,
-    span: Span,
-    own: number,
-    tables: Map<Draft, Map<Inc, Map<number, Tie>>>,
-  ): ReadonlyMap<number, Tie>[] {
-    const held = tables.get(draft) ?? new Map<Inc, Map<number, Tie>>();
-    tables.set(draft, held);
-    return draft.current(span, [own]).map((piece) => {
-      const inc = incOf(piece.run);
-      let table = held.get(inc);
-      if (table === undefined) {
-        table = Field.#tables(draft.chunk(inc).text);
-        held.set(inc, table);
-      }
-      return table;
-    });
-  }
-
-  static #tables(this: void, text: Text): Map<number, Tie> {
-    const ties = new Map<number, Tie>();
-    for (const seg of text.segs)
-      for (const element of seg.run)
-        if (element.kind === "at" && typeof element.author.who === "number")
-          ties.set(element.author.who, element.tie);
-    return ties;
   }
 
   /** {@link Composed} */
@@ -1334,7 +1209,15 @@ export class Field {
   /** {@link Bounded} {@link Framed} {@link Keeps} */
   async write(submitted: readonly Submitted[], version?: number): Promise<Recorded[]> {
     for (const { edits, own } of submitted) await this.need(edits, own);
-    return await this.#loaded(() => this.#write(submitted, version));
+    for (;;) {
+      const written = await this.#loaded(() => this.#write(submitted, version));
+      if (Array.isArray(written)) return written;
+      const dictionary = new Dictionary(this.store, this.field, this.control);
+      for (const index of written.indexes) {
+        const writer = await dictionary.writer(index);
+        this.#ties.set(index, writer === undefined ? undefined : writerTie(writer));
+      }
+    }
   }
 
   /** {@link Composed} */
@@ -1349,7 +1232,7 @@ export class Field {
   }
 
   /** {@link Paged} */
-  #write(submitted: readonly Submitted[], version?: number, born = false): Recorded[] {
+  #write(submitted: readonly Submitted[], version?: number, born = false): Recorded[] | Unread {
     if (this.#pending !== undefined)
       throw new EmbeddedInvariantError("chunked: a record past a finish not yet written");
     const reached = new Set<Part>();
@@ -1420,9 +1303,11 @@ export class Field {
                 ops,
               })),
             })),
+            ties: this.#ties,
             bytes: this.bytes,
             finish,
           });
+    if (outcome?.kind === "unread") return outcome;
     for (const part of parts)
       part.stand(outcome?.moved.get(part.draft) ?? [], outcome?.same ?? false);
     if (version !== undefined) this.#pending = { version, next: outcome?.next ?? this.next };
