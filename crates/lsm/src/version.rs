@@ -554,7 +554,7 @@ impl Version {
         admit: Admit,
         visit: &mut Visit<'_>,
     ) -> Result<Walk, Error> {
-        if crossed(lower, upper) {
+        if limit == 0 || crossed(lower, upper) {
             return Ok(Walk::default());
         }
         let descending = order == Order::Desc;
@@ -597,9 +597,6 @@ impl Version {
         let mut visited = 0;
         let mut stepped = 0;
         let mut take = |key: &[u8], value: Option<&[u8]>| {
-            if visited >= limit {
-                return ControlFlow::Break(());
-            }
             stepped += 1;
             let Some(value) = value else {
                 runs.run.add(key);
