@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::engine::{Engine, Handed, Hide, Running, STEP, Step};
+use crate::engine::{Engine, Hide, Opened, STEP, Step};
 
 /// docs/spec/storage/lsm.yaml, Woken
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +82,7 @@ impl<'e> Maintenance<'e> {
         })
     }
 
-    fn load(&self, phase: Phase, running: &Running) -> Load {
+    fn load(&self, phase: Phase, running: &Opened) -> Load {
         let backlog = self.engine.options().backlog;
         let extent = self.engine.pending(phase, running);
         let pressure = if Engine::backlog(running) > backlog {
@@ -136,10 +136,10 @@ impl<'e> Maintenance<'e> {
                             && self.engine.idled(phase, running)?
                 }
             };
-        if !due || (running.asked.step == Handed::Handed && wake == Wake::Commit) {
+        if !due || (running.asked.handed() && wake == Wake::Commit) {
             return Ok(Next::None);
         }
-        running.asked.step = Handed::Handed;
+        running.asked = running.asked.hand();
         let budget = match wake {
             Wake::Idle => STEP,
             Wake::Commit => usize::try_from(load.debt)

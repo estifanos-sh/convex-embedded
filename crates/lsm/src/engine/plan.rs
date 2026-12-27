@@ -10,9 +10,8 @@ use std::ops::{Bound, ControlFlow};
 use std::rc::Rc;
 
 use super::state::{Asked, Carried, Files, Job, Purpose, Resume, Target, Unnamed};
-use super::{Admit, Clear, Engine, Running, Wrote};
+use super::{Admit, Clear, Engine, Opened};
 
-/// One step's pass over a job: what it may still write, and where it writes.
 struct Slice<'a> {
     budget: usize,
     written: usize,
@@ -27,7 +26,7 @@ struct Slice<'a> {
 type Bounds<'a> = (Bound<&'a [u8]>, Bound<&'a [u8]>);
 
 impl Engine {
-    pub(super) fn plan(&self, phase: Phase, running: &mut Running) -> Result<(), Error> {
+    pub(super) fn plan(&self, phase: Phase, running: &mut Opened) -> Result<(), Error> {
         if phase != Phase::Open && !self.held(phase, running) {
             return Ok(());
         }
@@ -54,7 +53,7 @@ impl Engine {
             self.planned.set(self.planned.get() + 1);
             self.beside
                 .set(self.beside.get() + u64::from(!running.merges.is_empty()));
-            running.clear = Clear::Merging(job.builder.id(), target);
+            running.clear = Clear::Merged(job.builder.id(), target);
         }
         running.merges.insert(0, job);
         Ok(())
@@ -63,7 +62,7 @@ impl Engine {
     /// docs/spec/storage/lsm.yaml, Planned
     pub(super) fn recall(clear: &mut Clear) {
         *clear = match std::mem::replace(clear, Clear::Idle) {
-            Clear::Merging(_, target) => Clear::Called(target),
+            Clear::Merged(_, target) => Clear::Called(target),
             held => held,
         };
     }
@@ -119,12 +118,10 @@ impl Engine {
         })
     }
 
-    /// One slice of the newest merge: true once it is published.
-    ///
     /// docs/spec/storage/lsm.yaml, Planned
     pub(super) fn slice(
         &self,
-        running: &mut Running,
+        running: &mut Opened,
         budget: usize,
     ) -> Result<(usize, bool), Error> {
         let mut job = running.merges.remove(0);
@@ -154,7 +151,7 @@ impl Engine {
             &mut running.asked,
         )?;
         self.splice_run(running, &purpose, members, (segment, &mut file))?;
-        if matches!(running.clear, Clear::Merging(merging, _) if merging == id) {
+        if matches!(running.clear, Clear::Merged(merging, _) if merging == id) {
             running.clear = Clear::Idle;
             self.published.set(self.published.get() + 1);
         }
@@ -162,13 +159,11 @@ impl Engine {
         Ok((written + sealed, true))
     }
 
-    /// Names a merge's output in its run's place, or a clear's in front of its run.
-    ///
     /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/durability.md, Order;
     /// docs/spec/storage/maintenance.md, Ordered; docs/spec/storage/segments.md, Clear
     fn splice_run(
         &self,
-        running: &mut Running,
+        running: &mut Opened,
         purpose: &Purpose,
         members: Vec<Rc<Segment>>,
         (segment, file): (Segment, &mut Unnamed),
@@ -191,9 +186,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Writes what `budget` allows of `job` over `segments`: the range deletions to seal it with
-    /// once every entry is written and this step may seal.
-    ///
     /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/segments.md, Weight
     pub(super) fn slice_job(
         &self,
@@ -267,14 +259,14 @@ impl Engine {
         };
         let last = if written > 0 { Some(last) } else { after };
         *resume = last.map_or(Resume::Start, Resume::After);
-        if builder.flushed_to() == flushed && asked.wrote == Wrote::Failed {
+        if builder.flushed_to() == flushed && asked.failed() {
             builder.spill()?;
         }
         let spilled = builder.flushed_to() - flushed;
         let over = kept.is_some() && spilled + builder.sealing() > budget as u64;
         let wrote = spilled > 0 || over && builder.unbuffer()?;
         if wrote {
-            asked.wrote = Wrote::Landed;
+            *asked = asked.wrote();
         }
         match kept {
             Some(kept) if over && wrote => {
@@ -285,7 +277,6 @@ impl Engine {
         }
     }
 
-    /// The bounds of `spans` past the key `from`.
     fn spanned<'a>(spans: &'a Ranges, from: Option<&'a [u8]>) -> impl Iterator<Item = Bounds<'a>> {
         spans.iter().filter_map(move |(lower, upper)| {
             let lower = match from {
@@ -297,8 +288,6 @@ impl Engine {
         })
     }
 
-    /// The ranges of `cleared` that hide something in `shadowed`, their hidden bytes weighed.
-    ///
     /// docs/spec/storage/segments.md, Weight
     fn kept(
         &self,
@@ -336,12 +325,10 @@ impl Engine {
         })?;
         let (segment, scratch) = sealed.finish();
         *self.built.borrow_mut() = scratch;
-        asked.wrote = Wrote::Landed;
+        *asked = asked.wrote();
         Ok((segment, written))
     }
 
-    /// True once every entry within the bounds is written.
-    ///
     /// docs/spec/storage/lsm.yaml, Planned
     fn pass(
         &self,
@@ -379,9 +366,6 @@ impl Engine {
         failed.and(ended)
     }
 
-    /// Writes one merged entry, unless the slice's budget is spent. A deletion is written only
-    /// where it hides something older than the run.
-    ///
     /// docs/spec/storage/lsm.yaml, Planned
     fn take(
         &self,
@@ -413,8 +397,6 @@ impl Engine {
         Ok(ControlFlow::Continue(()))
     }
 
-    /// The segments of `segments` older than the run `members`.
-    ///
     /// docs/spec/storage/segments.md, Weight
     pub(super) fn older<'s>(
         segments: &'s [Rc<Segment>],

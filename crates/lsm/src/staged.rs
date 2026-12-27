@@ -15,7 +15,6 @@ pub fn keep<T>(buffer: &mut Vec<T>) {
     buffer.shrink_to(value::region::LARGEST / size_of::<T>().max(1));
 }
 
-/// A node's place in its arena, from one.
 pub(crate) type Id = NonZeroU32;
 
 pub(crate) const fn slot(id: Id) -> usize {
@@ -29,30 +28,23 @@ pub(crate) fn id(slot: usize) -> Id {
 /// docs/spec/storage/segments.md, Staged
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Links {
-    /// The lower and the higher child.
     child: [Option<Id>; 2],
     parent: Option<Id>,
-    /// The key before and the key after.
     near: [Option<Id>; 2],
 }
 
-/// The nodes a [`Tree`] orders: each owner's records, and where their keys lie.
 pub(crate) trait Arena {
     fn key(&self, id: Id) -> &[u8];
     fn links(&self, id: Id) -> &Links;
     fn links_mut(&mut self, id: Id) -> &mut Links;
 }
 
-/// Where a key a [`Tree`] lacks hangs: below a node, on a side of it, or `None` at the root.
 pub(crate) type Place = Option<(Id, usize)>;
 
-/// A treap over an arena (Seidel and Aragon, 1996), its nodes linked to their neighbours in key
-/// order.
 #[derive(Default)]
 pub(crate) struct Tree<A> {
     pub(crate) arena: A,
     root: Option<Id>,
-    /// The first and the last key's node.
     ends: [Option<Id>; 2],
 }
 
@@ -62,7 +54,6 @@ fn priority(id: Id) -> u64 {
 }
 
 impl<A: Arena> Tree<A> {
-    /// The node holding `key`, or else where it would hang.
     pub(crate) fn find(&self, key: &[u8]) -> Result<Id, Place> {
         let (mut at, mut place) = (self.root, None);
         while let Some(id) = at {
@@ -76,9 +67,6 @@ impl<A: Arena> Tree<A> {
         Err(place)
     }
 
-    /// [`find`](Self::find), answered without a search where `key` follows `last` or is the key
-    /// after it, as a sorted commit's next key does.
-    ///
     /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn find_from(&self, last: Option<Id>, key: &[u8]) -> Result<Id, Place> {
         if let Some(last) = last
@@ -88,7 +76,6 @@ impl<A: Arena> Tree<A> {
             match next.map(|next| (next, self.arena.key(next).cmp(key))) {
                 Some((next, Ordering::Equal)) => return Ok(next),
                 Some((_, Ordering::Less)) => {}
-                // Of two neighbours, the lower has no higher child or the higher no lower one.
                 after => {
                     return Err(match (self.arena.links(last).child[1], after) {
                         (Some(_), Some((next, _))) => Some((next, 0)),
@@ -100,13 +87,11 @@ impl<A: Arena> Tree<A> {
         self.find(key)
     }
 
-    /// Links the arena's node `id` where [`find`](Self::find) placed its key.
     pub(crate) fn link(&mut self, id: Id, place: Place) {
         *self.arena.links_mut(id) = Links {
             parent: place.map(|(parent, _)| parent),
             ..Links::default()
         };
-        // A new leaf's neighbours are its parent and the parent's neighbour on its side.
         let [before, after] = place.map_or([None; 2], |(parent, side)| {
             let mut near = [Some(parent); 2];
             near[side] = self.arena.links(parent).near[side];
@@ -140,7 +125,6 @@ impl<A: Arena> Tree<A> {
         self.tie(before, after);
     }
 
-    /// Makes `before` and `after` neighbours, `None` an end of the order.
     fn tie(&mut self, before: Option<Id>, after: Option<Id>) {
         *match before {
             Some(before) => &mut self.arena.links_mut(before).near[1],
@@ -152,7 +136,6 @@ impl<A: Arena> Tree<A> {
         } = before;
     }
 
-    /// Lifts `id` over its parent.
     fn rotate(&mut self, id: Id, parent: Id) {
         let side = usize::from(self.arena.links(parent).child[1] == Some(id));
         let inner = self.arena.links(id).child[1 - side];
@@ -164,7 +147,6 @@ impl<A: Arena> Tree<A> {
         self.adopt(Some(parent), Some(id));
     }
 
-    /// Puts `now` in `was`'s place below `above`.
     fn hang(&mut self, above: Option<Id>, was: Id, now: Option<Id>) {
         match above {
             Some(above) => {
@@ -182,7 +164,6 @@ impl<A: Arena> Tree<A> {
         }
     }
 
-    /// Where a walk from `bound` starts: its first node, or its last when `descending`.
     fn edge(&self, bound: Bound<&[u8]>, descending: bool) -> Option<Id> {
         let (key, held) = match bound {
             Bound::Included(key) => (key, true),
@@ -198,7 +179,6 @@ impl<A: Arena> Tree<A> {
         }
     }
 
-    /// The nodes within the bounds, in key order or its reverse.
     pub(crate) fn steps<'a>(
         &self,
         (lower, upper): (Bound<&'a [u8]>, Bound<&'a [u8]>),
@@ -216,7 +196,6 @@ impl<A: Arena> Tree<A> {
         }
     }
 
-    /// Moves a walk to start at `bound`, its end kept.
     pub(crate) fn seek(&self, steps: &mut Steps<'_>, bound: Bound<&[u8]>) {
         steps.at = self.edge(bound, steps.descending);
     }
@@ -235,7 +214,6 @@ impl<A: Arena> Tree<A> {
     }
 }
 
-/// A walk along a [`Tree`]'s neighbour links.
 #[derive(Clone, Copy)]
 pub(crate) struct Steps<'a> {
     at: Option<Id>,
@@ -245,7 +223,6 @@ pub(crate) struct Steps<'a> {
 }
 
 impl Steps<'_> {
-    /// Ascending from `at` to the last node.
     pub(crate) const fn from(at: Option<Id>) -> Self {
         Self {
             at,
@@ -273,17 +250,14 @@ impl Steps<'_> {
 /// docs/spec/storage/segments.md, Staged
 type Span = (usize, usize);
 
-/// What a write stages.
 enum Write<'a> {
     Value(&'a [u8]),
-    /// A value its writer appended, from here to the buffer's end.
     Appended(usize),
     Deleted,
 }
 
 struct Node {
     key: Span,
-    /// `None` is a deletion.
     value: Option<Span>,
     links: Links,
 }
@@ -329,8 +303,6 @@ impl Points {
         }
     }
 
-    /// Settles the value appended at `start` into `held`'s room, where it ends the buffer or fits.
-    ///
     /// docs/spec/storage/segments.md, Staged
     fn settle(&mut self, held: Option<Span>, start: usize) -> Span {
         let end = self.bytes.len();
@@ -398,8 +370,6 @@ enum Undo {
     Absent(Id),
     /// docs/spec/storage/durability.md, Savepoint
     Point(Id, Option<Span>),
-    /// A node a range deletion took out of the tree, its value kept.
-    ///
     /// docs/spec/storage/durability.md, Savepoint
     Unlinked(Id),
     /// docs/spec/storage/durability.md, Savepoint
@@ -425,7 +395,6 @@ impl Layer {
         self.stage(key, &Write::Deleted);
     }
 
-    /// Stages `write` at `key`, answering where its value lies.
     fn stage(&mut self, key: &[u8], write: &Write<'_>) -> Option<Span> {
         let found = self.tree.find(key);
         let held = match found {
@@ -529,7 +498,6 @@ impl Layer {
         while self.undo.len() > mark
             && let Some(undo) = self.undo.pop()
         {
-            // Undone newest first, a node noted `Absent` is linked again by the time it is met.
             match undo {
                 Undo::Point(id, value) => self.tree.arena.nodes[slot(id)].value = value,
                 Undo::Unlinked(id) => {

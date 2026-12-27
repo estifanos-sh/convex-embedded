@@ -4,7 +4,6 @@ use std::ops::{Index, IndexMut};
 
 const PAGE_BYTES: usize = 16_384;
 
-/// Fixed-size items in pages of `BYTES`, which never move once whole.
 pub(crate) struct Pages<T, const BYTES: usize = PAGE_BYTES> {
     pages: Vec<Vec<T>>,
     len: usize,
@@ -60,7 +59,6 @@ impl<T, const BYTES: usize> Pages<T, BYTES> {
         self.len
     }
 
-    /// The items its pages have room for.
     pub(crate) fn room(&self) -> usize {
         let first = self.pages.first().map_or_default(Vec::capacity);
         first + self.pages.len().saturating_sub(1) * Self::PER
@@ -90,19 +88,14 @@ impl<T, const BYTES: usize> IndexMut<usize> for Pages<T, BYTES> {
     }
 }
 
-/// Runs of bytes laid whole, in slabs made once at their size.
-///
-/// docs/spec/storage/lsm.yaml, Slabs, Backlog
 #[derive(Default)]
 pub(crate) struct Slabs {
     made: Vec<Vec<u8>>,
-    /// The bytes the slabs' regions reserve.
     pub(crate) reserved: usize,
     pub(crate) laid: usize,
 }
 
 impl Slabs {
-    /// Ensures the last slab has room for `need` bytes, making one of `size`, or `need` if more.
     pub(crate) fn hold(&mut self, need: usize, size: usize) {
         let spare = self
             .made
@@ -115,9 +108,6 @@ impl Slabs {
         }
     }
 
-    /// Lays `bytes` whole, answering their slab and place in it. A place lies within its slab's
-    /// capacity, never at its end, so it is under `size` where that bounds `bytes`, and zero in a
-    /// larger slab.
     pub(crate) fn lay(&mut self, bytes: &[u8], size: usize) -> (usize, usize) {
         self.hold(bytes.len().max(1), size);
         let slab = self.made.len() - 1;
@@ -132,7 +122,6 @@ impl Slabs {
         &self.made[slab][at..at + len]
     }
 
-    /// The slabs, the last trimmed to what it holds.
     pub(crate) fn finish(&mut self) -> Box<[Vec<u8>]> {
         if let Some(last) = self.made.last_mut() {
             self.reserved -= value::region::reserved(last.capacity());

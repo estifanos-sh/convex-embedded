@@ -310,7 +310,6 @@ impl Keys {
 /// docs/spec/storage/lsm.yaml, Sealed
 struct Keyed<'a> {
     keys: &'a mut Keys,
-    /// What the spare block left, if anything.
     data: &'a mut [u8],
 }
 
@@ -333,7 +332,6 @@ impl BlockCipherEncClosure for Keyed<'_> {
                 backend.encrypt_tail_blocks((&mut stream[..count]).into());
             }
             xor(lanes, Array::slice_as_flattened(&stream[..count]));
-            // The last block made is the spare: the next call takes what this one left of it.
             self.keys.spare = stream[count - 1].into();
             self.keys.used = (lanes.len() - 1) % BLOCK + 1;
         }
@@ -353,7 +351,6 @@ struct Absorb {
 impl Absorb {
     fn take(&mut self, mut bytes: &[u8]) {
         self.total += bytes.len() as u64;
-        // What fills an open block; none when no block is open.
         let take = ((BLOCK - self.held) % BLOCK).min(bytes.len());
         self.open[self.held..self.held + take].copy_from_slice(&bytes[..take]);
         self.held += take;
@@ -362,7 +359,6 @@ impl Absorb {
             self.hash.update(&[Array::from(self.open)]);
             self.held = 0;
         }
-        // A block still open has taken every byte, so `rest` adds to it only when it is empty.
         let (blocks, rest) = Array::slice_as_chunks(bytes);
         self.hash.update(blocks);
         self.open[self.held..self.held + rest.len()].copy_from_slice(rest);

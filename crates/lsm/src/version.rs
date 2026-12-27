@@ -35,7 +35,6 @@ pub(crate) struct Mem {
 pub(crate) struct Sealed {
     memtable: Rc<Memtable>,
     pierced: Notes,
-    /// The writer's sort of it; a clone, which only reads, holds none.
     draft: Option<Box<Draft>>,
 }
 
@@ -49,9 +48,6 @@ impl Clone for Sealed {
     }
 }
 
-/// Walks the segments newest first, each with what `kept` holds for it, to the first `probe` finds
-/// `key` in or whose range deletions cover it.
-///
 /// docs/spec/storage/lsm.yaml, Point
 fn fall<N>(
     segments: &[Rc<Segment>],
@@ -148,8 +144,6 @@ static UNRANGED: Ranged = Ranged::EMPTY;
 pub(crate) struct Walk {
     pub(crate) stepped: u64,
     pub(crate) wasted: u64,
-    /// The first and last deleted keys, in the walk's order.
-    ///
     /// docs/spec/storage/segments.md, Clear
     pub(crate) dead: Option<[Vec<u8>; 2]>,
     /// docs/spec/storage/lsm.yaml, Buried
@@ -314,8 +308,6 @@ impl Mem {
             + self.sorted.as_deref().map_or_default(Sorted::len)
     }
 
-    /// What this mem says of `key`; `None` where it says nothing.
-    ///
     /// docs/spec/storage/lsm.yaml, Point
     fn find(&self, key: &[u8], stamp: u64) -> Result<Option<Kept<'_>>, Error> {
         for memtable in self.memtables() {
@@ -334,7 +326,6 @@ impl Mem {
         Ok(self.ranges.covers(key).then_some(Kept::Deleted))
     }
 
-    /// An entry under a range deletion stamped after it reads as deleted.
     fn standing<'a>(&self, key: &[u8], at: u64, value: Option<&'a [u8]>) -> Kept<'a> {
         value
             .filter(|_| !self.ranges.hides(key, at))
@@ -369,7 +360,6 @@ impl Mem {
             let entries = sorted.entries((lower, upper), descending, walk);
             members.push(copies(Cursor::Sorted(entries, sorted.stamp)));
         }
-        // The range deletions hide only what comes after this mem: its own entries compare stamps.
         members.push(Member::new(Source::Empty, &self.ranges));
     }
 }
@@ -385,7 +375,6 @@ pub(crate) struct Copies<'a> {
     cursor: Cursor<'a>,
     mem: &'a Mem,
     descending: bool,
-    /// Reused each step: the merge drops a member's item before it asks for the next.
     key: Arc<Copied>,
 }
 
@@ -396,10 +385,6 @@ pub(crate) struct Copied {
 }
 
 impl<'a> Cursor<'a> {
-    /// The next entry's value, its key copied into `key`; an entry a range deletion hides moves
-    /// the cursor past the deletion.
-    ///
-    /// docs/spec/storage/lsm.yaml, Scanned, Fragments
     #[expect(
         clippy::option_option,
         reason = "the walk's end and a deletion are both answers a step gives"
@@ -463,7 +448,6 @@ impl<'a> Iterator for Copies<'a> {
     }
 }
 
-/// A segment's point read, given what the batch keeps for it, the key's hash and the visit.
 type Read<'a, N> =
     dyn FnMut(&Segment, N, Option<u64>, &mut dyn FnMut(Option<&[u8]>)) -> Result<bool, Error> + 'a;
 
@@ -486,9 +470,6 @@ impl Version {
         std::iter::once(&self.live).chain(self.frozen.as_ref())
     }
 
-    /// The newest answer for `key` below the transaction: the mems', else the first segment's
-    /// that `read` finds it in. True once a live value was visited.
-    ///
     /// docs/spec/storage/lsm.yaml, Point
     fn point<N>(
         &self,
@@ -597,7 +578,6 @@ impl Version {
         runs.begin();
         lanes.resize_with(lanes.len().max(segments), || Lane::new(segments));
         let mut sources: Vec<Member<'_>> = std::mem::take(members);
-        // Each mem gives at most four: two memtables, its run and its range deletions.
         sources.reserve(1 + 4 * self.mems().count() + segments);
         sources.push(Member::new(
             Source::Overlay(overlay.within(lower, upper, descending)),
@@ -688,14 +668,12 @@ pub struct Scratch {
     members: Vec<Member<'static>>,
     heap: Vec<Headed<'static>>,
     buffers: Buffers,
-    /// The deleted keys the whole walk passed.
     dead: Dead,
     runs: Runs,
     /// docs/spec/storage/lsm.yaml, Scanned
     stop: Vec<u8>,
 }
 
-/// The deleted keys a walk passed: how many, and the first and last in its order.
 #[derive(Default)]
 struct Dead {
     count: u64,
@@ -718,7 +696,6 @@ impl Dead {
 /// docs/spec/storage/lsm.yaml, Buried
 #[derive(Default)]
 struct Runs {
-    /// The deleted keys since the last live one.
     run: Dead,
     start: Start,
     longest: u64,
@@ -741,7 +718,6 @@ impl Runs {
         self.longest = 0;
     }
 
-    /// `near` and `far` are the scan's bounds as the walk meets them.
     fn live(&mut self, key: &[u8], (near, _): (Bound<&[u8]>, Bound<&[u8]>), descending: bool) {
         self.close(near, Bound::Excluded(key), descending);
         self.start = Start::Live;
@@ -751,9 +727,6 @@ impl Runs {
         self.close(near, far, descending);
     }
 
-    /// Ends the run at `ahead` and, where it is the longest yet, holds the half-open range it
-    /// proves dead.
-    ///
     /// docs/spec/storage/lsm.yaml, Buried
     fn close(&mut self, near: Bound<&[u8]>, ahead: Bound<&[u8]>, descending: bool) {
         let dead = std::mem::take(&mut self.run.count);
@@ -786,7 +759,6 @@ impl Runs {
     }
 }
 
-/// Writes `key`, or with `past` the first key after it.
 fn edge(out: &mut Vec<u8>, key: &[u8], past: bool) {
     out.clear();
     out.extend_from_slice(key);

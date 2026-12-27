@@ -167,7 +167,6 @@ fn field(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-/// One fixed-width column of a table or partition: a field of each of its entries.
 fn column<const N: usize>(
     out: &mut Vec<u8>,
     count: usize,
@@ -279,7 +278,6 @@ impl<'a> Cursor<'a> {
         Ok(place.start)
     }
 
-    /// Refuses a unit holding bytes past what was decoded.
     fn end(&self, detail: &str) -> Result<(), Error> {
         if self.at != self.bytes.len() {
             return Err(malformed(detail));

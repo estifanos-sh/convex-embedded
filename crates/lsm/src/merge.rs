@@ -7,7 +7,6 @@ use crate::range::Shadow;
 use crate::segment::Taken;
 use crate::version::Buffers;
 
-/// The pair as a walk meets it, given in ascending order.
 pub(crate) fn walked<T>(descending: bool, (first, second): (T, T)) -> (T, T) {
     if descending {
         (second, first)
@@ -51,8 +50,6 @@ enum Head<'a> {
     Entry(Item<'a>),
 }
 
-/// The next head of the member at `index`, ordered so the heap's greatest is the walk's next.
-///
 /// docs/spec/storage/lsm.yaml, Merged
 pub(crate) struct Headed<'a> {
     head: Head<'a>,
@@ -127,8 +124,6 @@ impl<'a> Merge<'a> {
         self.hidden
     }
 
-    /// The members and the heap's heads, to lend their allocations to the next walk.
-    ///
     /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) fn into_parts(self) -> (Vec<Member<'a>>, Vec<Headed<'a>>) {
         (self.members, self.heap.into_vec())
@@ -172,8 +167,6 @@ impl<'a> Merge<'a> {
         }
     }
 
-    /// The first member whose ranges hide `winner`'s entry at `key`.
-    ///
     /// docs/spec/storage/lsm.yaml, Merged
     fn covering(&mut self, key: &[u8], winner: usize) -> Option<usize> {
         if !self.swept {
@@ -182,7 +175,6 @@ impl<'a> Merge<'a> {
                 self.shade(index, key);
             }
         }
-        // Ascending, an edge at the key is crossed; descending, only one above it is.
         while let Some(&(edge, index)) = self.nearest()
             && (key < edge) == self.descending
         {
@@ -210,9 +202,6 @@ impl<'a> Merge<'a> {
         Ok(true)
     }
 
-    /// Lets the segment whose entry was just taken hand over its next ones in place; true once
-    /// `take` broke.
-    ///
     /// docs/spec/storage/lsm.yaml, Scanned
     fn serve(&mut self, stop: &mut Vec<u8>, take: &mut Taken<'_>) -> Result<bool, Error> {
         let Heads::Read {

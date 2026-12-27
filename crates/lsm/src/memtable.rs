@@ -12,7 +12,6 @@ use crate::staged::{Arena, Id, Links, Steps, Tree, id, slot};
 
 /// docs/spec/storage/segments.md, Memtable
 const CHUNK: usize = 7 * 1024;
-/// A key's address: its slab past these bits, its place in the slab within them.
 const PLACE: u32 = 13;
 const _: () = assert!(CHUNK <= 1 << PLACE);
 /// docs/spec/storage/lsm.yaml, Listed
@@ -24,8 +23,6 @@ pub(crate) type Newest<'a> =
 /// docs/spec/storage/segments.md, Memtable
 type Shelf = OnceCell<Box<[u8]>>;
 
-/// A value's place: its shelf, numbered from one, and its bytes there.
-///
 /// docs/spec/storage/segments.md, Memtable
 #[derive(Clone, Copy)]
 pub(crate) struct Placed {
@@ -67,8 +64,6 @@ pub(crate) fn packed<'a>(values: impl Iterator<Item = &'a [u8]> + Clone) -> Box<
     packed.into_boxed_slice()
 }
 
-/// The shelves, in racks that never move, so a value stays borrowed while later ones are shelved.
-///
 /// docs/spec/storage/segments.md, Memtable
 #[derive(Default)]
 struct Racks {
@@ -82,7 +77,6 @@ const fn place(at: usize) -> (usize, usize) {
     (rack, next - (1 << rack))
 }
 
-/// The slots of the racks made for `taken` shelves.
 const fn made(taken: usize) -> usize {
     (1 << taken.bit_width()) - 1
 }
@@ -103,13 +97,10 @@ impl Racks {
     }
 }
 
-/// A key's version, and the older one before it.
-///
 /// docs/spec/storage/lsm.yaml, Listed
 #[derive(Clone, Copy)]
 pub(crate) struct Spot {
     stamp: u64,
-    /// `None` is a deletion.
     value: Option<Placed>,
     older: Option<NonZeroU32>,
 }
@@ -122,7 +113,6 @@ impl Spot {
 
 /// docs/spec/storage/lsm.yaml, Listed
 struct Node {
-    /// The key's address and length.
     key: (u32, u32),
     links: Links,
     newest: Spot,
@@ -156,11 +146,8 @@ impl Arena for Keys {
 #[derive(Default)]
 struct Index {
     keys: Tree<Keys>,
-    /// The node the last write met.
-    ///
     /// docs/spec/storage/lsm.yaml, Listed
     last: Option<Id>,
-    /// The versions their keys' newer ones replaced.
     older: Pages<Spot, CHUNK>,
     /// docs/spec/storage/lsm.yaml, Listed
     tally: Tally,
@@ -172,8 +159,6 @@ struct Index {
 }
 
 impl Index {
-    /// The newest version of `node`'s key stamped at or before `stamp`.
-    ///
     /// docs/spec/storage/lsm.yaml, Listed
     fn at(&self, node: Id, stamp: u64) -> Option<Spot> {
         let mut spot = self.keys.arena.nodes[slot(node)].newest;
@@ -195,7 +180,6 @@ pub(crate) struct Memtable {
 impl Memtable {
     /// docs/spec/storage/segments.md, Memtable
     pub(crate) fn shelve(&self, values: Box<[u8]>) -> NonZeroU32 {
-        // No rack holds the last shelf number: an empty value reads as empty from it.
         if values.is_empty() {
             return NonZeroU32::MAX;
         }
@@ -261,7 +245,7 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
-    #[expect(clippy::unused_self, reason = "a version is read through its memtable")]
+    #[expect(clippy::unused_self, reason = "docs/spec/storage/lsm.yaml, Listed")]
     pub(crate) const fn stamp(&self, spot: Spot) -> (u64, bool) {
         (spot.stamp, spot.value.is_some())
     }
@@ -281,8 +265,6 @@ impl Memtable {
         self.index.borrow().keys.first()
     }
 
-    /// Visits each key's newest version from `from` on, answering the node a visit broke at.
-    ///
     /// docs/spec/storage/segments.md, Sorted
     pub(crate) fn newest(
         &self,
@@ -372,8 +354,6 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Counted
-    ///
-    /// The keys, their versions and the versions' value bytes.
     pub(crate) fn census(&self) -> [u64; 3] {
         let index = self.index.borrow();
         let keys = index.keys.arena.nodes.len();

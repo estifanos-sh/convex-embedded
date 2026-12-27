@@ -57,7 +57,6 @@ fn typed<T: Unit>(unit: Arc<dyn Unit>) -> Option<Arc<T>> {
 
 type Key = (u64, usize);
 
-/// An end of a list, and the side of an entry that faces it.
 const FRONT: usize = 0;
 const BACK: usize = 1;
 
@@ -65,7 +64,6 @@ struct Entry {
     unit: Arc<dyn Unit>,
     mark: Mark,
     stamp: u64,
-    /// The entries toward the list's front and back.
     near: [Option<Key>; 2],
 }
 
@@ -125,7 +123,6 @@ enum Until {
     Closed,
 }
 
-/// The units a write, or a close, holds until it ends.
 #[derive(Default)]
 struct Used {
     until: Until,
@@ -135,9 +132,7 @@ struct Used {
 /// docs/spec/storage/lsm.yaml, Clock
 struct Clock {
     segments: Numbered<u64, Numbered<usize, Entry>>,
-    /// The cold list's ends, then the warm list's.
     lists: [[Option<Key>; 2]; 2],
-    /// The last stamp taken at each end.
     stamps: [u64; 2],
     bytes: usize,
 }
@@ -162,8 +157,6 @@ impl Clock {
         self.segments.get_mut(&segment)?.get_mut(&block)
     }
 
-    /// The pointer that names what lies past `near` toward `side`: the neighbor's own, or, with no
-    /// neighbor, the list's other end.
     fn pointer(&mut self, list: usize, near: Option<Key>, side: usize) -> &mut Option<Key> {
         match near.and_then(|(segment, block)| self.segments.get_mut(&segment)?.get_mut(&block)) {
             Some(entry) => &mut entry.near[side],
@@ -274,8 +267,6 @@ impl Held {
     }
 
     /// docs/spec/storage/segments.md, Admission
-    ///
-    /// A pass takes a unit a close holds into its step.
     fn passed(&mut self, key: Key) -> Option<Arc<dyn Unit>> {
         let used = self.used.as_mut()?;
         match used.until {
@@ -360,7 +351,6 @@ impl Cache {
         self.looked((segment, FILTER | part), touch)
     }
 
-    /// A partition or filter counts as a hit only where the read touches it.
     fn looked<T: Unit>(&self, key: Key, touch: bool) -> Option<Arc<T>> {
         let unit = typed(self.find(key, touch)?)?;
         self.hits.set(self.hits.get() + u64::from(touch));
@@ -440,7 +430,6 @@ impl Cache {
     fn insert(&self, key: Key, unit: Arc<dyn Unit>, mark: Mark, end: usize) {
         let mut held = self.held();
         let Some(old) = held.clock.entry(key).map(|entry| entry.mark) else {
-            // A unit a write holds is shared, not held twice.
             let unit = held.lent(key).unwrap_or(unit);
             held.clock.add(key, unit, mark, end);
             held.clock.room(self.budget);

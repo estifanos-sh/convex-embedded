@@ -17,7 +17,6 @@ struct Bytes {
 }
 
 impl Bytes {
-    /// Visits each page's piece of the `count` bytes at `at`, with its range among them.
     fn pieces(&mut self, at: usize, count: usize, visit: &mut dyn FnMut(&mut [u8], Range<usize>)) {
         let first = at / PAGE;
         for (page, held) in (first..).zip(&mut self.pages[first..(at + count).div_ceil(PAGE)]) {
@@ -47,7 +46,6 @@ impl Bytes {
 
     /// docs/spec/storage/lsm.yaml, Filed
     fn reach(&mut self, end: usize) {
-        // Past one page this is a whole page, so every page added after the first is whole.
         let size = end.min(PAGE).next_power_of_two();
         if let Some(first) = self.pages.first_mut() {
             first.resize(first.len().max(size), 0);
@@ -60,7 +58,6 @@ impl Bytes {
         self.reach(size);
         self.pages.truncate(size.div_ceil(PAGE));
         let before = self.pages.len().saturating_sub(1) * PAGE;
-        // Bytes past the end stay zero, so a later extension reads zeros.
         if let Some(last) = self.pages.last_mut() {
             last[size - before..].fill(0);
         }

@@ -34,7 +34,6 @@ pub(crate) struct Sorted {
     slack: usize,
 }
 
-/// What entries weigh.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Tally {
     pub(crate) len: u64,
@@ -44,8 +43,6 @@ pub(crate) struct Tally {
 }
 
 impl Tally {
-    /// One entry, its `value` length or `None` for a deletion.
-    ///
     /// docs/spec/storage/segments.md, Weight
     pub(crate) fn of(key: usize, value: Option<usize>) -> Self {
         let own = key as u64 + 9;
@@ -73,7 +70,6 @@ impl Tally {
     }
 }
 
-/// Where a block lies: its slab, and its bytes there.
 #[derive(Clone, Copy)]
 struct Block {
     slab: u32,
@@ -198,7 +194,6 @@ impl Writer {
 pub(crate) struct Draft {
     writer: Writer,
     walk: Walk,
-    /// The sealed memtable's next node.
     node: Option<Id>,
     stamp: u64,
     left: u64,
@@ -259,9 +254,6 @@ impl Draft {
         Ok(Some(done.finish(self.stamp)))
     }
 
-    /// Takes in the older run's entries up to `bound`, the sealed memtable's next key, or all of
-    /// them; `false` once the budget is spent with entries left.
-    ///
     /// docs/spec/storage/segments.md, Sorted
     fn merge(
         &mut self,
@@ -294,7 +286,6 @@ impl Draft {
                     self.pay(budget, cost(&self.walk.key, held.value()));
                     self.walk.at = next;
                 }
-                // The sealed memtable's version replaces it.
                 Ordering::Equal => {
                     self.pay(budget, cost(&self.walk.key, held.value()));
                     self.walk.at = next;
@@ -340,8 +331,6 @@ impl Sorted {
         laid.get(start as usize..end as usize).unwrap_or_default()
     }
 
-    /// The restarts whose key is at or before `key`.
-    ///
     /// docs/spec/storage/lsm.yaml, Slabs
     fn below(&self, key: &[u8]) -> usize {
         let restarts = &*self.restarts;
@@ -355,7 +344,6 @@ impl Sorted {
         below
     }
 
-    /// The restart run numbered `number`: its block, and where it starts and stops there.
     fn run(&self, number: usize) -> Option<(usize, View<'_>, (usize, usize))> {
         let restart = self.restarts.get(number)?;
         let view = self.view(restart.block as usize);
@@ -472,8 +460,6 @@ struct Walk {
 }
 
 impl Walk {
-    /// The entry at the walk's place, its key in `self.key`, and the place after it.
-    ///
     /// docs/spec/storage/lsm.yaml, Slabs
     #[inline]
     fn read<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<(Kept<'a>, usize)>, Error> {
@@ -514,7 +500,6 @@ impl<'a> Kept<'a> {
         }
     }
 
-    /// The entry whose value lies at `value` in the block's entries.
     fn of(view: View<'a>, value: Option<Range<usize>>) -> Result<Self, Error> {
         let value = value
             .map(|value| view.entries().get(value).ok_or_else(overrun))
@@ -550,14 +535,12 @@ pub(crate) struct Buffers {
 enum Pass {
     Fresh,
     Forth,
-    /// The restart runs not yet read.
     Back(usize),
     Ended,
 }
 
 pub(crate) struct Entries<'a> {
     sorted: &'a Sorted,
-    /// The bound the walk starts at, which a seek moves, and the one it ends at.
     from: Bound<&'a [u8]>,
     to: Bound<&'a [u8]>,
     descending: bool,
@@ -653,7 +636,6 @@ impl<'a> Entries<'a> {
         }
     }
 
-    /// Reads the restart run numbered `number`, to hand out last first.
     fn gather(&mut self, number: usize) -> Result<(), Error> {
         let Some((block, view, (mut at, stop))) = self.sorted.run(number) else {
             return Ok(());

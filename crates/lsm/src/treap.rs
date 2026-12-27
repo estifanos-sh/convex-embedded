@@ -13,7 +13,6 @@ pub(crate) struct Node<T> {
     right: Link<T>,
 }
 
-/// The next priority of the sequence `seed` walks.
 pub(crate) fn drawn(seed: &mut u64) -> u64 {
     *seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut drawn = *seed;
@@ -51,8 +50,6 @@ impl<T> Treap<T> {
         })
     }
 
-    /// The last node whose key `before` holds for and the first whose key it does not; `before`
-    /// holds for a prefix of the keys.
     pub(crate) fn around(
         &self,
         before: impl Fn(&[u8]) -> bool,
@@ -72,8 +69,6 @@ impl<T> Treap<T> {
     }
 }
 
-/// Whether `test` holds for a node whose key is in `lower..upper`, or for one passed on the way
-/// there.
 pub(crate) fn any<T>(
     node: Option<&Node<T>>,
     lower: &[u8],

@@ -101,7 +101,6 @@ pub(crate) struct Builder {
     unsynced: u64,
     /// docs/spec/storage/lsm.yaml, Built
     last_block: Vec<u8>,
-    /// The number of a block closed since [`Builder::closed`] last answered one.
     fresh: Option<usize>,
     /// docs/spec/storage/lsm.yaml, Built
     packed: Vec<u8>,
@@ -335,7 +334,6 @@ impl Builder {
         }
     }
 
-    /// Seals `unit` into the write, answering where it lies and its sealed size.
     fn seal_unit(&mut self, kind: Kind, position: u64) -> Result<(u64, usize), Error> {
         self.fit(self.unit.len() + TAG)?;
         let at = self.at + self.out.len() as u64;
@@ -359,7 +357,6 @@ impl Builder {
         self.lay(WRITE)
     }
 
-    /// Writes at most `most` bytes of what the write holds, answering whether it held any.
     fn lay(&mut self, most: usize) -> Result<bool, Error> {
         let take = self.out.len().min(most);
         if take == 0 {
@@ -518,7 +515,6 @@ fn past_read() -> Error {
     Error::corrupt("segment", "a block past its read")
 }
 
-/// An entry's shared prefix length, key suffix and value.
 type Parsed<'a> = (usize, &'a [u8], Option<&'a [u8]>);
 
 /// docs/spec/storage/lsm.yaml, Format
@@ -644,7 +640,6 @@ impl Block {
         std::mem::size_of::<Self>() + self.bytes.capacity()
     }
 
-    /// The work of the entries from `lower` to before `upper` (docs/spec/storage/segments.md, Weight).
     fn within(&self, lower: &[u8], upper: &[u8]) -> Result<u64, Error> {
         let view = self.view();
         let at = view.run(lower)?.map_or_default(|run| view.restart(run));
@@ -663,23 +658,17 @@ impl Block {
     }
 }
 
-/// Where [`View::scan`] left off.
 struct Scanned {
     at: usize,
     parsed: usize,
-    /// Whether a key lay below the lower bound.
     short: bool,
     halt: Halt,
 }
 
 enum Halt {
-    /// The entries it was given ran out.
     Drained,
-    /// A key reached the stop; its entry is left to parse.
     Stopped,
-    /// A key passed the upper bound.
     Past,
-    /// The taker broke.
     Broke,
 }
 
@@ -753,9 +742,6 @@ impl<'a> View<'a> {
         Ok(entry.suffix)
     }
 
-    /// Parses the entries of `run`, each key rebuilt in `key`, which holds the key before the
-    /// first of them, and gives `take` those within the bounds until a key reaches `stop`
-    /// (docs/spec/storage/lsm.yaml, Scanned).
     fn scan(
         self,
         run: Range<usize>,
@@ -773,7 +759,6 @@ impl<'a> View<'a> {
         while scanned.at < run.end {
             let (entry, next) = self.entry(scanned.at)?;
             rebuild(key, &entry)?;
-            // Parsing this entry again over its own key rebuilds the same key.
             if stop.is_some_and(|stop| key.as_slice() >= stop) {
                 scanned.halt = Halt::Stopped;
                 break;
@@ -948,13 +933,9 @@ pub(crate) type Taken<'v> = dyn FnMut(&[u8], Option<&[u8]>) -> ControlFlow<()> +
 
 /// docs/spec/storage/lsm.yaml, Scanned
 enum Place<'a> {
-    /// Its blocks are not yet bounded by the scan's keys.
     Unread(Option<&'a [u8]>),
-    /// No block is held: the next is entered at this key.
     Between(Option<&'a [u8]>),
-    /// The held block's entries from this one on, ascending.
     Ahead(Arc<Block>, usize),
-    /// The held block's restart runs from this one down, descending.
     Below(Arc<Block>, usize),
     Over,
     /// docs/spec/storage/reads.md
@@ -970,12 +951,10 @@ pub(crate) struct Entries<'a> {
     key: &'a mut Vec<u8>,
     current: Option<Arc<Keyed>>,
     spare: &'a mut Option<Arc<Keyed>>,
-    /// The entries of `current` not yet taken.
     unread: Range<usize>,
     take: usize,
 }
 
-/// The next of `unread` from the end a walk takes.
 fn step(unread: &mut Range<usize>, descending: bool) -> Option<usize> {
     if descending {
         unread.next_back()
@@ -1001,7 +980,6 @@ impl<'a> Entries<'a> {
         };
         let blocks = &mut self.blocks;
         let floor = blocks.left.start;
-        // The far bound first, so the partition of the near one is left held.
         let (low, end) = if blocks.descending {
             let low = blocks.first_at(self.lower, floor)?;
             (low, blocks.end_at(self.upper)?)
@@ -1039,8 +1017,6 @@ impl<'a> Entries<'a> {
         Ok(())
     }
 
-    /// Whether a block is held, entering the next where none is (docs/spec/storage/lsm.yaml,
-    /// Scanned).
     fn ready(&mut self) -> Result<bool, Error> {
         self.bound()?;
         while let Place::Between(seek) = self.place {
@@ -1147,8 +1123,6 @@ impl<'a> Entries<'a> {
         Ok(false)
     }
 
-    /// Passes the entries of the current run short of `key`, answering whether it holds one the
-    /// scan has yet to take (docs/spec/storage/lsm.yaml, Scanned).
     fn within(&mut self, key: &[u8]) -> bool {
         let Some(current) = &self.current else {
             return false;
@@ -1207,7 +1181,6 @@ impl<'a> Entries<'a> {
     fn narrow(&mut self, key: &'a [u8]) -> Result<(), Error> {
         self.bound()?;
         let blocks = &mut self.blocks;
-        // A block still held is fetched again, `key` perhaps in it.
         let resumed = match self.place {
             Place::Ahead(..) | Place::Below(..) => blocks.last..blocks.last + 1,
             Place::Unread(_) | Place::Between(_) | Place::Over | Place::Failed(_) => {
@@ -1276,8 +1249,6 @@ impl<'a> Iterator for Entries<'a> {
     }
 }
 
-/// The blocks a batch's lookups read ahead, the first left the one its last key was in
-/// (docs/spec/storage/lsm.yaml, Point).
 struct Run {
     first: usize,
     blocks: std::vec::IntoIter<Arc<Block>>,
@@ -1306,8 +1277,6 @@ fn beyond() -> Error {
     Error::corrupt("segment", "a block its partitions do not index")
 }
 
-/// A partition or its filter, each cached, held or read alike
-/// (docs/spec/storage/segments.md, Admission).
 trait Paged: Sized {
     const REACH: fn(&Probe, u64, usize);
     const CACHED: fn(&Cache, u64, usize, bool) -> Option<Arc<Self>>;
@@ -1315,7 +1284,6 @@ trait Paged: Sized {
     const WRITE: fn(&Cache, u64, usize, &Arc<Self>);
     const KEEP: fn(&Cache, u64, usize, &Arc<Self>);
 
-    /// Whether this is `segment`'s unit of partition `part`.
     fn of(&self, segment: &Segment, part: usize) -> bool;
 
     fn load(segment: &Segment, part: usize) -> Result<Self, Error>;
@@ -1364,8 +1332,6 @@ impl Paged for Filter {
     }
 }
 
-/// How many of `next`, taken in order, one read starting at block `from` takes: up to the one
-/// that would carry it past `most` bytes or that is `held`.
 fn reaching(
     part: &Part,
     from: usize,
@@ -1493,7 +1459,6 @@ impl Segment {
         Ok(unit)
     }
 
-    /// The unit of partition `part`, the one `slot` kept or else read into it.
     fn kept<'h, U: Paged>(
         &self,
         part: usize,
@@ -1741,8 +1706,6 @@ impl Segment {
         self.block(number, place, admit)?.view().find(key, visit)
     }
 
-    /// Drops the blocks of `run` that `key` is past, answering whether the next covers it
-    /// (docs/spec/storage/lsm.yaml, Point).
     fn reach(
         &self,
         run: &mut Run,
@@ -1801,8 +1764,6 @@ impl Segment {
         }
     }
 
-    /// The run a batch reads from block `number`, which covers its key
-    /// (docs/spec/storage/lsm.yaml, Point).
     fn ahead(
         &self,
         number: usize,
@@ -1862,7 +1823,6 @@ impl Segment {
         self.admit(number, &bytes, admit, 0)
     }
 
-    /// Reads `span`, which holds `blocks`, into `buffer`.
     fn load(
         &self,
         blocks: Range<usize>,
@@ -1877,8 +1837,6 @@ impl Segment {
     }
 
     /// docs/spec/storage/segments.md, Admission
-    ///
-    /// The block as the cache or the admission's units hold it.
     fn cached(&self, number: usize, admit: Admit) -> Option<Arc<Block>> {
         if let Some(block) = self.cache.read(self.id, number, admit == Admit::Cache) {
             self.cache.hit(self.id, number, admit, &block);
@@ -1888,9 +1846,6 @@ impl Segment {
     }
 
     /// docs/spec/storage/segments.md, Admission
-    ///
-    /// Unpacks a block read from the file and gives it to what `admit` keeps, `scanned` blocks
-    /// into its scan.
     fn admit(
         &self,
         number: usize,
@@ -1953,11 +1908,9 @@ impl Segment {
     }
 }
 
-/// A block of a reader's buffer.
 struct Buffered {
     at: u64,
     size: u32,
-    /// Its bytes are not yet opened in place.
     sealed: bool,
 }
 
@@ -1967,7 +1920,6 @@ struct Reader {
     window: usize,
     most: usize,
     buffer: Vec<u8>,
-    /// The number of the first of `buffered`.
     first: usize,
     /// docs/spec/storage/lsm.yaml, Scanned
     buffered: Vec<Buffered>,
@@ -2038,7 +1990,6 @@ struct Blocks<'a> {
 }
 
 impl Blocks<'_> {
-    /// The first block a scan bounded below by `lower` reads, none before `floor`.
     fn first_at(&mut self, lower: Bound<&[u8]>, floor: usize) -> Result<usize, Error> {
         Ok(match lower {
             Bound::Included(key) | Bound::Excluded(key) => self
@@ -2050,7 +2001,6 @@ impl Blocks<'_> {
         })
     }
 
-    /// Past the last block a scan bounded above by `upper` reads.
     fn end_at(&mut self, upper: Bound<&[u8]>) -> Result<usize, Error> {
         let (key, inclusive) = match upper {
             Bound::Included(key) => (key, true),
@@ -2102,8 +2052,6 @@ impl Blocks<'_> {
         Ok(block)
     }
 
-    /// Reads into the buffer the blocks one read from `number` takes
-    /// (docs/spec/storage/lsm.yaml, Scanned).
     fn buffer(&mut self, number: usize) -> Result<(), Error> {
         let segment = self.segment;
         let reader = &mut *self.reader;

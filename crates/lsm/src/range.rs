@@ -26,8 +26,6 @@ impl Ranges {
             return;
         }
         let (mut start, mut end) = (lower, upper);
-        // The held ranges neither overlap nor abut, so those `start..end` touches are the run of
-        // them that ends at the last one starting by `end`.
         while let Some(held) = self
             .below(&end)
             .filter(|&(_, held_end)| held_end >= &*start)
@@ -89,14 +87,10 @@ impl Ranges {
 
 /// docs/spec/storage/lsm.yaml, Merged
 pub(crate) trait Shadow {
-    /// The range starting last at or before `key`.
     fn below(&self, key: &[u8]) -> Option<(&[u8], &[u8])>;
 
-    /// The lower bound of the first range starting after `key`.
     fn above(&self, key: &[u8]) -> Option<&[u8]>;
 
-    /// Whether a range holds `key`, and the next boundary past it in the walk's direction.
-    ///
     /// docs/spec/storage/lsm.yaml, Merged
     fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>) {
         let below = self.below(key);

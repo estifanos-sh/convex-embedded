@@ -7,14 +7,13 @@ use crate::segment::Segment;
 use crate::version::Mem;
 use std::rc::Rc;
 
-use super::state::{Job, Life, Naming, Purpose, Target, Unnamed};
-use super::{Clear, Engine, Folding, Frozen, Hide, Journaled, Options, Progress, Running};
+use super::state::{Claim, Job, Life, Purpose, Target, Unnamed};
+use super::{Clear, Engine, Fold, Frozen, Hide, Journaled, Opened, Options, Progress};
 
 impl Engine {
     /// docs/spec/storage/lsm.yaml, Journaled; docs/spec/storage/durability.md, Fence
     pub fn flush(&self, ordered: bool) -> Result<(), Error> {
         let mut life = self.life.borrow_mut();
-        // A closed engine holds no log, and its close synced what it took.
         let Some((_, running)) = life.running()? else {
             return Ok(());
         };
@@ -24,13 +23,10 @@ impl Engine {
         running.log.sync().inspect_err(|_| self.end(&mut life))
     }
 
-    /// Rotates the log: the live memtable freezes, and the manifest naming the next log names
-    /// `segments`, `file` among them.
-    ///
     /// docs/spec/storage/segments.md, Fold; docs/spec/storage/lsm.yaml, Journaled
     pub(super) fn freeze(
         &self,
-        running: &mut Running,
+        running: &mut Opened,
         segments: Vec<u64>,
         file: &mut Unnamed,
     ) -> Result<(), Error> {
@@ -53,7 +49,7 @@ impl Engine {
         log.retire(&running.files.manifest);
         running.live = Mem::default();
         running.hide = Hide::Unasked;
-        running.fold = Folding::Frozen(Frozen {
+        running.fold = Fold::Frozen(Frozen {
             mem,
             generation,
             log: Journaled::Rotated(std::mem::replace(&mut running.log, log)),
@@ -62,27 +58,27 @@ impl Engine {
     }
 
     /// docs/spec/storage/maintenance.md, Called
-    pub(crate) fn idles(phase: Phase, running: &Running) -> bool {
+    pub(crate) fn idles(phase: Phase, running: &Opened) -> bool {
         phase == Phase::Open
-            && matches!(running.fold, Folding::Rest)
+            && matches!(running.fold, Fold::Rest)
             && !running.live.is_empty()
             && !running.log.draining()
     }
 
     /// docs/spec/storage/maintenance.md, Called
-    pub(crate) fn idled(&self, phase: Phase, running: &mut Running) -> Result<bool, Error> {
+    pub(crate) fn idled(&self, phase: Phase, running: &mut Opened) -> Result<bool, Error> {
         if !Self::idles(phase, running) {
             return Ok(false);
         }
         let segments = running.files.manifest.segments.clone();
-        self.freeze(running, segments, &mut Unnamed(Naming::Kept))?;
+        self.freeze(running, segments, &mut Unnamed(Claim::Kept))?;
         self.publish(running);
         self.idled.set(self.idled.get() + 1);
         Ok(true)
     }
 
     /// docs/spec/storage/maintenance.md, Called
-    pub(super) fn folds(&self, phase: Phase, running: &Running) -> bool {
+    pub(super) fn folds(&self, phase: Phase, running: &Opened) -> bool {
         if phase == Phase::Open {
             Self::backlog(running) > self.options.backlog
         } else {
@@ -94,24 +90,24 @@ impl Engine {
     pub(super) fn fold_step(
         &self,
         phase: Phase,
-        running: &mut Running,
+        running: &mut Opened,
         budget: usize,
     ) -> Result<(usize, Progress), Error> {
         let clearing = self.clear_begin(phase, running);
-        if matches!(running.fold, Folding::Rest) && (self.folds(phase, running) || clearing) {
+        if matches!(running.fold, Fold::Rest) && (self.folds(phase, running) || clearing) {
             if phase == Phase::Open {
                 // docs/spec/storage/maintenance.md, Fenced
                 if !running.log.draining() {
                     // docs/spec/storage/maintenance.md, Bounded
                     let segments = running.files.manifest.segments.clone();
-                    self.freeze(running, segments, &mut Unnamed(Naming::Kept))?;
+                    self.freeze(running, segments, &mut Unnamed(Claim::Kept))?;
                     self.publish(running);
                 }
                 return Ok((0, Progress::Unfolded));
             }
             let mut mem = std::mem::take(&mut running.live);
             mem.hold();
-            running.fold = Folding::Frozen(Frozen {
+            running.fold = Fold::Frozen(Frozen {
                 mem,
                 generation: running.files.manifest.generation,
                 log: Journaled::Live,
@@ -121,9 +117,9 @@ impl Engine {
         let unwritten = running.fold.unwrite();
         let mut job = match (unwritten, &running.fold) {
             (Some(job), _) => job,
-            (None, Folding::Rest) => return Ok((0, Progress::Done)),
+            (None, Fold::Rest) => return Ok((0, Progress::Done)),
             (None, _) if self.held(phase, running) => return Ok((0, Progress::Held)),
-            (None, Folding::Frozen(frozen) | Folding::Writing(frozen, _)) => {
+            (None, Fold::Frozen(frozen) | Fold::Planned(frozen, _)) => {
                 let own = frozen.mem.work();
                 let mem = frozen.mem.clone();
                 let writes = Self::levels(running) as u64 + 1;
@@ -166,13 +162,13 @@ impl Engine {
     fn fold_publish(
         &self,
         phase: Phase,
-        running: &mut Running,
+        running: &mut Opened,
         (segment, file): (Segment, &mut Unnamed),
         taken: usize,
     ) -> Result<(), Error> {
         let live = matches!(
             running.fold,
-            Folding::Frozen(Frozen {
+            Fold::Frozen(Frozen {
                 log: Journaled::Live,
                 ..
             })
@@ -199,7 +195,7 @@ impl Engine {
             };
             self.name_file(&mut running.files, next, file)?;
             running.log.retire(&running.files.manifest);
-            running.fold = Folding::Rest;
+            running.fold = Fold::Rest;
         }
         Self::splice(&mut running.files, 0..taken, segment);
         self.publish(running);
@@ -235,7 +231,7 @@ impl Engine {
         end
     }
 
-    pub(super) fn called(phase: Phase, running: &Running) -> Option<usize> {
+    pub(super) fn called(phase: Phase, running: &Opened) -> Option<usize> {
         let free = Self::free(running);
         let segments = &running.files.segments;
         match &running.clear {

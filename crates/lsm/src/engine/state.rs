@@ -1,7 +1,4 @@
 //! docs/spec/storage/lsm.yaml, Engine
-//!
-//! The engine's state. Each public call is one input and one transition of [`Life`]; what a
-//! transition leaves to do is its return value ([`Pay`]) or a value's drop ([`Unnamed`]).
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -16,14 +13,13 @@ use crate::segment::{Builder, Lane, Segment};
 use crate::version::{Mem, Version};
 use crate::{Error, Io};
 
+/// docs/spec/storage/lifecycle.yaml, Maintained
 pub(crate) enum Life {
-    Open(Box<Running>),
-    /// Closing: commits are refused and steps fold what is held, up to `target`.
+    Open(Box<Opened>),
     Fenced {
         target: (u64, u64),
-        running: Box<Running>,
+        running: Box<Opened>,
     },
-    /// What its close reached: the manifest's generation and the log's next sequence.
     Closed {
         target: (u64, u64),
     },
@@ -31,8 +27,7 @@ pub(crate) enum Life {
 }
 
 impl Life {
-    /// The running engine and how its close stands: `None` once closed.
-    pub(crate) fn running(&mut self) -> Result<Option<(Phase, &mut Running)>, Error> {
+    pub(crate) fn running(&mut self) -> Result<Option<(Phase, &mut Opened)>, Error> {
         match self {
             Self::Open(running) => Ok(Some((Phase::Open, running))),
             Self::Fenced { target, running } => {
@@ -52,22 +47,19 @@ impl Life {
     }
 }
 
-/// What reads see: [`Life`] as its last transition published it.
 pub(crate) enum Published {
     Reads(Rc<Version>),
     Closed,
     Ended,
 }
 
-pub(crate) struct Running {
+pub(crate) struct Opened {
     pub(crate) live: Mem,
     pub(crate) log: Log,
-    pub(crate) fold: Folding,
-    /// The merges under way, the newest run first.
+    pub(crate) fold: Fold,
     pub(crate) merges: Vec<Job>,
     pub(crate) clear: Clear,
     pub(crate) files: Files,
-    /// The ranges scans found mostly dead, and the most entries one scan wasted on them.
     pub(crate) marked: Ranges,
     pub(crate) wasted: u64,
     pub(crate) stamp: u64,
@@ -77,7 +69,7 @@ pub(crate) struct Running {
     pub(crate) hide: Hide,
 }
 
-impl Running {
+impl Opened {
     /// docs/spec/storage/lsm.yaml, Versioned
     pub(crate) fn version(&self, filtered: fn(&[u8]) -> bool) -> Version {
         Version {
@@ -91,7 +83,6 @@ impl Running {
     }
 }
 
-/// The files the manifest names, and those a reader still holds.
 pub(crate) struct Files {
     pub(crate) slots: Slots,
     pub(crate) manifest: Manifest,
@@ -100,18 +91,17 @@ pub(crate) struct Files {
     pub(crate) next: u64,
 }
 
-pub(crate) enum Folding {
+pub(crate) enum Fold {
     Rest,
-    /// A memtable no commit writes, its segment not begun.
     Frozen(Frozen),
-    Writing(Frozen, Box<Job>),
+    Planned(Frozen, Box<Job>),
 }
 
-impl Folding {
+impl Fold {
     pub(crate) fn frozen(&self) -> Option<&Frozen> {
         match self {
             Self::Rest => None,
-            Self::Frozen(frozen) | Self::Writing(frozen, _) => Some(frozen),
+            Self::Frozen(frozen) | Self::Planned(frozen, _) => Some(frozen),
         }
     }
 
@@ -119,25 +109,23 @@ impl Folding {
         self.frozen().map(|frozen| frozen.generation)
     }
 
-    /// The newest segments its job takes in.
     pub(crate) fn taken(&self) -> usize {
         match self {
-            Self::Writing(_, job) => job.members.len(),
+            Self::Planned(_, job) => job.members.len(),
             Self::Rest | Self::Frozen(_) => 0,
         }
     }
 
     pub(crate) fn write(&mut self, job: Box<Job>) {
         *self = match std::mem::replace(self, Self::Rest) {
-            Self::Frozen(frozen) | Self::Writing(frozen, _) => Self::Writing(frozen, job),
+            Self::Frozen(frozen) | Self::Planned(frozen, _) => Self::Planned(frozen, job),
             Self::Rest => Self::Rest,
         };
     }
 
-    /// Takes the job, leaving its memtable frozen.
     pub(crate) fn unwrite(&mut self) -> Option<Box<Job>> {
         match std::mem::replace(self, Self::Rest) {
-            Self::Writing(frozen, job) => {
+            Self::Planned(frozen, job) => {
                 *self = Self::Frozen(frozen);
                 Some(job)
             }
@@ -155,16 +143,12 @@ pub(crate) struct Frozen {
     pub(crate) log: Journaled,
 }
 
-/// Where the frozen batches stay journaled until their segment is published.
 pub(crate) enum Journaled {
-    /// The log a rotation retired.
     Rotated(Log),
-    /// The live log: a close freezes without rotating it.
     Live,
 }
 
 impl Journaled {
-    /// The retired log's bytes, none where the frozen batches are the live log's.
     pub(crate) fn size(&self) -> u64 {
         match self {
             Self::Rotated(log) => log.size(),
@@ -173,20 +157,16 @@ impl Journaled {
     }
 }
 
-/// One segment being written from a memtable and segments, a slice a step.
 pub(crate) struct Job {
     pub(crate) purpose: Purpose,
     pub(crate) members: Vec<Rc<Segment>>,
     pub(crate) readers: Vec<Lane>,
-    /// The range deletions read that may hide something in an older segment; none where nothing
-    /// is older than the run.
     pub(crate) ranges: Ranges,
     pub(crate) builder: Builder,
     pub(crate) file: Unnamed,
     pub(crate) resume: Resume,
     pub(crate) total: u64,
     pub(crate) read: u64,
-    /// The cached bytes left to hand each hot block's successors.
     pub(crate) carried: Carried,
 }
 
@@ -201,43 +181,33 @@ impl Job {
 }
 
 pub(crate) enum Purpose {
-    /// The frozen memtable with the newest members.
     Fold(Mem),
-    /// A run of segments.
     Merge,
-    /// The spans alone, of every segment, written newer than all of them.
     Spans(Ranges),
 }
 
 pub(crate) enum Resume {
     Start,
     After(Vec<u8>),
-    /// Every entry is written and only the seal is left, over these range deletions.
     Drained(Ranges),
 }
 
-/// A segment file a job writes: dropped while unnamed, it is retired and its blocks forgotten.
-pub(crate) struct Unnamed(pub(crate) Naming);
+pub(crate) struct Unnamed(pub(crate) Claim);
 
-pub(crate) enum Naming {
+pub(crate) enum Claim {
     Written {
         io: Arc<dyn Io>,
         cache: Rc<Cache>,
         file: String,
         id: u64,
     },
-    /// A manifest names it, or whether one does is unknown: the next open's collection decides.
     Kept,
 }
 
 impl Drop for Unnamed {
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a file left behind is one no manifest names, which the next open's collection \
-            deletes"
-    )]
+    #[expect(clippy::unused_result_ok, reason = "docs/spec/storage/lsm.yaml, Filed")]
     fn drop(&mut self) {
-        if let Naming::Written {
+        if let Claim::Written {
             io,
             cache,
             file,
@@ -253,40 +223,66 @@ impl Drop for Unnamed {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Clear {
     Idle,
-    /// Waits for the memtable it must read beneath to freeze.
     Frozen(Target),
-    /// Waits for its turn beside the merges.
     Called(Target),
-    /// The job writing segment `.0` clears it.
-    Merging(u64, Target),
+    Merged(u64, Target),
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Target {
     Whole,
-    /// The spans and the work they hold.
     Spans(Ranges, u64),
 }
 
-/// docs/spec/storage/lifecycle.yaml, Asked: each half moves alone.
-#[derive(Clone, Copy)]
-pub(crate) struct Asked {
-    pub(crate) step: Handed,
-    pub(crate) wrote: Wrote,
-}
-
+/// docs/spec/storage/lifecycle.yaml, Asked
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Handed {
+pub(crate) enum Asked {
     Rest,
-    /// A step is handed to the host.
     Handed,
+    Failed,
+    HandedFailed,
 }
 
-/// How the last maintenance write ended: while one failed, a commit no longer pays.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Wrote {
-    Landed,
-    Failed,
+impl Asked {
+    pub(crate) const fn handed(self) -> bool {
+        matches!(self, Self::Handed | Self::HandedFailed)
+    }
+
+    pub(crate) const fn failed(self) -> bool {
+        matches!(self, Self::Failed | Self::HandedFailed)
+    }
+
+    pub(crate) const fn hand(self) -> Self {
+        if self.failed() {
+            Self::HandedFailed
+        } else {
+            Self::Handed
+        }
+    }
+
+    pub(crate) const fn fail(self) -> Self {
+        if self.handed() {
+            Self::HandedFailed
+        } else {
+            Self::Failed
+        }
+    }
+
+    pub(crate) const fn stepped(self) -> Self {
+        if self.failed() {
+            Self::Failed
+        } else {
+            Self::Rest
+        }
+    }
+
+    pub(crate) const fn wrote(self) -> Self {
+        if self.handed() {
+            Self::Handed
+        } else {
+            Self::Rest
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -295,10 +291,8 @@ pub(crate) enum Hide {
     Asked,
 }
 
-/// What a commit that passed its backlog pays before it returns.
 #[derive(Clone, Copy)]
 pub(crate) enum Pay {
     Share(usize),
-    /// The frozen memtable whole, its room spent.
     Whole(usize),
 }

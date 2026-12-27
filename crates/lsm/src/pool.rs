@@ -62,7 +62,6 @@ impl PoolIo {
         let Some((name, _)) = header.get(4..).and_then(|rest| take(rest).ok()) else {
             return Ok(None);
         };
-        // A whole header is its name's own: the magic, the length and the checksum over both.
         if !header.starts_with(&Self::header(name)) {
             return Ok(None);
         }

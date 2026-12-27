@@ -25,7 +25,6 @@ impl Ranged {
             return;
         }
         let (lower, upper): (Arc<[u8]>, Arc<[u8]>) = (lower.into(), upper.into());
-        // The fragments are disjoint, so only one reaches across each bound.
         let head = self
             .reaching(&lower)
             .map(|node| (Arc::clone(&node.key), node.value.stamp));
@@ -45,7 +44,6 @@ impl Ranged {
         self.0.node(lower, Span { upper, stamp })
     }
 
-    /// The fragment starting before `key` that ends past it.
     fn reaching(&self, key: &[u8]) -> Option<&Node> {
         let (below, _) = self.0.around(|held| held < key);
         below.filter(|node| *key < *node.value.upper)
@@ -69,8 +67,6 @@ impl Ranged {
             .is_some_and(|node| node.value.stamp < stamp)
     }
 
-    /// The bounds of the fragment that hides an entry of `key` stamped `stamp`.
-    ///
     /// docs/spec/storage/lsm.yaml, Fragments
     pub(crate) fn hiding(&self, key: &[u8], stamp: u64) -> Option<(&[u8], &[u8])> {
         self.holding(key)

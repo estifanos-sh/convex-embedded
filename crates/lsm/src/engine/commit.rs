@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use super::state::{Life, Pay};
 use super::{
-    Admit, Batch, Clear, Engine, Folding, Handed, PACE, Progress, REPLAYED, Running, STEP, Step,
-    Stored, Transaction, Wrote,
+    Admit, Batch, Clear, Engine, Fold, Opened, PACE, Progress, REPLAYED, STEP, Step, Stored,
+    Transaction,
 };
 
 impl Engine {
@@ -76,7 +76,7 @@ impl Engine {
         Ok(())
     }
 
-    fn pay(&self, running: &mut Running, pay: Pay) -> Result<usize, Error> {
+    fn pay(&self, running: &mut Opened, pay: Pay) -> Result<usize, Error> {
         let _wait = Probe::phase("lsm backpressure");
         match pay {
             Pay::Share(budget) => self.run(Phase::Open, running, budget),
@@ -92,14 +92,12 @@ impl Engine {
         }
     }
 
-    /// A failed payment or step: an indeterminate one ends the engine, any other drops what was
-    /// under way.
     fn failed(&self, life: &mut Life, error: &Error) {
         if *error == Error::Indeterminate {
             self.end(life);
         } else if let Ok(Some((_, running))) = life.running() {
             Self::abandon(running);
-            running.asked.wrote = Wrote::Failed;
+            running.asked = running.asked.fail();
             self.sweep(&mut running.files);
         }
     }
@@ -161,14 +159,13 @@ impl Engine {
         Ok(pay)
     }
 
-    /// What a commit of `appended` backlog bytes past `backlog` pays.
-    fn payment(&self, running: &Running, backlog: u64, appended: u64) -> Option<Pay> {
-        if Self::backlog(running) <= self.options.backlog || running.asked.wrote == Wrote::Failed {
+    fn payment(&self, running: &Opened, backlog: u64, appended: u64) -> Option<Pay> {
+        if Self::backlog(running) <= self.options.backlog || running.asked.failed() {
             return None;
         }
         let Some(frozen) = running.fold.frozen() else {
             // docs/spec/storage/maintenance.md, Backpressure
-            return (running.asked.step == Handed::Handed).then_some(Pay::Share(0));
+            return running.asked.handed().then_some(Pay::Share(0));
         };
         // docs/spec/storage/lsm.yaml, Backlog
         let room = (REPLAYED * self.options.backlog)
@@ -196,7 +193,7 @@ impl Engine {
         let Some((phase, running)) = life.running()? else {
             return Ok(Step::default());
         };
-        running.asked.step = Handed::Rest;
+        running.asked = running.asked.stepped();
         let owed = usize::try_from(running.debt).unwrap_or(usize::MAX);
         let budget = budget.max(owed.min(STEP));
         let done = match self.run(phase, running, budget) {
@@ -216,7 +213,7 @@ impl Engine {
         running.debt = running.debt.saturating_sub(done as u64);
         let work = done + sorted;
         if let Phase::Fenced { target } = phase
-            && matches!(running.fold, Folding::Rest)
+            && matches!(running.fold, Fold::Rest)
             && running.live.is_empty()
             && running.merges.is_empty()
         {
@@ -230,7 +227,7 @@ impl Engine {
     }
 
     /// docs/spec/storage/segments.md, Sorted
-    fn sort(&self, phase: Phase, running: &mut Running, budget: usize) -> Result<usize, Error> {
+    fn sort(&self, phase: Phase, running: &mut Opened, budget: usize) -> Result<usize, Error> {
         let left = running.live.drafting();
         if phase != Phase::Open || left == 0 || budget == 0 {
             return Ok(0);
@@ -247,7 +244,7 @@ impl Engine {
     pub(super) fn run(
         &self,
         phase: Phase,
-        running: &mut Running,
+        running: &mut Opened,
         budget: usize,
     ) -> Result<usize, Error> {
         let (done, progress) = self.fold_step(phase, running, budget)?;
@@ -258,8 +255,8 @@ impl Engine {
     }
 
     /// docs/spec/storage/maintenance.md, Owed
-    pub(crate) fn pending(&self, phase: Phase, running: &Running) -> u64 {
-        let called = if matches!(running.fold, Folding::Rest) && self.folds(phase, running) {
+    pub(crate) fn pending(&self, phase: Phase, running: &Opened) -> u64 {
+        let called = if matches!(running.fold, Fold::Rest) && self.folds(phase, running) {
             running.log.size().max(1)
         } else {
             0
@@ -272,7 +269,7 @@ impl Engine {
         called + Self::owed(phase, running) + u64::from(Self::clearing(phase, running)) + drafting
     }
 
-    pub(super) fn stored(running: &Running) -> Stored {
+    pub(super) fn stored(running: &Opened) -> Stored {
         let frozen = running.fold.frozen().map(|frozen| &frozen.mem);
         let mut stored = Stored::default();
         for mem in std::iter::once(&running.live).chain(frozen) {
@@ -293,7 +290,7 @@ impl Engine {
     }
 
     /// docs/spec/storage/lsm.yaml, Backlog
-    pub(crate) fn backlog(running: &Running) -> u64 {
+    pub(crate) fn backlog(running: &Opened) -> u64 {
         running.log.size() + running.live.slack()
     }
 }

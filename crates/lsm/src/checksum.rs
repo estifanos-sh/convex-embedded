@@ -27,8 +27,6 @@ impl Checksum {
     }
 
     /// docs/spec/storage/lsm.yaml, Summed
-    ///
-    /// Sums the whole stripes of `bytes`, answering what is left past them.
     pub(crate) fn update<'a>(&mut self, bytes: &'a [u8]) -> &'a [u8] {
         let (stripes, rest) = bytes.as_chunks::<32>();
         for stripe in stripes {
@@ -114,7 +112,6 @@ impl Accumulator {
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
-        // What the open stripe lacks, nothing where none is open.
         let (top, bytes) = bytes.split_at(((32 - self.held) % 32).min(bytes.len()));
         self.open[self.held..self.held + top.len()].copy_from_slice(top);
         self.held += top.len();

@@ -24,10 +24,8 @@ mod flush;
 mod plan;
 mod state;
 
-use state::{
-    Asked, Clear, Files, Folding, Frozen, Journaled, Life, Naming, Published, Unnamed, Wrote,
-};
-pub(crate) use state::{Handed, Hide, Running};
+use state::{Asked, Claim, Clear, Files, Fold, Frozen, Journaled, Life, Published, Unnamed};
+pub(crate) use state::{Hide, Opened};
 
 /// docs/spec/storage/maintenance.md, Bounded
 pub const STEP: usize = segment::WRITE;
@@ -186,7 +184,7 @@ enum Progress {
 struct Replayed {
     live: Mem,
     log: Log,
-    fold: Folding,
+    fold: Fold,
     stamp: u64,
 }
 
@@ -213,8 +211,6 @@ impl Engine {
         io.has(&format!("{name}.manifest"))
     }
 
-    /// Deletes every segment file of the store but those of `kept`, going on past a file that
-    /// does not delete.
     fn collect(io: &dyn Io, name: &str, kept: &[u64]) -> Result<(), Error> {
         let segments = format!("{name}.segment.");
         let mut collected = Ok(());
@@ -282,7 +278,7 @@ impl Engine {
             .iter()
             .max()
             .map_or(1, |newest| newest + 1);
-        let running = Box::new(Running {
+        let running = Box::new(Opened {
             live,
             log,
             fold,
@@ -300,10 +296,7 @@ impl Engine {
             stamp,
             commits: 0,
             debt: 0,
-            asked: Asked {
-                step: Handed::Rest,
-                wrote: Wrote::Landed,
-            },
+            asked: Asked::Rest,
             hide: Hide::Unasked,
         });
         let current = Published::Reads(Rc::new(running.version(options.filtered)));
@@ -394,13 +387,13 @@ impl Engine {
                 let rotated =
                     Log::journaled(journal, manifest.store, (manifest.first, bytes, durable));
                 log.inherit(&rotated);
-                Folding::Frozen(Frozen {
+                Fold::Frozen(Frozen {
                     mem,
                     generation,
                     log: Journaled::Rotated(rotated),
                 })
             }
-            None => Folding::Rest,
+            None => Fold::Rest,
         };
         Ok(Replayed {
             live,
@@ -421,7 +414,7 @@ impl Engine {
     }
 
     /// docs/spec/storage/lsm.yaml, Versioned
-    fn publish(&self, running: &mut Running) {
+    fn publish(&self, running: &mut Opened) {
         let mut version = running.version(self.options.filtered);
         let mut current = self.current.borrow_mut();
         // docs/spec/storage/lsm.yaml, Versioned
@@ -439,9 +432,8 @@ impl Engine {
         self.sweep(&mut running.files);
     }
 
-    /// The segment file `id`, to be retired unless a manifest comes to name it.
     fn unnamed(&self, id: u64) -> Unnamed {
-        Unnamed(Naming::Written {
+        Unnamed(Claim::Written {
             io: Arc::clone(&self.io),
             cache: Rc::clone(&self.cache),
             file: Segment::name(&self.name, id),
@@ -457,7 +449,6 @@ impl Engine {
             .for_each(|segment| drop(self.unnamed(segment.id)));
     }
 
-    /// Publishes the manifest `next`, which names `file`.
     fn name_file(
         &self,
         files: &mut Files,
@@ -466,14 +457,13 @@ impl Engine {
     ) -> Result<(), Error> {
         let published = files.slots.publish(&next, &self.cipher);
         if matches!(published, Ok(()) | Err(Error::Indeterminate)) {
-            file.0 = Naming::Kept;
+            file.0 = Claim::Kept;
         }
         published?;
         files.manifest = next;
         Ok(())
     }
 
-    /// Puts `segment` in the place of the segments at `replaced`, which retire.
     fn splice(files: &mut Files, replaced: Range<usize>, segment: Segment) {
         let mut segments = files.segments.to_vec();
         files

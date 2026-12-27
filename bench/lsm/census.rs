@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::state::Job;
-use super::{Batch, Engine, Options, Running, STEP, Transaction};
+use super::{Batch, Engine, Opened, Options, STEP, Transaction};
 use crate::log::Journal;
 use crate::{Error, Io};
 
@@ -43,7 +43,7 @@ impl Engine {
     }
 
     /// `read` over the running engine, zeros once closed.
-    fn counting<T: Default>(&self, read: &dyn Fn(&Running) -> T) -> Result<T, Error> {
+    fn counting<T: Default>(&self, read: &dyn Fn(&Opened) -> T) -> Result<T, Error> {
         let mut life = self.life.borrow_mut();
         Ok(life.running()?.map_or_default(|(_, running)| read(running)))
     }
