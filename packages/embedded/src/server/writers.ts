@@ -103,7 +103,6 @@ export class Writers {
     // An ask names refused records, whose signed roots may still name rows by minted ids.
     const lineages = new Lineages(ctx, installation, {
       get: async (table, id) => await writer.stored(table, id),
-      asks: true,
     });
     await lineages.find(
       named.map(({ id }) => id),

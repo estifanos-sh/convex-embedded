@@ -103,7 +103,6 @@ export class Read {
     const { ctx } = this;
     const lineages: Lineages = new Lineages(ctx, installation, {
       get: async (table, id) => await ctx.db.get(table, id),
-      asks: true,
     });
     const scoped = new Rows<true>();
     for (const { table, rowId } of this.request.scoped ?? []) scoped.set(table, rowId, true);

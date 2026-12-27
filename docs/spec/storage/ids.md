@@ -143,10 +143,11 @@ A push's arguments, after-images and read rows are bound to hosted ids at dispat
 
 A push's call names each row of an answered insert by its hosted id (docs/spec/sync/push.yaml,
 Chained), so before the function's argument validator runs, the deployment maps each minted id left
-in the arguments of a record or a forwarded call (docs/spec/sync/push.yaml, Forward) to an id of its
-table naming no row, spelled by a digest of the minted one, so none spelled with a row's own bytes
-reaches that row, and a write built on a refused insert reads it missing, asking the component
-nothing. A page's read (docs/spec/sync/pages.yaml, Transport) maps each one the arguments name to
+in the arguments of a record or a forwarded call (docs/spec/sync/push.yaml, Forward), as an
+application holds one past a store it lost, to the row a replay inserted for it, which it asks the
+component, and each other one to an id of its table naming no row, spelled by a digest of the minted
+one, so none spelled with a row's own bytes reaches that row. A write built on a refused insert so
+reads it missing, no other store open minting its id (docs/spec/fields/ids.yaml, Prefix). A page's read (docs/spec/sync/pages.yaml, Transport) maps each one the arguments name to
 the row a replay inserted for it, and each other one so. Dispatching a record resolves each id it names once, however many of its writes, reads,
 images, checkpoints and held entries name it and whichever of its binding, keys check or mints
 asks, and a held turn resolves each row its placements name once, however many of the row's

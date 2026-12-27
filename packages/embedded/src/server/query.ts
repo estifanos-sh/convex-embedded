@@ -141,7 +141,6 @@ export class QueryRun {
   lineages(ctx: GenericQueryCtx<GenericDataModel>): Lineages {
     return new Lineages(ctx, this.installation, {
       get: async (table, id) => await ctx.db.get(table, id),
-      asks: true,
     });
   }
 

@@ -59,9 +59,6 @@ interface Known {
 /** {@link Inline} */
 interface Rows {
   get(table: string, id: GenericId<string>): Promise<GenericDocument | null>;
-  /** docs/spec/sync/push.yaml, Chained: a read asks the component for a minted id's row, and a
-   * write does not, for its device names each row by its hosted id. */
-  readonly asks?: true;
 }
 
 type Ctx =
@@ -843,10 +840,7 @@ export class Lineages {
         Lineages.#slot(pending, row.table).set(row.lineage, row);
     const asked = [...pending.values()].flatMap((at) => [...at.values()]);
     if (asked.length === 0) return;
-    const found =
-      this.rows.asks === true
-        ? await this.ctx.runQuery(this.installation.component.rows.named, { rows: asked })
-        : [];
+    const found = await this.ctx.runQuery(this.installation.component.rows.named, { rows: asked });
     asked.forEach(({ table, lineage }, at) => {
       const named = found[at];
       this.#find(table, lineage, typeof named === "string" ? named : null);

@@ -68,9 +68,10 @@ Chained:
     by its hosted id: in the record's arguments, its held entries and its revision checkpoints, and
     in a forwarded call's arguments. A record's own inserts, and the ids inside its held ops, go as
     minted, and the device's application keeps naming a row by the id it minted, which answers as
-    itself for the store's life (storage/ids.md, Replayed). The push asks the component for no id's row before the handler: a minted id left in
-    what the call names is one of no row, spelled as an id of its table that names none
-    (storage/ids.md, Behind), and the crossing names the ids of the held ops.
+    itself for the store's life (storage/ids.md, Replayed). A minted id left in what the call names, as an
+    application holds one past a store it lost (storage/ids.md, Replayed), is asked of the
+    component; one of no row is spelled as an id of its table that names none (storage/ids.md,
+    Behind), and the crossing names the ids of the held ops.
   from: [Serial, principles.Convex, fields/log.Snapshot]
 
 Sent:
