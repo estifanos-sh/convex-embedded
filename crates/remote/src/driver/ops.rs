@@ -71,6 +71,8 @@ pub(crate) enum Host {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lent {
     Stage(u64),
+    /// docs/spec/files/storage.yaml, Local
+    Local(u64),
     Body(u64),
     Place,
 }
@@ -247,7 +249,9 @@ impl Operations {
     #[must_use]
     pub fn stage(&self, op: OpId) -> Option<u64> {
         match self.hosted(op)? {
-            Host::Fetch { stage } | Host::Lent(Lent::Stage(stage)) => Some(*stage),
+            Host::Fetch { stage } | Host::Lent(Lent::Stage(stage) | Lent::Local(stage)) => {
+                Some(*stage)
+            }
             _ => None,
         }
     }
@@ -259,7 +263,7 @@ impl Operations {
     pub fn release_stages(&mut self) -> Vec<u64> {
         let mut stages = Vec::new();
         self.table.retain(|_, entry| match entry {
-            Entry::Host(Host::Lent(Lent::Stage(stage))) => {
+            Entry::Host(Host::Lent(Lent::Stage(stage) | Lent::Local(stage))) => {
                 stages.push(*stage);
                 false
             }

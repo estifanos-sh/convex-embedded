@@ -77,8 +77,8 @@ Attached:
     that argument's audience and the table and field its validator sits at (Call): the device's
     bytes of it are replaced by its envelope (File) in one commit, its metadata the envelope's, and
     only then is its upload written. Where the schema seals a file field, a file this device stores
-    through an upload URL uploads nothing until a call names it, so no byte leaves before a call
-    decides: a sealed argument seals it, any other argument names it plain, and a file a run stores
+    through a replicated function's upload URL uploads nothing until a call names it, so no byte
+    leaves before a call decides: a sealed argument seals it, any other argument names it plain, and a file a run stores
     is plain, carried by its record (files/storage.yaml, Replayed). A sealed argument naming a file
     that is plain (named plain, uploaded, or the deployment's) or sealed to another audience, table
     or field, and a plain argument naming a file this device holds sealed, are refused

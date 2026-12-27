@@ -22,7 +22,10 @@ impl FileMetadata {
     /// docs/spec/files/hosted.yaml, Install
     #[must_use]
     pub const fn held(&self) -> bool {
-        matches!(self.state, FileState::Held { .. } | FileState::Own { .. })
+        matches!(
+            self.state,
+            FileState::Held { .. } | FileState::Own { .. } | FileState::Local
+        )
     }
 
     /// docs/spec/files/hosted.yaml, Install
@@ -47,13 +50,15 @@ pub enum FileState {
     Own {
         seal: FileSeal,
     },
+    /// docs/spec/files/storage.yaml, Local
+    Local,
 }
 
 impl FileState {
     #[must_use]
     pub const fn seal(&self) -> Option<&FileSeal> {
         match self {
-            Self::Described => None,
+            Self::Described | Self::Local => None,
             Self::Awaited { seal, .. } | Self::Held { seal, .. } | Self::Own { seal } => Some(seal),
         }
     }

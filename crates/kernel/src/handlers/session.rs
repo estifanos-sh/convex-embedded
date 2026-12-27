@@ -21,7 +21,7 @@ use super::state::{Access, Call, Decision, Mode, Mutation, State};
 use super::tracker::Tracker;
 
 pub(crate) use self::effects::{
-    NOT_LOCAL, chunk_index, device_url, file_blob, file_chunk, gone, pending_file,
+    NOT_LOCAL, chunk_index, device_url, file_blob, file_chunk, gone, pending_file, unshared,
 };
 pub(super) use self::write::Document;
 use self::write::{Change, Rewrite};

@@ -39,6 +39,26 @@ fn unexported(error: &std::io::Error) -> Fault {
     fault("EMBEDDED_STORAGE", &format!("file export failed: {error}"))
 }
 
+/// docs/spec/files/storage.yaml, Local
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+pub(crate) fn unshared(storage_id: &str) -> Fault {
+    unsupported(&value::Reach::replicated(&format!(
+        "local file {storage_id}"
+    )))
+}
+
+/// docs/spec/files/storage.yaml, Local
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn undeletable(storage_id: &str) -> Fault {
+    unsupported(&format!(
+        "Local functions cannot delete replicated file {storage_id}."
+    ))
+}
+
 /// docs/spec/runtime/dispatch.yaml, Located
 fn uuid(text: &str) -> bool {
     text.len() == 36
@@ -134,6 +154,20 @@ impl Session<'_, '_> {
         Ok(Value::Null)
     }
 
+    /// docs/spec/files/storage.yaml, Local
+    pub(crate) fn hidden(&self, file: &FileMetadata) -> bool {
+        !self.state.device() && file.state == FileState::Local
+    }
+
+    /// docs/spec/files/storage.yaml, Local
+    pub(crate) fn readable(&self, file: &FileMetadata) -> Result<(), Fault> {
+        if self.hidden(file) {
+            Err(unshared(&file.storage_id))
+        } else {
+            Ok(())
+        }
+    }
+
     fn stored(&self, storage_id: &str) -> Option<&(FileMetadata, Vec<u8>)> {
         self.state.log.files.get(storage_id)
     }
@@ -173,8 +207,9 @@ impl Session<'_, '_> {
             return Ok(None);
         }
         let metadata = self.env.store.files().read(&local).map_err(authored)?;
-        if metadata.is_none() {
-            self.unfiled(&local, storage_id)?;
+        match &metadata {
+            Some(file) => self.readable(file)?,
+            None => self.unfiled(&local, storage_id)?,
         }
         Ok(metadata)
     }
@@ -195,7 +230,7 @@ impl Session<'_, '_> {
             return Ok(None);
         };
         match metadata.state {
-            FileState::Held { .. } | FileState::Own { .. } => Ok(Some(metadata)),
+            FileState::Held { .. } | FileState::Own { .. } | FileState::Local => Ok(Some(metadata)),
             FileState::Awaited { .. } => {
                 self.state.reads.tracker.waiting = true;
                 Err(pending_file(storage_id))
@@ -283,9 +318,14 @@ impl Session<'_, '_> {
         self.state.meter.point(FILES, &local).map_err(authored)?;
         let deleted = self.deleted(&local);
         let held = self.env.store.files().read(&local).map_err(authored)?;
-        if deleted || held.is_none() {
+        let Some(held) = held.filter(|_| !deleted) else {
             self.unfiled(&local, storage_id)?;
             return Err(unfound(storage_id));
+        };
+        self.readable(&held)?;
+        // docs/spec/files/storage.yaml, Local
+        if self.state.device() && held.state != FileState::Local {
+            return Err(undeletable(storage_id));
         }
         Ok(local)
     }
@@ -325,8 +365,12 @@ impl Session<'_, '_> {
                 .map(str::to_owned),
             created_time: Some(now),
             updated_time: now,
-            state: FileState::Own {
-                seal: storage::FileSeal::Plain,
+            state: if self.state.device() {
+                FileState::Local
+            } else {
+                FileState::Own {
+                    seal: storage::FileSeal::Plain,
+                }
             },
         };
         let stored = self.state.log.files.len();
@@ -376,7 +420,10 @@ impl Session<'_, '_> {
         }
         let local = self.local_file(storage_id)?;
         match self.env.store.files().read(&local).map_err(authored)? {
-            Some(metadata) if metadata.held() => file_chunk(self.env.store, &metadata, index),
+            Some(metadata) if metadata.held() => {
+                self.readable(&metadata)?;
+                file_chunk(self.env.store, &metadata, index)
+            }
             _ => Ok(Value::Null),
         }
     }
@@ -384,10 +431,11 @@ impl Session<'_, '_> {
     /// docs/spec/files/storage.yaml, Url
     #[inline(never)]
     pub(super) fn upload_url(&mut self) -> Value {
-        let token =
-            self.env
-                .urls
-                .token(self.env.entropy, &self.state.caller.partition, self.env.now);
+        let token = self.env.urls.token(
+            self.env.entropy,
+            (&self.state.caller.partition, self.state.placement),
+            self.env.now,
+        );
         self.state.log.uploads += 1;
         Value::String(format!(
             "http://convex-embedded.local/__convex_embedded/upload/{token}"

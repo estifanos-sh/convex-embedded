@@ -51,6 +51,14 @@ Delete:
     replay removes it on the deployment, its bytes leaving as the upload ends, bound or dropped.
   from: [principles.Convex, principles.NoLoss, files/upload.Bind]
 
+Local:
+  rule: >-
+    A file a local function stores, or one posted to a URL it generated, is the device's alone: it
+    never uploads, a replicated function never reaches it (a call naming its id, a read and a delete
+    are refused `EMBEDDED_UNSUPPORTED`, and `system.query` omits it), and a local function deletes no
+    other file (`EMBEDDED_UNSUPPORTED`).
+  from: [runtime/schema.Local, principles.Explicit]
+
 Url:
   rule: >-
     `generateUploadUrl` answers a same-origin URL whose token the core mints in the store's

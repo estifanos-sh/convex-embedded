@@ -1,34 +1,110 @@
-//! `files <bench pack> <dir>`: the `files` gate (docs/spec/files/storage.yaml, Delete). A device's
-//! action or mutation deletes a file it stored, and returns or throws after: its URL asked later and
-//! the watch of its document answer `null`, save where the mutation threw, which leaves the file.
-//! One `gate` line a case.
+//! `files <bench pack> <dir>`: the `files` gate (docs/spec/files/storage.yaml, Delete, Local). A
+//! device's action or mutation deletes a file, and returns or throws after: its URL asked later and
+//! the watch of its document answer `null` where the delete applied, and the file is left where it
+//! did not. A file a local function stores or is posted is the device's alone, through an emptying
+//! of the store. One `gate` line a case.
 
 use binding::{CallKind, CoreAnswer, CoreInput};
+use std::cell::RefCell;
 use std::path::Path;
 use std::process::ExitCode;
 use value::{Object, Value};
 
-use super::device::{Driven, request};
+use super::device::{Driven, entropy, now, request};
+use super::driver::SIGNED_OUT;
+
+type Function = (CallKind, &'static str);
+
+const STORE: Function = (CallKind::Action, "local/files:fileStore");
+const KEEP: Function = (CallKind::Mutation, "local/files:fileKept");
+const MINT: Function = (CallKind::Mutation, "local/files:fileUploadUrl");
+const URL: Function = (CallKind::Action, "local/files:fileUrl");
+const SEEN: Function = (CallKind::Query, "local/files:fileSeen");
+const DROP: Function = (CallKind::Action, "local/files:fileDrop");
+const DISCARD: Function = (CallKind::Mutation, "local/files:fileDiscard");
+const SHARE: Function = (CallKind::Mutation, "attachments:store");
+const MINT_SHARED: Function = (CallKind::Mutation, "vaults:generateUploadUrl");
+const ATTACH: Function = (CallKind::Mutation, "attachments:attach");
+const LINK: Function = (CallKind::Query, "attachments:link");
+
+/// What a gate line found: whether it held, and what it saw.
+type Found = (bool, String);
 
 fn answered(answer: Option<CoreAnswer>) -> Result<Value, String> {
     match answer {
         Some(CoreAnswer::Returned { value }) => {
             Value::decode(&value).map_err(|error| error.to_string())
         }
-        Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
-            Err(failure.message)
-        }
+        Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => Err(format!(
+            "{} {}",
+            failure.code.as_deref().unwrap_or("threw"),
+            failure.message
+        )),
         _ => Err("the core answered no value".to_owned()),
     }
 }
 
-fn call(driven: &mut Driven, kind: CallKind, name: &str, args: Object) -> Result<Value, String> {
+fn call(
+    driven: &mut Driven,
+    (kind, name): Function,
+    args: impl IntoIterator<Item = (&'static str, Value)>,
+) -> Result<Value, String> {
     let call = driven.next_call();
+    let args = Value::Object(args.into_iter().collect::<Object>());
     driven.drive(vec![CoreInput::Call {
         call,
-        request: request(kind, name, &Value::Object(args)),
+        request: request(kind, name, &args),
     }])?;
     answered(driven.settled(call))
+}
+
+/// A file a local function stores.
+fn local(driven: &mut Driven, by: Function) -> Result<Value, String> {
+    call(driven, by, [("bytes", Value::Float64(8.0))])
+}
+
+/// A file a replicated mutation stores.
+fn shared(driven: &mut Driven) -> Result<Value, String> {
+    call(
+        driven,
+        SHARE,
+        [
+            ("run", Value::String("files".into())),
+            ("n", Value::Float64(0.0)),
+            ("bytes", Value::Bytes(b"shared".to_vec())),
+            ("type", Value::String("text/plain".into())),
+        ],
+    )
+}
+
+/// A file posted to a URL the mutation `by` generated.
+fn posted(driven: &mut Driven, by: Function) -> Result<Value, String> {
+    let url = call(driven, by, [])?;
+    let url = url.as_str().ok_or("no upload URL")?;
+    driven
+        .uploaded(url, b"posted", "text/plain")
+        .map(Value::String)
+}
+
+fn url(driven: &mut Driven, id: &Value) -> Result<Value, String> {
+    call(driven, URL, [("id", id.clone())])
+}
+
+/// What a watch of the query `of` over the file `id`, made as `watch`, first shows.
+fn watched(
+    driven: &mut Driven,
+    (provider, watch): (u32, u32),
+    of: Function,
+    id: &Value,
+) -> Result<Value, String> {
+    let args = Value::Object(Object::from([("id", id.clone())]));
+    driven.drive(vec![CoreInput::Watch {
+        watch,
+        provider,
+        request: request(of.0, of.1, &args),
+        hosted: false,
+    }])?;
+    shown(driven, watch)
 }
 
 /// What the core last published to `watch`.
@@ -44,80 +120,77 @@ fn shown(driven: &Driven, watch: u32) -> Result<Value, String> {
     )
 }
 
-/// A local function that deletes, and whether it throws after its delete.
-struct Case {
-    gate: &'static str,
-    kind: CallKind,
-    function: &'static str,
-    refuse: bool,
+/// A provider arrived at `driven`, whose publications are kept from here.
+fn arrived(driven: &mut Driven) -> Result<u32, String> {
+    driven.published = Some(Vec::new());
+    let arrive = driven.next_call();
+    driven.drive(vec![CoreInput::Arrive {
+        call: arrive,
+        hosted: false,
+    }])?;
+    let Some(CoreAnswer::Provider { provider }) = driven.settled(arrive) else {
+        return Err("no provider arrived".to_owned());
+    };
+    Ok(provider)
 }
 
-const CASES: [Case; 4] = [
-    Case {
-        gate: "files: an action's delete stays applied where it returns after",
-        kind: CallKind::Action,
-        function: "local/files:fileDrop",
-        refuse: false,
-    },
-    Case {
-        gate: "files: an action's delete stays applied where it throws after",
-        kind: CallKind::Action,
-        function: "local/files:fileDrop",
-        refuse: true,
-    },
-    Case {
-        gate: "files: a mutation's delete applies where it returns",
-        kind: CallKind::Mutation,
-        function: "local/files:fileDiscard",
-        refuse: false,
-    },
-    Case {
-        gate: "files: a mutation's delete leaves the file where it throws",
-        kind: CallKind::Mutation,
-        function: "local/files:fileDiscard",
-        refuse: true,
-    },
-];
+/// A device of its own at `dir` and the provider arrived at it.
+fn opened(pack: &str, dir: &Path) -> Result<(Driven, u32), String> {
+    let mut driven = Driven::apart(pack, dir)?;
+    let provider = arrived(&mut driven)?;
+    Ok((driven, provider))
+}
 
-/// A file stored and watched, then deleted as `case` says.
-fn dropped(driven: &mut Driven, provider: u32, watch: u32, case: &Case) -> (bool, String) {
-    let refuse = case.refuse;
-    // docs/spec/files/storage.yaml, Delete
-    let kept = refuse && matches!(case.kind, CallKind::Mutation);
+/// How a delete ends.
+#[derive(Clone, Copy)]
+enum Ends {
+    /// The local function returns, and the file is gone.
+    Returns,
+    /// The local function throws after its delete.
+    Throws,
+    /// The file is a replicated function's, which no local function deletes.
+    Shared,
+}
+
+/// A file stored and watched, then deleted by `function`, which `ends` so.
+fn dropped(
+    driven: &mut Driven,
+    (provider, watch): (u32, u32),
+    function: Function,
+    ends: Ends,
+) -> Found {
+    let throws = matches!(ends, Ends::Throws);
+    // docs/spec/files/storage.yaml, Delete, Local
+    let kept = match ends {
+        Ends::Returns => false,
+        Ends::Throws => matches!(function.0, CallKind::Mutation),
+        Ends::Shared => true,
+    };
     let run = |driven: &mut Driven| {
-        let mut args = Object::new();
-        args.insert("bytes", Value::Float64(8.0));
-        let id = call(driven, CallKind::Action, "local/files:fileStore", args)?;
-        let mut args = Object::new();
-        args.insert("id", id.clone());
-        driven.drive(vec![CoreInput::Watch {
-            watch,
-            provider,
-            request: request(
-                CallKind::Query,
-                "local/files:fileSeen",
-                &Value::Object(args.clone()),
-            ),
-            hosted: false,
-        }])?;
-        let before = shown(driven, watch)?;
-        args.insert("refuse", Value::Boolean(refuse));
-        let deleted = call(driven, case.kind, case.function, args);
-        let mut args = Object::new();
-        args.insert("id", id);
-        let url = call(driven, CallKind::Action, "local/files:fileUrl", args)?;
+        let id = match ends {
+            Ends::Returns | Ends::Throws => local(driven, STORE)?,
+            Ends::Shared => shared(driven)?,
+        };
+        let before = watched(driven, (provider, watch), SEEN, &id)?;
+        let deleted = call(
+            driven,
+            function,
+            [("id", id.clone()), ("refuse", Value::Boolean(throws))],
+        );
+        let url = url(driven, &id)?;
         Ok::<_, String>((before, deleted, url, shown(driven, watch)?))
     };
     match run(driven) {
         Ok((before, deleted, url, watched)) => {
-            let ran = match &deleted {
-                Ok(Value::Array(answers)) => {
-                    !refuse
-                        && matches!(answers.as_slice(), [Value::Null, Value::String(again)]
-                            if again.contains("not found"))
+            let ran = match (&deleted, ends) {
+                (Ok(Value::Array(answers)), Ends::Returns) => {
+                    matches!(answers.as_slice(), [Value::Null, Value::String(again)]
+                        if again.contains("not found"))
                 }
-                Ok(_) => false,
-                Err(message) => refuse && message.contains("refused after its delete"),
+                (Err(message), Ends::Throws) => message.contains("refused after its delete"),
+                (Err(message), Ends::Shared) => message
+                    .contains("EMBEDDED_UNSUPPORTED Local functions cannot delete replicated file"),
+                _ => false,
             };
             let left = if kept {
                 matches!(url, Value::String(_)) && watched == before
@@ -134,29 +207,230 @@ fn dropped(driven: &mut Driven, provider: u32, watch: u32, case: &Case) -> (bool
     }
 }
 
+/// Whether each of the replicated functions taking a file's id refuses `id`, the mutation queuing
+/// nothing.
+fn unshared(driven: &mut Driven, on: (u32, u32), id: &Value) -> Result<Found, String> {
+    let queued = |driven: &Driven| {
+        let mut queued = 0;
+        driven
+            .core
+            .outbox_calls(&mut |call| queued += usize::from(call.path == ATTACH.1))
+            .map(|()| queued)
+            .map_err(|error| error.to_string())
+    };
+    let before = queued(driven)?;
+    let attached = call(
+        driven,
+        ATTACH,
+        [
+            ("run", Value::String("files".into())),
+            ("n", Value::Float64(1.0)),
+            ("file", id.clone()),
+        ],
+    );
+    let linked = watched(driven, on, LINK, id);
+    let queued = queued(driven)? - before;
+    let refused = |answer: &Result<Value, String>| {
+        answer.as_ref().is_err_and(|message| {
+            message.contains("EMBEDDED_UNSUPPORTED Replicated functions cannot access local file")
+        })
+    };
+    Ok((
+        refused(&attached) && refused(&linked) && queued == 0,
+        format!("attach {attached:?}, link {linked:?}, queued {queued}"),
+    ))
+}
+
+/// The files the closed store holds an upload of, the store then emptied, its outbox keeping what
+/// it keeps before an emptying, and reopened (docs/spec/storage/outbox.md, Kept).
+fn emptied(driven: &mut Driven) -> Result<Vec<String>, String> {
+    let uploads = RefCell::new(Vec::new());
+    driven.relaunch_between(false, &|path| {
+        let failed = |error: storage::StorageError| error.to_string();
+        let store = storage::EmbeddedStore::open(
+            &path.to_string_lossy(),
+            "",
+            SIGNED_OUT,
+            entropy(),
+            crate::KEY,
+            now(1),
+        )
+        .map_err(failed)?;
+        uploads.replace(
+            store
+                .files()
+                .uploads(None, 100)
+                .map_err(failed)?
+                .into_iter()
+                .map(|upload| upload.local_storage_id)
+                .collect(),
+        );
+        store.lifecycle().outbox().keep().map_err(failed)?;
+        store.unlaid().map_err(failed)
+    })?;
+    Ok(uploads.into_inner())
+}
+
+/// Files of each publisher through two emptyings, the first of them taking a deleted file and the
+/// second one deleted since the first.
+fn device_alone(driven: &mut Driven, provider: u32) -> Result<Vec<(&'static str, Found)>, String> {
+    let stored = local(driven, STORE)?;
+    let kept = local(driven, KEEP)?;
+    let theirs = posted(driven, MINT_SHARED)?;
+    let posted = posted(driven, MINT)?;
+    let shared = shared(driven)?;
+    let gone = local(driven, STORE)?;
+    call(
+        driven,
+        DROP,
+        [("id", gone.clone()), ("refuse", Value::Boolean(false))],
+    )?;
+    let refused = unshared(driven, (provider, 1), &kept)?;
+    // docs/spec/fields/sealed.yaml, Attached: a posted file uploads once a call names it.
+    let refused_posted = unshared(driven, (provider, 2), &posted)?;
+    call(
+        driven,
+        ATTACH,
+        [
+            ("run", Value::String("files".into())),
+            ("n", Value::Float64(2.0)),
+            ("file", theirs.clone()),
+        ],
+    )?;
+    let before = emptied(driven)?;
+    let uploading = |uploads: &[String], id: &Value| {
+        uploads
+            .iter()
+            .any(|upload| Some(upload.as_str()) == id.as_str())
+    };
+    let alone = |id: &Value| (!uploading(&before, id), format!("uploads {before:?}"));
+    let mut found = vec![
+        (
+            "files: a local action's stored file has no upload",
+            alone(&stored),
+        ),
+        (
+            "files: a local mutation's stored file has no upload",
+            alone(&kept),
+        ),
+        (
+            "files: a file posted to a local URL is refused when named, with no upload",
+            (
+                refused_posted.0 && !uploading(&before, &posted),
+                format!("{}, uploads {before:?}", refused_posted.1),
+            ),
+        ),
+        (
+            "files: a file posted to a replicated URL uploads once named",
+            (uploading(&before, &theirs), format!("uploads {before:?}")),
+        ),
+        (
+            "files: a replicated mutation's stored file has its upload",
+            (uploading(&before, &shared), format!("uploads {before:?}")),
+        ),
+        (
+            "files: a replicated function given a local file's id is refused, nothing queued",
+            refused,
+        ),
+    ];
+    let restored = [
+        url(driven, &stored)?,
+        url(driven, &kept)?,
+        url(driven, &posted)?,
+    ];
+    let absent = url(driven, &gone)?;
+    // The emptied store's core watches for a provider of its own.
+    let provider = arrived(driven)?;
+    let still = unshared(driven, (provider, 3), &kept)?;
+    let discarded = call(
+        driven,
+        DISCARD,
+        [("id", stored.clone()), ("refuse", Value::Boolean(false))],
+    );
+    let after = emptied(driven)?;
+    let theirs_alone =
+        after.len() == 2 && [&shared, &theirs].iter().all(|id| uploading(&after, id));
+    found.push((
+        "files: a local file survives an emptying, still local",
+        (
+            restored.iter().all(|url| matches!(url, Value::String(_)))
+                && still.0
+                && discarded.is_ok()
+                && theirs_alone,
+            format!(
+                "urls {restored:?}, {}, delete {discarded:?}, uploads {after:?}",
+                still.1
+            ),
+        ),
+    ));
+    let came = [url(driven, &gone)?, url(driven, &stored)?];
+    let held = url(driven, &kept)?;
+    found.push((
+        "files: a deleted local file does not come back from an emptying",
+        (
+            absent == Value::Null
+                && came.iter().all(|url| *url == Value::Null)
+                && matches!(held, Value::String(_)),
+            format!("first {absent:?}, second {came:?}, held {held:?}"),
+        ),
+    ));
+    Ok(found)
+}
+
+const DELETES: [(&str, Function, Ends); 6] = [
+    (
+        "files: an action's delete stays applied where it returns after",
+        DROP,
+        Ends::Returns,
+    ),
+    (
+        "files: an action's delete stays applied where it throws after",
+        DROP,
+        Ends::Throws,
+    ),
+    (
+        "files: a mutation's delete applies where it returns",
+        DISCARD,
+        Ends::Returns,
+    ),
+    (
+        "files: a mutation's delete leaves the file where it throws",
+        DISCARD,
+        Ends::Throws,
+    ),
+    (
+        "files: a local action's delete of a replicated file is refused",
+        DROP,
+        Ends::Shared,
+    ),
+    (
+        "files: a local mutation's delete of a replicated file is refused",
+        DISCARD,
+        Ends::Shared,
+    ),
+];
+
 pub(super) fn run(args: &[String]) -> ExitCode {
     let [pack, dir] = args else {
         eprintln!("usage: bench-core scale files <bench pack> <dir>");
         return ExitCode::FAILURE;
     };
     let cases = || {
-        let mut driven = Driven::apart(pack, &Path::new(dir).join("device"))?;
-        driven.published = Some(Vec::new());
-        let arrive = driven.next_call();
-        driven.drive(vec![CoreInput::Arrive {
-            call: arrive,
-            hosted: false,
-        }])?;
-        let Some(CoreAnswer::Provider { provider }) = driven.settled(arrive) else {
-            return Err("no provider arrived".to_owned());
-        };
-        Ok::<_, String>(
-            CASES
-                .iter()
-                .zip(1..)
-                .map(|(case, watch)| (case.gate, dropped(&mut driven, provider, watch, case)))
-                .collect::<Vec<_>>(),
-        )
+        let (mut driven, provider) = opened(pack, &Path::new(dir).join("device"))?;
+        let mut found: Vec<_> = DELETES
+            .into_iter()
+            .zip(1..)
+            .map(|((gate, function, ends), watch)| {
+                (
+                    gate,
+                    dropped(&mut driven, (provider, watch), function, ends),
+                )
+            })
+            .collect();
+        // A store of its own, whose uploads are the case's alone.
+        let (mut driven, provider) = opened(pack, &Path::new(dir).join("alone"))?;
+        found.extend(device_alone(&mut driven, provider)?);
+        Ok::<_, String>(found)
     };
     let cases = match cases() {
         Ok(cases) => cases,

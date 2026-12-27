@@ -217,7 +217,8 @@ A local action runs on the device with Convex's action context (`runQuery`, `run
 `scheduler`, `storage`, `auth`), online or offline, for what only the device can do: `fetch` from
 it, its own secrets, its network. As in Convex it is no transaction: each `runQuery` and
 `runMutation` is its own, and a replicated mutation it runs replicates as a client's does. Its
-`ctx.storage.store` and `get` work offline, and a file it stores uploads as any device file does.
+`ctx.storage.store` and `get` work offline, and the files a local function stores are
+[the device's alone](../features/files.md#local-files).
 A device action does not run another action: `ctx.runAction` is refused `EMBEDDED_UNSUPPORTED`,
 and a `local.internalAction` is reached through the scheduler.
 

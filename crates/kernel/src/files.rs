@@ -9,6 +9,7 @@ use value::Time;
 
 use crate::calls::CallId;
 use crate::failed;
+use crate::handlers::registry::Placement;
 use crate::open::Open;
 use crate::sealer::{Plain, Unread};
 use crate::turn::Turn;
@@ -20,6 +21,8 @@ struct Minted {
     seq: u64,
     partition: String,
     at: u64,
+    /// docs/spec/files/storage.yaml, Local
+    placement: Placement,
 }
 
 /// docs/spec/runtime/kernel.yaml, Lent
@@ -47,7 +50,7 @@ impl Urls {
     pub(crate) fn token(
         &mut self,
         entropy: &mut value::Entropy,
-        partition: &str,
+        (partition, placement): (&str, Placement),
         now: Time,
     ) -> String {
         let mut token = String::with_capacity(32);
@@ -58,11 +61,11 @@ impl Urls {
                     .filter_map(|digit| char::from_digit(u32::from(digit), 16)),
             );
         }
-        self.mint(token.clone(), partition, now.monotonic_ms());
+        self.mint(token.clone(), (partition, placement), now.monotonic_ms());
         token
     }
 
-    fn mint(&mut self, token: String, partition: &str, now: u64) {
+    fn mint(&mut self, token: String, (partition, placement): (&str, Placement), now: u64) {
         while let Some(entry) = self.order.first_entry() {
             if self
                 .held
@@ -81,17 +84,17 @@ impl Urls {
                 seq: self.next,
                 partition: partition.to_owned(),
                 at: now,
+                placement,
             },
         );
     }
 
     /// docs/spec/runtime/kernel.yaml, Lent
-    fn spend(&mut self, token: &str, partition: Option<&str>, now: u64) -> bool {
-        let Some(minted) = self.held.remove(token) else {
-            return false;
-        };
+    fn spend(&mut self, token: &str, partition: Option<&str>, now: u64) -> Option<Placement> {
+        let minted = self.held.remove(token)?;
         self.order.remove(&minted.seq);
-        partition == Some(minted.partition.as_str()) && now.saturating_sub(minted.at) < LIFE_MS
+        (partition == Some(minted.partition.as_str()) && now.saturating_sub(minted.at) < LIFE_MS)
+            .then_some(minted.placement)
     }
 
     /// docs/spec/runtime/kernel.yaml, Lent; docs/spec/files/reads.yaml, Local
@@ -167,19 +170,27 @@ impl Open {
         turn: &mut Turn<'_>,
         url: Option<String>,
     ) -> Result<CoreAnswer, Failure> {
-        if let Some(token) = url
-            && !self.files.urls.spend(
-                &token,
-                Some(self.calls.partition()),
-                turn.now.monotonic_ms(),
-            )
-        {
-            return Err(Failure::from(StorageError::InvalidArgument(
-                "Embedded upload URL is expired or already used.".to_owned(),
-            )));
-        }
+        let placement = match url {
+            None => Placement::Replicated,
+            Some(token) => self
+                .files
+                .urls
+                .spend(
+                    &token,
+                    Some(self.calls.partition()),
+                    turn.now.monotonic_ms(),
+                )
+                .ok_or_else(|| {
+                    Failure::from(StorageError::InvalidArgument(
+                        "Embedded upload URL is expired or already used.".to_owned(),
+                    ))
+                })?,
+        };
         let opened = turn.stored(&mut |store| store.lifecycle().stage())?;
-        let lent = self.client.operations_mut().lend(Lent::Stage(opened.stage));
+        let lent = self.client.operations_mut().lend(match placement {
+            Placement::Replicated => Lent::Stage(opened.stage),
+            Placement::Local => Lent::Local(opened.stage),
+        });
         match lent {
             Ok(op) => Ok(CoreAnswer::Transfer {
                 transfer: Some(Transfer {
@@ -208,7 +219,9 @@ impl Open {
         if self.client.operations().stage(op).is_none() {
             return Err(unheld());
         }
-        let Some(Lent::Stage(stage)) = self.client.operations_mut().release(op) else {
+        let Some(lent @ (Lent::Stage(stage) | Lent::Local(stage))) =
+            self.client.operations_mut().release(op)
+        else {
             return Err(unheld());
         };
         let mut input = Some(input);
@@ -218,10 +231,10 @@ impl Open {
             let Some(input) = input.take() else {
                 return Err(StorageError::Ended);
             };
-            let written = if unnamed {
-                store.files().keep(stage, input)
-            } else {
-                store.files().write(stage, input)
+            let written = match lent {
+                Lent::Local(_) => store.files().write_local(stage, input),
+                _ if unnamed => store.files().keep(stage, input),
+                _ => store.files().write(stage, input),
             };
             if written.is_err() {
                 store.lifecycle().discard(stage);
@@ -278,7 +291,9 @@ impl Open {
 
     fn release(&mut self, turn: &mut Turn<'_>, op: u32) {
         self.files.openings.remove(&op);
-        if let Some(Lent::Stage(stage)) = self.client.operations_mut().release(op) {
+        if let Some(Lent::Stage(stage) | Lent::Local(stage)) =
+            self.client.operations_mut().release(op)
+        {
             discard(turn, stage);
         }
     }

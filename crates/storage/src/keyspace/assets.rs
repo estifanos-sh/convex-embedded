@@ -56,6 +56,7 @@ fn file_encode(file: &FileMetadata) -> Vec<u8> {
             seal_encode(record.int(if *stored { 4 } else { 2 }), seal)
         }
         FileState::Own { seal } => seal_encode(record.int(3), seal),
+        FileState::Local => record.int(5),
     }
     .into_bytes()
 }
@@ -82,6 +83,7 @@ fn file_decode(storage_id: String, bytes: &[u8]) -> Result<FileMetadata, Storage
             3 => FileState::Own {
                 seal: seal_decode(&mut values)?,
             },
+            5 => FileState::Local,
             _ => return Err(StorageError::corrupt("a file's state", String::new())),
         },
     })

@@ -13,16 +13,17 @@ pub const SEALED: &str = "application/octet-stream";
 pub(crate) const SEALED_URL: &str = "sealed";
 /// docs/spec/storage/outbox.md, Items; docs/spec/fields/sealed.yaml, Attached
 pub(crate) const UNNAMED_URL: &str = "unnamed";
+/// docs/spec/storage/outbox.md, Items; docs/spec/files/storage.yaml, Local
+pub(crate) const LOCAL_URL: &str = "local";
 
 /// docs/spec/storage/outbox.md, Items
 pub(crate) fn restored(url: Option<&str>) -> FileState {
-    FileState::Own {
-        seal: if url == Some(SEALED_URL) {
-            FileSeal::Sealed
-        } else {
-            FileSeal::Plain
-        },
-    }
+    let seal = match url {
+        Some(LOCAL_URL) => return FileState::Local,
+        Some(SEALED_URL) => FileSeal::Sealed,
+        _ => FileSeal::Plain,
+    };
+    FileState::Own { seal }
 }
 
 pub(super) fn storage_map(
@@ -92,7 +93,11 @@ impl Txn<'_> {
         metadata: &FileMetadata,
     ) -> Result<(), StorageError> {
         self.file_keep(stage, metadata)?;
-        self.file_upload(metadata)
+        // docs/spec/files/storage.yaml, Local
+        match metadata.state {
+            FileState::Local => Ok(()),
+            _ => self.file_upload(metadata),
+        }
     }
 
     /// docs/spec/fields/sealed.yaml, Attached
@@ -141,9 +146,14 @@ impl Txn<'_> {
             if keys.upload_read(identity, storage_id)?.is_some() {
                 return Ok(None);
             }
-            Ok(keys
-                .file_read(identity, storage_id)?
-                .filter(|file| !file.sealed()))
+            Ok(keys.file_read(identity, storage_id)?.filter(|file| {
+                matches!(
+                    file.state,
+                    FileState::Own {
+                        seal: FileSeal::Plain
+                    }
+                )
+            }))
         })
     }
 

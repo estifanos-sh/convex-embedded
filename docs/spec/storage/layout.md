@@ -26,9 +26,9 @@ store lacks, or a record no codec decodes,
 is emptied at open; its outbox carries every
 unsent write (storage/outbox.md) and each local-table row, `rejected` revision and ended job its
 commits kept,
-and nothing else survives: a waiting upload and a pair of ids are kept only from a store this build
-reads (storage/outbox.md, Kept). A store whose outbox is of another format is emptied too, its
-outbox with it, so before 1.0 nothing of it survives (storage/outbox.md, Frozen).
+and nothing else survives: a local file, a waiting upload and a pair of ids are kept only from a
+store this build reads (storage/outbox.md, Kept). A store whose outbox is of another format is
+emptied too, its outbox with it, so before 1.0 nothing of it survives (storage/outbox.md, Frozen).
 
 ## Beside
 

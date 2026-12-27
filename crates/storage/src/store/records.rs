@@ -1368,7 +1368,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             });
             let states = held
                 .into_iter()
-                .chain([FileState::Own { seal: seal(true) }]);
+                .chain([FileState::Own { seal: seal(true) }, FileState::Local]);
             for (n, state) in states.enumerate() {
                 let metadata = FileMetadata {
                     storage_id: format!("_storage|state:{n}"),

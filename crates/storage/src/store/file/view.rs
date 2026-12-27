@@ -2,7 +2,7 @@ use base64::Engine as _;
 
 use crate::arena::{Arenas, CHUNK};
 use crate::store::receivers::scoped;
-use crate::store::{FileMetadata, FileStoreInput, StorageError, Txn};
+use crate::store::{FileMetadata, FileSeal, FileState, FileStoreInput, StorageError, Txn};
 use crate::types::Walk;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +13,10 @@ pub struct FileBody {
 }
 
 scoped! { Files }
+
+const OWN: FileState = FileState::Own {
+    seal: FileSeal::Plain,
+};
 
 pub const CHUNK_ROOM: usize = crate::arena::ROOM;
 
@@ -66,7 +70,16 @@ impl Files<'_> {
     }
 
     pub fn write(&self, stage: u64, input: FileStoreInput) -> Result<FileMetadata, StorageError> {
-        self.stored(stage, input, true)
+        self.stored(stage, input, OWN, true)
+    }
+
+    /// docs/spec/files/storage.yaml, Local
+    pub fn write_local(
+        &self,
+        stage: u64,
+        input: FileStoreInput,
+    ) -> Result<FileMetadata, StorageError> {
+        self.stored(stage, input, FileState::Local, false)
     }
 
     /// docs/spec/files/storage.yaml, Delete
@@ -77,7 +90,7 @@ impl Files<'_> {
 
     /// docs/spec/fields/sealed.yaml, Attached
     pub fn keep(&self, stage: u64, input: FileStoreInput) -> Result<FileMetadata, StorageError> {
-        self.stored(stage, input, false)
+        self.stored(stage, input, OWN, false)
     }
 
     pub fn unnamed(&self, storage_id: &str) -> Result<bool, StorageError> {
@@ -119,6 +132,7 @@ impl Files<'_> {
         &self,
         stage: u64,
         input: FileStoreInput,
+        held: FileState,
         named: bool,
     ) -> Result<FileMetadata, StorageError> {
         self.store.read(|txn| {
@@ -138,9 +152,7 @@ impl Files<'_> {
                 content_type: input.content_type,
                 created_time: Some(input.created_time),
                 updated_time: input.updated_time,
-                state: crate::FileState::Own {
-                    seal: crate::FileSeal::Plain,
-                },
+                state: held,
             };
             txn.atomic(|| {
                 txn.file_keep(stage, &metadata)?;

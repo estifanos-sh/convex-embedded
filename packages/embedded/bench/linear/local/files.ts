@@ -11,14 +11,26 @@ import type { Deployment } from "../../../../../docs/spec/mutations/replay.yaml"
  * module turns each string part into a native string before it joins them, which for a file of
  * text parts holds the file several times over; a Blob part it appends from the bytes it holds.
  */
-export const fileStore = local.action({
-  args: { bytes: v.number() },
-  handler: async (ctx, { bytes }): Promise<GenericId<"_storage">> => {
-    const page = new Blob(["convex-embedded".padEnd(4096, ".")]);
-    const parts = Array.from({ length: Math.floor(bytes / page.size) }, () => page);
-    parts.push(page.slice(0, bytes % page.size));
-    return await ctx.storage.store(new Blob(parts));
-  },
+const fileArgs = { bytes: v.number() };
+
+const file = async (
+  ctx: { storage: StorageWriter },
+  { bytes }: { bytes: number },
+): Promise<GenericId<"_storage">> => {
+  const page = new Blob(["convex-embedded".padEnd(4096, ".")]);
+  const parts = Array.from({ length: Math.floor(bytes / page.size) }, () => page);
+  parts.push(page.slice(0, bytes % page.size));
+  return await ctx.storage.store(new Blob(parts));
+};
+
+export const fileStore = local.action({ args: fileArgs, handler: file });
+
+export const fileKept = local.mutation({ args: fileArgs, handler: file });
+
+/** An upload URL whose posted file is the device's alone (docs/spec/files/storage.yaml, Local). */
+export const fileUploadUrl = local.mutation({
+  args: {},
+  handler: (ctx): Promise<string> => ctx.storage.generateUploadUrl(),
 });
 
 /**

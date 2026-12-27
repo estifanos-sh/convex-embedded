@@ -13,8 +13,8 @@ use crate::store::id::Alias;
 use crate::store::receivers::scoped;
 use crate::store::revision::{Left, Refused};
 use crate::store::{
-    CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMap, IdMappingContent,
-    StorageError, Txn, WriteBatch,
+    CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, FileState, IdMap,
+    IdMappingContent, StorageError, Txn, WriteBatch,
 };
 use crate::types::REVISIONS;
 use crate::types::write::Uncommitted;
@@ -1143,10 +1143,10 @@ impl Txn<'_> {
                 let filed = Filed {
                     id: &id,
                     content_type: metadata.content_type.as_deref(),
-                    url: if metadata.sealed() {
-                        Some(crate::store::file::SEALED_URL)
-                    } else {
-                        (!named).then_some(crate::store::file::UNNAMED_URL)
+                    url: match metadata.state {
+                        FileState::Local => Some(crate::store::file::LOCAL_URL),
+                        _ if metadata.sealed() => Some(crate::store::file::SEALED_URL),
+                        _ => (!named).then_some(crate::store::file::UNNAMED_URL),
                     },
                     created,
                     size: body.size,

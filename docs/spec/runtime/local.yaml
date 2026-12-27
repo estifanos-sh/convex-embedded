@@ -26,18 +26,19 @@ Mutation:
   rule: >-
     A local mutation writes local tables and reads replicated ones, resolving once committed to the
     store. Its `ctx.scheduler` schedules local functions only, with its commit; its `ctx.storage` is
-    Convex's mutation storage, a file it stores uploading as any file the device stores.
-  from: [Device, mutations/nested.Staged, runtime/limits/local.Unbound]
+    Convex's mutation storage, its files local (files/storage.yaml, Local).
+  from: [Device, mutations/nested.Staged, runtime/limits/local.Unbound, files/storage.Local]
 
 Action:
   rule: >-
     A local action holds Convex's action context on the device, for `fetch`, the device's own
     secrets and its network. Each `runQuery` and `runMutation` is its own transaction, and a
-    replicated mutation it runs replicates as a client's does; `ctx.storage` works offline,
-    `ctx.runAction` is refused `EMBEDDED_UNSUPPORTED`, `ctx.vectorSearch` answers over the rows the
+    replicated mutation it runs replicates as a client's does; `ctx.storage` works offline, its
+    files local (files/storage.yaml, Local), `ctx.runAction` is refused `EMBEDDED_UNSUPPORTED`,
+    `ctx.vectorSearch` answers over the rows the
     device holds (search/vector.yaml), and its scheduled jobs take effect at once, whatever its
     outcome.
-  from: [Device, principles.Convex, search/vector.Surface]
+  from: [Device, principles.Convex, search/vector.Surface, files/storage.Local]
 
 Typed:
   rule: >-

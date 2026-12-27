@@ -86,7 +86,7 @@ impl SystemTable for Files {
             let stamp = file
                 .created_time
                 .map(|time| (time, file.storage_id.clone()));
-            let row = (!session.deleted(&file.storage_id))
+            let row = (!session.deleted(&file.storage_id) && !session.hidden(&file))
                 .then(|| file_row(&file))
                 .flatten();
             (stamp, row)
@@ -97,12 +97,13 @@ impl SystemTable for Files {
         if session.deleted(local) {
             return Ok(None);
         }
-        Ok(match session.state.log.files.get(local) {
-            Some((file, _)) => file_row(file),
-            None => (session.env.store.files().read(local).map_err(authored)?)
-                .as_ref()
-                .and_then(file_row),
-        })
+        if let Some((file, _)) = session.state.log.files.get(local) {
+            return Ok(file_row(file));
+        }
+        let file = session.env.store.files().read(local).map_err(authored)?;
+        file.as_ref()
+            .map_or(Ok(()), |file| session.readable(file))?;
+        Ok(file.as_ref().and_then(file_row))
     }
 
     fn missed(&self, session: &mut Session<'_, '_>, local: &str, id: &str) -> Result<(), Fault> {

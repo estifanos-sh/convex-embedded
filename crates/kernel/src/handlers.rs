@@ -40,7 +40,9 @@ use std::sync::Arc;
 use binding::{Failure, RemoteOptions, WatchChange, WatchedDoc};
 use runtime::{Kind, Now, Run, RunId};
 use rustc_hash::FxHashMap;
-use storage::{EmbeddedStore, RunFinish, RunPush, RunStart, ScheduledFunctionKind, StorageError};
+use storage::{
+    EmbeddedStore, FileState, RunFinish, RunPush, RunStart, ScheduledFunctionKind, StorageError,
+};
 use value::{Entropy, Hex, Object, Time, Value, Wall};
 
 use crate::calls::CallId;
@@ -54,6 +56,7 @@ use self::load::{Script, definition, installed, skewed};
 use self::registry::{Declared, Function, Placement, Registry, canonical, scope_of};
 pub(crate) use self::registry::{SealedArg, Veil};
 use self::session::NOT_LOCAL;
+use self::session::unshared;
 use self::session::{Env, Fault, Requested, Session, authored, fault, text, thrown_name};
 pub(crate) use self::session::{device_url, gone};
 use self::sleepers::Sleepers;
@@ -841,6 +844,22 @@ impl Handlers {
         Ok(())
     }
 
+    /// docs/spec/files/storage.yaml, Local
+    fn ensure_shared(store: &storage::Step<'_>, args: &Value) -> Result<(), Fault> {
+        let mut named = Vec::new();
+        args.held_minted(&mut |id| {
+            if id.starts_with("_storage|") {
+                named.push(id);
+            }
+        });
+        named
+            .into_iter()
+            .try_for_each(|id| match store.files().read(id).map_err(authored)? {
+                Some(file) if file.state == FileState::Local => Err(unshared(id)),
+                _ => Ok(()),
+            })
+    }
+
     /// docs/spec/runtime/kernel.yaml, Validated
     fn validated(
         store: &storage::Step<'_>,
@@ -928,6 +947,9 @@ impl Handlers {
             .into());
         }
         ids::filed(store, &mut args).map_err(authored)?;
+        if placement == Placement::Replicated {
+            Self::ensure_shared(store, &args)?;
+        }
         let forwarded = match &declared.walk {
             Some(walk) => unmapped((store, cx.sealer), declared, walk, kind, &mut args)?,
             None => None,
@@ -1737,7 +1759,7 @@ impl Handlers {
             .chunks(stage.chunk.max(1))
             .try_for_each(|piece| cx.store.lifecycle().append(stage.stage, piece))
             .and_then(|()| {
-                cx.store.files().write(
+                cx.store.files().write_local(
                     stage.stage,
                     storage::FileStoreInput {
                         storage_id,
@@ -1753,7 +1775,7 @@ impl Handlers {
             authored(error)
         })?;
         out.commits.push(Commit::effect(
-            &["_pending_uploads", "_id_mappings"],
+            &["_id_mappings"],
             vec![system_row("_storage", written.storage_id.clone())],
             false,
         ));
@@ -1778,7 +1800,7 @@ impl Handlers {
         let storage_id = checked?;
         cx.store.files().remove(&storage_id).map_err(authored)?;
         out.commits.push(Commit::effect(
-            &["_pending_uploads", "_id_mappings"],
+            &["_id_mappings"],
             vec![system_row("_storage", storage_id)],
             false,
         ));
