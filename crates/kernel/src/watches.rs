@@ -1101,6 +1101,10 @@ impl Watches {
             return;
         };
         self.queued.remove(&watch);
+        // docs/spec/sync/peers.yaml, Released
+        let ahead = ahead
+            || matches!(entry.state, State::Landed { ahead: true, .. })
+                && self.store.keeps_rooms().unwrap_or(false);
         let now = self.unreleased.is_empty()
             && !ahead
             && !self.hidden.any()

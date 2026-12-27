@@ -23,6 +23,11 @@ pub fn devices_own(rev_id: Option<&str>) -> bool {
 }
 
 impl crate::store::EmbeddedStore {
+    /// docs/spec/sync/peers.yaml, Released
+    pub fn keeps_rooms(&self) -> Result<bool, StorageError> {
+        self.read(|txn: &super::txn::Txn<'_>| txn.rooms_rowed())
+    }
+
     /// docs/spec/mutations/revisions.yaml, Own
     pub fn keeps_own(&self) -> Result<bool, StorageError> {
         self.read(|txn| {
