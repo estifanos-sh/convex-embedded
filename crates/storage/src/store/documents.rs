@@ -893,6 +893,23 @@ impl Txn<'_> {
         self.items_lay(&items)
     }
 
+    /// docs/spec/mutations/revisions.yaml, Refused
+    pub(super) fn item_settled(&self, id: &str) -> Result<(), StorageError> {
+        let held = self.doc_before(REVISIONS, id)?.map(|mut fields| {
+            fields.remove("_id");
+            let created = match fields.remove("_creationTime") {
+                Some(value::Value::Float64(created)) => created,
+                _ => 0.0,
+            };
+            (created, value::Value::Object(fields).encode())
+        });
+        let carry = match &held {
+            Some((created, fields)) => Carry::Rejected(*created, fields),
+            None => Carry::Retracted,
+        };
+        self.items_lay(&BTreeMap::from([(("", id), carry)]))
+    }
+
     fn alone_held(&self, id: &str) -> Result<bool, StorageError> {
         Ok(alone(
             self.doc_before(REVISIONS, id)?

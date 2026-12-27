@@ -28,11 +28,17 @@ pages in turn are the list (`pages_all`).
 ## A refusal goes only by its removal
 
 The deployment holds no refusal, so a run it refuses has no copy there to return to: the first run
-that writes a refusal keeps the row as it found it, and the settlement of the run that wrote it
-last restores that row, undismissed, when refused and drops it either way. A settlement reaches only
-rows whose last writer it settles. A run writes nothing to a refusal already gone, nor dismisses one
-twice. A refusal then goes only by a removal that waits or was applied (`gone_removed`), so once
-nothing waits, one whose every removal was refused is held (`refused_held`).
+that writes a refusal keeps the row as it found it, while any run that wrote it waits. Runs settle in
+any order, a migration's cut refusing later ones first. A refused removal gives the row back
+undismissed; a refused dismissal drops the mark where no later run waits; an applied run changes
+nothing. A run writes nothing to a refusal already gone, nor dismisses one twice. A refusal is then
+gone only where a removal of it waits or was applied (`gone_removed`), so once nothing waits, one
+whose every removal was refused is held (`refused_held`). Two other settlements delete one:
+
+* `early` acts at the settlement of a run no later one waits behind and lets go of the kept row, so
+  an earlier run refused then finds none and takes the refusal as a row it made (`early_deletes`).
+* `latest` acts once no run waits, by the outcome of the last to settle: a removal refused first and
+  a dismissal applied after keep the removal's row (`latest_deletes`).
 
 ## A place's card is an index of its refusals
 
@@ -260,9 +266,9 @@ inductive Op where
   | remove
   deriving DecidableEq, Repr
 
-/-- A write that waits: the run that wrote the row last, and the row as the first one found it. -/
+/-- The runs that wrote a refusal and wait, oldest first, and the row as the first one found it. -/
 structure Wait where
-  last : Nat
+  runs : List (Nat × Op)
   before : Row
   deriving DecidableEq, Repr
 
@@ -273,129 +279,198 @@ structure Cell where
 
 def Cell.new : Cell := ⟨.held false, none⟩
 
-def Cell.put (c : Cell) (run : Nat) (row : Row) : Cell :=
-  ⟨row, some ⟨run, (c.waiting.map (·.before)).getD c.row⟩⟩
+def Cell.runs (c : Cell) : List (Nat × Op) := (c.waiting.map (·.runs)).getD []
+
+def Cell.put (c : Cell) (run : Nat) (o : Op) (row : Row) : Cell :=
+  ⟨row, some ⟨c.runs ++ [(run, o)], (c.waiting.map (·.before)).getD c.row⟩⟩
 
 def Cell.write (c : Cell) (run : Nat) (o : Op) : Cell :=
   match c.row, o with
-  | .held false, .dismiss => c.put run (.held true)
-  | .held _, .remove => c.put run .gone
+  | .held false, .dismiss => c.put run o (.held true)
+  | .held _, .remove => c.put run o .gone
   | _, _ => c
 
-/-- A refused run gives the row back as the first one found it, undismissed. -/
+/-- The row with its dismissal dropped. -/
 def Row.back : Row → Row
   | .gone => .gone
   | .held _ => .held false
 
 theorem Row.back_held {r : Row} (h : r ≠ .gone) : r.back ≠ .gone := by cases r <;> simp_all [back]
 
+/-- The run `n` of those waiting: the runs before it, what it did, and the runs after it. -/
+def split (n : Nat) : List (Nat × Op) → Option (List (Nat × Op) × Op × List (Nat × Op))
+  | [] => none
+  | e :: es =>
+    if e.1 = n then some ([], e.2, es)
+    else (split n es).map fun (pre, o, post) => (e :: pre, o, post)
+
+theorem split_eq {n : Nat} : ∀ {l pre o post}, split n l = some (pre, o, post) →
+    l = pre ++ (n, o) :: post
+  | [], _, _, _, h => by simp [split] at h
+  | e :: es, pre, o, post, h => by
+    unfold split at h
+    split at h
+    · next he => simp at h; obtain ⟨rfl, rfl, rfl⟩ := h; simp [← he]
+    · obtain ⟨⟨pre', o', post'⟩, hs, he⟩ := Option.map_eq_some_iff.1 h
+      simp at he; obtain ⟨rfl, rfl, rfl⟩ := he
+      simp [← split_eq hs]
+
+/-- The row after a run's settlement: `last` where no later run waits. -/
+def Row.settled (row before : Row) (o : Op) (applied last : Bool) : Row :=
+  match applied, o with
+  | true, _ => row
+  | false, .remove => before.back
+  | false, .dismiss => if last then row.back else row
+
 def Cell.settle (c : Cell) (run : Nat) (applied : Bool) : Cell :=
   match c.waiting with
-  | some w => if w.last = run then ⟨if applied then c.row else w.before.back, none⟩ else c
   | none => c
+  | some w =>
+    match split run w.runs with
+    | none => c
+    | some (pre, o, post) =>
+      ⟨c.row.settled w.before o applied post.isEmpty,
+        if (pre ++ post).isEmpty then none else some ⟨pre ++ post, w.before⟩⟩
 
 /-! ## A refusal goes only by its removal -/
 
-/-- The runs that wrote one refusal and wait, oldest first, and whether a removal was applied. -/
+/-- One refusal and whether a removal of it was applied. -/
 structure World where
   cell : Cell
-  waits : List (Nat × Op)
   removed : Bool
 
 inductive Step : World → World → Prop where
-  | run (n : Nat) (o : Op) (fresh : ∀ e ∈ w.waits, e.1 ≠ n) :
-      Step w ⟨w.cell.write n o, w.waits ++ [(n, o)], w.removed⟩
+  | run (n : Nat) (o : Op) : Step w { w with cell := w.cell.write n o }
   /-- A refusal written at the place clears this one's dismissal. -/
   | clear (h : w.cell.row = .held true) :
       Step w { w with cell := { w.cell with row := .held false } }
-  | settle (n : Nat) (o : Op) (applied : Bool) (h : w.waits = (n, o) :: rest) :
-      Step w ⟨w.cell.settle n applied, rest, w.removed || (applied && o == .remove)⟩
+  /-- Any waiting run settles. -/
+  | settle (n : Nat) (applied : Bool) (h : split n w.cell.runs = some (pre, o, post)) :
+      Step w ⟨w.cell.settle n applied, w.removed || (applied && o == .remove)⟩
 
 inductive Reach : World → Prop where
-  | start : Reach ⟨.new, [], false⟩
+  | start : Reach ⟨.new, false⟩
   | step : Reach w → Step w w' → Reach w'
 
 structure Sound (w : World) : Prop where
-  ids : (w.waits.map (·.1)).Nodup
-  still : w.removed = false → w.cell.waiting = none → w.cell.row ≠ .gone
-  image : w.removed = false → ∀ x, w.cell.waiting = some x →
-    x.before ≠ .gone ∧ (w.cell.row = .gone → (x.last, .remove) ∈ w.waits)
+  gone : w.cell.row = .gone → w.removed = true ∨ ∃ e ∈ w.cell.runs, e.2 = .remove
+  before : ∀ x, w.cell.waiting = some x → x.before ≠ .gone
 
 theorem Sound.step (s : Sound w) (h : Step w w') : Sound w' := by
-  obtain ⟨⟨row, waiting⟩, waits, removed⟩ := w
-  obtain ⟨ids, still, image⟩ := s
+  obtain ⟨⟨row, waiting⟩, removed⟩ := w
+  obtain ⟨gone, before⟩ := s
   cases h with
-  | run n o fresh =>
-    refine ⟨?_, ?_, ?_⟩
-    · simp only [List.map_append, List.nodup_append]
-      refine ⟨ids, by simp, ?_⟩
-      intro a ha b hb
-      obtain ⟨e, he, rfl⟩ := List.mem_map.1 ha
-      simp at hb; subst hb; exact fresh e he
-    all_goals
-      intro hr
-      cases waiting <;> cases o <;> rcases row with _ | (_ | _) <;>
-        simp_all [Cell.write, Cell.put]
-  | clear h =>
-    simp only at h
-    subst h
-    exact ⟨ids, by simp, fun hr x hx => ⟨(image hr x hx).1, by simp⟩⟩
-  | settle n o applied h =>
-    simp only at h
-    subst h
-    simp only [List.map_cons, List.nodup_cons] at ids
-    refine ⟨ids.2, ?_, ?_⟩ <;> intro hr <;> simp only [Bool.or_eq_false_iff] at hr
-    · have := still hr.1
-      have := image hr.1
-      cases waiting with
-      | none => simp_all [Cell.settle]
-      | some x =>
-        by_cases hx : x.last = n
-        · obtain ⟨hb, hg⟩ := image hr.1 x rfl
-          cases applied
-          · simpa [Cell.settle, hx] using Row.back_held hb
-          · simp only [Cell.settle, hx, ite_true]
-            intro _ hrow
-            rcases List.mem_cons.1 (hg hrow) with he | he
-            · simp_all
-            · exact ids.1 (List.mem_map.2 ⟨_, he, hx⟩)
-        · simp [Cell.settle, hx]
-    · intro x hx
-      cases waiting with
-      | none => simp [Cell.settle] at hx
-      | some y =>
-        by_cases hy : y.last = n
-        · simp [Cell.settle, hy] at hx
-        · simp only [Cell.settle, hy, ite_false] at hx ⊢
-          obtain ⟨hb, hg⟩ := image hr.1 x hx
-          refine ⟨hb, fun hrow => ?_⟩
-          rcases List.mem_cons.1 (hg hrow) with he | he
-          · simp_all
-          · exact he
+  | run n o =>
+    constructor <;> cases waiting <;> cases o <;> rcases row with _ | (_ | _) <;>
+      simp_all [Cell.write, Cell.put, Cell.runs]
+  | clear h => exact ⟨by simp, before⟩
+  | settle n applied h =>
+    rename_i pre o post
+    cases waiting with
+    | none => simp [Cell.runs, split] at h
+    | some x =>
+      simp only [Cell.runs, Option.map_some, Option.getD_some] at h
+      have hb := before x rfl
+      have hl := split_eq h
+      simp only [Cell.settle, h]
+      refine ⟨fun hg => ?_, fun y hy => ?_⟩
+      · have keep : row = .gone → (applied && o == .remove) = false →
+            removed = true ∨ ∃ e ∈ pre ++ post, e.2 = .remove := by
+          intro hr ho
+          rcases gone hr with hr' | ⟨e, he, hrem⟩
+          · exact .inl hr'
+          · simp only [Cell.runs, Option.map_some, Option.getD_some, hl, List.mem_append,
+              List.mem_cons] at he
+            rcases he with he | rfl | he
+            · exact .inr ⟨e, List.mem_append_left _ he, hrem⟩
+            · simp at hrem
+              subst hrem
+              cases applied
+              · exact absurd (by simpa [Row.settled] using hg) (Row.back_held hb)
+              · simp at ho
+            · exact .inr ⟨e, List.mem_append_right _ he, hrem⟩
+        by_cases ho : (applied && o == .remove) = true
+        · exact .inl (by simp [ho])
+        · simp only [Bool.not_eq_true] at ho
+          have hr : row = .gone := by
+            cases applied
+            · cases o
+              · simp only [Row.settled] at hg
+                split at hg
+                · cases row <;> simp_all [Row.back]
+                · exact hg
+              · exact absurd hg (Row.back_held hb)
+            · exact hg
+          rcases keep hr ho with h | ⟨e, he, hrem⟩
+          · exact .inl (by simp [h])
+          · refine .inr ⟨e, ?_, hrem⟩
+            have hne : (pre ++ post).isEmpty = false := by
+              cases hpp : pre ++ post
+              · simp [hpp] at he
+              · rfl
+            simpa [Cell.runs, hne] using he
+      · simp only at hy
+        split at hy
+        · simp at hy
+        · simp at hy; subst hy; exact hb
 
 theorem sound (h : Reach w) : Sound w := by
   induction h with
-  | start => exact ⟨by simp, by simp [Cell.new], by simp [Cell.new]⟩
+  | start => exact ⟨by simp [Cell.new], by simp [Cell.new]⟩
   | step _ s ih => exact ih.step s
 
 /-- A refusal is gone only where its removal was applied or waits. -/
 theorem gone_removed (h : Reach w) (hg : w.cell.row = .gone) :
-    w.removed = true ∨ ∃ e ∈ w.waits, e.2 = .remove := by
-  obtain ⟨_, still, image⟩ := sound h
-  cases hr : w.removed with
-  | true => exact .inl rfl
-  | false =>
-    cases hw : w.cell.waiting with
-    | none => exact absurd hg (still hr hw)
-    | some x => exact .inr ⟨_, (image hr x hw).2 hg, rfl⟩
+    w.removed = true ∨ ∃ e ∈ w.cell.runs, e.2 = .remove :=
+  (sound h).gone hg
 
 /-- Once nothing waits, a refusal none of whose removals was applied is held. -/
-theorem refused_held (h : Reach w) (hq : w.waits = []) (hr : w.removed = false) :
+theorem refused_held (h : Reach w) (hq : w.cell.waiting = none) (hr : w.removed = false) :
     w.cell.row ≠ .gone := by
   intro hg
   rcases gone_removed h hg with h | ⟨e, he, _⟩
   · simp [hr] at h
-  · simp [hq] at he
+  · simp [Cell.runs, hq] at he
+
+/-! ## The settlements that delete one -/
+
+/-- A dismissal by run 1 and a removal by run 2, both waiting. -/
+def both : Cell := (Cell.new.write 1 .dismiss).write 2 .remove
+
+/-- Acts where no later run waits, and lets go of the kept row. With none, a refused run takes the
+refusal as a row it made. -/
+def Cell.early (c : Cell) (run : Nat) (applied : Bool) : Cell :=
+  match c.waiting with
+  | none => if applied then c else ⟨.gone, none⟩
+  | some w =>
+    match split run w.runs with
+    | none => c
+    | some (_, _, post) =>
+      if post.isEmpty then ⟨if applied then c.row else w.before.back, none⟩ else c
+
+/-- The removal cut at an upgrade, then the dismissal refused. -/
+theorem early_deletes : ((both.early 2 false).early 1 false).row = .gone := by decide
+
+/-- Acts once no run waits, by the last settlement's outcome. -/
+def Cell.latest (c : Cell) (run : Nat) (applied : Bool) : Cell :=
+  match c.waiting with
+  | none => c
+  | some w =>
+    match split run w.runs with
+    | none => c
+    | some (pre, _, post) =>
+      if (pre ++ post).isEmpty then ⟨if applied then c.row else w.before.back, none⟩
+      else ⟨c.row, some ⟨pre ++ post, w.before⟩⟩
+
+/-- The removal cut at an upgrade, then the dismissal applied. -/
+theorem latest_deletes : ((both.latest 2 false).latest 1 true).row = .gone := by decide
+
+/-- Every order and outcome of the two, the removal refused, holds the refusal. -/
+theorem cut_held :
+    ((both.settle 2 false).settle 1 false).row = .held false ∧
+      ((both.settle 2 false).settle 1 true).row = .held false ∧
+      ((both.settle 1 false).settle 2 false).row = .held false ∧
+      ((both.settle 1 true).settle 2 false).row = .held false := by decide
 
 /-! ## The card, read from the refusals held, newest first -/
 

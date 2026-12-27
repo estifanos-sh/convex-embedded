@@ -455,10 +455,13 @@ Refused:
     The deployment holds no notice, no refusal and no `replaced` revision of a device's own
     (Own), so the first run
     that writes one of the last two keeps the row as it found it as an accepted row
-    (storage/layout.md, Accepted), and the settlement of the run that wrote it last restores that
-    row, its mark dropped, where the deployment refused the run, and drops it either way. A dismissal or a removal reaches the
-    outbox only once the deployment applied its run, so an emptying before the answer brings the
-    revision, and a refusal's card, back, whatever the answer, and a refused run has lost nothing
+    (storage/layout.md, Accepted) while such a run waits. Runs settle in any order
+    (storage/migration.md, Policy): the deployment refusing a removal, its settlement restores that
+    row, its mark dropped, each id the store has filed since named as it files it (storage/ids.md,
+    Unnamed); refusing a dismissal, its settlement drops the mark where no later run waits. A
+    dismissal or a removal reaches the outbox only once no such run waits, as the deployment's
+    answers left the row, so an emptying before them brings the revision, and a refusal's card,
+    back, whatever they are, and a refused run has lost nothing
     (`refused_held`). A cleared card can therefore come back, and no refusal is lost: removing a
     dismissed refusal shows the next older one's; a refused removal returns its refusal
     undismissed, though a dismissal of it was applied before; and a second dismissal of a

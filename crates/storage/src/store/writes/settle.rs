@@ -11,8 +11,9 @@ use crate::keyspace::table::Table;
 use crate::keyspace::writes::{Copies, Copy, Effect, PendingByDoc, PendingWrites, Uncarried};
 use crate::outbox::Frame;
 use crate::push::{Image, Push};
+use crate::store::id::Alias;
 use crate::store::refs::Settled as Named;
-use crate::store::revision::{Archive, Images, Left, Refused, Written};
+use crate::store::revision::{ARCHIVE, Archive, DISMISSED, Images, Left, Refused, Written};
 use crate::types::write::{Failure, Receipt, Record, Settled, Unreleased, WriteOutcome};
 use crate::types::{
     Answered, CommitSeq, IdMap, IdMappingContent, OriginKind, REVISIONS, Rejection, Released,
@@ -160,7 +161,9 @@ impl Writes<'_, '_> {
     ) -> Result<Box<[DocId]>, StorageError> {
         self.schedule(&record.push, &receipt.schedules, now_ms)?;
         self.unrevised(&record.push, &receipt.revisions, now_ms, moved)?;
-        let mut docs = record.docs.clone();
+        let mut docs = self
+            .own_settled(seq, record.docs.clone(), false, (now_ms, moved))?
+            .0;
         let images = Images::new(&record.push.after_images);
         let mut bound = Vec::new();
         for (at, insert) in record.push.inserts.iter().enumerate() {
@@ -346,7 +349,9 @@ impl Writes<'_, '_> {
                 docs.push(doc);
             }
         }
+        let (docs, places) = self.own_settled(seq, docs, true, (now_ms, moved))?;
         record.docs = docs;
+        (settled.released.committed).extend(self.txn.rev_recarded(places, now_ms)?);
         self.whole(&mut record.push)?;
         (record.push.after_images).retain(|image| self.replicated(image.row().0));
         settled.kept = self.archive(seq, &record, (failure, left), now_ms)?;
@@ -355,11 +360,7 @@ impl Writes<'_, '_> {
             .max();
         for &doc in &record.docs {
             let inserted = self.effect(doc, seq)? == Some(Effect::Inserted);
-            self.keys(&mut |keys, partition| {
-                keys.remove::<PendingByDoc>(&(partition, doc, seq));
-                Ok(())
-            })?;
-            if self.later(doc, seq)? {
+            if self.unstood(doc, seq)? {
                 if inserted {
                     self.keys(&mut |keys, partition| {
                         keys.put::<Copies>(&(partition, doc), &Copy::Unmade);
@@ -436,6 +437,74 @@ impl Writes<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Refused
+    fn own_settled(
+        &self,
+        seq: CommitSeq,
+        docs: Vec<DocId>,
+        refused: bool,
+        (now_ms, moved): (i64, &mut Moved),
+    ) -> Result<(Vec<DocId>, BTreeSet<String>), StorageError> {
+        let mut others = Vec::with_capacity(docs.len());
+        let mut places = BTreeSet::new();
+        for doc in docs {
+            let (table, id) = self.names(doc)?;
+            let row = if &*table == REVISIONS {
+                self.copy(doc)?
+            } else {
+                None
+            };
+            let own = |row: &Object| {
+                (row.get("revId").and_then(Value::as_str))
+                    .is_some_and(|rev_id| rev_id.starts_with(ARCHIVE))
+            };
+            let kept = match row {
+                Some(Copy::Row { row, .. }) if own(&row) => row,
+                _ => {
+                    others.push(doc);
+                    continue;
+                }
+            };
+            let removal = matches!(self.effect(doc, seq)?, Some(Effect::Deleted { .. }));
+            let later = self.unstood(doc, seq)?;
+            if refused {
+                let row = match self.txn.doc_before(&table, &id)? {
+                    Some(row) => (!later).then_some(row),
+                    None if removal => Some(self.filed_since(kept)?),
+                    None => None,
+                };
+                if let Some(mut row) = row {
+                    row.remove(DISMISSED);
+                    if let Some(Value::String(place)) = row.get("place") {
+                        places.insert(place.clone());
+                    }
+                    self.show(doc, Some(row), now_ms, moved)?;
+                }
+            }
+            if self.effects(doc)?.is_empty() {
+                self.txn.clear_pending_row(&table, &id)?;
+                self.txn.item_settled(&id)?;
+                self.keys(&mut |keys, partition| {
+                    keys.remove::<Copies>(&(partition, doc));
+                    Ok(())
+                })?;
+            }
+        }
+        Ok((others, places))
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
+    fn filed_since(&self, row: Object) -> Result<Object, StorageError> {
+        let mut row = Value::Object(row);
+        self.txn.rev_rewrite(&mut row, &mut |tables, id| {
+            self.txn.local_for(tables, id, Alias::Derive)
+        })?;
+        match row {
+            Value::Object(row) => Ok(row),
+            _ => Err(unqueued()),
+        }
     }
 
     /// docs/spec/mutations/revisions.yaml, Unwritten
@@ -530,6 +599,14 @@ impl Writes<'_, '_> {
 
     fn replicated(&self, table: &str) -> bool {
         self.txn.store().replicated_def(table).is_ok()
+    }
+
+    fn unstood(&self, doc: DocId, seq: CommitSeq) -> Result<bool, StorageError> {
+        self.keys(&mut |keys, partition| {
+            keys.remove::<PendingByDoc>(&(partition, doc, seq));
+            Ok(())
+        })?;
+        self.later(doc, seq)
     }
 
     fn later(&self, doc: DocId, seq: CommitSeq) -> Result<bool, StorageError> {

@@ -22,6 +22,11 @@ pub fn devices_own(rev_id: Option<&str>) -> bool {
     rev_id.is_some_and(|rev_id| OWN.iter().any(|(name, _)| rev_id.starts_with(name)))
 }
 
+/// docs/spec/mutations/revisions.yaml, Refused
+pub(super) fn notice(rev_id: Option<&str>) -> bool {
+    rev_id.is_some_and(|rev_id| rev_id.starts_with(NOTICE))
+}
+
 impl crate::store::EmbeddedStore {
     /// docs/spec/sync/peers.yaml, Released
     pub fn keeps_rooms(&self) -> Result<bool, StorageError> {
@@ -112,7 +117,7 @@ pub(super) fn rev_value(bytes: &[u8]) -> Result<value::Value, StorageError> {
 pub(super) type Places = std::collections::BTreeMap<String, Option<(f64, String)>>;
 
 /// docs/spec/mutations/revisions.yaml, Refused
-const DISMISSED: &str = "dismissed";
+pub(super) const DISMISSED: &str = "dismissed";
 
 /// docs/spec/storage/outbox.md, Restored
 pub(super) fn kept(row: &mut value::Object) {
