@@ -16,31 +16,32 @@ struct Bytes {
     len: usize,
 }
 
-/// Each page's piece of the `count` bytes at `at`: the page, its range there and among the bytes.
-fn spans(at: usize, count: usize) -> impl Iterator<Item = (usize, Range<usize>, Range<usize>)> {
-    (at / PAGE..(at + count).div_ceil(PAGE)).map(move |page| {
-        let start = page * PAGE;
-        let (low, high) = (at.max(start), (at + count).min(start + PAGE));
-        (page, low - start..high - start, low - at..high - at)
-    })
-}
-
 impl Bytes {
-    fn read(&self, at: usize, buffer: &mut [u8]) -> usize {
+    /// Visits each page's piece of the `count` bytes at `at`, with its range among them.
+    fn pieces(&mut self, at: usize, count: usize, visit: &mut dyn FnMut(&mut [u8], Range<usize>)) {
+        let first = at / PAGE;
+        for (page, held) in (first..).zip(&mut self.pages[first..(at + count).div_ceil(PAGE)]) {
+            let start = page * PAGE;
+            let (low, high) = (at.max(start), (at + count).min(start + PAGE));
+            visit(&mut held[low - start..high - start], low - at..high - at);
+        }
+    }
+
+    fn read(&mut self, at: usize, buffer: &mut [u8]) -> usize {
         let from = at.min(self.len);
         let count = buffer.len().min(self.len - from);
-        for (page, held, out) in spans(from, count) {
-            buffer[out].copy_from_slice(&self.pages[page][held]);
-        }
+        self.pieces(from, count, &mut |held, out| {
+            buffer[out].copy_from_slice(held);
+        });
         count
     }
 
     fn write(&mut self, at: usize, written: &[u8]) {
         let end = at.saturating_add(written.len());
         self.reach(end);
-        for (page, held, from) in spans(at, written.len()) {
-            self.pages[page][held].copy_from_slice(&written[from]);
-        }
+        self.pieces(at, written.len(), &mut |held, from| {
+            held.copy_from_slice(&written[from]);
+        });
         self.len = self.len.max(end);
     }
 
@@ -126,8 +127,8 @@ impl MemoryFile {
 
 impl File for MemoryFile {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
-        let files = lock(&self.files);
-        let bytes = files.get(&self.name).ok_or_else(|| self.missing())?;
+        let mut files = lock(&self.files);
+        let bytes = files.get_mut(&self.name).ok_or_else(|| self.missing())?;
         Ok(bytes.read(usize::try_from(at).unwrap_or(usize::MAX), buffer))
     }
 
