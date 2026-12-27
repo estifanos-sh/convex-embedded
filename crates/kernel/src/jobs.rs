@@ -70,7 +70,7 @@ impl Open {
             &request,
             identity,
             partition,
-            (Pins::default(), None),
+            Pins::default(),
             None,
         );
         self.absorb(turn, advanced);

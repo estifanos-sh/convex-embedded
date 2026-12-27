@@ -43,7 +43,7 @@ fn options_of(
     partition: String,
     token: Option<String>,
     (push, laid, crossed): (Option<(Pushed, Push)>, bool, bool),
-    (pins, base): (Pins, Option<crate::handlers::Base>),
+    pins: Pins,
 ) -> Options {
     // docs/spec/fields/base.yaml, Restart; docs/spec/storage/outbox.md, Crossed
     let handed = match request.landed.and_then(|landed| u64::try_from(landed).ok()) {
@@ -66,7 +66,6 @@ fn options_of(
         identity,
         handed,
         laid,
-        base,
     }
 }
 
@@ -182,7 +181,7 @@ impl Open {
         request: &CallRequest,
         identity: Option<Value>,
         partition: String,
-        (pins, base): (Pins, Option<crate::handlers::Base>),
+        pins: Pins,
         given: Option<Value>,
     ) -> Advanced {
         let Some(handlers) = self.handlers.as_mut() else {
@@ -217,7 +216,7 @@ impl Open {
             partition,
             token,
             (push, laid, crossed),
-            (pins, base),
+            pins,
         );
         self.lent(turn, |handlers, cx| {
             handlers.call(

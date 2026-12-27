@@ -15,7 +15,6 @@ mod keys;
 pub(crate) mod meter;
 
 pub(crate) use meter::{Appended, Proves};
-pub(crate) use tracker::Base;
 
 mod nest;
 mod open;
@@ -123,8 +122,6 @@ pub(crate) struct Options {
     pub(crate) handed: storage::Handed,
     /// docs/spec/fields/sealed.yaml, Laid
     pub(crate) laid: bool,
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(crate) base: Option<Base>,
 }
 
 pub(crate) struct Call<'a> {
@@ -1079,9 +1076,8 @@ impl Handlers {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    fn draw<const N: usize>(&mut self, based: bool) -> [u8; N] {
-        let drawn = if based { [0; 32] } else { self.entropy.read() };
+    fn draw<const N: usize>(&mut self) -> [u8; N] {
+        let drawn = self.entropy.read();
         std::array::from_fn(|at| drawn[at])
     }
 
@@ -1275,30 +1271,6 @@ impl Handlers {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    fn base(store: &storage::Step<'_>, state: &mut State, call: &Call<'_>) -> Result<(), Fault> {
-        let Some(rows) = &call.options.base else {
-            return Ok(());
-        };
-        store
-            .run()
-            .start(RunStart {
-                device: true,
-                args: None,
-                call: None,
-                push: None,
-            })
-            .map_err(authored)?;
-        state.based = true;
-        store
-            .run()
-            .base(
-                &rows.owned,
-                &rows.read.values().flatten().collect::<Vec<_>>(),
-            )
-            .map_err(authored)
-    }
-
     /// docs/spec/runtime/kernel.yaml, Recorded
     #[expect(
         clippy::unused_result_ok,
@@ -1342,8 +1314,7 @@ impl Handlers {
         };
         let merged = declared.merged.clone();
         self.next += 1;
-        let based = call.options.base.is_some();
-        let request = Hex::encode(&self.draw::<8>(based));
+        let request = Hex::encode(&self.draw::<8>());
         let mut state = State::new(
             RunId(self.next),
             &name,
@@ -1359,9 +1330,6 @@ impl Handlers {
         );
         if call.kind == Kind::Query && placement == Placement::Replicated {
             state.meter.pages();
-        }
-        if let Err(fault) = Self::base(cx.store, &mut state, call) {
-            return Ran::failed(fault);
         }
         for (envelope, place) in argued {
             state.kept.place(&envelope, place);
@@ -1381,12 +1349,12 @@ impl Handlers {
             (Some((mutation_id, _)), Kind::Mutation) if placement != Placement::Local => {
                 seed_of(mutation_id.id())
             }
-            _ => self.draw(based),
+            _ => self.draw(),
         };
         let met = cx.store.fields().met();
         let executed = self.execute(cx, &mut state, &name, call.kind, &bytes, (seed, time));
         let opened = state.kept.exposed;
-        if based || (executed.is_err() && call.kind == Kind::Mutation) {
+        if executed.is_err() && call.kind == Kind::Mutation {
             cx.store.run().finish(RunFinish::Threw).ok();
         }
         if let Err(message) = executed {
@@ -2355,7 +2323,7 @@ impl Handlers {
         let ((_, bytes, _), placement) = prepared?;
         self.next += 1;
         let run = self.next;
-        let request = Hex::encode(&self.draw::<8>(false));
+        let request = Hex::encode(&self.draw::<8>());
         let mut state = State::new(
             RunId(run),
             &name,

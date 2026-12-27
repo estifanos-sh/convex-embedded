@@ -309,7 +309,7 @@ fn device(name: &str, ended: &str) -> Option<String> {
     if let Some(key) = key {
         cursor::stands(key, &mut stand)?;
     }
-    let mut at = Cursor::copied(sealed, Vec::new(), stand);
+    let mut at = Cursor::copied(sealed, stand);
     if name == "splitCursor" && key.is_none() {
         at.position = Place::Unplaced;
     }
@@ -643,12 +643,6 @@ impl Watches {
 
     pub(crate) const fn sequence(&self) -> u64 {
         self.version
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    pub(crate) const fn shown_refiled(&self) -> u64 {
-        self.readers.shown_refiled()
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
@@ -985,7 +979,7 @@ impl Watches {
             return;
         }
         let mut set = reads.set.clone();
-        self.readers.rerun(due.watch, &entry.reads, &mut set, false);
+        self.readers.rerun(due.watch, &entry.reads, &mut set);
         entry.reads = set;
         if reads.waiting && due.over != Over::Learn {
             self.unfinished(due.watch, (outbox, broken, sealer));

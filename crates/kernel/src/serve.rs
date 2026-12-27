@@ -129,7 +129,7 @@ impl Open {
             &request,
             identity,
             partition,
-            (Pins::default(), None),
+            Pins::default(),
             None,
         );
         if request.kind == CallKind::Mutation && turn.life.is_open() {

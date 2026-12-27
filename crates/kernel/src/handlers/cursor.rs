@@ -27,8 +27,6 @@ pub(crate) struct Cursor {
     pub(crate) pin: Option<String>,
     /// docs/spec/sync/pages.yaml, Stand
     pub(crate) sealed: Option<String>,
-    /// docs/spec/sync/pages.yaml, Stand
-    pub(crate) past: Vec<String>,
     /// docs/spec/runtime/dispatch.yaml, Copied
     pub(crate) stand: Vec<ColValue>,
 }
@@ -56,7 +54,6 @@ impl Cursor {
             position: Place::At(position),
             pin: None,
             sealed: None,
-            past: Vec::new(),
             stand: Vec::new(),
         }
     }
@@ -67,19 +64,17 @@ impl Cursor {
             position,
             pin: None,
             sealed: Some(sealed),
-            past: Vec::new(),
             stand: Vec::new(),
         }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Copied
-    pub(crate) const fn copied(sealed: String, past: Vec<String>, stand: Vec<ColValue>) -> Self {
+    pub(crate) const fn copied(sealed: String, stand: Vec<ColValue>) -> Self {
         Self {
             scope: None,
             position: Place::Start,
             pin: None,
             sealed: Some(sealed),
-            past,
             stand,
         }
     }
@@ -105,7 +100,6 @@ impl Cursor {
             position: Place::Start,
             pin,
             sealed: None,
-            past: Vec::new(),
             stand: Vec::new(),
         }
     }
@@ -169,13 +163,6 @@ impl Cursor {
             body.push_str(if body.len() > 1 { ",\"e\":" } else { "\"e\":" });
             storage::json::write_text(sealed, &mut body);
         }
-        for (at, id) in self.past.iter().enumerate() {
-            body.push_str(if at == 0 { ",\"w\":[" } else { "," });
-            storage::json::write_text(id, &mut body);
-        }
-        if !self.past.is_empty() {
-            body.push(']');
-        }
         for (at, col) in self.stand.iter().enumerate() {
             body.push_str(if at == 0 { ",\"u\":[[" } else { ",[" });
             if let Some(held) = col.value() {
@@ -228,21 +215,12 @@ impl Cursor {
             }
             stands(held, &mut stand)?;
         }
-        let mut past = Vec::new();
-        if let Some(held) = body.past {
-            sealed.as_ref()?;
-            storage::json::items(held.get(), &mut |id| {
-                string(id).map(|id| past.push(id)).is_some()
-            })
-            .ok()?;
-        }
         let Some(entries) = body.key else {
             return Some(Self {
                 scope,
                 position: Place::Start,
                 pin,
                 sealed,
-                past,
                 stand,
             });
         };
@@ -259,7 +237,6 @@ impl Cursor {
                 position: Place::Unplaced,
                 pin: None,
                 sealed: Some(sealed?),
-                past,
                 stand,
             });
         }
@@ -279,7 +256,6 @@ impl Cursor {
             position: Place::At(position),
             pin: None,
             sealed,
-            past,
             stand,
         })
     }
@@ -356,7 +332,6 @@ pub(crate) struct Answer {
 /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
 pub(crate) trait Journal {
     fn pinned(&self, key: &str) -> Option<String>;
-    fn anchor(&self, pin: &str) -> Option<String>;
 }
 
 impl Answer {
@@ -366,15 +341,7 @@ impl Answer {
         scope: &str,
         journal: &dyn Journal,
     ) -> Result<Self, String> {
-        let cursor_read = Cursor::read(cursor, scope)?;
-        let anchor = cursor_read
-            .as_ref()
-            .and_then(|read| read.pin.as_deref())
-            .and_then(|pin| journal.anchor(pin));
-        let start = match anchor {
-            None => cursor_read,
-            Some(anchor) => Cursor::read(Some(&anchor), scope)?,
-        };
+        let start = Cursor::read(cursor, scope)?;
         let key = format!("{scope}\0{}", cursor.unwrap_or(""));
         let end_cursor = end_cursor
             .map(str::to_owned)
@@ -468,7 +435,6 @@ struct Body<'t> {
     sealed: Option<&'t storage::json::Raw>,
     key: Option<&'t storage::json::Raw>,
     stand: Option<&'t storage::json::Raw>,
-    past: Option<&'t storage::json::Raw>,
 }
 
 impl<'t> Body<'t> {
@@ -481,7 +447,6 @@ impl<'t> Body<'t> {
                 "e" => &mut body.sealed,
                 "k" => &mut body.key,
                 "u" => &mut body.stand,
-                "w" => &mut body.past,
                 _ => return true,
             };
             *slot = Some(raw);

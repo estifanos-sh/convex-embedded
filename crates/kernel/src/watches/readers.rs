@@ -9,9 +9,7 @@ use binding::WatchChange;
 use storage::ColValue;
 use value::Value;
 
-use crate::handlers::tracker::{
-    Key, Match, ReadPoints, ReadSet, ReadShown, ReadWindow, Valued, match_order,
-};
+use crate::handlers::tracker::{Key, Match, ReadPoints, ReadSet, ReadWindow, Valued, match_order};
 
 use super::intervals::{Filed, Intervals};
 use super::records::{Filers, Records, Role, Slot};
@@ -153,14 +151,11 @@ pub(crate) struct Readers {
     /// docs/spec/runtime/dispatch.yaml, Readers
     scanned: ByTable<Scanned>,
     windows: ByTable<ByTable<Index>>,
-    #[cfg(feature = "counters")]
-    shown_refiled: u64,
 }
 
 impl Readers {
     pub(crate) fn delete(&mut self, reader: Reader, reads: &ReadSet) {
         self.delete_read(reader, reads);
-        self.delete_shown(reader, &reads.shown);
     }
 
     fn delete_read(&mut self, reader: Reader, reads: &ReadSet) {
@@ -185,14 +180,14 @@ impl Readers {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(crate) fn rerun(&mut self, reader: Reader, old: &ReadSet, new: &mut ReadSet, copy: bool) {
+    pub(crate) fn rerun(&mut self, reader: Reader, old: &ReadSet, new: &mut ReadSet) {
         new.keep(old);
-        self.refile(reader, old, new, copy);
+        self.refile(reader, old, new);
         self.records.share(new);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    fn refile(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet, copy: bool) {
+    fn refile(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
         self.refile_tables(reader, old, new);
         if old.whole != new.whole || old.disclosed != new.disclosed {
             self.delete_whole(reader, old);
@@ -238,19 +233,6 @@ impl Readers {
             (&old.paired, &new.paired),
             Role::Paired,
         );
-        if copy && old.shown != new.shown {
-            let (gone, came) = differ_shown(&old.shown, &new.shown);
-            #[cfg(feature = "counters")]
-            {
-                self.shown_refiled += gone
-                    .iter()
-                    .chain(&came)
-                    .map(|shown| shown.ids.len() as u64)
-                    .sum::<u64>();
-            }
-            self.delete_shown(reader, &gone);
-            self.add_shown(reader, &came);
-        }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -300,38 +282,6 @@ impl Readers {
         }
         marks.clear();
         self.marks = marks;
-    }
-
-    #[cfg(feature = "counters")]
-    pub(crate) const fn shown_refiled(&self) -> u64 {
-        self.shown_refiled
-    }
-
-    fn add_shown(&mut self, reader: Reader, shown: &[ReadShown]) {
-        for rows in shown {
-            let mut numbers: Vec<u32> = rows.fields.iter().map(|field| self.field(field)).collect();
-            numbers.sort_unstable();
-            numbers.dedup();
-            for id in &rows.ids {
-                self.records
-                    .with(id, |held| held.file(&numbers, Role::Shown, reader));
-            }
-        }
-    }
-
-    fn delete_shown(&mut self, reader: Reader, shown: &[ReadShown]) {
-        for rows in shown {
-            let numbers: Vec<u32> = rows
-                .fields
-                .iter()
-                .filter_map(|field| self.field_numbers.get(field).copied())
-                .collect();
-            for id in &rows.ids {
-                self.records.held(id, |held| {
-                    held.unfile(&numbers, Role::Shown, reader);
-                });
-            }
-        }
     }
 
     fn delete_unnamed(&mut self, reader: Reader, ids: &[Arc<str>]) {
@@ -755,32 +705,6 @@ fn sides<T>(
                 .map(|(was, now)| Side::Both(was, now)),
         }
     })
-}
-
-/// docs/spec/runtime/dispatch.yaml, Readers
-fn differ_shown(old: &[ReadShown], new: &[ReadShown]) -> (Vec<ReadShown>, Vec<ReadShown>) {
-    let (mut gone, mut came) = (Vec::new(), Vec::new());
-    let part = |rows: &ReadShown, ids: Vec<Arc<str>>| ReadShown {
-        table: Arc::clone(&rows.table),
-        fields: rows.fields.clone(),
-        ids: ids.into_boxed_slice(),
-    };
-    for side in sides(old, new, |left, right| left.order(right)) {
-        match side {
-            Side::Gone(was) => gone.push(was.clone()),
-            Side::Came(now) => came.push(now.clone()),
-            Side::Both(was, now) => {
-                let (left, right) = differ(&was.ids, &now.ids);
-                if !left.is_empty() {
-                    gone.push(part(was, left));
-                }
-                if !right.is_empty() {
-                    came.push(part(now, right));
-                }
-            }
-        }
-    }
-    (gone, came)
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readers

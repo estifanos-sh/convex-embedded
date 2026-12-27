@@ -301,13 +301,6 @@ impl Core {
             .collect()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Gauged
-    #[cfg(feature = "counters")]
-    #[must_use]
-    pub const fn watch_shown_refiled(&self) -> u64 {
-        self.open.watches.shown_refiled()
-    }
-
     /// docs/spec/storage/outbox.md, Crossed
     #[cfg(feature = "counters")]
     #[must_use]

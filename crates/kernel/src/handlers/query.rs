@@ -370,13 +370,6 @@ fn signature(stream: &Stream) -> String {
     out
 }
 
-/// docs/spec/sync/pages.yaml, Stand
-fn nearest(stream: &Stream, ends: &[Arc<str>]) -> Option<Vec<ColValue>> {
-    ends.iter()
-        .filter_map(|end| Cursor::decode(end)?.key())
-        .min_by(|a, b| compare_keys(a, b, stream.order))
-}
-
 /// docs/spec/runtime/dispatch.yaml, Searched
 type Ranked<'r> = (Object, Option<&'r [u8]>);
 
@@ -394,10 +387,6 @@ impl Journal for Pinned<'_> {
                 .split_once('\0')
                 .map(|(scope, _)| Cursor::end(scope, None).encode()),
         }
-    }
-
-    fn anchor(&self, pin: &str) -> Option<String> {
-        self.pins.starts.get(pin).map(|start| (**start).to_owned())
     }
 }
 
@@ -785,7 +774,7 @@ impl Session<'_, '_> {
 
     /// docs/spec/queries/watches.yaml, Rebuilt
     pub(super) fn meet(&mut self, def: &TableDef, whole: bool) -> Result<Proves, Fault> {
-        if self.state.mutation || self.state.based {
+        if self.state.mutation {
             return Ok(Proves::Whole);
         }
         let written = &mut |table: &str| {
@@ -796,7 +785,7 @@ impl Session<'_, '_> {
     }
 
     fn plan_of(&mut self, stream: &Stream, take: usize) -> Result<Plan, Fault> {
-        let staged = self.state.mutation || self.state.based;
+        let staged = self.state.mutation;
         let (rows, bytes) = self.state.meter.residual();
         Ok(Plan {
             table: stream.def.name.clone(),
@@ -1244,16 +1233,10 @@ impl Session<'_, '_> {
         }
         let after = match answer.start.as_ref().filter(|start| !start.is_start()) {
             None => None,
-            Some(start) => {
-                let next = nearest(&stream, &pins.from);
-                Some(self.standing(&stream, start, next, &fields)?)
-            }
+            Some(start) => Some(self.standing(&stream, start, &fields)?),
         };
         let end_key = match &answer.end {
-            Some(end) if !end.is_end() => {
-                let next = nearest(&stream, &pins.bounds);
-                Some(self.standing(&stream, end, next, &fields)?)
-            }
+            Some(end) if !end.is_end() => Some(self.standing(&stream, end, &fields)?),
             _ => None,
         };
         self.track(&stream, true);
@@ -1392,30 +1375,11 @@ impl Session<'_, '_> {
         &mut self,
         stream: &Stream,
         cursor: &Cursor,
-        next: Option<Vec<ColValue>>,
         fields: &[String],
     ) -> Result<Vec<ColValue>, Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("page standing");
         // docs/spec/sync/pages.yaml, Stand
-        let next = next.filter(|_| !cursor.past.is_empty());
-        for hosted in cursor.past.iter().rev() {
-            let Some(id) = value::RowId::decode(hosted) else {
-                continue;
-            };
-            let Some(local) = self.mapped(&stream.def.name, id)? else {
-                continue;
-            };
-            self.state.tracker.doc(&stream.def.name, &local);
-            let Some(current) = self.current(&stream.def, &local, fields)? else {
-                continue;
-            };
-            if let Some(sent) =
-                self.sent(stream, (cursor, next.as_deref()), &local, current, fields)?
-            {
-                return Ok(sent);
-            }
-        }
         stood(cursor.key().unwrap_or_default(), fields, &mut |id| {
             let filed = match value::RowId::decode(id) {
                 Some(row) => self.mapped(&stream.def.name, row)?,
@@ -1444,42 +1408,6 @@ impl Session<'_, '_> {
         key_in(&row, fields)
             .map(Some)
             .map_err(|refusal| page_fault(&refusal))
-    }
-
-    /// docs/spec/sync/pages.yaml, Stand
-    fn sent(
-        &self,
-        stream: &Stream,
-        (cursor, next): (&Cursor, Option<&[ColValue]>),
-        local: &str,
-        current: Vec<ColValue>,
-        fields: &[String],
-    ) -> Result<Option<Vec<ColValue>>, Fault> {
-        let Some(base) = self
-            .env
-            .store
-            .writes()
-            .base(&stream.def.name, local)
-            .map_err(authored)?
-        else {
-            return Ok(None);
-        };
-        let sent: Vec<ColValue> = fields
-            .iter()
-            .zip(current.into_iter().zip(key_of(&base, fields)))
-            .map(|(field, (now, sent))| if field == "_id" { now } else { sent })
-            .collect();
-        let inside = stream
-            .bounds
-            .iter()
-            .zip(&sent)
-            .all(|(bound, held)| bound.holds(held));
-        let past = cursor
-            .key()
-            .is_none_or(|stand| compare_keys(&sent, &stand, stream.order) == Ordering::Greater);
-        let before =
-            next.is_none_or(|next| compare_keys(&sent, next, stream.order) == Ordering::Less);
-        Ok((inside && past && before).then_some(sent))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Tracked

@@ -72,7 +72,7 @@ impl Open {
                     &due.request,
                     identity,
                     partition,
-                    (due.pins.clone(), None),
+                    due.pins.clone(),
                     due.args.clone(),
                 );
                 advanced.settled.pop().and_then(|settled| {

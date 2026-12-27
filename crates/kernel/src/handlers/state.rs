@@ -1,6 +1,6 @@
 //! docs/spec/runtime/dispatch.yaml, Run, Port
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use binding::Failure;
@@ -340,10 +340,6 @@ pub(crate) enum Ends {
 #[derive(Default, Clone)]
 pub(crate) struct Pins {
     pub(crate) ends: Ends,
-    pub(crate) starts: BTreeMap<String, Arc<str>>,
-    /// docs/spec/sync/pages.yaml, Stand
-    pub(crate) from: Vec<Arc<str>>,
-    pub(crate) bounds: Vec<Arc<str>>,
     /// docs/spec/queries/pagination.yaml, Split
     pub(crate) split: Split,
 }
@@ -367,7 +363,6 @@ pub(crate) struct State {
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) mutation: bool,
     /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(crate) based: bool,
     /// docs/spec/fields/disclosure.yaml, Withheld
     pub(crate) forwarded: bool,
     /// docs/spec/sync/keys.yaml, Added
@@ -438,7 +433,6 @@ impl State {
             identity: grant.identity,
             partition: grant.partition,
             mutation: false,
-            based: false,
             forwarded: false,
             members: false,
             removable: FxHashSet::default(),

@@ -87,8 +87,6 @@ pub(super) enum Role {
     Unnamed,
     /// docs/spec/runtime/dispatch.yaml, Localized
     Paired,
-    /// docs/spec/queries/watches.yaml, Copied
-    Shown,
 }
 
 impl Role {
@@ -246,8 +244,7 @@ impl Row {
 
     /// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied
     pub(super) fn readers(&self, field: u32) -> impl Iterator<Item = Reader> + use<'_> {
-        self.fields
-            .holding(Number(field), &[Role::Read, Role::Shown])
+        self.fields.holding(Number(field), &[Role::Read])
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -466,11 +463,6 @@ impl Records {
             .for_each(share);
         reads.unnamed.iter_mut().for_each(share);
         reads.paired.iter_mut().for_each(share);
-        reads
-            .shown
-            .iter_mut()
-            .flat_map(|rows| rows.ids.iter_mut())
-            .for_each(share);
         reads
             .points
             .iter_mut()

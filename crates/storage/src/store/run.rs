@@ -290,8 +290,6 @@ enum Undo {
 
 pub(crate) struct Run {
     device: bool,
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    known: Option<FxHashSet<Arc<str>>>,
     time: f64,
     creation: Option<u64>,
     args: Option<Value>,
@@ -408,7 +406,6 @@ impl Run {
     fn new(start: RunStart, time: f64, spare: Spare) -> Self {
         Self {
             device: start.device,
-            known: None,
             time,
             creation: None,
             args: start.args,
@@ -477,11 +474,6 @@ impl Run {
         let row = self.rows.get(index)?;
         let write = row.write()?;
         Some((&row.id, write.creation_time, &write.data))
-    }
-
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(super) const fn known(&self) -> Option<&FxHashSet<Arc<str>>> {
-        self.known.as_ref()
     }
 
     pub(super) fn stands_in(&self, table: &str, id: &str) -> bool {
@@ -829,73 +821,6 @@ impl Txn<'_> {
             *self.store().run.lock() = Some(Run::new(start, time, spare));
         }
         Ok(RunStarted { time, receipt })
-    }
-
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(super) fn run_base(
-        &self,
-        owned: &[(String, Arc<str>)],
-        read: &[&Arc<str>],
-    ) -> Result<(), StorageError> {
-        self.with_run(&mut |run| {
-            let known = run.known.get_or_insert_default();
-            known.extend(owned.iter().map(|(_, id)| Arc::clone(id)));
-            known.extend(read.iter().map(|id| Arc::clone(id)));
-            Ok(())
-        })?;
-        (owned.iter()).try_for_each(|(table, id)| self.run_answered(table, id))
-    }
-
-    /// docs/spec/queries/watches.yaml, Rebuilt
-    pub(super) fn run_unwritten(&self, table: &str, id: &str) -> Result<(), StorageError> {
-        let known = self.with_run(&mut |run| {
-            Ok((run.known.as_ref()).is_some_and(|known| known.contains(id)))
-        })?;
-        if known || !self.run_owns(table, id)? {
-            return Ok(());
-        }
-        self.with_run(&mut |run| {
-            let index = run.touch(table, id, false, Change::Deleted);
-            run.reorder(index);
-            Ok(())
-        })
-    }
-
-    /// docs/spec/queries/watches.yaml, Rebuilt; docs/spec/sync/pages.yaml, Rejected
-    fn run_answered(&self, table: &str, id: &str) -> Result<(), StorageError> {
-        let writes = self.writes();
-        let change = match writes.answered(writes.doc(table, id)?)? {
-            Some(mut data) => {
-                data.remove("_id");
-                let creation_time = match data.remove("_creationTime") {
-                    Some(Value::Float64(at)) => at,
-                    _ => 0.0,
-                };
-                Change::Written(Staged {
-                    data,
-                    written: Vec::new(),
-                    cleared: Vec::new(),
-                    creation_time,
-                    merge_only: false,
-                    data_only: None,
-                })
-            }
-            None => Change::Deleted,
-        };
-        self.with_run(&mut |run| {
-            let index = run.touch(table, id, false, change.clone());
-            run.reorder(index);
-            Ok(())
-        })
-    }
-
-    /// docs/spec/queries/watches.yaml, Rebuilt; docs/spec/mutations/revisions.yaml, Listed
-    pub(super) fn run_owns(&self, table: &str, id: &str) -> Result<bool, StorageError> {
-        if self.store().runtime(table)?.def.placement != TablePlacement::Replicated {
-            return Ok(false);
-        }
-        let writes = self.writes();
-        Ok(self.row_has_pending_edit(table, id)? || writes.stands(writes.doc(table, id)?)?)
     }
 
     fn with_run<T>(

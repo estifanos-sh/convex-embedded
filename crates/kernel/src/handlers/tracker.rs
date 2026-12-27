@@ -21,7 +21,6 @@ pub(crate) struct ReadSet {
     pub(crate) unnamed: Vec<Arc<str>>,
     /// docs/spec/runtime/dispatch.yaml, Localized
     pub(crate) paired: Vec<Arc<str>>,
-    pub(crate) shown: Vec<ReadShown>,
 }
 
 fn each<'a, Ids>(docs: &'a BTreeMap<String, Ids>) -> impl Iterator<Item = (&'a str, &'a str)>
@@ -47,7 +46,6 @@ impl ReadSet {
             windows: Vec::new(),
             unnamed: Vec::new(),
             paired: Vec::new(),
-            shown: Vec::new(),
         }
     }
 
@@ -68,36 +66,10 @@ impl ReadSet {
     }
 }
 
-/// docs/spec/queries/watches.yaml, Copied; docs/spec/runtime/dispatch.yaml, Tracked
-#[derive(Clone, PartialEq)]
-pub(crate) struct ReadShown {
-    pub(crate) table: Arc<str>,
-    pub(crate) fields: Box<[String]>,
-    pub(crate) ids: Box<[Arc<str>]>,
-}
-
-impl ReadShown {
-    pub(crate) fn order(&self, other: &Self) -> Ordering {
-        self.table
-            .cmp(&other.table)
-            .then_with(|| self.fields.cmp(&other.fields))
-    }
-}
-
 /// docs/spec/runtime/dispatch.yaml, Tracked
 pub(crate) type Docs = BTreeMap<String, BTreeSet<Arc<str>>>;
 /// docs/spec/runtime/dispatch.yaml, Tracked
 pub(crate) type Ids = BTreeMap<String, Box<[Arc<str>]>>;
-/// docs/spec/queries/watches.yaml, Rebuilt
-pub(crate) type Owned = Vec<(String, Arc<str>)>;
-
-/// docs/spec/queries/watches.yaml, Rebuilt
-#[derive(Clone)]
-pub(crate) struct Base {
-    pub(crate) owned: Owned,
-    pub(crate) read: Ids,
-}
-
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadFields {
     pub(crate) table: String,
@@ -439,7 +411,6 @@ impl Tracker {
             windows,
             unnamed: self.unnamed.into_iter().map(Arc::from).collect(),
             paired: self.paired.into_iter().map(Arc::from).collect(),
-            shown: Vec::new(),
         };
         (set, self.misses.into_iter().collect())
     }

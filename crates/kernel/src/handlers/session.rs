@@ -822,11 +822,7 @@ impl<'a, 'e> Session<'a, 'e> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("get row_of");
         self.meet(def, false)?;
-        if self.state.mutation || self.state.based {
-            if self.state.based {
-                let run = self.env.store.run();
-                run.unwritten(&def.name, id).map_err(authored)?;
-            }
+        if self.state.mutation {
             let read = self.written(def, id)?;
             if read.is_some() {
                 self.state.tracker.doc(&def.name, id);
