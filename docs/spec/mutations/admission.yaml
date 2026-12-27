@@ -340,9 +340,10 @@ Carried:
     `acked`, answers verdicts only (outcome and `readyThrough`, no rows), and holds no record with
     files, uploads or held fields, which its author pushes: a carried record's shape names none, so
     Convex's argument validator refuses a call holding one;
-    its runs, nested ones too, answer `ctx.meta.getRequestMetadata()` with token, `ip` and
-    `userAgent` null (runtime/meta.yaml, Members), since those are the carrier's. A record of
-    another principal's replica is answered `unbound` (Bound).
+    its runs, nested ones too but not a component's functions, which Embedded does not run, answer
+    `ctx.meta.getRequestMetadata()` with token, `ip` and `userAgent` null (runtime/meta.yaml,
+    Members), since those are the carrier's. A record of another principal's replica is answered
+    `unbound` (Bound).
   from: [Verdict, Bound, Partitioned, runtime/meta.Members, principles.Authorization]
 
 Empty:
