@@ -23,7 +23,7 @@ import { Transport } from "../../server/transport";
 import { type Span, Text } from "../../sequence/chunk/text";
 import { textSeg } from "../../sequence/chunk/seg";
 import type { Tie } from "../../sequence/chunk/tie";
-import { type Kind, emptyValue, fieldKind, unnamedValue } from "../../sequence/schema";
+import { type Kind, emptyValue, unnamedValue } from "../../sequence/schema";
 import { valueField } from "../../sequence/values";
 import { Writer } from "../../sequence/writer";
 import type { Kept, Moved } from "./applied";
@@ -134,20 +134,6 @@ const sized = (value: Value): number => DocumentSize.value(value) - EMPTY;
 
 const named = (address: Address): string => address.join("\u0000");
 
-/** {@link Composed} */
-const declared = (kind: Kind, address: Address): Kind => {
-  let at: Kind | undefined = kind;
-  for (const key of address)
-    at =
-      at === undefined
-        ? undefined
-        : (at.kind === "list" || at.kind === "tree") && key.startsWith("$")
-          ? at.item
-          : fieldKind(at, key);
-  if (at === undefined) throw new EmbeddedInvariantError("chunked: an address its kind lacks");
-  return at;
-};
-
 export type Control = Omit<Fields<"chunkHeads">, "state" | "parts" | "weight">;
 
 export type Stored = Fields<"chunkHeads"> & { readonly _id: Id<"chunkHeads"> };
@@ -250,7 +236,7 @@ export class Field {
   ) {
     const nested = new Map(state.nested.map((each) => [named(each.address), each] as const));
     for (const address of new Fold(kind).addresses) {
-      const at = declared(kind, address);
+      const at = new Fold(kind).at(address);
       const held = nested.get(named(address));
       const container =
         address.length === 0
@@ -282,7 +268,7 @@ export class Field {
       const address = housed(held.address);
       if (address === undefined) continue;
       const container = Container.read(
-        declared(kind, address),
+        new Fold(kind).at(address),
         held.router,
         held.directory,
         undefined,
@@ -308,7 +294,13 @@ export class Field {
     if (item === undefined) throw new EmbeddedInvariantError("chunked: an address its field lacks");
     const made = new Part(
       item,
-      Container.item(declared(this.kind, item), this.field, this.store, item, this.control.floor),
+      Container.item(
+        new Fold(this.kind).at(item),
+        this.field,
+        this.store,
+        item,
+        this.control.floor,
+      ),
       new KeyMaps(),
       "unwritten",
     );
@@ -378,7 +370,7 @@ export class Field {
       at = Array.isArray(at) ? this.#identified(at).get(key.slice(1)) : undefined;
       if (at === undefined) return undefined;
     }
-    return at ?? emptyValue(declared(this.kind, address)) ?? null;
+    return at ?? emptyValue(new Fold(this.kind).at(address)) ?? null;
   }
 
   #identified(items: readonly Value[]): ReadonlyMap<Value | undefined, Value> {
@@ -398,7 +390,7 @@ export class Field {
   }
 
   #nested(address: Address, version: number): void {
-    const kind = declared(this.kind, address);
+    const kind = new Fold(this.kind).at(address);
     if (kind.kind !== "list" && kind.kind !== "tree") return;
     const contained = new Fold(kind.item).contained;
     const items = contained.length === 0 ? undefined : this.#standing(address);
@@ -594,7 +586,7 @@ export class Field {
     const nested: Nested[] = [];
     let root: State | undefined;
     for (const address of new Fold(kind).addresses) {
-      const at = declared(kind, address);
+      const at = new Fold(kind).at(address);
       const empty = Container.empty(at, next);
       const directory = Container.shelved(
         new Fold(at).content,

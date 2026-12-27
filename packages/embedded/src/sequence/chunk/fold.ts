@@ -190,7 +190,13 @@ export class Fold {
 
   at(address: Address): Kind {
     let at: Kind | undefined = this.kind;
-    for (const key of address) at = at === undefined ? undefined : fieldKind(at, key);
+    for (const key of address)
+      at =
+        at === undefined
+          ? undefined
+          : (at.kind === "list" || at.kind === "tree") && key.startsWith("$")
+            ? at.item
+            : fieldKind(at, key);
     if (at === undefined) throw new EmbeddedInvariantError("sequence: an address its kind lacks");
     return at;
   }
