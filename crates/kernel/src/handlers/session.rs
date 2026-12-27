@@ -14,12 +14,13 @@ use value::{Entropy, Limits, Object, Reader, Tag, Time, Value};
 
 use crate::files::Urls;
 
+use super::Done;
 use super::ids::Ids;
 use super::registry::{EMBEDDED_PREFIX, Registry, Scope, canonical};
-use super::state::{Body, Decision, Effects, Finished, Mode, Mutation, State};
+use super::state::{Call, Decision, Effects, Mode, Mutation, State};
 
 pub(crate) use self::effects::{
-    chunk_index, device_url, file_blob, file_chunk, gone, pending_file,
+    NOT_LOCAL, chunk_index, device_url, file_blob, file_chunk, gone, pending_file,
 };
 pub(super) use self::write::Document;
 use self::write::{Change, Rewrite};
@@ -244,10 +245,10 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// docs/spec/mutations/replay.yaml, Deployment
     fn querying(&self) -> bool {
-        match self.state.body {
-            Body::Query { .. } => true,
-            Body::Action { .. } => false,
-            Body::Mutation(_) => self
+        match self.state.call {
+            Call::Query(_) => true,
+            Call::Action => false,
+            Call::Mutation(_) => self
                 .state
                 .frames
                 .get(self.frame)
@@ -569,17 +570,12 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn request_metadata(&self) -> Value {
-        let job = match &self.state.body {
-            Body::Mutation(mutation) => mutation.job.as_ref(),
-            Body::Action { job } => job.as_ref(),
-            Body::Query { .. } => None,
-        };
         let held = |held: Option<&String>| held.cloned().map_or(Value::Null, Value::String);
         Value::Object(Object::from([
             ("ip", Value::Null),
             ("userAgent", Value::Null),
             ("requestId", Value::String(self.state.request_id.clone())),
-            ("scheduledFunctionId", held(job)),
+            ("scheduledFunctionId", held(self.state.job.as_ref())),
             ("authToken", held(self.state.caller.token.as_ref())),
         ]))
     }
@@ -608,12 +604,10 @@ impl Port for Session<'_, '_> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("finish");
         let exceeded = match outcome {
-            Outcome::Returned(bytes) => {
-                return self.state.finish(Finished::Returned(bytes.to_vec()));
-            }
+            Outcome::Returned(bytes) => return self.state.end(Ok(bytes.to_vec())),
             Outcome::Threw(thrown) => {
                 let failure = Box::new(thrown_failure(&thrown));
-                return self.state.finish(Finished::Threw(failure));
+                return self.state.end(Err(Done::Threw(failure)));
             }
             Outcome::Exceeded(message) => message.to_owned(),
             Outcome::Nested => {
@@ -625,7 +619,7 @@ impl Port for Session<'_, '_> {
                 super::unbounded_text(name, &format!("invalid: {}", value::Large::nested()))
             }
         };
-        self.state.exceed(exceeded);
+        self.state.exceed(&exceeded);
     }
 }
 

@@ -2,17 +2,18 @@
 
 use std::sync::Arc;
 
+use runtime::Kind;
 use rustc_hash::{FxHashMap, FxHashSet};
-use storage::push::Call;
+use storage::push;
 use storage::{FileMetadata, RunPushed, SealedImage};
 use value::{Tag, Value, Writer};
 
-use super::Unready;
 use super::registry::Placement;
 use super::state::{
-    Body, Buffer, Effects, EffectsMark, Entry, Finished, Frame, Keyed, Mode, Mutation, Outcome,
-    Replay, Route, State,
+    Buffer, Call, Decision, Effects, EffectsMark, Ended, Entry, Frame, Keyed, Mode, Mutation,
+    Replay, Sent, Staged, State,
 };
+use super::{Done, Unready};
 
 impl State {
     pub(crate) fn top(&self) -> Option<&Frame> {
@@ -21,14 +22,12 @@ impl State {
 
     /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn device(&self) -> bool {
-        self.frames
-            .first()
-            .is_some_and(|root| root.placement == Placement::Local)
+        self.placement == Placement::Local
     }
 
     /// docs/spec/mutations/nested.yaml, Staged; docs/spec/runtime/meta.yaml, Stale
     pub(crate) fn writing(&self, at: usize) -> bool {
-        matches!(self.body, Body::Mutation(_))
+        matches!(self.call, Call::Mutation(_))
             && !self
                 .frames
                 .iter()
@@ -37,35 +36,26 @@ impl State {
     }
 
     pub(crate) fn mutation(&self) -> Option<&Mutation> {
-        match &self.body {
-            Body::Mutation(mutation) => Some(mutation),
-            Body::Query { .. } | Body::Action { .. } => None,
-        }
+        self.call.mutation()
     }
 
     pub(crate) fn mutation_mut(&mut self) -> Option<&mut Mutation> {
-        match &mut self.body {
-            Body::Mutation(mutation) => Some(mutation),
-            Body::Query { .. } | Body::Action { .. } => None,
+        match &mut self.call {
+            Call::Mutation(mutation) => Some(mutation),
+            Call::Query(_) | Call::Action => None,
         }
     }
 
     pub(crate) fn replay(&self) -> Option<&Replay> {
-        match &self.mutation()?.route {
-            Route::Pushed(replay) => Some(replay),
-            Route::Local | Route::Unpushed => None,
-        }
+        self.mutation()?.replay.as_deref()
     }
 
     pub(crate) fn replay_mut(&mut self) -> Option<&mut Replay> {
-        match &mut self.mutation_mut()?.route {
-            Route::Pushed(replay) => Some(replay),
-            Route::Local | Route::Unpushed => None,
-        }
+        self.mutation_mut()?.replay.as_deref_mut()
     }
 
     /// docs/spec/mutations/nested.yaml, Framed
-    pub(crate) fn frame(&self) -> Vec<Call> {
+    pub(crate) fn frame(&self) -> Vec<push::Call> {
         self.frames
             .iter()
             .filter_map(|frame| match &frame.mode {
@@ -108,16 +98,44 @@ impl State {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) fn finish(&mut self, finished: Finished) {
-        if !matches!(self.outcome, Outcome::Exceeded(_)) {
-            self.outcome = Outcome::Finished(finished);
+    pub(crate) fn end(&mut self, ending: Ended) {
+        if !matches!(self.ended, Some(Err(Done::Failed(_)))) {
+            self.ended = Some(ending);
         }
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Carried
-    pub(crate) fn exceed(&mut self, message: String) {
-        if !matches!(self.outcome, Outcome::Exceeded(_)) {
-            self.outcome = Outcome::Exceeded(message);
+    pub(crate) fn exceed(&mut self, message: &str) {
+        self.end(Err(Done::Failed(super::finish::exceeded(message))));
+    }
+}
+
+impl Call {
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            Self::Query(_) => Kind::Query,
+            Self::Mutation(_) => Kind::Mutation,
+            Self::Action => Kind::Action,
+        }
+    }
+
+    pub(crate) fn mutation(&self) -> Option<&Mutation> {
+        match self {
+            Self::Mutation(mutation) => Some(mutation),
+            Self::Query(_) | Self::Action => None,
+        }
+    }
+}
+
+impl Mutation {
+    pub(crate) fn new(sent: Sent) -> Self {
+        Self {
+            sent,
+            replay: None,
+            standing: Decision::Local,
+            members: false,
+            removable: FxHashSet::default(),
+            staged: Staged::default(),
         }
     }
 }

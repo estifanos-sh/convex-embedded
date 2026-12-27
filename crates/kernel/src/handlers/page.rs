@@ -3,12 +3,13 @@
 use std::sync::Arc;
 
 use storage::{Budget, ColValue, PageLimits, PlanAnswer, TableDef};
-use value::{Limits, Tag, Value, Writer};
+use value::{Tag, Value, Writer};
 
 use super::cursor::{self, Answer, Cursor, Position};
+use super::meter::Bounds;
 use super::query::{Head, Source, key_in, order_fields};
 use super::session::{Fault, Session, authored, given, invalid, page_fault};
-use super::state::{Body, Buffer, Pins};
+use super::state::{Buffer, Call, Pins};
 use super::tracker::ReadWindow;
 
 /// docs/spec/runtime/dispatch.yaml, Cursored
@@ -65,7 +66,7 @@ impl Session<'_, '_> {
         if size == 0 {
             return Err(invalid("Must request at least 1 document while paginating"));
         }
-        if self.state.meter.limited() && size > Limits::DOCUMENTS_READ {
+        if size > self.state.meter.bounds().documents {
             return Err(invalid(&format!("Requested too many items: {size}")));
         }
         if rows_read == Some(0) || bytes_read == Some(0) {
@@ -213,7 +214,7 @@ impl Session<'_, '_> {
         );
         let status = split_status(
             (rows_read, bytes_read),
-            self.state.meter.limited(),
+            self.state.meter.bounds(),
             read.cut,
             (read.read, read.scanned),
             rows.len(),
@@ -254,9 +255,9 @@ impl Session<'_, '_> {
 
     /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) fn pins(&self) -> Pins {
-        match &self.state.body {
-            Body::Query { pins } => pins.clone(),
-            Body::Mutation(_) | Body::Action { .. } => Pins::default(),
+        match &self.state.call {
+            Call::Query(pins) => pins.clone(),
+            Call::Mutation(_) | Call::Action => Pins::default(),
         }
     }
 
@@ -356,19 +357,15 @@ const SOFT_PAGE_ROWS: usize = 6_144;
 /// docs/spec/runtime/dispatch.yaml, Cursored
 fn split_status(
     (rows_limit, bytes_limit): (Option<usize>, Option<usize>),
-    limited: bool,
+    bounds: &Bounds,
     cut: bool,
     (rows, bytes): (usize, usize),
     returned: usize,
 ) -> Option<&'static str> {
-    let limit = |limit: Option<usize>, cap: usize| {
-        limit
-            .unwrap_or(usize::MAX)
-            .min(if limited { cap } else { usize::MAX })
-    };
+    let limit = |limit: Option<usize>, cap: usize| limit.unwrap_or(usize::MAX).min(cap);
     let past = |used: usize, limit: usize| used.saturating_mul(4) > limit.saturating_mul(3);
-    let recommended = past(rows, limit(rows_limit, Limits::DOCUMENTS_READ))
-        || past(bytes, limit(bytes_limit, Limits::BYTES_READ))
+    let recommended = past(rows, limit(rows_limit, bounds.documents))
+        || past(bytes, limit(bytes_limit, bounds.bytes))
         || returned > SOFT_PAGE_ROWS;
     match (cut, recommended) {
         (true, _) => Some("SplitRequired"),

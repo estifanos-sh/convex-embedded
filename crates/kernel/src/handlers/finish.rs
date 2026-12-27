@@ -10,10 +10,10 @@ use storage::{
 use value::{Digest, Large, Limits, Object, Value};
 
 use super::effect::{After, Commit, Done, Ran, Wrote};
-use super::meter::Meter;
+use super::meter::{Bounds, Meter};
 use super::registry::path;
 use super::session::{Fault, authored, fault};
-use super::state::{Body, Decision, Finished, Mutation, Outcome, Route, Staged, State};
+use super::state::{Call, Decision, Ended, Mutation, Staged, State};
 use super::tracker::Tracker;
 use super::{Context, Handlers, Reads, Unready};
 use crate::sealer::{Kept, Unsealed};
@@ -74,19 +74,6 @@ enum Laid {
         envelope: Vec<u8>,
         reads: Vec<Digest>,
     },
-}
-
-impl Outcome {
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/runtime/limits/transactions.yaml, Carried
-    pub(super) fn unreturned(self, unfinished: &str) -> Done {
-        match self {
-            Self::Finished(Finished::Threw(failure)) => Done::Threw(failure),
-            Self::Exceeded(message) => Done::Failed(exceeded(&message)),
-            Self::Finished(Finished::Returned(_)) | Self::Unfinished => {
-                Done::Failed(fault("EMBEDDED_INVARIANT", unfinished))
-            }
-        }
-    }
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded
@@ -181,21 +168,16 @@ fn reads_of(tracker: Tracker, meter: &mut Meter, unreached: bool) -> Reads {
 )]
 impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Recorded
-    pub(super) fn finish(
-        &mut self,
-        cx: &mut Context<'_>,
-        state: State,
-        met: u64,
-        recorded: bool,
-    ) -> Ran {
+    pub(super) fn finish(&mut self, cx: &mut Context<'_>, state: State, met: u64) -> Ran {
         let State {
-            body,
+            call,
             frames,
             meter,
             reads,
             kept,
             needs,
-            outcome,
+            ended,
+            job,
             ..
         } = state;
         let ending = Closed {
@@ -203,13 +185,17 @@ impl Handlers {
             meter,
             tracker: reads.tracker,
         };
-        match body {
-            Body::Mutation(mutation) => {
-                self.finish_mutation(cx, ending, *mutation, (kept, needs, outcome), recorded)
+        let ended = ended.unwrap_or_else(|| {
+            Err(Done::Failed(fault(
+                "EMBEDDED_INVARIANT",
+                "the handler ended without an outcome",
+            )))
+        });
+        match call {
+            Call::Mutation(mutation) => {
+                self.finish_mutation(cx, ending, *mutation, (kept, needs, ended, job))
             }
-            Body::Query { .. } | Body::Action { .. } => {
-                self.finish_query(cx.store, ending, outcome, met)
-            }
+            Call::Query(_) | Call::Action => self.finish_query(cx.store, ending, ended, met),
         }
     }
 
@@ -218,11 +204,10 @@ impl Handlers {
         &mut self,
         store: &storage::Step<'_>,
         mut ending: Closed,
-        outcome: Outcome,
+        ended: Ended,
         met: u64,
     ) -> Ran {
-        let unreached = store.held().met() != met
-            && matches!(outcome, Outcome::Finished(Finished::Returned(_)));
+        let unreached = store.held().met() != met && ended.is_ok();
         #[cfg(feature = "counters")]
         let wired = storage::Phase::enter("query reads");
         let reads = Box::new(reads_of(ending.tracker, &mut ending.meter, unreached));
@@ -230,15 +215,7 @@ impl Handlers {
         drop(wired);
         #[cfg(feature = "counters")]
         let _result = storage::Phase::enter("result check");
-        let (done, value) = match outcome {
-            Outcome::Finished(Finished::Returned(bytes)) => {
-                self.returned(store, &ending.name, bytes, false, ending.meter.limited())
-            }
-            outcome => (
-                outcome.unreturned("the handler ended without an outcome"),
-                None,
-            ),
-        };
+        let (done, value) = self.returned(store, &ending.name, ended, ending.meter.bounds());
         Ran {
             done,
             unready: None,
@@ -252,12 +229,11 @@ impl Handlers {
         &self,
         store: &storage::Step<'_>,
         name: &str,
-        bytes: Vec<u8>,
-        allow_pending: bool,
-        limited: bool,
+        ended: Ended,
+        bounds: &Bounds,
     ) -> (Done, Option<Value>) {
-        match self.checked(store, name, &bytes, allow_pending, limited) {
-            Ok(value) => (Done::Returned(bytes), value),
+        match self.checked(store, name, ended, false, bounds) {
+            Ok((bytes, value)) => (Done::Returned(bytes), value),
             Err(done) => (done, None),
         }
     }
@@ -267,29 +243,28 @@ impl Handlers {
         &self,
         store: &storage::Step<'_>,
         name: &str,
-        bytes: &[u8],
+        ended: Ended,
         allow_pending: bool,
-        limited: bool,
-    ) -> Result<Option<Value>, Done> {
+        bounds: &Bounds,
+    ) -> Result<(Vec<u8>, Option<Value>), Done> {
+        let bytes = ended?;
         let invariant = || Done::Failed(unread());
-        if limited {
-            bounded(name, bytes).map_err(Done::Failed)?;
-        }
+        (bounds.returned)(name, &bytes).map_err(Done::Failed)?;
         // docs/spec/mutations/commit/timestamps.yaml, Refused
-        if !allow_pending && Value::pending(bytes).map_err(|_| invariant())? {
+        if !allow_pending && Value::pending(&bytes).map_err(|_| invariant())? {
             return Err(Done::Failed(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 "function return value contains a pending commit timestamp",
             )));
         }
         let Some(function) = self.registry.get(name) else {
-            return Ok(None);
+            return Ok((bytes, None));
         };
         let declared = self.registry.declared(function).map_err(|_| invariant())?;
         let Some(validator) = &declared.returns else {
-            return Ok(None);
+            return Ok((bytes, None));
         };
-        let value = Value::decode(bytes).map_err(|_| invariant())?;
+        let value = Value::decode(&bytes).map_err(|_| invariant())?;
         match store
             .ids()
             .refusal(validator, &value)
@@ -299,7 +274,7 @@ impl Handlers {
                 "EMBEDDED_INVALID_ARGUMENT",
                 &refusal.returned(),
             ))),
-            None => Ok(Some(value)),
+            None => Ok((bytes, Some(value))),
         }
     }
 
@@ -314,28 +289,36 @@ impl Handlers {
         cx: &mut Context<'_>,
         mut ending: Closed,
         mutation: Mutation,
-        (kept, needs, outcome): (Kept, Option<Unready>, Outcome),
-        recorded: bool,
+        (kept, needs, ended, job): (Kept, Option<Unready>, Ended, Option<String>),
     ) -> Ran {
         let opened = kept.exposed;
-        let ready = Self::gated(cx, &ending, &mutation, needs, outcome)
-            .and_then(|bytes| {
-                let limited = ending.meter.limited();
-                let value = self
-                    .checked(cx.store, &ending.name, &bytes, true, limited)
-                    .map_err(Ran::ended)?
-                    .unwrap_or_else(|| Value::decode(&bytes).unwrap_or(Value::Null));
-                Ok((bytes, value))
-            })
-            .and_then(|returned| Self::staged(cx, &mut ending, kept, mutation, returned))
-            .inspect_err(|_| {
+        let recorded = mutation.sent.call.is_some();
+        let ready = self.ready(cx, &mut ending, mutation, (kept, needs, ended, job));
+        let mut ran = match ready {
+            Ok(ready) => Self::commit(cx, ready, recorded),
+            Err(stopped) => {
                 cx.store.writes().run().finish(RunFinish::Threw).ok();
-            });
-        let mut ran = ready
-            .and_then(|ready| Self::commit(cx, ready, recorded))
-            .unwrap_or_else(|stopped| stopped);
+                stopped
+            }
+        };
         ran.opened = opened;
         ran
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Recorded
+    fn ready(
+        &self,
+        cx: &mut Context<'_>,
+        ending: &mut Closed,
+        mutation: Mutation,
+        (kept, needs, ended, job): (Kept, Option<Unready>, Ended, Option<String>),
+    ) -> Result<Ready, Ran> {
+        let bytes = Self::gated(cx, ending, &mutation, needs, ended)?;
+        let bounds = ending.meter.bounds();
+        let checked = self.checked(cx.store, &ending.name, Ok(bytes), true, bounds);
+        let (bytes, value) = checked.map_err(Ran::ended)?;
+        let value = value.unwrap_or_else(|| Value::decode(&bytes).unwrap_or(Value::Null));
+        Self::staged(cx, ending, kept, mutation, (bytes, value, job))
     }
 
     /// docs/spec/mutations/online.yaml, Woken
@@ -373,10 +356,10 @@ impl Handlers {
         ending: &Closed,
         mutation: &Mutation,
         needs: Option<Unready>,
-        outcome: Outcome,
+        ended: Ended,
     ) -> Result<Vec<u8>, Ran> {
-        if let (Route::Pushed(_), Decision::Local, Outcome::Finished(_)) =
-            (&mutation.route, &mutation.standing, &outcome)
+        if let (Some(_), Decision::Local, Ok(_) | Err(Done::Threw(_))) =
+            (&mutation.replay, &mutation.standing, &ended)
             && let Some(dormant) =
                 Self::dormant(cx, &ending.tracker).map_err(|error| Ran::failed(authored(error)))?
         {
@@ -388,28 +371,30 @@ impl Handlers {
             });
         }
         let members = mutation.members;
-        match (outcome, &mutation.standing) {
-            (Outcome::Finished(_), Decision::Forwarded) => Err(Ran::threw(
+        match (&mutation.standing, ended) {
+            (_, Err(stopped @ Done::Failed(_))) => Err(Ran::ended(stopped)),
+            (Decision::Forwarded, _) => Err(Ran::threw(
                 authored(StorageError::Unheld(ending.name.clone())),
                 members,
             )),
-            (Outcome::Finished(Finished::Returned(bytes)), Decision::Local) => Ok(bytes),
-            (Outcome::Finished(Finished::Threw(failed)), Decision::Local) => Err(match needs {
-                Some(unready) if failed.code.as_deref() == Some("EMBEDDED_UNHELD") => Ran {
-                    unready: Some(unready),
-                    ..Ran::ended(Done::Threw(failed))
-                },
-                Some(_) | None => Ran {
+            (Decision::Local, Ok(bytes)) => Ok(bytes),
+            (Decision::Local, Err(threw)) => Err(match (needs, &threw) {
+                (Some(unready), Done::Threw(failed))
+                    if failed.code.as_deref() == Some("EMBEDDED_UNHELD") =>
+                {
+                    Ran {
+                        unready: Some(unready),
+                        ..Ran::ended(threw)
+                    }
+                }
+                _ => Ran {
                     after: After::Ended {
                         members,
                         unvouched: ending.tracker.unvouched,
                     },
-                    ..Ran::ended(Done::Threw(failed))
+                    ..Ran::ended(threw)
                 },
             }),
-            (outcome, _) => Err(Ran::ended(
-                outcome.unreturned("the handler ended without an outcome"),
-            )),
         }
     }
 
@@ -420,25 +405,24 @@ impl Handlers {
         ending: &mut Closed,
         mut kept: Kept,
         mutation: Mutation,
-        (bytes, value): (Vec<u8>, Value),
+        (bytes, value, job): (Vec<u8>, Value, Option<String>),
     ) -> Result<Ready, Ran> {
         let Mutation {
-            route,
+            replay,
             members,
             staged: Staged {
                 mut effects,
                 audienced,
             },
-            job,
             ..
         } = mutation;
-        let replay = match route {
-            Route::Pushed(replay) => {
+        let replay = match replay {
+            Some(replay) => {
                 let (sealed, args) = Self::sealed(cx, &mut kept, audienced)
                     .map_err(|unsealed| Ran::unsealed(unsealed, members))?;
                 Some((replay, sealed, args))
             }
-            Route::Local | Route::Unpushed => None,
+            None => None,
         };
         let unseated = cx
             .sealer
@@ -487,7 +471,7 @@ impl Handlers {
 
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/sync/peers.yaml, Effects, Projected
     #[inline(never)]
-    fn commit(cx: &mut Context<'_>, ready: Ready, recorded: bool) -> Result<Ran, Ran> {
+    fn commit(cx: &mut Context<'_>, ready: Ready, recorded: bool) -> Ran {
         let Ready {
             bytes,
             value,
@@ -522,9 +506,9 @@ impl Handlers {
             Ok(finished) => finished,
             // docs/spec/storage/end.md, Sync
             Err(StorageError::CommitIndeterminate(_)) if !commit_ts && store.embedded().ended() => {
-                return Err(Ran::ended(Done::Unsettled(bytes, pushed)));
+                return Ran::ended(Done::Unsettled(bytes, pushed));
             }
-            Err(error) => return Err(Ran::failed(authored(error))),
+            Err(error) => return Ran::failed(authored(error)),
         };
         // docs/spec/sync/peers.yaml, Projected
         let rendered = projected.map_or_default(|(rendered, landing)| {
@@ -535,10 +519,10 @@ impl Handlers {
             (false, _) => (bytes, Some(value)),
             (true, Some(at)) => (Value::resolve(&bytes, at).unwrap_or(bytes), None),
             (true, None) => {
-                return Err(Ran::failed(fault(
+                return Ran::failed(fault(
                     "EMBEDDED_INVARIANT",
                     "storage committed db.vars.commitTs without returning its allocated timestamp",
-                )));
+                ));
             }
         };
         let commit = Box::new(Commit {
@@ -552,10 +536,10 @@ impl Handlers {
                 rendered,
             },
         });
-        Ok(Ran {
+        Ran {
             after: After::Committed { commit, value },
             ..Ran::ended(Done::Returned(bytes))
-        })
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/sealed.yaml, Image; docs/spec/sync/peers.yaml, Departed

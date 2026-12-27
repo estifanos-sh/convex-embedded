@@ -11,8 +11,12 @@ use value::{Object, Value};
 use super::{Fault, Session, authored, fault, invalid, text, unsupported};
 use crate::handlers::meter::{FILES, JOBS};
 use crate::handlers::registry::{Placement, canonical};
-use crate::handlers::state::Body;
+use crate::handlers::state::Call;
 use crate::sealer::Unread;
+
+/// docs/spec/mutations/nested.yaml, Staged
+pub(crate) const NOT_LOCAL: &str =
+    "is not a local function: a local function schedules local functions.";
 
 /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/files/reads.yaml, Uninstalled
 #[cold]
@@ -60,17 +64,12 @@ impl Session<'_, '_> {
             ),
         };
         // docs/spec/mutations/nested.yaml, Staged
-        let from_local = self
-            .state
-            .top()
-            .is_some_and(|frame| frame.placement == Placement::Local);
+        let from_local = self.state.device();
         let to_local = placement == Some(Placement::Local);
         let refusal = match (from_local, to_local, kind) {
             (false, true, _) => "is a local function and cannot be scheduled.",
+            (true, false, _) => NOT_LOCAL,
             (_, _, runtime::Kind::Query) => "cannot be scheduled locally.",
-            (true, false, _) => {
-                "is not a local function: a local function schedules local functions."
-            }
             (_, _, runtime::Kind::Mutation) => return Ok(ScheduledFunctionKind::Mutation),
             (_, _, runtime::Kind::Action) => return Ok(ScheduledFunctionKind::Action),
         };
@@ -124,10 +123,7 @@ impl Session<'_, '_> {
     #[inline(never)]
     pub(super) fn cancel(&mut self, argument: &Value) -> Result<Value, Fault> {
         let aim = super::read::Aim::decode(argument, "cancel_job", "cancel names a job")?;
-        if self
-            .writer()
-            .is_some_and(|mutation| mutation.job.as_deref() == Some(aim.id))
-        {
+        if self.writing() && self.state.job.as_deref() == Some(aim.id) {
             return Err(invalid("A mutation cannot cancel itself"));
         }
         let store = self.env.store;
@@ -149,22 +145,20 @@ impl Session<'_, '_> {
 
     /// docs/spec/files/storage.yaml, Delete
     pub(crate) fn deleted(&self, storage_id: &str) -> bool {
-        match &self.state.body {
-            Body::Mutation(mutation) => mutation.staged.effects.deletes.contains(storage_id),
-            Body::Query { .. } | Body::Action { .. } => {
-                self.state.reads.unstored.contains(storage_id)
-            }
+        match &self.state.call {
+            Call::Mutation(mutation) => mutation.staged.effects.deletes.contains(storage_id),
+            Call::Query(_) | Call::Action => self.state.reads.unstored.contains(storage_id),
         }
     }
 
     fn unstore(&mut self, storage_id: &str) {
-        match &mut self.state.body {
-            Body::Mutation(mutation) => mutation
+        match &mut self.state.call {
+            Call::Mutation(mutation) => mutation
                 .staged
                 .effects
                 .deletes
                 .push(storage_id, storage_id.to_owned()),
-            Body::Query { .. } | Body::Action { .. } => {
+            Call::Query(_) | Call::Action => {
                 self.state.reads.unstored.insert(storage_id.to_owned());
             }
         }

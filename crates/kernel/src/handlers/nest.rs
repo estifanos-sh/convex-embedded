@@ -6,12 +6,12 @@ use storage::StorageError;
 use storage::push::Call;
 use value::{Object, Value};
 
-use super::finish::{bounded, unread};
+use super::finish::unread;
 use super::meter::{COUNT, METRICS, Meter, Metric, carried, filed};
 use super::registry::{Placement, canonical, component, scope_of};
 use super::revision::RESTORE;
 use super::session::{Fault, Session, authored, count, fault, invalid, text, unsupported};
-use super::state::{Entry, Frame, Lengths, Mode, Route, Undo};
+use super::state::{Entry, Frame, Lengths, Mode, Undo};
 
 /// docs/spec/runtime/dispatch.yaml, Nested
 const LIST: &str = "_component/embedded/rev:list";
@@ -28,9 +28,6 @@ const SESSION_ARGS: &str =
 
 /// docs/spec/mutations/replay.yaml, Deployment
 const CHILD: &str = "_reference/childComponent/";
-
-/// docs/spec/mutations/nested.yaml, Depth
-const DEPTH: usize = 8;
 
 /// docs/spec/runtime/dispatch.yaml, Nested
 #[cold]
@@ -106,22 +103,16 @@ impl Session<'_, '_> {
         if kind != wanted {
             return Err(super::wanted(name, kind, wanted));
         }
-        let Some(caller) = self
-            .state
-            .top()
-            .map(|frame| frame.placement)
-            .filter(|caller| *caller != placement)
-        else {
-            return Ok(());
-        };
-        let word = match placement {
-            Placement::Local => "local",
-            Placement::Replicated => "replicated",
-        };
-        let function = format!("{word} function {name}");
-        let refused = match caller {
-            Placement::Local => format!("Embedded local functions cannot call {function}."),
-            Placement::Replicated => value::Reach::called(&function),
+        // docs/spec/mutations/nested.yaml, Staged
+        let refused = match (self.state.placement, placement) {
+            (Placement::Local, Placement::Replicated) => {
+                format!("Embedded local functions cannot call replicated function {name}.")
+            }
+            (Placement::Replicated, Placement::Local) => {
+                value::Reach::called(&format!("local function {name}"))
+            }
+            (Placement::Local, Placement::Local)
+            | (Placement::Replicated, Placement::Replicated) => return Ok(()),
         };
         Err(fault("EMBEDDED_INVALID_ARGUMENT", &refused))
     }
@@ -129,11 +120,18 @@ impl Session<'_, '_> {
     #[inline(never)]
     pub(super) fn nest(&mut self, argument: &Value) -> Result<Value, Fault> {
         let snapshot = argument.get("useStaleSnapshot").and_then(Value::as_bool) == Some(true);
-        let kind = match text(argument, "kind") {
-            Some("mutation") => Kind::Mutation,
-            _ => Kind::Query,
+        // docs/spec/mutations/nested.yaml, Framed
+        let (kind, call) = match text(argument, "kind") {
+            Some("mutation") => {
+                self.state.meter.attempted();
+                (Kind::Mutation, self.counted(argument))
+            }
+            _ => (Kind::Query, None),
         };
-        let call = self.count(argument, kind)?;
+        // docs/spec/mutations/nested.yaml, Depth
+        if self.state.frames.len() >= self.state.meter.bounds().depth {
+            return Err(deep());
+        }
         let reference = text(argument, "reference");
         if reference == Some(SESSION) {
             return self.session(argument);
@@ -216,7 +214,6 @@ impl Session<'_, '_> {
         self.state.frames.push(Frame {
             name: name.clone(),
             scope: scope_of(&name),
-            placement: function.placement,
             calls: FxHashMap::default(),
             mode,
             limits,
@@ -361,21 +358,6 @@ impl Session<'_, '_> {
         Ok(limits)
     }
 
-    /// docs/spec/mutations/nested.yaml, Framed, Depth
-    fn count(&mut self, argument: &Value, kind: Kind) -> Result<Option<Call>, Fault> {
-        let call = match kind {
-            Kind::Mutation => {
-                self.state.meter.attempted();
-                self.counted(argument)
-            }
-            Kind::Query | Kind::Action => None,
-        };
-        if self.state.meter.limited() && self.state.frames.len() >= DEPTH {
-            return Err(deep());
-        }
-        Ok(call)
-    }
-
     /// docs/spec/mutations/nested.yaml, Framed
     fn counted(&mut self, argument: &Value) -> Option<Call> {
         let function = canonical(text(argument, "name")?).to_owned();
@@ -412,7 +394,7 @@ impl Session<'_, '_> {
             return;
         };
         mutation.staged.audienced.truncate(kept.audienced);
-        if let Route::Pushed(replay) = &mut mutation.route {
+        if let Some(replay) = &mut mutation.replay {
             replay.checkpoints.truncate(kept.checkpoints);
             replay.files.truncate(kept.files);
         }
@@ -455,7 +437,7 @@ impl Session<'_, '_> {
         let Some(refusal) = self.state.meter.carries(name, bytes) else {
             return Ok(());
         };
-        self.state.exceed(refusal.clone());
+        self.state.exceed(&refusal);
         Err(authored(StorageError::Exceeded(refusal)))
     }
 
@@ -493,11 +475,7 @@ impl Session<'_, '_> {
         let Some(frame) = self.left() else {
             return Ok(());
         };
-        let bounds = if self.state.meter.limited() {
-            bounded(&frame.name, result)
-        } else {
-            Ok(())
-        };
+        let bounds = (self.state.meter.bounds().returned)(&frame.name, result);
         match &frame.mode {
             Mode::Mutation(Entry::Nested { undo, call, .. }) => {
                 let answered = bounds

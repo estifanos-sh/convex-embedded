@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use runtime::RunId;
 use rustc_hash::{FxHashMap, FxHashSet};
-use storage::push::{Call, Checkpoint, File};
+use storage::push::{Checkpoint, File};
 use storage::{FileMetadata, JobCompletion, ScheduledJob};
 use value::Value;
 
@@ -12,26 +12,7 @@ use super::meter::{COUNT, Mark, Meter};
 use super::query::Stream;
 use super::registry::{Placement, Scope};
 use super::tracker::Tracker;
-use super::{Push, Pushed};
-use binding::Failure;
-
-/// docs/spec/runtime/kernel.yaml, Validated, Pushed
-pub(crate) enum Origin {
-    /// docs/spec/runtime/kernel.yaml, Acked; docs/spec/fields/sealed.yaml, Laid
-    Client {
-        internal: bool,
-        handed: storage::Handed,
-        laid: bool,
-        replay: Option<storage::RunCall>,
-        push: Option<(Pushed, Push)>,
-    },
-    /// docs/spec/runtime/kernel.yaml, Leased
-    Job { id: String },
-    /// docs/spec/runtime/dispatch.yaml, Nested
-    Nested { push: Option<(Pushed, Push)> },
-    /// docs/spec/runtime/dispatch.yaml, Pinned
-    Watch { pins: Pins },
-}
+use super::{Done, Push, Pushed};
 
 /// docs/spec/runtime/kernel.yaml, Admitted, Gated
 pub(crate) struct Caller {
@@ -45,7 +26,11 @@ pub(crate) struct State {
     pub(crate) run: RunId,
     pub(crate) caller: Caller,
     pub(crate) request_id: String,
-    pub(crate) body: Body,
+    pub(crate) call: Call,
+    /// docs/spec/mutations/nested.yaml, Staged
+    pub(crate) placement: Placement,
+    /// docs/spec/runtime/kernel.yaml, Leased
+    pub(crate) job: Option<String>,
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) frames: Vec<Frame>,
     pub(crate) meter: Meter,
@@ -54,34 +39,35 @@ pub(crate) struct State {
     pub(crate) kept: crate::sealer::Kept,
     /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) needs: Option<super::Unready>,
-    pub(crate) outcome: Outcome,
+    pub(crate) ended: Option<Ended>,
 }
 
 /// docs/spec/runtime/handlers.yaml, Owned, Action
-pub(crate) enum Body {
-    Query { pins: Pins },
+pub(crate) enum Call {
+    /// docs/spec/runtime/dispatch.yaml, Pinned
+    Query(Pins),
     Mutation(Box<Mutation>),
-    Action { job: Option<String> },
+    Action,
+}
+
+/// docs/spec/runtime/kernel.yaml, Acked, Pushed
+pub(crate) struct Sent {
+    pub(crate) call: Option<storage::RunCall>,
+    pub(crate) handed: storage::Handed,
+    pub(crate) push: Option<(Pushed, Push)>,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Run
 pub(crate) struct Mutation {
-    pub(crate) route: Route,
+    pub(crate) sent: Sent,
+    /// docs/spec/runtime/dispatch.yaml, Revised
+    pub(crate) replay: Option<Box<Replay>>,
     pub(crate) standing: Decision,
     /// docs/spec/sync/keys.yaml, Added
     pub(crate) members: bool,
     /// docs/spec/sync/keys.yaml, Generation
     pub(crate) removable: FxHashSet<(String, String)>,
     pub(crate) staged: Staged,
-    pub(crate) job: Option<String>,
-}
-
-/// docs/spec/runtime/dispatch.yaml, Revised
-pub(crate) enum Route {
-    /// docs/spec/runtime/dispatch.yaml, Reached
-    Local,
-    Unpushed,
-    Pushed(Box<Replay>),
 }
 
 /// docs/spec/fields/disclosure.yaml, Withheld
@@ -111,7 +97,6 @@ pub(crate) struct Replay {
 pub(crate) struct Frame {
     pub(crate) name: String,
     pub(crate) scope: Scope,
-    pub(crate) placement: Placement,
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) calls: FxHashMap<String, u32>,
     pub(crate) mode: Mode,
@@ -143,7 +128,7 @@ pub(crate) enum Entry {
     Nested {
         undo: Undo,
         /// docs/spec/mutations/nested.yaml, Framed
-        call: Option<(Call, usize)>,
+        call: Option<(storage::push::Call, usize)>,
     },
 }
 
@@ -164,18 +149,7 @@ pub(crate) struct Lengths {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Run
-pub(crate) enum Outcome {
-    Unfinished,
-    Finished(Finished),
-    /// docs/spec/runtime/limits/transactions.yaml, Carried
-    Exceeded(String),
-}
-
-/// docs/spec/runtime/dispatch.yaml, Run
-pub(crate) enum Finished {
-    Returned(Vec<u8>),
-    Threw(Box<Failure>),
-}
+pub(crate) type Ended = Result<Vec<u8>, Done>;
 
 /// docs/spec/runtime/dispatch.yaml, Run
 #[derive(Default)]

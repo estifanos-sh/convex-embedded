@@ -5,7 +5,7 @@ use storage::StorageError;
 use value::Value;
 
 use super::session::{Fault, Requested};
-use super::{Call, Reads, Unready};
+use super::{Reads, Request, Unready};
 use crate::calls::CallId;
 
 /// docs/spec/runtime/kernel.yaml, Awaited
@@ -16,7 +16,7 @@ use crate::calls::CallId;
 pub(crate) enum Input<'a> {
     Call {
         runner: Runner,
-        call: Call<'a>,
+        request: Request<'a>,
         /// docs/spec/queries/watches.yaml, Rebuilt
         given: Option<Value>,
     },

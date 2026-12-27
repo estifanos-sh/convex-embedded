@@ -11,6 +11,9 @@ use storage::push::{Call, Checkpoint, File};
 use storage::{ColValue, RunMerged, StorageError};
 use value::{Large, Limits, Minted, Value};
 
+use super::finish::bounded;
+use super::session::Fault;
+
 /// docs/spec/runtime/meta.yaml, Nested
 pub(crate) const JOBS: &str = "_scheduled_functions";
 /// docs/spec/runtime/meta.yaml, Nested
@@ -758,12 +761,51 @@ const fn reserved(context: usize) -> usize {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Metered
+pub(crate) struct Bounds {
+    /// docs/spec/mutations/nested.yaml, Depth
+    pub(crate) depth: usize,
+    /// docs/spec/runtime/kernel.yaml, Bounded
+    pub(crate) returned: fn(&str, &[u8]) -> Result<(), Fault>,
+    /// docs/spec/runtime/limits/transactions.yaml, Carried
+    arguments: usize,
+    /// docs/spec/runtime/dispatch.yaml, Cursored
+    pub(crate) documents: usize,
+    /// docs/spec/runtime/dispatch.yaml, Cursored
+    pub(crate) bytes: usize,
+    metric: fn(Metric) -> u64,
+    /// docs/spec/runtime/engine.yaml, Port
+    pub(crate) calls: bool,
+}
+
+impl Bounds {
+    pub(crate) const CONVEX: Self = Self {
+        depth: 8,
+        returned: bounded,
+        arguments: Limits::FUNCTION_ARGUMENT_BYTES,
+        documents: Limits::DOCUMENTS_READ,
+        bytes: Limits::BYTES_READ,
+        metric: Metric::limit,
+        calls: true,
+    };
+
+    pub(crate) const DEVICE: Self = Self {
+        depth: usize::MAX,
+        returned: |_, _| Ok(()),
+        arguments: usize::MAX,
+        documents: usize::MAX,
+        bytes: usize::MAX,
+        metric: |_| u64::MAX,
+        calls: false,
+    };
+}
+
+/// docs/spec/runtime/dispatch.yaml, Metered
 struct Tally {
     /// docs/spec/runtime/meta.yaml, Nested
     used: [u64; COUNT],
     handed: [u64; COUNT],
     limits: [u64; COUNT],
-    limited: bool,
+    bounds: &'static Bounds,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     predicted: [u64; COUNT],
     /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -773,17 +815,12 @@ struct Tally {
 }
 
 impl Tally {
-    fn new(limited: bool) -> Self {
-        let limits = if limited {
-            METRICS.map(Metric::limit)
-        } else {
-            [u64::MAX; COUNT]
-        };
+    fn new(bounds: &'static Bounds) -> Self {
         Self {
             used: [0; COUNT],
             handed: [u64::MAX; COUNT],
-            limits,
-            limited,
+            limits: METRICS.map(bounds.metric),
+            bounds,
             predicted: [0; COUNT],
             loaded: FxHashSet::default(),
             fields: 0,
@@ -1245,9 +1282,9 @@ pub(crate) struct Meter {
 
 impl Meter {
     /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) fn new(limited: bool) -> Self {
+    pub(crate) fn new(bounds: &'static Bounds) -> Self {
         Self {
-            tally: Tally::new(limited),
+            tally: Tally::new(bounds),
             mode: Mode::Plain,
             points: Named::default(),
             spans: Walked::default(),
@@ -1546,10 +1583,7 @@ impl Meter {
 
     /// docs/spec/runtime/limits/transactions.yaml, Carried
     pub(crate) fn sent(&self, name: &str, arguments: usize) -> Result<(), StorageError> {
-        if self.tally.limited
-            && !name.starts_with(COMPONENT)
-            && arguments > Limits::FUNCTION_ARGUMENT_BYTES
-        {
+        if !name.starts_with(COMPONENT) && arguments > self.tally.bounds.arguments {
             return Err(too_large(name, arguments));
         }
         Ok(())
@@ -1623,8 +1657,8 @@ impl Meter {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) const fn limited(&self) -> bool {
-        self.tally.limited
+    pub(crate) const fn bounds(&self) -> &'static Bounds {
+        self.tally.bounds
     }
 
     pub(crate) fn mark(&self) -> Mark {
@@ -1912,7 +1946,7 @@ impl Meter {
 
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Uncharged, Load
     pub(crate) fn stale(&self) -> Self {
-        let mut meter = Self::new(self.tally.limited);
+        let mut meter = Self::new(self.tally.bounds);
         meter.tally.limits = self.tally.limits;
         meter.tally.handed = self.tally.handed;
         meter.tally.handed[Metric::DatabaseQueries.at()] = u64::MAX;

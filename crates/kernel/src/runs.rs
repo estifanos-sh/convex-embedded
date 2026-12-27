@@ -6,14 +6,13 @@ use binding::{
     CallKind, CallRequest, CoreAnswer, CoreEffect, FetchReply, FetchRequest, FetchResult, Header,
     Stand,
 };
-use runtime::Kind;
 use value::Value;
 
 use crate::calls::{Account, Arrival, CallId, Parks, Ready, Until};
 use crate::client::ClientState;
 use crate::handlers::{
-    Advanced, Call, Caller, Context, Done, Handlers, Input, Origin, Parked, Parts, Pins, Push,
-    Pushed, Ran, Rerun, Runner, Unready, Wait,
+    Advanced, Call, Caller, Context, Done, Handlers, Input, Mutation, Parked, Parts, Pins, Pushed,
+    Ran, Request, Rerun, Runner, Sent, Unready, Wait,
 };
 use crate::land::Tail;
 use crate::open::Open;
@@ -25,42 +24,6 @@ use crate::turn::Turn;
 pub(crate) struct Fetches {
     pub(crate) awaiting: BTreeMap<u32, (u64, u64)>,
     pub(crate) next: u32,
-}
-
-/// docs/spec/runtime/kernel.yaml, Dispatched
-/// docs/spec/runtime/kernel.yaml, Dispatched
-fn kind_of(kind: CallKind) -> Kind {
-    match kind {
-        CallKind::Query => Kind::Query,
-        CallKind::Mutation => Kind::Mutation,
-        CallKind::Action => Kind::Action,
-    }
-}
-
-/// docs/spec/runtime/kernel.yaml, Dispatched
-fn origin_of(
-    request: &CallRequest,
-    runner: Runner,
-    (push, laid, crossed): (Option<(Pushed, Push)>, bool, bool),
-    pins: Pins,
-) -> Origin {
-    // docs/spec/fields/base.yaml, Restart; docs/spec/storage/outbox.md, Crossed
-    let handed = match request.landed.and_then(|landed| u64::try_from(landed).ok()) {
-        _ if crossed => storage::Handed::Lost,
-        Some(at) => storage::Handed::At(at),
-        None => storage::Handed::Unnamed,
-    };
-    match (runner, &request.job) {
-        (_, Some(id)) => Origin::Job { id: id.clone() },
-        (Runner::Watch, None) => Origin::Watch { pins },
-        (Runner::Call(_) | Runner::Job, None) => Origin::Client {
-            internal: request.internal,
-            handed,
-            laid,
-            replay: request.replay.clone(),
-            push,
-        },
-    }
 }
 
 pub(crate) fn answer_of(done: Done) -> CoreAnswer {
@@ -204,7 +167,33 @@ impl Open {
         }
         let laid = runner.call().is_some_and(|call| turn.out.reparked(call));
         let crossed = runner.call().is_some_and(|call| turn.out.crossed(call));
-        let origin = origin_of(request, runner, (push, laid, crossed), pins);
+        // docs/spec/fields/base.yaml, Restart; docs/spec/storage/outbox.md, Crossed
+        let handed = match request.landed.and_then(|landed| u64::try_from(landed).ok()) {
+            _ if crossed => storage::Handed::Lost,
+            Some(at) => storage::Handed::At(at),
+            None => storage::Handed::Unnamed,
+        };
+        // docs/spec/runtime/meta.yaml, Internal
+        let (internal, laid, replay) = match (&request.job, runner) {
+            (Some(_), _) => (true, false, None),
+            (None, Runner::Watch) => (false, false, None),
+            (None, Runner::Call(_) | Runner::Job) => {
+                (request.internal, laid, request.replay.clone())
+            }
+        };
+        let (asked, job) = match request.kind {
+            CallKind::Query => (Call::Query(pins), None),
+            CallKind::Mutation => {
+                let sent = Sent {
+                    call: replay,
+                    handed,
+                    push,
+                };
+                let mutation = Box::new(Mutation::new(sent));
+                (Call::Mutation(mutation), request.job.clone())
+            }
+            CallKind::Action => (Call::Action, request.job.clone()),
+        };
         let caller = Caller {
             identity,
             token,
@@ -215,12 +204,14 @@ impl Open {
                 cx,
                 Input::Call {
                     runner,
-                    call: Call {
+                    request: Request {
                         name: &request.name,
-                        kind: kind_of(request.kind),
                         args: &request.args,
-                        origin,
                         caller,
+                        internal,
+                        laid,
+                        job,
+                        call: asked,
                     },
                     given,
                 },

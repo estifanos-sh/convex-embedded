@@ -2,18 +2,13 @@
 
 use value::{Hex, Object, Value};
 
-use super::registry::Placement;
 use super::session::{Fault, Session, authored, fault, text};
 use crate::sealer::{Listed, Moved, Status, Unverified};
 
 impl Session<'_, '_> {
     #[inline(never)]
     pub(super) fn keys(&mut self, argument: &Value) -> Result<Value, Fault> {
-        let local = self
-            .state
-            .top()
-            .is_some_and(|frame| frame.placement == Placement::Local);
-        if !local {
+        if !self.state.device() {
             return Err(fault(
                 "EMBEDDED_DEFINITION",
                 "_embedded/keys runs on the device alone",

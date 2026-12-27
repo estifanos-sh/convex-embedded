@@ -7,6 +7,8 @@ use rustc_hash::FxHashMap;
 use storage::StorageError;
 use value::{Validator, Value};
 
+use super::meter::Bounds;
+
 /// docs/spec/runtime/dispatch.yaml, Registered
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Placement {
@@ -14,6 +16,16 @@ pub(crate) enum Placement {
     Replicated,
     /// docs/spec/runtime/dispatch.yaml, Registered
     Local,
+}
+
+impl Placement {
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    pub(crate) const fn bounds(self) -> &'static Bounds {
+        match self {
+            Self::Replicated => &Bounds::CONVEX,
+            Self::Local => &Bounds::DEVICE,
+        }
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Registered
@@ -166,13 +178,13 @@ impl Registry {
                 hosted.insert(name.to_owned(), kind);
                 continue;
             }
-            let placement = match item.get("placement").and_then(Value::as_str) {
-                Some("local") => Placement::Local,
-                _ => Placement::Replicated,
-            };
-            let (context, load) = match placement {
-                Placement::Local => (0, 1),
-                Placement::Replicated => (counted(&item, "context")?, counted(&item, "load")?),
+            let (placement, context, load) = match item.get("placement").and_then(Value::as_str) {
+                Some("local") => (Placement::Local, 0, 1),
+                _ => (
+                    Placement::Replicated,
+                    counted(&item, "context")?,
+                    counted(&item, "load")?,
+                ),
             };
             replicated |= placement == Placement::Replicated && kind == Kind::Mutation;
             functions.insert(
