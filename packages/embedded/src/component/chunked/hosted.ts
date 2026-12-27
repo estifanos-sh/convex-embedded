@@ -6,7 +6,6 @@ import type { Hold, Hosted as HostedLaw, Reseeded } from "../../../../../docs/sp
 import type { HeldWrite } from "../../server/ran";
 import { Unminted } from "../../server/unminted";
 import { hostedError } from "../../lib/error";
-import { Author } from "../../sequence/chunk/author";
 import { emptyValue, unnamedValue } from "../../sequence/schema";
 import type { Kind } from "../../sequence/schema";
 import { equalValues } from "../../sequence/values";
@@ -42,7 +41,7 @@ export class Host {
       this.store,
       hosted.field,
       hosted.kind,
-      { kind: "value", value: hosted.value },
+      { value: hosted.value },
       read,
     );
     const place = { field: hosted.field, table: "", rowId: "", name: "" };
@@ -65,13 +64,11 @@ export class Host {
     const own = read?.hosted?.index ?? PENDING;
     const at = read?.hosted?.counter ?? 0;
     const next = { next: at };
-    const ops = Field.spell(
-      await field.correction(hosted.value, written, Author.device(own), hoster.tie, next),
-      own,
-    );
+    const author = { deployment: false, own };
+    const ops = await field.correction(hosted.value, written, author, hoster.tie, next);
     if (ops.length === 0) return "unchanged";
     const counter = Math.max(next.next, at + 1);
-    const records = stored(new Records([{ counter: at, record: at, ops }]).encode(writer));
+    const records = stored(new Records([{ counter: at, record: at, ops }]).encode());
     return opened !== undefined
       ? { writer, records, counter, pair: { control: field.control.version } }
       : { writer, records, counter, seed: field.control.seed };

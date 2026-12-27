@@ -1,43 +1,24 @@
 /** {@link Composed} */
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import type { Edited } from "../../sequence/chunk/fold";
-import { Row } from "../../sequence/chunk/op";
-import type { Tie } from "../../sequence/chunk/tie";
+import type { Row } from "../engine";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
 export class Addressed {
-  static encode(this: void, edits: readonly Edited[], own: Tie): Uint8Array {
-    const out = new Bytes();
-    Addressed.#write(out, edits, own);
-    return out.finish();
+  static encode(this: void, rows: readonly Row[]): Uint8Array {
+    return Bytes.encode((out) => {
+      out.count(rows.length);
+      for (const { address, row } of rows) {
+        out.count(address.length);
+        for (const key of address) out.str(key);
+        out.bytes(row);
+      }
+    });
   }
 
-  static #write(out: Bytes, edits: readonly Edited[], own: Tie): void {
-    out.count(edits.length);
-    for (const edited of edits) {
-      out.count(edited.address.length);
-      for (const key of edited.address) out.str(key);
-      out.bytes(new Row(edited.ops).encode(Row.OWN, own));
-    }
-  }
-
-  static decode(this: void, bytes: Uint8Array, own: Tie): Edited[] {
-    const reader = new Reader(bytes);
-    const edits = Addressed.#read(reader, own);
-    reader.finish();
-    return edits;
-  }
-
-  static #read(reader: Reader, own: Tie): Edited[] {
-    const n = reader.count();
-    const edits: Edited[] = [];
-    for (let at = 0; at < n; at++) {
-      const keys = reader.count();
-      const address: string[] = [];
-      for (let key = 0; key < keys; key++) address.push(reader.str());
-      edits.push({ address, ops: Row.decode(reader.bytes(), Row.OWN, own).ops });
-    }
-    return edits;
+  static decode(this: void, bytes: Uint8Array): Row[] {
+    return Reader.whole(bytes, (reader) =>
+      reader.list(() => ({ address: reader.list(() => reader.str()), row: reader.bytes() })),
+    );
   }
 }

@@ -17,11 +17,12 @@ import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 
 import type { Kind } from "../../sequence/schema";
+import { type Contained, DOC } from "../engine";
 import { type Control, Field, type Stored } from "./field";
 import { Dictionary } from "./dictionary";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { ConvexReads } from "./reads";
-import { sameAddress } from "./store";
+import { housed, sameAddress } from "./store";
 import { type Version, sameVersion, unseeded } from "./version";
 
 interface Named {
@@ -135,7 +136,7 @@ export class Answers {
       this.reads,
       field,
       kind,
-      { kind: "value", value, ...(digest === undefined ? {} : { digest }) },
+      { value, ...(digest === undefined ? {} : { digest }) },
       read,
     );
     if (held === undefined) return { kind: "unstarted" };
@@ -156,84 +157,73 @@ export class Answers {
       (collected !== undefined && version.counter < collected)
         ? -1
         : version.counter;
-    const chunks: { inc: number; chunk: Uint8Array }[] = [];
-    const nested: Nested[] = [];
     const shipped = !raw && !sameVersion(version, control.version);
     const mapped = !shipped || first !== undefined ? [] : await this.reads.maps(field, since);
-    const carried = held.answered(shipped && since === -1);
-    const [root, ...parts] = carried.map((part) => part.container);
+    const containers = await held.listed(since, shipped && since === -1);
+    const [root, ...rest] = containers;
     if (root === undefined) throw new EmbeddedInvariantError("chunked: a field with no root");
-    for (const [at, container] of [root, ...parts].entries()) {
-      const item = container.housed !== undefined;
-      const docs: { inc: number; chunk: Uint8Array }[] = item ? [] : chunks;
-      if (at > 0) {
-        const shelves = container.shelves;
-        nested.push({
-          address: carried[at]?.address ?? [],
-          router: container.routed(),
-          ...(shelves === undefined ? {} : { directory: shelves }),
-          ...(item
-            ? {
-                docs,
-                maps: mapped
-                  .filter((doc) => sameAddress(doc.address, container.housed))
-                  .map(({ map }) => new Uint8Array(map)),
-              }
-            : {}),
-        });
-      }
-      if (raw || (sameVersion(version, control.version) && (!adopted || reseed))) continue;
-      for (const each of container.router.entries)
-        if (each.version > since)
-          docs.push({ inc: each.inc, chunk: await container.document(each.inc, "chunk") });
-      if (container.content === "tree" || container.content === "list")
-        for (const shelf of container.index.shelves)
-          if (shelf.version > since)
-            docs.push({
-              inc: shelf.number,
-              chunk: await container.document(shelf.number, "ids"),
-            });
-      if (container.content === "keyed")
-        for (const shelf of container.directory.shelves)
-          if (shelf.version > since)
-            docs.push({
-              inc: shelf.number,
-              chunk: await container.document(shelf.number, "slots"),
-            });
-      if (container.content === "marks")
-        for (const shelf of container.valued.shelves)
-          if (shelf.version > since)
-            docs.push({
-              inc: shelf.number,
-              chunk: await container.document(shelf.number, "slots"),
-            });
+    const carried = !(raw || (sameVersion(version, control.version) && (!adopted || reseed)));
+    const sent = ({ docs }: Contained): { inc: number; chunk: Uint8Array }[] =>
+      carried ? docs.map(({ ref, bytes }) => ({ inc: ref.number ?? 0, chunk: bytes })) : [];
+    const chunks = sent(root);
+    const nested: Nested[] = [];
+    for (const container of rest) {
+      const item = housed(container.address);
+      const docs = sent(container);
+      if (item === undefined) chunks.push(...docs);
+      const { router, directory } = Answers.#routed(container);
+      nested.push({
+        address: container.address,
+        router,
+        ...(directory === undefined ? {} : { directory }),
+        ...(item === undefined
+          ? {}
+          : {
+              docs,
+              maps: mapped
+                .filter((doc) => sameAddress(doc.address, item))
+                .map(({ map }) => new Uint8Array(map)),
+            }),
+      });
     }
-    const directory = root.shelves;
     const routed = new Set(
-      [root, ...parts]
-        .filter((container) => container.housed === undefined)
-        .flatMap((container) => container.router.entries.map(({ inc }) => inc)),
+      containers
+        .filter(({ address }) => housed(address) === undefined)
+        .flatMap((container) => container.routed),
     );
     const maps = !shipped
       ? []
       : first !== undefined
-        ? first.maps.filter(({ inc }) => !routed.has(inc)).map(({ map }) => map)
+        ? first.docs
+            .filter(({ ref }) => ref.tag === DOC.map && !routed.has(ref.number ?? 0))
+            .map(({ bytes }) => bytes)
         : mapped
             .filter(({ inc, address }) => address === undefined && !routed.has(inc))
             .map(({ map }) => new Uint8Array(map));
+    const retired = root.routed.reduce<number | undefined>(
+      (at, inc) => (at === undefined || inc < at ? inc : at),
+      control.mapped?.least,
+    );
     return {
       kind: "started",
       ...(await this.#named(field, held.digest(value), control, entry, writer, roomed)),
       maps,
-      ...(held.retired === undefined ? {} : { retired: held.retired }),
+      ...(retired === undefined ? {} : { retired }),
       ...(control.floor === undefined ? {} : { floor: control.floor }),
-      router: Field.router(held.router),
-      ...(directory === undefined ? {} : { directory }),
+      ...Answers.#routed(root),
       nested,
       chunks,
       adopted,
       ...(raw ? { raw: value } : {}),
     };
+  }
+
+  static #routed({ state }: Contained): { router: Uint8Array; directory?: Uint8Array } {
+    const router = state.find(({ ref }) => ref.tag === DOC.router)?.bytes;
+    if (router === undefined)
+      throw new EmbeddedInvariantError("chunked: a container with no router");
+    const directory = state.find(({ ref }) => ref.tag === DOC.shelves)?.bytes;
+    return { router, ...(directory === undefined ? {} : { directory }) };
   }
 
   async #named(

@@ -133,6 +133,44 @@ impl Op {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Indexed
+    pub fn ids(&mut self, id: &mut dyn FnMut(&mut ItemId)) {
+        match self {
+            Self::Put { items, .. } => {
+                for item in items {
+                    id(&mut item.id);
+                }
+            }
+            Self::Nest { parent, items, .. } => {
+                if let Some(parent) = parent {
+                    id(parent);
+                }
+                for item in items {
+                    id(&mut item.id);
+                }
+            }
+            Self::Drop { items } => items.each(id),
+            Self::Set { id: item, .. }
+            | Self::Move { id: item, .. }
+            | Self::Keyed {
+                item: Some(item), ..
+            } => id(item),
+            Self::Hang {
+                id: item, parent, ..
+            } => {
+                id(item);
+                if let Some(parent) = parent {
+                    id(parent);
+                }
+            }
+            Self::Insert { .. }
+            | Self::Delete { .. }
+            | Self::Mark { .. }
+            | Self::Keyed { item: None, .. } => {}
+            Self::Ahead(inner) => inner.ids(id),
+        }
+    }
+
     fn write(&self, out: &mut Bytes, names: &mut Names) -> Result<(), crate::Error> {
         let parent = |out: &mut Bytes, parent: Option<&ItemId>, names: &Names| {
             out.bool(parent.is_some());

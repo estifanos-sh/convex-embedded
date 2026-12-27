@@ -2,7 +2,8 @@ import { Domain } from "../../lib/domain";
 import { Hex } from "../../lib/hex";
 import { Sip } from "../../lib/sip";
 import { Writer as Bytes } from "../../lib/writer";
-import type { HeldField } from "../../lib/write";
+import type { Row } from "../engine";
+import { Addressed } from "./addressed";
 import type { Version } from "./version";
 import type { Issued } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -15,15 +16,8 @@ export class Imprint {
   }
 
   /** {@link Issued} */
-  rows(rows: HeldField["rows"][number]): ArrayBuffer {
-    const out = new Bytes();
-    out.count(rows.length);
-    for (const { address, row } of rows) {
-      out.count(address.length);
-      for (const key of address) out.str(key);
-      out.bytes(new Uint8Array(row));
-    }
-    return this.#sip.hash(out.finish()).slice().buffer;
+  rows(rows: readonly Row[]): ArrayBuffer {
+    return this.#sip.hash(Addressed.encode(rows)).slice().buffer;
   }
 
   /** {@link Issued} */

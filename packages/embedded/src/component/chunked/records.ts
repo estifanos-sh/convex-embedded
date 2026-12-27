@@ -1,7 +1,7 @@
 /** {@link Prepared} */
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import type { Edited } from "../../sequence/chunk/fold";
+import type { Row } from "../engine";
 import { Addressed } from "./addressed";
 import { Hex } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
@@ -24,8 +24,8 @@ export interface Logged {
   readonly counter: number;
   /** {@link Folded} */
   readonly record: number;
-  readonly ops: readonly Edited[];
-  readonly correction?: readonly Edited[];
+  readonly ops: readonly Row[];
+  readonly correction?: readonly Row[];
   /** {@link Prepared} */
   readonly retracted?: true;
 }
@@ -33,41 +33,28 @@ export interface Logged {
 export class Records {
   constructor(readonly records: readonly Logged[]) {}
 
-  static folded(this: void, record: Logged): readonly Edited[] {
-    return record.retracted === true ? [] : Records.joined(record.ops, record.correction ?? []);
+  static folded(this: void, record: Logged): readonly Row[] {
+    return record.retracted === true ? [] : [...record.ops, ...(record.correction ?? [])];
   }
 
-  /** docs/spec/sync/peers.yaml, Folded */
-  static joined(this: void, first: readonly Edited[], then: readonly Edited[]): Edited[] {
-    const out = new Map<string, Edited>();
-    for (const { address, ops } of [...first, ...then]) {
-      const at = address.join("\u0000");
-      const held = out.get(at);
-      out.set(at, held === undefined ? { address, ops } : { address, ops: [...held.ops, ...ops] });
-    }
-    return [...out.values()];
-  }
-
-  encode(writer: string): Uint8Array {
-    const own = writerTie(writer);
+  encode(): Uint8Array {
     const out = new Bytes();
     out.count(this.records.length);
     for (const record of this.records) {
       out.i64(record.counter);
       out.i64(record.record);
-      out.bytes(Addressed.encode(record.ops, own));
+      out.bytes(Addressed.encode(record.ops));
       if (record.retracted === true) out.u32(RETRACTED);
       else if (record.correction === undefined) out.u32(SENT);
       else {
         out.u32(CORRECTED);
-        out.bytes(Addressed.encode(record.correction, own));
+        out.bytes(Addressed.encode(record.correction));
       }
     }
     return out.finish();
   }
 
-  static decode(this: void, bytes: Uint8Array | ArrayBuffer, writer: string): Records {
-    const own = writerTie(writer);
+  static decode(this: void, bytes: Uint8Array | ArrayBuffer): Records {
     const reader = new Reader(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
     const n = reader.count();
     const records: Logged[] = [];
@@ -77,9 +64,9 @@ export class Records {
       if (counter <= before) reader.refuse("records in counter order");
       before = counter;
       const record = reader.i64();
-      const ops = Addressed.decode(reader.bytes(), own);
+      const ops = Addressed.decode(reader.bytes());
       const effect = reader.tag(3);
-      const correction = effect === CORRECTED ? Addressed.decode(reader.bytes(), own) : undefined;
+      const correction = effect === CORRECTED ? Addressed.decode(reader.bytes()) : undefined;
       records.push({
         counter,
         record,

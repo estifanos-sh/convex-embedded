@@ -2,6 +2,8 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use super::{Chosen, ChosenSet};
+#[cfg(feature = "component")]
+use value::Refusal;
 use value::{Object, Value};
 
 use crate::error::Error;
@@ -32,6 +34,7 @@ mod nodes;
 #[cfg(feature = "component")]
 pub(crate) mod correct;
 mod hold;
+#[cfg(feature = "component")]
 pub(crate) mod kept;
 mod load;
 mod put;
@@ -111,6 +114,15 @@ impl Content {
             Kind::Tree(_) => Ok(Self::Tree),
             Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => Ok(Self::Keyed),
             Kind::Value => Err(uncontained()),
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Parted
+    #[cfg(feature = "component")]
+    pub(crate) fn chunk(self, bytes: &[u8], inc: Inc) -> Result<Chunk, Refusal> {
+        match self {
+            Self::List | Self::Tree => Chunk::decode_list(bytes, inc),
+            Self::Text | Self::Marks | Self::Keyed => Chunk::decode(bytes, inc),
         }
     }
 }
@@ -428,6 +440,12 @@ pub struct Bound {
 impl Bound {
     /// docs/spec/fields/log.yaml, Paged
     pub const RUNS: usize = 256;
+    /// docs/spec/fields/log.yaml, Paged
+    pub const PAGE: Self = Self {
+        bytes: 4096,
+        chars: 4096,
+        runs: Self::RUNS,
+    };
 }
 
 /// docs/spec/fields/merge.yaml, Split

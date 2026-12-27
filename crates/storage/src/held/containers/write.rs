@@ -24,7 +24,6 @@ use super::rekey::{Rekey, Theirs};
 
 /// docs/spec/fields/log.yaml, Sown
 type Seeded = (Option<super::Origin>, Vec<(Vec<String>, super::Head)>);
-use super::send::ids;
 use super::{
     Containers, Docs, Draft, Head, Landed, Layer, Retired, Seed, Traces, itemized, undeclared,
 };
@@ -1315,7 +1314,7 @@ fn respell(op: &mut Op, run: &dyn Fn(&mut Run), id: &dyn Fn(&mut ItemId)) {
     for span in op.spans_mut() {
         run(&mut span.run);
     }
-    ids(op, &mut |item| id(item));
+    op.ids(&mut |item| id(item));
 }
 
 /// docs/spec/fields/log.yaml, Reseeded; docs/spec/fields/held.yaml, Released

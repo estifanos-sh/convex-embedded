@@ -15,11 +15,12 @@ use crate::chunk::{
     router::Router,
     values::{Valued, Values},
 };
+use crate::component::state::Birth;
 use crate::error::Error;
 
 /// docs/spec/fields/kinds.yaml, Composed
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Step {
+pub(crate) enum Step {
     Key(String),
     Item(ItemId),
 }
@@ -43,7 +44,7 @@ impl PartialOrd for Step {
 
 /// docs/spec/fields/kinds.yaml, Composed
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Address(Box<[Step]>);
+pub(crate) struct Address(Box<[Step]>);
 
 #[cold]
 #[optimize(size)]
@@ -54,12 +55,12 @@ fn unitemed() -> Error {
 
 impl Address {
     #[must_use]
-    pub fn root() -> Self {
+    pub(crate) fn root() -> Self {
         Self::default()
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
-    pub fn decode(spelled: &[String]) -> Result<Self, Error> {
+    pub(crate) fn decode(spelled: &[String]) -> Result<Self, Error> {
         spelled
             .iter()
             .map(|key| match key.strip_prefix('$') {
@@ -71,7 +72,7 @@ impl Address {
     }
 
     #[must_use]
-    pub fn spelled(&self) -> Vec<String> {
+    pub(crate) fn spelled(&self) -> Vec<String> {
         self.0
             .iter()
             .map(|step| match step {
@@ -82,24 +83,24 @@ impl Address {
     }
 
     #[must_use]
-    pub fn steps(&self) -> &[Step] {
+    pub(crate) fn steps(&self) -> &[Step] {
         &self.0
     }
 
     #[must_use]
-    pub fn is_root(&self) -> bool {
+    pub(crate) fn is_root(&self) -> bool {
         self.0.is_empty()
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
     #[must_use]
-    pub fn housed(&self) -> bool {
+    pub(crate) fn housed(&self) -> bool {
         self.0.iter().any(|step| matches!(step, Step::Item(_)))
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
     #[must_use]
-    pub fn housing(&self) -> Self {
+    pub(crate) fn housing(&self) -> Self {
         if self.housed() {
             self.clone()
         } else {
@@ -108,17 +109,17 @@ impl Address {
     }
 
     #[must_use]
-    pub fn prefix(&self, len: usize) -> Self {
+    pub(crate) fn prefix(&self, len: usize) -> Self {
         Self(self.0.iter().take(len).cloned().collect())
     }
 
     #[must_use]
-    pub fn joined(&self, steps: &[Step]) -> Self {
+    pub(crate) fn joined(&self, steps: &[Step]) -> Self {
         Self(self.0.iter().chain(steps).cloned().collect())
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
-    pub fn holders(&self) -> impl Iterator<Item = (Self, ItemId)> + '_ {
+    pub(crate) fn holders(&self) -> impl Iterator<Item = (Self, ItemId)> + '_ {
         self.0
             .iter()
             .enumerate()
@@ -131,7 +132,7 @@ impl Address {
 
 /// docs/spec/fields/log.yaml, Parted
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum DocId {
+pub(crate) enum DocId {
     Router,
     Index,
     Directory,
@@ -143,20 +144,9 @@ pub enum DocId {
     Map(Inc),
 }
 
-impl DocId {
-    /// docs/spec/fields/log.yaml, Parted
-    #[must_use]
-    pub const fn state(self) -> bool {
-        matches!(
-            self,
-            Self::Router | Self::Index | Self::Directory | Self::Valued
-        )
-    }
-}
-
 /// docs/spec/fields/log.yaml, Parted
 #[derive(Clone, Debug)]
-pub enum Doc {
+pub(crate) enum Doc {
     Router(Router),
     Index(Index),
     Directory(Directory),
@@ -177,16 +167,13 @@ fn misread() -> Error {
 
 impl Doc {
     /// docs/spec/fields/log.yaml, Parted
-    pub fn decode(id: DocId, content: Content, bytes: &[u8]) -> Result<Self, Error> {
+    pub(crate) fn decode(id: DocId, content: Content, bytes: &[u8]) -> Result<Self, Error> {
         Ok(match id {
             DocId::Router => Self::Router(Reader::whole(bytes, Router::read)?),
             DocId::Index => Self::Index(Reader::whole(bytes, Index::read)?),
             DocId::Directory => Self::Directory(Reader::whole(bytes, Directory::read)?),
             DocId::Valued => Self::Valued(Reader::whole(bytes, Valued::read)?),
-            DocId::Chunk(inc) => Self::Chunk(match content {
-                Content::List | Content::Tree => Chunk::decode_list(bytes, inc)?,
-                Content::Text | Content::Marks | Content::Keyed => Chunk::decode(bytes, inc)?,
-            }),
+            DocId::Chunk(inc) => Self::Chunk(content.chunk(bytes, inc)?),
             DocId::Ids(number) => Self::Ids(Ids::decode(bytes, number)?),
             DocId::Slots(number) => Self::Slots(Slots::decode(bytes, number)?),
             DocId::Values(number) => Self::Values(Values::decode(bytes, number)?),
@@ -200,7 +187,7 @@ impl Doc {
         })
     }
 
-    pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), Error> {
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), Error> {
         let mut bytes = Bytes::new();
         match self {
             Self::Router(router) => router.write(&mut bytes),
@@ -217,7 +204,7 @@ impl Doc {
         Ok(())
     }
 
-    pub fn encoded(&self) -> Result<Vec<u8>, Error> {
+    pub(crate) fn encoded(&self) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
         self.encode(&mut out)?;
         Ok(out)
@@ -225,25 +212,20 @@ impl Doc {
 }
 
 /// docs/spec/principles.yaml, Explicit
-#[derive(Clone, Debug)]
-pub enum Found {
-    Held(Rc<Doc>),
+pub(crate) enum Found<T = Rc<Doc>> {
+    Held(T),
     /// docs/spec/fields/log.yaml, Named
     Absent,
     Unlent,
 }
 
 /// docs/spec/principles.yaml, Cost
-pub trait Docs {
+pub(crate) trait Docs {
     fn get(&mut self, at: &Address, id: DocId) -> Result<Found, Error>;
-}
 
-/// docs/spec/fields/log.yaml, Paged
-#[must_use]
-#[derive(Debug, Default)]
-pub struct Moved {
-    pub put: Vec<(Address, DocId, Doc)>,
-    pub out: Vec<(Address, DocId)>,
-    /// docs/spec/fields/log.yaml, Reseeded
-    pub next: Inc,
+    /// docs/spec/fields/merge.yaml, Born
+    fn birth(&mut self) -> Result<Found<Birth>, Error>;
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    fn under(&mut self, item: &Address) -> Result<Found<Vec<Address>>, Error>;
 }

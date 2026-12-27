@@ -12,42 +12,28 @@ use crate::chunk::codec::Chunk;
 use crate::chunk::fold::correct::{self, Base, Documents, Part, Take, Viewed};
 use crate::chunk::fold::{self as chunked, Content, Edited, FIRST, kind_at, reached, segment};
 use crate::chunk::items::{ItemId, Items};
-use crate::chunk::key::{Author, Inc, Tie};
+use crate::chunk::key::{Author, Inc, Tie, Who};
 use crate::chunk::keyed::{Slot, Slots, named};
 use crate::chunk::list::Lis;
 use crate::chunk::map::Maps;
 use crate::chunk::marks::{self, Mark};
 use crate::chunk::router::{Entry, Router};
 use crate::chunk::text::{Span, Text};
+use crate::component::correct::Sought;
 use crate::doc::{Address, Doc, DocId, Found};
 use crate::error::Error;
 use crate::flat;
+use crate::id::Writer;
 use crate::schema::Kind;
 use crate::values::Values;
 use crate::windows::{Window, streamed};
 
-/// docs/spec/fields/kinds.yaml, Diff
-pub enum Seek<'v> {
-    /// docs/spec/fields/merge.yaml, Born
-    Whole(&'v Value),
-    /// docs/spec/fields/log.yaml, Intervals
-    Windowed {
-        written: &'v Value,
-        shown: &'v [Value],
-    },
-    /// docs/spec/fields/merge.yaml, Born
-    Born {
-        address: Vec<String>,
-        written: &'v Value,
-    },
-}
-
 /// docs/spec/fields/merge.yaml, Born
 #[derive(Clone, Copy)]
-pub struct By {
-    pub author: Author,
-    pub tie: Tie,
-    pub born: bool,
+pub(crate) struct By {
+    pub(crate) author: Author,
+    pub(crate) tie: Tie,
+    pub(crate) born: bool,
 }
 
 #[cold]
@@ -59,22 +45,17 @@ fn unwindowed(what: &str) -> Error {
 
 impl Fold<'_> {
     /// docs/spec/fields/kinds.yaml, Diff; docs/spec/principles.yaml, Cost
-    pub fn correct(
+    pub(crate) fn correct(
         &mut self,
-        seek: Seek<'_>,
+        sought: &Sought,
         by: By,
         counter: &mut i64,
     ) -> Result<Vec<Edited>, Stop> {
         let loaded = &mut self.loaded;
         let (kind, floor) = (loaded.kind, loaded.floor);
-        let (parts, views, nested) = match seek {
-            Seek::Born { address, written } => (
-                vec![born(kind, address, written, floor)?],
-                Vec::new(),
-                false,
-            ),
-            Seek::Whole(written) => loaded.sought(written, None)?,
-            Seek::Windowed { written, shown } => loaded.sought(written, Some(shown))?,
+        let (parts, views, nested) = match sought {
+            Sought::Whole(written) => loaded.sought(written, None)?,
+            Sought::Windowed { written, shown } => loaded.sought(written, Some(shown))?,
         };
         let author = (by.author, by.tie);
         Ok(correct::edits(
@@ -88,7 +69,14 @@ impl Fold<'_> {
 }
 
 /// docs/spec/fields/merge.yaml, Born
-fn born(kind: &Kind, address: Vec<String>, written: &Value, floor: Inc) -> Result<Part, Error> {
+pub(super) fn born_rows(
+    kind: &Kind,
+    address: &Address,
+    written: &Value,
+    index: u32,
+    floor: Inc,
+) -> Result<Vec<Edited>, Error> {
+    let address = address.spelled();
     let inc = floor + FIRST;
     let chunk = match kind_at(kind, &address)? {
         Kind::List(_) | Kind::Tree(_) => Chunk::list(inc, Text::default(), Items::default()),
@@ -99,7 +87,7 @@ fn born(kind: &Kind, address: Vec<String>, written: &Value, floor: Inc) -> Resul
         version: 0,
         chars: 0,
     }]);
-    Ok(Part {
+    let part = Part {
         address,
         written: written.clone(),
         base: Some(Base {
@@ -110,7 +98,12 @@ fn born(kind: &Kind, address: Vec<String>, written: &Value, floor: Inc) -> Resul
             chunks: vec![chunk],
             ..Documents::default()
         })],
-    })
+    };
+    let author = (
+        Author::device(Who::Index(index)),
+        Writer::deployment().tie(),
+    );
+    correct::edits(kind, &[part], &[], (author, &mut 0, true), (false, floor))
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
@@ -296,7 +289,7 @@ impl Loaded<'_> {
             return Ok(None);
         }
         let container = self.containers.get(address).ok_or_else(unheld)?;
-        let ids = container.shelves.whole(container.content);
+        let ids = container.shelves.docs(-1);
         let Some(docs) = self.documents(address, &ids, wanted)? else {
             return Ok(None);
         };

@@ -1,18 +1,15 @@
 /** {@link Reseeded} */
 import type { Value } from "convex/values";
 
-import { type Edited, Fold } from "../../sequence/chunk/fold";
-import { runAuthor } from "../../sequence/chunk/key";
-import { Author } from "../../sequence/chunk/author";
+import type { Tie } from "../../sequence/chunk/tie";
 import type { Kind } from "../../sequence/schema";
 import { equalValues } from "../../sequence/values";
-import { Hex } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
-import type { Kept } from "./applied";
+import { ItemId } from "../../lib/itemid";
+import type { Row } from "../engine";
 import { Dictionary, type Entry } from "./dictionary";
 import { Field, PENDING } from "./field";
 import { type Logged, writerTie } from "./records";
-import type { Tie } from "../../sequence/chunk/tie";
 import type { Reads } from "./store";
 import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version";
 import type { Born, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
@@ -35,8 +32,9 @@ export type Verdict =
 
 /** {@link Raw} */
 export type Check =
-  | { readonly kind: "raw" | "crowded" | "unnamed" | "held" | "taken" }
-  | { readonly kind: "span" | "item" | "untied"; readonly said: string };
+  | { readonly kind: "raw" | "crowded" | "unnamed" | "held" }
+  | { readonly kind: "foreign" | "untied"; readonly said: string }
+  | { readonly kind: "taken"; readonly value: Value };
 
 /** {@link Hold} */
 interface Opened {
@@ -79,13 +77,8 @@ export class Head {
     asked: Opened,
     kind: Kind,
     value: Value,
-    kept?: Kept,
   ): Promise<Head> {
-    const stored = await Field.open(reads, asked.field, kind, {
-      kind: "value",
-      value,
-      digest: asked.digest,
-    });
+    const stored = await Field.open(reads, asked.field, kind, { value, digest: asked.digest });
     const version = stored?.control.version;
     const place = { field: asked.field, table: "", rowId: "", name: "" };
     const field =
@@ -98,16 +91,12 @@ export class Head {
       named?.index ??
       (asked.floor === undefined
         ? PENDING
-        : Math.max(new Fold(kind).reserve(value) + 1, asked.floor));
+        : Math.max(ItemId.reserved(kind, value) + 1, asked.floor));
     let adopted = value;
-    if (kept !== undefined && field.first === undefined) {
-      await field.stand(kept);
-    } else {
-      await field.adopted(value);
-      if (field.first !== undefined && field.adopting) {
-        await field.lay();
-        adopted = await field.render();
-      }
+    await field.adopted(value);
+    if (field.first !== undefined && field.adopting) {
+      await field.lay();
+      adopted = await field.render();
     }
     return new Head(
       field,
@@ -163,34 +152,21 @@ export class Head {
   }
 
   /** {@link Raw} */
-  async admit(edits: readonly Edited[]): Promise<Check> {
+  async admit(edits: readonly Row[]): Promise<Check> {
     if (this.field.raw) return { kind: "raw" };
-    const own = Author.device(this.own);
-    for (const edited of edits)
-      for (const op of edited.ops) {
-        if (op.kind !== "insert" && op.kind !== "put" && op.kind !== "nest") continue;
-        for (const span of op.spans) {
-          const author = runAuthor(span.run);
-          if (author?.resolved([this.own]).order(own) !== 0)
-            return { kind: "span", said: `${op.kind} span by ${Head.#named(author)}` };
-        }
-        if (op.kind !== "insert")
-          for (const item of op.items)
-            if (item.id.author.resolved([this.own]).order(own) !== 0)
-              return { kind: "item", said: `${op.kind} item by ${Head.#named(item.id.author)}` };
-      }
-    const [ran] = await this.field.write([
-      { edits, own: this.own, judge: { kind: "admit", tie: this.tie } },
-    ]);
-    const refused = ran?.refused;
+    const record = { edits, own: this.own, tie: this.tie, judge: "admit" } as const;
+    const { records, value = this.value } = await this.field.write([record], undefined, this.value);
+    const refused = records[0]?.refused;
     switch (refused?.kind) {
       case undefined:
-        return { kind: "taken" };
+        return { kind: "taken", value };
       case "untied":
         return {
           kind: "untied",
-          said: `index ${refused.index} spells tie ${Head.#tie(refused.spelled)}, held ${Head.#tie(refused.held)}, own ${Head.#tie(this.tie)}`,
+          said: `index ${refused.index} spells tie ${Head.#tie(refused.spelled)}, held ${Head.#tie(refused.held)}, own ${Head.#tie(BigInt(this.tie.hi) << 32n)}`,
         };
+      case "foreign":
+        return { kind: "foreign", said: refused.said };
       case "crowded":
       case "unnamed":
         return { kind: refused.kind };
@@ -202,13 +178,11 @@ export class Head {
     }
   }
 
-  reason(check: Check): string {
+  reason(check: Exclude<Check, { kind: "taken" }>): string {
     switch (check.kind) {
       case "raw":
-      case "taken":
         return check.kind;
-      case "span":
-      case "item":
+      case "foreign":
       case "untied":
         return this.#invariant(check.said);
       case "crowded":
@@ -216,8 +190,6 @@ export class Head {
         return this.#invariant(check.kind);
       case "held":
         return this.#invariant("held key");
-      default:
-        return check;
     }
   }
 
@@ -227,53 +199,34 @@ export class Head {
     return `${reason} (${field.kind.kind}, own ${this.own}, ${field.control.writers} writers, ${state})`;
   }
 
-  static #tie(this: void, tie: Tie): string {
-    return Hex.encode(tie.encode()).slice(0, 8);
+  static #tie(this: void, tie: bigint): string {
+    return (tie >> 32n).toString(16).padStart(8, "0");
   }
 
-  static #named(this: void, author: Author | undefined): string {
-    if (author === undefined) return "no author";
-    const who = typeof author.who === "number" ? `${author.who}` : `name ${author.who.named}`;
-    return `${who}/${author.minter}`;
-  }
-
-  async correct(written: Value): Promise<Edited[]> {
-    const field = this.field;
+  async correct(written: Value): Promise<readonly Row[]> {
     const counter = { next: this.#counter };
-    const author = Author.deployment(this.own);
-    const edits = await field.correction(this.value, written, author, this.tie, counter);
+    const author = { deployment: true, own: this.own };
+    const edits = await this.field.correction(this.value, written, author, this.tie, counter);
     this.#counter = counter.next;
-    await field.write([{ edits, own: this.own, judge: "bytes" }]);
-    return Field.spell(edits, this.own);
+    await this.field.write([{ edits, own: this.own, tie: this.tie, judge: "bytes" }]);
+    return edits;
   }
 
   /** {@link Raw} */
-  refusal(check: Check): string | undefined {
-    switch (check.kind) {
-      case "raw":
-        return "EMBEDDED_REJECTED";
-      case "span":
-      case "item":
-      case "untied":
-      case "crowded":
-      case "unnamed":
-      case "held":
-        return "EMBEDDED_INVARIANT";
-      case "taken":
-        return undefined;
-    }
+  static refusal(this: void, check: Exclude<Check, { kind: "taken" }>): string {
+    return check.kind === "raw" ? "EMBEDDED_REJECTED" : "EMBEDDED_INVARIANT";
   }
 
   /** {@link Prepared} */
   async verdict(
     { counter, record }: { counter: number; record: number },
-    ops: readonly Edited[],
+    ops: readonly Row[],
     written: (argument: Value) => Value | Promise<Value>,
   ): Promise<Verdict> {
     const check = await this.admit(ops);
-    const code = this.refusal(check);
-    if (code !== undefined) return { kind: "refused", code, reason: this.reason(check) };
-    const expected = await this.render();
+    if (check.kind !== "taken")
+      return { kind: "refused", code: Head.refusal(check), reason: this.reason(check) };
+    const expected = check.value;
     const wrote = await written(expected);
     if (equalValues(wrote, expected)) return { kind: "applied", logged: { counter, record, ops } };
     const correction = await this.correct(wrote);

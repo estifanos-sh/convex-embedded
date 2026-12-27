@@ -13,7 +13,6 @@ use crate::held::session;
 use crate::held::view::lost;
 use sequence::Writer;
 use sequence::chunk::fold::{self, Edited};
-use sequence::chunk::items::ItemId;
 use sequence::chunk::key::{Author, Tie, Who};
 use sequence::chunk::op::Op;
 use value::Value;
@@ -305,7 +304,7 @@ impl Containers {
         {
             let mut renamed = false;
             for op in record.edits.iter_mut().flat_map(|edited| &mut edited.ops) {
-                ids(op, &mut |id| {
+                op.ids(&mut |id| {
                     let own = id.author.who() == index && minted.contains(&id.counter);
                     if own {
                         id.author = Author::new(Who::OWN, id.author.minter());
@@ -375,39 +374,5 @@ impl Containers {
             images.push(image.map_err(crate::fields::engine)?);
         }
         Ok(images)
-    }
-}
-
-pub(super) fn ids(op: &mut Op, id: &mut dyn FnMut(&mut ItemId)) {
-    match op {
-        Op::Put { items, .. } => {
-            for item in items {
-                id(&mut item.id);
-            }
-        }
-        Op::Nest { parent, items, .. } => {
-            if let Some(parent) = parent {
-                id(parent);
-            }
-            for item in items {
-                id(&mut item.id);
-            }
-        }
-        Op::Drop { items } => items.each(id),
-        Op::Set { id: item, .. }
-        | Op::Move { id: item, .. }
-        | Op::Keyed {
-            item: Some(item), ..
-        } => id(item),
-        Op::Hang {
-            id: item, parent, ..
-        } => {
-            id(item);
-            if let Some(parent) = parent {
-                id(parent);
-            }
-        }
-        Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } | Op::Keyed { item: None, .. } => {}
-        Op::Ahead(inner) => ids(inner, id),
     }
 }

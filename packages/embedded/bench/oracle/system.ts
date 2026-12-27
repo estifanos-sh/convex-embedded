@@ -21,16 +21,13 @@ import { ConvexError, type GenericValidator, type Value } from "convex/values";
 import type { Owner } from "../../../../docs/spec/fields/ids.yaml";
 import type { Indexed, Placed } from "../../../../docs/spec/sync/peers.yaml";
 
-import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING } from "../../src/component/chunked/field";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Answers } from "../../src/component/chunked/answer";
 import { sameBytes } from "../../src/component/sequenced/bytes";
 import { writerTie } from "../../src/component/chunked/records";
 import { type Pair, type Version, digest, unseeded } from "../../src/component/chunked/version";
-import { Author } from "../../src/sequence/chunk/author";
-import type { Edited } from "../../src/sequence/chunk/fold";
-import { Row as Chunk } from "../../src/sequence/chunk/op";
+import { DOC, type Row as Op } from "../../src/component/engine";
 import { emptyValue, type Kind as Shape } from "../../src/sequence/schema";
 import { equalValues } from "../../src/sequence/values";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
@@ -70,7 +67,7 @@ interface Kept {
   readonly counter: number;
   /** What it writes, each character named by the token standing as it where it was keyed. */
   intent: Intent;
-  ops: Edited[];
+  ops: readonly Op[];
   readonly refused: boolean;
   /** What its handler writes. */
   readonly handler: Handler;
@@ -340,7 +337,6 @@ export class System {
     this.#field = Lineage.ref(TABLE, this.#id, NAME);
     const shown = await this.#store.read(this.#store.now, async (ctx) => {
       const opened = await this.#open(ctx, seed);
-      await opened.all();
       return await opened.render();
     });
     this.#model.seed(Tokens.observe(this.history.kind, shown));
@@ -383,7 +379,7 @@ export class System {
    * finishes it, the state a device seeding it keys against (docs/spec/fields/merge.yaml, Born). */
   async #open(ctx: Ctx, value: Value): Promise<Field> {
     const reads = queried(ctx);
-    const stored = await Field.open(reads, this.#field, this.#shape, { kind: "value", value });
+    const stored = await Field.open(reads, this.#field, this.#shape, { value });
     const field =
       stored ??
       Field.seeded(reads, Field.first(this.#place, this.#shape, value), this.#shape, value);
@@ -543,24 +539,27 @@ export class System {
    * deployment's `Field` standing in for the device's Rust held state, cannot route: such a record
    * lands by its intent, keyed again as a seed-keyed one is. */
   async #land(opened: Field, held: Kept, own: number, device: Device): Promise<void> {
-    if (await System.#placed(opened, held, own)) {
-      if (held.ops.length > 0) await opened.write([{ edits: held.ops, own, judge: "bytes" }]);
-      return;
-    }
     const tie = writerTie(device.writer);
-    await opened.all();
+    if (await System.#placed(opened, held, own, tie)) return;
     const next = Tokens.apply(this.history.kind, await opened.render(), held.intent);
     if (next === undefined) return;
-    const minted = Field.spell(await opened.diff(next, Author.device(own), tie, device.offs), own);
-    const ops = Addressed.decode(Addressed.encode(minted, tie), tie);
-    await opened.write([{ edits: ops, own, judge: "bytes" }]);
+    const edits = await opened.diff(next, own, tie, device.offs);
+    await opened.write([{ edits, own, tie, judge: "bytes" }]);
   }
 
-  /** Whether every chunk `held`'s ops name stands in the landed head's router: one whose map a
-   * fold collected (docs/spec/fields/merge.yaml, Floor) stands in none. */
-  static async #placed(this: void, opened: Field, held: Kept, own: number): Promise<boolean> {
+  /** Applies `held`'s ops where every chunk they name stands in the landed head's router: one whose
+   * map a fold collected (docs/spec/fields/merge.yaml, Floor) stands in none, and applies nothing. */
+  static async #placed(
+    this: void,
+    opened: Field,
+    held: Kept,
+    own: number,
+    tie: ReturnType<typeof writerTie>,
+  ): Promise<boolean> {
+    if (held.ops.length === 0) return true;
     try {
-      return held.ops.length === 0 || (await opened.knows(held.ops, own));
+      await opened.write([{ edits: held.ops, own, tie, judge: "bytes" }]);
+      return true;
     } catch (error) {
       if (System.#rekeys(error)) return false;
       if (invariant(error) && message(error).includes("holds no incarnation")) return false;
@@ -593,20 +592,14 @@ export class System {
     const model = this.#view(device);
     const { record, shown } = await this.#store.read(device.at, async (ctx) => {
       const unstarted =
-        (await Field.open(queried(ctx), this.#field, this.#shape, { kind: "value", value })) ===
-        undefined;
+        (await Field.open(queried(ctx), this.#field, this.#shape, { value })) === undefined;
       const opened = await this.#open(ctx, value);
       const own = await System.#own(ctx, this.#field, device.writer);
       for (const held of pending) await this.#land(opened, held, own, device);
-      await opened.all();
       const view = await opened.render();
       const { next, intent } = this.#tokens.write(this.history.kind, view, pick, at);
-      const minted = Field.spell(
-        await opened.diff(next, Author.device(own), tie, device.offs),
-        own,
-      );
-      const ops = Addressed.decode(Addressed.encode(minted, tie), tie);
-      await opened.write([{ edits: ops, own, judge: "bytes" }]);
+      const ops = await opened.diff(next, own, tie, device.offs);
+      await opened.write([{ edits: ops, own, tie, judge: "bytes" }]);
       return {
         record: {
           counter: device.counter + 1,
@@ -669,12 +662,8 @@ export class System {
     const seed = await this.#store.read(
       this.#store.now,
       async (ctx) =>
-        (
-          await Field.open(queried(ctx), this.#field, this.#shape, {
-            kind: "value",
-            value: before.value,
-          })
-        )?.control.seed ?? digest(before.value),
+        (await Field.open(queried(ctx), this.#field, this.#shape, { value: before.value }))?.control
+          .seed ?? digest(before.value),
     );
     const at = Math.min(Math.max(began, device.at), this.#store.now);
     const moved =
@@ -691,17 +680,12 @@ export class System {
             sending.handler.at,
           ).next
         : undefined;
-    const sent = Sheet.sent(
-      device.replica,
-      sending.counter,
-      [this.#held(sending, writerTie(device.writer))],
-      {
-        id: this.#id,
-        value: sending.declared,
-        how: sending.refused ? "refused" : sending.handler.kind,
-        ...(more === undefined ? {} : { more }),
-      },
-    );
+    const sent = Sheet.sent(device.replica, sending.counter, [this.#held(sending)], {
+      id: this.#id,
+      value: sending.declared,
+      how: sending.refused ? "refused" : sending.handler.kind,
+      ...(more === undefined ? {} : { more }),
+    });
     this.#registry.costs();
     const crossings = this.#crossings;
     const conflicts = this.#store.conflicts.length;
@@ -870,16 +854,16 @@ export class System {
 
   /** A record as its device sends its held field: its rows by container, its declared whole
    * value's argument, and the pair it keyed against. */
-  #held(record: Kept, tie: ReturnType<typeof writerTie>): Keyed {
+  #held(record: Kept): Keyed {
     return {
       table: TABLE,
       rowId: this.#id,
       name: NAME,
       field: this.#field,
       counter: record.counter,
-      rows: record.ops.map((edited) => ({
-        address: [...edited.address],
-        row: buffer(new Chunk(edited.ops).encode(Chunk.OWN, tie)),
+      rows: record.ops.map(({ address, row }) => ({
+        address: [...address],
+        row: buffer(row),
       })),
       argument: "value",
       pair: record.pair,
@@ -942,10 +926,8 @@ export class System {
     const unstarted = await this.#store.read(
       this.#store.now,
       async (ctx) =>
-        (await Field.open(queried(ctx), this.#field, this.#shape, {
-          kind: "value",
-          value: before.value,
-        })) === undefined,
+        (await Field.open(queried(ctx), this.#field, this.#shape, { value: before.value })) ===
+        undefined,
     );
     if (!unstarted && !Tokens.identified(this.history.kind, before.value)) return;
     const { next, intent } = this.#tokens.write(this.history.kind, before.value, pick, at);
@@ -980,7 +962,6 @@ export class System {
     const value = this.#row.value;
     const rendered = await this.#store.read(this.#store.now, async (ctx) => {
       const opened = await this.#open(ctx, value);
-      await opened.all();
       return await opened.render();
     });
     this.#hold("the head's render after a settle", rendered);
@@ -1006,10 +987,7 @@ export class System {
     if (from === to) return;
     const held = await this.#store.read(from, async (ctx) => {
       const value = this.#rows[from]?.value ?? null;
-      const opened = await Field.open(queried(ctx), this.#field, this.#shape, {
-        kind: "value",
-        value,
-      });
+      const opened = await Field.open(queried(ctx), this.#field, this.#shape, { value });
       if (opened === undefined || opened.first !== undefined) return undefined;
       return { version: opened.control.version, chunks: await System.#chunks(opened) };
     });
@@ -1050,7 +1028,7 @@ export class System {
     const dropped = await this.#store.read(to, async (ctx) => {
       const reads = queried(ctx);
       const value = this.#rows[to]?.value ?? null;
-      const opened = await Field.open(reads, this.#field, this.#shape, { kind: "value", value });
+      const opened = await Field.open(reads, this.#field, this.#shape, { value });
       if (opened === undefined || opened.first !== undefined) return [];
       const version = opened.control.version;
       const answer = await new Answers(queried(ctx)).chunks(
@@ -1081,11 +1059,13 @@ export class System {
   }
 
   static async #chunks(field: Field): Promise<Map<number, Uint8Array>> {
-    const chunks = new Map<number, Uint8Array>();
-    for (const part of field.parts)
-      for (const each of part.container.router.entries)
-        chunks.set(each.inc, await part.container.document(each.inc, "chunk"));
-    return chunks;
+    const listed = await field.listed(-1, true);
+    return new Map(
+      listed
+        .flatMap(({ docs }) => docs)
+        .filter(({ ref }) => ref.tag === DOC.chunk)
+        .map(({ ref, bytes }) => [ref.number ?? 0, bytes]),
+    );
   }
 
   /** Device `d`'s view over the field at `version`, as its held state lands it: its own logged
@@ -1105,8 +1085,7 @@ export class System {
     const tie = writerTie(device.writer);
     return await this.#store.read(version, async (ctx) => {
       const unstarted =
-        (await Field.open(queried(ctx), this.#field, this.#shape, { kind: "value", value })) ===
-        undefined;
+        (await Field.open(queried(ctx), this.#field, this.#shape, { value })) === undefined;
       const opened = await this.#open(ctx, value);
       const own = await System.#own(ctx, this.#field, device.writer);
       for (const held of pending) {
@@ -1119,13 +1098,11 @@ export class System {
           held.pair.control !== undefined &&
           !unstarted &&
           !unseeded(held.pair.control, opened.control.seeded) &&
-          (await System.#placed(opened, held, own))
+          (await System.#placed(opened, held, own, tie))
         ) {
           held.pair = this.#pair(opened, true, version);
-          await this.#land(opened, held, own, device);
           continue;
         }
-        await opened.all();
         const next = Tokens.apply(this.history.kind, await opened.render(), held.intent);
         if (next === undefined) {
           held.code = "EMBEDDED_REJECTED";
@@ -1133,18 +1110,13 @@ export class System {
           this.#say(`d${d + 1} #${held.counter} keyed again: refused, its parent gone`);
           continue;
         }
-        const minted = Field.spell(
-          await opened.diff(next, Author.device(own), tie, device.offs),
-          own,
-        );
-        held.ops = Addressed.decode(Addressed.encode(minted, tie), tie);
+        held.ops = await opened.diff(next, own, tie, device.offs);
         held.intent = model.ids(held.intent);
         held.pair = this.#pair(opened, !unstarted, version);
         if (unstarted) held.seeded = digest(value);
         else delete held.seeded;
-        await opened.write([{ edits: held.ops, own, judge: "bytes" }]);
+        await opened.write([{ edits: held.ops, own, tie, judge: "bytes" }]);
       }
-      await opened.all();
       return await opened.render();
     });
   }

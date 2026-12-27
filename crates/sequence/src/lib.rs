@@ -6,10 +6,12 @@ pub mod codec;
 pub mod component;
 mod diff;
 mod dir;
+#[cfg(feature = "component")]
 mod doc;
 mod error;
 mod fits;
 pub mod flat;
+#[cfg(feature = "component")]
 mod fold;
 mod id;
 mod key;
@@ -24,12 +26,7 @@ pub use chunk::key::{Inc, Tie};
 pub use chunk::op::{Addressed, Op, Row};
 pub use chunk::rank::Rank;
 pub use diff::Diff;
-pub use doc::{Address, Doc, DocId, Docs, Found, Moved, Step};
 pub use error::Error;
-pub use fold::{
-    Applied, Bound, Counter, Edited, Field, Finish, Finished, Fold, Housed, Judged, Loaded, Part,
-    Ran, Refused, Settled, Stop,
-};
 pub use id::{SAFE, WRITER, Writer};
 pub use key::Key;
 pub use schema::Kind;

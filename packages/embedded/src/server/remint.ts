@@ -7,8 +7,7 @@ import type { Value } from "convex/values";
 
 import { Meter } from "../component/meter";
 import { compare } from "../lib/compare";
-import { ItemId } from "../sequence/chunk/items";
-import { Author } from "../sequence/chunk/author";
+import { ItemId } from "../lib/itemid";
 import type { Kind } from "../sequence/schema";
 import { equalValues, valueField } from "../sequence/values";
 import { HeldKind } from "./held";
@@ -183,7 +182,7 @@ export class Remint {
         const id = typeof named === "string" ? ItemId.decode(named) : undefined;
         if (typeof named !== "string" || out === undefined) return item;
         if (id !== undefined && Remint.#under(id, index)) return item;
-        out._id = new ItemId(Author.deployment(index), next).text;
+        out._id = new ItemId("p", false, index, next).text;
         next += 1;
         renamed.set(named, out._id);
         return out;
@@ -193,7 +192,7 @@ export class Remint {
   }
 
   static #under(this: void, id: ItemId, index: number): boolean {
-    return id.author.minter === "deployment" && id.author.who === index;
+    return id.minter === "p" && !id.named && id.who === index;
   }
 
   static #walk(

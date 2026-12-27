@@ -3,8 +3,6 @@ import { ConvexError, type Infer, type Value, v } from "convex/values";
 import { hostedError, inadmissible, unwound } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { containerRowValidator, pairValidator } from "../lib/write";
-import { type Edited, Fold } from "../sequence/chunk/fold";
-import { Row } from "../sequence/chunk/op";
 import { emptyValue, fieldKind, type Kind } from "../sequence/schema";
 import { equalValues, valueField, valueObject } from "../sequence/values";
 import type { Writer } from "../sequence/writer";
@@ -17,9 +15,10 @@ import { Handed } from "./chunked/handed";
 import { Head } from "./chunked/head";
 import { Imprint } from "./chunked/imprint";
 import { ensureKind, kindValidator } from "./chunked/kind";
-import { type Logged, Records, writerTie } from "./chunked/records";
+import { type Logged, Records } from "./chunked/records";
 import { Snapshot } from "./chunked/snapshot";
 import { ConvexStore } from "./chunked/store";
+import { type Described, Engine, type Row } from "./engine";
 import { digest, FIRST, sameVersion, versionValidator } from "./chunked/version";
 import type { Room } from "./room";
 import type { Bare } from "./sequenced/answers";
@@ -117,13 +116,10 @@ export class FieldWrite {
   async write(named: NamedWrite): Promise<Folded> {
     const kind = ensureKind(named.kind);
     const { writer } = this.record;
-    const tie = writerTie(writer.hex);
-    const rows = Paged.decode(named.rows);
-    const edits = rows.map(({ address, row }) => ({
+    const edits = Paged.decode(named.rows).map(({ address, row }) => ({
       address,
-      ops: Row.decode(new Uint8Array(row), Row.OWN, tie).ops,
+      row: new Uint8Array(row),
     }));
-    this.#commanded(edits);
     if (named.born !== undefined) return await this.#born(named, kind, edits, named.born.value);
     const { field, table, rowId, name, before, pair } = named;
     const head = await Head.open(
@@ -137,14 +133,18 @@ export class FieldWrite {
       kind,
       before.value,
     );
+    const described = this.#described(kind, head, edits);
     /** docs/spec/fields/log.yaml, Reseeded */
     if (head.replaced(pair)) throw unwound({ kind: "rekey" });
     if (head.restored(pair, before.entry)) throw FieldWrite.#refused("restored");
     /** docs/spec/mutations/revisions.yaml, Displaced */
-    const { logged, stands, ...displaced } = await this.#logged(named, kind, head, edits);
+    const { logged, stands, ...displaced } = await this.#logged(named, kind, head, {
+      edits,
+      described,
+    });
     if (named.gone === true) return displaced;
     this.#deployed = Math.max(this.#deployed, head.counter);
-    const records = new Records([logged]).encode(writer.hex).slice().buffer;
+    const records = new Records([logged]).encode().slice().buffer;
     const asked: Asked = {
       field,
       table,
@@ -165,7 +165,7 @@ export class FieldWrite {
         {
           writer: writer.hex,
           records,
-          sent: [{ seed: this.record.seed, rows: new Imprint(this.record.seed).rows(rows) }],
+          sent: [{ seed: this.record.seed, rows: new Imprint(this.record.seed).rows(edits) }],
           ...(head.started ? {} : { seed: digest(before.value) }),
           ...(pair === undefined ? {} : { pair }),
           ...(this.record.principal === undefined ? {} : { principal: this.record.principal }),
@@ -285,7 +285,7 @@ export class FieldWrite {
   async #born(
     { field }: NamedWrite,
     kind: Kind,
-    edits: readonly Edited[],
+    edits: readonly Row[],
     value: Value,
   ): Promise<Folded> {
     const empty = emptyValue(kind) ?? null;
@@ -301,8 +301,9 @@ export class FieldWrite {
       kind,
       empty,
     );
+    this.#described(kind, head, edits);
     const check = await head.admit(edits);
-    if (head.refusal(check) !== undefined) throw FieldWrite.#refused(head.reason(check));
+    if (check.kind !== "taken") throw FieldWrite.#refused(head.reason(check));
     return {
       bare: { field, digest: digest(value), own: head.own },
     };
@@ -314,7 +315,7 @@ export class FieldWrite {
     named: NamedWrite,
     kind: Kind,
     head: Head,
-    edits: readonly Edited[],
+    { edits, described }: { readonly edits: readonly Row[]; readonly described: Described },
   ): Promise<{ logged: Logged; stands?: Value; merged?: Value; argued?: Value }> {
     const { counter, written, emptied, argument, before } = named;
     const at = { counter, record: this.record.counter };
@@ -328,17 +329,17 @@ export class FieldWrite {
     /** docs/spec/mutations/revisions.yaml, Displaced */
     const argued = async (shown: Value, standing: Value): Promise<{ argued?: Value }> => {
       if (argument === undefined || moved) return {};
-      if (!behind && !FieldWrite.#unshown(edits, kind, head.own, shown)) return {};
+      if (!behind && !FieldWrite.#unshown(kind, described, shown)) return {};
       const sent = await this.#spelled(named, argument);
       return equalValues(sent, standing) ? {} : { argued: sent };
     };
     if (written === undefined) {
       const check = await head.admit(edits);
-      if (head.refusal(check) !== undefined) throw FieldWrite.#refused(head.reason(check));
-      const rendered = moved ? undefined : await this.#spelled(named, await head.render());
+      if (check.kind !== "taken") throw FieldWrite.#refused(head.reason(check));
+      const rendered = moved ? undefined : await this.#spelled(named, check.value);
       const merged =
         rendered !== undefined &&
-        (argument === undefined || (await this.#covered(named, head, edits, argument)))
+        (argument === undefined || (await this.#covered(named, head, described, argument)))
           ? rendered
           : (argument ?? before.value);
       return {
@@ -364,7 +365,8 @@ export class FieldWrite {
     let standing = before.value;
     const verdict = await head.verdict(at, moved ? [] : edits, async (expected) => {
       merged = await this.#spelled(named, expected);
-      proven = moved || handed === undefined || (await this.#covered(named, head, edits, handed));
+      proven =
+        moved || handed === undefined || (await this.#covered(named, head, described, handed));
       const own =
         sent && proven
           ? merged
@@ -381,58 +383,27 @@ export class FieldWrite {
     };
   }
 
-  /** docs/spec/fields/conflicts.yaml, Tombstone */
-  static #unshown(edits: readonly Edited[], kind: Kind, own: number, shown: Value): boolean {
+  /** docs/spec/fields/conflicts.yaml, Tombstone; docs/spec/fields/kinds.yaml, Opaque */
+  static #unshown(kind: Kind, { targets }: Described, shown: Value): boolean {
     const held = new Unminted(kind, shown);
-    const fold = new Fold(kind);
-    const ops = edits.flatMap(({ address, ops }) =>
-      ops.map((each) => ({
-        address: Fold.named(address, [own]) ?? address,
-        op: each.kind === "ahead" ? each.op : each,
-      })),
-    );
-    const dropped = new Set(
-      ops.flatMap(({ op }) =>
-        op.kind === "drop" ? op.items.ids.map((id) => id.resolved([own]).text) : [],
-      ),
-    );
-    return ops.some(({ address, op }) => {
-      const part = fold.at(address);
-      /** docs/spec/fields/kinds.yaml, Opaque */
-      const bare = part.kind === "list" && part.item.kind !== "map";
-      const items =
-        op.kind === "set" || op.kind === "move"
-          ? [op.id]
-          : op.kind === "hang"
-            ? [op.id, op.parent]
-            : op.kind === "nest"
-              ? [op.parent]
-              : op.kind === "keyed"
-                ? [op.item]
-                : [];
-      const targets = [
-        ...address.flatMap((key) => (key.startsWith("$") ? [key.slice(1)] : [])),
-        ...(bare ? [] : items.flatMap((id) => (id ? [id.resolved([own]).text] : []))),
-      ];
-      return targets.some((id) => !dropped.has(id) && !held.holds(id));
-    });
+    return targets.some((id) => !held.holds(id));
   }
 
   /** docs/spec/fields/log.yaml, Faithful */
   async #covered(
     named: NamedWrite,
     head: Head,
-    edits: readonly Edited[],
+    { claims, counted }: Described,
     handed: Value,
   ): Promise<boolean> {
-    const { claims, moved } = new Handed(edits, head.own);
     const spelled = await this.#spelled(named, [handed, ...claims.map(Handed.carried)]);
     if (!Array.isArray(spelled)) return false;
     const [meant = null, ...values] = spelled;
     const held = claims.map((claim, at) => Handed.spelled(claim, values[at] ?? null));
-    if (!Handed.holds(meant, held)) return false;
+    const faithful = new Handed(held, counted);
+    if (!faithful.holds(meant)) return false;
     const { before, pair } = named;
-    if (Handed.counts(meant, moved, before.value)) return true;
+    if (faithful.counts(meant, before.value)) return true;
     if (head.reseeded || (pair.seed !== undefined && pair.seed !== digest(before.value)))
       return true;
     return (await this.#since(named))?.length !== 0;
@@ -453,12 +424,13 @@ export class FieldWrite {
   async #faithful(
     named: NamedWrite,
     kind: Kind,
-    edits: readonly Edited[],
+    edits: readonly Row[],
     written: Value,
   ): Promise<boolean> {
     const { field, before } = named;
     const parts = await this.#since(named);
-    const undone = parts === undefined ? undefined : Folds.undone(parts, this.record.writer.hex);
+    const undone =
+      parts === undefined ? undefined : Folds.undone(kind, parts, this.record.writer.hex);
     if (undone === undefined) return false;
     const head = await Head.open(
       this.#store,
@@ -471,9 +443,9 @@ export class FieldWrite {
       kind,
       before.value,
     );
-    await head.field.write([{ edits, own: head.own, judge: "bytes" }]);
-    for (const { index, edits: back } of undone)
-      await head.field.write([{ edits: back, own: index, judge: "bytes" }]);
+    await head.field.write([{ edits, own: head.own, tie: head.tie, judge: "bytes" }]);
+    for (const { index, tie, edits: back } of undone)
+      await head.field.write([{ edits: back, own: index, tie, judge: "bytes" }]);
     const rendered = await this.#spelled(named, await head.render());
     return (
       equalValues(rendered, written) ||
@@ -497,10 +469,12 @@ export class FieldWrite {
   }
 
   /** {@link Commands} */
-  #commanded(edits: readonly Edited[]): void {
-    for (const { ops } of edits) this.#commands += ops.length;
+  #described(kind: Kind, { own, tie }: Head, edits: readonly Row[]): Described {
+    const described = Engine.rows({ kind, own, tie, rows: edits });
+    this.#commands += described.commands;
     if (this.#commands > LIMITS.recordCommands)
       throw inadmissible("limitExceeded", "A record writes too many commands.");
+    return described;
   }
 
   /** docs/spec/fields/merge.yaml, Verdicts */

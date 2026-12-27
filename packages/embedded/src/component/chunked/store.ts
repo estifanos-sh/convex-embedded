@@ -6,7 +6,7 @@ import type { DataModel, Doc, Id, MutationCtx } from "../server";
 import { Receipts } from "../sequenced/receipts";
 import { Pass } from "../pass";
 import { ConvexReads, type Span } from "./reads";
-import type { Address } from "../../sequence/chunk/fold";
+import type { Address } from "../engine";
 import type { Hold, Parted } from "../../../../../docs/spec/fields/log.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 

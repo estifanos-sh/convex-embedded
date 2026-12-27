@@ -3,10 +3,9 @@ import { Hex } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import type { Chunk } from "../../sequence/chunk/codec";
-import type { Edited } from "../../sequence/chunk/fold";
-import type { Op } from "../../sequence/chunk/op";
-import { Dropped } from "../../sequence/chunk/dropped";
+import type { Tie } from "../../sequence/chunk/tie";
+import type { Kind } from "../../sequence/schema";
+import { Engine, type Row, type Written } from "../engine";
 import { Addressed } from "./addressed";
 import { writerTie } from "./records";
 import { type Fields, stored } from "./store";
@@ -19,13 +18,14 @@ import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
 export interface Landed {
   readonly writer: string;
   readonly index: number;
-  readonly ops: readonly Edited[];
+  readonly ops: readonly Row[];
 }
 
 /** {@link Patch} */
 export interface Undone {
   readonly index: number;
-  readonly edits: readonly Edited[];
+  readonly tie: Tie;
+  readonly edits: readonly Row[];
 }
 
 /** {@link Floor} */
@@ -125,14 +125,14 @@ export class Folds {
   }
 
   /** {@link Keeps} */
-  static entries(this: void, chunks: readonly Chunk[]): Uint8Array {
-    const out = new Bytes();
-    out.count(chunks.length);
-    for (const chunk of chunks) {
-      out.u32(chunk.inc);
-      out.u32(chunk.text.chars);
-    }
-    return out.finish();
+  static entries(this: void, chunks: Written["entries"]): Uint8Array {
+    return Bytes.encode((out) => {
+      out.count(chunks.length);
+      for (const [inc, chars] of [...chunks].sort(([left], [right]) => left - right)) {
+        out.u32(inc);
+        out.u32(chars);
+      }
+    });
   }
 
   /** {@link Keeps} */
@@ -142,42 +142,27 @@ export class Folds {
     for (let left = reader.count(); left > 0; left -= 1) {
       const writer = Hex.encode(reader.bytes());
       const index = reader.u32();
-      landed.push({ writer, index, ops: Addressed.decode(reader.bytes(), writerTie(writer)) });
+      landed.push({ writer, index, ops: Addressed.decode(reader.bytes()) });
     }
     reader.finish();
     return landed;
   }
 
   /** {@link Patch} */
-  static undone(this: void, parts: readonly Uint8Array[], writer: string): Undone[] | undefined {
+  static undone(
+    this: void,
+    kind: Kind,
+    parts: readonly Uint8Array[],
+    writer: string,
+  ): Undone[] | undefined {
     const undone: Undone[] = [];
     for (const record of parts.flatMap((part) => Folds.#landed(part))) {
       if (record.writer === writer) continue;
-      const edits: Edited[] = [];
-      for (const { address, ops } of record.ops) {
-        const back: Op[] = [];
-        for (const op of ops)
-          switch (op.kind) {
-            case "insert":
-              back.push({ kind: "delete", spans: op.spans });
-              break;
-            case "put":
-            case "nest":
-              back.push({
-                kind: "drop",
-                items: new Dropped(op.items.map((item) => item.id)),
-                spans: [],
-              });
-              break;
-            case "delete":
-            case "drop":
-              break;
-            default:
-              return undefined;
-          }
-        if (back.length > 0) edits.push({ address, ops: back });
-      }
-      if (edits.length > 0) undone.push({ index: record.index, edits });
+      const { index } = record;
+      const tie = writerTie(record.writer);
+      const { undone: edits } = Engine.rows({ kind, own: index, tie, rows: record.ops });
+      if (edits === undefined) return undefined;
+      if (edits.length > 0) undone.push({ index, tie, edits });
     }
     return undone;
   }
@@ -186,7 +171,7 @@ export class Folds {
     const out = new Bytes();
     out.bytes(Folds.#hex(landed.writer));
     out.u32(landed.index);
-    out.bytes(Addressed.encode(landed.ops, writerTie(landed.writer)));
+    out.bytes(Addressed.encode(landed.ops));
     return out.finish();
   }
 }

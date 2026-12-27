@@ -7,10 +7,18 @@
 import type { GenericValidator, Value } from "convex/values";
 
 import { Addressed } from "../../packages/embedded/src/component/chunked/addressed.ts";
-import { Container } from "../../packages/embedded/src/component/chunked/container.ts";
 import { Folds } from "../../packages/embedded/src/component/chunked/folds.ts";
-import { Records, writerTie } from "../../packages/embedded/src/component/chunked/records.ts";
+import { Records } from "../../packages/embedded/src/component/chunked/records.ts";
 import { State } from "../../packages/embedded/src/component/chunked/state.ts";
+import {
+  DOC,
+  type Doc,
+  type Effect,
+  Engine,
+  type Handed,
+  type Lent,
+  type Row,
+} from "../../packages/embedded/src/component/engine.ts";
 import { Revisions } from "../../packages/embedded/src/component/revision.ts";
 import { Room } from "../../packages/embedded/src/component/room.ts";
 import schema from "../../packages/embedded/src/component/schema.ts";
@@ -31,29 +39,9 @@ import { TableNumber } from "../../packages/embedded/src/lib/table.ts";
 import { Writer as Bytes } from "../../packages/embedded/src/lib/writer.ts";
 import { Embedded, embeddedValidator } from "../../packages/embedded/src/schema/embedded.ts";
 import { Pairs } from "../../packages/embedded/src/schema/pairs.ts";
-import { Author } from "../../packages/embedded/src/sequence/chunk/author.ts";
-import { Chunk } from "../../packages/embedded/src/sequence/chunk/codec.ts";
-import { Dropped } from "../../packages/embedded/src/sequence/chunk/dropped.ts";
-import type { Edit } from "../../packages/embedded/src/sequence/chunk/edits.ts";
-import { Ids } from "../../packages/embedded/src/sequence/chunk/ids.ts";
-import { Directory } from "../../packages/embedded/src/sequence/chunk/directory.ts";
-import { itemEdge, keyEdge } from "../../packages/embedded/src/sequence/chunk/index.ts";
-import { ItemId } from "../../packages/embedded/src/sequence/chunk/items.ts";
-import { OWN, type Run } from "../../packages/embedded/src/sequence/chunk/key.ts";
-import { KeyMap } from "../../packages/embedded/src/sequence/chunk/map.ts";
-import { Marks } from "../../packages/embedded/src/sequence/chunk/marks.ts";
-import { Node } from "../../packages/embedded/src/sequence/chunk/node.ts";
-import type { Op } from "../../packages/embedded/src/sequence/chunk/op.ts";
-import { Rank } from "../../packages/embedded/src/sequence/chunk/rank.ts";
-import { Router } from "../../packages/embedded/src/sequence/chunk/router.ts";
-import { Seg } from "../../packages/embedded/src/sequence/chunk/seg.ts";
-import { Slots } from "../../packages/embedded/src/sequence/chunk/slots.ts";
-import { type Span, Text } from "../../packages/embedded/src/sequence/chunk/text.ts";
 import { Tie } from "../../packages/embedded/src/sequence/chunk/tie.ts";
-import { Valued } from "../../packages/embedded/src/sequence/chunk/valued.ts";
-import { Values } from "../../packages/embedded/src/sequence/chunk/values.ts";
-import { Rank as Order } from "../../packages/embedded/src/sequence/room/rank.ts";
 import { Reference } from "../../packages/embedded/src/sequence/room/reference.ts";
+import type { Kind } from "../../packages/embedded/src/sequence/schema.ts";
 import { Writer } from "../../packages/embedded/src/sequence/writer.ts";
 
 type Sample = Uint8Array | ArrayBuffer | string;
@@ -68,174 +56,138 @@ const ALICE = Writer.replica("alice");
 const BOB = Writer.replica("bob");
 const VALUE: Value = { a: [1n, 2.5, null, true, "é"], b: run(1, 2).slice().buffer };
 
-/** The chunk core's layouts (docs/spec/fields/log.yaml, Parted). */
+/** The chunk core's layouts (docs/spec/fields/log.yaml, Parted): what the engine writes of a field
+ * holding every container, filled and then edited, under a bound small enough to split chunks. */
 class Chunks {
-  static readonly TIE = new Tie(0x01020304, 0x05060708);
-  static readonly RUN: Run = [
-    { kind: "inc", inc: 3 },
-    { kind: "off", off: 4 },
-    { kind: "at", position: 5, author: Author.device(6), tie: Chunks.TIE },
-    { kind: "off", off: -7 },
-    { kind: "escape", inc: 8 },
+  static readonly #TIE = new Tie(0x01020304, 0x05060708);
+  static readonly #BOUND = { bytes: 64, chars: 8, runs: 4 };
+  static readonly #KIND: Kind = {
+    kind: "map",
+    fields: [
+      ["count", { kind: "count" }],
+      ["list", { kind: "list", item: { kind: "map", fields: [["t", { kind: "text" }]] } }],
+      ["rich", { kind: "rich" }],
+      ["set", { kind: "set" }],
+      ["text", { kind: "text" }],
+      ["tree", { kind: "tree", item: { kind: "map", fields: [["v", { kind: "count" }]] } }],
+    ],
+  };
+  static readonly #WRITTEN: readonly Value[] = [
+    {
+      count: 3,
+      list: [{ t: "a" }, { t: "b" }],
+      rich: { text: "héy there", marks: [{ from: 0, to: 3, key: "bold", value: true }] },
+      set: ["x", "y"],
+      text: "abcdefgh".repeat(4),
+      tree: [{ v: 1 }, { v: 2, parent: 0 }],
+    },
+    {
+      count: 7,
+      list: [{ t: "c" }],
+      rich: { text: "hey", marks: [] },
+      set: ["y", "z"],
+      text: "abcXdefgh".repeat(2),
+      tree: [],
+    },
   ];
-  static readonly ID = new ItemId(Author.device(9), 10);
-  static readonly PARENT = new ItemId(Author.deployment(11), 12);
-  static readonly RANK = new Rank(
-    run(13, 8),
-    new Order({ successions: 1, removals: 2 }, 3n, { account: 4, device: 5 }, 6, 0),
-    7,
-  );
 
-  static span(off: number, len = 1): Span {
-    return { run: Chunks.RUN, off, len };
-  }
+  readonly #docs: Doc[] = [];
+  readonly #rows: Row[] = [];
 
-  static text(off: number, text: string): Text {
-    return new Text([
-      new Seg([{ kind: "inc", inc: 3 }], off, Array.from(text).length, text),
-      new Seg(Chunks.RUN, off + 9, 2, "yz"),
-    ]);
-  }
-
-  static chunk(): Uint8Array {
-    const marks = new Marks([
-      { start: 0, len: 2, key: "bold", id: 1 },
-      { start: 1, len: 3, key: "link", id: 4 },
-    ]);
-    return new Chunk(3, Chunks.text(1, "héy"), marks, undefined, Chunks.text(20, "k")).encode();
-  }
-
-  static list(): Uint8Array {
-    const keyed = { id: Chunks.PARENT, value: "x", keyed: Chunks.#slots() };
-    return Chunk.list(3, new Text([new Seg(Chunks.RUN, 2, 2, "")]), [
-      { id: Chunks.ID, value: VALUE },
-      keyed,
-    ]).encode();
-  }
-
-  static ids(tree: boolean): Uint8Array {
-    const { ID: id, PARENT: parent, RANK: rank, RUN } = Chunks;
-    const node = (of: ItemId | undefined) => (tree ? new Node(of) : undefined);
-    return new Ids(
-      14,
-      [
-        { id, run: RUN, off: 15, node: node(undefined), floor: rank },
-        { id: parent, run: RUN, off: 16, node: node(id) },
-      ],
-      [
-        { id, after: { kind: "drop" }, rank },
-        { id: parent, after: { kind: "move", run: RUN, off: 17, parent: { kind: "list" } } },
-        {
-          id: new ItemId(Author.device(18), 19),
-          after: { kind: "move", run: RUN, off: 20, parent: { kind: "root" } },
-        },
-        {
-          id: new ItemId(Author.device(21), 22),
-          after: { kind: "move", run: RUN, off: 23, parent: { kind: "under", id } },
-        },
-      ],
-      [{ id, key: "k", rank }],
-    ).encode();
-  }
-
-  static #slots(): Slots {
-    return new Slots(24, [
-      { name: run(1, 3), value: VALUE },
-      { name: run(1, 4), value: "v", floor: Chunks.RANK, strip: true },
-      { name: run(2, 2), value: undefined, floor: Chunks.RANK },
-    ]);
-  }
-
-  static slots(): Uint8Array {
-    return Chunks.#slots().encode();
-  }
-
-  static values(): Uint8Array {
-    return new Values(25, [
-      { id: 2, refs: 3, value: true },
-      { id: 7, refs: 1, value: VALUE },
-    ]).encode();
-  }
-
-  static map(): Uint8Array {
-    const map = new KeyMap(26, 27, [
-      { run: Chunks.RUN, off: 28, len: 2, inc: 29, to: 30 },
-      { run: Chunks.RUN, off: 31, len: 1, inc: 32, to: -33 },
-    ]);
-    return written((out) => map.write(out));
-  }
-
-  static router(): Router {
-    return new Router([
-      { inc: 3, version: 34, chars: 35 },
-      { inc: 36, version: 37, chars: 38 },
-    ]);
-  }
-
-  static state(): Uint8Array {
-    const router = written((out) => Chunks.router().write(out));
-    const shelf = { version: 39, entries: 40 };
-    const shelved = (content: Parameters<typeof Container.shelved>[0]) =>
-      Container.shelved(
-        content,
-        new Directory(itemEdge, [{ number: 41, first: Chunks.ID, ...shelf }]),
-        new Directory(keyEdge, [{ number: 42, first: run(43, 3), ...shelf }]),
-        new Valued(44, [{ number: 45, first: 46, version: 47 }]),
+  constructor() {
+    const kind = Chunks.#KIND;
+    const empty = {
+      count: 0,
+      list: [],
+      rich: { text: "", marks: [] },
+      set: [],
+      text: "",
+      tree: [],
+    };
+    const laid = Engine.laid({ kind, value: empty, floor: 0, bound: Chunks.#BOUND });
+    const held = new Map(laid.held.map((doc) => [Chunks.#key(doc), doc]));
+    this.#docs.push(...laid.held);
+    let next = laid.next;
+    let work: Uint8Array | undefined;
+    for (const [at, value] of Chunks.#WRITTEN.entries()) {
+      const shaped = { kind, named: undefined, floor: 0 };
+      const corrected = Chunks.#moved(held, (handed) =>
+        Engine.correct({
+          ...shaped,
+          author: { deployment: true, own: 1 },
+          tie: Chunks.#TIE,
+          counter: 100 * at,
+          born: false,
+          written: value,
+          shown: undefined,
+          handed,
+        }),
       );
-    const nested = (["list", "keyed", "marks"] as const).map((content) => {
-      const directory = shelved(content);
-      return {
-        address: ["body", content],
-        router,
-        ...(directory === undefined ? {} : { directory }),
-      };
-    });
-    return new State(router, shelved("list"), Chunks.chunk(), nested).encode();
+      const record = { edits: corrected.rows, own: 1, tie: Chunks.#TIE, judge: "none" } as const;
+      const written = Chunks.#moved(held, (handed) =>
+        Engine.write({
+          ...shaped,
+          bytes: 0,
+          bound: Chunks.#BOUND,
+          finish: { version: at + 1, next },
+          opened: undefined,
+          work,
+          records: [record],
+          ties: new Map(),
+          handed,
+        }),
+      );
+      this.#rows.push(...corrected.rows);
+      this.#docs.push(...written.held);
+      for (const doc of written.held) held.set(Chunks.#key(doc), doc);
+      next = written.next;
+      work = written.work;
+    }
   }
 
-  static ops(): Op[] {
-    const { ID: id, PARENT: parent } = Chunks;
-    const spans = [Chunks.span(48, 2), Chunks.span(50)];
-    const one = [Chunks.span(51)];
-    const items = [{ id, value: VALUE }];
-    const own = new ItemId(Author.device(OWN), 52);
-    const edits: { [K in Edit["kind"]]: Extract<Edit, { kind: K }> } = {
-      assign: { kind: "assign", value: VALUE },
-      unset: { kind: "unset" },
-      count: { kind: "count", difference: -53 },
-      add: { kind: "add", value: "a" },
-      remove: { kind: "remove", value: "r" },
-      reach: { kind: "reach" },
+  static #key({ ref }: Doc): string {
+    return `${ref.address.join("/")} ${ref.tag} ${ref.number ?? ""}`;
+  }
+
+  /** The documents `call` lacks are ones the field never stored. */
+  static #moved<T>(held: ReadonlyMap<string, Doc>, call: (handed: Handed) => Effect<T>): T {
+    const absent: Lent[] = [];
+    for (;;) {
+      const effect = call({ mapsAbsent: true, docs: [...held.values(), ...absent] });
+      if (effect.kind === "moved") return effect.value;
+      if (effect.kind !== "lacked") throw new Error(`the chunk samples' call: ${effect.kind}`);
+      for (const ref of effect.docs)
+        absent.push({ ref, bytes: ref.tag === DOC.under ? new Uint8Array(1) : null });
+    }
+  }
+
+  documents(...tags: number[]): Uint8Array[] {
+    const found = this.#docs.filter(({ ref }) => tags.includes(ref.tag));
+    if (found.length === 0)
+      throw new Error(`the chunk samples hold no document of ${tags.join(", ")}`);
+    return found.map(({ bytes }) => bytes);
+  }
+
+  state(): Uint8Array {
+    const root = new Map(
+      this.#docs.map((doc) => [`${doc.ref.address.join("/")} ${doc.ref.tag}`, doc]),
+    );
+    const bytes = (address: readonly string[], tag: number): Uint8Array | undefined =>
+      root.get(`${address.join("/")} ${tag}`)?.bytes;
+    const routed = (address: readonly string[]) => {
+      const router = bytes(address, DOC.router) ?? new Uint8Array();
+      const directory = bytes(address, DOC.shelves);
+      return { address, router, ...(directory === undefined ? {} : { directory }) };
     };
-    const ops: { [K in Op["kind"]]: Extract<Op, { kind: K }> } = {
-      insert: { kind: "insert", spans, text: "abc" },
-      delete: { kind: "delete", spans },
-      mark: { kind: "mark", key: "bold", value: true, spans },
-      put: { kind: "put", spans: one, items },
-      drop: { kind: "drop", items: new Dropped([id, parent, own]), spans: [] },
-      move: { kind: "move", id, spans: one },
-      set: { kind: "set", id, key: "k", value: undefined, spans: [] },
-      nest: { kind: "nest", parent, spans: one, items },
-      hang: { kind: "hang", id: own, parent, spans: one },
-      keyed: { kind: "keyed", item: id, path: ["p", "q"], edit: edits.assign, spans: [] },
-      ahead: { kind: "ahead", op: { kind: "delete", spans: one }, spans: one },
-    };
-    return [
-      ...Object.values(ops),
-      ...Object.values(edits).map((edit): Op => ({ kind: "keyed", path: ["s"], edit, spans: [] })),
-    ];
+    const nested = ["list", "rich", "set", "text", "tree"].map((name) => routed([name]));
+    const { router, directory } = routed([]);
+    const [head] = this.documents(DOC.chunk);
+    return new State(router, directory, head, nested).encode();
   }
 
-  static edits(): { address: string[]; ops: Op[] }[] {
-    return [
-      { address: ["body", "text"], ops: Chunks.ops() },
-      { address: [], ops: [{ kind: "delete", spans: [Chunks.span(54)] }] },
-    ];
-  }
-
-  static folds(): Sample {
+  folds(): Sample {
     const head = { version: { counter: 1, nonce: "0102" }, digest: "0304", folds: undefined };
-    const landed = { writer: ALICE.hex, index: 55, counter: 56, ops: Chunks.edits() };
+    const landed = { writer: ALICE.hex, index: 55, counter: 56, ops: this.#rows };
     const kept = Folds.decode(head).keep(
       { digest: "050607", landed: [landed, landed] },
       { weight: 1 << 20, room: 1 << 20 },
@@ -244,17 +196,17 @@ class Chunks {
     return kept;
   }
 
-  static records(): Uint8Array {
-    const ops = Chunks.edits();
+  records(): Uint8Array {
+    const ops = this.#rows;
     return new Records([
       { counter: 60, record: 61, ops },
       { counter: 62, record: 63, ops, correction: ops.slice(1) },
       { counter: 64, record: 65, ops, retracted: true },
-    ]).encode(ALICE.hex);
+    ]).encode();
   }
 
-  static correction(): Uint8Array {
-    return Addressed.encode(Chunks.edits(), writerTie(ALICE.hex));
+  correction(): Uint8Array {
+    return Addressed.encode(this.#rows);
   }
 }
 
@@ -372,31 +324,25 @@ class Seals {
  * holds no layout: `whole` names it so, that one added is never passed by unread.
  */
 const samples = (): Record<string, "whole" | readonly Sample[]> => {
+  const chunks = new Chunks();
   return {
     "ancestry.writer": [ALICE.bytes],
     "ancestry.prior": [ALICE.bytes],
     "ancestry.succeeds": [BOB.bytes],
     "admissions.signer.key": "whole",
     "admissions.slot.seed": "whole",
-    "admissions.slot.held.corrections.correction": [Chunks.correction()],
-    "admissions.slot.held.keyed.row": [Chunks.records()],
-    "admissions.slot.keyed.row": [Chunks.records()],
+    "admissions.slot.held.corrections.correction": [chunks.correction()],
+    "admissions.slot.held.keyed.row": [chunks.records()],
+    "admissions.slot.keyed.row": [chunks.records()],
     "receipts.entries.seed": "whole",
-    "receipts.entries.held.corrections.correction": [Chunks.correction()],
-    "receipts.entries.held.keyed.row": [Chunks.records()],
-    "receipts.entries.keyed.row": [Chunks.records()],
+    "receipts.entries.held.corrections.correction": [chunks.correction()],
+    "receipts.entries.held.keyed.row": [chunks.records()],
+    "receipts.entries.keyed.row": [chunks.records()],
     "revisions.value": [Revisions.encoded(VALUE)],
-    "chunkHeads.state": [Chunks.state()],
-    "chunkHeads.folds": [Chunks.folds()],
-    "chunkBodies.chunk": [
-      Chunks.chunk(),
-      Chunks.list(),
-      Chunks.ids(false),
-      Chunks.ids(true),
-      Chunks.slots(),
-      Chunks.values(),
-    ],
-    "chunkMaps.map": [Chunks.map()],
+    "chunkHeads.state": [chunks.state()],
+    "chunkHeads.folds": [chunks.folds()],
+    "chunkBodies.chunk": chunks.documents(DOC.chunk, DOC.ids, DOC.slots, DOC.values),
+    "chunkMaps.map": chunks.documents(DOC.map),
     "published.public": [Seals.public()],
     "entries.bytes": [Seals.entries()],
     "wraps.recipient": "whole",

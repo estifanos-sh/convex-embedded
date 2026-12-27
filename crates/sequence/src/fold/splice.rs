@@ -16,7 +16,6 @@ use crate::chunk::key::{Inc, Key};
 use crate::chunk::keyed::{self, Slot, Slots};
 use crate::chunk::list;
 use crate::chunk::marks::{self, Stretches};
-use crate::chunk::router::Router;
 use crate::chunk::text::Span;
 use crate::chunk::values::lookup;
 use crate::doc::{Address, Doc, DocId, Found};
@@ -24,23 +23,24 @@ use crate::error::Error;
 use crate::schema::Kind;
 
 /// docs/spec/fields/log.yaml, Named
-pub struct Before {
-    /// docs/spec/fields/log.yaml, Named
-    pub routers: BTreeMap<Vec<String>, Router>,
+pub(crate) struct Before {
     /// docs/spec/fields/conflicts.yaml, Retracted
-    pub stored: BTreeMap<Vec<String>, BTreeMap<Inc, Chunk>>,
+    stored: BTreeMap<Address, BTreeMap<Inc, Chunk>>,
     /// docs/spec/fields/kinds.yaml, Composed
-    pub touched: BTreeSet<Vec<String>>,
+    touched: BTreeSet<Vec<String>>,
+    /// docs/spec/fields/log.yaml, Named
+    unkept: BTreeSet<Address>,
 }
 
 /// docs/spec/fields/log.yaml, Named
 #[derive(Clone, Copy)]
-pub enum Splice<'v> {
+pub(crate) enum Splice<'v> {
     Spliced(&'v Value),
     /// docs/spec/fields/kinds.yaml, Diff
     Shown {
         opened: &'v Value,
         whole: bool,
+        raw: bool,
     },
 }
 
@@ -107,9 +107,15 @@ impl Listed<'_> {
 
 impl Fold<'_> {
     /// docs/spec/fields/log.yaml, Named; docs/spec/principles.yaml, Cost
-    pub fn spliced(&mut self, splice: Splice<'_>, before: &Before) -> Result<Vec<Value>, Stop> {
+    pub(crate) fn spliced(
+        &mut self,
+        splice: Splice<'_>,
+        (originals, unkept): (BTreeMap<Address, BTreeMap<Inc, Chunk>>, BTreeSet<Address>),
+        handed: BTreeSet<Address>,
+    ) -> Result<Vec<Value>, Stop> {
         self.open.lacking.stop()?;
-        self.loaded.spliced(splice, before)
+        let before = self.loaded.before(originals, unkept, handed);
+        self.loaded.spliced(splice, &before)
     }
 }
 
@@ -259,6 +265,39 @@ impl Forest {
 }
 
 impl Loaded<'_> {
+    /// docs/spec/fields/log.yaml, Named; docs/spec/fields/conflicts.yaml, Retracted
+    fn before(
+        &self,
+        mut stored: BTreeMap<Address, BTreeMap<Inc, Chunk>>,
+        unkept: BTreeSet<Address>,
+        mut handed: BTreeSet<Address>,
+    ) -> Before {
+        for (address, container) in &self.containers {
+            let chunks = container.lent.values().filter_map(|doc| match &**doc {
+                Doc::Chunk(chunk) => Some(chunk),
+                _ => None,
+            });
+            for chunk in chunks {
+                handed.insert(address.clone());
+                if container.content == Content::Tree {
+                    let held = stored.entry(address.clone()).or_default();
+                    held.entry(chunk.inc).or_insert_with(|| chunk.clone());
+                }
+            }
+        }
+        let touched = handed
+            .iter()
+            .flat_map(|address| {
+                (1..=address.steps().len()).map(|depth| address.prefix(depth).spelled())
+            })
+            .collect();
+        Before {
+            stored,
+            touched,
+            unkept,
+        }
+    }
+
     /// docs/spec/fields/log.yaml, Named; docs/spec/principles.yaml, Cost
     fn spliced(&mut self, splice: Splice<'_>, before: &Before) -> Result<Vec<Value>, Stop> {
         let mut wanted = Wanted::new();
@@ -268,7 +307,7 @@ impl Loaded<'_> {
                 self.presence(&mut wanted)?;
                 (opened, None)
             }
-            Splice::Shown { opened, whole } => (opened, Some(whole)),
+            Splice::Shown { opened, whole, raw } => (opened, Some(whole || raw && composed(kind)?)),
         };
         let keyed = whole.is_some() && composed(kind)?;
         let mut each = Vec::new();
@@ -331,7 +370,7 @@ impl Loaded<'_> {
         }
         for at in &filled {
             let container = self.containers.get(at).ok_or_else(unheld)?;
-            let whole = container.shelves.whole(container.content);
+            let whole = container.shelves.docs(-1);
             if whole.iter().any(|&id| container.doc(id).is_none()) {
                 return Ok(None);
             }
@@ -347,6 +386,13 @@ impl Loaded<'_> {
 
     /// docs/spec/fields/log.yaml, Named
     fn handed(&mut self, place: &Address, id: DocId) -> Result<Option<Rc<Doc>>, Error> {
+        let held = self.containers.get(place).and_then(|container| {
+            let current = container.current.get(&id);
+            current.or_else(|| container.lent.get(&id))
+        });
+        if let Some(doc) = held {
+            return Ok(Some(Rc::clone(doc)));
+        }
         Ok(match self.docs.get(place, id)? {
             Found::Held(doc) => Some(doc),
             Found::Absent | Found::Unlent => None,
@@ -373,10 +419,10 @@ impl Loaded<'_> {
         before: &Before,
         wanted: &mut Wanted,
     ) -> Result<Option<Value>, Error> {
-        let Some(old) = old else {
+        let place = Address::decode(address)?;
+        let Some(old) = old.filter(|_| !before.unkept.contains(&place)) else {
             return self.entire(address, wanted);
         };
-        let place = Address::decode(address)?;
         if !self.opened(&place, wanted)? {
             return Ok(None);
         }
@@ -387,13 +433,13 @@ impl Loaded<'_> {
                 let Value::String(old) = old else {
                     return Err(unshaped("a text field's value is a string"));
                 };
-                let pieces = self.pieces(&place, address, before)?;
+                let pieces = self.pieces(&place)?;
                 return Ok(Some(Value::String(joined(old, &pieces).0)));
             }
-            Content::Marks => return self.marks(&place, address, old, before, wanted),
+            Content::Marks => return self.marks(&place, old, wanted),
             Content::Keyed => return self.keyed(&place, &kind, old).map(Some),
-            Content::List => self.list(&place, address, &kind, old, before)?,
-            Content::Tree => match self.tree(&place, address, &kind, old, before, wanted)? {
+            Content::List => self.list(&place, &kind, old)?,
+            Content::Tree => match self.tree(&place, &kind, old, before, wanted)? {
                 Some(nodes) => nodes.into_iter().map(Listed::New).collect(),
                 None => return Ok(None),
             },
@@ -426,11 +472,10 @@ impl Loaded<'_> {
             let mut at = address.to_vec();
             at.push(format!("${id}"));
             let was = held.get(id.as_str()).copied();
-            if let (Listed::Old(value), Some(was)) = (&each, was)
-                && std::ptr::eq(*value, was)
-                && !before.touched.contains(&at)
-            {
-                out.push(was.clone());
+            let unmoved = matches!((&each, was), (Listed::Old(value), Some(was)) if std::ptr::eq(*value, was));
+            // docs/spec/fields/kinds.yaml, Composed
+            if unmoved && !before.touched.contains(&at) || ItemId::decode(&id).is_none() {
+                out.push(each.value().clone());
                 continue;
             }
             let mut next = each.value().clone();
@@ -453,15 +498,14 @@ impl Loaded<'_> {
     }
 
     /// docs/spec/fields/log.yaml, Named
-    fn pieces(
-        &mut self,
-        place: &Address,
-        address: &[String],
-        before: &Before,
-    ) -> Result<Vec<Piece>, Error> {
+    fn pieces(&mut self, place: &Address) -> Result<Vec<Piece>, Error> {
+        let was = match self.docs.get(place, DocId::Router)? {
+            Found::Held(doc) => Some(doc),
+            Found::Absent | Found::Unlent => None,
+        };
         let container = self.containers.get(place).ok_or_else(unheld)?;
         let empty;
-        let was = if let Some(router) = before.routers.get(address) {
+        let was = if let Some(Doc::Router(router)) = was.as_deref() {
             router
         } else {
             empty = Shelves::empty(container.content, self.floor, &self.bound)?.router;
@@ -498,13 +542,11 @@ impl Loaded<'_> {
     fn marks(
         &mut self,
         place: &Address,
-        address: &[String],
         old: &Value,
-        before: &Before,
         wanted: &mut Wanted,
     ) -> Result<Option<Value>, Error> {
         let (held, olds) = marked(old)?;
-        let pieces = self.pieces(place, address, before)?;
+        let pieces = self.pieces(place)?;
         let (text, parts) = joined(held, &pieces);
         let mut keyed: BTreeMap<String, Stretches> = BTreeMap::new();
         let mut whole = true;
@@ -578,10 +620,8 @@ impl Loaded<'_> {
     fn list<'o>(
         &mut self,
         place: &Address,
-        address: &[String],
         kind: &Kind,
         old: &'o Value,
-        before: &Before,
     ) -> Result<Vec<Listed<'o>>, Error> {
         let Value::Array(olds) = old else {
             return Err(unshaped("a list's value is an array"));
@@ -591,7 +631,7 @@ impl Loaded<'_> {
         };
         let plain = matches!(**declared, Kind::Value);
         let mut out = Vec::new();
-        for piece in self.pieces(place, address, before)? {
+        for piece in self.pieces(place)? {
             if let Piece::Old(from, to) = piece {
                 for at in from..to {
                     out.push(Listed::Old(olds.get(at).ok_or_else(unread)?));
@@ -685,7 +725,6 @@ impl Loaded<'_> {
     fn tree(
         &mut self,
         place: &Address,
-        address: &[String],
         kind: &Kind,
         old: &Value,
         before: &Before,
@@ -701,7 +740,7 @@ impl Loaded<'_> {
         let mut forest = Forest::new(olds)?;
         let container = self.containers.get(place).ok_or_else(unheld)?;
         let router = container.shelves.router.clone();
-        let stored = before.stored.get(address);
+        let stored = before.stored.get(place);
         let mut was: BTreeMap<String, (Span, Item)> = BTreeMap::new();
         let mut now: BTreeMap<String, (Span, Item)> = BTreeMap::new();
         for entry in router.entries() {

@@ -1,5 +1,5 @@
 /** {@link Parted} */
-import type { Address } from "../../sequence/chunk/fold";
+import type { Address } from "../engine";
 import type { Id } from "../server";
 import { Parts } from "./parts";
 import { type Store, stored } from "./store";

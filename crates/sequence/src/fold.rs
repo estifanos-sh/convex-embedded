@@ -20,25 +20,24 @@ use crate::chunk::router::{Entry, Router};
 use crate::chunk::text::{Seg, Text};
 use crate::chunk::tree;
 use crate::chunk::values::{Valued, Values};
-use crate::doc::{Address, Doc, DocId, Docs, Found, Moved, Step};
+use crate::component::laid::{Laid, Lay};
+use crate::component::listed::{Listed, Which};
+use crate::component::state::{Birth, Carried, Part, Settled, Stand, Want, Work};
+use crate::doc::{Address, Doc, DocId, Docs, Found, Step};
 use crate::error::Error;
 use crate::schema::Kind;
 
-pub use crate::chunk::fold::{Bound, Edited};
-#[cfg(feature = "component")]
-pub(crate) use splice::{Before, Splice};
-#[cfg(feature = "component")]
-pub(crate) use window::{By, Seek};
+pub(crate) use crate::chunk::fold::{Bound, Edited};
+pub(crate) use splice::Splice;
+pub(crate) use window::By;
 
 mod admit;
-#[cfg(feature = "component")]
 mod splice;
-#[cfg(feature = "component")]
 mod window;
 
 /// docs/spec/fields/log.yaml, Bounded
 #[derive(Clone, Copy, Debug)]
-pub enum Judged {
+pub(crate) enum Judged {
     None,
     Bytes {
         limit: Option<i64>,
@@ -55,11 +54,15 @@ pub enum Judged {
     Adopt {
         tie: Tie,
     },
+    /// docs/spec/fields/merge.yaml, Born
+    Seeded {
+        tie: Tie,
+    },
 }
 
 /// docs/spec/fields/log.yaml, Bounded
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refused {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
     Held,
     Over,
     /// docs/spec/sync/peers.yaml, Indexed
@@ -72,92 +75,48 @@ pub enum Refused {
     Unnamed,
     /// docs/spec/fields/merge.yaml, Born
     Collided,
+    /// docs/spec/sync/peers.yaml, Indexed
+    Foreign(String),
 }
 
 /// docs/spec/fields/log.yaml, Keeps
 #[must_use]
 #[derive(Clone, Debug)]
-pub struct Applied {
-    pub bytes: i64,
-    pub whole: bool,
-    pub floored: bool,
-    pub rows: Vec<Edited>,
-    /// docs/spec/fields/conflicts.yaml, Retracted
-    pub under: Vec<(usize, ItemId)>,
+pub(crate) struct Applied {
+    pub(crate) bytes: i64,
+    pub(crate) whole: bool,
+    pub(crate) floored: bool,
+    pub(crate) rows: Vec<Edited>,
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Housed {
-    Owned,
-    Held,
-    Unheld,
-}
-
-/// docs/spec/fields/log.yaml, Reseeded
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Counter {
-    Shared,
-    Own(Inc),
-}
-
-impl Counter {
-    fn of(given: Option<Self>, housed: bool, shelves: &Shelves) -> Self {
-        match (given, housed) {
-            (Some(counter), _) => counter,
-            (None, true) => Self::Own(shelves.last()),
-            (None, false) => Self::Shared,
-        }
-    }
-}
-
-/// docs/engineering/shape.yaml, Engines
-pub struct Part {
-    pub address: Address,
-    pub counter: Counter,
-    pub(crate) residue: Residue,
-}
-
-impl Part {
-    #[must_use]
-    pub fn new(address: Address, counter: Counter) -> Self {
-        Self {
-            address,
-            counter,
-            residue: Residue::default(),
-        }
-    }
-}
-
-/// docs/spec/fields/kinds.yaml, Composed
-pub struct Field<'a> {
-    pub kind: &'a Kind,
-    pub bound: Bound,
+pub(crate) struct Field<'a> {
+    pub(crate) kind: &'a Kind,
+    pub(crate) bound: Bound,
     /// docs/spec/fields/merge.yaml, Floor
-    pub floor: Inc,
+    pub(crate) floor: Inc,
     /// docs/spec/fields/log.yaml, Named
-    pub named: Option<&'a str>,
+    pub(crate) named: Option<&'a str>,
     /// docs/spec/fields/log.yaml, Bounded
-    pub bytes: i64,
-    pub items: Housed,
-    pub parts: Vec<Part>,
+    pub(crate) bytes: i64,
+    pub(crate) work: Work,
     /// docs/spec/sync/peers.yaml, Indexed
-    pub ties: &'a [(u32, Option<Tie>)],
+    pub(crate) ties: &'a [(u32, Option<Tie>)],
 }
 
 /// docs/spec/fields/log.yaml, Paged, Reseeded
 #[derive(Clone, Copy, Debug)]
-pub struct Finish {
-    pub version: u32,
-    pub next: Inc,
+pub(crate) struct Finish {
+    pub(crate) version: u32,
+    pub(crate) next: Inc,
 }
 
 /// docs/spec/principles.yaml, Cost; docs/spec/fields/log.yaml, Named
 #[must_use]
 #[derive(Debug)]
-pub enum Stop {
+pub(crate) enum Stop {
     Failed(Error),
-    Unlent(Vec<(Address, DocId)>),
+    Unlent(Vec<(Address, Want)>),
     Unnamed,
 }
 
@@ -169,7 +128,7 @@ impl From<Error> for Stop {
 
 /// docs/spec/principles.yaml, Cost
 enum Wanted {
-    Docs(BTreeSet<(Address, DocId)>),
+    Docs(BTreeSet<(Address, Want)>),
     /// docs/spec/fields/log.yaml, Named
     Unnamed,
 }
@@ -180,8 +139,12 @@ impl Wanted {
     }
 
     fn doc(&mut self, at: &Address, id: DocId) {
+        self.want(at, Want::Doc(id));
+    }
+
+    fn want(&mut self, at: &Address, want: Want) {
         if let Self::Docs(docs) = self {
-            docs.insert((at.clone(), id));
+            docs.insert((at.clone(), want));
         }
     }
 
@@ -221,7 +184,6 @@ impl Wanted {
     }
 
     /// docs/spec/principles.yaml, Cost
-    #[cfg(feature = "component")]
     fn marked(&self) -> usize {
         match self {
             Self::Docs(docs) => docs.len(),
@@ -239,29 +201,10 @@ impl Wanted {
 }
 
 /// docs/spec/fields/log.yaml, Paged
-pub struct Finished {
-    pub router: Router,
-    pub shelves: Option<Doc>,
-    pub maps: Vec<Map>,
-    pub docs: Vec<(DocId, Rc<Doc>)>,
-    pub dropped: Vec<Inc>,
-    pub split: bool,
-}
-
-/// docs/engineering/shape.yaml, Engines
-#[cfg(feature = "component")]
-pub(crate) struct Recorded {
-    pub(crate) residue: Residue,
-    pub(crate) valued: Valued,
-    pub(crate) docs: Vec<(DocId, Rc<Doc>)>,
-}
-
-/// docs/spec/fields/kinds.yaml, Composed
-enum Status {
-    /// docs/spec/fields/log.yaml, Parted
-    Stored(Vec<(DocId, Vec<u8>)>),
-    Unwritten,
-    Laid,
+struct Finished {
+    maps: Vec<Map>,
+    docs: Vec<DocId>,
+    out: Vec<DocId>,
 }
 
 /// docs/spec/fields/log.yaml, Parted
@@ -287,10 +230,11 @@ struct Container {
     lent: BTreeMap<DocId, Rc<Doc>>,
     current: BTreeMap<DocId, Rc<Doc>>,
     residue: Residue,
-    status: Status,
+    stand: Stand,
     /// docs/spec/sync/peers.yaml, Indexed
     mapped: BTreeSet<Inc>,
-    counter: Counter,
+    /// docs/spec/fields/merge.yaml, Born
+    fresh: BTreeSet<DocId>,
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
@@ -487,76 +431,143 @@ impl Shelves {
         }
     }
 
-    /// docs/spec/principles.yaml, Cost
-    fn whole(&self, content: Content) -> Vec<DocId> {
-        let mut out: Vec<DocId> = self
-            .router
-            .entries()
-            .iter()
+    /// docs/spec/fields/log.yaml, Named; docs/spec/principles.yaml, Cost
+    fn docs(&self, since: i64) -> Vec<DocId> {
+        let past = |version: u32| i64::from(version) > since;
+        let routed = self.router.entries().iter();
+        let indexed = self.index.shelves().iter();
+        let listed = self.directory.shelves().iter();
+        let valued = self.valued.shelves.iter();
+        routed
+            .filter(|entry| past(entry.version))
             .map(|entry| DocId::Chunk(entry.inc))
-            .collect();
-        match content {
-            Content::List | Content::Tree => out.extend(
-                self.index
-                    .shelves()
-                    .iter()
+            .chain(
+                indexed
+                    .filter(|shelf| past(shelf.version))
                     .map(|shelf| DocId::Ids(shelf.number)),
-            ),
-            Content::Keyed => out.extend(
-                self.directory
-                    .shelves()
-                    .iter()
+            )
+            .chain(
+                listed
+                    .filter(|shelf| past(shelf.version))
                     .map(|shelf| DocId::Slots(shelf.number)),
-            ),
-            Content::Marks => out.extend(
-                self.valued
-                    .shelves
-                    .iter()
+            )
+            .chain(
+                valued
+                    .filter(|shelf| past(shelf.version))
                     .map(|shelf| DocId::Values(shelf.number)),
-            ),
-            Content::Text => {}
-        }
-        out
+            )
+            .collect()
     }
 }
 
-/// docs/spec/fields/kinds.yaml, Composed
-#[cfg(feature = "component")]
-pub(crate) struct Laid {
-    pub(crate) state: Vec<(DocId, Doc)>,
-    pub(crate) docs: Vec<(DocId, Doc)>,
+/// docs/spec/fields/merge.yaml, Born; docs/spec/fields/kinds.yaml, Composed
+fn standing(row: &Value, kind: &Kind, address: &Address) -> Option<Value> {
+    let at = address
+        .steps()
+        .iter()
+        .try_fold(Some(row), |at, step| match step {
+            Step::Key(key) => Some(at.and_then(|value| value.get(key))),
+            Step::Item(id) => {
+                let Some(Value::Array(items)) = at else {
+                    return None;
+                };
+                let named = Value::String(id.text());
+                items
+                    .iter()
+                    .rev()
+                    .find(|item| item.get("_id") == Some(&named))
+                    .map(Some)
+            }
+        })?;
+    Some(at.cloned().or_else(|| kind.empty()).unwrap_or(Value::Null))
+}
+
+/// docs/spec/fields/log.yaml, Paged
+struct Only(Chunk);
+
+impl Chunks for Only {
+    fn read(&mut self, _: Inc) -> Result<Chunk, Error> {
+        Ok(self.0.clone())
+    }
 }
 
 /// docs/spec/fields/merge.yaml, Born, Floor
-#[cfg(feature = "component")]
-pub(crate) fn laid(
-    kind: &Kind,
-    addresses: &[Vec<String>],
-    next: &mut Inc,
-    bound: &Bound,
-) -> Result<Vec<Laid>, Error> {
-    let mut out = Vec::with_capacity(addresses.len());
-    for address in addresses {
-        let content = Content::of(kind_at(kind, address)?)?;
-        let shelves = Shelves::laid(content, next, bound)?;
-        let docs = shelves
-            .whole(content)
-            .into_iter()
-            .filter_map(|id| shelves.seed(content, id).map(|doc| (id, doc)))
-            .collect();
-        out.push(Laid {
-            state: shelves.state(content),
-            docs,
+pub(crate) fn laid(lay: &Lay) -> Result<Laid, Error> {
+    let mut next = lay.floor;
+    let root = Address::root();
+    if !matches!(lay.kind, Kind::Text) {
+        let mut held = Vec::new();
+        for address in chunked::addresses(&lay.kind) {
+            let content = Content::of(kind_at(&lay.kind, &address)?)?;
+            let shelves = Shelves::laid(content, &mut next, &lay.bound)?;
+            let address = Address::decode(&address)?;
+            let seeded = shelves
+                .docs(-1)
+                .into_iter()
+                .filter_map(|id| shelves.seed(content, id).map(|doc| (id, doc)));
+            held.extend(
+                shelves
+                    .state(content)
+                    .into_iter()
+                    .chain(seeded)
+                    .map(|(id, doc)| (address.clone(), id, Rc::new(doc))),
+            );
+        }
+        return Ok(Laid {
+            held,
+            next,
+            seeded: lay.kind.empty().unwrap_or(Value::Null),
         });
     }
-    Ok(out)
+    let text = match &lay.value {
+        Value::String(text) => text.clone(),
+        _ => String::new(),
+    };
+    next += 1;
+    let inc = next;
+    let segs = (!text.is_empty())
+        .then(|| Seg::new(Rc::from([El::inc(inc)]), 0, text.clone()))
+        .into_iter()
+        .collect();
+    let mut only = Only(Chunk::new(inc, Text::new(segs)));
+    let shelves = Shelves {
+        router: Router::new(vec![Entry {
+            inc,
+            version: 0,
+            chars: u32::try_from(only.0.text.chars()).unwrap_or(u32::MAX),
+        }]),
+        index: Index::default(),
+        directory: Directory::default(),
+        valued: Valued::default(),
+    };
+    let maps = Maps::default();
+    let mut fold = folding((Content::Text, &lay.kind, &shelves), &maps, &mut only);
+    fold.reload(&Residue {
+        chunks: vec![inc],
+        ..Residue::default()
+    })?;
+    let mut folded = fold.finish(&lay.bound, &mut next, 0)?;
+    folded
+        .chunks
+        .sort_by_key(|chunk| folded.router.rank(chunk.inc).ok());
+    let maps = folded.maps.into_iter();
+    let chunks = folded.chunks.into_iter();
+    let held = std::iter::once((DocId::Router, Doc::Router(folded.router)))
+        .chain(chunks.map(|chunk| (DocId::Chunk(chunk.inc), Doc::Chunk(chunk))))
+        .chain(maps.map(|map| (DocId::Map(map.inc), Doc::Map(map))))
+        .map(|(id, doc)| (root.clone(), id, Rc::new(doc)))
+        .collect();
+    Ok(Laid {
+        held,
+        next,
+        seeded: Value::String(text),
+    })
 }
 
 /// docs/spec/principles.yaml, Cost
 struct Lender<'b> {
     address: &'b Address,
     kind: &'b Kind,
-    counter: Counter,
     content: Content,
     shelves: &'b Shelves,
     seeds: &'b Seeds,
@@ -578,31 +589,25 @@ impl Lender<'_> {
             .ok_or_else(unheld)
     }
 
-    /// docs/spec/principles.yaml, Cost
+    /// docs/spec/principles.yaml, Cost; docs/spec/fields/log.yaml, Named
     fn hold(&mut self, id: DocId) -> Result<(), Error> {
         if self.current.contains_key(&id) || self.lent.contains_key(&id) {
             return Ok(());
         }
-        let found = match self.docs.get(self.address, id)? {
-            Found::Absent => self
-                .seeded(id)?
-                .map_or(Found::Absent, |doc| Found::Held(Rc::new(doc))),
-            found @ (Found::Held(_) | Found::Unlent) => found,
+        let doc = match self.docs.get(self.address, id)? {
+            Found::Held(doc) => Some(doc),
+            Found::Absent => Some(Rc::new(self.seeded(id)?.ok_or_else(|| unstored(id))?)),
+            Found::Unlent => self.seeded(id)?.map(Rc::new),
         };
-        match found {
-            Found::Held(doc) => {
-                if let DocId::Ids(number) = id {
-                    self.ids.push(number);
-                }
-                self.lent.insert(id, doc);
-                Ok(())
-            }
-            Found::Absent => Err(unstored(id)),
-            Found::Unlent => {
-                self.wanted.doc(self.address, id);
-                Err(unlent())
-            }
+        let Some(doc) = doc else {
+            self.wanted.doc(self.address, id);
+            return Err(unlent());
+        };
+        if let DocId::Ids(number) = id {
+            self.ids.push(number);
         }
+        self.lent.insert(id, doc);
+        Ok(())
     }
 }
 
@@ -665,7 +670,7 @@ impl Chunks for Lender<'_> {
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
-pub struct Loaded<'a> {
+pub(crate) struct Loaded<'a> {
     kind: &'a Kind,
     docs: &'a mut dyn Docs,
     bound: Bound,
@@ -673,23 +678,19 @@ pub struct Loaded<'a> {
     floor: Inc,
     /// docs/spec/fields/log.yaml, Named
     named: Option<&'a str>,
-    items: Housed,
     /// docs/spec/sync/peers.yaml, Indexed
     ties: &'a [(u32, Option<Tie>)],
     containers: BTreeMap<Address, Container>,
     maps: BTreeMap<Address, Mapped>,
     /// docs/engineering/shape.yaml, Engines
-    parts: BTreeMap<Address, (Residue, Counter)>,
-    listed: Vec<Address>,
+    parts: BTreeMap<Address, Part>,
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
 struct Open {
     /// docs/spec/fields/log.yaml, Bounded
     bytes: i64,
-    puts: BTreeSet<Address>,
-    fallen: BTreeSet<Address>,
-    reached: BTreeSet<Address>,
+    carried: Carried,
     /// docs/spec/fields/log.yaml, Reseeded
     uses: Vec<Address>,
     /// docs/spec/principles.yaml, Cost
@@ -697,28 +698,28 @@ struct Open {
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
-pub struct Fold<'a> {
+pub(crate) struct Fold<'a> {
     loaded: Loaded<'a>,
     open: Open,
 }
 
 /// docs/spec/fields/log.yaml, Bounded
-pub enum Ran<'a> {
+pub(crate) enum Ran<'a> {
     Open(Fold<'a>),
-    Refused(Loaded<'a>, Refused),
+    Refused(Fold<'a>, Refused),
     /// docs/spec/sync/peers.yaml, Indexed
     Unread(Vec<u32>),
 }
 
 /// docs/spec/fields/log.yaml, Paged
-pub struct Settled<'a> {
-    loaded: Loaded<'a>,
-    finished: Vec<(Address, Finished)>,
-    /// docs/spec/fields/kinds.yaml, Composed
-    gone: Vec<(Address, Container)>,
-    /// docs/spec/fields/log.yaml, Reseeded
-    root: Inc,
+#[derive(Default)]
+struct Ended {
     next: Inc,
+    maps: Vec<(Address, Map)>,
+    put: Vec<(Address, DocId)>,
+    out: Vec<(Address, DocId)>,
+    gone: Vec<(Address, Vec<DocId>)>,
+    entries: Vec<(Inc, u32)>,
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
@@ -789,7 +790,7 @@ fn placed(op: &Op) -> &[crate::chunk::items::Item] {
     }
 }
 
-fn unwrapped(op: &Op) -> &Op {
+pub(crate) fn unwrapped(op: &Op) -> &Op {
     match op {
         Op::Ahead(inner) => inner,
         _ => op,
@@ -807,7 +808,6 @@ fn lender<'b>(
     Ok(Lender {
         address,
         kind: &container.kind,
-        counter: container.counter,
         content: container.content,
         shelves: &container.shelves,
         seeds: &container.seeds,
@@ -835,16 +835,11 @@ impl Container {
 }
 
 impl<'a> Fold<'a> {
-    pub fn new(field: Field<'a>, docs: &'a mut dyn Docs) -> Self {
-        let listed = field
-            .parts
-            .iter()
-            .map(|part| part.address.clone())
-            .collect();
-        let parts = field
-            .parts
+    pub(crate) fn new(field: Field<'a>, docs: &'a mut dyn Docs) -> Self {
+        let Work { parts, carried } = field.work;
+        let parts = parts
             .into_iter()
-            .map(|part| (part.address, (part.residue, part.counter)))
+            .map(|part| (part.address.clone(), part))
             .collect();
         Self {
             loaded: Loaded {
@@ -853,47 +848,33 @@ impl<'a> Fold<'a> {
                 bound: field.bound,
                 floor: field.floor,
                 named: field.named,
-                items: field.items,
                 ties: field.ties,
                 containers: BTreeMap::new(),
                 maps: BTreeMap::new(),
                 parts,
-                listed,
             },
             open: Open {
                 bytes: field.bytes,
-                puts: BTreeSet::new(),
-                fallen: BTreeSet::new(),
-                reached: BTreeSet::new(),
+                carried,
                 uses: Vec::new(),
                 lacking: Wanted::new(),
             },
         }
     }
 
-    /// docs/spec/fields/log.yaml, Bounded
-    #[must_use]
-    pub const fn bytes(&self) -> i64 {
-        self.open.bytes
-    }
-
     /// docs/spec/fields/kinds.yaml, Unwritten
-    pub fn render(&mut self) -> Result<Value, Stop> {
+    pub(crate) fn render(&mut self) -> Result<Value, Stop> {
         self.open.lacking.stop()?;
         self.loaded.render()
     }
 
-    /// docs/engineering/shape.yaml, Engines
-    #[cfg(feature = "component")]
-    pub(crate) fn recorded(&mut self) -> Result<Vec<Recorded>, Stop> {
-        self.loaded.recorded()
-    }
-
-    /// docs/spec/principles.yaml, Cost
-    #[cfg(feature = "component")]
-    pub(crate) fn complete(self) -> Result<Self, Stop> {
-        self.open.lacking.stop()?;
-        Ok(self)
+    /// docs/spec/fields/log.yaml, Named; docs/spec/principles.yaml, Cost
+    pub(crate) fn listed(&mut self, which: &Which, since: i64) -> Result<Vec<Listed>, Stop> {
+        let addresses = match which {
+            Which::Every => self.loaded.whole()?,
+            Which::These(addresses) => addresses.iter().cloned().collect(),
+        };
+        self.loaded.listed(addresses, since)
     }
 }
 
@@ -912,33 +893,14 @@ impl Loaded<'_> {
             Found::Absent if address.housed() => None,
             Found::Absent if address.is_root() => return Err(rootless().into()),
             Found::Absent => return Err(uncontrolled().into()),
-            Found::Unlent => return Err(Stop::Unlent(vec![(address.clone(), DocId::Router)])),
+            Found::Unlent => {
+                let router = Want::Doc(DocId::Router);
+                return Err(Stop::Unlent(vec![(address.clone(), router)]));
+            }
         };
-        let (residue, given) = self.parts.remove(address).map_or_else(
-            || (Residue::default(), None),
-            |(residue, counter)| (residue, Some(counter)),
-        );
         let Some(router) = router else {
-            let shelves = Shelves::empty(content, self.floor, &self.bound)?;
-            let counter = Counter::of(given, address.housed(), &shelves);
-            self.containers.insert(
-                address.clone(),
-                Container {
-                    kind,
-                    content,
-                    shelves,
-                    seeds: Seeds::Empty,
-                    lent: BTreeMap::new(),
-                    current: BTreeMap::new(),
-                    residue,
-                    status: Status::Unwritten,
-                    mapped: BTreeSet::new(),
-                    counter,
-                },
-            );
-            return Ok(());
+            return self.unstored(address, kind, content);
         };
-        let mut before = vec![(DocId::Router, Doc::Router(router.clone()).encoded()?)];
         let mut shelves = Shelves {
             router,
             index: Index::default(),
@@ -953,25 +915,24 @@ impl Loaded<'_> {
         };
         if let Some(id) = shelved_as {
             match self.docs.get(address, id)? {
-                Found::Held(doc) => {
-                    before.push((id, doc.encoded()?));
-                    match &*doc {
-                        Doc::Index(index) => shelves.index = index.clone(),
-                        Doc::Directory(directory) => shelves.directory = directory.clone(),
-                        Doc::Valued(valued) => shelves.valued = valued.clone(),
-                        _ => return Err(misread().into()),
-                    }
-                }
+                Found::Held(doc) => match &*doc {
+                    Doc::Index(index) => shelves.index = index.clone(),
+                    Doc::Directory(directory) => shelves.directory = directory.clone(),
+                    Doc::Valued(valued) => shelves.valued = valued.clone(),
+                    _ => return Err(misread().into()),
+                },
                 Found::Absent => {}
-                Found::Unlent => return Err(Stop::Unlent(vec![(address.clone(), id)])),
+                Found::Unlent => {
+                    return Err(Stop::Unlent(vec![(address.clone(), Want::Doc(id))]));
+                }
             }
         }
-        let counter = Counter::of(given, address.housed(), &shelves);
         let seeds = match (address.is_root() && content == Content::Text, self.named) {
             (false, _) => Seeds::Empty,
             (true, Some(text)) => Seeds::Named(named(&shelves.router, text)),
             (true, None) => Seeds::Unnamed,
         };
+        let (stand, residue, fresh) = self.parts.remove(address).map_or_default(Part::held);
         self.containers.insert(
             address.clone(),
             Container {
@@ -982,11 +943,70 @@ impl Loaded<'_> {
                 lent: BTreeMap::new(),
                 current: BTreeMap::new(),
                 residue,
-                status: Status::Stored(before),
+                stand,
                 mapped: BTreeSet::new(),
-                counter,
+                fresh,
             },
         );
+        Ok(())
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed; docs/spec/fields/merge.yaml, Born
+    fn unstored(&mut self, address: &Address, kind: Kind, content: Content) -> Result<(), Stop> {
+        let part = self.parts.remove(address);
+        let birth = match part {
+            Some(_) => None,
+            None => match self.docs.birth()? {
+                Found::Held(birth) => Some(birth),
+                Found::Absent => None,
+                Found::Unlent => {
+                    return Err(Stop::Unlent(vec![(Address::root(), Want::Born)]));
+                }
+            },
+        };
+        let (stand, residue, fresh) = part.map_or_else(
+            || (Stand::Unwritten, Residue::default(), BTreeSet::new()),
+            Part::held,
+        );
+        let shelves = Shelves::empty(content, self.floor, &self.bound)?;
+        self.containers.insert(
+            address.clone(),
+            Container {
+                kind,
+                content,
+                shelves,
+                seeds: Seeds::Empty,
+                lent: BTreeMap::new(),
+                current: BTreeMap::new(),
+                residue,
+                stand,
+                mapped: BTreeSet::new(),
+                fresh,
+            },
+        );
+        birth.map_or(Ok(()), |birth| self.born(address, &birth))
+    }
+
+    /// docs/spec/fields/merge.yaml, Born
+    fn born(&mut self, address: &Address, birth: &Birth) -> Result<(), Stop> {
+        let container = self.containers.get(address).ok_or_else(unheld)?;
+        let Some(value) = standing(&birth.value, &container.kind, address) else {
+            return Ok(());
+        };
+        let index = birth.adopted.max(chunked::reserve(&container.kind, &value));
+        let rows = window::born_rows(self.kind, address, &value, index, self.floor)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        for row in &rows {
+            self.run(address, &mut |fold| {
+                fold.record(&row.ops, &[index])?.map_or(Ok(()), Err)
+            })?;
+        }
+        self.finish_container(address, birth.version, 0)?;
+        // docs/spec/fields/conflicts.yaml, Retracted
+        let container = self.containers.get_mut(address).ok_or_else(unheld)?;
+        container.lent.clone_from(&container.current);
         Ok(())
     }
 
@@ -1159,9 +1179,10 @@ impl Loaded<'_> {
             let (finished, counter, shared, ids) = {
                 let (maps, mut lender) = self.lent(address, &housing, &empty, &mut wanted)?;
                 let (kind, shelves, residue) = (lender.kind, lender.shelves, lender.residue);
-                let (mut counter, shared) = match lender.counter {
-                    Counter::Own(own) => (own, false),
-                    Counter::Shared => (next, true),
+                let (mut counter, shared) = if address.housed() {
+                    (shelves.last(), false)
+                } else {
+                    (next, true)
                 };
                 let finished = {
                     let mut fold = folding((lender.content, kind, shelves), maps, &mut lender);
@@ -1198,10 +1219,6 @@ impl Loaded<'_> {
         applied: crate::chunk::values::Applied,
     ) -> Result<Finished, Error> {
         let container = self.containers.get_mut(address).ok_or_else(unheld)?;
-        let split = !folded.maps.is_empty()
-            || folded.splits > 0
-            || !applied.dropped.is_empty()
-            || folded.valued.shelves.len() != container.shelves.valued.shelves.len();
         let mut docs = Vec::with_capacity(
             folded.chunks.len() + folded.ids.len() + folded.slots.len() + applied.written.len(),
         );
@@ -1229,25 +1246,24 @@ impl Loaded<'_> {
                 .into_iter()
                 .map(|values| (DocId::Values(values.number), Rc::new(Doc::Values(values)))),
         );
-        let shelves = match container.content {
-            Content::List | Content::Tree => Some(Doc::Index(folded.index.clone())),
-            Content::Keyed => Some(Doc::Directory(folded.directory.clone())),
-            Content::Marks => Some(Doc::Valued(folded.valued.clone())),
-            Content::Text => None,
-        };
-        container.shelves.router = folded.router.clone();
+        container.shelves.router = folded.router;
         container.shelves.index = folded.index;
         container.shelves.directory = folded.directory;
         container.shelves.valued = folded.valued;
         container.residue = Residue::default();
-        container.current.extend(docs.iter().cloned());
-        for &number in &applied.dropped {
-            container.current.remove(&DocId::Values(number));
-            container.lent.remove(&DocId::Values(number));
+        let ids: Vec<DocId> = docs.iter().map(|(id, _)| *id).collect();
+        container.current.extend(docs);
+        let values = applied.dropped.iter().map(|&number| DocId::Values(number));
+        let out: Vec<DocId> = values
+            .chain(folded.maps.iter().map(|map| DocId::Chunk(map.inc)))
+            .collect();
+        if container.stand != Stand::Stored {
+            container.fresh.extend(&ids);
         }
-        for map in &folded.maps {
-            container.current.remove(&DocId::Chunk(map.inc));
-            container.lent.remove(&DocId::Chunk(map.inc));
+        for id in &out {
+            container.current.remove(id);
+            container.lent.remove(id);
+            container.fresh.remove(id);
         }
         let mapped = self.maps.entry(address.housing()).or_default();
         for map in &folded.maps {
@@ -1255,12 +1271,9 @@ impl Loaded<'_> {
             mapped.maps.insert(map.clone());
         }
         Ok(Finished {
-            router: folded.router,
-            shelves,
             maps: folded.maps,
-            docs,
-            dropped: applied.dropped,
-            split,
+            docs: ids,
+            out,
         })
     }
 }
@@ -1272,7 +1285,9 @@ impl Open {
             return;
         }
         for &id in ids {
-            self.fallen.insert(address.joined(&[Step::Item(id)]));
+            self.carried
+                .fallen
+                .insert(address.joined(&[Step::Item(id)]));
         }
     }
 
@@ -1282,7 +1297,7 @@ impl Open {
             for &id in ids {
                 let mut steps = vec![Step::Item(id)];
                 steps.extend(path.iter().cloned().map(Step::Key));
-                self.puts.insert(address.joined(&steps));
+                self.carried.puts.insert(address.joined(&steps));
             }
         }
     }
@@ -1291,9 +1306,9 @@ impl Open {
 impl Loaded<'_> {
     fn lay(&mut self, address: &Address) {
         if let Some(container) = self.containers.get_mut(address)
-            && matches!(container.status, Status::Unwritten)
+            && container.stand == Stand::Unwritten
         {
-            container.status = Status::Laid;
+            container.stand = Stand::Laid;
         }
     }
 
@@ -1368,7 +1383,7 @@ impl Loaded<'_> {
             let spelled =
                 chunked::named(&edited.address, names)?.unwrap_or_else(|| edited.address.clone());
             let address = Address::decode(&spelled)?;
-            if self.opened(&address, &mut wanted)? && self.items != Housed::Unheld {
+            if self.opened(&address, &mut wanted)? {
                 for (holder, _) in address.holders() {
                     self.opened(&holder, &mut wanted)?;
                 }
@@ -1406,15 +1421,14 @@ impl Loaded<'_> {
 
 impl<'a> Fold<'a> {
     /// docs/spec/fields/kinds.yaml, Composed
-    fn mark(&mut self, changes: &[Change<'_>], names: &[u32]) -> Result<(), Error> {
-        if self.loaded.items != Housed::Owned {
-            return Ok(());
-        }
+    fn mark(&mut self, changes: &[Change<'_>], names: &[u32], judged: Judged) -> Result<(), Error> {
         let Self { loaded, open } = self;
         for change in changes {
             let ops = &change.edited.ops;
+            // docs/spec/fields/merge.yaml, Born
+            let lays = !ops.is_empty() && !matches!(judged, Judged::Seeded { .. });
             if change.address.housed() {
-                open.reached.insert(change.address.clone());
+                open.carried.reached.insert(change.address.clone());
             }
             let mut dropped = Vec::new();
             let mut put = Vec::new();
@@ -1435,13 +1449,13 @@ impl<'a> Fold<'a> {
             );
             for (holder, _) in change.address.holders() {
                 if holder.housed() {
-                    open.reached.insert(holder.clone());
+                    open.carried.reached.insert(holder.clone());
                 }
-                if !ops.is_empty() {
+                if lays {
                     loaded.lay(&holder);
                 }
             }
-            if !ops.is_empty() {
+            if lays {
                 loaded.lay(&change.address);
                 open.put(
                     loaded.containers.get(&change.address),
@@ -1478,7 +1492,7 @@ impl<'a> Fold<'a> {
     }
 
     /// docs/spec/fields/log.yaml, Bounded, Keeps; docs/spec/fields/conflicts.yaml, Framed
-    pub fn apply(
+    pub(crate) fn apply(
         mut self,
         own: u32,
         rank: Option<Rank>,
@@ -1491,12 +1505,16 @@ impl<'a> Fold<'a> {
             whole: true,
             floored: false,
             rows: Vec::with_capacity(rows.len()),
-            under: Vec::new(),
         };
+        if let Judged::Admit { .. } = judged
+            && let Some(said) = admit::foreign(rows, own)
+        {
+            return Ok((Ran::Refused(self, Refused::Foreign(said)), applied));
+        }
         let Some(changes) = self.open.lacking.past(self.loaded.changes(rows, &names))? else {
             return Ok((Ran::Open(self), applied));
         };
-        self.mark(&changes, &names)?;
+        self.mark(&changes, &names, judged)?;
         for change in &changes {
             if !change.edited.ops.is_empty() {
                 let needed = self
@@ -1511,7 +1529,7 @@ impl<'a> Fold<'a> {
         };
         let text = matches!(self.loaded.kind, Kind::Text);
         let (judging, limit, refusing) = match judged {
-            Judged::None | Judged::Adopt { .. } => (false, None, false),
+            Judged::None | Judged::Adopt { .. } | Judged::Seeded { .. } => (false, None, false),
             Judged::Bytes { limit } => (true, limit, false),
             Judged::Held { limit } | Judged::Admit { limit, .. } => (true, limit, true),
         };
@@ -1528,18 +1546,16 @@ impl<'a> Fold<'a> {
             .or_else(|| over.then_some(Refused::Over))
         {
             self.open.lacking.stop()?;
-            return Ok((Ran::Refused(self.loaded, refused), applied));
+            return Ok((Ran::Refused(self, refused), applied));
         }
         let mut under = Vec::new();
-        for (row, change) in changes.iter().enumerate() {
+        for change in &changes {
             let ops = &change.edited.ops;
             let mut standing = true;
-            if self.loaded.items != Housed::Unheld {
-                for (holder, id) in change.address.holders() {
-                    let stands = self.loaded.run(&holder, &mut |fold| fold.stands(id));
-                    standing &= self.open.lacking.past(stands)?.unwrap_or(true);
-                    self.open.uses.push(holder);
-                }
+            for (holder, id) in change.address.holders() {
+                let stands = self.loaded.run(&holder, &mut |fold| fold.stands(id));
+                standing &= self.open.lacking.past(stands)?.unwrap_or(true);
+                self.open.uses.push(holder);
             }
             if !ops.is_empty() {
                 self.open.uses.push(change.address.clone());
@@ -1569,14 +1585,11 @@ impl<'a> Fold<'a> {
                 ops: ran.ops,
             });
             let ids: Vec<ItemId> = ran.under.iter().map(|(id, _)| *id).collect();
-            if self.loaded.items == Housed::Owned {
-                self.open.dropping(
-                    self.loaded.containers.get(&change.address),
-                    &change.address,
-                    &ids,
-                );
-            }
-            applied.under.extend(ids.into_iter().map(|id| (row, id)));
+            self.open.dropping(
+                self.loaded.containers.get(&change.address),
+                &change.address,
+                &ids,
+            );
             under.extend(ran.under);
         }
         if judging {
@@ -1588,25 +1601,36 @@ impl<'a> Fold<'a> {
     }
 }
 
-impl<'a> Fold<'a> {
+impl Fold<'_> {
     /// docs/spec/fields/log.yaml, Paged, Reseeded; docs/spec/fields/kinds.yaml, Composed
-    pub fn settle(self, finish: Finish) -> Result<Settled<'a>, Stop> {
+    pub(crate) fn settle(self, finish: Option<Finish>) -> Result<Settled, Stop> {
         let Self {
             mut loaded,
             open:
                 Open {
-                    puts,
-                    fallen,
-                    reached,
+                    carried,
                     uses,
                     mut lacking,
                     ..
                 },
         } = self;
-        for address in puts {
-            if lacking.past(loaded.open(&address))?.is_some() {
-                loaded.lay(&address);
-            }
+        let Some(finish) = finish else {
+            lacking.stop()?;
+            return Ok(loaded.settled(carried, Ended::default()));
+        };
+        let root = Address::root();
+        let left: Vec<Address> = loaded
+            .parts
+            .keys()
+            .chain(&carried.puts)
+            .chain([&root])
+            .cloned()
+            .collect();
+        for address in &left {
+            lacking.past(loaded.open(address))?;
+        }
+        for address in &carried.puts {
+            loaded.lay(address);
         }
         let mut next = finish.next;
         let mut finished = Vec::new();
@@ -1623,122 +1647,239 @@ impl<'a> Fold<'a> {
                 finished.push((address, each));
             }
         }
-        let root = next;
         let next = loaded
             .containers
             .iter()
             .filter(|(at, _)| at.housed())
             .map(|(_, container)| container.shelves.last())
             .fold(next, Inc::max);
-        let gone = match loaded.items {
-            Housed::Owned => loaded.dropped(&reached, &fallen, &mut lacking)?,
-            Housed::Held | Housed::Unheld => Vec::new(),
-        };
-        lacking.stop()?;
-        Ok(Settled {
-            loaded,
-            finished,
-            gone,
-            root,
+        let ended = Ended {
             next,
-        })
+            gone: loaded.dropped(&carried, &mut lacking)?,
+            ..Ended::default()
+        };
+        let ended = loaded.ended(ended, finished, &mut lacking)?;
+        lacking.stop()?;
+        Ok(loaded.settled(Carried::default(), ended))
     }
 }
 
 impl Loaded<'_> {
     /// docs/spec/fields/log.yaml, Reseeded
     fn order(&self, uses: &[Address]) -> Result<Vec<Address>, Error> {
-        let mut out: Vec<Address> = Vec::with_capacity(self.containers.len());
         let mut seen = BTreeSet::new();
-        for address in uses.iter().rev() {
-            if seen.insert(address) {
-                out.push(address.clone());
-            }
-        }
+        let mut out: Vec<Address> = uses
+            .iter()
+            .rev()
+            .filter(|address| seen.insert((*address).clone()))
+            .cloned()
+            .collect();
         out.reverse();
-        let mut seen: BTreeSet<Address> = out.iter().cloned().collect();
-        for address in &self.listed {
-            if seen.insert(address.clone()) {
-                out.push(address.clone());
-            }
-        }
-        for each in chunked::addresses(self.kind) {
-            let address = Address::decode(&each)?;
-            if self.containers.contains_key(&address) && seen.insert(address.clone()) {
-                out.push(address);
-            }
-        }
-        for address in self.containers.keys() {
-            if seen.insert(address.clone()) {
-                out.push(address.clone());
-            }
-        }
-        Ok(out)
-    }
-
-    /// docs/engineering/shape.yaml, Engines
-    #[cfg(feature = "component")]
-    pub(crate) fn recorded(&mut self) -> Result<Vec<Recorded>, Stop> {
-        let mut out = Vec::with_capacity(self.listed.len());
-        for address in self.listed.clone() {
-            self.open(&address)?;
-            let container = self.containers.get(&address).ok_or_else(unheld)?;
-            out.push(Recorded {
-                residue: container.residue.clone(),
-                valued: container.shelves.valued.clone(),
-                docs: container
-                    .current
-                    .iter()
-                    .map(|(id, doc)| (*id, Rc::clone(doc)))
-                    .collect(),
-            });
-        }
+        let fixed = chunked::addresses(self.kind)
+            .iter()
+            .map(|each| Address::decode(each))
+            .collect::<Result<Vec<_>, _>>()?;
+        out.extend(
+            fixed
+                .into_iter()
+                .chain(self.containers.keys().cloned())
+                .filter(|address| {
+                    self.containers.contains_key(address) && seen.insert(address.clone())
+                }),
+        );
         Ok(out)
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
     fn dropped(
         &mut self,
-        reached: &BTreeSet<Address>,
-        fallen: &BTreeSet<Address>,
+        carried: &Carried,
         lacking: &mut Wanted,
-    ) -> Result<Vec<(Address, Container)>, Stop> {
-        let mut gone: Vec<(Address, Container)> = Vec::new();
-        if reached.is_empty() && fallen.is_empty() {
-            return Ok(gone);
+    ) -> Result<Vec<(Address, Vec<DocId>)>, Stop> {
+        for item in &carried.fallen {
+            match self.docs.under(item)? {
+                Found::Held(listed) => {
+                    for address in &listed {
+                        lacking.past(self.open(address))?;
+                    }
+                }
+                Found::Absent => {}
+                Found::Unlent => lacking.want(item, Want::Under),
+            }
         }
         let due: Vec<Address> = self
             .containers
             .keys()
             .filter(|at| {
-                reached.contains(*at)
+                carried.reached.contains(*at)
                     || at.steps().iter().enumerate().any(|(depth, step)| {
-                        matches!(step, Step::Item(_)) && fallen.contains(&at.prefix(depth + 1))
+                        matches!(step, Step::Item(_))
+                            && carried.fallen.contains(&at.prefix(depth + 1))
                     })
             })
             .cloned()
             .collect();
+        let mut gone = BTreeMap::new();
         for address in due {
-            let mut fell = false;
+            let mut falls = false;
             for (holder, id) in address.holders() {
-                fell = gone.iter().any(|(at, _)| *at == holder) || {
+                falls = gone.contains_key(&holder) || {
                     let stands = self.run(&holder, &mut |fold| fold.stands(id));
                     !lacking.past(stands)?.unwrap_or(true)
                 };
-                if fell {
+                if falls {
                     break;
                 }
             }
-            if !fell {
-                continue;
-            }
-            if let Some(container) = self.containers.remove(&address)
-                && matches!(container.status, Status::Stored(_))
-            {
-                gone.push((address, container));
+            if let Some(container) = falls.then(|| self.containers.remove(&address)).flatten() {
+                let stored = match container.stand {
+                    Stand::Stored => container.shelves.docs(0),
+                    Stand::Unwritten | Stand::Laid => Vec::new(),
+                };
+                gone.insert(address, stored);
             }
         }
-        Ok(gone)
+        Ok(gone.into_iter().collect())
+    }
+
+    /// docs/spec/fields/log.yaml, Paged; docs/spec/fields/merge.yaml, Born
+    fn ended(
+        &mut self,
+        mut ended: Ended,
+        finished: Vec<(Address, Finished)>,
+        lacking: &mut Wanted,
+    ) -> Result<Ended, Error> {
+        for (address, each) in finished {
+            let housing = address.housing();
+            if let Some(container) = self.containers.get(&address) {
+                if container.stand != Stand::Unwritten {
+                    let out = each.out.into_iter().map(|id| (address.clone(), id));
+                    ended.out.extend(out);
+                    let maps = each.maps.iter().map(|map| DocId::Map(map.inc));
+                    ended.put.extend(maps.map(|id| (housing.clone(), id)));
+                }
+                if container.stand == Stand::Stored {
+                    let docs = each.docs.iter().map(|&id| (address.clone(), id));
+                    ended.put.extend(docs);
+                }
+                if address.is_root() {
+                    ended.entries = each
+                        .docs
+                        .iter()
+                        .filter_map(|id| match container.current.get(id).map(Rc::as_ref) {
+                            Some(Doc::Chunk(chunk)) => {
+                                let chars = u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX);
+                                Some((chunk.inc, chars))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    ended.entries.sort_unstable();
+                }
+            }
+            let maps = each.maps.into_iter().map(|map| (housing.clone(), map));
+            ended.maps.extend(maps);
+        }
+        let laid: Vec<Address> = self
+            .containers
+            .iter()
+            .filter(|(_, container)| container.stand == Stand::Laid)
+            .map(|(address, _)| address.clone())
+            .collect();
+        for address in laid {
+            let container = self.containers.get_mut(&address).ok_or_else(unheld)?;
+            container.stand = Stand::Stored;
+            let fresh = std::mem::take(&mut container.fresh);
+            for id in fresh {
+                self.lend(&address, id, lacking)?;
+                if let Some(container) = self.containers.get_mut(&address)
+                    && let Some(doc) = container.lent.get(&id)
+                {
+                    let doc = Rc::clone(doc);
+                    container.current.entry(id).or_insert(doc);
+                }
+                ended.put.push((address.clone(), id));
+            }
+        }
+        Ok(ended)
+    }
+
+    /// docs/engineering/shape.yaml, Engines
+    fn settled(self, carried: Carried, ended: Ended) -> Settled {
+        let root = self.containers.get(&Address::root());
+        let first = root.and_then(|container| container.shelves.router.first());
+        let mut held: Vec<(Address, DocId, Rc<Doc>)> = Vec::new();
+        let mut listed = Vec::with_capacity(self.containers.len());
+        let mut parts: Vec<Part> = self.parts.into_values().collect();
+        for (address, container) in self.containers {
+            let state = container.shelves.state(container.content);
+            held.extend(
+                state
+                    .into_iter()
+                    .map(|(id, doc)| (address.clone(), id, Rc::new(doc))),
+            );
+            let current = container.current.into_iter();
+            held.extend(current.map(|(id, doc)| (address.clone(), id, doc)));
+            listed.push((address.clone(), container.stand != Stand::Unwritten));
+            if container.stand != Stand::Stored || !container.residue.untouched() {
+                parts.push(Part {
+                    address,
+                    stand: container.stand,
+                    residue: container.residue,
+                    fresh: container.fresh,
+                });
+            }
+        }
+        held.extend(
+            ended
+                .maps
+                .into_iter()
+                .map(|(at, map)| (at, DocId::Map(map.inc), Rc::new(Doc::Map(map)))),
+        );
+        Settled {
+            next: ended.next,
+            held,
+            put: ended.put,
+            out: ended.out,
+            listed,
+            gone: ended.gone,
+            first,
+            entries: ended.entries,
+            work: Work { parts, carried },
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Named; docs/spec/principles.yaml, Cost
+    fn listed(&mut self, addresses: Vec<Address>, since: i64) -> Result<Vec<Listed>, Stop> {
+        let mut wanted = Wanted::new();
+        let mut out = Vec::with_capacity(addresses.len());
+        for address in addresses {
+            if !self.opened(&address, &mut wanted)? {
+                continue;
+            }
+            let container = self.containers.get(&address).ok_or_else(unheld)?;
+            let due = container.shelves.docs(since);
+            for &id in &due {
+                self.lend(&address, id, &mut wanted)?;
+            }
+            let container = self.containers.get(&address).ok_or_else(unheld)?;
+            let docs = due.iter().filter_map(|id| {
+                let doc = container
+                    .current
+                    .get(id)
+                    .or_else(|| container.lent.get(id))?;
+                Some((*id, Rc::clone(doc)))
+            });
+            let routed = container.shelves.router.entries().iter();
+            out.push(Listed {
+                state: container.shelves.state(container.content),
+                docs: docs.collect(),
+                routed: routed.map(|entry| entry.inc).collect(),
+                address,
+            });
+        }
+        wanted.stop()?;
+        Ok(out)
     }
 
     /// docs/spec/principles.yaml, Cost; docs/spec/fields/kinds.yaml, Composed
@@ -1753,7 +1894,7 @@ impl Loaded<'_> {
         }
         filled.push(address.clone());
         let container = self.containers.get(address).ok_or_else(unheld)?;
-        let whole = container.shelves.whole(container.content);
+        let whole = container.shelves.docs(-1);
         for id in whole {
             self.lend(address, id, wanted)?;
         }
@@ -1832,7 +1973,7 @@ impl Loaded<'_> {
                 .map_or(&empty, |mapped| &mapped.maps);
             let (mut chunks, mut ids, mut slots, mut values) =
                 (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            for id in container.shelves.whole(container.content) {
+            for id in container.shelves.docs(-1) {
                 match container.doc(id) {
                     Some(Doc::Chunk(chunk)) => chunks.push(chunk),
                     Some(Doc::Ids(each)) => ids.push(each),
@@ -1874,128 +2015,9 @@ impl Loaded<'_> {
     }
 
     /// docs/spec/fields/kinds.yaml, Unwritten
-    pub fn render(&mut self) -> Result<Value, Stop> {
+    pub(crate) fn render(&mut self) -> Result<Value, Stop> {
         let filled = self.whole()?;
         let kind = self.kind;
         Ok(self.shown(&filled, &mut |shown| chunked::render(kind, shown))?)
-    }
-
-    /// docs/spec/fields/merge.yaml, Born; docs/spec/fields/kinds.yaml, Diff
-    pub fn diff(
-        &mut self,
-        written: &Value,
-        author: Author,
-        tie: Tie,
-        counter: &mut i64,
-    ) -> Result<Vec<Edited>, Stop> {
-        let filled = self.whole()?;
-        let kind = self.kind;
-        Ok(self.shown(&filled, &mut |shown| {
-            chunked::diff(kind, shown, written, (author, tie), counter, false)
-        })?)
-    }
-}
-
-impl Settled<'_> {
-    /// docs/spec/fields/kinds.yaml, Unwritten
-    pub fn render(&mut self) -> Result<Value, Stop> {
-        self.loaded.render()
-    }
-
-    /// docs/spec/fields/log.yaml, Reseeded
-    #[must_use]
-    pub const fn root(&self) -> Inc {
-        self.root
-    }
-
-    /// docs/spec/fields/log.yaml, Paged
-    #[must_use]
-    pub fn finished(&self) -> Vec<Option<&Finished>> {
-        self.loaded
-            .listed
-            .iter()
-            .map(|address| {
-                self.finished
-                    .iter()
-                    .find(|(at, _)| at == address)
-                    .map(|(_, finished)| finished)
-            })
-            .collect()
-    }
-
-    /// docs/spec/fields/log.yaml, Paged
-    pub fn moved(self) -> Result<Moved, Error> {
-        let mut moved = Moved {
-            put: Vec::new(),
-            out: Vec::new(),
-            next: self.next,
-        };
-        for (address, container) in &self.loaded.containers {
-            let before = match &container.status {
-                Status::Unwritten => continue,
-                Status::Laid => &[][..],
-                Status::Stored(before) => before.as_slice(),
-            };
-            let laid = matches!(container.status, Status::Laid);
-            for (id, doc) in container.shelves.state(container.content) {
-                let bytes = doc.encoded()?;
-                let same = before
-                    .iter()
-                    .any(|(held, before)| *held == id && *before == bytes);
-                if laid || !same {
-                    moved.put.push((address.clone(), id, doc));
-                }
-            }
-            for (&id, doc) in &container.current {
-                let bytes = doc.encoded()?;
-                let same = match container.lent.get(&id) {
-                    Some(lent) => lent.encoded()? == bytes,
-                    None => false,
-                };
-                if !same {
-                    moved.put.push((address.clone(), id, Doc::clone(doc)));
-                }
-            }
-        }
-        for (address, finished) in self.finished {
-            let housing = address.housing();
-            for &number in &finished.dropped {
-                moved.out.push((address.clone(), DocId::Values(number)));
-            }
-            for map in finished.maps {
-                moved.out.push((address.clone(), DocId::Chunk(map.inc)));
-                moved
-                    .put
-                    .push((housing.clone(), DocId::Map(map.inc), Doc::Map(map)));
-            }
-        }
-        for (address, container) in self.gone {
-            moved.out.push((address.clone(), DocId::Router));
-            match container.content {
-                Content::List | Content::Tree => moved.out.push((address.clone(), DocId::Index)),
-                Content::Keyed => moved.out.push((address.clone(), DocId::Directory)),
-                Content::Marks => moved.out.push((address.clone(), DocId::Valued)),
-                Content::Text => {}
-            }
-            let shelves = &container.shelves;
-            for entry in shelves.router.entries() {
-                if entry.version > 0 {
-                    moved.out.push((address.clone(), DocId::Chunk(entry.inc)));
-                }
-            }
-            for shelf in shelves.index.shelves() {
-                if shelf.version > 0 {
-                    moved.out.push((address.clone(), DocId::Ids(shelf.number)));
-                }
-            }
-            for shelf in &shelves.valued.shelves {
-                if shelf.version > 0 {
-                    moved
-                        .out
-                        .push((address.clone(), DocId::Values(shelf.number)));
-                }
-            }
-        }
-        Ok(moved)
     }
 }

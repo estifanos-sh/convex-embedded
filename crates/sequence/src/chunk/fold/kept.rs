@@ -3,10 +3,6 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
-use value::Value;
-#[cfg(feature = "component")]
-use value::{Reader, Refusal, Writer as Bytes};
-
 use super::{Bound, Fold, Folded, Split, inc_of, length, sized, unkeyed};
 use crate::chunk::codec::Chunk;
 use crate::chunk::items::{Ids, ItemId, Placed};
@@ -17,6 +13,7 @@ use crate::chunk::text::Span;
 use crate::chunk::values::{Applied, Counts, Valued, Values};
 use crate::chunk::{Chosen, ChosenSet};
 use crate::error::Error;
+use value::{Reader, Refusal, Value, Writer as Bytes};
 
 /// docs/spec/fields/log.yaml, Valued
 #[derive(Clone, Debug, Default)]
@@ -31,7 +28,6 @@ pub(crate) struct Residue {
     pub(crate) given: BTreeSet<u32>,
 }
 
-#[cfg(feature = "component")]
 impl Residue {
     pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let chunks = numbers(reader)?;
@@ -93,7 +89,6 @@ impl Residue {
     }
 }
 
-#[cfg(feature = "component")]
 pub(crate) fn numbers(reader: &mut Reader<'_>) -> Result<Vec<u32>, Refusal> {
     let count = reader.count()?;
     let mut out = Vec::with_capacity(count.min(1024));
@@ -103,7 +98,6 @@ pub(crate) fn numbers(reader: &mut Reader<'_>) -> Result<Vec<u32>, Refusal> {
     Ok(out)
 }
 
-#[cfg(feature = "component")]
 pub(crate) fn number<'a>(out: &mut Bytes, numbers: impl ExactSizeIterator<Item = &'a u32>) {
     out.count(numbers.len());
     for each in numbers {

@@ -12,8 +12,7 @@
 import { Pointer } from "../../src/lib/pointer";
 import { ConvexError, type Value } from "convex/values";
 
-import { Addressed } from "../../src/component/chunked/addressed";
-import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/field";
+import { Field, type Opened, PENDING } from "../../src/component/chunked/field";
 import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Admissions } from "../../src/component/sequenced/admissions";
@@ -31,9 +30,6 @@ import { Minted } from "../../src/lib/minted";
 import { record } from "../../src/lib/record";
 import { DocumentSize } from "../../src/lib/size";
 import { Writer } from "../../src/sequence/writer";
-import { Author } from "../../src/sequence/chunk/author";
-import type { Edited } from "../../src/sequence/chunk/fold";
-import { Row as Chunk } from "../../src/sequence/chunk/op";
 import { emptyValue, type Kind } from "../../src/sequence/schema";
 import {
   compareStrings,
@@ -644,7 +640,7 @@ export class Replay {
     const doc = this.#store
       .docs(this.#store.scoped(App.BLOCKS))
       .find((each) => String(each._id) === rowId);
-    return { kind: "value", value: Registry.value(doc?.[name] ?? []) };
+    return { value: Registry.value(doc?.[name] ?? []) };
   }
 
   /** The device's view of the block `rowId`'s `name`: settled, the field as the deployment holds
@@ -658,7 +654,7 @@ export class Replay {
     const seed = Registry.value(doc?.[name] ?? []);
     return await this.#store.read(this.#store.now, async (ctx) => {
       const reads = queried(ctx);
-      const stored = await Field.open(reads, ref, kind, { kind: "value", value: seed });
+      const stored = await Field.open(reads, ref, kind, { value: seed });
       const opened =
         stored ??
         Field.seeded(
@@ -669,7 +665,7 @@ export class Replay {
         );
       await opened.adopted(seed);
       await opened.lay();
-      await opened.all();
+      await opened.render();
       const own = (await reads.name(ref, WRITER))?.index ?? PENDING;
       return {
         table: App.BLOCKS,
@@ -2211,10 +2207,7 @@ export class Replay {
       (await this.#store.read(
         this.#store.now,
         async (ctx) =>
-          await Field.open(queried(ctx), ref, kind, {
-            kind: "value",
-            value: this.#rowValue(key, field),
-          }),
+          await Field.open(queried(ctx), ref, kind, { value: this.#rowValue(key, field) }),
       )) !== undefined;
     if (!this.#settled && (await documented())) await this.#settle();
     // A row the device inserted holds the items its insert's commit named (docs/spec/fields/
@@ -2226,9 +2219,7 @@ export class Replay {
     const viewed = await this.#store.read(this.#store.now, async (ctx) => {
       const reads = queried(ctx);
       const stored =
-        local === undefined
-          ? await Field.open(reads, ref, kind, { kind: "value", value: seed })
-          : undefined;
+        local === undefined ? await Field.open(reads, ref, kind, { value: seed }) : undefined;
       const opened =
         stored ??
         Field.seeded(
@@ -2239,7 +2230,7 @@ export class Replay {
         );
       await opened.adopted(seed);
       await opened.lay();
-      await opened.all();
+      await opened.render();
       const last = (await reads.head(ref))?.last;
       const own =
         (last?.writer === writer ? last : await reads.name(ref, writer))?.index ?? PENDING;
@@ -2292,10 +2283,9 @@ export class Replay {
     const pair = viewed.stored
       ? { control: opened.control.version }
       : { seed: digest(viewed.seed) };
-    const minted = Field.spell(await opened.diff(value, Author.device(own), tie, this.#offs), own);
-    const ops: Edited[] = Addressed.decode(Addressed.encode(minted, tie), tie);
+    const ops = await opened.diff(value, own, tie, this.#offs);
     await this.#store.read(this.#store.now, async () => {
-      await opened.write([{ edits: ops, own, judge: "bytes" }]);
+      await opened.write([{ edits: ops, own, tie, judge: "bytes" }]);
     });
     return {
       table: viewed.table,
@@ -2303,9 +2293,9 @@ export class Replay {
       name: field,
       field: viewed.ref,
       counter,
-      rows: ops.map((edited) => ({
-        address: [...edited.address],
-        row: buffer(new Chunk(edited.ops).encode(Chunk.OWN, tie)),
+      rows: ops.map(({ address, row }) => ({
+        address: [...address],
+        row: buffer(row),
       })),
       ...(bare ? {} : { argument: "value" }),
       pair,

@@ -32,9 +32,8 @@ import { digest } from "../../src/component/chunked/version";
 import { type Metered, System } from "./system";
 import { type Ctx, Versions } from "./store";
 import { Hosted } from "./hosted";
-import { Engine } from "../../src/component/engine";
+import { DOC, Engine } from "../../src/component/engine";
 import { ConvexReads } from "../../src/component/chunked/reads";
-import { Container } from "../../src/component/chunked/container";
 import { Field } from "../../src/component/chunked/field";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Answers } from "../../src/component/chunked/answer";
@@ -1130,43 +1129,6 @@ export class Growth {
     return { failed };
   }
 
-  /** docs/spec/fields/merge.yaml, Assigned: the containers built naming the items an insert of 400
-   * blocks holds, and of 4,000. */
-  static inserted(this: void, print: (line: string) => void): { failed: number } {
-    const { item, read } = Container;
-    let built = 0;
-    Container.item = (...args) => {
-      built += 1;
-      return item(...args);
-    };
-    Container.read = (...args) => {
-      built += 1;
-      return read(...args);
-    };
-    const counted = (n: number): number => {
-      built = 0;
-      const blocks = Array.from({ length: n }, () => ({ content: { marks: [], text: "x" } }));
-      const named = Field.named(
-        { kind: "tree", item: { kind: "map", fields: [["content", { kind: "rich" }]] } },
-        blocks,
-      );
-      if (!Array.isArray(named) || named.some((each) => valueField(each, "_id") === undefined))
-        throw new EmbeddedInvariantError("growth: an inserted block without its _id");
-      return built;
-    };
-    try {
-      const [small, big] = [counted(400), counted(4000)];
-      const red = big > 0;
-      print(
-        `growth: ${red ? "RED deployment" : "deployment"} an insert of blocks, containers built, 400 -> 4000 blocks: ${small} -> ${big}`,
-      );
-      return { failed: red ? 1 : 0 };
-    } finally {
-      Container.item = item;
-      Container.read = read;
-    }
-  }
-
   /** docs/spec/fields/log.yaml, Named: an inserted list's first and second one-block edits, at 400
    * blocks and 4,000, write no document per block; its chunk answer carries every block's text, and
    * each block no record wrote is byte for byte the first state a device lays of the same row. */
@@ -1206,6 +1168,12 @@ export class Growth {
       );
       await laid.adopted(row.value);
       await laid.lay();
+      const first = new Map(
+        (await laid.listed(-1, true)).map(({ address, docs }) => [
+          address.join("/"),
+          docs.filter(({ ref }) => ref.tag === DOC.chunk).map(({ bytes }) => bytes),
+        ]),
+      );
       const carried = new Map(
         (answer.kind === "started" ? answer.nested : []).map((each) => [
           each.address.join("/"),
@@ -1218,8 +1186,7 @@ export class Growth {
         const id = valueField(each, "_id");
         const address = [`$${typeof id === "string" ? id : ""}`, "content"];
         const docs = carried.get(address.join("/")) ?? [];
-        const part = laid.parts.find((held) => held.address.join("/") === address.join("/"));
-        const seeded = part?.container.router.entries.map(({ inc }) => part.container.bytes(inc));
+        const seeded = first.get(address.join("/"));
         const same =
           docs.length > 0 &&
           (edited.has(at) ||
@@ -1242,11 +1209,11 @@ export class Growth {
   /** docs/spec/principles.yaml, Cost: the engine calls of a write emptying a list, each a whole
    * pass over the documents lent to it, at 400 items and 4,000. */
   static async emptied(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const written = Engine.written;
+    const { write } = Engine;
     let calls = 0;
-    Engine.written = (write) => {
+    Engine.write = (input) => {
       calls += 1;
-      return written(write);
+      return write(input);
     };
     const counted = async (n: number): Promise<number> => {
       const row = await Hosted.open(e.list(v.string()));
@@ -1263,7 +1230,7 @@ export class Growth {
       );
       return { failed: red ? 1 : 0 };
     } finally {
-      Engine.written = written;
+      Engine.write = write;
     }
   }
 
@@ -1987,7 +1954,6 @@ export class Growth {
       reds += (await Growth.maximal(print)).failed;
       reds += (await Growth.emptied(print)).failed;
       reds += (await Growth.itemised(print)).failed;
-      reds += Growth.inserted(print).failed;
       reds += (await Growth.untouched(print)).failed;
       reds += (await Growth.several(print)).failed;
       reds += (await Growth.gapped(print)).failed;

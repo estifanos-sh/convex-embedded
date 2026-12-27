@@ -1,10 +1,7 @@
 import { CommitTsPlaceholder, type Value } from "convex/values";
 
-import type { Edited } from "../../sequence/chunk/fold";
-import type { Edit } from "../../sequence/chunk/edits";
-import type { ItemId } from "../../sequence/chunk/items";
-import type { Op } from "../../sequence/chunk/op";
 import { equalValues } from "../../sequence/values";
+import type { Claim, Counted } from "../engine";
 import { digest } from "./version";
 import type { Faithful } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -12,72 +9,11 @@ type Met = Value | undefined;
 type Fields = { readonly [key: string]: Met };
 
 /** {@link Faithful} */
-type Claim =
-  | { readonly kind: "text" | "item"; readonly value: Value }
-  | { readonly kind: "key" | "element" | "mark"; readonly key: string; readonly value: Value }
-  | { readonly kind: "gone"; readonly at: readonly string[]; readonly element?: Value };
-
-/** {@link Faithful} */
-export interface Moved {
-  readonly at: readonly string[];
-  readonly difference: number;
-  readonly put?: Value;
-}
-
-/** {@link Faithful} */
 export class Handed {
-  readonly claims: readonly Claim[];
-  readonly moved: readonly Moved[];
-
-  constructor(edits: readonly Edited[], own: number) {
-    const claims: Claim[] = [];
-    const moved: Moved[] = [];
-    const puts = new Map<string, Value>();
-    const id = (item: ItemId) => item.resolved([own]).text;
-    for (const { address, ops } of edits)
-      for (const each of ops) {
-        const op = Handed.#met(each);
-        switch (op.kind) {
-          case "insert":
-            claims.push({ kind: "text", value: op.text });
-            break;
-          case "put":
-          case "nest":
-            for (const item of op.items) {
-              puts.set(id(item.id), item.value);
-              claims.push({ kind: "item", value: item.value });
-            }
-            break;
-          case "mark":
-            if (op.value !== undefined) claims.push({ kind: "mark", key: op.key, value: op.value });
-            break;
-          case "set":
-            if (op.value !== undefined) claims.push({ kind: "key", key: op.key, value: op.value });
-            break;
-          case "keyed": {
-            const item = op.item === undefined ? undefined : id(op.item);
-            const at = [...address, ...(item === undefined ? [] : [item]), ...op.path];
-            if (op.edit.kind === "count") {
-              const put = item === undefined ? undefined : puts.get(item);
-              moved.push({
-                at,
-                difference: op.edit.difference,
-                ...(put === undefined ? {} : { put }),
-              });
-            } else Handed.#keyed(claims, at, op.edit);
-            break;
-          }
-          case "delete":
-          case "drop":
-          case "move":
-          case "hang":
-          case "ahead":
-            break;
-        }
-      }
-    this.claims = claims;
-    this.moved = moved;
-  }
+  constructor(
+    private readonly claims: readonly Claim[],
+    private readonly counted: readonly Counted[],
+  ) {}
 
   static carried(this: void, claim: Claim): Value {
     return claim.kind === "gone" ? (claim.element ?? null) : claim.value;
@@ -88,37 +24,8 @@ export class Handed {
     return claim.element === undefined ? claim : { ...claim, element: value };
   }
 
-  static #keyed(
-    this: void,
-    claims: Claim[],
-    at: readonly string[],
-    edit: Exclude<Edit, { kind: "count" }>,
-  ): void {
-    const key = at.at(-1) ?? "";
-    switch (edit.kind) {
-      case "assign":
-        claims.push({ kind: "key", key, value: edit.value });
-        break;
-      case "add":
-        claims.push({ kind: "element", key, value: edit.value });
-        break;
-      case "remove":
-        claims.push({ kind: "gone", at, element: edit.value });
-        break;
-      case "unset":
-        claims.push({ kind: "gone", at });
-        break;
-      case "reach":
-        break;
-    }
-  }
-
-  static #met(this: void, op: Op): Op {
-    return op.kind === "ahead" ? Handed.#met(op.op) : op;
-  }
-
   /** {@link Faithful} */
-  static holds(this: void, handed: Value, claims: readonly Claim[]): boolean {
+  holds(handed: Value): boolean {
     const nodes: Value[] = [];
     Handed.#walk(handed, nodes);
     const fields: Fields[] = [];
@@ -183,7 +90,7 @@ export class Handed {
       if (seen === undefined) stored.set(held, (seen = new Set(held.map((each) => digest(each)))));
       return seen.has(digest(element));
     };
-    return claims.every((claim) => {
+    return this.claims.every((claim) => {
       switch (claim.kind) {
         case "text": {
           const { value: text } = claim;
@@ -223,15 +130,15 @@ export class Handed {
   }
 
   /** {@link Faithful} */
-  static counts(this: void, handed: Value, moved: readonly Moved[], before: Value): boolean {
+  counts(handed: Value, before: Value): boolean {
     const nodes: Value[] = [];
     Handed.#walk(handed, nodes);
     const sums = new Map<string, number>();
-    for (const { at, difference } of moved) {
+    for (const { at, difference } of this.counted) {
       const path = at.join("/");
       sums.set(path, (sums.get(path) ?? 0) + difference);
     }
-    return moved.every(({ at, put }) => {
+    return this.counted.every(({ at, put }) => {
       const path = at.join("/");
       if (put !== undefined) {
         const key = at.at(-1) ?? "";

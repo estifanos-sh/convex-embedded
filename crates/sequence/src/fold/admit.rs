@@ -4,9 +4,46 @@ use std::collections::BTreeMap;
 
 use super::{Change, Fold, Judged, Ran, Refused, Stop};
 use crate::chunk::fold::{self as chunked, Edited};
-use crate::chunk::key::{Inc, Tie, Who};
+use crate::chunk::key::{Author, Inc, Minter, Tie, Who, author};
 use crate::chunk::op::Op;
 use crate::error::Error;
+
+/// docs/spec/sync/peers.yaml, Indexed
+pub(super) fn foreign(rows: &[Edited], own: u32) -> Option<String> {
+    let mine = Author::device(Who::Index(own));
+    rows.iter().flat_map(|row| &row.ops).find_map(|op| {
+        let (kind, spans, items) = match op {
+            Op::Insert { spans, .. } => ("insert", spans, &[][..]),
+            Op::Put { spans, items } => ("put", spans, items.as_slice()),
+            Op::Nest { spans, items, .. } => ("nest", spans, items.as_slice()),
+            _ => return None,
+        };
+        let spanned = spans.iter().map(|span| ("span", author(&span.run)));
+        let placed = items.iter().map(|item| ("item", Some(item.id.author)));
+        let (what, held) = spanned
+            .chain(placed)
+            .find(|(_, held)| held.and_then(|held| held.resolved(&[own]).ok()) != Some(mine))?;
+        Some(said(kind, what, held))
+    })
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn said(kind: &str, what: &str, held: Option<Author>) -> String {
+    let Some(held) = held else {
+        return format!("{kind} {what} by no author");
+    };
+    let who = match held.who() {
+        Who::Index(index) => index.to_string(),
+        Who::Named(place) => format!("name {place}"),
+    };
+    let minter = match held.minter() {
+        Minter::Device => "device",
+        Minter::Deployment => "deployment",
+    };
+    format!("{kind} {what} by {who}/{minter}")
+}
 
 /// docs/spec/sync/peers.yaml, Indexed
 type Work<'w> =
@@ -62,13 +99,15 @@ impl<'a> Fold<'a> {
     ) -> Result<Result<Self, Ran<'a>>, Stop> {
         let checked = match judged {
             Judged::Admit { tie, .. } => self.admitted(changes, rows, own, tie)?,
-            Judged::Adopt { tie } => self.collided(changes, rows, own, tie)?,
+            Judged::Adopt { tie } | Judged::Seeded { tie } => {
+                self.collided(changes, rows, own, tie)?
+            }
             Judged::None | Judged::Bytes { .. } | Judged::Held { .. } => Checked::Passed,
         };
         Ok(match checked {
             Checked::Passed => Ok(self),
             Checked::Unread(indexes) => Err(Ran::Unread(indexes)),
-            Checked::Refused(refused) => Err(Ran::Refused(self.loaded, refused)),
+            Checked::Refused(refused) => Err(Ran::Refused(self, refused)),
         })
     }
 

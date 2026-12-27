@@ -3,7 +3,7 @@ import type { Born, Hold } from "../../../../../docs/spec/fields/log.yaml";
 import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc } from "../server";
-import type { Address } from "../../sequence/chunk/fold";
+import type { Address } from "../engine";
 import type { Reads } from "./store";
 
 export interface Snap {

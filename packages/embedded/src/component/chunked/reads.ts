@@ -7,7 +7,7 @@ import { Rows } from "../../lib/rows";
 import { first } from "../first";
 import { Replicas } from "../sequenced/replicas";
 import type { Chunked, Reads } from "./store";
-import type { Address } from "../../sequence/chunk/fold";
+import type { Address } from "../engine";
 import type { Reseeded, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";

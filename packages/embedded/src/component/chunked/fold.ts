@@ -4,30 +4,18 @@ import { ConvexError, type Value } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
-import { Hex } from "../../lib/hex";
-import { Writer as Bytes } from "../../lib/writer";
-import type { Address, Edited } from "../../sequence/chunk/fold";
-import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
 import { type Kind, unnamedValue } from "../../sequence/schema";
+import { type Address, DOC, Engine, type Ran, type Submitted } from "../engine";
 import type { Doc } from "../server";
-import {
-  type First,
-  Field,
-  type Recorded,
-  type Row,
-  type Stored,
-  type Submitted,
-  type Written,
-} from "./field";
-import { Addressed } from "./addressed";
+import { type Finish, type First, Field, type Opened, type Stored } from "./field";
 import { Authors } from "./authors";
 import { Dictionary, type Entry, type Last } from "./dictionary";
 import { type Logged, Records, writerTie } from "./records";
 import { Imprint } from "./imprint";
 import { Bodies } from "./bodies";
 import { Folds, type Landed } from "./folds";
-import { type Fields, type Patch, type Store, stored } from "./store";
+import { type Fields, type Patch, type Store, housed, stored } from "./store";
 import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version";
 import type {
   Flipped,
@@ -67,12 +55,8 @@ export const FLIPS = {
 interface Writer {
   readonly writer: string;
   readonly index: number;
-  readonly tie: ReturnType<typeof writerTie>;
   readonly sent: boolean;
-  readonly taken: readonly {
-    readonly submitted: Submitted;
-    readonly ops: readonly Edited[];
-  }[];
+  readonly taken: readonly Submitted[];
 }
 
 export interface Asked {
@@ -299,16 +283,33 @@ export class Folder {
   /** {@link Named} */
   async #lay(first: First, field: string): Promise<void> {
     const generation = first.control.seeded?.nonce;
-    for (const { inc, map } of first.maps) {
-      await this.store.insert("chunkMaps", {
-        field,
-        ...(generation === undefined ? {} : { generation }),
-        inc,
+    for (const { ref, bytes } of first.docs) {
+      const { tag, number: inc } = ref;
+      if (tag !== DOC.map || inc === undefined) continue;
+      await this.#insert(field, generation, housed(ref.address), inc, {
         version: first.control.version.counter,
-        map: stored(map),
+        bytes,
       });
-      this.#map(inc, map.byteLength);
     }
+  }
+
+  /** {@link Composed} {@link Floor} */
+  async #insert(
+    field: string,
+    generation: string | undefined,
+    address: Address | undefined,
+    inc: number,
+    { version, bytes }: { readonly version: number; readonly bytes: Uint8Array },
+  ): Promise<void> {
+    await this.store.insert("chunkMaps", {
+      field,
+      ...(generation === undefined ? {} : { generation }),
+      ...(address === undefined ? {} : { address: [...address] }),
+      inc,
+      version,
+      map: stored(bytes),
+    });
+    if (address === undefined) this.#map(inc, bytes.byteLength);
   }
 
   /** {@link Floor} */
@@ -423,10 +424,10 @@ export class Folder {
         (asked.viewed === undefined || asked.viewed === stored.version.counter)
           ? asked.read
           : asked.value;
-      const row: Row =
+      const row: Opened =
         read === (asked.read ?? asked.value)
-          ? { kind: "value", value: read, digest: asked.digest, stored: asked.value }
-          : { kind: "value", value: read };
+          ? { value: read, digest: asked.digest, stored: asked.value }
+          : { value: read };
       opened = {
         control: stored,
         field: await Field.open(this.store, asked.field, asked.kind, row, stored),
@@ -459,13 +460,7 @@ export class Folder {
         throw new EmbeddedInvariantError("chunked: an adoption's index given apart");
     let changed = first !== undefined || (field.raw && field.digest(from) !== control.digest);
     if (chain.length > 0) {
-      await this.#write(
-        field,
-        await field.finish(counter),
-        field.state.head !== undefined,
-        bodies,
-        counter,
-      );
+      await this.#write(field, await field.finish(counter), bodies, counter);
       changed = true;
     }
     const bound = LIMITS.documentBytes - asked.rest;
@@ -478,18 +473,16 @@ export class Folder {
           : from === asked.value
             ? born
               ? []
-              : chain.map((adoption) => ({
-                  index: adoption.index,
-                  ops: Folder.#ordered(field.kind, adoption.edits),
-                }))
+              : chain.map((adoption) => Folder.#ordered(field.kind, adoption))
             : await this.#past(field, asked.value, given);
       const [only, ...more] = own;
       const owners: Writer[] = [];
       for (const owned of own) owners.push(await this.#own(field, owned, given, bound));
-      const submitted = owners.flatMap(({ taken }) => taken.map((each) => each.submitted));
-      for (const { index, ops } of past)
-        if (ops.length > 0) submitted.push({ edits: ops, own: index, judge: "bytes" });
-      const recorded = submitted.length === 0 ? [] : await field.write(submitted, counter);
+      const submitted = owners.flatMap(({ taken }) => taken);
+      submitted.push(...past.filter(({ edits }) => edits.length > 0));
+      if (past.length > 0 && from !== asked.value) row = asked.value;
+      const recorded =
+        submitted.length === 0 ? [] : (await field.write(submitted, counter, row)).records;
       let at = 0;
       for (const owner of owners) {
         const index = this.#settled(owner, recorded.slice(at, (at += owner.taken.length)));
@@ -504,7 +497,6 @@ export class Folder {
         )
           sent = { records: only.sent, index };
       }
-      if (past.length > 0 && from !== asked.value) row = asked.value;
       changed = true;
     }
     const outside = !sameVersion(asked.entry, control.row);
@@ -517,27 +509,23 @@ export class Folder {
         });
       return { kind: "idle" };
     }
-    const value = await field.value(row);
-    const folded = await field.finish(counter);
-    const text =
-      field.kind.kind === "text"
-        ? folded.find((each) => each.address.length === 0)?.folded
-        : undefined;
+    const finished = await field.finish(counter, row);
+    const { value = row, entries, maps } = finished;
     const [keyed] = sent?.records ?? [];
     const version: Version = {
       counter,
       nonce:
         sent === undefined ||
         keyed === undefined ||
-        text === undefined ||
-        text.maps.length > 0 ||
+        field.kind.kind !== "text" ||
+        maps.length > 0 ||
         field.next !== control.next
           ? this.store.nonce()
           : new Imprint(keyed.seed).version(
               control.version,
               sent.index,
               sent.records.map(({ rows }) => rows),
-              Folds.entries([...text.chunks].sort((left, right) => left.inc - right.inc)),
+              Folds.entries(entries),
             ),
     };
     const handed = field.digest(asked.value);
@@ -546,9 +534,8 @@ export class Folder {
     const stands = asked.stands === undefined ? handed : field.digest(asked.stands);
     const shown = outside || (digested !== stands && !(named && stands === handed));
     const entered = shown || stored !== null;
-    const placed = field.state;
-    await this.#write(field, folded, placed.head !== undefined, bodies, counter);
-    const state = bodies.state(placed.encode(), control.parts);
+    await this.#write(field, finished, bodies, counter);
+    const state = bodies.state(finished.state.encode(), control.parts);
     weight += (await bodies.flush()) + state.state.byteLength;
     const starting = sameVersion(control.version, FIRST);
     const followed = (starting || chain.length === 0) && !field.raw && field.next === control.next;
@@ -618,18 +605,14 @@ export class Folder {
   }
 
   /** {@link Hold} */
-  async #past(
-    field: Field,
-    value: Value,
-    given: Given,
-  ): Promise<{ readonly index: number; readonly ops: Edited[] }[]> {
+  async #past(field: Field, value: Value, given: Given): Promise<Submitted[]> {
     const late = field.chain.length;
     await field.adopted(value, given.n);
     const out = [];
     for (const adoption of field.chain.slice(late)) {
       if ((await this.#index(field, adoption.writer.hex, given, true)) !== adoption.index)
         throw new EmbeddedInvariantError("chunked: an adoption's index given apart");
-      out.push({ index: adoption.index, ops: Folder.#ordered(field.kind, adoption.edits) });
+      out.push(Folder.#ordered(field.kind, adoption));
     }
     return out;
   }
@@ -642,55 +625,54 @@ export class Folder {
     )
       throw new ConvexError({ embeddedRekey: true });
     if (field.raw) throw new ConvexError({ code: FLIPS.raw });
-    const records = Records.decode(row.records, row.writer).records;
+    const records = Records.decode(row.records).records;
     const own = await this.#index(field, row.writer, given);
     if (row.counter !== undefined) this.#hosted = { counter: row.counter, index: own };
     const rooms = await this.#rooms(row.writer, records);
     const tie = writerTie(row.writer);
     let sent = records.length > 0 && row.sent?.length === records.length;
-    const taken: Writer["taken"][number][] = [];
+    const taken: Submitted[] = [];
     for (const record of records) {
       this.#taken.push(Folder.#took(row.writer, record.record, rooms));
       await this.#feed(field, row.writer, record.counter);
-      if (record.retracted === true) {
-        sent = false;
-        continue;
-      }
+      sent &&= record.retracted !== true && record.correction === undefined;
+      if (record.retracted === true) continue;
       const edits = Records.folded(record);
       const rank = rooms?.get(record.record)?.rank;
-      const submitted = { edits, own, rank, judge: "held" as const, limit: bound };
-      taken.push({ submitted, ops: record.ops });
+      taken.push({ edits, own, tie, rank, judge: "held", limit: bound });
     }
-    this.#turned(row.writer, records, field.control.version.counter + 1);
-    return { writer: row.writer, index: own, tie, sent, taken };
+    this.#turned(field, { writer: row.writer, own, records });
+    return { writer: row.writer, index: own, sent, taken };
   }
 
   /** docs/spec/fields/merge.yaml, Turn */
-  #turned(writer: string, records: readonly Logged[], version: number): void {
+  #turned(
+    { kind, control }: Field,
+    { writer, own, records }: { writer: string; own: number; records: readonly Logged[] },
+  ): void {
     const last = this.#head?.last;
+    if (last?.writer !== writer) return;
+    const tie = writerTie(writer);
     const turned = records.some(
       ({ correction, retracted, ops }) =>
-        correction !== undefined || (retracted === true && ops.some((each) => each.ops.length > 0)),
+        correction !== undefined ||
+        (retracted === true && Engine.rows({ kind, own, tie, rows: ops }).any),
     );
-    if (turned && last?.writer === writer)
-      this.#head = { ...this.#head, last: { ...last, corrected: version } };
+    const corrected = control.version.counter + 1;
+    if (turned) this.#head = { ...this.#head, last: { ...last, corrected } };
   }
 
   /** {@link Hold} {@link Flipped} */
-  #settled(
-    { writer, index, tie, sent, taken }: Writer,
-    recorded: readonly Recorded[],
-  ): number | undefined {
+  #settled({ writer, index, sent, taken }: Writer, recorded: readonly Ran[]): number | undefined {
     let landed = sent;
-    for (const [at, { submitted, ops }] of taken.entries()) {
+    for (const [at, { edits }] of taken.entries()) {
       const ran = recorded[at];
       if (ran === undefined) throw new EmbeddedInvariantError("chunked: a record with no outcome");
       if (ran.refused?.kind === "held") throw new ConvexError({ code: FLIPS.held });
       if (ran.refused?.kind === "over") throw new ConvexError({ code: FLIPS.bound });
-      if (submitted.edits.length === 0) continue;
-      if (Hex.encode(Addressed.encode(ran.ops, tie)) !== Hex.encode(Addressed.encode(ops, tie)))
-        landed = false;
-      this.#landed.push({ writer, index, ops: ran.ops });
+      if (edits.length === 0) continue;
+      landed &&= ran.landed;
+      this.#landed.push({ writer, index, ops: ran.rows });
     }
     return landed ? index : undefined;
   }
@@ -719,114 +701,30 @@ export class Folder {
     );
   }
 
-  /** {@link Hold} */
-  static #ordered(this: void, kind: Kind, edits: readonly Edited[]): Edited[] {
-    return edits
-      .map((edited) => ({
-        ...edited,
-        ops: edited.ops.filter((op) => !Folder.#commuting(kind, op)),
-      }))
-      .filter((edited) => edited.ops.length > 0);
-  }
-
   /** {@link LastLaw} */
-  static #commuting(this: void, kind: Kind, op: Op): boolean {
-    switch (op.kind) {
-      case "insert":
-      case "delete":
-      case "put":
-      case "drop":
-      case "nest":
-        return true;
-      case "keyed":
-        return kind.kind === "count" && op.edit.kind === "count";
-      case "ahead":
-        return Folder.#commuting(kind, op.op);
-      case "mark":
-      case "move":
-      case "set":
-      case "hang":
-        return false;
-    }
+  static #ordered(
+    this: void,
+    kind: Kind,
+    { index, writer, edits }: Field["chain"][number],
+  ): Submitted {
+    const { tie } = writer;
+    const { ordered } = Engine.rows({ kind, own: index, tie, rows: edits });
+    return { edits: ordered, own: index, tie, judge: "bytes" };
   }
 
-  /** {@link Composed} */
-  async #gone(field: Field, bodies: Bodies): Promise<void> {
-    const gone = field.gone();
-    if (gone.length === 0) return;
-    const freed: Address[] = [];
-    for (const { container } of gone) {
-      const item = container.housed;
-      if (item === undefined) throw new EmbeddedInvariantError("chunked: a root container dropped");
-      const laid = [
-        ...container.router.entries.filter(({ version }) => version > 0).map(({ inc }) => inc),
-        ...[...container.index.shelves, ...container.valued.shelves]
-          .filter(({ version }) => version > 0)
-          .map(({ number }) => number),
-      ];
-      for (const inc of laid) bodies.leave(inc, item);
-      if (laid.length > 0) freed.push(item);
-    }
-    if (freed.length > 0) await this.store.free(field.field, field.control.seeded?.nonce, freed);
-  }
-
-  /** {@link Parted} {@link Repointed} */
-  async #write(
-    field: Field,
-    written: readonly Written[],
-    inline: boolean,
-    bodies: Bodies,
-    counter: number,
-  ): Promise<void> {
-    const head = field.router.first;
+  /** {@link Parted} {@link Repointed} {@link Composed} */
+  async #write(field: Field, finish: Finish, bodies: Bodies, counter: number): Promise<void> {
     const name = field.field;
     const generation = field.control.seeded?.nonce;
-    let wrote = false;
-    for (const { address, folded, container, laid } of written) {
-      const item = container.housed;
-      for (const chunk of folded.chunks) {
-        const headed = address.length === 0 && chunk.inc === head;
-        if (headed && inline) continue;
-        bodies.write(chunk.inc, container.bytes(chunk.inc), item);
-        wrote ||= headed;
-      }
-      for (const ids of folded.ids) bodies.write(ids.number, container.bytes(ids.number), item);
-      for (const slots of folded.slots)
-        bodies.write(slots.number, container.bytes(slots.number), item);
-      for (const values of folded.applied.written)
-        bodies.write(values.number, container.bytes(values.number), item);
-      // docs/spec/fields/log.yaml, Named
-      if (laid)
-        for (const { number, version } of [
-          ...container.router.entries.map(({ inc, version }) => ({ number: inc, version })),
-          ...container.index.shelves,
-          ...container.valued.shelves,
-        ])
-          if (version > 0) bodies.write(number, container.bytes(number), item);
-      for (const number of folded.applied.dropped) bodies.delete(number, item);
-      for (const map of folded.maps) {
-        const out = new Bytes();
-        map.write(out);
-        const bytes = out.finish();
-        await this.store.insert("chunkMaps", {
-          field: name,
-          ...(generation === undefined ? {} : { generation }),
-          ...(item === undefined ? {} : { address: [...item] }),
-          inc: map.inc,
-          version: counter,
-          map: stored(bytes),
-        });
-        if (item === undefined) this.#map(map.inc, bytes.byteLength);
-        bodies.delete(map.inc, item);
-      }
+    for (const { number, address, bytes } of finish.written) bodies.write(number, bytes, address);
+    for (const { number, address } of finish.deleted) bodies.delete(number, address);
+    for (const { number, address, bytes } of finish.maps)
+      await this.#insert(name, generation, address, number, { version: counter, bytes });
+    const freed: Address[] = [];
+    for (const { address, numbers } of finish.left) {
+      for (const number of numbers) bodies.leave(number, address);
+      if (numbers.length > 0) freed.push(address);
     }
-    await this.#gone(field, bodies);
-    if (head === undefined) return;
-    if (inline && field.inlined !== head) bodies.delete(head);
-    else if (!inline && !wrote && field.inlined === head) {
-      const root = field.parts[0]?.container;
-      if (root !== undefined) bodies.write(head, root.bytes(head));
-    }
-    field.inlined = inline ? head : undefined;
+    if (freed.length > 0) await this.store.free(name, generation, freed);
   }
 }
