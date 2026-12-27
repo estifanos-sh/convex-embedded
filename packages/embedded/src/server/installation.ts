@@ -31,109 +31,22 @@ export interface Analyzed {
   merged(name: string): Pick<TableDef, "mergeFields"> | undefined;
 }
 
-class Derived {
+export class Installation {
+  readonly component: EmbeddedComponent;
+  readonly manifest: Placements | undefined;
+  readonly loads: Loads;
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   readonly mergeFields: MergeFields;
   readonly memberships: ReadonlyMap<string, Readers>;
   readonly sealed: ReadonlyMap<string, ReadonlyMap<string, SealedFieldDef>>;
   readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
   readonly walks: ReadonlyMap<string, Walk>;
+  readonly #schema: Analyzed;
   #replicated: ReadonlySet<string> | undefined;
   #local: ReadonlySet<string> | undefined;
   #addressed: ReadonlySet<string> | undefined;
   #named: ReadonlySet<string> | undefined;
   #audienced: ReadonlySet<string> | undefined;
-
-  constructor(private readonly schema: Analyzed) {
-    const names = () => schema.names;
-    this.indexes = new Lookup(names, (name) => {
-      const table = schema.table(name);
-      return table === undefined
-        ? undefined
-        : new Map(table.indexes.map((index) => [index.name, index.fields]));
-    });
-    const mergeFields = new Lookup(names, (name) => {
-      const fields = schema.merged(name)?.mergeFields;
-      return fields === undefined
-        ? undefined
-        : new Map(fields.map((field) => [field.field, field]));
-    });
-    this.mergeFields = mergeFields;
-    this.memberships = new Lookup(names, (name) => schema.table(name)?.readers);
-    this.sealed = new Lookup(names, (name) => {
-      const fields = schema.table(name)?.sealedFields;
-      return fields === undefined
-        ? undefined
-        : new Map(fields.map((declared) => [declared.field, declared]));
-    });
-    const kinds = new Lookup(names, (name) => {
-      const fields = mergeFields.get(name);
-      return fields === undefined
-        ? undefined
-        : new Map([...fields].map(([field, definition]) => [field, Kinds.encode(definition)]));
-    });
-    this.kinds = kinds;
-    this.walks = new Lookup(names, (name) => {
-      const table = schema.table(name);
-      return table === undefined
-        ? undefined
-        : Walk.compile(table.document, { kind: "map", fields: [...(kinds.get(name) ?? [])] });
-    });
-  }
-
-  get placements(): EmbeddedSchemaPlacements {
-    return this.schema.placements;
-  }
-
-  /** {@link Filed} */
-  get named(): ReadonlySet<string> {
-    this.#named ??= new Set(
-      this.tableNames.flatMap((table) => {
-        const fields = this.mergeFields.get(table);
-        if (fields === undefined) return [];
-        return Walk.tables(this.schema.table(table)?.document, fields);
-      }),
-    );
-    return this.#named;
-  }
-
-  /** {@link Projected} */
-  get audienced(): ReadonlySet<string> {
-    this.#audienced ??= new Set(
-      this.tableNames.flatMap((table) => this.memberships.get(table)?.table ?? []),
-    );
-    return this.#audienced;
-  }
-
-  private get tableNames(): string[] {
-    return this.schema.placed.replicatedTables;
-  }
-
-  /** {@link Deployment} */
-  get replicated(): ReadonlySet<string> {
-    this.#replicated ??= new Set(this.tableNames);
-    return this.#replicated;
-  }
-
-  /** {@link Deployment} */
-  get local(): ReadonlySet<string> {
-    this.#local ??= new Set(this.placements.localTables);
-    return this.#local;
-  }
-
-  /** {@link Deployment} */
-  get addressed(): ReadonlySet<string> {
-    this.#addressed ??= new Set([...this.tableNames, ...this.schema.placed.remoteTables]);
-    return this.#addressed;
-  }
-}
-
-export class Installation {
-  readonly component: EmbeddedComponent;
-  readonly manifest: Placements | undefined;
-  readonly loads: Loads;
-  readonly #schema: Analyzed;
-  #derived: Derived | undefined;
   /** {@link Addressed}; docs/spec/principles.yaml, Cost */
   readonly numbered = new Map<number, string>();
 
@@ -152,16 +65,86 @@ export class Installation {
     this.manifest = manifest;
     this.loads = contexts === undefined ? Loads.NONE : new Loads(contexts);
     this.#schema = schema;
+    const names = () => this.#schema.names;
+    this.indexes = new Lookup(names, (name) => {
+      const table = this.#schema.table(name);
+      return table === undefined
+        ? undefined
+        : new Map(table.indexes.map((index) => [index.name, index.fields]));
+    });
+    const mergeFields = new Lookup(names, (name) => {
+      const fields = this.#schema.merged(name)?.mergeFields;
+      return fields === undefined
+        ? undefined
+        : new Map(fields.map((field) => [field.field, field]));
+    });
+    this.mergeFields = mergeFields;
+    this.memberships = new Lookup(names, (name) => this.#schema.table(name)?.readers);
+    this.sealed = new Lookup(names, (name) => {
+      const fields = this.#schema.table(name)?.sealedFields;
+      return fields === undefined
+        ? undefined
+        : new Map(fields.map((declared) => [declared.field, declared]));
+    });
+    const kinds = new Lookup(names, (name) => {
+      const fields = mergeFields.get(name);
+      return fields === undefined
+        ? undefined
+        : new Map([...fields].map(([field, definition]) => [field, Kinds.encode(definition)]));
+    });
+    this.kinds = kinds;
+    this.walks = new Lookup(names, (name) => {
+      const table = this.#schema.table(name);
+      return table === undefined
+        ? undefined
+        : Walk.compile(table.document, { kind: "map", fields: [...(kinds.get(name) ?? [])] });
+    });
   }
 
-  private get derived(): Derived {
-    this.#derived ??= new Derived(this.#schema);
-    return this.#derived;
+  get placements(): EmbeddedSchemaPlacements {
+    return this.#schema.placements;
+  }
+
+  /** {@link Filed} */
+  get named(): ReadonlySet<string> {
+    this.#named ??= new Set(
+      this.tableNames.flatMap((table) => {
+        const fields = this.mergeFields.get(table);
+        if (fields === undefined) return [];
+        return Walk.tables(this.#schema.table(table)?.document, fields);
+      }),
+    );
+    return this.#named;
+  }
+
+  /** {@link Projected} */
+  get audienced(): ReadonlySet<string> {
+    this.#audienced ??= new Set(
+      this.tableNames.flatMap((table) => this.memberships.get(table)?.table ?? []),
+    );
+    return this.#audienced;
+  }
+
+  private get tableNames(): string[] {
+    return this.#schema.placed.replicatedTables;
   }
 
   /** {@link Deployment} */
   get replicated(): ReadonlySet<string> {
-    return this.derived.replicated;
+    this.#replicated ??= new Set(this.tableNames);
+    return this.#replicated;
+  }
+
+  /** {@link Deployment} */
+  get local(): ReadonlySet<string> {
+    this.#local ??= new Set(this.placements.localTables);
+    return this.#local;
+  }
+
+  /** {@link Deployment} */
+  get addressed(): ReadonlySet<string> {
+    this.#addressed ??= new Set([...this.tableNames, ...this.#schema.placed.remoteTables]);
+    return this.#addressed;
   }
 
   /** {@link Reserved} */
@@ -172,36 +155,13 @@ export class Installation {
     return { ...document, value: fields };
   }
 
-  /** {@link Deployment} */
-  get local(): ReadonlySet<string> {
-    return this.derived.local;
-  }
-
-  /** {@link Deployment} */
-  get addressed(): ReadonlySet<string> {
-    return this.derived.addressed;
-  }
-
-  get mergeFields(): MergeFields {
-    return this.derived.mergeFields;
-  }
-
-  get memberships(): ReadonlyMap<string, Readers> {
-    return this.derived.memberships;
-  }
-
   get audiences(): Readonly<Record<string, string>> {
-    return this.derived.placements.audiences;
+    return this.placements.audiences;
   }
 
   /** {@link Scope} */
   get scopes(): Readonly<Record<string, string>> {
-    return this.derived.placements.scopes;
-  }
-
-  /** {@link Projected} */
-  get audienced(): ReadonlySet<string> {
-    return this.derived.audienced;
+    return this.placements.scopes;
   }
 
   /** {@link Projected} */
@@ -230,7 +190,7 @@ export class Installation {
   }
 
   roomed(table: string): boolean {
-    return this.audiences[table] !== undefined || this.derived.audienced.has(table);
+    return this.audiences[table] !== undefined || this.audienced.has(table);
   }
 
   /** {@link Projected}, {@link Inline} */
@@ -255,7 +215,7 @@ export class Installation {
       const named = row?.[field];
       return { room: typeof named === "string" ? embedded.paired(named) : named };
     }
-    if (!this.derived.audienced.has(table)) return { room: undefined };
+    if (!this.audienced.has(table)) return { room: undefined };
     return embedded.lineage === undefined ? undefined : { room: embedded.lineage };
   }
 
@@ -292,10 +252,6 @@ export class Installation {
     return { named, packed: pairs.refs(kept.values()) };
   }
 
-  get sealed(): ReadonlyMap<string, ReadonlyMap<string, SealedFieldDef>> {
-    return this.derived.sealed;
-  }
-
   /** docs/spec/principles.yaml, Cost: the sealed declarations a write of `written` to a row
    * holding `rows` concerns, each written field's and, under a written audience, each field the row
    * holds; no other declaration is visited. */
@@ -315,28 +271,8 @@ export class Installation {
     }
     return out;
   }
-
-  get kinds(): ReadonlyMap<string, ReadonlyMap<string, Kind>> {
-    return this.derived.kinds;
-  }
-
-  get placements(): EmbeddedSchemaPlacements {
-    return this.derived.placements;
-  }
-
-  get indexes(): ReadonlyMap<string, ReadonlyMap<string, string[]>> {
-    return this.derived.indexes;
-  }
-
-  get walks(): ReadonlyMap<string, Walk> {
-    return this.derived.walks;
-  }
-
-  /** {@link Filed} */
-  get named(): ReadonlySet<string> {
-    return this.derived.named;
-  }
 }
+
 /** {@link Inline} */
 export interface Referenced {
   readonly named: readonly (Pair & { readonly path: string })[];
