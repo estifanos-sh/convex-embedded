@@ -12,7 +12,7 @@ use crate::pages::Slabs;
 use crate::probe::Probe;
 use crate::ranged::Ranged;
 use crate::segment::{View, past, rebuild, short};
-use crate::staged::Id;
+use crate::staged::{Id, Staged};
 
 /// docs/spec/storage/lsm.yaml, Slabs
 const BLOCK: usize = 4 * 1024;
@@ -364,14 +364,14 @@ impl Sorted {
     }
 
     /// docs/spec/storage/lsm.yaml, Slabs
-    pub(crate) fn get(&self, key: &[u8]) -> Result<Option<Kept<'_>>, Error> {
+    pub(crate) fn get(&self, key: &[u8]) -> Result<Option<Staged<'_>>, Error> {
         let Some((_, view, run)) = self.below(key).checked_sub(1).and_then(|at| self.run(at))
         else {
             return Ok(None);
         };
         let mut found = None;
         view.walk(key, run, &mut |value| {
-            found = Some(Kept::new(value));
+            found = Some(Staged::new(value));
         })?;
         Ok(found)
     }
@@ -481,7 +481,7 @@ struct Walk {
 impl Walk {
     /// docs/spec/storage/lsm.yaml, Slabs
     #[inline]
-    fn read<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<(Kept<'a>, usize)>, Error> {
+    fn read<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<(Staged<'a>, usize)>, Error> {
         let mut view = sorted.view(self.block);
         while self.at >= view.end() {
             if self.block + 1 >= sorted.blocks.len() {
@@ -493,7 +493,7 @@ impl Walk {
         }
         let (entry, next) = view.entry(self.at)?;
         rebuild(&mut self.key, &entry)?;
-        Ok(Some((Kept::of(view, entry.value)?, next)))
+        Ok(Some((resolved(view, entry.value)?, next)))
     }
 }
 
@@ -505,34 +505,11 @@ fn overrun() -> Error {
 }
 
 /// docs/spec/storage/lsm.yaml, Slabs
-#[derive(Clone, Copy)]
-pub(crate) enum Kept<'a> {
-    Value(&'a [u8]),
-    Deleted,
-}
-
-impl<'a> Kept<'a> {
-    const fn new(value: Option<&'a [u8]>) -> Self {
-        match value {
-            Some(value) => Self::Value(value),
-            None => Self::Deleted,
-        }
-    }
-
-    fn of(view: View<'a>, value: Option<Range<usize>>) -> Result<Self, Error> {
-        let value = value
-            .map(|value| view.entries().get(value).ok_or_else(overrun))
-            .transpose()?;
-        Ok(Self::new(value))
-    }
-
-    /// docs/spec/storage/lsm.yaml, Slabs
-    pub(crate) const fn value(self) -> Option<&'a [u8]> {
-        match self {
-            Self::Value(value) => Some(value),
-            Self::Deleted => None,
-        }
-    }
+fn resolved(view: View<'_>, value: Option<Range<usize>>) -> Result<Staged<'_>, Error> {
+    let value = value
+        .map(|value| view.entries().get(value).ok_or_else(overrun))
+        .transpose()?;
+    Ok(Staged::new(value))
 }
 
 /// docs/spec/storage/lsm.yaml, Slabs
@@ -589,7 +566,7 @@ impl<'a> Entries<'a> {
     }
 
     /// docs/spec/storage/lsm.yaml, Slabs
-    pub(crate) fn next_into(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
+    pub(crate) fn next_into(&mut self, out: &mut Vec<u8>) -> Result<Option<Staged<'a>>, Error> {
         match self.pass {
             Pass::Forth => self.forth(out),
             Pass::Back(runs) => self.back(runs, out),
@@ -597,7 +574,7 @@ impl<'a> Entries<'a> {
         }
     }
 
-    fn forth(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
+    fn forth(&mut self, out: &mut Vec<u8>) -> Result<Option<Staged<'a>>, Error> {
         while let Some((kept, next)) = self.walk.read(self.sorted)? {
             self.walk.at = next;
             if past(&self.walk.key, self.to) {
@@ -612,7 +589,7 @@ impl<'a> Entries<'a> {
         Ok(None)
     }
 
-    fn back(&mut self, mut runs: usize, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
+    fn back(&mut self, mut runs: usize, out: &mut Vec<u8>) -> Result<Option<Staged<'a>>, Error> {
         while self.run.is_empty()
             && let Some(number) = runs.checked_sub(1)
         {
@@ -626,7 +603,7 @@ impl<'a> Entries<'a> {
         out.extend_from_slice(self.keys.get(start..end).ok_or_else(overrun)?);
         self.keys.truncate(start);
         let value = held.value.map(|(start, end)| start as usize..end as usize);
-        Kept::of(self.sorted.view(self.walk.block), value).map(Some)
+        resolved(self.sorted.view(self.walk.block), value).map(Some)
     }
 
     /// docs/spec/storage/lsm.yaml, Slabs

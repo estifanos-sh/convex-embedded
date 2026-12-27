@@ -16,7 +16,7 @@ use crate::notes::Notes;
 use crate::probe::Probe;
 use crate::ranged::Ranged;
 use crate::segment::{Lane, Near, Reach, Segment};
-use crate::sorted::{Draft, Kept, Sorted};
+use crate::sorted::{Draft, Sorted};
 use crate::staged::{Layer, Staged};
 
 /// docs/spec/storage/segments.md, Sorted
@@ -309,7 +309,7 @@ impl Mem {
     }
 
     /// docs/spec/storage/lsm.yaml, Point
-    fn find(&self, key: &[u8], stamp: u64) -> Result<Option<Kept<'_>>, Error> {
+    fn find(&self, key: &[u8], stamp: u64) -> Result<Option<Staged<'_>>, Error> {
         for memtable in self.memtables() {
             if let Some(spot) = memtable.get(key, stamp) {
                 let (at, write) = memtable.stamp(spot);
@@ -323,13 +323,11 @@ impl Mem {
                 return Ok(Some(self.standing(key, sorted.stamp, held.value())));
             }
         }
-        Ok(self.ranges.covers(key).then_some(Kept::Deleted))
+        Ok(self.ranges.covers(key).then_some(Staged::Deleted))
     }
 
-    fn standing<'a>(&self, key: &[u8], at: u64, value: Option<&'a [u8]>) -> Kept<'a> {
-        value
-            .filter(|_| !self.ranges.hides(key, at))
-            .map_or(Kept::Deleted, Kept::Value)
+    fn standing<'a>(&self, key: &[u8], at: u64, value: Option<&'a [u8]>) -> Staged<'a> {
+        Staged::new(value.filter(|_| !self.ranges.hides(key, at)))
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
@@ -523,10 +521,7 @@ impl Version {
         let last = keys.last().copied().unwrap_or_default();
         let mut seeks = 0;
         for (at, &key) in keys.iter().enumerate() {
-            let staged = overlay
-                .get(key)
-                .or_else(|| overlay.ranges.covers(key).then_some(Staged::Deleted));
-            match staged {
+            match overlay.get(key) {
                 Some(Staged::Value(value)) => visit(at, value),
                 Some(Staged::Deleted) => {}
                 None => {

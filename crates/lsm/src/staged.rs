@@ -250,12 +250,6 @@ impl Steps<'_> {
 /// docs/spec/storage/segments.md, Staged
 type Span = (usize, usize);
 
-enum Write<'a> {
-    Value(&'a [u8]),
-    Appended(usize),
-    Deleted,
-}
-
 struct Node {
     key: Span,
     value: Option<Span>,
@@ -286,21 +280,6 @@ impl Points {
         let start = self.bytes.len();
         self.bytes.extend_from_slice(bytes);
         (start, self.bytes.len())
-    }
-
-    /// docs/spec/storage/segments.md, Staged
-    fn overwrite(&mut self, held: Option<Span>, value: &[u8]) -> Span {
-        match held {
-            Some((start, end)) if end == self.bytes.len() => {
-                self.bytes.truncate(start);
-                self.append(value)
-            }
-            Some((start, end)) if value.len() <= end - start => {
-                self.bytes[start..start + value.len()].copy_from_slice(value);
-                (start, start + value.len())
-            }
-            _ => self.append(value),
-        }
     }
 
     /// docs/spec/storage/segments.md, Staged
@@ -364,6 +343,22 @@ pub enum Staged<'a> {
     Deleted,
 }
 
+impl<'a> Staged<'a> {
+    pub(crate) const fn new(value: Option<&'a [u8]>) -> Self {
+        match value {
+            Some(value) => Self::Value(value),
+            None => Self::Deleted,
+        }
+    }
+
+    pub(crate) const fn value(&self) -> Option<&'a [u8]> {
+        match *self {
+            Self::Value(value) => Some(value),
+            Self::Deleted => None,
+        }
+    }
+}
+
 /// docs/spec/storage/durability.md, Savepoint
 enum Undo {
     /// docs/spec/storage/durability.md, Savepoint
@@ -380,32 +375,31 @@ impl Layer {
     pub(crate) fn write(&mut self, key: &[u8], value: &[u8]) {
         // docs/spec/storage/segments.md, Staged
         self.tree.arena.bytes.reserve(value.len() + key.len());
-        self.stage(key, &Write::Value(value));
+        let start = self.tree.arena.bytes.len();
+        self.tree.arena.bytes.extend_from_slice(value);
+        self.stage(key, Some(start));
     }
 
     /// docs/spec/storage/segments.md, Staged
     pub(crate) fn write_with(&mut self, key: &[u8], encode: &mut dyn FnMut(&mut Vec<u8>)) -> &[u8] {
         let start = self.tree.arena.bytes.len();
         encode(&mut self.tree.arena.bytes);
-        let value = self.stage(key, &Write::Appended(start));
+        let value = self.stage(key, Some(start));
         value.map_or_default(|value| self.tree.arena.span(value))
     }
 
     pub(crate) fn delete(&mut self, key: &[u8]) {
-        self.stage(key, &Write::Deleted);
+        self.stage(key, None);
     }
 
-    fn stage(&mut self, key: &[u8], write: &Write<'_>) -> Option<Span> {
+    /// docs/spec/storage/segments.md, Staged
+    fn stage(&mut self, key: &[u8], appended: Option<usize>) -> Option<Span> {
         let found = self.tree.find(key);
         let held = match found {
             Ok(id) if !self.noting => self.tree.arena.nodes[slot(id)].value,
             _ => None,
         };
-        let value = match *write {
-            Write::Value(value) => Some(self.tree.arena.overwrite(held, value)),
-            Write::Appended(start) => Some(self.tree.arena.settle(held, start)),
-            Write::Deleted => None,
-        };
+        let value = appended.map(|start| self.tree.arena.settle(held, start));
         match found {
             Ok(id) => self.put(id, value),
             Err(place) => self.link(key, value, place),
@@ -463,13 +457,10 @@ impl Layer {
 
     /// docs/spec/storage/segments.md, Staged
     pub(crate) fn get(&self, key: &[u8]) -> Option<Staged<'_>> {
-        let id = self.tree.find(key).ok()?;
-        Some(
-            self.tree
-                .arena
-                .value(id)
-                .map_or(Staged::Deleted, Staged::Value),
-        )
+        match self.tree.find(key) {
+            Ok(id) => Some(Staged::new(self.tree.arena.value(id))),
+            Err(_) => self.ranges.covers(key).then_some(Staged::Deleted),
+        }
     }
 
     /// docs/spec/storage/durability.md, Savepoint

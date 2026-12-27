@@ -728,10 +728,7 @@ impl Transaction {
     /// docs/spec/storage/segments.md, Staged
     #[must_use]
     pub fn overlaid(&self, key: &[u8]) -> Option<Staged<'_>> {
-        match self.overlay.get(key) {
-            None if self.overlay.ranges.covers(key) => Some(Staged::Deleted),
-            staged => staged,
-        }
+        self.overlay.get(key)
     }
 
     /// docs/spec/search/vector.yaml, Resident
