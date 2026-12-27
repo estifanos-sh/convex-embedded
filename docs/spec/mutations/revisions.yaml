@@ -419,8 +419,8 @@ Called:
     greatest `revId`, the one a notice names where their place is one (Refused), so removing that
     revision removes them, the other rows' refusals staying. A refused push that keeps no row,
     replayed or not, keeps a revision of the call, for its caller was told it returned. Arguments,
-    or a failure's `data`, nesting deeper than the revision's document can hold them are held as
-    null, and as the code alone.
+    or a failure too deep for a page of cards (Refused) to hand back are held as null, and as the
+    code alone.
   from:
     [
       principles.NoLoss,

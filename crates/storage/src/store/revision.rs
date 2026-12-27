@@ -91,6 +91,12 @@ fn delivered(args: value::Value) -> value::Value {
     value::Value::Object(object)
 }
 
+/// docs/spec/mutations/revisions.yaml, Called
+fn fits(held: &value::Value, levels: usize) -> bool {
+    let nested = (0..levels).fold(held.clone(), |held, _| value::Value::Array(vec![held]));
+    value::Value::decode(&nested.encode()).is_ok()
+}
+
 fn hashed(rev_id: &str) -> String {
     let hash = value::Domain::REVISION_ROW.hash(rev_id.as_bytes());
     let mut bits = [0; 16];
@@ -388,7 +394,12 @@ impl Txn<'_> {
                 row.insert(
                     CALLED.to_owned(),
                     value::Value::Object(value::Object::from([
-                        ("args", delivered(args)),
+                        (
+                            "args",
+                            Some(delivered(args))
+                                .filter(|args| fits(args, 6))
+                                .unwrap_or(value::Value::Null),
+                        ),
                         ("path", value::Value::String(path)),
                     ])),
                 );
@@ -455,14 +466,10 @@ impl Txn<'_> {
         row.insert("createdAt".to_owned(), value::Value::Float64(created));
         row.insert("code".to_owned(), text(code));
         // docs/spec/mutations/revisions.yaml, Called
-        let fits = |held: &value::Value| {
-            let nested = value::Value::Array(vec![value::Value::Array(vec![held.clone()])]);
-            value::Value::decode(&nested.encode()).is_ok()
-        };
         let args = Some(delivered(args))
-            .filter(fits)
+            .filter(|args| fits(args, 6))
             .unwrap_or(value::Value::Null);
-        let failure = if fits(failure) {
+        let failure = if fits(failure, 6) {
             failure.clone()
         } else {
             value::Value::Object(value::Object::from([("message", text(code))]))

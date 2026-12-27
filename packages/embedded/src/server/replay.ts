@@ -21,9 +21,10 @@ import { Denial } from "../lib/denial";
 import { Hex } from "../lib/digest";
 import { hostedError, inadmissible, replicaRefused, unmade, unwound } from "../lib/error";
 import { Limit, type Usage } from "../lib/limit";
+import { DocumentSize } from "../lib/size";
 import { record as recordOf } from "../lib/record";
 import { Rows } from "../lib/rows";
-import type { Stated, Write as Sent, WriteRecord, Wrote } from "../lib/write";
+import type { Refusal, Stated, Write as Sent, WriteRecord, Wrote } from "../lib/write";
 import { Embedded } from "../schema/embedded";
 import { emptyValue } from "../sequence/schema";
 import { ensureKind } from "../component/chunked/kind";
@@ -355,7 +356,17 @@ export class Replay {
     /** docs/spec/mutations/admission.yaml, Session, Partitioned */
     if (await unbound()) throw unwound({ kind: "unbound" });
     const { requestId } = await this.ctx.meta.getRequestMetadata();
-    const { code, refusal, ...told } = Denial.decode(error, requestId);
+    const denied = Denial.decode(error, requestId);
+    /** docs/spec/mutations/settlement.yaml, Oversized */
+    const crossed =
+      denied.data === undefined
+        ? undefined
+        : (Limit.held(denied.data, 1, new DocumentSize()) ??
+          Value.nested(Value.measure({ data: denied.data }).nesting));
+    const { code, refusal, ...told }: Refusal =
+      crossed === undefined
+        ? denied
+        : { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", reason: crossed };
     throw unwound({
       kind: "refused",
       /** {@link Carried} */
