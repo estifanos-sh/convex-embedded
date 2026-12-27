@@ -2736,11 +2736,6 @@ pub fn decode_upload(
     })
 }
 
-pub fn encode_upload_reply(value: &remote::upload::RemoteUploadReply, out: &mut Writer) {
-    out.u32(value.status);
-    out.str(&value.body);
-}
-
 pub fn decode_upload_reply(
     input: &mut Reader<'_>,
 ) -> Result<remote::upload::RemoteUploadReply, Refusal> {
@@ -3117,16 +3112,6 @@ pub struct FetchReply {
 }
 
 impl FetchReply {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u32(self.status);
-        out.str(&self.status_text);
-        out.list(&self.headers, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.bytes(&self.body);
-        out.str(&self.url);
-    }
-
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             status: input.u32()?,
@@ -3134,6 +3119,97 @@ impl FetchReply {
             headers: input.list(&mut |input| Header::decode(input))?,
             body: input.bytes()?,
             url: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FetchResult {
+    Replied { reply: FetchReply },
+    Failed { failure: HostFailure },
+}
+
+impl FetchResult {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(2)? {
+            0 => Self::decode_replied(input)?,
+            _ => Self::decode_failed(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_replied(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Replied {
+            reply: FetchReply::decode(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_failed(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Failed {
+            failure: HostFailure::decode(input)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UploadResult {
+    Replied {
+        reply: remote::upload::RemoteUploadReply,
+    },
+    Failed {
+        failure: HostFailure,
+    },
+}
+
+impl UploadResult {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(2)? {
+            0 => Self::decode_replied(input)?,
+            _ => Self::decode_failed(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_replied(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Replied {
+            reply: decode_upload_reply(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_failed(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Failed {
+            failure: HostFailure::decode(input)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DownloadResult {
+    Replied { status: u32 },
+    Failed { failure: HostFailure },
+}
+
+impl DownloadResult {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(2)? {
+            0 => Self::decode_replied(input)?,
+            _ => Self::decode_failed(input)?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_replied(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Replied {
+            status: input.u32()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_failed(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Failed {
+            failure: HostFailure::decode(input)?,
         })
     }
 }
@@ -3198,8 +3274,7 @@ pub enum CoreInput<'a> {
     },
     Fetched {
         op: u32,
-        reply: Option<FetchReply>,
-        failure: Option<HostFailure>,
+        result: FetchResult,
     },
     Arrive {
         call: u32,
@@ -3287,13 +3362,11 @@ pub enum CoreInput<'a> {
     },
     Uploaded {
         op: u32,
-        reply: Option<remote::upload::RemoteUploadReply>,
-        failure: Option<HostFailure>,
+        result: UploadResult,
     },
     Downloaded {
         op: u32,
-        status: Option<u32>,
-        failure: Option<HostFailure>,
+        result: DownloadResult,
     },
     Network {
         online: bool,
@@ -3534,8 +3607,7 @@ impl<'a> CoreInput<'a> {
     fn decode_fetched(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self::Fetched {
             op: input.u32()?,
-            reply: input.option(&mut |input| FetchReply::decode(input))?,
-            failure: input.option(&mut |input| HostFailure::decode(input))?,
+            result: FetchResult::decode(input)?,
         })
     }
 
@@ -3701,8 +3773,7 @@ impl<'a> CoreInput<'a> {
     fn decode_uploaded(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self::Uploaded {
             op: input.u32()?,
-            reply: input.option(&mut |input| decode_upload_reply(input))?,
-            failure: input.option(&mut |input| HostFailure::decode(input))?,
+            result: UploadResult::decode(input)?,
         })
     }
 
@@ -3710,8 +3781,7 @@ impl<'a> CoreInput<'a> {
     fn decode_downloaded(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self::Downloaded {
             op: input.u32()?,
-            status: input.option(&mut |input| input.u32())?,
-            failure: input.option(&mut |input| HostFailure::decode(input))?,
+            result: DownloadResult::decode(input)?,
         })
     }
 
@@ -3898,7 +3968,7 @@ impl<'a> CoreInput<'a> {
                 key,
                 cache,
             },
-            Self::Fetched { op, reply, failure } => CoreInput::Fetched { op, reply, failure },
+            Self::Fetched { op, result } => CoreInput::Fetched { op, result },
             Self::Arrive { call, hosted } => CoreInput::Arrive { call, hosted },
             Self::Attach {
                 call,
@@ -3973,16 +4043,8 @@ impl<'a> CoreInput<'a> {
                 code,
             },
             Self::Token { op, token, failure } => CoreInput::Token { op, token, failure },
-            Self::Uploaded { op, reply, failure } => CoreInput::Uploaded { op, reply, failure },
-            Self::Downloaded {
-                op,
-                status,
-                failure,
-            } => CoreInput::Downloaded {
-                op,
-                status,
-                failure,
-            },
+            Self::Uploaded { op, result } => CoreInput::Uploaded { op, result },
+            Self::Downloaded { op, result } => CoreInput::Downloaded { op, result },
             Self::Network { online } => CoreInput::Network { online },
             Self::Found { key, addresses } => CoreInput::Found { key, addresses },
             Self::Browsed => CoreInput::Browsed,

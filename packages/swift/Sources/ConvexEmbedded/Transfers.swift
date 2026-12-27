@@ -11,7 +11,7 @@ final class Transfers {
 
   func upload(op: UInt32, upload: Wire.Upload) {
     guard let url = URL(string: upload.uploadUrl), let core = owner.core else {
-      return owner.give(.uploaded(op: op, failure: Self.failed("The upload URL is invalid.")))
+      return owner.give(.uploaded(op: op, result: .failed(failure: Self.failed("The upload URL is invalid."))))
     }
     var request = URLRequest(url: url)
     request.timeoutInterval = unbounded
@@ -26,9 +26,11 @@ final class Transfers {
           owner.give(
             .uploaded(
               op: op,
-              reply: Wire.UploadReply(status: UInt32(clamping: status), body: String(decoding: body, as: UTF8.self))))
+              result: .replied(
+                reply: Wire.UploadReply(
+                  status: UInt32(clamping: status), body: String(decoding: body, as: UTF8.self)))))
         case .failure(let error):
-          owner.give(.uploaded(op: op, failure: Self.failed(error.localizedDescription)))
+          owner.give(.uploaded(op: op, result: .failed(failure: Self.failed(error.localizedDescription))))
         }
       }
     }
@@ -37,7 +39,7 @@ final class Transfers {
 
   func download(op: UInt32, url: String, chunk: UInt32) {
     guard let target = URL(string: url), let core = owner.core else {
-      return owner.give(.downloaded(op: op, failure: Self.failed("The download URL is invalid.")))
+      return owner.give(.downloaded(op: op, result: .failed(failure: Self.failed("The download URL is invalid."))))
     }
     var request = URLRequest(url: target)
     request.timeoutInterval = unbounded
@@ -47,9 +49,9 @@ final class Transfers {
         self?.downloads[op] = nil
         switch result {
         case .success(let (status, _)):
-          owner.give(.downloaded(op: op, status: UInt32(clamping: status)))
+          owner.give(.downloaded(op: op, result: .replied(status: UInt32(clamping: status))))
         case .failure(let error):
-          owner.give(.downloaded(op: op, failure: Self.failed(error.localizedDescription)))
+          owner.give(.downloaded(op: op, result: .failed(failure: Self.failed(error.localizedDescription))))
         }
       }
     }
@@ -70,7 +72,7 @@ final class Transfers {
   /// docs/spec/runtime/calls.yaml, Fetch; docs/spec/runtime/swift.yaml, Transferred
   func fetch(op: UInt32, request: Wire.FetchRequest) {
     guard let target = URL(string: request.url) else {
-      return owner.give(.fetched(op: op, failure: Self.failed("The fetch URL is invalid.")))
+      return owner.give(.fetched(op: op, result: .failed(failure: Self.failed("The fetch URL is invalid."))))
     }
     var built = URLRequest(url: target)
     built.timeoutInterval = unbounded
@@ -85,14 +87,17 @@ final class Transfers {
         }
         input = .fetched(
           op: op,
-          reply: Wire.FetchReply(
-            status: UInt32(clamping: response.statusCode),
-            statusText: HTTPURLResponse.localizedString(forStatusCode: response.statusCode),
-            headers: headers, body: [UInt8](data ?? Data()),
-            url: response.url?.absoluteString ?? request.url))
+          result: .replied(
+            reply: Wire.FetchReply(
+              status: UInt32(clamping: response.statusCode),
+              statusText: HTTPURLResponse.localizedString(forStatusCode: response.statusCode),
+              headers: headers, body: [UInt8](data ?? Data()),
+              url: response.url?.absoluteString ?? request.url)))
       } else {
         input = .fetched(
-          op: op, failure: Self.failed(error?.localizedDescription ?? "The fetch answered no response."))
+          op: op,
+          result: .failed(
+            failure: Self.failed(error?.localizedDescription ?? "The fetch answered no response.")))
       }
       owner.run { owner.give(input) }
     }.resume()

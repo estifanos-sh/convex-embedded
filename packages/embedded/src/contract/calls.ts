@@ -537,6 +537,19 @@ export const BINDING_DECLARATION = {
     FetchReply: {
       fields: { status: "u32", statusText: "str", headers: "Header[]", body: "bytes", url: "str" },
     },
+    // docs/spec/runtime/calls.yaml, Inputs
+    FetchResult: {
+      tag: "kind",
+      variants: { replied: { reply: "FetchReply" }, failed: { failure: "HostFailure" } },
+    },
+    UploadResult: {
+      tag: "kind",
+      variants: { replied: { reply: "UploadReply" }, failed: { failure: "HostFailure" } },
+    },
+    DownloadResult: {
+      tag: "kind",
+      variants: { replied: { status: "u32" }, failed: { failure: "HostFailure" } },
+    },
     CoreInput: {
       tag: "kind",
       variants: {
@@ -569,7 +582,7 @@ export const BINDING_DECLARATION = {
           cache: "str?",
         },
         // docs/spec/runtime/calls.yaml, Fetch
-        fetched: { op: "u32", reply: "FetchReply?", failure: "HostFailure?" },
+        fetched: { op: "u32", result: "FetchResult" },
         // docs/spec/runtime/calls.yaml, Providers
         arrive: { call: "u32", hosted: "bool" },
         // docs/spec/runtime/tabs.yaml, Superseded
@@ -607,8 +620,8 @@ export const BINDING_DECLARATION = {
         // docs/spec/runtime/calls.yaml, Socket
         closed: { socket: "u32", reason: "str", code: "u32?" },
         token: { op: "u32", token: "str?", failure: "HostFailure?" },
-        uploaded: { op: "u32", reply: "UploadReply?", failure: "HostFailure?" },
-        downloaded: { op: "u32", status: "u32?", failure: "HostFailure?" },
+        uploaded: { op: "u32", result: "UploadResult" },
+        downloaded: { op: "u32", result: "DownloadResult" },
         network: { online: "bool" },
         // docs/spec/runtime/calls.yaml, Book
         found: { key: "bytes", addresses: "bytes" },

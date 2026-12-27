@@ -520,6 +520,15 @@ export interface FetchReply {
   body: Uint8Array;
   url: string;
 }
+export type FetchResult =
+  | { kind: "replied"; reply: FetchReply }
+  | { kind: "failed"; failure: HostFailure };
+export type UploadResult =
+  | { kind: "replied"; reply: UploadReply }
+  | { kind: "failed"; failure: HostFailure };
+export type DownloadResult =
+  | { kind: "replied"; status: number }
+  | { kind: "failed"; failure: HostFailure };
 export type CoreInput =
   | { kind: "start"; call: number; options: RemoteOptions }
   | { kind: "stop"; call: number }
@@ -543,7 +552,7 @@ export type CoreInput =
       key?: string;
       cache?: string;
     }
-  | { kind: "fetched"; op: number; reply?: FetchReply; failure?: HostFailure }
+  | { kind: "fetched"; op: number; result: FetchResult }
   | { kind: "arrive"; call: number; hosted: boolean }
   | {
       kind: "attach";
@@ -575,8 +584,8 @@ export type CoreInput =
   | { kind: "frame"; socket: number; text: string }
   | { kind: "closed"; socket: number; reason: string; code?: number }
   | { kind: "token"; op: number; token?: string; failure?: HostFailure }
-  | { kind: "uploaded"; op: number; reply?: UploadReply; failure?: HostFailure }
-  | { kind: "downloaded"; op: number; status?: number; failure?: HostFailure }
+  | { kind: "uploaded"; op: number; result: UploadResult }
+  | { kind: "downloaded"; op: number; result: DownloadResult }
   | { kind: "network"; online: boolean }
   | { kind: "found"; key: Uint8Array; addresses: Uint8Array }
   | { kind: "browsed" }
@@ -1898,6 +1907,42 @@ function writeFetchReply(out: Writer, value: FetchReply): void {
   out.bytes(value.body);
   out.str(value.url);
 }
+function writeFetchResult(out: Writer, value: FetchResult): void {
+  switch (value.kind) {
+    case "replied":
+      out.u32(0);
+      writeFetchReply(out, value.reply);
+      return;
+    case "failed":
+      out.u32(1);
+      writeHostFailure(out, value.failure);
+      return;
+  }
+}
+function writeUploadResult(out: Writer, value: UploadResult): void {
+  switch (value.kind) {
+    case "replied":
+      out.u32(0);
+      writeUploadReply(out, value.reply);
+      return;
+    case "failed":
+      out.u32(1);
+      writeHostFailure(out, value.failure);
+      return;
+  }
+}
+function writeDownloadResult(out: Writer, value: DownloadResult): void {
+  switch (value.kind) {
+    case "replied":
+      out.u32(0);
+      out.u32(value.status);
+      return;
+    case "failed":
+      out.u32(1);
+      writeHostFailure(out, value.failure);
+      return;
+  }
+}
 function writeCoreInput(out: Writer, value: CoreInput): void {
   switch (value.kind) {
     case "start":
@@ -1992,16 +2037,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
     case "fetched":
       out.u32(14);
       out.u32(value.op);
-      if (value.reply === undefined || value.reply === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeFetchReply(out, value.reply);
-      }
-      if (value.failure === undefined || value.failure === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeHostFailure(out, value.failure);
-      }
+      writeFetchResult(out, value.result);
       return;
     case "arrive":
       out.u32(15);
@@ -2142,30 +2178,12 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
     case "uploaded":
       out.u32(34);
       out.u32(value.op);
-      if (value.reply === undefined || value.reply === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeUploadReply(out, value.reply);
-      }
-      if (value.failure === undefined || value.failure === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeHostFailure(out, value.failure);
-      }
+      writeUploadResult(out, value.result);
       return;
     case "downloaded":
       out.u32(35);
       out.u32(value.op);
-      if (value.status === undefined || value.status === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.u32(value.status);
-      }
-      if (value.failure === undefined || value.failure === null) out.byte(0);
-      else {
-        out.byte(1);
-        writeHostFailure(out, value.failure);
-      }
+      writeDownloadResult(out, value.result);
       return;
     case "network":
       out.u32(36);

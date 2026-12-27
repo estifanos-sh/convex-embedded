@@ -536,36 +536,39 @@ export class Performer {
 
   private async fetch(op: number, request: FetchRequest): Promise<void> {
     try {
-      this.give({ kind: "fetched", op, reply: await this.host.fetch(request) });
+      const reply = await this.host.fetch(request);
+      this.give({ kind: "fetched", op, result: { kind: "replied", reply } });
     } catch (error) {
       this.give({
         kind: "fetched",
         op,
-        failure: { kind: "network", message: errorMessage(error) },
+        result: { kind: "failed", failure: { kind: "network", message: errorMessage(error) } },
       });
     }
   }
 
   private async upload(op: number, upload: Upload): Promise<void> {
     try {
-      this.give({ kind: "uploaded", op, reply: await this.host.upload(op, upload) });
+      const reply = await this.host.upload(op, upload);
+      this.give({ kind: "uploaded", op, result: { kind: "replied", reply } });
     } catch (error) {
       this.give({
         kind: "uploaded",
         op,
-        failure: { kind: "network", message: errorMessage(error) },
+        result: { kind: "failed", failure: { kind: "network", message: errorMessage(error) } },
       });
     }
   }
 
   private async download(op: number, url: string, chunk: number): Promise<void> {
     try {
-      this.give({ kind: "downloaded", op, status: await this.host.download(op, url, chunk) });
+      const status = await this.host.download(op, url, chunk);
+      this.give({ kind: "downloaded", op, result: { kind: "replied", status } });
     } catch (error) {
       this.give({
         kind: "downloaded",
         op,
-        failure: { kind: "network", message: errorMessage(error) },
+        result: { kind: "failed", failure: { kind: "network", message: errorMessage(error) } },
       });
     }
   }

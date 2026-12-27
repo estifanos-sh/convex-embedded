@@ -278,12 +278,10 @@ impl Open {
             self.peers.network(online);
         }
         match input {
-            CoreInput::Uploaded { op, reply, failure }
-                if matches!(self.client, ClientState::Idle(_)) =>
-            {
+            CoreInput::Uploaded { op, result } if matches!(self.client, ClientState::Idle(_)) => {
                 self.client
                     .operations_mut()
-                    .answer(op, &crate::client::uploaded(reply, failure));
+                    .answer(op, &crate::client::uploaded(result));
             }
             CoreInput::Network { online } if matches!(self.client, ClientState::Idle(_)) => {
                 self.client.operations_mut().network(online);

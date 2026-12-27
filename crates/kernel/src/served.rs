@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use binding::{CoreEffect, Failure, PackFile};
+use binding::{CoreEffect, DownloadResult, Failure, PackFile};
 use remote::Lent;
 
 use crate::failed;
@@ -99,13 +99,7 @@ impl Open {
 
     /// docs/spec/runtime/kernel.yaml, Installed
     #[inline(never)]
-    pub(crate) fn pack_fetched(
-        &mut self,
-        turn: &mut Turn<'_>,
-        op: u32,
-        status: Option<u32>,
-        failure: Option<&binding::HostFailure>,
-    ) {
+    pub(crate) fn pack_fetched(&mut self, turn: &mut Turn<'_>, op: u32, result: &DownloadResult) {
         self.client.operations_mut().release(op);
         let Some(served) = self.install.served_mut() else {
             return;
@@ -113,15 +107,17 @@ impl Open {
         let Some(current) = served.current.take() else {
             return;
         };
-        let sealed = match (current.refused, status, failure, current.manifest) {
+        let sealed = match (current.refused, result, current.manifest) {
             (Some(error), ..) => Err(error),
-            (None, Some(200), None, None) => served.install.seal(current.part),
-            (None, Some(200), None, Some(bytes)) => {
+            (None, DownloadResult::Replied { status: 200 }, None) => {
+                served.install.seal(current.part)
+            }
+            (None, DownloadResult::Replied { status: 200 }, Some(bytes)) => {
                 verified(&bytes, served.root.key.as_ref()).map(|()| {
                     served.manifest = Some(current.part);
                 })
             }
-            (None, _, failure, _) => Err(unfetched(&current.file.url, status, failure)),
+            (None, result, _) => Err(unfetched(&current.file.url, result)),
         };
         match sealed {
             Ok(()) => self.pack_next(turn),
@@ -253,15 +249,11 @@ fn verified(bytes: &[u8], key: Option<&pack::Key>) -> Result<(), pack::Error> {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn unfetched(
-    url: &str,
-    status: Option<u32>,
-    failure: Option<&binding::HostFailure>,
-) -> pack::Error {
-    let answer = failure.map_or_else(
-        || status.unwrap_or_default().to_string(),
-        |failure| failure.message.clone(),
-    );
+fn unfetched(url: &str, result: &DownloadResult) -> pack::Error {
+    let answer = match result {
+        DownloadResult::Replied { status } => status.to_string(),
+        DownloadResult::Failed { failure } => failure.message.clone(),
+    };
     pack::Error::Unwritten(format!("{url} answered {answer}"))
 }
 

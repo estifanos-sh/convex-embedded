@@ -385,6 +385,21 @@ internal data class FetchRequest(val url: String, val method: String, val header
 
 internal data class FetchReply(val status: Long, val statusText: String, val headers: List<sh.estifanos.convex.embedded.wire.Header>, val body: ByteArray, val url: String)
 
+internal sealed interface FetchResult {
+  data class Replied(val reply: sh.estifanos.convex.embedded.wire.FetchReply) : FetchResult
+  data class Failed(val failure: sh.estifanos.convex.embedded.wire.HostFailure) : FetchResult
+}
+
+internal sealed interface UploadResult {
+  data class Replied(val reply: sh.estifanos.convex.embedded.wire.UploadReply) : UploadResult
+  data class Failed(val failure: sh.estifanos.convex.embedded.wire.HostFailure) : UploadResult
+}
+
+internal sealed interface DownloadResult {
+  data class Replied(val status: Long) : DownloadResult
+  data class Failed(val failure: sh.estifanos.convex.embedded.wire.HostFailure) : DownloadResult
+}
+
 internal sealed interface CoreInput {
   data class Start(val call: Long, val options: sh.estifanos.convex.embedded.wire.RemoteOptions) : CoreInput
   data class Stop(val call: Long) : CoreInput
@@ -400,7 +415,7 @@ internal sealed interface CoreInput {
   data class Call(val call: Long, val request: sh.estifanos.convex.embedded.wire.CallRequest) : CoreInput
   data class Abandon(val call: Long) : CoreInput
   data class Install(val call: Long, val root: String, val files: List<sh.estifanos.convex.embedded.wire.PackFile>, val icu: String? = null, val key: String? = null, val cache: String? = null) : CoreInput
-  data class Fetched(val op: Long, val reply: sh.estifanos.convex.embedded.wire.FetchReply? = null, val failure: sh.estifanos.convex.embedded.wire.HostFailure? = null) : CoreInput
+  data class Fetched(val op: Long, val result: sh.estifanos.convex.embedded.wire.FetchResult) : CoreInput
   data class Arrive(val call: Long, val hosted: Boolean) : CoreInput
   data class Attach(val call: Long, val worker: String, val client: String, val generation: Long, val hosted: Boolean, val carried: List<sh.estifanos.convex.embedded.wire.Carried>, val carries: Boolean = false, val held: Boolean = false, val reset: Boolean = false, val landed: Long? = null) : CoreInput
   data class Ack(val client: String, val mutationIds: List<String>) : CoreInput
@@ -420,8 +435,8 @@ internal sealed interface CoreInput {
   data class Frame(val socket: Long, val text: String) : CoreInput
   data class Closed(val socket: Long, val reason: String, val code: Long? = null) : CoreInput
   data class Token(val op: Long, val token: String? = null, val failure: sh.estifanos.convex.embedded.wire.HostFailure? = null) : CoreInput
-  data class Uploaded(val op: Long, val reply: sh.estifanos.convex.embedded.wire.UploadReply? = null, val failure: sh.estifanos.convex.embedded.wire.HostFailure? = null) : CoreInput
-  data class Downloaded(val op: Long, val status: Long? = null, val failure: sh.estifanos.convex.embedded.wire.HostFailure? = null) : CoreInput
+  data class Uploaded(val op: Long, val result: sh.estifanos.convex.embedded.wire.UploadResult) : CoreInput
+  data class Downloaded(val op: Long, val result: sh.estifanos.convex.embedded.wire.DownloadResult) : CoreInput
   data class Network(val online: Boolean) : CoreInput
   data class Found(val key: ByteArray, val addresses: ByteArray) : CoreInput
   data object Browsed : CoreInput
@@ -2352,6 +2367,84 @@ internal fun readFetchReply(input: Reader): FetchReply {
   return FetchReply(status = f_status, statusText = f_statusText, headers = f_headers, body = f_body, url = f_url)
 }
 
+internal fun writeFetchResult(out: Writer, value: FetchResult) {
+  when (value) {
+    is FetchResult.Replied -> {
+      out.u32(0L)
+      writeFetchReply(out, value.reply)
+    }
+    is FetchResult.Failed -> {
+      out.u32(1L)
+      writeHostFailure(out, value.failure)
+    }
+  }
+}
+
+internal fun readFetchResult(input: Reader): FetchResult {
+  return when (input.tag(2)) {
+    0 -> {
+      val f_reply = readFetchReply(input)
+      FetchResult.Replied(reply = f_reply)
+    }
+    else -> {
+      val f_failure = readHostFailure(input)
+      FetchResult.Failed(failure = f_failure)
+    }
+  }
+}
+
+internal fun writeUploadResult(out: Writer, value: UploadResult) {
+  when (value) {
+    is UploadResult.Replied -> {
+      out.u32(0L)
+      writeUploadReply(out, value.reply)
+    }
+    is UploadResult.Failed -> {
+      out.u32(1L)
+      writeHostFailure(out, value.failure)
+    }
+  }
+}
+
+internal fun readUploadResult(input: Reader): UploadResult {
+  return when (input.tag(2)) {
+    0 -> {
+      val f_reply = readUploadReply(input)
+      UploadResult.Replied(reply = f_reply)
+    }
+    else -> {
+      val f_failure = readHostFailure(input)
+      UploadResult.Failed(failure = f_failure)
+    }
+  }
+}
+
+internal fun writeDownloadResult(out: Writer, value: DownloadResult) {
+  when (value) {
+    is DownloadResult.Replied -> {
+      out.u32(0L)
+      out.u32(value.status)
+    }
+    is DownloadResult.Failed -> {
+      out.u32(1L)
+      writeHostFailure(out, value.failure)
+    }
+  }
+}
+
+internal fun readDownloadResult(input: Reader): DownloadResult {
+  return when (input.tag(2)) {
+    0 -> {
+      val f_status = input.u32()
+      DownloadResult.Replied(status = f_status)
+    }
+    else -> {
+      val f_failure = readHostFailure(input)
+      DownloadResult.Failed(failure = f_failure)
+    }
+  }
+}
+
 internal fun writeCoreInput(out: Writer, value: CoreInput) {
   when (value) {
     is CoreInput.Start -> {
@@ -2427,8 +2520,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
     is CoreInput.Fetched -> {
       out.u32(14L)
       out.u32(value.op)
-      out.option(value.reply) { o0 -> writeFetchReply(out, o0) }
-      out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
+      writeFetchResult(out, value.result)
     }
     is CoreInput.Arrive -> {
       out.u32(15L)
@@ -2536,14 +2628,12 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
     is CoreInput.Uploaded -> {
       out.u32(34L)
       out.u32(value.op)
-      out.option(value.reply) { o0 -> writeUploadReply(out, o0) }
-      out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
+      writeUploadResult(out, value.result)
     }
     is CoreInput.Downloaded -> {
       out.u32(35L)
       out.u32(value.op)
-      out.option(value.status) { o0 -> out.u32(o0) }
-      out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
+      writeDownloadResult(out, value.result)
     }
     is CoreInput.Network -> {
       out.u32(36L)
@@ -2713,9 +2803,8 @@ internal fun readCoreInput(input: Reader): CoreInput {
     }
     14 -> {
       val f_op = input.u32()
-      val f_reply = input.option { readFetchReply(input) }
-      val f_failure = input.option { readHostFailure(input) }
-      CoreInput.Fetched(op = f_op, reply = f_reply, failure = f_failure)
+      val f_result = readFetchResult(input)
+      CoreInput.Fetched(op = f_op, result = f_result)
     }
     15 -> {
       val f_call = input.u32()
@@ -2822,15 +2911,13 @@ internal fun readCoreInput(input: Reader): CoreInput {
     }
     34 -> {
       val f_op = input.u32()
-      val f_reply = input.option { readUploadReply(input) }
-      val f_failure = input.option { readHostFailure(input) }
-      CoreInput.Uploaded(op = f_op, reply = f_reply, failure = f_failure)
+      val f_result = readUploadResult(input)
+      CoreInput.Uploaded(op = f_op, result = f_result)
     }
     35 -> {
       val f_op = input.u32()
-      val f_status = input.option { input.u32() }
-      val f_failure = input.option { readHostFailure(input) }
-      CoreInput.Downloaded(op = f_op, status = f_status, failure = f_failure)
+      val f_result = readDownloadResult(input)
+      CoreInput.Downloaded(op = f_op, result = f_result)
     }
     36 -> {
       val f_online = input.bool()

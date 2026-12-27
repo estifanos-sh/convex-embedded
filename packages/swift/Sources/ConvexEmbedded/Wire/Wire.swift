@@ -1118,6 +1118,21 @@ extension Wire {
     }
   }
 
+  enum FetchResult {
+    case replied(reply: FetchReply)
+    case failed(failure: HostFailure)
+  }
+
+  enum UploadResult {
+    case replied(reply: UploadReply)
+    case failed(failure: HostFailure)
+  }
+
+  enum DownloadResult {
+    case replied(status: UInt32)
+    case failed(failure: HostFailure)
+  }
+
   enum CoreInput {
     case start(call: UInt32, options: RemoteOptions)
     case stop(call: UInt32)
@@ -1133,7 +1148,7 @@ extension Wire {
     case call(call: UInt32, request: CallRequest)
     case abandon(call: UInt32)
     case install(call: UInt32, root: String, files: [PackFile], icu: String? = nil, key: String? = nil, cache: String? = nil)
-    case fetched(op: UInt32, reply: FetchReply? = nil, failure: HostFailure? = nil)
+    case fetched(op: UInt32, result: FetchResult)
     case arrive(call: UInt32, hosted: Bool)
     case attach(call: UInt32, worker: String, client: String, generation: Int64, hosted: Bool, carries: Bool = false, held: Bool = false, reset: Bool = false, landed: Int64? = nil, carried: [Carried])
     case ack(client: String, mutationIds: [String])
@@ -1153,8 +1168,8 @@ extension Wire {
     case frame(socket: UInt32, text: String)
     case closed(socket: UInt32, reason: String, code: UInt32? = nil)
     case token(op: UInt32, token: String? = nil, failure: HostFailure? = nil)
-    case uploaded(op: UInt32, reply: UploadReply? = nil, failure: HostFailure? = nil)
-    case downloaded(op: UInt32, status: UInt32? = nil, failure: HostFailure? = nil)
+    case uploaded(op: UInt32, result: UploadResult)
+    case downloaded(op: UInt32, result: DownloadResult)
     case network(online: Bool)
     case found(key: [UInt8], addresses: [UInt8])
     case browsed
@@ -3029,6 +3044,72 @@ extension Wire {
     return FetchReply(status: f_status, statusText: f_statusText, headers: f_headers, body: f_body, url: f_url)
   }
 
+  static func writeFetchResult(_ out: Writer, _ value: FetchResult) throws {
+    switch value {
+      case .replied(let f_reply):
+      out.u32(0)
+      try Wire.writeFetchReply(out, f_reply)
+      case .failed(let f_failure):
+      out.u32(1)
+      try Wire.writeHostFailure(out, f_failure)
+    }
+  }
+
+  static func readFetchResult(_ input: Reader) throws -> FetchResult {
+    switch try input.tag(2) {
+      case 0:
+      let f_reply = try Wire.readFetchReply(input)
+      return .replied(reply: f_reply)
+      default:
+      let f_failure = try Wire.readHostFailure(input)
+      return .failed(failure: f_failure)
+    }
+  }
+
+  static func writeUploadResult(_ out: Writer, _ value: UploadResult) throws {
+    switch value {
+      case .replied(let f_reply):
+      out.u32(0)
+      try Wire.writeUploadReply(out, f_reply)
+      case .failed(let f_failure):
+      out.u32(1)
+      try Wire.writeHostFailure(out, f_failure)
+    }
+  }
+
+  static func readUploadResult(_ input: Reader) throws -> UploadResult {
+    switch try input.tag(2) {
+      case 0:
+      let f_reply = try Wire.readUploadReply(input)
+      return .replied(reply: f_reply)
+      default:
+      let f_failure = try Wire.readHostFailure(input)
+      return .failed(failure: f_failure)
+    }
+  }
+
+  static func writeDownloadResult(_ out: Writer, _ value: DownloadResult) throws {
+    switch value {
+      case .replied(let f_status):
+      out.u32(0)
+      out.u32(f_status)
+      case .failed(let f_failure):
+      out.u32(1)
+      try Wire.writeHostFailure(out, f_failure)
+    }
+  }
+
+  static func readDownloadResult(_ input: Reader) throws -> DownloadResult {
+    switch try input.tag(2) {
+      case 0:
+      let f_status = try input.u32()
+      return .replied(status: f_status)
+      default:
+      let f_failure = try Wire.readHostFailure(input)
+      return .failed(failure: f_failure)
+    }
+  }
+
   static func writeCoreInput(_ out: Writer, _ value: CoreInput) throws {
     switch value {
       case .start(let f_call, let f_options):
@@ -3087,11 +3168,10 @@ extension Wire {
       try out.option(f_icu) { o0 in out.str(o0) }
       try out.option(f_key) { o0 in out.str(o0) }
       try out.option(f_cache) { o0 in out.str(o0) }
-      case .fetched(let f_op, let f_reply, let f_failure):
+      case .fetched(let f_op, let f_result):
       out.u32(14)
       out.u32(f_op)
-      try out.option(f_reply) { o0 in try Wire.writeFetchReply(out, o0) }
-      try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
+      try Wire.writeFetchResult(out, f_result)
       case .arrive(let f_call, let f_hosted):
       out.u32(15)
       out.u32(f_call)
@@ -3176,16 +3256,14 @@ extension Wire {
       out.u32(f_op)
       try out.option(f_token) { o0 in out.str(o0) }
       try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
-      case .uploaded(let f_op, let f_reply, let f_failure):
+      case .uploaded(let f_op, let f_result):
       out.u32(34)
       out.u32(f_op)
-      try out.option(f_reply) { o0 in try Wire.writeUploadReply(out, o0) }
-      try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
-      case .downloaded(let f_op, let f_status, let f_failure):
+      try Wire.writeUploadResult(out, f_result)
+      case .downloaded(let f_op, let f_result):
       out.u32(35)
       out.u32(f_op)
-      try out.option(f_status) { o0 in out.u32(o0) }
-      try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
+      try Wire.writeDownloadResult(out, f_result)
       case .network(let f_online):
       out.u32(36)
       out.bool(f_online)
@@ -3322,9 +3400,8 @@ extension Wire {
       return .install(call: f_call, root: f_root, files: f_files, icu: f_icu, key: f_key, cache: f_cache)
       case 14:
       let f_op = try input.u32()
-      let f_reply = try input.option { try Wire.readFetchReply(input) }
-      let f_failure = try input.option { try Wire.readHostFailure(input) }
-      return .fetched(op: f_op, reply: f_reply, failure: f_failure)
+      let f_result = try Wire.readFetchResult(input)
+      return .fetched(op: f_op, result: f_result)
       case 15:
       let f_call = try input.u32()
       let f_hosted = try input.bool()
@@ -3411,14 +3488,12 @@ extension Wire {
       return .token(op: f_op, token: f_token, failure: f_failure)
       case 34:
       let f_op = try input.u32()
-      let f_reply = try input.option { try Wire.readUploadReply(input) }
-      let f_failure = try input.option { try Wire.readHostFailure(input) }
-      return .uploaded(op: f_op, reply: f_reply, failure: f_failure)
+      let f_result = try Wire.readUploadResult(input)
+      return .uploaded(op: f_op, result: f_result)
       case 35:
       let f_op = try input.u32()
-      let f_status = try input.option { try input.u32() }
-      let f_failure = try input.option { try Wire.readHostFailure(input) }
-      return .downloaded(op: f_op, status: f_status, failure: f_failure)
+      let f_result = try Wire.readDownloadResult(input)
+      return .downloaded(op: f_op, result: f_result)
       case 36:
       let f_online = try input.bool()
       return .network(online: f_online)

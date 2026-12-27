@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, HostFailure, RemoteOptions};
+use binding::{
+    CoreAnswer, CoreEffect, CoreInput, DownloadResult, Failure, RemoteOptions, UploadResult,
+};
 use remote::push::RejectionCode;
 use remote::{
     AcceptedIdentity, Answered, Command, Driver, Effect, Input, Operations, Output, RemoteConfig,
@@ -710,20 +712,16 @@ impl Client {
                 op,
                 result: failure.map_or(Ok(token), |failure| Err(failure.message)),
             },
-            CoreInput::Uploaded { op, reply, failure } => {
-                let result = uploaded(reply, failure);
+            CoreInput::Uploaded { op, result } => {
+                let result = uploaded(result);
                 self.operations_mut().answer(op, &result);
                 Input::Uploaded { op, result }
             }
-            CoreInput::Downloaded {
+            CoreInput::Downloaded { op, result } => Input::Downloaded {
                 op,
-                status,
-                failure,
-            } => Input::Downloaded {
-                op,
-                result: match (status, failure) {
-                    (Some(status), None) => Ok(status),
-                    (_, failure) => Err(failure.map_or_default(|failure| failure.message)),
+                result: match result {
+                    DownloadResult::Replied { status } => Ok(status),
+                    DownloadResult::Failed { failure } => Err(failure.message),
                 },
             },
             CoreInput::Network { online } => Input::Network(online),
@@ -1311,13 +1309,10 @@ impl Client {
 }
 
 /// docs/spec/runtime/kernel.yaml, Driven
-pub(crate) fn uploaded(
-    reply: Option<remote::upload::RemoteUploadReply>,
-    failure: Option<HostFailure>,
-) -> Result<remote::upload::RemoteUploadReply, String> {
-    match (reply, failure) {
-        (Some(reply), None) => Ok(reply),
-        (_, failure) => Err(failure.map_or_default(|failure| failure.message)),
+pub(crate) fn uploaded(result: UploadResult) -> Result<remote::upload::RemoteUploadReply, String> {
+    match result {
+        UploadResult::Replied { reply } => Ok(reply),
+        UploadResult::Failed { failure } => Err(failure.message),
     }
 }
 

@@ -246,15 +246,13 @@ impl Open {
             input @ CoreInput::Abandon { .. } => self.order(turn, input),
             input @ CoreInput::Install { .. } => self.install_input(turn, input),
             #[cfg(unix)]
-            CoreInput::Downloaded {
-                op,
-                status,
-                failure,
-            } if self.install.served_mut().and_then(|served| served.op()) == Some(op) => {
-                self.pack_fetched(turn, op, status, failure.as_ref());
+            CoreInput::Downloaded { op, result }
+                if self.install.served_mut().and_then(|served| served.op()) == Some(op) =>
+            {
+                self.pack_fetched(turn, op, &result);
             }
             input @ CoreInput::Jobs { .. } => self.scheduled_jobs(turn, &input),
-            CoreInput::Fetched { op, reply, failure } => self.fetched(turn, op, reply, failure),
+            CoreInput::Fetched { op, result } => self.fetched(turn, op, result),
             input @ (CoreInput::Stage { .. }
             | CoreInput::Write { .. }
             | CoreInput::Open { .. }

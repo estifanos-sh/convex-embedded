@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 use binding::{
-    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, PeersPart, PeersReport, Stand,
+    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, DownloadResult, PeersPart,
+    PeersReport, Stand, UploadResult,
 };
 use value::{Object, Value};
 
@@ -544,24 +545,24 @@ fn posted(
     } else {
         Err("the network is down".to_owned())
     };
-    let reply = match read {
+    let result = match read {
         Ok(bytes) => {
             let storage_id = socket.upload(upload.content_type.as_deref(), &bytes)?;
-            Ok(remote::upload::RemoteUploadReply {
-                status: 200,
-                body: serde_json::json!({ "storageId": storage_id }).to_string(),
-            })
+            UploadResult::Replied {
+                reply: remote::upload::RemoteUploadReply {
+                    status: 200,
+                    body: serde_json::json!({ "storageId": storage_id }).to_string(),
+                },
+            }
         }
-        Err(message) => Err(binding::HostFailure {
-            kind: binding::HostFailureKind::Network,
-            message,
-        }),
+        Err(message) => UploadResult::Failed {
+            failure: binding::HostFailure {
+                kind: binding::HostFailureKind::Network,
+                message,
+            },
+        },
     };
-    Ok(CoreInput::Uploaded {
-        op,
-        failure: reply.as_ref().err().cloned(),
-        reply: reply.ok(),
-    })
+    Ok(CoreInput::Uploaded { op, result })
 }
 
 /// The devices, the deployment, and the links between the devices' endpoints.
@@ -942,11 +943,12 @@ impl World {
                     if !peer.online || peer.refused {
                         inputs.push(CoreInput::Downloaded {
                             op,
-                            status: None,
-                            failure: Some(binding::HostFailure {
-                                kind: binding::HostFailureKind::Network,
-                                message: "the network is down".to_owned(),
-                            }),
+                            result: DownloadResult::Failed {
+                                failure: binding::HostFailure {
+                                    kind: binding::HostFailureKind::Network,
+                                    message: "the network is down".to_owned(),
+                                },
+                            },
                         });
                         continue;
                     }
@@ -962,8 +964,7 @@ impl World {
                     };
                     inputs.push(CoreInput::Downloaded {
                         op,
-                        status: Some(status),
-                        failure: None,
+                        result: DownloadResult::Replied { status },
                     });
                 }
                 CoreEffect::Close { socket } => {

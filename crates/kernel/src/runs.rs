@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use binding::{
-    CallKind, CallRequest, CoreAnswer, CoreEffect, FetchReply, FetchRequest, Header, HostFailure,
+    CallKind, CallRequest, CoreAnswer, CoreEffect, FetchReply, FetchRequest, FetchResult, Header,
     Stand,
 };
 use runtime::Kind;
@@ -477,22 +477,15 @@ impl Open {
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
-    pub(crate) fn fetched(
-        &mut self,
-        turn: &mut Turn<'_>,
-        op: u32,
-        reply: Option<FetchReply>,
-        failure: Option<HostFailure>,
-    ) {
+    pub(crate) fn fetched(&mut self, turn: &mut Turn<'_>, op: u32, result: FetchResult) {
         let Some((run, effect)) = self.fetches.awaiting.remove(&op) else {
             return;
         };
-        let answer = match (reply, failure) {
-            (Some(reply), None) => Ok(fetch_reply(reply)),
-            (_, failure) => Err(Box::new(binding::Failure::plain(
-                failure.map_or_else(|| "fetch failed".to_owned(), |failure| failure.message),
-            ))
-            .into()),
+        let answer = match result {
+            FetchResult::Replied { reply } => Ok(fetch_reply(reply)),
+            FetchResult::Failed { failure } => {
+                Err(Box::new(binding::Failure::plain(failure.message)).into())
+            }
         };
         self.handled(turn, |handlers, cx| {
             handlers.complete(cx, run, effect, &answer)

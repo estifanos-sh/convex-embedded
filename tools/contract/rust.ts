@@ -1314,14 +1314,18 @@ export class Rust {
       ...(binding.core.effect === undefined ? [] : [binding.core.effect]),
       ...native.flatMap((op) => (op.returns === undefined ? [] : [op.returns])),
     ]);
+    const unions = new Set(
+      binding.shapes.filter((shape) => shape.kind === "union").map((shape) => shape.name),
+    );
     const written = binding.reached([
       ...native.flatMap((op) => op.args.map(([, e]) => e)),
       ...binding.effects,
-      // The core's input is written by the JavaScript, Swift and Kotlin hosts; Rust writes only its
-      // members.
+      // The core's input is written by the JavaScript, Swift and Kotlin hosts. Rust matches a union
+      // the input carries and never writes it, but writes the records it carries.
       ...binding.shapes
         .filter((shape) => shape.name === binding.core.input?.name)
-        .flatMap((shape) => shape.expressions),
+        .flatMap((shape) => shape.expressions)
+        .filter((expression) => [...expression.names].every((name) => !unions.has(name))),
     ]);
     const shapes = binding.shapes
       .map((shape) => this.shape(shape, written.has(shape.name), read.has(shape.name)))

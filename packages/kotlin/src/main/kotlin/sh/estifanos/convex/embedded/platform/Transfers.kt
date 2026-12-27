@@ -2,13 +2,16 @@ package sh.estifanos.convex.embedded.platform
 
 import sh.estifanos.convex.embedded.host.Native
 import sh.estifanos.convex.embedded.wire.CoreInput
+import sh.estifanos.convex.embedded.wire.DownloadResult
 import sh.estifanos.convex.embedded.wire.HostFailure
 import sh.estifanos.convex.embedded.wire.HostFailureKind
 import sh.estifanos.convex.embedded.wire.FetchReply
 import sh.estifanos.convex.embedded.wire.FetchRequest
+import sh.estifanos.convex.embedded.wire.FetchResult
 import sh.estifanos.convex.embedded.wire.Header
 import sh.estifanos.convex.embedded.wire.Upload
 import sh.estifanos.convex.embedded.wire.UploadReply
+import sh.estifanos.convex.embedded.wire.UploadResult
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -39,9 +42,9 @@ internal class Transfers(private val owner: Owner) {
     owner.scope.launch(Dispatchers.IO) {
       val input = try {
         val reply = post(op, upload)
-        CoreInput.Uploaded(op, reply = reply)
+        CoreInput.Uploaded(op, UploadResult.Replied(reply))
       } catch (error: Exception) {
-        CoreInput.Uploaded(op, failure = HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName))
+        CoreInput.Uploaded(op, UploadResult.Failed(HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName)))
       }
       withContext(owner.host) { owner.give(input) }
     }
@@ -77,9 +80,9 @@ internal class Transfers(private val owner: Owner) {
     downloads[op] = call
     owner.scope.launch(Dispatchers.IO) {
       val input = try {
-        CoreInput.Downloaded(op, status = fetch(op, call, chunk.toInt()).toLong())
+        CoreInput.Downloaded(op, DownloadResult.Replied(fetch(op, call, chunk.toInt()).toLong()))
       } catch (error: Exception) {
-        CoreInput.Downloaded(op, failure = HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName))
+        CoreInput.Downloaded(op, DownloadResult.Failed(HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName)))
       }
       withContext(owner.host) {
         downloads.remove(op)
@@ -117,9 +120,9 @@ internal class Transfers(private val owner: Owner) {
   fun fetch(op: Long, request: FetchRequest) {
     owner.scope.launch(Dispatchers.IO) {
       val input = try {
-        CoreInput.Fetched(op, reply = perform(request))
+        CoreInput.Fetched(op, FetchResult.Replied(perform(request)))
       } catch (error: Exception) {
-        CoreInput.Fetched(op, failure = HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName))
+        CoreInput.Fetched(op, FetchResult.Failed(HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName)))
       }
       withContext(owner.host) { owner.give(input) }
     }
