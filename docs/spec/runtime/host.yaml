@@ -251,7 +251,8 @@ Peered:
     under the device key the store's slot holds, and hands the core back what the station reports
     as inputs (runtime/calls.yaml, Endpoint, Links, Book); no platform sees them. A `listen` with
     no key held, or whose socket does not open, is handed back closed with that failure. Where the station
-    runs no DNS-SD of its own (Android), the platform performs that part, handed `advertise` once
+    runs no DNS-SD of its own (Android, and
+    Linux, whose platform performs none), the platform performs that part, handed `advertise` once
     the station opens, then each `browse` and the `unlisten` that closes it (sync/peers.yaml,
     Advertised). A `browse` names its keys 32 bytes each, a trailing part of one being no key.
   from:
@@ -317,36 +318,3 @@ Bonjour:
     any operation's next result, every answer marks its key and a turn reports once the socket is
     drained.
   from: [Station, sync/peers.Advertised, sync/peers.Book, principles.Events]
-
-Multicast:
-  rule: >-
-    On Linux the endpoint's DNS-SD is its own Multicast DNS on one UDP socket at port 5353, shared
-    with any responder the host runs and joined to the group on every IPv4 interface, each packet
-    sent from each of them; a packet the socket cannot take now is dropped, as the network may drop
-    any, and a socket that fails opens again, its browse starting over. A browse is one query as it
-    starts (the endpoint opening, the network changing) and the advertisement one announcement
-    then, a goodbye as it stops; every later packet answers an event. RFC 6762's clocks are not
-    kept: no probing, since the instance and host names are the key's own label; no repeated
-    announcement or query; and no record lifetime, so a peer that leaves without its goodbye stays
-    in the book at the cost of a failed path (sync/peers.yaml, Dialed).
-  from: [Station, sync/peers.Advertised, sync/peers.Dialed, principles.Events]
-
-Bounded:
-  rule: >-
-    Every mDNS packet comes from anyone on the link, so what one costs is bounded by the packet:
-    reading a name walks at most 255 labels and pointers, each pointer reaching back before the
-    labels it was reached from so none loops; a packet whose opcode or response code is not zero is
-    ignored, and one that does not parse is dropped where it stops; it sends at most one packet of
-    at most 9000 bytes, its names compressed against those written before. What is held is, of each
-    wanted key and interface, the one instance last announced there whose TXT names that key, the
-    host it names and that host's addresses from that interface, each reported only when it moved.
-    A question is asked only for a record the packet that named it left out (an instance's TXT and
-    SRV, a host's addresses), so two responders never ask each other in turn.
-  from: [Multicast, sync/peers.Book, sync/peers.Advertised, principles.Cost]
-  source:
-    - name: RFC 6762, Multicast DNS
-      what: the largest packet (17), unique records and the cache-flush bit (10.2), and a zero opcode and response code (18)
-      url: https://www.rfc-editor.org/rfc/rfc6762
-    - name: RFC 1035, Domain Names
-      what: a name's 255 octets (3.1) and message compression by pointers (4.1.4)
-      url: https://www.rfc-editor.org/rfc/rfc1035

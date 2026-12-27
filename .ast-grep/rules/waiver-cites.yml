@@ -25,7 +25,6 @@ ignores:
   - crates/host/src/abi/jni/mod.rs # 7 reasons
   - crates/host/src/clock.rs # 1 reason
   - crates/host/src/endpoint/discovery.rs # 2 reasons
-  - crates/host/src/endpoint/mdns.rs # 4 reasons
   - crates/host/src/endpoint/net.rs # 3 reasons
   - crates/host/src/lib.rs # 13 reasons
   - crates/host/src/peer.rs # 2 reasons

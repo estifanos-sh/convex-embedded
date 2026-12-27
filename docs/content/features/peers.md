@@ -98,7 +98,7 @@ URL is refused `EMBEDDED_DEFINITION`.
 | Host                    | Local network                                                                          | Relay                        |
 | ----------------------- | -------------------------------------------------------------------------------------- | ---------------------------- |
 | Browser                 | none: a page has no UDP                                                                | every link, over a WebSocket |
-| Node, Bun               | Bonjour on macOS; the addon's own Multicast DNS on Linux                               | yes                          |
+| Node, Bun               | Bonjour on macOS; none on Linux, where every link is by relay                          | yes                          |
 | iOS, React Native (iOS) | Bonjour; the app's `Info.plist` declares the service ([iOS](../platform/ios.md))       | yes                          |
 | Android (Kotlin)        | `NsdManager`; below API 34 a device advertises but does not browse, and dials by relay | yes                          |
 | React Native (Android)  | none yet                                                                               | every link                   |

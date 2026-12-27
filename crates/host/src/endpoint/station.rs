@@ -49,7 +49,7 @@ pub enum Heard {
 pub struct Station {
     key: Key,
     net: Net,
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[cfg(target_vendor = "apple")]
     discovery: Option<super::Discovery>,
     unsent: Unsent,
     heard: Vec<Heard>,
@@ -65,13 +65,13 @@ impl Station {
             endpoint,
             SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)),
         )?;
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(target_vendor = "apple")]
         let discovery =
             super::Discovery::open(registry, Token(base.0 + 2), key, net.bound().port()).ok();
         Ok(Self {
             key,
             net,
-            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            #[cfg(target_vendor = "apple")]
             discovery,
             unsent: Unsent::default(),
             heard: Vec::new(),
@@ -91,11 +91,11 @@ impl Station {
     /// docs/spec/runtime/host.yaml, Peered
     #[must_use]
     pub const fn discovers(&self) -> bool {
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(target_vendor = "apple")]
         {
             self.discovery.is_some()
         }
-        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+        #[cfg(not(target_vendor = "apple"))]
         {
             let _ = self;
             false
@@ -104,7 +104,7 @@ impl Station {
 
     /// docs/spec/runtime/host.yaml, Station
     pub fn ready(&mut self, token: Token) -> bool {
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(target_vendor = "apple")]
         if let Some(discovery) = &mut self.discovery
             && discovery.ready(token)
         {
@@ -173,17 +173,17 @@ impl Station {
 
     /// docs/spec/runtime/host.yaml, Station
     pub fn browse(&mut self, registry: &Registry, add: &[Key], drop: &[Key]) {
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(target_vendor = "apple")]
         if let Some(discovery) = &mut self.discovery {
             discovery.browse(registry, add, drop);
         }
-        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+        #[cfg(not(target_vendor = "apple"))]
         let _ = (registry, add, drop);
     }
 
     pub fn network_changed(&mut self, registry: &Registry, now: Instant) {
         self.net.network_changed(registry, now);
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(target_vendor = "apple")]
         if let Some(discovery) = &mut self.discovery {
             discovery.network_changed(registry);
         }
@@ -203,7 +203,7 @@ impl Station {
         if self.net.turn(registry, now) {
             self.heard.push(Heard::Relayed);
         }
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        #[cfg(target_vendor = "apple")]
         if let Some(discovery) = &mut self.discovery {
             discovery.turn(registry);
             for seen in discovery.seen() {

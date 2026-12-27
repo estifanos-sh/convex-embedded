@@ -98,9 +98,8 @@ Node and Bun do not use the browser's WebAssembly module, Metro, or cross-origin
 ## Peers
 
 As on every client ([Peers](../features/peers.md)), each write is shared with the signed-in user's other devices as it lands, before
-the deployment answers. The worker's endpoint finds them on the local network through DNS-SD
-(macOS's mDNSResponder, or on Linux, with a source-built addon, the addon's own Multicast DNS),
-and reaches the rest through the relays the deployment's
+the deployment answers. On macOS the worker's endpoint finds them on the local network through
+DNS-SD (mDNSResponder). It reaches the rest, and on Linux every one, through the relays the deployment's
 `CONVEX_EMBEDDED_RELAYS` environment variable names (`npx convex env set CONVEX_EMBEDDED_RELAYS
 https://relay.example`, several comma-separated). `client.peers()` and `subscribeToPeers(cb)` read
 where its links stand.

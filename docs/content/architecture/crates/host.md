@@ -134,9 +134,9 @@ late transfer) is refused as closed rather than reaching another store.
 loop's poll, and the endpoint carries the relay's WebSocket over that byte stream itself, with TLS
 through rustls for `https`. QUIC's loss and probe deadline is the loop's one timer. `station.rs`
 serves the endpoint and the local network's DNS-SD on one poll, which the native loop holds, the
-Node and Bun addon's included: mDNSResponder's `dns_sd` on Apple (`discovery.rs`), the crate's
-own Multicast DNS on Linux (`mdns.rs`, `responder.rs`), and on Android the platform's `NsdManager`,
-handed what to advertise and browse. The loop performs the session's `listen`, `dial`,
+Node and Bun addon's included: mDNSResponder's `dns_sd` on Apple (`discovery.rs`) and on Android the
+platform's `NsdManager`, handed what to advertise and browse. Linux has none, so its devices reach
+each other by relay. The loop performs the session's `listen`, `dial`,
 `transmit`, `unlink` and `browse` itself (`peer.rs`) and hands the core what the station reports.
 
 A socket's read buffer is sized by what its peer may send: the UDP socket's one datagram of the

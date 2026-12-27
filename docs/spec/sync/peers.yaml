@@ -302,37 +302,26 @@ Book:
 Advertised:
   rule: >-
     A device advertises its endpoint on the local network by DNS-SD through the platform's own resolver
-    (mDNSResponder's `dns_sd` on Apple, the Node and Bun addon's on macOS included, `NsdManager` on
-    Android, and on Linux, which has no resolver every host runs, the addon's own Multicast DNS on one
-    socket in its endpoint's poll, sharing port 5353 with any responder the host runs) as one service
+    (mDNSResponder's `dns_sd` on Apple, the Node and Bun addon's on macOS included, and `NsdManager` on
+    Android; on Linux, which has no resolver every host runs, a device advertises nothing and is
+    reached by its relay) as one service
     of type `_convex-embedded._udp` in `local.`: its instance name is its key in lowercase base32 with
     the DNSSEC alphabet (`0` to `9`, then `a` to `v`, 52 characters, iroh's endpoint name label), its
-    SRV port is the endpoint's UDP port and its SRV target the host's own name (on Linux the same 52
-    characters in `local.`, a name no other responder holds), whose A and AAAA records are its
+    SRV port is the endpoint's UDP port and its SRV target the host's own name, whose A and AAAA records are its
     addresses, and its TXT record is the one string `k=` and the same 52 characters. A reader takes the key from `k` alone, since a resolver renames an instance
     that collides; it matches TXT keys without regard to case and the first `k` decides, it ignores a
     TXT key it does not know, a service whose `k` has no value or does not decode, its own key and
-    every key it does not want (Book), and it uses no address that is IPv6 link-local. On Linux a
-    packet is read only from the link (RFC 6762 11): sent to the group, which no router forwards,
-    or at IP TTL 255, which a router's hop would have lowered; and a host's A and AAAA records are
-    unique records, so of each host and family the addresses of the last packet that named that
-    family on an interface replace those held from that interface, at once rather than a second
-    later, which would need a clock: a responder sends a record set whole, and on each interface
-    the addresses valid there (RFC 6762 10.2 and 14), which each interface keeps. A packet cut short
-    is dropped: one past 9000 bytes is no mDNS packet (RFC 6762 17), and one whose control messages
-    were cut has no source check to trust. IPv4 alone is read on Linux: its socket receives no IPv6
-    packet, and so has no IPv6 hop-limit check (255, as IP TTL is), which reading IPv6 needs first.
+    every key it does not want (Book), and it uses no address that is IPv6 link-local.
     Of each wanted key a host holds one instance on each interface (on Android each network): the
     key is the identity, which TLS proves (Dialed), so an announcement of that key on that
-    interface replaces the instance held for it there, as a packet replaces its family's addresses
-    (RFC 6762 10.2, unique records). One is the identity's own count, not a tuned number: anyone on
+    interface replaces the instance held for it there. One is the identity's own count, not a tuned number: anyone on
     the link may invent instance names whose TXT names a real key, and each costs at most one failed
     path until the next real announcement replaces it, never trust, and a report costs the same
     however many were invented. Where the platform's resolver reports an instance once until it
     leaves (Apple and Android), the next real announcement is the next one it reports: the peer
     advertising again, or this device's browse starting over. A key that joins the wanted set while
-    the browse runs is asked for by its instance name, its label in `local.` on every interface (on
-    Linux a question for that name's TXT and SRV), so an instance a collision renamed is found at
+    the browse runs is asked for by its instance name, its label in `local.` on every interface,
+    so an instance a collision renamed is found at
     its next announcement or the browse's next start. A device that wants no key browses
     nothing: it asks no question and keeps nothing of what it hears, and still answers for its own
     advertisement. Android below API 34 advertises and does not
