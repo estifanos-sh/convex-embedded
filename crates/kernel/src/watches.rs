@@ -1253,9 +1253,40 @@ impl Watches {
         })
     }
 
+    /// docs/spec/sync/peers.yaml, Committed; docs/spec/queries/watches.yaml, Rerun
+    pub(crate) fn rendered(
+        &mut self,
+        rows: &[(String, String)],
+        store: &EmbeddedStore,
+        broken: &mut Broken,
+    ) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut change = Self::named(rows);
+        let images = crate::broken::stepped(store, |step| {
+            (rows.iter())
+                .map(|(table, id)| step.doc().image(table, id))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        match images {
+            Ok(images) => {
+                for (row, doc) in change.rows.iter_mut().zip(images) {
+                    row.doc = doc;
+                }
+            }
+            Err(error) => broken.fail(error.into()),
+        }
+        self.reached(&change, true);
+    }
+
     /// docs/spec/sync/peers.yaml, Committed
     pub(crate) fn placed(&mut self, rows: &[(String, String)]) {
-        let change = WatchChange {
+        self.reached(&Self::named(rows), true);
+    }
+
+    fn named(rows: &[(String, String)]) -> WatchChange {
+        WatchChange {
             tables: Vec::new(),
             rows: rows
                 .iter()
@@ -1266,8 +1297,7 @@ impl Watches {
                     fields: None,
                 })
                 .collect(),
-        };
-        self.reached(&change, true);
+        }
     }
 
     /// docs/spec/sync/link.yaml, Ticked; docs/spec/files/hosted.yaml, Leaves

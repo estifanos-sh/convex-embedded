@@ -310,7 +310,7 @@ impl Client {
             &mut Sealer,
         ),
     ) {
-        watches.placed(&moved.rows);
+        watches.rendered(&moved.rows, store, broken);
         self.send(Input::Waited, now, watches.names());
         let released = (self.out.iter()).any(|output| matches!(output, Output::Waited));
         if moved.placed.is_empty()

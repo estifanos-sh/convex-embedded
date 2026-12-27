@@ -86,7 +86,10 @@ impl Open {
                     ),
                 );
             }
-            ClientState::Idle(_) => self.watches.placed(&moved.rows),
+            ClientState::Idle(_) => {
+                self.watches
+                    .rendered(&moved.rows, turn.store, &mut turn.budget.broken);
+            }
         }
         rendered
     }
