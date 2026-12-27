@@ -2,7 +2,7 @@
 // relative to its page (`../features/guarantees.md`), never a site path (`/features/guarantees`),
 // which GitHub resolves from the repository root, and a code block
 // after `<!-- sample: path -->` appears verbatim in that file. The agent harness (AGENTS.md and
-// the skills this repository writes, not those `skills-lock.json` installs) is held to its
+// the skills this repository writes) is held to its
 // backticked repository paths too, and its file names to a tracked file that ends so, since an
 // agent follows them. Every skill, installed or not, has
 // front matter that parses and names it, or no agent loads it. Every tracked text file is held
@@ -71,17 +71,7 @@ const markdown = (dir: string): string[] =>
   readdirSync(dir, { recursive: true, encoding: "utf8" })
     .filter((path) => path.endsWith(".md"))
     .map((path) => dir + path);
-const lock: unknown = JSON.parse(readFileSync("skills-lock.json", "utf8"));
-const installed =
-  typeof lock === "object" && lock !== null && "skills" in lock && typeof lock.skills === "object"
-    ? Object.keys(lock.skills ?? {})
-    : [];
-const harness = [
-  "AGENTS.md",
-  ...readdirSync(SKILLS)
-    .filter((name) => !installed.includes(name))
-    .map((name) => `${SKILLS}${name}/SKILL.md`),
-];
+const harness = ["AGENTS.md", ...readdirSync(SKILLS).map((name) => `${SKILLS}${name}/SKILL.md`)];
 const pages = [
   ...markdown(SITE),
   ...markdown(ENGINEERING),

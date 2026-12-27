@@ -26,7 +26,9 @@ Claude Code under `.claude/skills`); load the ones your task touches:
 | `spike-method`         | before measuring, benchmarking or settling a design question, and for the decisions already closed                                                                                                                                                                                          |
 | `lanes-and-landing`    | when starting, finishing or landing a lane, or resolving a jj conflict                                                                                                                                                                                                                      |
 | `web-frontend`         | before writing or reviewing React in `demos/notes/web`                                                                                                                                                                                                                                      |
-| `convex`, `convex-*`   | Convex itself; read `demos/notes/convex/_generated/ai/guidelines.md` first                                                                                                                                                                                                                  |
+
+Convex itself: read `node_modules/convex/AGENTS.md` and the docs in `node_modules/convex/docs/` first;
+they match the installed version.
 
 ## How a task runs (owner, 2026-11-26: iterate as fast as possible)
 
