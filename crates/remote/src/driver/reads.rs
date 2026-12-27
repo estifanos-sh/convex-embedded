@@ -9,7 +9,7 @@ use storage::page::{Answer, Body, Failure, Landed, Paged, Request};
 use value::{QueryKey, Time, Version};
 
 use super::held::Brought;
-use super::session;
+use super::identity;
 use crate::codec::Object;
 use crate::config::RemoteFunction;
 use crate::error::Said;
@@ -520,12 +520,12 @@ fn ended(result: &FunctionResult) -> Option<RemoteError> {
             Said::Refusal,
         ));
     }
-    session::contract_failure(storage::WIRE_READ_MODULE, result)
+    identity::contract_failure(storage::WIRE_READ_MODULE, result)
 }
 
 /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/replication.yaml, Answers
 fn failed(result: &FunctionResult) -> ReadAnswer<'static> {
-    let (message, code, refusal, data) = session::failure_parts(result);
+    let (message, code, refusal, data) = identity::failure_parts(result);
     ReadAnswer::Refused(Failure {
         message: message.into(),
         code: code.map(Into::into),
@@ -956,7 +956,7 @@ impl Reads {
     }
 
     /// docs/spec/queries/watches.yaml, Late
-    pub(crate) fn late(&mut self, effects: &mut Vec<super::Effect>) {
+    pub(crate) fn late(&mut self, out: &mut Vec<super::Output>) {
         if self.seats.stranded.is_empty() {
             return;
         }
@@ -968,8 +968,8 @@ impl Reads {
         if late.is_empty() {
             return;
         }
-        let landed = effects.iter_mut().rev().find_map(|effect| match effect {
-            super::Effect::Landed(landed) => Some(landed),
+        let landed = out.iter_mut().rev().find_map(|output| match output {
+            super::Output::Landed(landed) => Some(landed),
             _ => None,
         });
         match landed {
@@ -979,7 +979,7 @@ impl Reads {
                 late.dedup();
                 landed.late = late.into();
             }
-            None => effects.push(super::Effect::Landed(Landed {
+            None => out.push(super::Output::Landed(Landed {
                 late: late.into(),
                 ..Landed::default()
             })),

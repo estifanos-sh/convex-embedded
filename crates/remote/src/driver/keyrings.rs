@@ -7,8 +7,8 @@ use crate::config::RemoteFunction;
 use crate::sync::{FunctionResult, QueryId, SubscriberId, Value};
 use ::value::RingId;
 
+use super::link::Session;
 use super::ops::{OpId, Waiter};
-use super::session::Session;
 
 /// docs/spec/sync/sealer.yaml, Asked
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

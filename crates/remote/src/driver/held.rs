@@ -9,7 +9,7 @@ use sequence::chunk::map::Map;
 use sequence::chunk::router::Router;
 use value::{Domain, Hasher, Hex, Reader};
 
-use super::session::Session;
+use super::link::Session;
 use crate::{
     RemoteError, RemoteResult, RemoteTick,
     envelope::PullRequest,

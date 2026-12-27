@@ -5,13 +5,9 @@ use value::{Clocks, Entropy, Time};
 /// docs/spec/sync/remote.yaml, Clocked
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
-    /// docs/spec/sync/remote.yaml, Clocked
     Reconnect,
-    /// docs/spec/sync/remote.yaml, Clocked
     Silence,
-    /// docs/spec/sync/remote.yaml, Clocked
     Scheduled,
-    /// docs/spec/sync/remote.yaml, Clocked
     Refresh,
 }
 
@@ -23,14 +19,11 @@ pub struct Wake {
 }
 
 impl Wake {
-    /// docs/spec/sync/remote.yaml, Clocked
     #[must_use]
     pub fn min(this: Option<Self>, other: Option<Self>) -> Option<Self> {
-        match (this, other) {
-            (Some(this), Some(other)) => Some(if other.at < this.at { other } else { this }),
-            (this, None) => this,
-            (None, other) => other,
-        }
+        this.into_iter()
+            .chain(other)
+            .reduce(|first, next| if next.at < first.at { next } else { first })
     }
 }
 
@@ -40,17 +33,13 @@ pub const SEND_FAILED: &str = "FailedToSendMessage";
 /// docs/spec/sync/remote.yaml, Clocked
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Close {
-    /// docs/spec/sync/remote.yaml, Clocked
     Client,
-    /// docs/spec/sync/remote.yaml, Clocked
     #[default]
     Unknown,
-    /// docs/spec/sync/remote.yaml, Clocked
     Server(u64),
 }
 
 impl Close {
-    /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) fn reported(reason: &str) -> Self {
         if reason.starts_with(SEND_FAILED) {
             return Self::Client;
@@ -70,7 +59,6 @@ impl Close {
     }
 }
 
-/// docs/spec/sync/remote.yaml, Clocked
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     Clear,
@@ -86,7 +74,6 @@ enum Rest {
     Fired,
 }
 
-/// docs/spec/sync/remote.yaml, Clocked
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Network {
     Up(Phase),
@@ -125,7 +112,6 @@ impl Reconnect {
         )
     }
 
-    /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) const fn at(&self) -> Option<f64> {
         match self.network {
             Network::Up(Phase::Armed { at }) => Some(at),
@@ -138,7 +124,7 @@ impl Reconnect {
         if self.armed() {
             return;
         }
-        if let Network::Down(_) = self.network {
+        if !self.online() {
             self.network = Network::Down(Rest::Owed);
             return;
         }
@@ -151,22 +137,18 @@ impl Reconnect {
             reason = "a wait of at most Clocks::LONGEST_MS milliseconds"
         )]
         let wait = doubled.min(Clocks::LONGEST_MS) as f64;
-        let jitter = wait * (unit(entropy) - 0.5);
-        self.network = Network::Up(Phase::Armed {
-            at: now.mono_ms() + wait + jitter,
-        });
+        let at = now.mono_ms() + wait + wait * (unit(entropy) - 0.5);
+        self.network = Network::Up(Phase::Armed { at });
     }
 
-    /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) fn due(&mut self, now: Time) -> bool {
         let due = self.at().is_some_and(|at| at <= now.mono_ms());
         if due {
-            self.network = Network::Up(Phase::Fired);
+            self.fired();
         }
         due
     }
 
-    /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) const fn fired(&mut self) {
         self.network = match self.network {
             Network::Up(Phase::Armed { .. }) => Network::Up(Phase::Fired),
@@ -176,7 +158,6 @@ impl Reconnect {
         };
     }
 
-    /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) const fn synced(&mut self) {
         match self.network {
             Network::Up(Phase::Fired) => self.network = Network::Up(Phase::Clear),
@@ -187,7 +168,6 @@ impl Reconnect {
         self.failures = 0;
     }
 
-    /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) const fn unsynced(&self) -> bool {
         matches!(
             self.network,
@@ -195,7 +175,6 @@ impl Reconnect {
         )
     }
 
-    /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) const fn network(&mut self, online: bool) {
         self.network = match (online, self.network) {
             (true, Network::Down(Rest::Clear)) => Network::Up(Phase::Clear),
@@ -208,7 +187,6 @@ impl Reconnect {
     }
 }
 
-/// docs/spec/sync/remote.yaml, Clocked
 fn unit(entropy: &mut Entropy) -> f64 {
     let block = entropy.read();
     let mut bits = [0; 8];
@@ -229,14 +207,12 @@ pub(crate) enum Silence {
 }
 
 impl Silence {
-    /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) const fn heard(now: Time) -> Self {
         Self::Live {
             since: now.mono_ms(),
         }
     }
 
-    /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) const fn queued(&mut self, waiting: bool, now: Time) {
         match *self {
             Self::Live { .. } if waiting => *self = Self::Held,
@@ -245,20 +221,18 @@ impl Silence {
         }
     }
 
-    /// docs/spec/sync/remote.yaml, Clocked
     #[expect(
         clippy::cast_precision_loss,
         reason = "Clocks::SILENCE_MS is a minute of milliseconds"
     )]
-    pub(crate) const fn at(&self) -> Option<f64> {
-        match *self {
+    pub(crate) const fn at(self) -> Option<f64> {
+        match self {
             Self::Live { since } => Some(since + Clocks::SILENCE_MS as f64),
             Self::Held => None,
         }
     }
 
-    /// docs/spec/sync/remote.yaml, Clocked
-    pub(crate) fn due(&self, now: Time) -> bool {
+    pub(crate) fn due(self, now: Time) -> bool {
         self.at().is_some_and(|at| at <= now.mono_ms())
     }
 }

@@ -7,8 +7,8 @@ use storage::push::Push;
 use value::Limits;
 
 use super::dispatch::{Resolved, bind};
+use super::link::Session;
 use super::ops::Waiter;
-use super::session::Session;
 use crate::RemoteResult;
 use crate::config::RemoteFunction;
 use crate::link::wire::Replica;

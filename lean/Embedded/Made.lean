@@ -19,7 +19,7 @@ store stands for as a guess, which the next read binds or refuses (Binding.lean,
 The page answers the core's asks and the link's (`ask`, `dial`) in any order, each with a token
 naming a person or no one, or a failure, and knows which are forced (`fetchToken`'s
 `forceRefreshToken`); an unforced empty answer, which both ask again forced
-(packages/embedded/src/worker/port.ts, `answerAuth`; crates/remote/src/driver/session.rs,
+(packages/embedded/src/worker/port.ts, `answerAuth`; crates/remote/src/driver/link.rs,
 `Session::token`), is no read to it either. Its answers and its posted calls cross one ordered port
 to the core (`toCore`), so the page's last read when it makes a call is the core's when it takes
 it. The page stamps the call's stage frame from that read, the bearer of its token, and holds a
@@ -38,7 +38,7 @@ identity key, which only a carrier reads.
   link connects on it, a read naming no one the page never saw (`old_reasked`, E1 round 3).
 - `retried`: a refusal is the link's give-up, never one refused read: the link asks again forced
   while its confirmation attempts last, and gives up past them or when the forced read after a
-  refusal names no one (crates/remote/src/driver/session.rs, `rejected`, `token`); only the give-up
+  refusal names no one (crates/remote/src/driver/identity.rs, `rejected`; link.rs, `token`); only the give-up
   ends the refused person's calls (`new_skewed`, `new_signedout`). Its replacement ends the call at
   the first refusal, so a save made under an expired cached token is a `rejected`
   revision though a fresh token is accepted as the same person (`old_retried`, E7 round 1 of this
@@ -172,7 +172,7 @@ structure State where
   /-- The link's reads the core heard whose session the deployment has not yet answered, each
   with whether it was forced. -/
   pending : List (Who × Bool) := []
-  /-- The deployment's refusals since it last accepted a session (crates/remote/src/driver/session.rs,
+  /-- The deployment's refusals since it last accepted a session (crates/remote/src/driver/identity.rs,
   `rejected`). -/
   rejections : Nat := 0
   /-- The person whose token the deployment last refused, while the link asks again forced. -/

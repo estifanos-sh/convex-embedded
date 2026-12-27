@@ -12,7 +12,7 @@ use crate::tick::RemoteTick;
 use crate::{RemoteError, RemoteResult, protocol};
 
 use super::ops::Waiter;
-use super::session::{Session, function_result_error};
+use super::{identity::function_result_error, link::Session};
 
 /// docs/spec/sync/remote.yaml, Listed
 #[derive(Clone, PartialEq, Eq)]

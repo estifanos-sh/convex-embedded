@@ -5,8 +5,8 @@ use storage::PendingDownload;
 
 use super::{
     Effect,
+    link::Session,
     ops::{Host, OpId, Retry},
-    session::Session,
 };
 use crate::{RemoteResult, RemoteTick};
 

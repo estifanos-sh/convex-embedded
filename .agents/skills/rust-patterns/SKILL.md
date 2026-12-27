@@ -94,7 +94,7 @@ no future, no executor, no channel and no lock, and own no thread. A wait is a n
 state of an explicit `enum` holding the id it waits for, and the input carrying that id ends it:
 the host hands the driver inputs and performs the effects it answers with.
 
-**Canonical: `crates/remote/src/driver/session.rs`:** `Link` (`Down`, `Token { op }`,
+**Canonical: `crates/remote/src/driver/link.rs`:** `Link` (`Down`, `Token { op }`,
 `Dialed { socket }`, `Open { socket }`, `Ended`), advanced by `token`, `connected`, `closed`,
 `retry` and `network`; and `crates/remote/src/driver/ops.rs`, the one table of outstanding
 operations every completion is looked up in, a stale one dropped and counted. A lane's round trip
@@ -159,7 +159,7 @@ code is the owner's decision.
 Return errors rather than `unwrap`/`expect` (**enforced**: `unwrap_used`, `expect_used`, `panic`,
 `todo`, `unimplemented`, `unreachable`, `unwrap_in_result`, `panic_in_result_fn` and `exit` are
 denied). A state an earlier branch answered is shaped out of the match (one `match` over every
-state, or a narrower enum for a narrower wait, as `Down` in `crates/remote/src/driver/session.rs`),
+state, or a narrower enum for a narrower wait, as `Down` in `crates/remote/src/driver/link.rs`),
 never answered with `unreachable!`; a constant checked at compile time is a `const` assertion. Borrow rather than `.clone()`: `redundant_clone` is
 denied, and `clone_on_ref_ptr` makes a shared pointer's clone read `Arc::clone(&x)`, so it never
 looks like a deep copy (**enforced**). A store job that panics ends its instance and answers

@@ -21,7 +21,7 @@ The driver takes the other classic shape, the **[sans-I/O](https://sans-io.readt
 is a pure state machine that consumes events (bytes received, a connection opened or closed, a
 completion) and emits actions (send these bytes, open a socket, wake me at this instant), and the
 host does the I/O. `crates/remote` became this in the lane that made the driver synchronous
-(`RemoteDriver::input` replacing its async loop); the host loop and the core follow the same rule
+(`Driver::input` replacing its async loop); the host loop and the core follow the same rule
 (`docs/engineering/shape.yaml`, Waits). What we added to the pattern is Principle 3: every wait in the
 state machine is a state that one named input ends, and only four clocks exist, each one of
 Convex's own.
@@ -43,26 +43,27 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Browser).
 
 ## Main types
 
-| Type                     | Role                                                                                                                                                                          |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RemoteDriver`           | `open`, `input(now, Input)`, `effects()`, `wake`, `connected`                                                                                                                 |
-| `Input`                  | a command, a socket's connection, frame or close, a token, an upload or download completion, the network                                                                      |
-| `Effect`                 | connect, send, receive (one frame of credit), close, auth, upload, download, cancel, a refusal, the turn's tick, query results, a call's answer, a log line, the driver's end |
-| `Command`                | pull (push and re-run what is owed), authenticate, scope, action, mutation, subscribe, unsubscribe, close                                                                     |
-| `Operations`             | the in-flight round trips by op id, one waiter per lane; it outlives a driver and owns the reconnect clock                                                                    |
-| `Session`                | the link, the token and its confirmation, the session id, request numbering, close and silence                                                                                |
-| `PushLane`, `Settlement` | queued records out, one a call; one record's answer applied in one store transaction                                                                                          |
-| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, watch, let go                                                                                                    |
-| `Feeds`                  | one feed per collaborative field a held page discloses                                                                                                                        |
-| `held`                   | one writer's held collaborative fields and the one call it has on the wire (`docs/spec/sync/push.yaml`, Serial)                                                               |
-| `link`                   | the peer link machine: a session's links to its other members, inputs in and effects out like the driver (`docs/spec/sync/peers.yaml`)                                        |
-| `link::room`             | one room's stream: its order, its members' links, its wire (signed frames, signed deletes, proofs), withholding, heads and the witness (`docs/spec/sync/peers.yaml`, Room)    |
-| `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                                                                                               |
-| `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                                                                                            |
-| `Reconnect`, `Silence`   | two of the four clocks                                                                                                                                                        |
-| `Store`                  | the store, fenced to the session's identity partition                                                                                                                         |
-| `Claims`                 | which auth provider holds the session: ranked by whether its source is fresh or its identity served, then by the latest set (used by the core)                                |
-| `RemoteError`            | the crate's error, with its lexicon code                                                                                                                                      |
+| Type                     | Role                                                                                                                                                                       |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Driver`                 | `open`, `input(input, now, names, effects, out)`, `wake`, `connected`                                                                                                      |
+| `Input`                  | a command, a socket's connection, frame or close, a token, a completion, the network, what the core tells it                                                               |
+| `Effect`                 | the host's work: connect, send, receive (one frame of credit), mark, close, auth, upload, download, cancel                                                                 |
+| `Output`                 | for the caller: a landing, a call's answer, the status, the end, a refusal, query results, a log line                                                                      |
+| `Command`                | pull (push and re-run what is owed), authenticate, scope, action, mutation, subscribe, unsubscribe, close                                                                  |
+| `Operations`             | the in-flight round trips by op id, one waiter per lane; it outlives a driver and owns the reconnect clock                                                                 |
+| `Session`                | the link, the token and its confirmation, the session id, request numbering, close and silence                                                                             |
+| `PushLane`, `Settlement` | queued records out, one a call; one record's answer applied in one store transaction                                                                                       |
+| `RowsLane`               | the deployment's copies of replicated queries: open, re-run, watch, let go                                                                                                 |
+| `Feeds`                  | one feed per collaborative field a held page discloses                                                                                                                     |
+| `held`                   | one writer's held collaborative fields and the one call it has on the wire (`docs/spec/sync/push.yaml`, Serial)                                                            |
+| `link`                   | the peer link machine: a session's links to its other members, inputs in and effects out like the driver (`docs/spec/sync/peers.yaml`)                                     |
+| `link::room`             | one room's stream: its order, its members' links, its wire (signed frames, signed deletes, proofs), withholding, heads and the witness (`docs/spec/sync/peers.yaml`, Room) |
+| `Uploads`, `Downloads`   | file transfers, which the host performs as HTTP                                                                                                                            |
+| `Hosted`                 | the application's own deployment queries, mutations and actions on the same socket                                                                                         |
+| `Reconnect`, `Silence`   | two of the four clocks                                                                                                                                                     |
+| `Store`                  | the store, fenced to the session's identity partition                                                                                                                      |
+| `Claims`                 | which auth provider holds the session: ranked by whether its source is fresh or its identity served, then by the latest set (used by the core)                             |
+| `RemoteError`            | the crate's error, with its lexicon code                                                                                                                                   |
 
 ## The endpoints
 
@@ -114,7 +115,7 @@ session's token state:
   asked again, forced, and a new token goes as `Authenticate` on the open socket.
 
 The fourth, a wake at the store's next deadline (a scheduled job, a sleeping action), is the
-core's (`crates/kernel/src/lib.rs`); `RemoteDriver::wake` answers the earliest of its three and the
+core's (`crates/kernel/src/lib.rs`); `Driver::wake` answers the earliest of its three and the
 core combines them.
 
 ## Invariants

@@ -9,9 +9,9 @@ use crate::sync::{
 };
 use crate::{ConvexArgs, RemoteError, RemoteResult};
 
+use super::link::{Lost, Session};
 use super::ops::Waiter;
-use super::session::{Lost, Session};
-use super::{ActionEnd, Answered, Effect};
+use super::{ActionEnd, Answered, Output};
 
 /// docs/spec/sync/remote.yaml, Called
 #[derive(Default)]
@@ -52,7 +52,7 @@ impl Hosted {
         let path = match path.parse::<UdfPath>() {
             Ok(path) => path,
             Err(error) => {
-                session.effects.push(Effect::Results(vec![(
+                session.out.push(Output::Results(vec![(
                     query,
                     Arc::new(FunctionResult::ErrorMessage(error.to_string())),
                 )]));
@@ -67,7 +67,7 @@ impl Hosted {
         let results = session.base.latest_results();
         let stamp = results.stamp(&subscriber);
         if let Some(result) = results.shared(&subscriber) {
-            session.effects.push(Effect::Results(vec![(query, result)]));
+            session.out.push(Output::Results(vec![(query, result)]));
         }
         self.queries.insert(query, (subscriber, stamp));
         session.need()
@@ -147,7 +147,7 @@ impl Hosted {
                 Forward::Unnamed => Err(RemoteError::Closed),
                 Forward::Sent | Forward::Unbound | Forward::Moved => Ok(Answered::Unbound),
             };
-            session.effects.push(Effect::Answer {
+            session.out.push(Output::Answered {
                 call: *call,
                 answer,
             });
@@ -171,7 +171,7 @@ impl Hosted {
         };
         session.base.forget(request);
         session.ops.answered(request);
-        session.effects.push(Effect::Answer {
+        session.out.push(Output::Answered {
             call,
             answer: Ok(Answered::Mutation(ActionEnd::Answered(exceeded(&limit)))),
         });
@@ -200,7 +200,7 @@ impl Hosted {
             Some(ts) if matches!(result, FunctionResult::Value(_)) => {
                 self.landing.push((call, ts, result));
             }
-            _ => session.effects.push(Effect::Answer {
+            _ => session.out.push(Output::Answered {
                 call,
                 answer: Ok(Answered::Mutation(ActionEnd::Answered(result))),
             }),
@@ -217,7 +217,7 @@ impl Hosted {
         let landing = std::mem::take(&mut self.landing);
         for (call, ts, result) in landing {
             if ts <= through {
-                session.effects.push(Effect::Answer {
+                session.out.push(Output::Answered {
                     call,
                     answer: Ok(Answered::Mutation(ActionEnd::Answered(result))),
                 });
@@ -251,7 +251,7 @@ impl Hosted {
         }
         self.stamp = results.latest();
         if !moved.is_empty() {
-            session.effects.push(Effect::Results(moved));
+            session.out.push(Output::Results(moved));
         }
     }
 
@@ -261,14 +261,14 @@ impl Hosted {
         self.stood(session);
         self.forwards.clear();
         for (call, _, result) in std::mem::take(&mut self.landing) {
-            session.effects.push(Effect::Answer {
+            session.out.push(Output::Answered {
                 call,
                 answer: Ok(Answered::Mutation(ActionEnd::Answered(result))),
             });
         }
         for (request, call) in session.ops.hosted_mutations() {
             let sent = session.base.handed(request);
-            session.effects.push(Effect::Answer {
+            session.out.push(Output::Answered {
                 call,
                 answer: Ok(Answered::Unanswered { request, sent }),
             });

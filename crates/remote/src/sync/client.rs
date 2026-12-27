@@ -1,28 +1,137 @@
+//! docs/spec/sync/link.yaml, Driven, Chains, Requests, Results
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+
+use storage::json::{Json, Raw};
+use storage::{WIRE_ENDPOINT_PUSH, WIRE_RECORD_TAG};
 
 use super::{
-    inbound::{ServerMessage, StateModification},
-    logged::{Asked, Function, Heard},
-    outbound::{ClientMessage, Query, QuerySetModification},
-    result::{FunctionResult, QueryResults, Returned, SubscriberId},
-    value::{ConvexError, Value},
-    wire::{
-        AuthenticationToken, IdentityVersion, LogLinesMessage, QueryId, QuerySetVersion,
-        SerializedArgs, SessionRequestSeqNumber, StateVersion, Timestamp, UdfPath,
-    },
+    AuthenticationToken, ClientMessage, ConvexError, FunctionResult, IdentityVersion,
+    LogLinesMessage, Query, QueryId, QuerySetModification, QuerySetVersion, Returned,
+    SerializedArgs, ServerMessage, SessionRequestSeqNumber, StateModification, StateVersion,
+    Timestamp, UdfPath, Value,
 };
+use crate::protocol::{WRITE_MODULE, reset_refusal};
 
 /// docs/spec/sync/link.yaml, Results
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SubscriberId(pub(crate) QueryId, pub(crate) u32);
+
+impl SubscriberId {
+    #[must_use]
+    pub const fn query(self) -> QueryId {
+        self.0
+    }
+}
+
+/// docs/spec/sync/link.yaml, Results
+#[derive(Debug)]
+struct Held {
+    stamp: u64,
+    digest: [u8; 32],
+    result: Option<Arc<FunctionResult>>,
+}
+
+/// docs/spec/sync/link.yaml, Results
+#[derive(Debug, Default)]
+pub struct QueryResults {
+    results: BTreeMap<QueryId, Held>,
+    subscribers: BTreeSet<SubscriberId>,
+    stamps: u64,
+    stamped: BTreeMap<u64, QueryId>,
+}
+
+impl QueryResults {
+    #[must_use]
+    pub fn get(&self, subscriber: &SubscriberId) -> Option<&FunctionResult> {
+        self.held(*subscriber)?.result.as_deref()
+    }
+
+    #[must_use]
+    pub fn shared(&self, subscriber: &SubscriberId) -> Option<Arc<FunctionResult>> {
+        self.held(*subscriber)?.result.as_ref().map(Arc::clone)
+    }
+
+    #[must_use]
+    pub fn stamp(&self, subscriber: &SubscriberId) -> Option<u64> {
+        self.held(*subscriber).map(|held| held.stamp)
+    }
+
+    #[must_use]
+    pub const fn latest(&self) -> u64 {
+        self.stamps
+    }
+
+    pub fn since(&self, stamp: u64) -> impl Iterator<Item = QueryId> + '_ {
+        self.stamped
+            .range(stamp.saturating_add(1)..)
+            .map(|(_, query)| *query)
+    }
+
+    fn held(&self, subscriber: SubscriberId) -> Option<&Held> {
+        if !self.subscribers.contains(&subscriber) {
+            return None;
+        }
+        self.results.get(&subscriber.0)
+    }
+
+    fn readers(&self, query: QueryId) -> impl Iterator<Item = &SubscriberId> {
+        self.subscribers
+            .range(SubscriberId(query, 0)..=SubscriberId(query, u32::MAX))
+    }
+
+    fn write(&mut self, query: QueryId, result: FunctionResult) {
+        let digest = result.digest();
+        if self
+            .results
+            .get(&query)
+            .is_some_and(|held| held.digest == digest)
+        {
+            return;
+        }
+        self.stamps += 1;
+        self.stamped.insert(self.stamps, query);
+        let held = Held {
+            stamp: self.stamps,
+            digest,
+            result: Some(Arc::new(result)),
+        };
+        if let Some(before) = self.results.insert(query, held) {
+            self.stamped.remove(&before.stamp);
+        }
+    }
+
+    fn take(&mut self, query: QueryId) -> Option<FunctionResult> {
+        self.results
+            .get_mut(&query)?
+            .result
+            .take()
+            .map(Arc::unwrap_or_clone)
+    }
+
+    fn remove(&mut self, query: QueryId) -> Option<FunctionResult> {
+        let held = self.results.remove(&query)?;
+        self.stamped.remove(&held.stamp);
+        held.result.map(Arc::unwrap_or_clone)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Reader {
+    Subscribers {
+        issued: u32,
+    },
+    /// docs/spec/sync/pages.yaml, Transport
+    Page,
+}
+
 struct LocalQuery {
     path: UdfPath,
     args: SerializedArgs,
-    subscribers: u32,
-    /// docs/spec/sync/link.yaml, Results
-    issued: u32,
     /// docs/spec/queries/pagination.yaml, Journal
     journal: Option<String>,
-    /// docs/spec/sync/pages.yaml, Transport
-    page: bool,
+    reader: Reader,
 }
 
 /// docs/spec/sync/pages.yaml, Transport
@@ -35,135 +144,113 @@ pub(crate) enum Read {
     },
 }
 
-/// docs/spec/sync/link.yaml, Requests
 pub struct Answered {
     pub request_id: SessionRequestSeqNumber,
     pub result: FunctionResult,
     pub ts: Option<Timestamp>,
 }
 
-struct Action {
-    message: ClientMessage,
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Sent {
+    #[default]
+    Never,
+    Earlier,
+    Here(u64),
+}
+
+struct Request {
+    path: UdfPath,
+    args: SerializedArgs,
     at: f64,
-    sent: bool,
+    sent: Sent,
+}
+
+impl Request {
+    fn mutation(&self, request_id: SessionRequestSeqNumber) -> ClientMessage {
+        ClientMessage::Mutation {
+            request_id,
+            udf_path: self.path.clone(),
+            args: self.args.clone(),
+        }
+    }
+
+    fn action(&self, request_id: SessionRequestSeqNumber) -> ClientMessage {
+        ClientMessage::Action {
+            request_id,
+            udf_path: self.path.clone(),
+            args: self.args.clone(),
+        }
+    }
+}
+
+enum Withheld {
+    Unpassed,
+    Passed,
+}
+
+/// docs/spec/sync/push.yaml, Resent
+#[derive(Default)]
+struct Alone {
+    request: Option<SessionRequestSeqNumber>,
+    token: Option<AuthenticationToken>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Owed {
+    Auth,
+    Query(QueryId),
+    Request(SessionRequestSeqNumber),
 }
 
 /// docs/spec/sync/link.yaml, Driven, Chains
+#[derive(Default)]
 pub struct SyncClient {
     queries: BTreeMap<QueryId, LocalQuery>,
     keys: BTreeMap<(UdfPath, SerializedArgs), QueryId>,
-    /// docs/spec/sync/link.yaml, Results
     paths: BTreeSet<UdfPath>,
     next_query_id: QueryId,
     query_set_version: QuerySetVersion,
     identity_version: IdentityVersion,
-    results: QueryResults,
-    version: StateVersion,
-    /// docs/spec/sync/link.yaml, Requests
-    mutations: BTreeMap<SessionRequestSeqNumber, (ClientMessage, f64)>,
-    /// docs/spec/sync/link.yaml, Requests
-    handed: BTreeSet<SessionRequestSeqNumber>,
-    /// docs/spec/sync/link.yaml, Requests
-    taken: VecDeque<SessionRequestSeqNumber>,
-    /// docs/spec/sync/link.yaml, Requests
-    committed: BTreeMap<SessionRequestSeqNumber, (Timestamp, f64)>,
-    /// docs/spec/sync/link.yaml, Requests
-    landing: BTreeSet<(Timestamp, SessionRequestSeqNumber)>,
-    /// docs/spec/sync/link.yaml, Requests
-    own: BTreeSet<SessionRequestSeqNumber>,
-    /// docs/spec/sync/link.yaml, Requests
-    actions: BTreeMap<SessionRequestSeqNumber, Action>,
-    next_request_id: SessionRequestSeqNumber,
-    outgoing: VecDeque<ClientMessage>,
-    max_observed_timestamp: Option<Timestamp>,
-    /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/remote.yaml, Clocked
-    older_queries: BTreeSet<QueryId>,
-    older_mutations: BTreeSet<SessionRequestSeqNumber>,
-    older_auth: bool,
-    /// docs/spec/sync/link.yaml, Requests
     authenticated: bool,
-    /// docs/spec/sync/link.yaml, Requests
-    withheld: BTreeMap<SessionRequestSeqNumber, bool>,
-    hold: Hold,
-    /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/reset.md, Refused
+    version: StateVersion,
+    max_observed_timestamp: Option<Timestamp>,
+    results: QueryResults,
+    mutations: BTreeMap<SessionRequestSeqNumber, Request>,
+    actions: BTreeMap<SessionRequestSeqNumber, Request>,
+    next_request_id: SessionRequestSeqNumber,
+    sends: u64,
+    own: BTreeMap<SessionRequestSeqNumber, f64>,
+    landing: BTreeSet<(Timestamp, SessionRequestSeqNumber)>,
+    outgoing: VecDeque<ClientMessage>,
+    /// docs/spec/sync/remote.yaml, Clocked
+    older: BTreeSet<Owed>,
+    withheld: BTreeMap<SessionRequestSeqNumber, Withheld>,
+    paused: Option<BTreeSet<SessionRequestSeqNumber>>,
+    alone: Option<Alone>,
+    /// docs/spec/sync/reset.md, Refused
     refused: BTreeMap<SessionRequestSeqNumber, (UdfPath, SerializedArgs)>,
-    /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/reset.md, Refused
+    /// docs/spec/sync/reset.md, Refused
     reset_refused: bool,
     heard: Vec<Heard>,
     /// docs/spec/sync/pages.yaml, Transport
     read: Vec<(QueryId, Read)>,
 }
 
-/// docs/spec/sync/link.yaml, Requests
-#[derive(Default)]
-enum Hold {
-    #[default]
-    Open,
-    Paused(BTreeSet<SessionRequestSeqNumber>),
-    /// docs/spec/sync/push.yaml, Resent
-    Alone {
-        request: Option<SessionRequestSeqNumber>,
-        paused: Option<BTreeSet<SessionRequestSeqNumber>>,
-        token: Option<AuthenticationToken>,
-    },
-}
-
-impl Default for SyncClient {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl SyncClient {
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            queries: BTreeMap::new(),
-            keys: BTreeMap::new(),
-            paths: BTreeSet::new(),
-            next_query_id: 0,
-            query_set_version: 0,
-            identity_version: 0,
-            results: QueryResults::default(),
-            version: StateVersion::initial(),
-            mutations: BTreeMap::new(),
-            handed: BTreeSet::new(),
-            taken: VecDeque::new(),
-            committed: BTreeMap::new(),
-            landing: BTreeSet::new(),
-            own: BTreeSet::new(),
-            actions: BTreeMap::new(),
-            next_request_id: 0,
-            outgoing: VecDeque::new(),
-            max_observed_timestamp: None,
-            older_queries: BTreeSet::new(),
-            older_mutations: BTreeSet::new(),
-            older_auth: false,
-            authenticated: false,
-            withheld: BTreeMap::new(),
-            hold: Hold::Open,
-            refused: BTreeMap::new(),
-            reset_refused: false,
-            heard: Vec::new(),
-            read: Vec::new(),
-        }
+        Self::default()
     }
 
-    /// docs/spec/sync/link.yaml, Written
     pub(crate) fn serialize(args: ::value::Object) -> SerializedArgs {
-        SerializedArgs::new(Self::json(args))
-    }
-
-    pub(crate) fn json(args: ::value::Object) -> String {
         let args = Value::Object(args);
         let mut json = String::with_capacity(storage::json::size(&args) + 2);
         json.push('[');
         storage::json::write(&args, &mut json);
         json.push(']');
-        json
+        SerializedArgs::new(json)
     }
 
-    /// docs/spec/sync/link.yaml, Results
     pub fn subscribe(&mut self, path: UdfPath, args: ::value::Object) -> SubscriberId {
         self.subscribe_serialized(path, Self::serialize(args))
     }
@@ -175,11 +262,8 @@ impl SyncClient {
     ) -> SubscriberId {
         let path = self.interned(path);
         let key = (self.interned(path.canonical()), args.clone());
-        if let Some(shared) = self
-            .keys
-            .get(&key)
-            .copied()
-            .and_then(|id| self.share(SubscriberId(id, 0)))
+        if let Some(&id) = self.keys.get(&key)
+            && let Some(shared) = self.share(id)
         {
             return shared;
         }
@@ -188,7 +272,6 @@ impl SyncClient {
         subscriber
     }
 
-    /// docs/spec/sync/link.yaml, Results
     /// docs/spec/queries/pagination.yaml, Journal
     pub(crate) fn read_serialized(
         &mut self,
@@ -196,33 +279,10 @@ impl SyncClient {
         args: SerializedArgs,
         journal: Option<String>,
     ) -> SubscriberId {
-        let subscriber = SubscriberId(self.add(path, args, journal), 0);
+        let reader = Reader::Subscribers { issued: 0 };
+        let subscriber = SubscriberId(self.add(path, args, journal, reader), 0);
         self.results.subscribers.insert(subscriber);
         subscriber
-    }
-
-    fn add(&mut self, path: UdfPath, args: SerializedArgs, journal: Option<String>) -> QueryId {
-        let path = self.interned(path);
-        let id = self.next_query_id;
-        self.next_query_id += 1;
-        self.modify(QuerySetModification::Add(Query {
-            query_id: id,
-            udf_path: path.clone(),
-            args: args.clone(),
-            journal: journal.clone(),
-        }));
-        self.queries.insert(
-            id,
-            LocalQuery {
-                path,
-                args,
-                subscribers: 1,
-                issued: 0,
-                journal,
-                page: false,
-            },
-        );
-        id
     }
 
     /// docs/spec/sync/pages.yaml, Watch
@@ -232,24 +292,45 @@ impl SyncClient {
         args: SerializedArgs,
         journal: Option<String>,
     ) -> QueryId {
-        let id = self.add(path, args, journal);
-        if let Some(query) = self.queries.get_mut(&id) {
-            query.page = true;
-        }
-        id
+        self.add(path, args, journal, Reader::Page)
     }
 
     /// docs/spec/sync/pages.yaml, Watch
     pub(crate) fn unwatch(&mut self, id: QueryId) {
         if self.queries.remove(&id).is_some() {
-            self.older_queries.remove(&id);
+            self.older.remove(&Owed::Query(id));
             self.modify(QuerySetModification::Remove { query_id: id });
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Transport
     pub(crate) fn take_read(&mut self) -> Vec<(QueryId, Read)> {
         std::mem::take(&mut self.read)
+    }
+
+    fn add(
+        &mut self,
+        path: UdfPath,
+        args: SerializedArgs,
+        journal: Option<String>,
+        reader: Reader,
+    ) -> QueryId {
+        let path = self.interned(path);
+        let id = self.next_query_id;
+        self.next_query_id += 1;
+        self.modify(QuerySetModification::Add(Query {
+            query_id: id,
+            udf_path: path.clone(),
+            args: args.clone(),
+            journal: journal.clone(),
+        }));
+        let query = LocalQuery {
+            path,
+            args,
+            journal,
+            reader,
+        };
+        self.queries.insert(id, query);
+        id
     }
 
     fn interned(&mut self, path: UdfPath) -> UdfPath {
@@ -260,79 +341,60 @@ impl SyncClient {
         path
     }
 
-    pub(crate) fn share(&mut self, subscriber: SubscriberId) -> Option<SubscriberId> {
-        let query = self.queries.get_mut(&subscriber.0)?;
-        query.subscribers += 1;
-        query.issued += 1;
-        let shared = SubscriberId(subscriber.0, query.issued);
+    fn share(&mut self, id: QueryId) -> Option<SubscriberId> {
+        let Reader::Subscribers { issued } = &mut self.queries.get_mut(&id)?.reader else {
+            return None;
+        };
+        *issued += 1;
+        let shared = SubscriberId(id, *issued);
         self.results.subscribers.insert(shared);
         Some(shared)
     }
 
-    /// docs/spec/sync/link.yaml, Results
+    fn alone_on_query(&self, subscriber: SubscriberId) -> bool {
+        self.results.readers(subscriber.0).nth(1).is_none()
+    }
+
     pub fn unsubscribe(&mut self, subscriber: SubscriberId) {
         self.release(subscriber);
     }
 
-    /// docs/spec/sync/link.yaml, Results
     pub fn settle(&mut self, subscriber: SubscriberId) {
-        let alone = self
-            .queries
-            .get(&subscriber.0)
-            .is_some_and(|query| query.subscribers == 1);
-        if alone && self.results.subscribers.contains(&subscriber) {
-            self.results.settle(subscriber.0);
+        if self.results.subscribers.contains(&subscriber) && self.alone_on_query(subscriber) {
+            self.results.take(subscriber.0);
         }
     }
 
-    /// docs/spec/sync/link.yaml, Results
     pub fn lift(&mut self, subscriber: SubscriberId) -> Option<FunctionResult> {
-        let alone = self
-            .queries
-            .get(&subscriber.0)
-            .is_some_and(|query| query.subscribers == 1);
         if !self.results.subscribers.contains(&subscriber) {
-            return None;
-        }
-        if alone {
-            self.results.lift(subscriber.0)
+            None
+        } else if self.alone_on_query(subscriber) {
+            self.results.take(subscriber.0)
         } else {
             self.results.get(&subscriber).cloned()
         }
     }
 
-    /// docs/spec/sync/link.yaml, Results
     pub fn take(&mut self, subscriber: SubscriberId) -> Option<FunctionResult> {
         let result = self.results.get(&subscriber)?;
-        let query = self.queries.get(&subscriber.0)?;
-        let copy = (query.subscribers > 1).then(|| result.clone());
+        let copy = (!self.alone_on_query(subscriber)).then(|| result.clone());
         let removed = self.release(subscriber);
         copy.or(removed)
     }
 
-    /// docs/spec/sync/link.yaml, Results
     fn release(&mut self, subscriber: SubscriberId) -> Option<FunctionResult> {
-        if !self.results.subscribers.remove(&subscriber) {
-            return None;
-        }
         let id = subscriber.0;
-        let query = self.queries.get_mut(&id)?;
-        if query.subscribers > 1 {
-            query.subscribers -= 1;
+        if !self.results.subscribers.remove(&subscriber)
+            || self.results.readers(id).next().is_some()
+        {
             return None;
         }
-        if let Some(query) = self.queries.get(&id) {
-            let key = (query.path.canonical(), query.args.clone());
-            if self.keys.get(&key) == Some(&id) {
-                self.keys.remove(&key);
-            }
+        let query = self.queries.remove(&id)?;
+        let key = (query.path.canonical(), query.args);
+        if self.keys.get(&key) == Some(&id) {
+            self.keys.remove(&key);
         }
-        self.drop_query(id)
-    }
-
-    fn drop_query(&mut self, id: QueryId) -> Option<FunctionResult> {
-        self.queries.remove(&id);
-        self.older_queries.remove(&id);
+        self.older.remove(&Owed::Query(id));
         let removed = self.results.remove(id);
         self.modify(QuerySetModification::Remove { query_id: id });
         removed
@@ -363,7 +425,6 @@ impl SyncClient {
         });
     }
 
-    /// docs/spec/sync/link.yaml, Requests
     pub fn mutation(
         &mut self,
         path: UdfPath,
@@ -375,7 +436,6 @@ impl SyncClient {
         request_id
     }
 
-    /// docs/spec/sync/link.yaml, Requests
     pub fn resend(
         &mut self,
         request_id: SessionRequestSeqNumber,
@@ -384,16 +444,58 @@ impl SyncClient {
         at: f64,
     ) {
         self.next_request_id = self.next_request_id.max(request_id.saturating_add(1));
-        let message = ClientMessage::Mutation {
-            request_id,
-            udf_path: path,
+        let sent = self
+            .mutations
+            .get(&request_id)
+            .map_or_default(|held| held.sent);
+        let request = Request {
+            path,
             args,
+            at,
+            sent,
         };
-        self.request(request_id, &message);
-        self.mutations.insert(request_id, (message, at));
+        self.queue(request_id, request.mutation(request_id));
+        self.mutations.insert(request_id, request);
     }
 
-    /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/reset.md, Refused
+    pub fn action(
+        &mut self,
+        path: UdfPath,
+        args: SerializedArgs,
+        at: f64,
+    ) -> SessionRequestSeqNumber {
+        let request_id = self.next_request_id;
+        self.next_request_id += 1;
+        let request = Request {
+            path,
+            args,
+            at,
+            sent: Sent::Never,
+        };
+        self.queue(request_id, request.action(request_id));
+        self.actions.insert(request_id, request);
+        request_id
+    }
+
+    fn queue(&mut self, request: SessionRequestSeqNumber, message: ClientMessage) {
+        match (&mut self.paused, &self.alone) {
+            (Some(paused), _) => {
+                paused.insert(request);
+            }
+            (None, None) => self.outgoing.push_back(message),
+            (None, Some(_)) => {}
+        }
+    }
+
+    fn send(&mut self, request: SessionRequestSeqNumber) {
+        if let Some(mutation) = self.mutations.get(&request) {
+            self.outgoing.push_back(mutation.mutation(request));
+        } else if let Some(action) = self.actions.get(&request) {
+            self.outgoing.push_back(action.action(request));
+        }
+    }
+
+    /// docs/spec/sync/reset.md, Refused
     pub fn refused(
         &mut self,
         request: SessionRequestSeqNumber,
@@ -401,7 +503,7 @@ impl SyncClient {
         self.refused.remove(&request)
     }
 
-    /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/reset.md, Refused
+    /// docs/spec/sync/reset.md, Refused
     pub fn reset_refused(&mut self) -> bool {
         std::mem::take(&mut self.reset_refused)
     }
@@ -411,45 +513,30 @@ impl SyncClient {
         self.reset_refused = true;
     }
 
-    /// docs/spec/sync/link.yaml, Requests
     pub fn number_from(&mut self, next: SessionRequestSeqNumber) {
         self.next_request_id = self.next_request_id.max(next);
     }
 
-    /// docs/spec/sync/link.yaml, Requests
     #[must_use]
     pub const fn next_request(&self) -> SessionRequestSeqNumber {
         self.next_request_id
     }
 
-    /// docs/spec/sync/link.yaml, Requests
     pub fn withhold(&mut self, requests: impl IntoIterator<Item = SessionRequestSeqNumber>) {
         for request in requests {
             if self.mutations.contains_key(&request) {
-                self.withheld.entry(request).or_insert(false);
+                self.withheld.entry(request).or_insert(Withheld::Unpassed);
             }
         }
     }
 
-    /// docs/spec/sync/link.yaml, Requests
-    pub fn forget(&mut self, request: SessionRequestSeqNumber) {
-        self.mutations.remove(&request);
-        self.handed.remove(&request);
-        self.trim();
-        self.own.remove(&request);
-        self.withheld.remove(&request);
-        self.older_mutations.remove(&request);
-        if let Hold::Paused(paused)
-        | Hold::Alone {
-            paused: Some(paused),
-            ..
-        } = &mut self.hold
-        {
-            paused.remove(&request);
+    pub fn resume(&mut self) {
+        for (request, withheld) in std::mem::take(&mut self.withheld) {
+            if let (Withheld::Passed, Some(mutation)) = (withheld, self.mutations.get(&request)) {
+                self.outgoing.push_back(mutation.mutation(request));
+                self.older.insert(Owed::Request(request));
+            }
         }
-        self.outgoing.retain(|message| {
-            !matches!(message, ClientMessage::Mutation { request_id, .. } if *request_id == request)
-        });
     }
 
     /// docs/spec/sync/auth/switch.yaml, Paused
@@ -457,263 +544,166 @@ impl SyncClient {
         self.withheld.contains_key(&request)
     }
 
-    /// docs/spec/sync/link.yaml, Requests
-    pub fn resume(&mut self) {
-        for (request, passed) in std::mem::take(&mut self.withheld) {
-            if let Some((message, _)) = self.mutations.get(&request).filter(|_| passed) {
-                self.outgoing.push_back(message.clone());
-                self.older_mutations.insert(request);
-            }
+    pub fn forget(&mut self, request: SessionRequestSeqNumber) {
+        self.mutations.remove(&request);
+        self.own.remove(&request);
+        self.withheld.remove(&request);
+        self.older.remove(&Owed::Request(request));
+        if let Some(paused) = &mut self.paused {
+            paused.remove(&request);
         }
+        self.outgoing.retain(|message| {
+            !matches!(message, ClientMessage::Mutation { request_id, .. } if *request_id == request)
+        });
     }
 
-    /// docs/spec/sync/link.yaml, Requests
     pub fn pause(&mut self) {
-        match &mut self.hold {
-            Hold::Open => self.hold = Hold::Paused(BTreeSet::new()),
-            Hold::Alone { paused, .. } => {
-                paused.get_or_insert_default();
-            }
-            Hold::Paused(_) => {}
-        }
+        self.paused.get_or_insert_default();
     }
 
-    /// docs/spec/sync/link.yaml, Requests
-    fn request(&mut self, request: SessionRequestSeqNumber, message: &ClientMessage) {
-        match &mut self.hold {
-            Hold::Open => self.outgoing.push_back(message.clone()),
-            Hold::Paused(paused)
-            | Hold::Alone {
-                paused: Some(paused),
-                ..
-            } => {
-                paused.insert(request);
-            }
-            Hold::Alone { paused: None, .. } => {}
-        }
-    }
-
-    /// docs/spec/sync/link.yaml, Requests
     fn unpause(&mut self) {
-        match &mut self.hold {
-            Hold::Paused(paused) => {
-                let paused = std::mem::take(paused);
-                self.hold = Hold::Open;
-                for request in paused {
-                    self.send(request);
-                }
+        if self.alone.is_none() {
+            for request in self.paused.take().unwrap_or_default() {
+                self.send(request);
             }
-            Hold::Open | Hold::Alone { .. } => {}
-        }
-    }
-
-    fn send(&mut self, request: SessionRequestSeqNumber) {
-        if let Some((message, _)) = self.mutations.get(&request) {
-            self.outgoing.push_back(message.clone());
-        } else if let Some(action) = self.actions.get(&request) {
-            self.outgoing.push_back(action.message.clone());
         }
     }
 
     /// docs/spec/sync/push.yaml, Resent
     pub fn leave(&mut self) {
-        self.hold = match std::mem::take(&mut self.hold) {
-            Hold::Paused(paused) => Hold::Alone {
-                request: None,
-                paused: Some(paused),
-                token: None,
-            },
-            Hold::Alone { paused, token, .. } => Hold::Alone {
-                request: None,
-                paused,
-                token,
-            },
-            Hold::Open => Hold::Alone {
-                request: None,
-                paused: None,
-                token: None,
-            },
-        };
+        self.alone.get_or_insert_default().request = None;
     }
 
     /// docs/spec/sync/push.yaml, Resent
     #[must_use]
     pub const fn alone(&self) -> bool {
-        matches!(self.hold, Hold::Alone { .. })
+        self.alone.is_some()
     }
 
     /// docs/spec/sync/auth/switch.yaml, Stale
     #[must_use]
     pub const fn unsent(&self) -> bool {
-        matches!(self.hold, Hold::Alone { token: Some(_), .. })
+        matches!(self.alone, Some(Alone { token: Some(_), .. }))
     }
 
     /// docs/spec/sync/push.yaml, Resent
     pub fn carry(&mut self, carried: SessionRequestSeqNumber) {
-        if let Hold::Alone {
-            request, paused, ..
-        } = &mut self.hold
-        {
-            *request = Some(carried);
-            if let Some(paused) = paused {
-                paused.remove(&carried);
-            }
-            self.send(carried);
-            self.older_mutations.insert(carried);
+        let Some(alone) = &mut self.alone else {
+            return;
+        };
+        alone.request = Some(carried);
+        if let Some(paused) = &mut self.paused {
+            paused.remove(&carried);
         }
+        self.send(carried);
+        self.older.insert(Owed::Request(carried));
     }
 
     /// docs/spec/sync/push.yaml, Resent
     pub fn rejoin(&mut self) {
-        let Hold::Alone {
-            request,
-            paused,
-            token,
-        } = std::mem::take(&mut self.hold)
-        else {
+        let Some(Alone { request, token }) = self.alone.take() else {
+            self.paused = None;
             return;
         };
         if let Some(token) = token {
             self.identify(token);
         }
-        self.older_queries = self.queries.keys().copied().collect();
-        self.outgoing.push_back(self.query_set());
-        self.query_set_version = 1;
-        let held = |id: &SessionRequestSeqNumber| {
-            Some(*id) == request
-                || self.withheld.contains_key(id)
-                || paused.as_ref().is_some_and(|paused| paused.contains(id))
-        };
-        let replayed = self.replayed(&held);
-        self.older_mutations
-            .extend(replayed.iter().map(|(id, _)| *id));
-        self.outgoing
-            .extend(replayed.into_iter().map(|(_, message)| message));
-        self.hold = paused.map_or(Hold::Open, Hold::Paused);
+        self.reestablish(request);
     }
 
-    fn query_set(&self) -> ClientMessage {
-        ClientMessage::ModifyQuerySet {
+    fn reestablish(&mut self, carried: Option<SessionRequestSeqNumber>) {
+        let modifications = self
+            .queries
+            .iter()
+            .map(|(id, query)| {
+                QuerySetModification::Add(Query {
+                    query_id: *id,
+                    udf_path: query.path.clone(),
+                    args: query.args.clone(),
+                    journal: query.journal.clone(),
+                })
+            })
+            .collect();
+        self.outgoing.push_back(ClientMessage::ModifyQuerySet {
             base_version: 0,
             new_version: 1,
-            modifications: self
-                .queries
-                .iter()
-                .map(|(id, query)| {
-                    QuerySetModification::Add(Query {
-                        query_id: *id,
-                        udf_path: query.path.clone(),
-                        args: query.args.clone(),
-                        journal: query.journal.clone(),
-                    })
-                })
-                .collect(),
-        }
-    }
-
-    /// docs/spec/sync/link.yaml, Chains
-    fn replayed(
-        &self,
-        held: &dyn Fn(&SessionRequestSeqNumber) -> bool,
-    ) -> Vec<(SessionRequestSeqNumber, ClientMessage)> {
-        let mut mutations = self
+            modifications,
+        });
+        self.query_set_version = 1;
+        self.older
+            .extend(self.queries.keys().map(|id| Owed::Query(*id)));
+        let held = |id: &SessionRequestSeqNumber| {
+            carried == Some(*id)
+                || self.withheld.contains_key(id)
+                || self
+                    .paused
+                    .as_ref()
+                    .is_some_and(|paused| paused.contains(id))
+        };
+        let mutations = self
             .mutations
             .iter()
             .filter(|(id, _)| !held(id))
-            .map(|(id, (message, _))| (*id, message))
-            .peekable();
-        let mut actions = self
+            .map(|(id, mutation)| (*id, mutation.mutation(*id)));
+        let actions = self
             .actions
             .iter()
-            .filter(|(id, action)| !action.sent && !held(id))
-            .map(|(id, action)| (*id, &action.message))
-            .peekable();
-        let mut replayed = Vec::new();
-        loop {
-            let next = match (mutations.peek(), actions.peek()) {
-                (Some((mutation, _)), Some((action, _))) if mutation > action => actions.next(),
-                (Some(_), _) => mutations.next(),
-                (None, Some(_)) => actions.next(),
-                (None, None) => break,
-            };
-            replayed.extend(next.map(|(id, message)| (id, message.clone())));
-        }
-        replayed
+            .filter(|(id, action)| action.sent == Sent::Never && !held(id))
+            .map(|(id, action)| (*id, action.action(*id)));
+        let replayed: BTreeMap<_, _> = mutations.chain(actions).collect();
+        self.older
+            .extend(replayed.keys().map(|id| Owed::Request(*id)));
+        self.outgoing.extend(replayed.into_values());
     }
 
     /// docs/spec/sync/link.yaml, Chains
-    #[must_use]
-    pub const fn identity_version(&self) -> IdentityVersion {
-        self.identity_version
-    }
-
-    /// docs/spec/sync/link.yaml, Requests
-    pub fn action(
-        &mut self,
-        path: UdfPath,
-        args: SerializedArgs,
-        at: f64,
-    ) -> SessionRequestSeqNumber {
-        let request_id = self.next_request_id;
-        self.next_request_id += 1;
-        let message = ClientMessage::Action {
-            request_id,
-            udf_path: path,
-            args,
+    pub fn restart(&mut self, token: Option<AuthenticationToken>) {
+        self.outgoing.clear();
+        self.older.clear();
+        for mutation in self.mutations.values_mut() {
+            if matches!(mutation.sent, Sent::Here(_)) {
+                mutation.sent = Sent::Earlier;
+            }
+        }
+        self.identity_version = 0;
+        self.authenticated = false;
+        self.version = StateVersion::default();
+        if let Some(token) = token.filter(|token| *token != AuthenticationToken::None) {
+            self.identify(token);
+            self.older.insert(Owed::Auth);
+            self.paused = None;
+            // docs/spec/sync/auth/switch.yaml, Stale
+            if let Some(alone) = &mut self.alone {
+                alone.token = None;
+            }
+        }
+        for (request, withheld) in &mut self.withheld {
+            *withheld = if self.mutations.contains_key(request) {
+                Withheld::Passed
+            } else {
+                Withheld::Unpassed
+            };
+        }
+        // docs/spec/sync/push.yaml, Resent
+        let Some(alone) = &self.alone else {
+            self.reestablish(None);
+            return;
         };
-        self.request(request_id, &message);
-        self.actions.insert(
-            request_id,
-            Action {
-                message,
-                at,
-                sent: false,
-            },
-        );
-        request_id
-    }
-
-    /// docs/spec/sync/link.yaml, Requests
-    pub fn abandon(&mut self) -> Vec<(SessionRequestSeqNumber, bool)> {
-        if self.actions.is_empty() {
-            return Vec::new();
+        self.query_set_version = 0;
+        if let Some(request) = alone.request
+            && !self.withheld.contains_key(&request)
+            && let Some(mutation) = self.mutations.get(&request)
+        {
+            self.outgoing.push_back(mutation.mutation(request));
+            self.older.insert(Owed::Request(request));
         }
-        let actions = std::mem::take(&mut self.actions);
-        self.outgoing
-            .retain(|message| !matches!(message, ClientMessage::Action { .. }));
-        actions
-            .into_iter()
-            .map(|(request_id, action)| {
-                self.older_mutations.remove(&request_id);
-                (request_id, action.sent)
-            })
-            .collect()
     }
 
-    /// docs/spec/sync/remote.yaml, Called
-    pub(crate) fn sever(&mut self) -> Vec<SessionRequestSeqNumber> {
-        let sent: Vec<_> = (self.actions.iter())
-            .filter(|(_, action)| action.sent)
-            .map(|(request, _)| *request)
-            .collect();
-        for request in &sent {
-            self.actions.remove(request);
-            self.older_mutations.remove(request);
-        }
-        sent
-    }
-
-    /// docs/spec/sync/link.yaml, Requests
     pub fn authenticate(&mut self, token: AuthenticationToken) {
         // docs/spec/sync/push.yaml, Resent
-        if let Hold::Alone {
-            paused,
-            token: held,
-            ..
-        } = &mut self.hold
-        {
-            *held = Some(token);
-            *paused = None;
+        if let Some(alone) = &mut self.alone {
+            alone.token = Some(token);
+            self.paused = None;
             return;
         }
         self.identify(token);
@@ -734,105 +724,62 @@ impl SyncClient {
         });
     }
 
-    /// docs/spec/sync/link.yaml, Chains
-    pub fn restart(&mut self, token: Option<AuthenticationToken>) {
-        self.outgoing.clear();
-        self.taken.clear();
-        self.identity_version = 0;
-        self.older_auth = false;
-        self.authenticated = false;
-        if let Some(token) = token.filter(|token| *token != AuthenticationToken::None) {
-            self.identify(token);
-            self.older_auth = true;
-            match &mut self.hold {
-                Hold::Paused(_) => self.hold = Hold::Open,
-                // docs/spec/sync/auth/switch.yaml, Stale
-                Hold::Alone {
-                    paused,
-                    token: held,
-                    ..
-                } => {
-                    *paused = None;
-                    *held = None;
-                }
-                Hold::Open => {}
-            }
-        }
-        for (request, passed) in &mut self.withheld {
-            *passed = self.mutations.contains_key(request);
-        }
-        self.version = StateVersion::initial();
-        let replayed: Vec<_> = match &self.hold {
-            // docs/spec/sync/push.yaml, Resent
-            Hold::Alone { request, .. } => {
-                self.older_queries.clear();
-                self.query_set_version = 0;
-                request
-                    .iter()
-                    .filter(|id| !self.withheld.contains_key(id))
-                    .filter_map(|id| {
-                        self.mutations
-                            .get(id)
-                            .map(|(message, _)| (*id, message.clone()))
-                    })
-                    .collect()
-            }
-            Hold::Open | Hold::Paused(_) => {
-                self.older_queries = self.queries.keys().copied().collect();
-                self.outgoing.push_back(self.query_set());
-                self.query_set_version = 1;
-                let paused = match &self.hold {
-                    Hold::Paused(paused) => Some(paused),
-                    Hold::Open | Hold::Alone { .. } => None,
-                };
-                self.replayed(&|id| {
-                    self.withheld.contains_key(id)
-                        || paused.is_some_and(|paused| paused.contains(id))
-                })
-            }
-        };
-        self.older_mutations = replayed.iter().map(|(id, _)| *id).collect();
-        self.outgoing
-            .extend(replayed.into_iter().map(|(_, message)| message));
+    #[must_use]
+    pub const fn identity_version(&self) -> IdentityVersion {
+        self.identity_version
     }
 
-    /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/remote.yaml, Clocked
+    pub fn abandon(&mut self) -> Vec<(SessionRequestSeqNumber, bool)> {
+        if self.actions.is_empty() {
+            return Vec::new();
+        }
+        self.outgoing
+            .retain(|message| !matches!(message, ClientMessage::Action { .. }));
+        std::mem::take(&mut self.actions)
+            .into_iter()
+            .map(|(request, action)| {
+                self.older.remove(&Owed::Request(request));
+                (request, action.sent != Sent::Never)
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/remote.yaml, Called
+    pub(crate) fn sever(&mut self) -> Vec<SessionRequestSeqNumber> {
+        self.actions
+            .extract_if(.., |_, action| action.sent != Sent::Never)
+            .map(|(request, _)| {
+                self.older.remove(&Owed::Request(request));
+                request
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/remote.yaml, Clocked
     #[must_use]
     pub fn synced(&self) -> bool {
-        self.older_queries.is_empty() && self.older_mutations.is_empty() && !self.older_auth
+        self.older.is_empty()
     }
 
-    /// docs/spec/sync/link.yaml, Requests
     pub fn claim(&mut self, request: SessionRequestSeqNumber) {
-        self.own.insert(request);
+        if let Some(mutation) = self.mutations.get(&request) {
+            self.own.insert(request, mutation.at);
+        }
     }
 
-    /// docs/spec/sync/link.yaml, Requests
     #[must_use]
     pub fn inflight(&self) -> usize {
         self.own.len()
     }
 
-    fn held(&self, request: SessionRequestSeqNumber) -> Option<f64> {
-        self.mutations
-            .get(&request)
-            .map(|(_, at)| *at)
-            .or_else(|| self.committed.get(&request).map(|(_, at)| *at))
-    }
-
-    /// docs/spec/sync/link.yaml, Requests
     #[must_use]
     pub fn actions(&self) -> usize {
         self.actions.len()
     }
 
-    /// docs/spec/sync/link.yaml, Requests
     #[must_use]
     pub fn oldest(&self) -> Option<f64> {
-        let mutation = self
-            .own
-            .iter()
-            .find_map(|request| self.held(*request).map(|at| (*request, at)));
+        let mutation = self.own.first_key_value().map(|(id, at)| (*id, *at));
         let action = self
             .actions
             .first_key_value()
@@ -844,24 +791,24 @@ impl SyncClient {
             .map(|(_, at)| at)
     }
 
-    /// docs/spec/sync/link.yaml, Requests
     pub(crate) fn next_message(&self) -> Option<&ClientMessage> {
         self.outgoing.front()
     }
 
     pub fn pop_next_message(&mut self) -> Option<ClientMessage> {
         let message = self.outgoing.pop_front()?;
-        match &message {
-            ClientMessage::Action { request_id, .. }
-                if let Some(action) = self.actions.get_mut(request_id) =>
-            {
-                action.sent = true;
-            }
-            ClientMessage::Mutation { request_id, .. } => {
-                self.handed.insert(*request_id);
-                self.taken.push_back(*request_id);
-            }
-            _ => {}
+        let request = match &message {
+            ClientMessage::Mutation { request_id, .. } => self.mutations.get_mut(request_id),
+            ClientMessage::Action { request_id, .. } => self.actions.get_mut(request_id),
+            ClientMessage::Connect { .. }
+            | ClientMessage::ModifyQuerySet { .. }
+            | ClientMessage::Authenticate { .. } => None,
+        };
+        if let Some(request) = request
+            && !matches!(request.sent, Sent::Here(_))
+        {
+            self.sends += 1;
+            request.sent = Sent::Here(self.sends);
         }
         Some(message)
     }
@@ -869,35 +816,35 @@ impl SyncClient {
     /// docs/spec/sync/push.yaml, Lost
     #[must_use]
     pub fn running(&self) -> Option<SessionRequestSeqNumber> {
-        if self.actions.values().any(|action| action.sent) {
+        if self
+            .actions
+            .values()
+            .any(|action| action.sent != Sent::Never)
+        {
             return None;
         }
-        self.taken
+        self.mutations
             .iter()
-            .copied()
-            .find(|request| self.mutations.contains_key(request))
-    }
-
-    /// docs/spec/sync/link.yaml, Requests
-    fn trim(&mut self) {
-        while self
-            .taken
-            .front()
-            .is_some_and(|request| !self.mutations.contains_key(request))
-        {
-            self.taken.pop_front();
-        }
+            .filter_map(|(request, mutation)| match mutation.sent {
+                Sent::Here(order) => Some((order, *request)),
+                Sent::Never | Sent::Earlier => None,
+            })
+            .min()
+            .map(|(_, request)| request)
     }
 
     /// docs/spec/sync/push.yaml, Resent
     pub(crate) fn carried(&self, request: SessionRequestSeqNumber) -> bool {
-        self.taken.contains(&request)
+        self.mutations
+            .get(&request)
+            .is_some_and(|mutation| matches!(mutation.sent, Sent::Here(_)))
     }
 
-    /// docs/spec/sync/link.yaml, Requests
     #[must_use]
     pub fn handed(&self, request: SessionRequestSeqNumber) -> bool {
-        self.handed.contains(&request)
+        self.mutations
+            .get(&request)
+            .is_some_and(|mutation| mutation.sent != Sent::Never)
     }
 
     #[must_use]
@@ -905,15 +852,13 @@ impl SyncClient {
         self.max_observed_timestamp
     }
 
-    /// docs/spec/sync/link.yaml, Chains
     #[must_use]
     pub const fn version(&self) -> StateVersion {
         self.version
     }
 
     fn observe(&mut self, ts: Timestamp) {
-        self.max_observed_timestamp =
-            Some(self.max_observed_timestamp.map_or(ts, |max| max.max(ts)));
+        self.max_observed_timestamp = self.max_observed_timestamp.max(Some(ts));
     }
 
     /// docs/spec/sync/link.yaml, Chains
@@ -923,26 +868,23 @@ impl SyncClient {
                 start_version,
                 end_version,
                 modifications,
-                ..
             } => {
                 self.observe(end_version.ts);
                 if start_version != self.version {
                     return Err("StartVersionMismatch".to_owned());
                 }
                 if end_version.identity > start_version.identity {
-                    self.older_auth = false;
+                    self.older.remove(&Owed::Auth);
                 }
                 for modification in modifications {
                     self.apply(modification)?;
                 }
                 self.version = end_version;
-                while let Some(&(ts, request_id)) = self.landing.first() {
-                    if ts > end_version.ts {
-                        break;
-                    }
+                while let Some(&(ts, request)) = self.landing.first()
+                    && ts <= end_version.ts
+                {
                     self.landing.pop_first();
-                    self.committed.remove(&request_id);
-                    self.own.remove(&request_id);
+                    self.own.remove(&request);
                 }
             }
             ServerMessage::MutationResponse {
@@ -954,29 +896,24 @@ impl SyncClient {
                 if let Some(ts) = ts {
                     self.observe(ts);
                 }
-                let Some((message, at)) = self.mutations.remove(&request_id) else {
+                let Some(mutation) = self.mutations.remove(&request_id) else {
                     return Err("Invalid request id from server".to_owned());
                 };
-                self.log_sent(Function::Mutation, request_id, &message, log_lines);
-                if let (
-                    FunctionResult::ConvexError(error),
-                    ClientMessage::Mutation { udf_path, args, .. },
-                ) = (&result, message)
-                    && !self.own.contains(&request_id)
-                    && crate::protocol::reset_refusal(&error.data)
+                self.log_sent(Function::Mutation, request_id, &mutation, log_lines);
+                if let FunctionResult::ConvexError(error) = &result
+                    && !self.own.contains_key(&request_id)
+                    && reset_refusal(&error.data)
                 {
                     self.reset_refused = true;
-                    self.refused.insert(request_id, (udf_path, args));
+                    self.refused
+                        .insert(request_id, (mutation.path, mutation.args));
                 }
-                self.handed.remove(&request_id);
-                self.trim();
                 if let Some(ts) = ts {
-                    self.committed.insert(request_id, (ts, at));
                     self.landing.insert((ts, request_id));
                 } else {
                     self.own.remove(&request_id);
                 }
-                self.older_mutations.remove(&request_id);
+                self.older.remove(&Owed::Request(request_id));
                 return Ok(Some(Answered {
                     request_id,
                     result,
@@ -991,8 +928,8 @@ impl SyncClient {
                 let Some(action) = self.actions.remove(&request_id) else {
                     return Err("Invalid request id from server".to_owned());
                 };
-                self.log_sent(Function::Action, request_id, &action.message, log_lines);
-                self.older_mutations.remove(&request_id);
+                self.log_sent(Function::Action, request_id, &action, log_lines);
+                self.older.remove(&Owed::Request(request_id));
                 return Ok(Some(Answered {
                     request_id,
                     result,
@@ -1019,96 +956,81 @@ impl SyncClient {
         Ok(None)
     }
 
-    /// docs/spec/queries/pagination.yaml, Journal
-    fn journaled(&mut self, query_id: QueryId, journal: Option<String>) {
-        if let Some(query) = self.queries.get_mut(&query_id) {
-            query.journal = journal;
-        }
-    }
-
-    /// docs/spec/queries/pagination.yaml, Journal
     #[must_use]
     pub fn journal(&self, query_id: QueryId) -> Option<&str> {
         self.queries.get(&query_id)?.journal.as_deref()
     }
 
+    fn answered_query(
+        &mut self,
+        query_id: QueryId,
+        log_lines: LogLinesMessage,
+        journal: Option<String>,
+    ) -> Option<Reader> {
+        self.older.remove(&Owed::Query(query_id));
+        let query = self.queries.get_mut(&query_id)?;
+        query.journal = journal;
+        self.heard.extend(Heard::new(
+            Function::Query,
+            Asked::Query(query_id),
+            &query.path,
+            &query.args,
+            log_lines,
+        ));
+        Some(query.reader)
+    }
+
     /// docs/spec/sync/link.yaml, Results
     fn apply(&mut self, modification: StateModification) -> Result<(), String> {
-        let (query_id, result) = match modification {
+        match modification {
             StateModification::QueryUpdated {
                 query_id,
                 value,
                 log_lines,
                 journal,
-            } => {
-                self.log_query(query_id, log_lines);
-                self.journaled(query_id, journal);
-                self.older_queries.remove(&query_id);
-                match self.queries.get(&query_id) {
-                    Some(query) if query.page => {
-                        self.read.push((query_id, Read::Updated(value)));
-                        return Ok(());
-                    }
-                    Some(_) => {}
-                    None => return Ok(()),
+            } => match self.answered_query(query_id, log_lines, journal) {
+                Some(Reader::Page) => self.read.push((query_id, Read::Updated(value))),
+                Some(Reader::Subscribers { .. }) => {
+                    let value = Returned::read(&value).map_err(|error| error.to_string())?;
+                    self.results.write(query_id, FunctionResult::Value(value));
                 }
-                let value = Returned::read(&value).map_err(|error| error.to_string())?;
-                (query_id, FunctionResult::Value(value))
-            }
+                None => {}
+            },
             StateModification::QueryFailed {
                 query_id,
-                error_message,
-                error_data,
+                error_message: message,
                 log_lines,
                 journal,
+                error_data,
             } => {
-                self.log_query(query_id, log_lines);
-                self.journaled(query_id, journal);
-                (
-                    query_id,
-                    match error_data {
-                        Some(data) => FunctionResult::ConvexError(ConvexError {
-                            message: error_message,
-                            data,
-                        }),
-                        None => FunctionResult::ErrorMessage(error_message),
-                    },
-                )
+                let Some(reader) = self.answered_query(query_id, log_lines, journal) else {
+                    return Ok(());
+                };
+                let error = error_data.map(|data| ConvexError {
+                    message: message.clone(),
+                    data,
+                });
+                match (reader, error) {
+                    (Reader::Subscribers { .. }, Some(error)) => {
+                        self.results
+                            .write(query_id, FunctionResult::ConvexError(error));
+                    }
+                    (Reader::Subscribers { .. }, None) => {
+                        self.results
+                            .write(query_id, FunctionResult::ErrorMessage(message));
+                    }
+                    (Reader::Page, Some(error)) if reset_refusal(&error.data) => {
+                        self.reset_refused = true;
+                    }
+                    (Reader::Page, error) => {
+                        let data = error.map(|error| error.data);
+                        self.read.push((query_id, Read::Failed { message, data }));
+                    }
+                }
             }
             StateModification::QueryRemoved { query_id } => {
-                self.older_queries.remove(&query_id);
-                return Ok(());
+                self.older.remove(&Owed::Query(query_id));
             }
-        };
-        self.older_queries.remove(&query_id);
-        let page = self.queries.get(&query_id).is_some_and(|query| query.page);
-        if page
-            && matches!(&result, FunctionResult::ConvexError(error) if crate::protocol::reset_refusal(&error.data))
-        {
-            self.reset_refused = true;
-            return Ok(());
-        }
-        match (page, result) {
-            (true, FunctionResult::ErrorMessage(message)) => {
-                self.read.push((
-                    query_id,
-                    Read::Failed {
-                        message,
-                        data: None,
-                    },
-                ));
-            }
-            (true, FunctionResult::ConvexError(error)) => self.read.push((
-                query_id,
-                Read::Failed {
-                    message: error.message,
-                    data: Some(error.data),
-                },
-            )),
-            (false, result) if self.queries.contains_key(&query_id) => {
-                self.results.write(query_id, result);
-            }
-            _ => {}
         }
         Ok(())
     }
@@ -1121,33 +1043,14 @@ impl SyncClient {
         &mut self,
         function: Function,
         request: SessionRequestSeqNumber,
-        sent: &ClientMessage,
+        sent: &Request,
         lines: LogLinesMessage,
     ) {
-        if let ClientMessage::Mutation { udf_path, args, .. }
-        | ClientMessage::Action { udf_path, args, .. } = sent
-        {
-            self.heard.extend(Heard::new(
-                function,
-                Asked::Request(request),
-                false,
-                udf_path,
-                args,
-                lines,
-            ));
-        }
-    }
-
-    fn log_query(&mut self, query_id: QueryId, lines: LogLinesMessage) {
-        let Some(query) = self.queries.get(&query_id) else {
-            return;
-        };
         self.heard.extend(Heard::new(
-            Function::Query,
-            Asked::Query(query_id),
-            self.results.holds(query_id),
-            &query.path,
-            &query.args,
+            function,
+            Asked::Request(request),
+            &sent.path,
+            &sent.args,
             lines,
         ));
     }
@@ -1155,5 +1058,166 @@ impl SyncClient {
     #[must_use]
     pub const fn latest_results(&self) -> &QueryResults {
         &self.results
+    }
+}
+
+/// docs/spec/sync/hosted.yaml, Logs
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Function {
+    Query,
+    Mutation,
+    Action,
+}
+
+/// docs/spec/sync/hosted.yaml, Logs
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Logged {
+    pub function: Function,
+    pub path: String,
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Request(SessionRequestSeqNumber),
+    Query(QueryId),
+}
+
+/// docs/spec/sync/hosted.yaml, Logs
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heard {
+    function: Function,
+    pub asked: Asked,
+    path: UdfPath,
+    args: SerializedArgs,
+    lines: Vec<String>,
+}
+
+/// docs/spec/sync/hosted.yaml, Logs
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub logged: Logged,
+    pub mutation: Option<String>,
+    pub page: Option<String>,
+}
+
+impl Heard {
+    fn new(
+        function: Function,
+        asked: Asked,
+        path: &UdfPath,
+        args: &SerializedArgs,
+        lines: LogLinesMessage,
+    ) -> Option<Self> {
+        (!lines.0.is_empty()).then(|| Self {
+            function,
+            asked,
+            path: path.clone(),
+            args: args.clone(),
+            lines: lines.0,
+        })
+    }
+
+    /// docs/spec/sync/hosted.yaml, Logs
+    #[must_use]
+    pub fn held(self, (function, key): (String, String)) -> Named {
+        Named {
+            page: Some(key),
+            ..Self::whole(self.function, function, self.lines)
+        }
+    }
+
+    fn whole(function: Function, path: String, lines: Vec<String>) -> Named {
+        Named {
+            logged: Logged {
+                function,
+                path,
+                lines,
+            },
+            mutation: None,
+            page: None,
+        }
+    }
+
+    /// docs/spec/sync/hosted.yaml, Logs
+    #[must_use]
+    pub fn named(self) -> Named {
+        let path = self.path.get();
+        if let Some(function) = path
+            .strip_prefix(WRITE_MODULE)
+            .and_then(|path| path.strip_prefix('/'))
+        {
+            let lines = self
+                .lines
+                .into_iter()
+                .map(|line| Self::untagged(&line).unwrap_or(line))
+                .collect();
+            return Named {
+                mutation: Self::seed(self.args.get()),
+                ..Self::whole(self.function, function.to_owned(), lines)
+            };
+        }
+        let path = (path == WIRE_ENDPOINT_PUSH)
+            .then(|| Self::functions(self.args.get()))
+            .flatten()
+            .filter(|names| !names.is_empty())
+            .map_or_else(|| path.to_owned(), |names| names.join(", "));
+        Self::whole(self.function, path, self.lines)
+    }
+
+    /// docs/spec/sync/hosted.yaml, Logs
+    fn untagged(line: &str) -> Option<String> {
+        let (level, message) = line.split_once("] ")?;
+        ["", "Timer '"].into_iter().find_map(|lead| {
+            let tagged = message.strip_prefix(lead)?.strip_prefix('\'')?;
+            let (_, rest) = tagged.strip_prefix(WIRE_RECORD_TAG)?.split_once('\'')?;
+            let rest = rest.trim_prefix(' ');
+            Some(format!("{level}] {lead}{rest}"))
+        })
+    }
+
+    fn member<'a>(
+        object: &BTreeMap<String, &'a Raw>,
+        name: &str,
+    ) -> Option<BTreeMap<String, &'a Raw>> {
+        storage::json::object(object.get(name)?.get()).ok()
+    }
+
+    fn string(object: &BTreeMap<String, &Raw>, key: &str) -> Option<String> {
+        match storage::json::read(object.get(key)?.get()) {
+            Ok(Json::String(text)) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn argument(text: &str) -> Option<BTreeMap<String, &Raw>> {
+        let call = storage::json::array(text).ok()?;
+        storage::json::object(call.first()?.get()).ok()
+    }
+
+    fn functions(text: &str) -> Option<Vec<String>> {
+        let request = Self::member(&Self::argument(text)?, "request")?;
+        let mut names = Vec::new();
+        let mut name = |object: &BTreeMap<String, &Raw>| {
+            if let Some(name) = Self::string(object, "functionName")
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+        };
+        name(&request);
+        if let Some(opens) = request.get("opens") {
+            for open in storage::json::array(opens.get()).ok()? {
+                name(&storage::json::object(open.get()).ok()?);
+            }
+        }
+        Some(names)
+    }
+
+    /// docs/spec/sync/push.yaml, Sent
+    fn seed(text: &str) -> Option<String> {
+        let write = Self::member(&Self::argument(text)?, "embeddedWrite")?;
+        let record = Self::member(&Self::member(&write, "push")?, "record")?;
+        Self::string(&record, "seed")
     }
 }

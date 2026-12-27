@@ -432,11 +432,8 @@ impl Watches {
     }
 
     /// docs/spec/sync/remote.yaml, Turn
-    pub(crate) fn turn(&mut self, now: value::Time) -> remote::Turn<'_> {
-        remote::Turn {
-            now,
-            names: &mut self.readers,
-        }
+    pub(crate) fn names(&mut self) -> &mut dyn storage::Namer {
+        &mut self.readers
     }
 
     /// docs/spec/queries/watches.yaml, Online; docs/spec/sync/pages.yaml, Watch

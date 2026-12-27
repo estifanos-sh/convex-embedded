@@ -8,17 +8,20 @@ use sequence::Writer;
 use storage::{Locus, Rejection};
 
 use super::{
-    dispatch::{Lane, On, Pushes, Resolved, UNSHOWN, limit_or, told},
+    dispatch::{Lane, On, Pushes, Resolved, limit_or, told},
     held::{Paged, Taken, rejected},
+    link::Session,
     reads::{Reads, Seat, Seats},
-    session::Session,
 };
 use crate::{
     RemoteError, RemoteResult, RemoteTick,
     held::{Answer, Held, Resumed, Settled, Verdict},
-    push::{HeldCall, PushEnvelope, ReplicaId},
+    push::{HeldCall, HeldEntry, PushEnvelope, ReplicaId},
     sync::Timestamp,
 };
+
+/// docs/spec/fields/log.yaml, Unshown
+const UNSHOWN: &str = "no page brings the key this write's field waits for";
 
 /// docs/spec/sync/driver.yaml, Heard
 pub(super) enum Unhanded {
@@ -28,12 +31,8 @@ pub(super) enum Unhanded {
     Refused,
 }
 
-/// docs/spec/sync/link.yaml, Called
-pub(super) struct Flight {
-    pub records: usize,
-}
-
 /// docs/spec/sync/remote.yaml, Batched
+#[derive(Default)]
 pub(super) struct Entries {
     entries: Vec<(String, i64)>,
     fence: bool,
@@ -57,15 +56,7 @@ pub(super) enum Minted {
     },
 }
 
-/// docs/spec/sync/remote.yaml, Batched
-#[derive(Default)]
-struct Mints {
-    entries: Vec<(String, i64)>,
-    fence: bool,
-    cursors: BTreeMap<String, i64>,
-}
-
-impl Mints {
+impl Entries {
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/push.yaml, Lost
     fn keys(
         ids: &mut Resolved<'_, '_>,
@@ -110,11 +101,7 @@ impl Mints {
     }
 
     /// docs/spec/fields/log.yaml, Sown
-    fn sown(
-        store: &storage::Step<'_>,
-        held: &mut Held,
-        entry: &crate::push::HeldEntry,
-    ) -> RemoteResult<bool> {
+    fn sown(store: &storage::Step<'_>, held: &mut Held, entry: &HeldEntry) -> RemoteResult<bool> {
         let fields = store.fields();
         let sown = fields.minted(&entry.held, |holds| {
             Ok(held.sown(&holds.fields, &entry.held)
@@ -183,7 +170,7 @@ impl Mints {
     }
 
     /// docs/spec/sync/remote.yaml, Batched; docs/spec/fields/held.yaml, Sized
-    fn mint(
+    fn take(
         &mut self,
         ids: &mut Resolved<'_, '_>,
         held: &mut Held,
@@ -191,11 +178,12 @@ impl Mints {
     ) -> RemoteResult<Option<String>> {
         let fields = ids.store.fields();
         let mut oversized = None;
+        let mut cursors = BTreeMap::<String, i64>::new();
         for entry in &mut envelope.held {
             if let Some(hosted) = ids.hosted(&entry.table, &entry.row_id)? {
                 entry.row_id = hosted;
             }
-            let mut at = self.cursors.get(&entry.held).copied();
+            let mut at = cursors.get(&entry.held).copied();
             let (ops, pair, fence, (writer, emptied)) = fields.minted(&entry.held, |holds| {
                 let (ops, pair, fence) = held
                     .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
@@ -211,7 +199,7 @@ impl Mints {
             })?;
             self.fence |= fence;
             if let Some(at) = at {
-                self.cursors.insert(entry.held.clone(), at);
+                cursors.insert(entry.held.clone(), at);
             }
             let mut rows = Vec::with_capacity(ops.len());
             let own = writer.tie();
@@ -301,18 +289,6 @@ impl Pushes {
     #[cfg(feature = "counters")]
     pub(crate) fn reads(&self) -> usize {
         self.watch.count()
-    }
-
-    /// docs/spec/sync/reclaim.yaml, Rotate
-    pub(super) fn held_of<'h>(
-        (slot, gone): (&'h mut Option<Held>, &mut BTreeSet<String>),
-        session: &Session,
-        writer: Writer,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<(&'h mut Held, HeldCall)> {
-        let held = Self::resumed((slot, gone), session, writer, tick)?;
-        let bound = HeldCall::new(value::Hex::encode(&writer.0), true, Vec::new());
-        Ok((held, bound))
     }
 
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/push.yaml, Lost
@@ -484,7 +460,7 @@ impl Pushes {
             names.push(field);
         }
         let writer = session.replica()?.writer();
-        let (held, _) = Self::held_of((&mut self.held, &mut self.gone), session, writer, tick)?;
+        let held = Self::resumed((&mut self.held, &mut self.gone), session, writer, tick)?;
         let taken = session.store.step(Partition, |store| {
             Ok(store.fields().settled(&names, |holds| {
                 let settled = held
@@ -513,20 +489,20 @@ impl Pushes {
         writer: Writer,
         envelope: &mut PushEnvelope,
     ) -> RemoteResult<Minted> {
-        let (held, _) = Self::held_of((&mut self.held, &mut self.gone), session, writer, tick)?;
+        let held = Self::resumed((&mut self.held, &mut self.gone), session, writer, tick)?;
         session.store.step(Partition, |store| {
             let mut ids = Resolved::new(store);
-            if let Some((field, row, unkeyed)) = Mints::keys(&mut ids, held, envelope)? {
-                Mints::behind(store, held)?;
+            if let Some((field, row, unkeyed)) = Entries::keys(&mut ids, held, envelope)? {
+                Entries::behind(store, held)?;
                 return Ok(Minted::Keyless {
                     field,
                     row,
                     unkeyed,
                 });
             }
-            let unkeyed = Mints::unkeyed(store, envelope)?;
-            let mut minting = Mints::default();
-            let oversized = minting.mint(&mut ids, held, envelope)?;
+            let unkeyed = Entries::unkeyed(store, envelope)?;
+            let mut entries = Entries::default();
+            let oversized = entries.take(&mut ids, held, envelope)?;
             #[cfg(feature = "counters")]
             for mut forged in crate::pried((&envelope.args, envelope.counter))? {
                 if let Some(hosted) = ids.hosted(&forged.table, &forged.row_id)? {
@@ -535,10 +511,7 @@ impl Pushes {
                 envelope.held.push(forged);
             }
             Ok(Minted::Ready {
-                entries: Entries {
-                    entries: minting.entries,
-                    fence: minting.fence,
-                },
+                entries,
                 unkeyed,
                 oversized,
             })
@@ -551,12 +524,11 @@ impl Pushes {
         session: &Session,
         batch: Writer,
         Entries { entries, fence }: Entries,
-    ) -> RemoteResult<(Option<Flight>, Option<HeldCall>)> {
+    ) -> RemoteResult<(Option<usize>, Option<HeldCall>)> {
         let after = self.committed_at;
         let Some(held) = self.held.as_mut().filter(|_| !entries.is_empty()) else {
             return Ok((None, None));
         };
-        let records = entries.len();
         // docs/spec/storage/end.md, Failed
         let plan = session.store.step(Partition, |store| {
             let (plan, _) = store.fields().held(&[], |holds| {
@@ -568,9 +540,11 @@ impl Pushes {
         if plan.call.writer != batch {
             return Err(foreign_writer());
         }
-        let mut call = carried(&held.sent(plan));
+        let sent = held.sent(plan);
+        // docs/spec/sync/peers.yaml, Indexed
+        let mut call = HeldCall::new(value::Hex::encode(&sent.writer.0), sent.whole, Vec::new());
         call.after = after.map(Timestamp::nanos);
-        Ok((Some(Flight { records }), Some(call)))
+        Ok((Some(entries.len()), Some(call)))
     }
 
     /// docs/spec/sync/pages.yaml, Abreast
@@ -616,7 +590,7 @@ impl Pushes {
                 let answered = held
                     .answer(&mut holds.fields, answer, heard)
                     .map_err(storage::StorageError::from)?;
-                let rejected = super::held::rejected(&answered.0, None);
+                let rejected = rejected(&answered.0, None);
                 Ok((answered, rejected))
             })?)
         })?;
@@ -660,7 +634,7 @@ impl Pushes {
                 let heard = held
                     .hear(&mut holds.fields, heard)
                     .map_err(storage::StorageError::from)?;
-                let rejected = super::held::rejected(&heard.0, None);
+                let rejected = rejected(&heard.0, None);
                 Ok((heard, rejected))
             })?)
         })?;
@@ -671,8 +645,67 @@ impl Pushes {
     /// docs/spec/sync/reclaim.yaml, Taken
     pub(super) fn rotated(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<()> {
         let writer = session.replica()?.writer();
-        Self::held_of((&mut self.held, &mut self.gone), session, writer, tick)?;
+        Self::resumed((&mut self.held, &mut self.gone), session, writer, tick)?;
         told(tick, self.held_heard(session)?);
+        Ok(())
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    pub(super) fn rotate_held(&mut self, writer: Writer, unkeyed: Vec<(String, i64)>) {
+        if let Some(held) = self.held.as_mut() {
+            held.rotate(writer);
+            held.respelled(unkeyed);
+        }
+    }
+
+    pub(super) fn verdicts(
+        &self,
+        carried: Option<usize>,
+        ts: u64,
+        verdict: Verdict,
+        data: Option<Arc<value::Value>>,
+    ) -> Option<Verdicts<'_>> {
+        self.held
+            .as_ref()
+            .zip(carried)
+            .map(|(held, records)| Verdicts {
+                held,
+                ts,
+                pending: vec![verdict; records],
+                settled: Vec::new(),
+                decided: crate::held::Decided::default(),
+                data,
+            })
+    }
+
+    /// docs/spec/fields/merge.yaml, Assigned
+    pub(super) fn decided(&mut self, decided: crate::held::Decided, unkeyed: Vec<(String, i64)>) {
+        if let Some(held) = self.held.as_mut() {
+            held.decide(decided);
+            held.respelled(unkeyed);
+        }
+    }
+
+    /// docs/spec/sync/link.yaml, Called
+    pub(super) fn ran(
+        &mut self,
+        session: &Session,
+        tick: &mut RemoteTick,
+        carried: bool,
+        ts: u64,
+        verdicts: Vec<Verdict>,
+        landed: &[(String, value::Shared)],
+    ) -> RemoteResult<()> {
+        let chunks = match self.held.as_ref() {
+            Some(held) => self.watch.landed(held, landed)?,
+            None => Vec::new(),
+        };
+        let answer = Answer::Ran {
+            ts,
+            verdicts,
+            chunks,
+        };
+        told(tick, self.held_answer(session, carried, answer)?);
         Ok(())
     }
 }
@@ -688,23 +721,7 @@ pub(super) struct Verdicts<'h> {
     data: Option<Arc<value::Value>>,
 }
 
-impl<'h> Verdicts<'h> {
-    pub(super) fn new(
-        held: &'h Held,
-        ts: u64,
-        pending: Vec<Verdict>,
-        data: Option<Arc<value::Value>>,
-    ) -> Self {
-        Self {
-            held,
-            ts,
-            pending,
-            settled: Vec::new(),
-            decided: crate::held::Decided::default(),
-            data,
-        }
-    }
-
+impl Verdicts<'_> {
     pub(super) fn taken(self) -> (Vec<Settled>, crate::held::Decided) {
         (self.settled, self.decided)
     }
@@ -721,16 +738,11 @@ impl storage::RemoteVerdicts for Verdicts<'_> {
     ) -> Result<(BTreeSet<String>, Vec<storage::Rejected>), storage::StorageError> {
         let verdicts = std::mem::take(&mut self.pending);
         let verdicted = self.held.verdicts(&mut holds.fields, self.ts, verdicts)?;
-        let rejected = super::held::rejected(&verdicted.settled, self.data.as_ref());
+        let rejected = rejected(&verdicted.settled, self.data.as_ref());
         self.settled = verdicted.settled;
         self.decided = verdicted.decided;
         Ok((verdicted.shown, rejected))
     }
-}
-
-/// docs/spec/sync/peers.yaml, Indexed
-pub(super) fn carried(call: &crate::held::Call) -> HeldCall {
-    HeldCall::new(value::Hex::encode(&call.writer.0), call.whole, Vec::new())
 }
 
 #[cold]

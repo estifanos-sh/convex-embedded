@@ -47,7 +47,7 @@ name what you reused in the report. The per-edit hook reports a copy as you writ
 
 ### Process state: one enum, its waits inside it
 
-- **Files:** `crates/remote/src/driver/session.rs` (`Link`, `Down`); `crates/remote/src/driver/ops.rs`
+- **Files:** `crates/remote/src/driver/link.rs` (`Link`, `Down`); `crates/remote/src/driver/ops.rs`
   (the one table of outstanding operations); `crates/kernel/src/client.rs` (`State`);
   `packages/embedded/src/storage/peer.ts` (`Peer`, the TypeScript shape).
 - **For:** anything with a phase: a connection, a store handle, a join, a dial, a reset, a close.

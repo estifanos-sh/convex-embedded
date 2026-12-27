@@ -134,7 +134,7 @@ panic, and nothing waits on the dead job.
 
 Native artifacts unwind: the host library's core, the Node and Bun addon's among them
 (runtime/addon.yaml, Hosted), catches a job's panic (`EmbeddedStore::step`) and serves on, and
-one in the replication client ends it alone (`RemoteDriver::panicked`). A panic anywhere else in
+one in the replication client ends it alone (`Driver::panicked`). A panic anywhere else in
 the core is caught where the host entered it: the host library's pass fails its store
 (runtime/host.yaml, Failed): its effects report `EMBEDDED_INVARIANT`, and every later call and
 its close answer it until the store is opened again, as a trap abandons the browser module. A

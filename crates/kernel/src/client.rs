@@ -10,10 +10,10 @@ use binding::{
 };
 use remote::push::RejectionCode;
 use remote::{
-    AcceptedIdentity, Answered, Command, Effect, Input, Operations, RemoteConfig, RemoteDriver,
+    AcceptedIdentity, Answered, Command, Driver, Effect, Input, Operations, Output, RemoteConfig,
     RemoteError, RemoteExit, RemoteTick, Route, Wake,
 };
-use storage::EmbeddedStore;
+use storage::{EmbeddedStore, Namer};
 use value::{Entropy, Time, Value};
 
 use crate::broken::Broken;
@@ -110,7 +110,10 @@ impl ClientState {
 }
 
 pub(crate) struct Client {
-    driver: RemoteDriver,
+    driver: Driver,
+    /// docs/spec/sync/remote.yaml, Turn
+    effects: Vec<Effect>,
+    out: Vec<Output>,
     arrived: u64,
     waiting: VecDeque<(u64, Input<'static>)>,
     frames: VecDeque<(u64, u32, String)>,
@@ -249,7 +252,7 @@ impl Client {
         let mut config = RemoteConfig::try_from(options)?;
         config.provider = provider.map(|(provider, _)| provider);
         Ok(Self {
-            driver: RemoteDriver::open(
+            driver: Driver::open(
                 config,
                 store,
                 entropy,
@@ -259,6 +262,8 @@ impl Client {
                 mismatched,
             )
             .map_err(Failure::from)?,
+            effects: Vec::new(),
+            out: Vec::new(),
             arrived: 0,
             waiting: VecDeque::new(),
             frames: VecDeque::new(),
@@ -284,12 +289,12 @@ impl Client {
         listing: Option<&remote::Card>,
         watches: &mut Watches,
     ) {
-        self.driver.list(watches.turn(now), listing);
+        self.send(Input::List(listing), now, watches.names());
     }
 
     /// docs/spec/sync/peers.yaml, Homes
     pub(crate) fn home(&mut self, now: Time, asked: Vec<remote::Home>, watches: &mut Watches) {
-        self.driver.home(watches.turn(now), asked);
+        self.send(Input::Home(asked), now, watches.names());
     }
 
     /// docs/spec/sync/peers.yaml, Status, Enrolled; docs/spec/sync/pages.yaml, Rewritten
@@ -306,7 +311,8 @@ impl Client {
         ),
     ) {
         watches.placed(&moved.rows);
-        let released = self.driver.waited(watches.turn(now));
+        self.send(Input::Waited, now, watches.names());
+        let released = (self.out.iter()).any(|output| matches!(output, Output::Waited));
         if moved.placed.is_empty()
             && moved.left.is_empty()
             && moved.followed.is_empty()
@@ -314,17 +320,15 @@ impl Client {
         {
             return;
         }
-        self.driver.followed(watches.turn(now), moved.followed);
-        self.driver.placed(watches.turn(now), moved.placed);
-        self.driver.left(watches.turn(now), moved.left);
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken, sealer);
-        }
+        self.send(Input::Followed(moved.followed), now, watches.names());
+        self.send(Input::Placed(moved.placed), now, watches.names());
+        self.send(Input::Left(moved.left), now, watches.names());
+        self.drain(store, outbox, watches, broken, sealer);
     }
 
     /// docs/spec/fields/ids.yaml, Owner
     pub(crate) fn keyed(&mut self, now: Time, key: Option<[u8; 32]>, watches: &mut Watches) {
-        self.driver.key(watches.turn(now), key);
+        self.send(Input::Key(key), now, watches.names());
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
@@ -340,10 +344,8 @@ impl Client {
             &mut Sealer,
         ),
     ) {
-        self.driver.bar(watches.turn(now), barrier);
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken, sealer);
-        }
+        self.send(Input::Bar(barrier), now, watches.names());
+        self.drain(store, outbox, watches, broken, sealer);
     }
 
     /// docs/spec/sync/peers.yaml, Return; docs/spec/sync/keys.yaml, Withheld
@@ -359,10 +361,8 @@ impl Client {
             &mut Sealer,
         ),
     ) {
-        self.driver.share(watches.turn(now), below, asked);
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken, sealer);
-        }
+        self.send(Input::Share { below, asked }, now, watches.names());
+        self.drain(store, outbox, watches, broken, sealer);
     }
 
     /// docs/spec/storage/outbox.md, Hidden
@@ -377,10 +377,8 @@ impl Client {
             &mut Sealer,
         ),
     ) {
-        self.driver.relist(watches.turn(now));
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken, sealer);
-        }
+        self.send(Input::Relist, now, watches.names());
+        self.drain(store, outbox, watches, broken, sealer);
     }
 
     /// docs/spec/storage/outbox.md, Hidden
@@ -409,12 +407,14 @@ impl Client {
             return;
         }
         if let Some((reads, appends, reloaded)) = sealer.asks(store, broken) {
-            self.driver
-                .keyrings(watches.turn(now), reads, appends, reloaded);
+            let input = Input::Keyrings {
+                reads,
+                appends,
+                reloaded,
+            };
+            self.send(input, now, watches.names());
         }
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken, sealer);
-        }
+        self.drain(store, outbox, watches, broken, sealer);
     }
 
     pub(crate) fn keyring_answers(&mut self) -> Vec<remote::KeyringAnswer> {
@@ -434,10 +434,8 @@ impl Client {
             &mut Sealer,
         ),
     ) {
-        self.driver.carry(watches.turn(now), records);
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken, sealer);
-        }
+        self.send(Input::Carry(records), now, watches.names());
+        self.drain(store, outbox, watches, broken, sealer);
     }
 
     /// docs/spec/sync/keys.yaml, Told
@@ -458,10 +456,8 @@ impl Client {
             &mut Sealer,
         ),
     ) {
-        self.driver.answered_told(watches.turn(now), declined);
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken, sealer);
-        }
+        self.send(Input::AnsweredTold { declined }, now, watches.names());
+        self.drain(store, outbox, watches, broken, sealer);
     }
 
     /// docs/spec/sync/keys.yaml, Resealed
@@ -482,10 +478,8 @@ impl Client {
             &mut Sealer,
         ),
     ) {
-        self.driver.resealed(watches.turn(now), mutation_id);
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken, sealer);
-        }
+        self.send(Input::Resealed(mutation_id), now, watches.names());
+        self.drain(store, outbox, watches, broken, sealer);
     }
 
     pub(crate) fn carried(&mut self) -> Vec<remote::CarriedAnswer> {
@@ -866,7 +860,7 @@ impl Client {
         for (at, socket, text) in std::mem::take(&mut self.frames).into_iter().rev() {
             frames.push_front((at, socket, Cow::Owned(text)));
         }
-        self.guarded(watches.turn(now), RemoteDriver::resume);
+        self.guarded(Input::Reread, now, watches.names());
         while !self.driver.interrupted() {
             let frame_first = match (frames.front(), self.waiting.front()) {
                 (Some((at, socket, _)), waiting) => {
@@ -899,11 +893,9 @@ impl Client {
             .front()
             .is_some_and(|(_, socket, _)| self.driver.holds(*socket));
         self.hold(frames);
-        self.driver.queued(now, held);
-        self.guarded(watches.turn(now), RemoteDriver::due);
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken, sealer);
-        }
+        self.send(Input::Queued(held), now, watches.names());
+        self.guarded(Input::Due, now, watches.names());
+        self.drain(store, outbox, watches, broken, sealer);
     }
 
     /// docs/spec/runtime/kernel.yaml, Driven
@@ -928,8 +920,8 @@ impl Client {
                 self.state = State::Stopped {
                     closed: self.state.closed(),
                 };
-                self.release(
-                    Effect::Answer {
+                self.deliver(
+                    Output::Answered {
                         call,
                         answer: Ok(Answered::Done),
                     },
@@ -951,21 +943,35 @@ impl Client {
         {
             self.provider = self.authenticates.pop_front().flatten();
         }
-        self.guarded(watches.turn(now), |driver, turn| driver.input(turn, input));
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken, sealer);
-        }
+        self.guarded(input, now, watches.names());
+        self.drain(store, outbox, watches, broken, sealer);
+    }
+
+    fn send(&mut self, input: Input<'_>, now: Time, names: &mut dyn Namer) {
+        (self.driver).input(input, now, names, &mut self.effects, &mut self.out);
     }
 
     /// docs/spec/storage/close.md, Settled; docs/spec/sync/remote.yaml, Ended
-    fn guarded(
+    fn guarded(&mut self, input: Input<'_>, now: Time, names: &mut dyn Namer) {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.send(input, now, names))) {
+            let exit = RemoteExit::panic(payload.as_ref(), None);
+            (self.driver).panicked(exit, &mut self.effects, &mut self.out);
+        }
+    }
+
+    fn drain(
         &mut self,
-        turn: remote::Turn<'_>,
-        step: impl FnOnce(&mut RemoteDriver, remote::Turn<'_>),
+        store: &EmbeddedStore,
+        outbox: &mut Outbox,
+        watches: &mut Watches,
+        broken: &mut Broken,
+        sealer: &mut Sealer,
     ) {
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| step(&mut self.driver, turn))) {
-            self.driver
-                .panicked(RemoteExit::panic(payload.as_ref(), None));
+        for effect in std::mem::take(&mut self.effects) {
+            self.release(effect, outbox);
+        }
+        for output in std::mem::take(&mut self.out) {
+            self.deliver(output, store, outbox, watches, broken, sealer);
         }
     }
 
@@ -1012,19 +1018,7 @@ impl Client {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "docs/spec/runtime/kernel.yaml, Driven"
-    )]
-    fn release(
-        &mut self,
-        effect: Effect,
-        store: &EmbeddedStore,
-        outbox: &mut Outbox,
-        watches: &mut Watches,
-        broken: &mut Broken,
-        sealer: &mut Sealer,
-    ) {
+    fn release(&mut self, effect: Effect, outbox: &mut Outbox) {
         let effect = match effect {
             Effect::Connect {
                 socket,
@@ -1066,21 +1060,34 @@ impl Client {
             },
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
             Effect::Cancel { op } => CoreEffect::Cancel { op },
-            Effect::Results(results) => {
-                return self.results(results, (store, broken, sealer), outbox, watches);
+        };
+        outbox.effect(&effect);
+    }
+
+    fn deliver(
+        &mut self,
+        output: Output,
+        store: &EmbeddedStore,
+        outbox: &mut Outbox,
+        watches: &mut Watches,
+        broken: &mut Broken,
+        sealer: &mut Sealer,
+    ) {
+        match output {
+            Output::Waited => {}
+            Output::Results(results) => {
+                self.results(results, (store, broken, sealer), outbox, watches);
             }
-            Effect::Refused => {
+            Output::Refused => {
                 self.report.refused = self.provider;
-                return;
             }
-            Effect::Log { route, logged } => return self.logged(route, &logged),
-            Effect::Landed(mut landed) => {
+            Output::Log { route, logged } => self.logged(route, &logged),
+            Output::Landed(mut landed) => {
                 self.roomed.append(&mut landed.units);
                 self.landed = true;
                 watches.landed(&landed, (outbox, broken, sealer));
-                return;
             }
-            Effect::Tick(tick) => {
+            Output::Status(tick) => {
                 if tick.reconnected {
                     self.report.connections = self.report.connections.saturating_add(1);
                 }
@@ -1088,9 +1095,8 @@ impl Client {
                     Some(folded) => folded.then(tick),
                     None => self.report.tick = Some(tick),
                 }
-                return;
             }
-            Effect::Answer { call, answer } => {
+            Output::Answered { call, answer } => {
                 let call = match Caller::decode(call) {
                     None => return self.unaddressable(store, outbox, watches, broken, sealer),
                     Some(Caller::Nobody) => return,
@@ -1131,9 +1137,8 @@ impl Client {
                     (_, answer) => answered(answer),
                 };
                 outbox.settle((store, broken, sealer), call, answer);
-                return;
             }
-            Effect::Ended(ended) => {
+            Output::Ended(ended) => {
                 self.state = match self.state {
                     State::Halted { closed } => State::Stopped { closed },
                     state => State::Ended {
@@ -1149,10 +1154,8 @@ impl Client {
                     outbox.effect(&CoreEffect::Taken { socket });
                 }
                 self.report.exit = Some(ended);
-                return;
             }
-        };
-        outbox.effect(&effect);
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Driven
@@ -1303,14 +1306,13 @@ impl Client {
         broken: &mut Broken,
         sealer: &mut Sealer,
     ) {
-        self.driver.panicked(RemoteExit {
+        let exit = RemoteExit {
             code: "EMBEDDED_INVARIANT",
             message: "an id exceeds the host wire's range".to_owned(),
             ending: remote::Halt::Terminal,
-        });
-        for effect in self.driver.effects() {
-            self.release(effect, store, outbox, watches, broken, sealer);
-        }
+        };
+        (self.driver).panicked(exit, &mut self.effects, &mut self.out);
+        self.drain(store, outbox, watches, broken, sealer);
     }
 }
 

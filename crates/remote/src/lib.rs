@@ -1,6 +1,5 @@
 //! docs/spec/sync/link.yaml, Driven
 
-mod chunk;
 mod claims;
 mod codec;
 mod config;
@@ -28,10 +27,10 @@ pub use claims::Claims;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
 pub use driver::clock::{Cause, Wake};
 pub use driver::{
-    AcceptedIdentity, ActionEnd, Answered, Card, CarriedAnswer, Carry, Command, Effect, Forward,
-    Home, Input, KEYRING_READS, KeyringAnswer, KeyringAppend, KeyringAsks, KeyringCursor,
+    AcceptedIdentity, ActionEnd, Answered, Card, CarriedAnswer, Carry, Command, Driver, Effect,
+    Forward, Home, Input, KEYRING_READS, KeyringAnswer, KeyringAppend, KeyringAsks, KeyringCursor,
     KeyringRead, KeyringReads, KeyringRefusal, KeyringSource, KeyringWrite, Lent, Named,
-    Operations, Refusal, RemoteDriver, Ridden, Route, Sends, Turn, unfiled,
+    Operations, Output, Refusal, Ridden, Route, Sends, unfiled,
 };
 pub use error::{Behind, Halt, RemoteError, RemoteExit, Said};
 pub use protocol::PULLS;

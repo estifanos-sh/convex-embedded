@@ -1,9 +1,138 @@
+//! docs/spec/sync/link.yaml, Written
+
+use std::{fmt, str::FromStr, sync::Arc};
+
 use uuid::Uuid;
 
-use super::wire::{
-    AuthenticationToken, IdentityVersion, QueryId, QuerySetVersion, SerializedArgs, SessionId,
-    SessionRequestSeqNumber, Timestamp, UdfPath,
-};
+use super::{IdentityVersion, QueryId, QuerySetVersion, SessionRequestSeqNumber, Timestamp};
+use crate::{RemoteError, RemoteResult};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SessionId(Uuid);
+
+impl SessionId {
+    #[must_use]
+    pub const fn new(uuid: Uuid) -> Self {
+        Self(uuid)
+    }
+
+    #[must_use]
+    pub const fn get(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SerializedArgs(Arc<str>);
+
+impl SerializedArgs {
+    pub(crate) fn new(json: String) -> Self {
+        Self(json.into())
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn write(&self, out: &mut String) {
+        out.push_str(&self.0);
+    }
+
+    pub(super) fn get(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SerializedArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SerializedArgs({})", self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UdfPath(Arc<str>);
+
+impl UdfPath {
+    #[must_use]
+    pub fn get(&self) -> &str {
+        &self.0
+    }
+
+    /// docs/spec/sync/link.yaml, Written
+    #[must_use]
+    pub fn canonical(&self) -> Self {
+        let (module, function) = self.0.rsplit_once(':').unwrap_or((&*self.0, "default"));
+        let named = module
+            .rsplit('/')
+            .next()
+            .and_then(|last| last.rsplit_once('.'))
+            .is_some_and(|(stem, extension)| !stem.is_empty() && extension == "js");
+        if named && self.0.contains(':') {
+            return self.clone();
+        }
+        let extension = if named { "" } else { ".js" };
+        Self(format!("{module}{extension}:{function}").into())
+    }
+
+    fn identifier(name: &str) -> bool {
+        let mut chars = name.chars();
+        chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && name.len() <= 64
+    }
+
+    fn module(module: &str) -> bool {
+        let last = module.rsplit('/').next().unwrap_or_default();
+        module.split('/').all(|component| {
+            !matches!(component, "" | "." | "..")
+                && component
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        }) && last
+            .rsplit_once('.')
+            .is_none_or(|(stem, extension)| stem.is_empty() || extension == "js")
+    }
+}
+
+impl FromStr for UdfPath {
+    type Err = RemoteError;
+
+    fn from_str(path: &str) -> RemoteResult<Self> {
+        let (module, function) = match path.rsplit_once(':') {
+            Some((module, function)) => (module, Some(function)),
+            None => (path, None),
+        };
+        if Self::module(module) && function.is_none_or(Self::identifier) {
+            Ok(Self(path.into()))
+        } else {
+            Err(RemoteError::InvalidConfig(format!(
+                "invalid function path: {path}"
+            )))
+        }
+    }
+}
+
+impl std::borrow::Borrow<str> for UdfPath {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for UdfPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// docs/spec/sync/link.yaml, Chains
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AuthenticationToken {
+    User(String),
+    #[default]
+    None,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Query {
@@ -20,7 +149,6 @@ pub enum QuerySetModification {
     Remove { query_id: QueryId },
 }
 
-/// docs/spec/sync/link.yaml, Written
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientMessage {
     Connect {
@@ -65,15 +193,16 @@ impl ClientMessage {
                 client_ts,
             } => {
                 out.push_str(r#"{"type":"Connect","sessionId":"#);
+                let mut id = Uuid::encode_buffer();
                 Self::string(
                     &mut out,
-                    session_id
-                        .get()
-                        .hyphenated()
-                        .encode_lower(&mut Uuid::encode_buffer()),
+                    session_id.get().hyphenated().encode_lower(&mut id),
                 );
-                out.push_str(r#","connectionCount":"#);
-                Self::number(&mut out, u64::from(*connection_count));
+                Self::number(
+                    &mut out,
+                    r#","connectionCount":"#,
+                    (*connection_count).into(),
+                );
                 out.push_str(r#","lastCloseReason":"#);
                 Self::string(&mut out, last_close_reason);
                 if let Some(ts) = max_observed_timestamp {
@@ -81,8 +210,8 @@ impl ClientMessage {
                     Self::string(&mut out, &ts.encode());
                 }
                 if let Some(ts) = client_ts {
-                    out.push_str(r#","clientTs":"#);
-                    Self::number(&mut out, (*ts).min(i64::MAX.unsigned_abs()));
+                    let ts = (*ts).min(i64::MAX.unsigned_abs());
+                    Self::number(&mut out, r#","clientTs":"#, ts);
                 }
             }
             Self::ModifyQuerySet {
@@ -90,35 +219,15 @@ impl ClientMessage {
                 new_version,
                 modifications,
             } => {
-                out.push_str(r#"{"type":"ModifyQuerySet","baseVersion":"#);
-                Self::number(&mut out, u64::from(*base_version));
-                out.push_str(r#","newVersion":"#);
-                Self::number(&mut out, u64::from(*new_version));
+                out.push_str(r#"{"type":"ModifyQuerySet""#);
+                Self::number(&mut out, r#","baseVersion":"#, (*base_version).into());
+                Self::number(&mut out, r#","newVersion":"#, (*new_version).into());
                 out.push_str(r#","modifications":["#);
                 for (index, modification) in modifications.iter().enumerate() {
                     if index > 0 {
                         out.push(',');
                     }
-                    match modification {
-                        QuerySetModification::Add(query) => {
-                            out.push_str(r#"{"type":"Add","queryId":"#);
-                            Self::number(&mut out, u64::from(query.query_id));
-                            out.push_str(r#","udfPath":"#);
-                            Self::string(&mut out, query.udf_path.get());
-                            out.push_str(r#","args":"#);
-                            query.args.write(&mut out);
-                            if let Some(journal) = &query.journal {
-                                out.push_str(r#","journal":"#);
-                                Self::string(&mut out, journal);
-                            }
-                            out.push('}');
-                        }
-                        QuerySetModification::Remove { query_id } => {
-                            out.push_str(r#"{"type":"Remove","queryId":"#);
-                            Self::number(&mut out, u64::from(*query_id));
-                            out.push('}');
-                        }
-                    }
+                    Self::modification(&mut out, modification);
                 }
                 out.push(']');
             }
@@ -136,8 +245,8 @@ impl ClientMessage {
                 base_version,
                 token,
             } => {
-                out.push_str(r#"{"type":"Authenticate","baseVersion":"#);
-                Self::number(&mut out, u64::from(*base_version));
+                out.push_str(r#"{"type":"Authenticate""#);
+                Self::number(&mut out, r#","baseVersion":"#, (*base_version).into());
                 match token {
                     AuthenticationToken::User(value) => {
                         out.push_str(r#","tokenType":"User","value":"#);
@@ -181,7 +290,26 @@ impl ClientMessage {
             }
     }
 
-    /// docs/spec/sync/link.yaml, Written
+    fn modification(out: &mut String, modification: &QuerySetModification) {
+        match modification {
+            QuerySetModification::Add(query) => {
+                Self::number(out, r#"{"type":"Add","queryId":"#, query.query_id.into());
+                out.push_str(r#","udfPath":"#);
+                Self::string(out, query.udf_path.get());
+                out.push_str(r#","args":"#);
+                query.args.write(out);
+                if let Some(journal) = &query.journal {
+                    out.push_str(r#","journal":"#);
+                    Self::string(out, journal);
+                }
+            }
+            QuerySetModification::Remove { query_id } => {
+                Self::number(out, r#"{"type":"Remove","queryId":"#, (*query_id).into());
+            }
+        }
+        out.push('}');
+    }
+
     fn request(
         out: &mut String,
         kind: &str,
@@ -191,15 +319,13 @@ impl ClientMessage {
     ) {
         out.push_str(r#"{"type":""#);
         out.push_str(kind);
-        out.push_str(r#"","requestId":"#);
-        Self::number(out, u64::from(request_id));
+        Self::number(out, r#"","requestId":"#, request_id.into());
         out.push_str(r#","udfPath":"#);
         Self::string(out, udf_path.get());
         out.push_str(r#","args":"#);
         args.write(out);
     }
 
-    /// docs/spec/sync/link.yaml, Written
     fn string(out: &mut String, text: &str) {
         out.push('"');
         for c in text.chars() {
@@ -219,8 +345,8 @@ impl ClientMessage {
         out.push('"');
     }
 
-    /// docs/spec/sync/link.yaml, Written
-    fn number(out: &mut String, mut value: u64) {
+    fn number(out: &mut String, key: &str, mut value: u64) {
+        out.push_str(key);
         let mut digits = [0_u8; 20];
         let mut start = digits.len();
         loop {
@@ -231,8 +357,6 @@ impl ClientMessage {
                 break;
             }
         }
-        for digit in &digits[start..] {
-            out.push(char::from(*digit));
-        }
+        out.extend(digits[start..].iter().map(|digit| char::from(*digit)));
     }
 }

@@ -11,8 +11,9 @@ use storage::{
 use super::signed::Signed;
 use super::{
     Effect,
+    identity::function_result_error,
+    link::Session,
     ops::{OpId, Retry, Waiter},
-    session::{Session, function_result_error},
 };
 use crate::{
     RemoteError, RemoteResult, RemoteTick,
