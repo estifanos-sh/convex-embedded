@@ -8,7 +8,7 @@ import { revisionAddress } from "../lib/hash";
 import { record as recordOf } from "../lib/record";
 import { Rows } from "../lib/rows";
 import { landedValidator, type Refusal, removalValidator, statedValidator } from "../lib/write";
-import { heldFields, writtenValidator } from "../schema/embedded";
+import { documentValidator, heldFields, writtenValidator } from "../schema/embedded";
 import { emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { Paged, pagedValidator } from "../server/paged";
@@ -113,7 +113,7 @@ export const pushedValidator = () =>
             rowId: v.string(),
             lineage: v.string(),
             scope: v.optional(v.string()),
-            value: v.any(),
+            value: documentValidator(),
           }),
         ),
       }),
@@ -357,7 +357,7 @@ export class Push {
       const image = sent.get(table, rowId);
       if (images === undefined || image === undefined)
         throw hostedError("EMBEDDED_INVARIANT", `no image of ${table} ${rowId} to keep`);
-      const value: Record<string, Value> = { ...(image.value as Record<string, Value>) };
+      const value: Record<string, Value> = { ...image.value };
       for (const { name, kind, before, written: wrote } of written.get(table, rowId) ?? []) {
         const stands =
           wrote === undefined

@@ -41,7 +41,7 @@ import { emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { type ForwardAsk, type Kept, keptCrossing } from "./batch";
 import { Clones } from "./clones";
-import { Declared } from "./declared";
+import { callable, Declared } from "./declared";
 import { HeldKind } from "./held";
 import { componentPath, installedPath } from "./hosted";
 import type { Installation } from "./installation";
@@ -103,7 +103,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   installation: Installation,
   definition: MutationDefinition<Definition>,
 ): RegisteredMutation<Visibility, never, unknown> {
-  const handler = definition.handler as MutationHandler;
+  const handler: MutationHandler = callable(definition.handler);
   const args = definition.args ? asObjectValidator(definition.args) : undefined;
   if (args !== undefined && args.kind !== "object") {
     throw new EmbeddedDefinitionError("Embedded mutation arguments must be an object validator.");

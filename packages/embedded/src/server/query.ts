@@ -11,7 +11,11 @@ import {
 import { reach } from "../contract/reach";
 import { record } from "../lib/record";
 import type {
+  AdvancedRunQueryOptions,
+  ArgsAndOptions,
   FunctionReference,
+  FunctionReference_future,
+  FunctionReturnType,
   FunctionVisibility,
   GenericDataModel,
   GenericMutationCtx,
@@ -31,7 +35,7 @@ import {
 import { Value } from "../client/value";
 import { pinned } from "../runtime/context/scheduler";
 import { argued as given, limited, staled } from "../runtime/context/values";
-import { Declared } from "./declared";
+import { callable, Declared } from "./declared";
 import { Evaluation, type Draw } from "./evaluation";
 import { Lineages } from "./lineage";
 import { Reader } from "./reader";
@@ -53,12 +57,6 @@ import type { Arguments, Unplaced, RefusalCodes } from "../../../../docs/spec/qu
 import type { Bound } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Random, Serial } from "../../../../docs/spec/mutations/nested.yaml";
-
-export type TransactionLimits = {
-  bytesRead: number;
-  databaseQueries: number;
-  documentsRead: number;
-};
 
 export type FunctionManifest = Record<
   string,
@@ -105,7 +103,8 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
     throw new EmbeddedDefinitionError("Embedded query arguments must be an object validator.");
   }
   const declared = new Declared(args?.fields, definition.returns ?? undefined);
-  const run = new QueryRun(installation, definition.handler as QueryHandler, args, declared);
+  const handler: QueryHandler = callable(definition.handler);
+  const run = new QueryRun(installation, handler, args, declared);
   const registered = base({
     ...(args === undefined ? {} : { args }),
     ...(definition.returns === undefined ? {} : { returns: definition.returns }),
@@ -190,7 +189,12 @@ export class QueryRun {
 
 type Reference<Kind extends "query" | "mutation"> = FunctionReference<Kind, "public" | "internal">;
 
-type Called = { transactionLimits?: TransactionLimits | undefined; useStaleSnapshot?: boolean };
+type Future<Kind extends "query" | "mutation"> = FunctionReference_future<
+  Kind,
+  "public" | "internal"
+>;
+
+type Called = { transactionLimits?: Limits | undefined; useStaleSnapshot?: boolean };
 
 /** {@link Random}, {@link Serial} */
 export function queryCall<DataModel extends GenericDataModel>(
@@ -220,15 +224,19 @@ export function queryCall<DataModel extends GenericDataModel>(
         : (evaluation?.draw() ?? Evaluation.drawn()),
     );
   };
-  const called = (
+  function called<Query extends Reference<"query"> | Future<"query">>(
+    reference: Query,
+    ...rest: ArgsAndOptions<Query, AdvancedRunQueryOptions>
+  ): Promise<FunctionReturnType<Query>>;
+  function called(
     reference: Reference<"query">,
     args?: Record<string, unknown>,
     options?: Called,
-  ) => {
+  ): Promise<unknown> {
     const stale = staled(kind, options);
     return sent(reference, args, options?.transactionLimits, stale);
-  };
-  return called as GenericQueryCtx<DataModel>["runQuery"];
+  }
+  return called;
 }
 
 /** {@link Serial} */
@@ -247,12 +255,18 @@ export function mutationCall<DataModel extends GenericDataModel>(
     const taken = given(args);
     return await call(pinned(reference), taken, limited(limits));
   };
-  const called = (
+  function called<Mutation extends Reference<"mutation"> | Future<"mutation">>(
+    reference: Mutation,
+    ...rest: ArgsAndOptions<Mutation, { transactionLimits?: Limits }>
+  ): Promise<FunctionReturnType<Mutation>>;
+  function called(
     reference: Reference<"mutation">,
     args?: Record<string, unknown>,
     options?: { transactionLimits?: Limits | undefined },
-  ) => sent(reference, args, options?.transactionLimits);
-  return called as GenericMutationCtx<DataModel>["runMutation"];
+  ): Promise<unknown> {
+    return sent(reference, args, options?.transactionLimits);
+  }
+  return called;
 }
 
 /** {@link Unplaced} */

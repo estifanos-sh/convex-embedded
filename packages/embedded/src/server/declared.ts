@@ -12,6 +12,14 @@ import type { Analysis } from "../../../../docs/engineering/size.yaml";
 import type { Argued } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Arguments } from "../../../../docs/spec/queries/watches.yaml";
 
+/** docs/engineering/shape.yaml, Types */
+export function callable<Context, Args>(
+  handler: (...authored: never) => unknown,
+): (ctx: Context, args: Args) => unknown;
+export function callable(handler: unknown): unknown {
+  return handler;
+}
+
 // docs/engineering/size.yaml, Analysis
 /** {@link Analysis} */
 export class Declared {

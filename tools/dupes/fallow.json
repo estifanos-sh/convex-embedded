@@ -121,7 +121,7 @@
     "demos/notes/convex/blocks.ts:578-585|demos/notes/convex/blocks.ts:591-598",
     "packages/embedded/src/browser/endpoint.ts:189-193|packages/embedded/src/browser/endpoint.ts:233-237",
     "packages/embedded/src/runtime/globals/crypto/pairs.ts:191-199|packages/embedded/src/runtime/globals/crypto/secret.ts:89-97",
-    "packages/embedded/src/component/inquiry.ts:31-36|packages/embedded/src/component/push.ts:81-85",
+    "packages/embedded/src/component/inquiry.ts:30-35|packages/embedded/src/component/push.ts:81-85",
     "demos/notes/web/src/index.css:57-63|demos/notes/web/src/index.css:77-83",
     "packages/embedded/src/client/value.ts:381-385|packages/embedded/src/client/value.ts:394-398",
     "demos/notes/convex/rev.ts:39-47|demos/notes/convex/rev.ts:48-60",

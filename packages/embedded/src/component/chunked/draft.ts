@@ -308,10 +308,9 @@ export class Draft {
     const loans = call.parts.map(({ draft }) => new Loan(draft.reader));
     for (const write of call.writes)
       for (const { draft, ops } of write.changes)
-        if (draft !== undefined)
-          draft.#lend(loans[at.get(draft) as number] as Loan, ops, write.own);
+        if (draft !== undefined) draft.#lend(Draft.#loan(loans, at.get(draft)), ops, write.own);
     call.parts.forEach(({ draft }, part) => {
-      const loan = loans[part] as Loan;
+      const loan = Draft.#loan(loans, part);
       draft.#lendValues(loan);
       if (call.finish !== undefined) draft.#lendResidue(loan);
     });
@@ -337,7 +336,7 @@ export class Draft {
           out.bool(own !== undefined);
           if (own !== undefined) out.u32(own);
           writeMaps(out, draft.maps);
-          draft.#lentState(out, loans[part] as Loan);
+          draft.#lentState(out, Draft.#loan(loans, part));
         });
         out.count(call.writes.length);
         for (const write of call.writes) {
@@ -376,6 +375,13 @@ export class Draft {
     }
   }
 
+  static #loan(this: void, loans: readonly Loan[], at: number | undefined): Loan {
+    const loan = at === undefined ? undefined : loans[at];
+    if (loan === undefined)
+      throw new EmbeddedInvariantError("chunked: a record names a container the call left out");
+    return loan;
+  }
+
   static #outcome(call: Call, loans: readonly Loan[], reader: Reader): Outcome {
     const ran = Array.from({ length: reader.count() }, (): Ran => {
       const refused = REFUSED[reader.byte()];
@@ -396,7 +402,7 @@ export class Draft {
     const [finishing, split] = [reader.bool(), reader.bool()];
     const moved = new Map<Draft, Stood[]>();
     call.parts.forEach(({ draft }, part) => {
-      moved.set(draft, draft.#recorded(reader, loans[part] as Loan));
+      moved.set(draft, draft.#recorded(reader, Draft.#loan(loans, part)));
     });
     if (!finishing) return { ran, moved, same: false, next: undefined };
     const next = reader.u32();

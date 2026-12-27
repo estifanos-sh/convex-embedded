@@ -340,9 +340,17 @@ export class Field {
     part.finish();
   }
 
+  static #changed<T>(this: void, changes: readonly T[], at: number): T {
+    const change = changes[at];
+    if (change === undefined)
+      throw new EmbeddedInvariantError("chunked: the engine named no change");
+    return change;
+  }
+
   #standing(address: Address): Value | undefined {
+    if (this.#row === undefined) throw Container.UNNAMED();
     this.#assigned ??= {
-      value: new Asks(Field.#naming(this.kind, this.#row as Value, this.control.adopted)).held(),
+      value: new Asks(Field.#naming(this.kind, this.#row, this.control.adopted)).held(),
     };
     let at: Value | undefined = this.#assigned.value;
     for (const key of address) {
@@ -1274,13 +1282,13 @@ export class Field {
       const ran = outcome?.ran[at];
       if (ran !== undefined && ran.refused === undefined) this.bytes = ran.bytes;
       for (const { change, under } of ran?.applied ?? [])
-        this.#dropping((changes[change] as (typeof changes)[number]).part, under);
+        this.#dropping(Field.#changed(changes, change).part, under);
       return {
         ops:
           outcome === undefined
             ? changes.map(({ address }) => ({ address, ops: [] }))
             : (ran?.applied ?? []).map(({ change, ops }) => ({
-                address: (changes[change] as (typeof changes)[number]).address,
+                address: Field.#changed(changes, change).address,
                 ops,
               })),
         whole: ran?.whole ?? true,

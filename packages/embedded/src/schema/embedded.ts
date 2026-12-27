@@ -1,4 +1,5 @@
-import { type Infer, v, type Value as ConvexValue } from "convex/values";
+import type { GenericDocument } from "convex/server";
+import { type Infer, v, type VAny, type Value as ConvexValue } from "convex/values";
 
 import { type Version, versionValidator } from "../component/chunked/version";
 import { Reader } from "../lib/reader";
@@ -42,6 +43,9 @@ export const heldFields = () => ({
   units: v.optional(v.array(unitValidator())),
   placed: v.optional(v.bytes()),
 });
+
+/** docs/spec/mutations/revisions.yaml, Displaced */
+export const documentValidator = (): VAny<GenericDocument> => v.any();
 
 /** {@link Versioned}; docs/spec/fields/lineage.yaml, Given, Planted */
 export const embeddedValidator = () =>

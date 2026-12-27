@@ -11,6 +11,7 @@ import type {
 import { asObjectValidator } from "convex/values";
 
 import { declaredKinds, describedSealed, redactedFields, sealedAudiences } from "../../schema/meta";
+import { callable } from "../declared";
 import type { Installation } from "../installation";
 import type { MutationDefinition } from "../write";
 import type { QueryDefinition } from "../query";
@@ -31,7 +32,7 @@ export class Device implements Registrar {
     _installation: Installation,
     definition: QueryDefinition<Ctx>,
   ): RegisteredQuery<Visibility, never, unknown> {
-    const handler = definition.handler as QueryHandler;
+    const handler: QueryHandler = callable(definition.handler);
     const registered = base({
       ...(definition.args ? { args: definition.args } : {}),
       ...(definition.returns === undefined ? {} : { returns: definition.returns }),
@@ -48,7 +49,7 @@ export class Device implements Registrar {
     installation: Installation,
     definition: MutationDefinition<Ctx>,
   ): RegisteredMutation<Visibility, never, unknown> {
-    const handler = definition.handler as MutationHandler;
+    const handler: MutationHandler = callable(definition.handler);
     const args = definition.args ? asObjectValidator(definition.args) : undefined;
     const registered = base({
       get args() {

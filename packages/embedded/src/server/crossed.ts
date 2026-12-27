@@ -17,11 +17,11 @@ export class Crossed<V extends GenericValidator> {
   }
 
   decode(value: unknown): Infer<V> {
-    return Crossed.#walk(this.#built, value, false) as Infer<V>;
+    return Crossed.#walk(this.#built, value, false);
   }
 
   read(value: unknown): Infer<V> | undefined {
-    return Crossed.#read(this.#built, value) as Infer<V> | undefined;
+    return Crossed.#read(this.#built, value);
   }
 
   get #built(): V {
@@ -29,6 +29,13 @@ export class Crossed<V extends GenericValidator> {
     return this.#validator;
   }
 
+  static #walk<V extends GenericValidator>(
+    this: void,
+    validator: V,
+    value: unknown,
+    encode: false,
+  ): Infer<V>;
+  static #walk(this: void, validator: GenericValidator, value: unknown, encode: boolean): unknown;
   static #walk(this: void, validator: GenericValidator, value: unknown, encode: boolean): unknown {
     switch (validator.kind) {
       case "array": {
@@ -72,6 +79,11 @@ export class Crossed<V extends GenericValidator> {
     }
   }
 
+  static #read<V extends GenericValidator>(
+    this: void,
+    validator: V,
+    value: unknown,
+  ): Infer<V> | undefined;
   static #read(this: void, validator: GenericValidator, value: unknown): unknown {
     switch (validator.kind) {
       case "any":

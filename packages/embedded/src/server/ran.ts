@@ -5,6 +5,7 @@ import { roomUnitValidator } from "../component/room";
 import { audienceHandleValidator } from "../component/senders";
 import { kindValidator } from "../component/chunked/kind";
 import { revisedValidator } from "../lib/write";
+import { documentValidator } from "../schema/embedded";
 import { deferralValidator } from "./audiences";
 import { Paged, pagedValidator } from "./paged";
 import { pushedRunValidator } from "./pushed";
@@ -66,7 +67,7 @@ export const ranValidator = () =>
         rowId: v.string(),
         fields: v.array(v.string()),
         /** docs/spec/mutations/revisions.yaml, Displaced */
-        row: v.optional(v.any()),
+        row: v.optional(documentValidator()),
       }),
     ),
     senders: v.array(audienceHandleValidator()),

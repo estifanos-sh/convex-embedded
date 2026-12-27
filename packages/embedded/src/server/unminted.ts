@@ -24,10 +24,12 @@ export class Unminted {
   /** docs/spec/fields/log.yaml, Prepared */
   static held(kind: Kind, written: Value, merged: Value, writer: number): Value {
     const own = new Unminted(kind, merged);
-    const indexed = own.#indexed(kind, written, writer) as Value;
+    const indexed = own.#indexed(kind, written, writer);
     return own.written(indexed) ?? indexed;
   }
 
+  #indexed(kind: Kind, value: Value, writer: number): Value;
+  #indexed(kind: Kind, value: unknown, writer: number): unknown;
   #indexed(kind: Kind, value: unknown, writer: number): unknown {
     if (kind.kind === "map") {
       const fields = record(value);

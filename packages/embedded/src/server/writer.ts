@@ -359,7 +359,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
   /** docs/spec/mutations/revisions.yaml, Displaced */
   removed(table: string, id: string): GenericDocument | null {
     const dropped = this.#nested.dropped.find((each) => each.table === table && each.rowId === id);
-    return (dropped?.row as GenericDocument | undefined) ?? null;
+    return dropped?.row ?? null;
   }
 
   /** {@link Nested} */
