@@ -917,7 +917,11 @@ impl Pushes {
             };
             return Ok(self.wait(seq, on));
         }
-        if failure.is_none() {
+        // docs/spec/mutations/admission.yaml, Asked
+        let asks = failure.is_none()
+            && (self.asked.is_some_and(|asked| counter < asked) && self.unasked != Some(counter)
+                || self.reasked == Some(counter));
+        if failure.is_none() && !asks {
             // docs/spec/sync/keys.yaml, Withheld
             let order = session.store.step(Partition, |store| {
                 Order::read(store, &session.borne, &envelope, &files)
@@ -928,15 +932,6 @@ impl Pushes {
                     return self.refuse(session, seq, limit_or(Rejection::Rejected, UNFILED));
                 }
                 Order::Free => {}
-            }
-            let asks = self.asked.is_some_and(|asked| counter < asked)
-                && self.unasked != Some(counter)
-                || self.reasked == Some(counter);
-            if asks {
-                let why = Why::Receipt(seq);
-                let subject = (Some(&envelope), None);
-                self.ask(signed, session, epoch, author, why, None, subject)?;
-                return Ok(false);
             }
             if !shown.is_empty() {
                 let waited = session.store.step(Partition, |store| {
@@ -974,7 +969,7 @@ impl Pushes {
                 oversized,
             } => (entries, unkeyed, oversized),
         };
-        if failure.is_none() {
+        if failure.is_none() && !asks {
             if unkeyed {
                 return self.refuse(session, seq, limit_or(Rejection::Rejected, UNKEYED));
             }
@@ -985,9 +980,12 @@ impl Pushes {
         }
         #[cfg(feature = "counters")]
         crate::keyless_sent();
-        if let Some(failure) = &failure {
-            let why = Why::File(seq);
-            let subject = (Some(&envelope), Some(failure));
+        let why = match failure {
+            Some(_) => Some(Why::File(seq)),
+            None => asks.then_some(Why::Receipt(seq)),
+        };
+        if let Some(why) = why {
+            let subject = (Some(&envelope), failure.as_ref());
             self.ask(signed, session, epoch, author, why, Some(entries), subject)?;
             return Ok(false);
         }

@@ -71,12 +71,19 @@ impl Writes<'_> {
         let mut outcome = Some(outcome);
         self.store.read(|txn| {
             let answered = txn.atomic(|| {
-                let names = verdicts.names();
-                let written =
-                    txn.held_settled(&names, &mut |holds| Ok(verdicts.answer(holds)?.1))?;
                 let outcome = outcome
                     .take()
                     .ok_or_else(|| StorageError::Invariant("a write settled twice".to_owned()))?;
+                // docs/spec/mutations/revisions.yaml, Unwritten
+                let gone = match &outcome {
+                    WriteOutcome::Applied { receipt, .. } => {
+                        txn.writes().local_rows(&receipt.gone)?
+                    }
+                    WriteOutcome::Heard(_) | WriteOutcome::Refused(_) => Vec::new(),
+                };
+                let names = verdicts.names();
+                let written =
+                    txn.held_settled(&names, &mut |holds| Ok(verdicts.answer(holds, &gone)?.1))?;
                 let settled = txn.writes().settle(seq, outcome, session, now_ms)?;
                 Ok((settled, written))
             })?;

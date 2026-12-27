@@ -43,7 +43,7 @@ Displaced:
     apply (principles.Authorization), and the push's answer says nothing of it. A row the record
     inserted keeps none, nothing standing under it. Its `mutationId` is the record's counter and its
     `createdAt` the record's time; a row too large to keep refuses the record `limitExceeded`,
-    writing nothing (principles.Typed). A row gone before the push keeps none here (Unwritten).
+    writing nothing (principles.Typed). A row Unwritten names keeps none here.
   from:
     [
       principles.NoLoss,
@@ -56,12 +56,14 @@ Displaced:
 Unwritten:
   rule: >-
     A record the deployment applies whose edit of a held field meets its row gone, deleted before
-    the push and not by its run, writes nothing to it and commits everything else, as Convex runs
-    a handler that skips a missing row. The push's answer, and a resend's, names each such row by
-    the id the record sent, and the device keeps for each the revision a refused write keeps
-    (Archive), origin `rejected` with code `EMBEDDED_REJECTED`: the row as its run left it, under
-    its scope (Scope), which the deployment no longer knows.
-  from: [principles.Convex, principles.NoLoss, Archive, Scope]
+    the push and not by its run, or a row its run, nested mutations that returned included, neither
+    wrote nor read through `ctx.db`, writes nothing to it and commits everything else, as Convex runs a handler
+    that skips a row, so no call files anything on a row its handler passed by. The push's answer,
+    and a resend's, names each such row by the id the record sent, and the device settles the
+    record's held edits of each as refused ones (fields/log.yaml, Settled), so none stands under a
+    later write, and keeps for each the revision a refused write keeps (Archive), origin `rejected`
+    with code `EMBEDDED_REJECTED`: the row as its run left it, under its scope (Scope).
+  from: [principles.Convex, principles.NoLoss, principles.Authorization, Archive, Scope]
 
 AfterImage:
   rule: >-

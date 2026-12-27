@@ -897,7 +897,8 @@ Unmade:
     each insert of the queued push whose ordinal the answer leaves out (sync/remote.yaml, Settled),
     found by the insert's lineage and by nothing else the answer says; and those it holds of a row
     an earlier record of the author's inserted and settled without making, applied or refused, which
-    the store marks unmade for as long as a queued write stands on it. A unit of another row whose
+    the store marks unmade for as long as a queued write stands on it; and those of each row the
+    answer names gone (mutations/revisions.yaml, Unwritten). A unit of another row whose
     value names an unmade one is not among them, and a frame that holds none gets no `rejected`, so
     a room hears only of its own rows.
   from: [Listed, Withdrawn, sync/remote.Settled, principles.Authorization]

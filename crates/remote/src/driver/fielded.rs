@@ -760,8 +760,19 @@ impl storage::RemoteVerdicts for Verdicts<'_> {
     fn answer(
         &mut self,
         holds: &mut storage::Holds,
+        gone: &[(String, String)],
     ) -> Result<(BTreeSet<String>, Vec<storage::Rejected>), storage::StorageError> {
-        let verdicts = std::mem::take(&mut self.pending);
+        let mut verdicts = std::mem::take(&mut self.pending);
+        // docs/spec/mutations/revisions.yaml, Unwritten
+        if !gone.is_empty() {
+            self.held.refusing(&mut verdicts, &|name| {
+                holds.places.get(name).is_some_and(|place| {
+                    let at = (place.table.as_str(), place.row.as_str());
+                    gone.binary_search_by(|(table, row)| (table.as_str(), row.as_str()).cmp(&at))
+                        .is_ok()
+                })
+            });
+        }
         let verdicted = self.held.verdicts(&mut holds.fields, self.ts, verdicts)?;
         let rejected = rejected(&verdicted.settled, self.data.as_ref());
         self.settled = verdicted.settled;

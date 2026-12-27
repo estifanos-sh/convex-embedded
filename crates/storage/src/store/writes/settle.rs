@@ -140,6 +140,7 @@ impl Writes<'_, '_> {
                 unmade.insert(self.names(doc)?);
             }
         }
+        unmade.extend(self.local_rows(&receipt.gone)?);
         Ok(unmade)
     }
 
@@ -521,6 +522,21 @@ impl Writes<'_, '_> {
         }
     }
 
+    /// docs/spec/mutations/revisions.yaml, Unwritten; docs/spec/sync/peers.yaml, Unmade
+    pub(super) fn local_rows(
+        &self,
+        rows: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        let mut local = (rows.iter())
+            .map(|(table, id)| {
+                let local = self.txn.local_id_for_server(table, id)?;
+                Ok((table.clone(), local.unwrap_or_else(|| id.clone())))
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        local.sort_unstable();
+        Ok(local)
+    }
+
     /// docs/spec/mutations/revisions.yaml, Unwritten
     #[cold]
     #[optimize(size)]
@@ -534,15 +550,11 @@ impl Writes<'_, '_> {
     ) -> Result<Vec<RetainedRevision>, StorageError> {
         let mut record = record.clone();
         self.whole(&mut record.push)?;
-        let rows = (gone.iter())
-            .map(|(table, id)| {
-                let local = self.txn.local_id_for_server(table, id)?;
-                Ok((table.as_str(), local.unwrap_or_else(|| id.clone())))
-            })
-            .collect::<Result<Vec<_>, StorageError>>()?;
+        let rows = self.local_rows(gone)?;
         (record.push.after_images).retain(|image| {
             let (table, id) = image.row();
-            rows.iter().any(|(gone, row)| *gone == table && row == id)
+            rows.binary_search_by(|(gone, row)| (gone.as_str(), row.as_str()).cmp(&(table, id)))
+                .is_ok()
         });
         let failure = Failure {
             rejection: Rejection::Rejected,

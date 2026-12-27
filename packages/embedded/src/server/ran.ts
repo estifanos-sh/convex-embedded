@@ -83,6 +83,8 @@ export const ranValidator = () =>
     removals: v.array(
       v.object({ members: v.string(), member: v.string(), audience: v.string(), user: v.string() }),
     ),
+    /** docs/spec/mutations/revisions.yaml, Unwritten */
+    touched: v.array(v.string()),
     room: v.optional(
       v.object({ units: v.array(roomUnitValidator()), read: v.array(cellValidator()) }),
     ),
@@ -94,7 +96,7 @@ export const ranPagesValidator = () => {
   const fields = ranValidator().fields;
   const { inserts, schedules, uploads, revisions, held, files, audiences, dropped } = fields;
   const { cancelled } = fields;
-  const { senders, room, removed, attached, admitted, sealing, removals } = fields;
+  const { senders, room, removed, attached, admitted, sealing, removals, touched } = fields;
   return v.object({
     removed,
     inserts: pagedValidator(inserts.element),
@@ -111,6 +113,7 @@ export const ranPagesValidator = () => {
     admitted: pagedValidator(admitted.element),
     sealing,
     removals: pagedValidator(removals.element),
+    touched: pagedValidator(touched.element),
     room,
   });
 };

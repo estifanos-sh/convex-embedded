@@ -259,7 +259,7 @@ export class Write {
     return {
       value,
       ...(loaded === "" ? {} : { loaded }),
-      ran: PagedRan.encode(ran),
+      ran: PagedRan.encode(pushed === undefined ? { ...ran, touched: [] } : ran),
       typed: Paged.encode(writer.typed()),
       ...(pushed === undefined ? {} : { stored: pushed.stored.count, taken: pushed.taken }),
       ...(writer.oversized === undefined ? {} : { oversized: writer.oversized }),

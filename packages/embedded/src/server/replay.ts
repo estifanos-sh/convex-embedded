@@ -495,6 +495,11 @@ export class Replay {
         });
         continue;
       }
+      /** docs/spec/mutations/revisions.yaml, Unwritten */
+      if (!entry.born && !seen.gone && write === undefined && !writer.touched(rowId)) {
+        gone.set(table, sent[at]?.rowId ?? rowId, true);
+        continue;
+      }
       const { row, room } = seen;
       const entered = entryOf(row, name);
       const before = write?.before ?? {

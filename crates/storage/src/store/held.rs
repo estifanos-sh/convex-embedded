@@ -106,6 +106,7 @@ pub trait RemoteVerdicts {
     fn answer(
         &mut self,
         holds: &mut Holds,
+        gone: &[(String, String)],
     ) -> Result<(std::collections::BTreeSet<String>, Vec<Rejected>), StorageError>;
 }
 

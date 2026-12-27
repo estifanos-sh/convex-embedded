@@ -11,9 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use storage::{
-    EmbeddedStore, Failure, Holds, IndexDef, MergeFieldDef, MergeFieldKind, Receipt, Rejected,
-    Rejection, RemoteVerdicts, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError,
-    StoreSchema, TableDef, TablePlacement, Value, WriteOutcome,
+    Archived, EmbeddedStore, Failure, Holds, IndexDef, MergeFieldDef, MergeFieldKind, Receipt,
+    Rejected, Rejection, RemoteVerdicts, RunEffects, RunFinish, RunPush, RunStart, RunWrite,
+    StorageError, StoreSchema, TableDef, TablePlacement, Value, WriteOutcome,
 };
 use value::{Object, Time, Version};
 
@@ -150,8 +150,35 @@ impl RemoteVerdicts for Applied {
         self.0.clone()
     }
 
-    fn answer(&mut self, _: &mut Holds) -> Result<(BTreeSet<String>, Vec<Rejected>), StorageError> {
-        Ok((self.0.iter().cloned().collect(), Vec::new()))
+    fn answer(
+        &mut self,
+        holds: &mut Holds,
+        gone: &[(String, String)],
+    ) -> Result<(BTreeSet<String>, Vec<Rejected>), StorageError> {
+        let mut rejected = Vec::new();
+        for name in &self.0 {
+            // docs/spec/mutations/revisions.yaml, Unwritten
+            let at_gone = holds.places.get(name).is_some_and(|place| {
+                (gone.iter()).any(|(table, row)| *table == place.table && *row == place.row)
+            });
+            let Some(field) = holds.fields.get_mut(name).filter(|_| at_gone) else {
+                continue;
+            };
+            let records: Vec<_> = (field.recorded())
+                .map(|record| (record.counter, record.mutation.clone()))
+                .collect();
+            for (counter, mutation) in records {
+                rejected.push(Rejected {
+                    field: name.clone(),
+                    shown: field.image(counter)?,
+                    mutation_id: mutation.id,
+                    time: mutation.time,
+                    archived: Archived::Refused(Rejection::Rejected, None),
+                });
+                field.refuse(&[counter])?;
+            }
+        }
+        Ok((self.0.iter().cloned().collect(), rejected))
     }
 }
 

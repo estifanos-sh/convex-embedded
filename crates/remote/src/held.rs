@@ -1839,6 +1839,15 @@ impl Held {
             .flat_map(|flight| flight.records.iter().skip(flight.verdicted))
     }
 
+    /// docs/spec/mutations/revisions.yaml, Unwritten
+    pub fn refusing(&self, verdicts: &mut [Verdict], refused: &dyn Fn(&str) -> bool) {
+        for (verdict, (_, name, _)) in verdicts.iter_mut().zip(self.unverdicted()) {
+            if refused(name) {
+                *verdict = Verdict::Refused(Code::Rejected);
+            }
+        }
+    }
+
     /// docs/spec/sync/link.yaml, Called, Folded; docs/spec/fields/log.yaml, Prepared
     pub fn verdicts(&self, fields: &mut Fields, ts: u64, verdicts: Vec<Verdict>) -> Out<Verdicted> {
         let records: Vec<(u64, String, i64)> =

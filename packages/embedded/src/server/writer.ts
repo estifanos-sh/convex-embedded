@@ -83,6 +83,8 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
   readonly #held = new Cells<HeldWrite>();
   readonly #cells = new Rows<{ readonly cells: Set<string>; readonly stored: Embedded }>();
   readonly #left = new Rows<GenericDocument | null>();
+  /** docs/spec/mutations/revisions.yaml, Unwritten */
+  readonly #touched = new Set<string>();
   /** {@link Audience} */
   readonly #envelopes = new Rows<Map<string, { audience: unknown; value: unknown } | undefined>>();
   /** {@link Opened} */
@@ -299,7 +301,10 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     found: Found,
     met?: () => readonly string[],
   ): GenericDocument {
-    if (typeof held._id === "string") this.#lineages.learn(table, held._id);
+    if (typeof held._id === "string") {
+      this.#lineages.learn(table, held._id);
+      this.#touch(table, held._id);
+    }
     return super.note(table, held, found, met);
   }
 
@@ -354,6 +359,16 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     return row;
   }
 
+  /** docs/spec/mutations/revisions.yaml, Unwritten */
+  #touch(table: string, id: string): void {
+    if (this.installation.kinds.get(table) !== undefined) this.#touched.add(id);
+  }
+
+  /** docs/spec/mutations/revisions.yaml, Unwritten */
+  touched(id: string): boolean {
+    return this.#touched.has(id);
+  }
+
   /** docs/spec/mutations/revisions.yaml, Displaced */
   removed(table: string, id: string): GenericDocument | null {
     return this.#removed.get(table, id)?.row ?? null;
@@ -399,6 +414,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     this.audiences.admit(ran.admitted);
     this.#nested.sealing.push(...ran.sealing);
     this.#nested.removals.push(...ran.removals);
+    for (const id of ran.touched) this.#touched.add(id);
     this.#nested.units.push(...(ran.room?.units ?? []));
     this.#watched?.add(ran.room?.read ?? []);
     this.effects.schedules.push(...ran.schedules);
@@ -450,6 +466,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
       attached: [...this.#nested.attached, ...(await this.#attached())],
       admitted: this.audiences.admitted,
       removals: this.#nested.removals,
+      touched: [...this.#touched],
       ...(units.length === 0 && (this.#watched?.fields.size ?? 0) === 0
         ? {}
         : {
@@ -627,6 +644,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     value: PatchValue<GenericDocument>,
   ): Promise<void> {
     const written = Object.keys(value);
+    this.#touch(table, id);
     /** {@link Component} */
     if (this.#left.get(table, id) === undefined && !this.#judges(table, written)) {
       await this.#db.patch(table, id, value);
@@ -730,6 +748,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
 
   /** {@link Hold}, {@link Inline} */
   async #replace(table: string, id: GenericId<string>, value: GenericDocument): Promise<void> {
+    this.#touch(table, id);
     const current = await this.#current(table, id);
     if (current === null) return await this.#db.replace(table, id, value);
     const checks = await this.audiences.checks(table, value, null);
@@ -888,6 +907,7 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
 
   /** {@link Gone} */
   async #delete(table: string, id: GenericId<string>): Promise<void> {
+    this.#touch(table, id);
     ensureReplicatedTable(this.installation.replicated, table);
     const audience = this.installation.audienced.has(table)
       ? await this.#lineages.lineage(table, id)

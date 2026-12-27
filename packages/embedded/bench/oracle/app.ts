@@ -4570,8 +4570,8 @@ export class Sheet {
         },
         handler: async (ctx, { id, value, how, more }) => {
           if (how === "refused") throw new ConvexError("oracle: the handler refuses the write");
-          if (how !== "kept")
-            await ctx.db.patch("notes", id, { body: how === "more" ? more : value });
+          if (how === "kept") await ctx.db.get("notes", id);
+          else await ctx.db.patch("notes", id, { body: how === "more" ? more : value });
           return null;
         },
       }),
