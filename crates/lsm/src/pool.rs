@@ -1,6 +1,6 @@
 //! docs/spec/storage/lsm.yaml, Pooled
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::frame::{length, take};
 use crate::{Error, File, Io};
@@ -58,20 +58,12 @@ impl PoolIo {
     }
 
     /// docs/spec/storage/lsm.yaml, Pooled
-    fn header(name: &str) -> Vec<u8> {
-        let mut header = MAGIC.to_le_bytes().to_vec();
-        header.extend_from_slice(&length(name.len()).to_le_bytes());
-        header.extend_from_slice(name.as_bytes());
-        let checksum = crate::checksum::of(&header);
-        header.extend_from_slice(&checksum.to_le_bytes());
-        header
-    }
-
     fn named(header: &[u8]) -> Result<Option<String>, Error> {
-        let Some((name, end, checksum)) = Self::framed(header) else {
+        let Some((name, _)) = header.get(4..).and_then(|rest| take(rest).ok()) else {
             return Ok(None);
         };
-        if header.get(..end).map(crate::checksum::of) != Some(checksum) {
+        // A whole header is its name's own: the magic, the length and the checksum over both.
+        if !header.starts_with(&Self::header(name)) {
             return Ok(None);
         }
         String::from_utf8(name.to_vec())
@@ -79,37 +71,44 @@ impl PoolIo {
             .map_err(|_| Error::corrupt("pool slot", "its whole header names no UTF-8 name"))
     }
 
-    fn framed(header: &[u8]) -> Option<(&[u8], usize, u32)> {
-        let magic = u32::from_le_bytes(*header.first_chunk()?);
-        if magic != MAGIC {
-            return None;
-        }
-        let (name, rest) = take(header.get(4..)?).ok()?;
-        let end = header.subslice_range(rest)?.start;
-        Some((name, end, u32::from_le_bytes(*rest.first_chunk()?)))
+    /// docs/spec/storage/lsm.yaml, Pooled
+    fn header(name: &[u8]) -> Vec<u8> {
+        let mut header = MAGIC.to_le_bytes().to_vec();
+        header.extend_from_slice(&length(name.len()).to_le_bytes());
+        header.extend_from_slice(name);
+        let checksum = crate::checksum::of(&header);
+        header.extend_from_slice(&checksum.to_le_bytes());
+        header
     }
-}
 
-impl PoolIo {
+    fn names_held(&self) -> MutexGuard<'_, Vec<Option<String>>> {
+        self.names.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn slot(names: &[Option<String>], name: &str) -> Option<usize> {
+        names.iter().position(|held| held.as_deref() == Some(name))
+    }
+
     /// docs/spec/storage/lsm.yaml, Pooled
     fn free(&self, name: &str, durable: bool) -> Result<(), Error> {
-        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(slot) = names.iter().position(|held| held.as_deref() == Some(name)) {
-            let file = &self.slots[slot];
-            file.truncate(0)?;
-            if durable {
-                file.order().map_err(|_| Error::Indeterminate)?;
-            }
-            names[slot] = None;
+        let mut names = self.names_held();
+        let Some(slot) = Self::slot(&names, name) else {
+            return Ok(());
+        };
+        let file = &self.slots[slot];
+        file.truncate(0)?;
+        if durable {
+            file.order().map_err(|_| Error::Indeterminate)?;
         }
+        names[slot] = None;
         Ok(())
     }
 }
 
 impl Io for PoolIo {
     fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
-        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
-        let slot = if let Some(slot) = names.iter().position(|held| held.as_deref() == Some(name)) {
+        let mut names = self.names_held();
+        let slot = if let Some(slot) = Self::slot(&names, name) {
             slot
         } else {
             let free = names
@@ -121,7 +120,7 @@ impl Io for PoolIo {
                 })?;
             let file = &self.slots[free];
             file.truncate(0)?;
-            file.write(0, &Self::header(name))?;
+            file.write(0, &Self::header(name.as_bytes()))?;
             names[free] = Some(name.to_owned());
             free
         };
@@ -139,13 +138,11 @@ impl Io for PoolIo {
     }
 
     fn has(&self, name: &str) -> Result<bool, Error> {
-        let names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(names.iter().any(|held| held.as_deref() == Some(name)))
+        Ok(Self::slot(&self.names_held(), name).is_some())
     }
 
     fn names(&self) -> Result<Vec<String>, Error> {
-        let names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(names.iter().flatten().cloned().collect())
+        Ok(self.names_held().iter().flatten().cloned().collect())
     }
 }
 
