@@ -848,6 +848,8 @@ pub(crate) struct Ask<'a> {
     pub retired: &'a [storage::Replica],
     pub held: Option<&'a HeldCall>,
     pub refused: &'a [(&'a PushEnvelope, &'a Failure)],
+    /// docs/spec/mutations/admission.yaml, Resend, Gap
+    pub replayed: bool,
     /// docs/spec/sync/keys.yaml, Borne
     pub roots: &'a [(u64, value::Object)],
 }
@@ -876,6 +878,9 @@ impl Ask<'_> {
                 .collect(),
         );
         listed(&mut entry, "roots", appended(self.roots));
+        if self.replayed {
+            entry.push(("replayed", Json::Owned(Value::Boolean(true))));
+        }
         serialized(&Json::Object(entry))
     }
 }

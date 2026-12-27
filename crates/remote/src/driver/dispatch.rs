@@ -1126,6 +1126,7 @@ impl Pushes {
             retired: &sealing,
             held: call.as_ref(),
             refused: &refused,
+            replayed: retired && matches!(why, Why::File(_)),
             roots: &[],
         }
         .args();

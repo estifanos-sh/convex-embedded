@@ -30,6 +30,7 @@ export const inquiredValidator = () =>
     asked: v.array(countedValidator()),
     retired: v.optional(v.array(v.string())),
     refused: v.optional(v.array(unspentValidator())),
+    replayed: v.optional(v.literal(true)),
     /** {@link Borne} */
     roots: v.optional(v.array(appendValidator())),
     stood: v.optional(v.array(stoodValidator())),
@@ -67,7 +68,11 @@ export class Inquiry {
     }
     const room = new Room(ctx);
     for (const { counter, seed, error, claims = [] } of inquired.refused ?? []) {
-      const replicas = await admissions.next(admission.claimed({ seed, counter, minted: 0 }));
+      /** {@link Gap} */
+      const gap = inquired.replayed === true ? { gap: true as const } : {};
+      const replicas = await admissions.next(
+        admission.claimed({ seed, counter, minted: 0, ...gap }),
+      );
       const told = replicas.answer(replicas.exact === undefined ? "pushed" : "asked");
       if (told !== undefined) {
         if (told.outcome === "unbound") return { answers: [], unbound: true };

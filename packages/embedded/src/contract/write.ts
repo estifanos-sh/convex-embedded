@@ -191,6 +191,8 @@ export const WRITE_DECLARATION = {
         refused: "Unspent[]?",
         // docs/spec/sync/keys.yaml, Borne
         roots: "Appended[]?",
+        // docs/spec/mutations/admission.yaml, Resend, Gap
+        replayed: "true?",
       },
     },
     Counted: { fields: { counter: "u64", seed: "str" } },

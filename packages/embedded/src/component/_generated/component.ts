@@ -1103,6 +1103,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             seed: string;
           }>;
+          replayed?: true;
           retired?: Array<string>;
           roots?: Array<{
             entries: Array<ArrayBuffer>;

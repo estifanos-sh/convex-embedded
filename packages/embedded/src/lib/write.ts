@@ -286,6 +286,7 @@ export const askValidator = () =>
     held: v.optional(heldCallValidator()),
     refused: v.optional(v.array(unspentValidator())),
     roots: v.optional(v.array(appendedValidator())),
+    replayed: v.optional(v.literal(true)),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 

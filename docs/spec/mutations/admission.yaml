@@ -135,7 +135,7 @@ Counter:
 
 Gap:
   rule: >-
-    A push's record of a retired writer (Resend), with no record asked before it, is the first its
+    A retired writer's record (Resend), pushed or filed refused (Refused), with no record asked before it, is the first its
     store holds unsettled of that writer (storage/outbox.md, Reconcile), every earlier counter of
     it answered there or lost to rot (storage/outbox.md, Rot). Where the writer's admission stands
     below the counter before it, as a restore or an edit moved it back (sync/drift.yaml, Diverged)

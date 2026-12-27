@@ -51,7 +51,7 @@ export class Writers {
     this: void,
     ctx: Ctx,
     installation: Installation,
-    { contract, epoch, standing, asked, retired, refused, roots }: Ask,
+    { contract, epoch, standing, asked, retired, refused, roots, replayed }: Ask,
   ): Promise<Asked> {
     wireContractId(contract);
     if (
@@ -76,6 +76,7 @@ export class Writers {
       asked,
       ...(retired === undefined ? {} : { retired }),
       ...(refused === undefined ? {} : { refused }),
+      ...(replayed === undefined ? {} : { replayed }),
       ...carried,
     };
     return await ctx.runMutation(installation.component.writes.ask, inquired);
