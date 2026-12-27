@@ -621,6 +621,13 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
     id: GenericId<string>,
     value: PatchValue<GenericDocument>,
   ): Promise<void> {
+    const written = Object.keys(value);
+    /** {@link Component} */
+    if (this.#left.get(table, id) === undefined && !this.#judges(table, written)) {
+      await this.#db.patch(table, id, value);
+      const fields = written.filter((field) => !field.startsWith("_"));
+      return this.#cell(table, id, { fields, stored: Embedded.decode(null) });
+    }
     const current = await this.#current(table, id);
     if (current === null) return await this.#db.patch(table, id, value);
     const checks = await this.audiences.checks(table, value, current);
@@ -640,6 +647,25 @@ export class Writer extends Reader implements GenericDatabaseWriter<GenericDataM
         else await this.#db.patch(table, id, patch);
       });
     });
+  }
+
+  /** {@link Component} */
+  #judges(table: string, written: readonly string[]): boolean {
+    const { installation } = this;
+    if (installation.roomed(table) || this.#accounted) return true;
+    const merged = installation.mergeFields.get(table);
+    const walk = installation.walks.get(table);
+    const readers = installation.memberships.get(table);
+    const judged = new Set([
+      ...[...(installation.sealed.get(table)?.values() ?? [])].flatMap((each) => [
+        each.field,
+        each.audience,
+      ]),
+      ...(readers === undefined ? [] : [readers.field, readers.audience]),
+    ]);
+    return written.some(
+      (field) => judged.has(field) || merged?.has(field) === true || walk?.names(field) === true,
+    );
   }
 
   /** docs/spec/runtime/limits/fields.yaml, Fits: a refused write lands none of its held edits */
