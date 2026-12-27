@@ -43,13 +43,6 @@ pub use invites::Share;
 pub(crate) use owed::kept_calls;
 pub(crate) use roots::{Barred, unfiled_row};
 
-const ENTRIES: &str = "_embedded/keyrings:entries";
-const WRAP: &str = "_embedded/keyrings:wrap";
-const SENDERS: &str = "_embedded/keyrings:senders";
-const RECIPIENTS: &str = "_embedded/keyrings:recipients";
-const FIND: &str = "_embedded/keyrings:find";
-const RING: &str = "_embedded/keyrings:ring";
-const PUBLISHED: &str = "_embedded/keyrings:published";
 /// docs/spec/sync/sealer.yaml, Asked
 const PAGE: i64 = 256;
 
@@ -1746,13 +1739,6 @@ fn public_of(bytes: &[u8]) -> Option<Public> {
 
 fn sender_of(bytes: &[u8]) -> Option<Sender> {
     seal::read(bytes, Sender::decode).ok()
-}
-
-fn read(path: &str, args: Object) -> remote::KeyringRead {
-    remote::KeyringRead {
-        path: path.to_owned(),
-        args,
-    }
 }
 
 fn args(fields: &[(&str, Value)]) -> Object {

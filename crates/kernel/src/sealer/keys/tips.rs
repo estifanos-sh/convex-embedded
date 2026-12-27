@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use remote::KeyringAnswer;
 use remote::link::senders::{Range, Senders};
 use remote::link::wire::{Records, Tip};
+use remote::{KeyringAnswer, KeyringCursor, KeyringRead};
 use seal::layout::{Entry, Name, Op};
 use storage::{KeyringWrap, KeyringsHeld, StorageError};
-use value::{Hex, Object, Value};
+use value::{Hex, Object, RingId, Value};
 
 use super::{HANDLE, Keys, kind_name, kind_of};
 
@@ -99,9 +99,9 @@ fn newest(log: &Held<'_>) -> Option<[u8; 16]> {
         })
 }
 
-fn answer(key: String, value: Value) -> KeyringAnswer {
+fn answer(read: KeyringRead, value: Value) -> KeyringAnswer {
     KeyringAnswer::Read {
-        key,
+        read,
         result: Ok(value),
     }
 }
@@ -225,7 +225,7 @@ impl Keys {
         let mut keyed = Vec::new();
         let mut wraps = Vec::new();
         for records in records {
-            let root = Hex::encode(&records.root);
+            let ring = RingId::from_digest(records.root);
             if !records.entries.is_empty() {
                 let mut entries = Vec::with_capacity(records.entries.len());
                 for (at, entry) in (records.from..).zip(&records.entries) {
@@ -255,7 +255,11 @@ impl Keys {
                         })
                         .collect();
                     filed.push(answer(
-                        format!("recipients:{root}:{}", Hex::encode(&id)),
+                        KeyringRead::Recipients {
+                            ring,
+                            key: id,
+                            cursor: KeyringCursor::Whole,
+                        },
                         object(vec![
                             ("recipients", Value::Array(recipients)),
                             ("done", Value::Boolean(true)),
@@ -263,7 +267,7 @@ impl Keys {
                     ));
                 }
                 logs.push(answer(
-                    format!("entries:{root}"),
+                    KeyringRead::Entries(ring),
                     object(vec![("entries", Value::Array(entries))]),
                 ));
             }
@@ -272,13 +276,17 @@ impl Keys {
                 ..wrap
             }));
             for sender in records.senders {
-                let Some(handle) =
-                    Hex::decode(&sender.sender).and_then(|id| id.get(..HANDLE).map(Hex::encode))
+                let Some(handle) = Hex::decode(&sender.sender)
+                    .and_then(|id| id.get(..HANDLE).and_then(|handle| handle.try_into().ok()))
                 else {
                     continue;
                 };
                 keyed.push(answer(
-                    format!("senders:{root}:{}:{handle}", Hex::encode(&sender.key)),
+                    KeyringRead::Senders {
+                        ring,
+                        key: sender.key,
+                        handle,
+                    },
                     Value::Array(vec![object(vec![
                         ("sender", Value::String(sender.sender)),
                         ("bytes", Value::Bytes(sender.bytes)),

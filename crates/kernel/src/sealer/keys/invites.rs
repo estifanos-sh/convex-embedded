@@ -9,11 +9,8 @@ use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Entered, Linked, Moved};
 use super::{
-    Found, Generation, Keys, Ringed, Tended, args, bytes_of, encoded, fixed, read, text, wrap_of,
+    Found, Generation, Keys, Ringed, Tended, args, bytes_of, encoded, fixed, text, wrap_of,
 };
-
-/// docs/spec/sync/keys.yaml, Invited
-const ESCROW: &str = "_embedded/keyrings:escrow";
 
 /// docs/spec/sync/keys.yaml, Invited
 pub trait Share {
@@ -912,10 +909,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Invited
-    pub(super) fn invite_reads(
-        &self,
-        reads: &mut std::collections::BTreeMap<String, remote::KeyringRead>,
-    ) {
+    pub(super) fn invite_reads(&self, reads: &mut remote::KeyringAsks) {
         for (token, entering) in &*self.entering {
             if matches!(
                 entering.stage,
@@ -927,8 +921,8 @@ impl Keys {
                 continue;
             }
             reads.insert(
-                format!("escrow:{token}"),
-                read(ESCROW, args(&[("token", text(token))])),
+                remote::KeyringRead::Escrow(token.clone()),
+                args(&[("token", text(token))]),
             );
         }
     }

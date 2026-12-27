@@ -1,17 +1,15 @@
 //! docs/spec/sync/sealer.yaml, Asked
 
 use super::{
-    Asker, Audience, BTreeMap, BTreeSet, Digest, ENTRIES, FIND, Found, HANDLE, Hex, KEY_ID, Keys,
-    Log, Need, Object, PAGE, RECIPIENTS, RING, Ring, SENDERS, Signed, StorageError, Tended, Value,
-    WRAP, Wrapped, Wraps, args, fixed, float, number, ordinal, read, refused, roots_of, text,
+    Asker, Audience, BTreeMap, BTreeSet, Digest, Found, Hex, KEY_ID, Keys, Log, Need, Object, PAGE,
+    Ring, Signed, StorageError, Tended, Value, Wrapped, Wraps, args, fixed, float, number, ordinal,
+    refused, roots_of, text,
 };
-use remote::KeyringSource as Source;
+use remote::{KeyringAsks as Reads, KeyringCursor, KeyringRead, KeyringSource as Source};
+use value::RingId;
 
 /// docs/spec/sync/sealer.yaml, Asked
 type Rung = Vec<(Digest, [u8; KEY_ID], Value)>;
-
-/// docs/spec/sync/sealer.yaml, Asked
-type Reads = BTreeMap<String, remote::KeyringRead>;
 
 /// docs/spec/sync/sealer.yaml, Asked
 #[derive(Default)]
@@ -68,25 +66,40 @@ fn wrapped(answers: &[remote::KeyringAnswer]) -> BTreeSet<Digest> {
     answers
         .iter()
         .filter_map(|answer| match answer {
-            remote::KeyringAnswer::Read { key, .. } => key.strip_prefix("wrap:"),
+            remote::KeyringAnswer::Read {
+                read: KeyringRead::Wrap(ring),
+                ..
+            } => Some(*ring.as_bytes()),
             _ => None,
         })
-        .filter_map(fixed::<32>)
         .collect()
 }
 
 /// docs/spec/sync/sealer.yaml, Asked
-pub(super) fn entries(ring: Option<&Ring>, hex: &str, extra: &Object, reads: &mut Reads) {
+fn answers_back(answer: &remote::KeyringAnswer) -> bool {
+    match answer {
+        remote::KeyringAnswer::Read {
+            read,
+            result: Ok(_),
+        } => !matches!(read, KeyringRead::Page { .. }),
+        remote::KeyringAnswer::Appended { result, .. } => result.is_ok(),
+        _ => false,
+    }
+}
+
+/// docs/spec/sync/sealer.yaml, Asked
+pub(super) fn entries(ring: Option<&Ring>, root: Digest, extra: &Object, reads: &mut Reads) {
     let from = ring.map_or_default(Ring::from);
     let ahead = ring.into_iter().flat_map(Ring::ahead);
-    for (key, from) in std::iter::once((format!("entries:{hex}"), from))
-        .chain(ahead.map(|from| (format!("page:{hex}:{from}"), from)))
+    let id = RingId::from_digest(root);
+    for (key, from) in std::iter::once((KeyringRead::Entries(id), from))
+        .chain(ahead.map(|from| (KeyringRead::Page { ring: id, from }, from)))
     {
         let mut fields = extra.clone();
-        fields.insert("root", text(hex));
+        fields.insert("root", text(&Hex::encode(&root)));
         fields.insert("from", float(from));
         fields.insert("count", float(PAGE.unsigned_abs()));
-        reads.insert(key, read(ENTRIES, fields));
+        reads.insert(key, fields);
     }
 }
 
@@ -136,7 +149,7 @@ impl Keys {
     fn own_reads(&self) -> (Reads, BTreeSet<Digest>) {
         let mut reads = BTreeMap::new();
         let mut roots = BTreeSet::new();
-        reads.insert("find".to_owned(), read(FIND, Object::new()));
+        reads.insert(KeyringRead::Find, Object::new());
         if self.unkeyed().is_some() || self.stale() {
             let device = Hex::encode(&self.device.key());
             match &*self.account {
@@ -146,11 +159,8 @@ impl Keys {
             for root in &roots {
                 let hex = Hex::encode(root);
                 reads.insert(
-                    format!("wrap:{hex}"),
-                    read(
-                        WRAP,
-                        args(&[("root", text(&hex)), ("member", text(&device))]),
-                    ),
+                    KeyringRead::Wrap(RingId::from_digest(*root)),
+                    args(&[("root", text(&hex)), ("member", text(&device))]),
                 );
             }
         }
@@ -166,9 +176,9 @@ impl Keys {
         let Some(roots) = self.users.get(user) else {
             return Default::default();
         };
-        let reads = BTreeMap::from([(
-            format!("user:{user}"),
-            read(FIND, args(&[("user", text(user))])),
+        let reads = Reads::from([(
+            KeyringRead::User(user.to_owned()),
+            args(&[("user", text(user))]),
         )]);
         let pin = self.pins.get(user);
         let roots = roots.iter().flatten().copied();
@@ -200,14 +210,14 @@ impl Keys {
             }
         }
         let mut reads = Reads::new();
-        entries(self.rings.get(root), &Hex::encode(root), &extra, &mut reads);
+        entries(self.rings.get(root), *root, &extra, &mut reads);
         reads
     }
 
     /// docs/spec/sync/sealer.yaml, Asked, Needed
     fn audience_reads(&self, name: &(String, String)) -> (Reads, BTreeSet<Digest>) {
         let (table, row) = name;
-        let mut reads = BTreeMap::new();
+        let mut reads = Reads::new();
         let Some(audience) = self.audiences.get(name).filter(|audience| {
             audience.asked()
                 || audience
@@ -223,6 +233,10 @@ impl Keys {
                 !self.signing.contains_key(&root) && self.joining(&root).is_none()
             });
         if ringed {
+            let asked_name = KeyringRead::Ring {
+                table: table.clone(),
+                row: row.clone(),
+            };
             let mut name = Object::with_capacity(2);
             name.insert("table", text(table));
             name.insert("row", text(row));
@@ -237,7 +251,7 @@ impl Keys {
             if let Some(account) = &*self.account {
                 ring.insert("member", text(&Hex::encode(&account.root)));
             }
-            reads.insert(format!("ring:{table}:{row}"), read(RING, ring));
+            reads.insert(asked_name, ring);
         }
         self.read_audience(audience, true, ringed, &mut reads);
         if let Some(next) = audience.next.held() {
@@ -504,12 +518,14 @@ impl Keys {
     pub(super) fn read_log(
         &self,
         audience: &Audience,
-        hex: &str,
+        root: &Digest,
         ringed: bool,
-        reads: &mut BTreeMap<String, remote::KeyringRead>,
+        reads: &mut Reads,
     ) {
+        let hex = Hex::encode(root);
+        let ring = RingId::from_digest(*root);
         // docs/spec/sync/keys.yaml, Invited
-        let token = fixed::<32>(hex).and_then(|root| self.joining(&root));
+        let token = self.joining(root);
         let named = |mut args: Object| {
             if let Some(token) = token {
                 args.insert("token", text(token));
@@ -517,16 +533,20 @@ impl Keys {
             args
         };
         if !ringed {
-            entries(Some(&audience.ring), hex, &named(Object::new()), reads);
+            entries(Some(&audience.ring), *root, &named(Object::new()), reads);
             // docs/spec/sync/keys.yaml, Sender
             if let Some(asked) = audience.ring.past() {
                 let fields = args(&[
-                    ("root", text(hex)),
+                    ("root", text(&hex)),
                     ("from", float(audience.ring.from())),
                     ("count", float(PAGE.unsigned_abs())),
                 ]);
-                let key = format!("past:{hex}:{}:{asked}", self.session);
-                reads.insert(key, read(ENTRIES, named(fields)));
+                let key = KeyringRead::Past {
+                    ring,
+                    session: self.session,
+                    asked,
+                };
+                reads.insert(key, named(fields));
             }
         }
         if !ringed
@@ -534,32 +554,31 @@ impl Keys {
             && audience.unwrapped()
         {
             reads.insert(
-                format!("wrap:{hex}"),
-                read(
-                    WRAP,
-                    args(&[
-                        ("root", text(hex)),
-                        ("member", text(&Hex::encode(&account.root))),
-                    ]),
-                ),
+                KeyringRead::Wrap(ring),
+                args(&[
+                    ("root", text(&hex)),
+                    ("member", text(&Hex::encode(&account.root))),
+                ]),
             );
         }
         // docs/spec/sync/keys.yaml, Staged
         for (id, reading) in &audience.ring.reading {
             let key = Hex::encode(id);
             for after in reading.asks() {
+                let asked = KeyringRead::Recipients {
+                    ring,
+                    key: *id,
+                    cursor: KeyringCursor::After(after),
+                };
                 let after = after.map_or_default(|after| Hex::encode(&after));
                 reads.insert(
-                    format!("recipients:{hex}:{key}:{after}"),
-                    read(
-                        RECIPIENTS,
-                        named(args(&[
-                            ("root", text(hex)),
-                            ("key", text(&key)),
-                            ("after", Value::String(after)),
-                            ("count", float(PAGE.unsigned_abs())),
-                        ])),
-                    ),
+                    asked,
+                    named(args(&[
+                        ("root", text(&hex)),
+                        ("key", text(&key)),
+                        ("after", Value::String(after)),
+                        ("count", float(PAGE.unsigned_abs())),
+                    ])),
                 );
             }
         }
@@ -571,7 +590,7 @@ impl Keys {
         audience: &Audience,
         whole: bool,
         ringed: bool,
-        reads: &mut BTreeMap<String, remote::KeyringRead>,
+        reads: &mut Reads,
     ) {
         let Some(root) = audience.root() else {
             return;
@@ -582,11 +601,11 @@ impl Keys {
         }
         let hex = Hex::encode(&root);
         if whole {
-            self.read_log(audience, &hex, ringed, reads);
+            self.read_log(audience, &root, ringed, reads);
         }
         // docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked
         for (at, handles) in &audience.missing {
-            let Some((id, _)) = audience
+            let Some((key, _)) = audience
                 .ring
                 .log
                 .as_ref()
@@ -594,7 +613,7 @@ impl Keys {
             else {
                 continue;
             };
-            let id = Hex::encode(id);
+            let id = Hex::encode(key);
             for handle in handles {
                 let prefix = Hex::encode(handle);
                 let after = audience
@@ -602,16 +621,17 @@ impl Keys {
                     .get(&(*at, *handle))
                     .map_or_else(|| prefix.clone(), |last| Hex::encode(last));
                 reads.insert(
-                    format!("senders:{hex}:{id}:{prefix}"),
-                    read(
-                        SENDERS,
-                        args(&[
-                            ("root", text(&hex)),
-                            ("key", text(&id)),
-                            ("after", Value::String(after)),
-                            ("count", float(PAGE.unsigned_abs())),
-                        ]),
-                    ),
+                    KeyringRead::Senders {
+                        ring: RingId::from_digest(root),
+                        key: *key,
+                        handle: *handle,
+                    },
+                    args(&[
+                        ("root", text(&hex)),
+                        ("key", text(&id)),
+                        ("after", Value::String(after)),
+                        ("count", float(PAGE.unsigned_abs())),
+                    ]),
                 );
             }
         }
@@ -630,12 +650,14 @@ impl Keys {
     ) -> Result<BTreeSet<Digest>, StorageError> {
         let mut unqueued = BTreeSet::new();
         for answer in answers {
-            let remote::KeyringAnswer::Read { key, .. } = answer else {
+            let remote::KeyringAnswer::Read {
+                read: KeyringRead::Entries(ring),
+                ..
+            } = answer
+            else {
                 continue;
             };
-            let Some(root) = key.strip_prefix("entries:").and_then(fixed::<32>) else {
-                continue;
-            };
+            let root = *ring.as_bytes();
             if let Some(carrier) = self.borne.get(&root)
                 && !(super::roots::unfiled_row(store, &carrier.0, &carrier.1)?
                     && queue.holds(carrier))
@@ -666,7 +688,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Asked
-    fn asking_reads(&self, reads: &mut BTreeMap<String, remote::KeyringRead>) {
+    fn asking_reads(&self, reads: &mut Reads) {
         for (root, _) in self
             .signing
             .iter()
@@ -674,15 +696,12 @@ impl Keys {
         {
             let hex = Hex::encode(root);
             reads.insert(
-                format!("entries:{hex}"),
-                read(
-                    ENTRIES,
-                    args(&[
-                        ("root", text(&hex)),
-                        ("from", float(0)),
-                        ("count", float(PAGE.unsigned_abs())),
-                    ]),
-                ),
+                KeyringRead::Entries(RingId::from_digest(*root)),
+                args(&[
+                    ("root", text(&hex)),
+                    ("from", float(0)),
+                    ("count", float(PAGE.unsigned_abs())),
+                ]),
             );
         }
     }
@@ -693,10 +712,14 @@ impl Keys {
         answer: &remote::KeyringAnswer,
         unqueued: &BTreeSet<Digest>,
     ) -> Option<(bool, bool)> {
-        let remote::KeyringAnswer::Read { key, result } = answer else {
+        let remote::KeyringAnswer::Read {
+            read: KeyringRead::Entries(ring),
+            result,
+        } = answer
+        else {
             return None;
         };
-        let root = key.strip_prefix("entries:").and_then(fixed::<32>)?;
+        let root = *ring.as_bytes();
         match self.signing.get(&root)? {
             Signed::Asked(_) => {}
             Signed::Sent { rooted, .. } if rooted.name.audience().is_some() => {
@@ -716,22 +739,23 @@ impl Keys {
         let mut taken = Vec::with_capacity(answers.len());
         let mut senders = Vec::new();
         for answer in answers {
-            let remote::KeyringAnswer::Read { key, result } = answer else {
+            let remote::KeyringAnswer::Read { read, result } = answer else {
                 taken.push(self.shaped(answer));
                 continue;
             };
-            let Some(name) = key.strip_prefix("ring:") else {
-                taken.push(remote::KeyringAnswer::Read { key, result });
+            let KeyringRead::Ring { table, row } = read else {
+                taken.push(remote::KeyringAnswer::Read { read, result });
                 continue;
             };
-            let part = |kind: &str, result| remote::KeyringAnswer::Read {
-                key: kind.to_owned(),
-                result,
+            let part = |read, result| remote::KeyringAnswer::Read { read, result };
+            let found = || KeyringRead::Row {
+                table: table.clone(),
+                row: row.clone(),
             };
             let ring = match result {
                 Ok(ring) => ring,
                 Err(refusal) => {
-                    taken.push(part(&format!("find:{name}"), Err(refusal)));
+                    taken.push(part(found(), Err(refusal)));
                     continue;
                 }
             };
@@ -739,7 +763,7 @@ impl Keys {
                 .get("roots")
                 .cloned()
                 .unwrap_or(Value::Array(Vec::new()));
-            taken.push(part(&format!("find:{name}"), Ok(roots)));
+            taken.push(part(found(), Ok(roots)));
             let Some(hex) = ring
                 .get("roots")
                 .and_then(Value::as_array)
@@ -748,20 +772,30 @@ impl Keys {
             else {
                 continue;
             };
+            let root = fixed::<32>(hex);
             if let Some(entries) = ring.get("entries") {
                 let short = entries
                     .get("entries")
                     .and_then(Value::as_array)
                     .is_some_and(|page| (page.len() as u64) < PAGE.unsigned_abs());
                 let from = number(ring.get("from"));
-                if let Some((table, row)) = name.split_once(':')
-                    && let Some(tended) =
-                        self.audiences.get_mut(&(table.to_owned(), row.to_owned()))
-                {
+                if let Some(tended) = self.audiences.get_mut(&(table.clone(), row.clone())) {
                     tended.audience.asked = from.filter(|_| short);
                 }
-                taken.push(part(&format!("entries:{hex}"), Ok(entries.clone())));
+                if let Some(root) = root {
+                    let id = RingId::from_digest(root);
+                    taken.push(part(KeyringRead::Entries(id), Ok(entries.clone())));
+                }
             }
+            let Some(root) = root else {
+                continue;
+            };
+            let id = RingId::from_digest(root);
+            let paged = |key| KeyringRead::Recipients {
+                ring: id,
+                key,
+                cursor: KeyringCursor::After(None),
+            };
             let refusals = ring.get("refusals");
             let refused = |kind: &str| {
                 refusals
@@ -769,29 +803,29 @@ impl Keys {
                     .and_then(remote::KeyringRefusal::decode)
             };
             if let Some(refusal) = refused("wrap") {
-                taken.push(part(&format!("wrap:{hex}"), Err(refusal)));
+                taken.push(part(KeyringRead::Wrap(id), Err(refusal)));
             }
             if let Some(refusal) = refused("recipients")
-                && let Some(id) = refusals
+                && let Some(key) = refusals
                     .and_then(|refusals| refusals.get("key"))
                     .and_then(Value::as_str)
+                    .and_then(fixed::<KEY_ID>)
             {
-                taken.push(part(&format!("recipients:{hex}:{id}:"), Err(refusal)));
+                taken.push(part(paged(key), Err(refusal)));
             }
             if let Some(wrap) = ring.get("wrap") {
-                taken.push(part(&format!("wrap:{hex}"), Ok(wrap.clone())));
+                taken.push(part(KeyringRead::Wrap(id), Ok(wrap.clone())));
             }
             if let Some(recipients) = ring.get("recipients")
-                && let Some(id) = recipients.get("key").and_then(Value::as_str)
+                && let Some(key) = recipients
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .and_then(fixed::<KEY_ID>)
             {
-                taken.push(part(
-                    &format!("recipients:{hex}:{id}:"),
-                    Ok(recipients.clone()),
-                ));
+                taken.push(part(paged(key), Ok(recipients.clone())));
             }
             if let Some(held) = ring.get("senders")
-                && let (Some(root), Some(id), Some(records)) = (
-                    fixed::<32>(hex),
+                && let (Some(id), Some(records)) = (
                     held.get("key")
                         .and_then(Value::as_str)
                         .and_then(fixed::<KEY_ID>),
@@ -850,12 +884,7 @@ impl Keys {
             .collect();
         let wrapped = wrapped(&answers);
         for answer in answers {
-            // docs/spec/sync/sealer.yaml, Asked
-            answering |= match &answer {
-                remote::KeyringAnswer::Read { key, result: Ok(_) } => !key.starts_with("page:"),
-                remote::KeyringAnswer::Appended { result, .. } => result.is_ok(),
-                _ => false,
-            };
+            answering |= answers_back(&answer);
             if let Some((asked, taken)) = self.asked_read(&answer, unqueued) {
                 moved |= asked;
                 if taken {
@@ -864,9 +893,9 @@ impl Keys {
             }
             match answer {
                 remote::KeyringAnswer::Read {
-                    key,
+                    read,
                     result: Ok(value),
-                } => moved |= self.read_answered(&key, &value),
+                } => moved |= self.read_answered(&read, &value),
                 remote::KeyringAnswer::Appended { id, result } => {
                     // docs/spec/sync/keys.yaml, Declined
                     if result.is_ok() {
@@ -877,9 +906,9 @@ impl Keys {
                 remote::KeyringAnswer::Unanswered { id } => moved |= self.unanswered(id),
                 remote::KeyringAnswer::Restarted => self.restarted(),
                 remote::KeyringAnswer::Read {
-                    key,
+                    read,
                     result: Err(refusal),
-                } => moved |= self.read_refused(&key, &refusal),
+                } => moved |= self.read_refused(&read, &refusal),
             }
         }
         moved |= self.sendered(&senders, None);
@@ -1029,29 +1058,30 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Held, Unlocked; docs/spec/sync/sealer.yaml, Asked
-    pub(super) fn read_refused(&mut self, key: &str, refusal: &remote::KeyringRefusal) -> bool {
-        let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
-        match kind {
-            "find" if rest.is_empty() => {
+    pub(super) fn read_refused(
+        &mut self,
+        read: &KeyringRead,
+        refusal: &remote::KeyringRefusal,
+    ) -> bool {
+        match read {
+            KeyringRead::Find => {
                 *self.blind = Some(refused(refusal));
                 self.found.get_or_insert_with(Vec::new);
                 true
             }
-            "find" => {
-                let Some((table, row)) = rest.split_once(':') else {
-                    return false;
-                };
-                let Some(audience) = self.audiences.get_mut(&(table.to_owned(), row.to_owned()))
-                else {
+            KeyringRead::Row { table, row } => {
+                let Some(audience) = self.audiences.get_mut(&(table.clone(), row.clone())) else {
                     return false;
                 };
                 audience.fail();
                 true
             }
-            "entries" | "past" | "wrap" | "senders" | "recipients" => {
-                let Some(root) = fixed::<32>(rest.split(':').next().unwrap_or("")) else {
-                    return false;
-                };
+            KeyringRead::Entries(ring)
+            | KeyringRead::Past { ring, .. }
+            | KeyringRead::Wrap(ring)
+            | KeyringRead::Senders { ring, .. }
+            | KeyringRead::Recipients { ring, .. } => {
+                let root = *ring.as_bytes();
                 if self
                     .account
                     .as_ref()
@@ -1069,8 +1099,9 @@ impl Keys {
                     return true;
                 }
                 // docs/spec/sync/keys.yaml, Appended; docs/spec/sync/peers.yaml, Room
-                let read = kind == "entries" && self.answered_in_session(&root);
-                let removed = kind == "entries"
+                let listed = matches!(read, KeyringRead::Entries(_));
+                let read = listed && self.answered_in_session(&root);
+                let removed = listed
                     && refusal
                         .removed
                         .as_ref()
@@ -1084,24 +1115,22 @@ impl Keys {
                 }
                 true
             }
-            "link" | "rescue" => {
-                fixed::<32>(rest).is_some_and(|root| self.act_wrapped(&root, &Value::Null))
+            KeyringRead::Link(ring) | KeyringRead::Rescue(ring) => {
+                self.act_wrapped(ring.as_bytes(), &Value::Null)
             }
             // docs/spec/sync/keys.yaml, Approved
-            "published" => {
-                fixed::<32>(rest).is_some_and(|name| self.act_published(&name, &Value::Null))
-            }
-            "escrow" => self.unescrowed(rest, refusal),
-            _ => false,
+            KeyringRead::Published(name) => self.act_published(name, &Value::Null),
+            KeyringRead::Escrow(token) => self.unescrowed(token, refusal),
+            KeyringRead::User(_) | KeyringRead::Page { .. } | KeyringRead::Ring { .. } => false,
         }
     }
 
-    pub(super) fn read_answered(&mut self, key: &str, value: &Value) -> bool {
-        let recovered = self.recovered(key);
-        let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
-        let own = match kind {
-            "find" => rest.is_empty(),
-            "entries" | "wrap" => fixed::<32>(rest).is_some_and(|root| {
+    pub(super) fn read_answered(&mut self, read: &KeyringRead, value: &Value) -> bool {
+        let recovered = self.recovered(read);
+        let own = match read {
+            KeyringRead::Find => true,
+            KeyringRead::Entries(ring) | KeyringRead::Wrap(ring) => {
+                let root = *ring.as_bytes();
                 self.account
                     .as_ref()
                     .is_some_and(|account| account.root == root)
@@ -1109,29 +1138,26 @@ impl Keys {
                         .found
                         .as_ref()
                         .is_some_and(|found| found.contains(&root))
-            }),
+            }
             _ => false,
         };
         // docs/spec/sync/keys.yaml, Held
         let seen = own && self.blind.take().is_some();
-        self.read_taken(key, value) || recovered || seen
+        self.read_taken(read, value) || recovered || seen
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
-    pub(super) fn recovered(&mut self, key: &str) -> bool {
-        let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
-        let audience = match kind {
-            "find" => rest.split_once(':').and_then(|(table, row)| {
-                self.audiences
-                    .get_mut(&(table.to_owned(), row.to_owned()))
-                    .map(|tended| &mut tended.audience)
-            }),
-            "entries" | "past" | "wrap" | "senders" | "recipients" => {
-                let Some(root) = fixed::<32>(rest.split(':').next().unwrap_or("")) else {
-                    return false;
-                };
-                self.audience(&root)
-            }
+    pub(super) fn recovered(&mut self, read: &KeyringRead) -> bool {
+        let audience = match read {
+            KeyringRead::Row { table, row } => self
+                .audiences
+                .get_mut(&(table.clone(), row.clone()))
+                .map(|tended| &mut tended.audience),
+            KeyringRead::Entries(ring)
+            | KeyringRead::Past { ring, .. }
+            | KeyringRead::Wrap(ring)
+            | KeyringRead::Senders { ring, .. }
+            | KeyringRead::Recipients { ring, .. } => self.audience(ring.as_bytes()),
             _ => None,
         };
         audience.is_some_and(|audience| std::mem::take(&mut audience.failed))
@@ -1154,13 +1180,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
-    fn page_answered(&mut self, rest: &str, value: &Value) -> bool {
-        let Some((root, from)) = rest
-            .split_once(':')
-            .and_then(|(root, from)| Some((fixed::<32>(root)?, from.parse::<u64>().ok()?)))
-        else {
-            return false;
-        };
+    fn page_answered(&mut self, root: Digest, from: u64, value: &Value) -> bool {
         let tip = match self.audience(&root) {
             Some(audience) => audience.ring.hold(from, value),
             None => self
@@ -1172,15 +1192,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Sender
-    fn past_answered(&mut self, rest: &str, value: &Value) -> bool {
-        let mut parts = rest.split(':');
-        let (Some(root), Some(session), Some(read)) = (
-            parts.next().and_then(fixed::<32>),
-            parts.next().and_then(|session| session.parse::<u64>().ok()),
-            parts.next().and_then(|read| read.parse::<u64>().ok()),
-        ) else {
-            return false;
-        };
+    fn past_answered(&mut self, root: Digest, (session, read): (u64, u64), value: &Value) -> bool {
         let moved = self.entries_taken(root, value, false);
         // docs/spec/sync/keys.yaml, Sender
         let length = number(value.get("length")).filter(|_| session == self.session);
@@ -1192,10 +1204,9 @@ impl Keys {
         moved || answered
     }
 
-    pub(super) fn read_taken(&mut self, key: &str, value: &Value) -> bool {
-        let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
-        match kind {
-            "find" if rest.is_empty() => {
+    pub(super) fn read_taken(&mut self, read: &KeyringRead, value: &Value) -> bool {
+        match read {
+            KeyringRead::Find => {
                 let roots = roots_of(value);
                 let moved = self.found.as_ref() != Some(&roots);
                 if moved {
@@ -1204,12 +1215,9 @@ impl Keys {
                 *self.found = Some(roots);
                 moved
             }
-            "find" => {
-                let Some((table, row)) = rest.split_once(':') else {
-                    return false;
-                };
-                let Some(audience) = self.audiences.get_mut(&(table.to_owned(), row.to_owned()))
-                else {
+            KeyringRead::Row { table, row } => {
+                let name = (table.clone(), row.clone());
+                let Some(audience) = self.audiences.get_mut(&name) else {
                     return false;
                 };
                 let found = match roots_of(value).first() {
@@ -1225,64 +1233,47 @@ impl Keys {
                     && audience.answer()
                     || changed;
                 if found == Found::Unrooted {
-                    self.unrooted_rows
-                        .insert((table.to_owned(), row.to_owned()));
+                    self.unrooted_rows.insert(name.clone());
                 }
                 if let Found::Rooted(root) = found {
-                    self.roots.insert(root, (table.to_owned(), row.to_owned()));
+                    self.roots.insert(root, name);
                 }
                 moved
             }
-            "user" => {
+            KeyringRead::User(user) => {
                 let roots = roots_of(value);
-                let moved = self.users.get(rest).and_then(Option::as_ref) != Some(&roots);
+                let moved = self.users.get(user).and_then(Option::as_ref) != Some(&roots);
                 if moved {
-                    self.users.insert(rest.to_owned(), Some(roots));
-                    self.reseat_user(rest);
-                    self.named.insert(rest.to_owned());
+                    self.users.insert(user.clone(), Some(roots));
+                    self.reseat_user(user);
+                    self.named.insert(user.clone());
                 }
                 moved
             }
-            "entries" => {
-                fixed::<32>(rest).is_some_and(|root| self.entries_taken(root, value, true))
+            KeyringRead::Entries(ring) => self.entries_taken(*ring.as_bytes(), value, true),
+            KeyringRead::Page { ring, from } => self.page_answered(*ring.as_bytes(), *from, value),
+            KeyringRead::Past {
+                ring,
+                session,
+                asked,
+            } => self.past_answered(*ring.as_bytes(), (*session, *asked), value),
+            KeyringRead::Escrow(token) => self.escrowed(token, value),
+            KeyringRead::Recipients { ring, key, cursor } => {
+                let cursor = match *cursor {
+                    KeyringCursor::Whole => super::paged::Cursor::Whole,
+                    KeyringCursor::After(after) => super::paged::Cursor::After(after),
+                };
+                self.recipients_answered(*ring.as_bytes(), (key, cursor), value)
             }
-            "page" => self.page_answered(rest, value),
-            "past" => self.past_answered(rest, value),
-            "escrow" => self.escrowed(rest, value),
-            "recipients" => {
-                let mut parts = rest.split(':');
-                match (
-                    parts.next().and_then(fixed::<32>),
-                    parts.next().and_then(fixed::<KEY_ID>),
-                ) {
-                    (Some(root), Some(id)) => {
-                        let cursor = parts.next().map_or(super::paged::Cursor::Whole, |after| {
-                            super::paged::Cursor::After(fixed::<32>(after))
-                        });
-                        self.recipients_answered(root, (&id, cursor), value)
-                    }
-                    _ => false,
-                }
+            KeyringRead::Wrap(ring) => self.wrap_answered(*ring.as_bytes(), value),
+            KeyringRead::Link(ring) | KeyringRead::Rescue(ring) => {
+                self.act_wrapped(ring.as_bytes(), value)
             }
-            "wrap" => fixed::<32>(rest).is_some_and(|root| self.wrap_answered(root, value)),
-            "link" | "rescue" => {
-                fixed::<32>(rest).is_some_and(|root| self.act_wrapped(&root, value))
+            KeyringRead::Published(name) => self.act_published(name, value),
+            KeyringRead::Senders { ring, key, handle } => {
+                self.senders_answered(*ring.as_bytes(), *key, Some(*handle), value)
             }
-            "published" => fixed::<32>(rest).is_some_and(|name| self.act_published(&name, value)),
-            "senders" => {
-                let mut parts = rest.split(':');
-                match (
-                    parts.next().and_then(fixed::<32>),
-                    parts.next().and_then(fixed::<KEY_ID>),
-                    parts.next().and_then(fixed::<HANDLE>),
-                ) {
-                    (Some(root), Some(id), Some(handle)) => {
-                        self.senders_answered(root, id, Some(handle), value)
-                    }
-                    _ => false,
-                }
-            }
-            _ => false,
+            KeyringRead::Ring { .. } => false,
         }
     }
 }

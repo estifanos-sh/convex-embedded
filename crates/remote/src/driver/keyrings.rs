@@ -5,16 +5,77 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::RemoteResult;
 use crate::config::RemoteFunction;
 use crate::sync::{FunctionResult, QueryId, SubscriberId, Value};
+use ::value::RingId;
 
 use super::ops::{OpId, Waiter};
 use super::session::Session;
 
-/// docs/spec/sync/remote.yaml, Keyrings
-#[derive(Clone, Debug, PartialEq)]
-pub struct KeyringRead {
-    pub path: String,
-    pub args: ::value::Object,
+/// docs/spec/sync/sealer.yaml, Asked
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KeyringRead {
+    Entries(RingId),
+    Escrow(String),
+    Find,
+    /// docs/spec/sync/keys.yaml, Rooted
+    Row {
+        table: String,
+        row: String,
+    },
+    Link(RingId),
+    Page {
+        ring: RingId,
+        from: u64,
+    },
+    Past {
+        ring: RingId,
+        session: u64,
+        asked: u64,
+    },
+    Published([u8; 32]),
+    Recipients {
+        ring: RingId,
+        key: [u8; 16],
+        cursor: KeyringCursor,
+    },
+    Rescue(RingId),
+    Ring {
+        table: String,
+        row: String,
+    },
+    Senders {
+        ring: RingId,
+        key: [u8; 16],
+        handle: [u8; 8],
+    },
+    User(String),
+    Wrap(RingId),
 }
+
+/// docs/spec/sync/keys.yaml, Staged
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KeyringCursor {
+    Whole,
+    After(Option<[u8; 32]>),
+}
+
+impl KeyringRead {
+    /// docs/spec/sync/remote.yaml, Keyrings
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Find | Self::User(_) | Self::Row { .. } => "find",
+            Self::Ring { .. } => "ring",
+            Self::Entries(_) | Self::Page { .. } | Self::Past { .. } => "entries",
+            Self::Wrap(_) | Self::Link(_) | Self::Rescue(_) => "wrap",
+            Self::Published(_) => "published",
+            Self::Recipients { .. } => "recipients",
+            Self::Senders { .. } => "senders",
+            Self::Escrow(_) => "escrow",
+        }
+    }
+}
+
+/// docs/spec/sync/sealer.yaml, Asked
+pub type KeyringAsks = BTreeMap<KeyringRead, ::value::Object>;
 
 /// docs/spec/sync/sealer.yaml, Asked
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,7 +87,7 @@ pub enum KeyringSource {
 }
 
 /// docs/spec/sync/sealer.yaml, Asked
-type Sourced = BTreeMap<KeyringSource, BTreeMap<String, KeyringRead>>;
+type Sourced = BTreeMap<KeyringSource, KeyringAsks>;
 
 /// docs/spec/sync/remote.yaml, Keyrings
 #[derive(Clone, Debug, PartialEq)]
@@ -80,7 +141,7 @@ pub struct Ridden {
 #[derive(Clone, Debug, PartialEq)]
 pub enum KeyringAnswer {
     Read {
-        key: String,
+        read: KeyringRead,
         result: Result<Value, KeyringRefusal>,
     },
     Appended {
@@ -222,14 +283,14 @@ impl Borne {
 #[derive(Default)]
 struct Held {
     /// docs/spec/sync/sealer.yaml, Asked
-    named: BTreeMap<KeyringSource, KeyringRead>,
+    named: BTreeMap<KeyringSource, ::value::Object>,
     batch: Place,
     handed: Option<Result<Value, KeyringRefusal>>,
 }
 
 impl Held {
     /// docs/spec/sync/sealer.yaml, Asked
-    fn read(&self) -> Option<&KeyringRead> {
+    fn args(&self) -> Option<&::value::Object> {
         self.named.values().next_back()
     }
 }
@@ -246,23 +307,23 @@ enum Place {
 /// docs/spec/sync/remote.yaml, Keyrings
 #[derive(Default)]
 struct Batch {
-    keys: BTreeSet<String>,
+    keys: BTreeSet<KeyringRead>,
     asked: Option<Asked>,
 }
 
 /// docs/spec/sync/remote.yaml, Keyrings
 struct Asked {
     id: SubscriberId,
-    keys: BTreeSet<String>,
+    keys: BTreeSet<KeyringRead>,
 }
 
 #[derive(Default)]
 pub(crate) struct Keyrings {
-    reads: BTreeMap<String, Held>,
-    sources: BTreeMap<KeyringSource, BTreeSet<String>>,
+    reads: BTreeMap<KeyringRead, Held>,
+    sources: BTreeMap<KeyringSource, BTreeSet<KeyringRead>>,
     batches: BTreeMap<u64, Batch>,
     /// docs/spec/sync/remote.yaml, Keyrings
-    unasked: BTreeSet<String>,
+    unasked: BTreeSet<KeyringRead>,
     moved: BTreeSet<u64>,
     /// docs/spec/sync/link.yaml, Results
     queries: BTreeMap<QueryId, u64>,
@@ -306,8 +367,8 @@ fn unlisted() -> KeyringRefusal {
 }
 
 /// docs/spec/sync/remote.yaml, Keyrings
-fn answer(item: &Value) -> Option<(String, Result<Value, KeyringRefusal>)> {
-    let key = item.get("key")?.as_str()?.to_owned();
+fn answer(item: &Value) -> Option<(usize, Result<Value, KeyringRefusal>)> {
+    let key = item.get("key")?.as_str()?.parse().ok()?;
     if let Some(value) = item.get("value") {
         return Some((key, Ok(value.clone())));
     }
@@ -358,20 +419,20 @@ impl Keyrings {
             let gone: Vec<_> = gone.filter(|key| !reads.contains_key(key)).collect();
             for key in gone {
                 if let Some(held) = self.reads.get_mut(&key) {
-                    let read = held.read().cloned();
+                    let read = held.args().cloned();
                     before.entry(key).or_insert(read);
                     held.named.remove(&source);
                 }
             }
             for (key, read) in reads {
                 let held = self.reads.entry(key.clone()).or_default();
-                before.entry(key).or_insert_with(|| held.read().cloned());
+                before.entry(key).or_insert_with(|| held.args().cloned());
                 held.named.insert(source.clone(), read);
             }
         }
         let mut moved = false;
         for (key, before) in before {
-            if self.reads.get(&key).and_then(Held::read) == before.as_ref() {
+            if self.reads.get(&key).and_then(Held::args) == before.as_ref() {
                 continue;
             }
             moved = true;
@@ -394,7 +455,7 @@ impl Keyrings {
     }
 
     /// docs/spec/sync/remote.yaml, Keyrings
-    fn unhold(&mut self, key: &str) -> Option<Held> {
+    fn unhold(&mut self, key: &KeyringRead) -> Option<Held> {
         let held = self.reads.remove(key)?;
         self.unasked.remove(key);
         if let Place::In(at) = held.batch {
@@ -404,7 +465,7 @@ impl Keyrings {
     }
 
     /// docs/spec/sync/remote.yaml, Keyrings
-    fn leave(&mut self, at: u64, key: &str) {
+    fn leave(&mut self, at: u64, key: &KeyringRead) {
         if let Some(batch) = self.batches.get_mut(&at) {
             batch.keys.remove(key);
             self.moved.insert(at);
@@ -462,13 +523,13 @@ impl Keyrings {
                 self.take(at, answered);
             }
         }
-        let mut rings: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut rings: BTreeMap<String, BTreeSet<KeyringRead>> = BTreeMap::new();
         let mut alone = Vec::new();
         for key in std::mem::take(&mut self.unasked) {
             let Some(held) = self.reads.get(&key) else {
                 continue;
             };
-            match (held.batch, held.read().and_then(|read| read.args.get(RING))) {
+            match (held.batch, held.args().and_then(|args| args.get(RING))) {
                 (Place::Unasked, Some(Value::String(ring))) => {
                     rings.entry(ring.clone()).or_default().insert(key);
                 }
@@ -534,28 +595,22 @@ impl Keyrings {
         &mut self,
         session: &mut Session,
         at: u64,
-        keys: &BTreeSet<String>,
+        keys: &BTreeSet<KeyringRead>,
     ) -> RemoteResult<SubscriberId> {
-        let module = KEYRING_READS.trim_end_matches("reads");
         let mut items = Vec::with_capacity(keys.len());
-        for key in keys {
+        for (index, key) in keys.iter().enumerate() {
             let Some(held) = self.reads.get_mut(key) else {
                 continue;
             };
             held.batch = Place::In(at);
-            let Some(asked) = held.read() else {
+            let Some(args) = held.args() else {
                 continue;
             };
-            let Some(kind) = asked.path.strip_prefix(module) else {
-                return Err(crate::RemoteError::protocol(
-                    "a keyring read names no function of the keyring module",
-                ));
-            };
             let mut read = ::value::Object::with_capacity(2);
-            read.insert("kind", Value::String(kind.to_owned()));
-            read.insert("args", Value::Object(asked.args.clone()));
+            read.insert("kind", Value::String(key.kind().to_owned()));
+            read.insert("args", Value::Object(args.clone()));
             let mut item = ::value::Object::with_capacity(2);
-            item.insert("key", Value::String(key.clone()));
+            item.insert("key", Value::String(index.to_string()));
             item.insert("read", Value::Object(read));
             items.push(Value::Object(item));
         }
@@ -572,14 +627,26 @@ impl Keyrings {
 
     /// docs/spec/sync/remote.yaml, Keyrings
     fn take(&mut self, at: u64, answered: &FunctionResult) {
-        let results: Vec<(String, Result<Value, KeyringRefusal>)> = match result(answered) {
-            Ok(Value::Array(items)) => items.iter().filter_map(answer).collect(),
+        let items = match result(answered) {
+            Ok(Value::Array(items)) => Ok(items),
             failed => {
                 if self.split(at) {
                     return;
                 }
-                self.refuse(at, &failed.err().unwrap_or_else(unlisted))
+                Err(failed.err().unwrap_or_else(unlisted))
             }
+        };
+        let asked: Vec<KeyringRead> = self.asked(at).into_iter().collect();
+        let results: Vec<(KeyringRead, Result<Value, KeyringRefusal>)> = match items {
+            Ok(items) => items
+                .iter()
+                .filter_map(answer)
+                .filter_map(|(index, result)| Some((asked.get(index)?.clone(), result)))
+                .collect(),
+            Err(refusal) => asked
+                .iter()
+                .map(|key| (key.clone(), Err(refusal.clone())))
+                .collect(),
         };
         let mut answered = BTreeSet::new();
         for (key, result) in results {
@@ -595,9 +662,9 @@ impl Keyrings {
                 continue;
             }
             held.handed = Some(result.clone());
-            self.answers.push(KeyringAnswer::Read { key, result });
+            self.answers.push(KeyringAnswer::Read { read: key, result });
         }
-        for key in self.asked(at) {
+        for key in asked {
             if answered.contains(&key) {
                 continue;
             }
@@ -619,7 +686,7 @@ impl Keyrings {
     }
 
     /// docs/spec/sync/remote.yaml, Keyrings
-    fn asked(&mut self, at: u64) -> BTreeSet<String> {
+    fn asked(&mut self, at: u64) -> BTreeSet<KeyringRead> {
         let keys = self
             .batches
             .get(&at)
@@ -650,18 +717,6 @@ impl Keyrings {
             }
         }
         true
-    }
-
-    /// docs/spec/sync/remote.yaml, Keyrings
-    fn refuse(
-        &mut self,
-        at: u64,
-        refusal: &KeyringRefusal,
-    ) -> Vec<(String, Result<Value, KeyringRefusal>)> {
-        self.asked(at)
-            .into_iter()
-            .map(|key| (key, Err(refusal.clone())))
-            .collect()
     }
 
     /// docs/spec/sync/remote.yaml, Ended

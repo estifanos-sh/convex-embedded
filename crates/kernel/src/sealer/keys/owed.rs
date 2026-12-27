@@ -208,22 +208,24 @@ impl Keys {
         answers
             .iter()
             .filter_map(|answer| match answer {
-                remote::KeyringAnswer::Read { key, .. } => {
-                    let (kind, rest) = key.split_once(':')?;
-                    match kind {
-                        "find" => rest
-                            .split_once(':')
-                            .map(|(table, row)| Concern::Row((table.to_owned(), row.to_owned()))),
-                        "user" => Some(Concern::User(rest.to_owned())),
-                        "entries" | "past" | "wrap" | "senders" | "recipients" | "link"
-                        | "rescue" => rest
-                            .split(':')
-                            .next()
-                            .and_then(fixed::<32>)
-                            .map(Concern::Root),
-                        _ => None,
+                remote::KeyringAnswer::Read { read, .. } => match read {
+                    remote::KeyringRead::Row { table, row } => {
+                        Some(Concern::Row((table.clone(), row.clone())))
                     }
-                }
+                    remote::KeyringRead::User(user) => Some(Concern::User(user.clone())),
+                    remote::KeyringRead::Entries(ring)
+                    | remote::KeyringRead::Past { ring, .. }
+                    | remote::KeyringRead::Wrap(ring)
+                    | remote::KeyringRead::Senders { ring, .. }
+                    | remote::KeyringRead::Recipients { ring, .. }
+                    | remote::KeyringRead::Link(ring)
+                    | remote::KeyringRead::Rescue(ring) => Some(Concern::Root(*ring.as_bytes())),
+                    remote::KeyringRead::Escrow(_)
+                    | remote::KeyringRead::Find
+                    | remote::KeyringRead::Page { .. }
+                    | remote::KeyringRead::Published(_)
+                    | remote::KeyringRead::Ring { .. } => None,
+                },
                 remote::KeyringAnswer::Appended { id, .. }
                 | remote::KeyringAnswer::Unanswered { id } => rooted(*id),
                 remote::KeyringAnswer::Restarted => Some(Concern::Every),

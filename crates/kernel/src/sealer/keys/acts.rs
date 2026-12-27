@@ -3,10 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use binding::Failure;
+use remote::KeyringRead;
 use seal::layout::{Entry, Kind, Member, Op, Public, Wrap};
 use seal::{Code, Device, Entropy, Fingerprint, Invitation, Key, Log, Recipient, Request};
 use storage::KeyringRecipient;
-use value::{Digest, Hex};
+use value::{Digest, Hex, RingId};
 
 use super::invites::{Join, Joins, Minted, Owe, answered};
 use super::{
@@ -1371,50 +1372,36 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
-    pub(super) fn act_reads(
-        &self,
-        reads: &mut std::collections::BTreeMap<String, remote::KeyringRead>,
-    ) {
+    pub(super) fn act_reads(&self, reads: &mut remote::KeyringAsks) {
         if self.own_root().is_some() && !self.unlocked() {
-            let name = Hex::encode(self.device.holder().public());
+            let public = self.device.holder().public();
             reads.insert(
-                format!("published:{name}"),
-                super::read(
-                    super::PUBLISHED,
-                    super::args(&[("name", super::text(&name))]),
-                ),
+                KeyringRead::Published(*public),
+                super::args(&[("name", super::text(&Hex::encode(public)))]),
             );
         }
-        let (kind, root, member) = match &*self.act {
-            Some(Act::Join { root, link, .. }) => ("link", root, link.key()),
-            Some(Act::Reset { root, rescue, .. }) => ("rescue", root, rescue.key()),
+        let (kind, root, member): (fn(RingId) -> KeyringRead, _, _) = match &*self.act {
+            Some(Act::Join { root, link, .. }) => (KeyringRead::Link, root, link.key()),
+            Some(Act::Reset { root, rescue, .. }) => (KeyringRead::Rescue, root, rescue.key()),
             Some(Act::Approve {
                 request,
                 public: Asked::Unanswered,
                 ..
             }) => {
-                let name = Hex::encode(request.name());
                 reads.insert(
-                    format!("published:{name}"),
-                    super::read(
-                        super::PUBLISHED,
-                        super::args(&[("name", super::text(&name))]),
-                    ),
+                    KeyringRead::Published(*request.name()),
+                    super::args(&[("name", super::text(&Hex::encode(request.name())))]),
                 );
                 return;
             }
             _ => return,
         };
-        let hex = Hex::encode(root);
         reads.insert(
-            format!("{kind}:{hex}"),
-            super::read(
-                super::WRAP,
-                super::args(&[
-                    ("root", super::text(&hex)),
-                    ("member", super::text(&Hex::encode(&member))),
-                ]),
-            ),
+            kind(RingId::from_digest(*root)),
+            super::args(&[
+                ("root", super::text(&Hex::encode(root))),
+                ("member", super::text(&Hex::encode(&member))),
+            ]),
         );
     }
 

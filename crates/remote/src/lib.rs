@@ -29,9 +29,9 @@ pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
 pub use driver::clock::{Cause, Wake};
 pub use driver::{
     AcceptedIdentity, ActionEnd, Answered, Card, CarriedAnswer, Carry, Command, Effect, Forward,
-    Home, Input, KEYRING_READS, KeyringAnswer, KeyringAppend, KeyringRead, KeyringReads,
-    KeyringRefusal, KeyringSource, KeyringWrite, Lent, Named, Operations, Refusal, RemoteDriver,
-    Ridden, Route, Sends, Turn, unfiled,
+    Home, Input, KEYRING_READS, KeyringAnswer, KeyringAppend, KeyringAsks, KeyringCursor,
+    KeyringRead, KeyringReads, KeyringRefusal, KeyringSource, KeyringWrite, Lent, Named,
+    Operations, Refusal, RemoteDriver, Ridden, Route, Sends, Turn, unfiled,
 };
 pub use error::{Behind, Halt, RemoteError, RemoteExit, Said};
 pub use protocol::PULLS;

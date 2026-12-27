@@ -43,8 +43,8 @@ use downloads::Downloads;
 use fielded::Unhanded;
 use hosted::Hosted;
 pub use keyrings::{
-    KEYRING_READS, KeyringAnswer, KeyringAppend, KeyringRead, KeyringReads, KeyringRefusal,
-    KeyringSource, KeyringWrite, Ridden,
+    KEYRING_READS, KeyringAnswer, KeyringAppend, KeyringAsks, KeyringCursor, KeyringRead,
+    KeyringReads, KeyringRefusal, KeyringSource, KeyringWrite, Ridden,
 };
 use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
