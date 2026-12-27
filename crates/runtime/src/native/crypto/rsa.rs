@@ -1,43 +1,22 @@
 //! docs/spec/runtime/engine.yaml, Crypto
 
+use std::ffi::CStr;
+
 use der::asn1::UintRef;
 use der::{Decode, Encode};
 use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey};
 use rsa::traits::{PrivateKeyParts, PublicKeyParts};
 use rsa::{BoxedUint, Oaep, Pkcs1v15Sign, PrivateKey, Pss, PublicKey};
-use sha1::Sha1;
-use sha2::{Sha256, Sha384, Sha512};
 
-use super::document::{self, Parameters};
-use super::{Entropy, Hash, base64url, failed, member, optional, record, size, texts};
+use super::algorithm::{Hash, by_hash};
+use super::document;
+use super::key::Key;
+use super::{Entropy, base64url, failed, member, optional, size};
 use crate::native::{Call, Fault};
-use crate::sys::JSValue;
+use crate::value::Held;
 
 /// docs/spec/runtime/engine.yaml, Crypto
-const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
-/// docs/spec/runtime/engine.yaml, Crypto
-macro_rules! by_hash {
-    ($hash:expr, $digest:ident => $body:expr) => {
-        match $hash {
-            Hash::Sha1 => {
-                type $digest = Sha1;
-                $body
-            }
-            Hash::Sha256 => {
-                type $digest = Sha256;
-                $body
-            }
-            Hash::Sha384 => {
-                type $digest = Sha384;
-                $body
-            }
-            Hash::Sha512 => {
-                type $digest = Sha512;
-                $body
-            }
-        }
-    };
-}
+pub(super) const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 
 /// docs/spec/runtime/engine.yaml, Crypto
 fn trimmed(bytes: &[u8]) -> &[u8] {
@@ -58,24 +37,34 @@ fn verifier(n: &[u8], e: &[u8]) -> Option<PublicKey> {
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-fn answer(call: &Call<'_>, key: &PrivateKey) -> Result<JSValue, Fault> {
+fn answer(key: &PrivateKey) -> Result<Key, Fault> {
     let der = key
         .to_pkcs1_der()
         .map_err(|_| failed("DataError", "invalid RSA PrivateKey"))?;
-    let n = key.n().to_be_bytes_trimmed_vartime();
-    let e = key.e().to_be_bytes_trimmed_vartime();
-    Ok(record(
-        call,
-        &[
-            (c"der", Some(der.as_bytes())),
-            (c"n", Some(&n)),
-            (c"e", Some(&e)),
-        ],
-    ))
+    Ok(Key {
+        secret: Some(der.as_bytes().to_vec()),
+        public: key.n().to_be_bytes_trimmed_vartime().into_vec(),
+        exponent: Some(key.e().to_be_bytes_trimmed_vartime().into_vec()),
+    })
 }
 
-pub(super) fn pkcs8(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let document = call.bytes(0)?;
+fn shown(n: &[u8], e: &[u8]) -> Key {
+    Key {
+        secret: None,
+        public: trimmed(n).to_vec(),
+        exponent: Some(trimmed(e).to_vec()),
+    }
+}
+
+pub(super) fn import(format: &str, document: &[u8]) -> Result<Key, Fault> {
+    if format == "spki" {
+        spki(document)
+    } else {
+        pkcs8(document)
+    }
+}
+
+fn pkcs8(document: &[u8]) -> Result<Key, Fault> {
     let info = pkcs8::PrivateKeyInfoRef::from_der(document)
         .map_err(|_| failed("DataError", "invalid RSA PrivateKeyInfo"))?;
     if info.algorithm.oid.as_bytes() != RSA_ENCRYPTION {
@@ -86,11 +75,10 @@ pub(super) fn pkcs8(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     }
     let key = private(info.private_key.as_bytes())
         .ok_or_else(|| failed("DataError", "invalid RSA PrivateKey"))?;
-    answer(call, &key)
+    answer(&key)
 }
 
-pub(super) fn spki(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let document = call.bytes(0)?;
+fn spki(document: &[u8]) -> Result<Key, Fault> {
     let info = spki::SubjectPublicKeyInfoRef::from_der(document)
         .map_err(|_| failed("DataError", "invalid RSA SubjectPublicKeyInfo"))?;
     if info.algorithm.oid.as_bytes() != RSA_ENCRYPTION {
@@ -103,14 +91,9 @@ pub(super) fn spki(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         info.subject_public_key.raw_bytes(),
     )
     .map_err(|_| failed("DataError", "invalid RSA SubjectPublicKey"))?;
-    let (n, e) = (key.modulus.as_bytes(), key.public_exponent.as_bytes());
-    Ok(record(
-        call,
-        &[
-            (c"der", Some(&[])),
-            (c"n", Some(trimmed(n))),
-            (c"e", Some(trimmed(e))),
-        ],
+    Ok(shown(
+        key.modulus.as_bytes(),
+        key.public_exponent.as_bytes(),
     ))
 }
 
@@ -129,14 +112,19 @@ fn inconsistent() -> Fault {
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-pub(super) fn jwk(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn jwk(call: &Call<'_>) -> Result<Key, Fault> {
+    if call.arg(3).is_null() {
+        let n = member(call, 1)?.ok_or_else(parameters)?;
+        let e = member(call, 2)?.ok_or_else(parameters)?;
+        return Ok(shown(&n, &e));
+    }
     let mut members = Vec::with_capacity(8);
     for at in 0..8 {
-        let absent = at >= 3 && call.arg(at).tag() == crate::sys::JS_TAG_NULL;
+        let absent = at >= 3 && call.arg(at + 1).is_null();
         members.push(if absent {
             None
         } else {
-            Some(member(call, at)?.ok_or_else(parameters)?)
+            Some(member(call, at + 1)?.ok_or_else(parameters)?)
         });
     }
     let value = |at: usize| members.get(at).and_then(Option::as_deref).map(number);
@@ -165,26 +153,11 @@ pub(super) fn jwk(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             return Err(inconsistent());
         }
     }
-    answer(call, &key)
+    answer(&key)
 }
 
-/// docs/spec/runtime/engine.yaml, Crypto
-pub(super) fn public(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let n = member(call, 0)?.ok_or_else(parameters)?;
-    let e = member(call, 1)?.ok_or_else(parameters)?;
-    Ok(record(
-        call,
-        &[
-            (c"der", Some(&[])),
-            (c"n", Some(trimmed(&n))),
-            (c"e", Some(trimmed(&e))),
-        ],
-    ))
-}
-
-pub(super) fn members(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let key = private(call.bytes(0)?)
-        .ok_or_else(|| failed("OperationError", "invalid RSA PrivateKey"))?;
+pub(super) fn members(der: &[u8]) -> Result<Vec<(&'static CStr, String)>, Fault> {
+    let key = private(der).ok_or_else(|| failed("OperationError", "invalid RSA PrivateKey"))?;
     let text = |value: &BoxedUint| base64url(&value.to_be_bytes_trimmed_vartime());
     let primes = key.primes();
     let mut fields = vec![
@@ -207,32 +180,26 @@ pub(super) fn members(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             (c"qi", text(&qi)),
         ]);
     }
-    Ok(texts(call, &fields))
+    Ok(fields)
 }
 
-pub(super) fn export(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let format = call.text(0)?;
-    let (der, n, e) = (call.bytes(1)?, call.bytes(2)?, call.bytes(3)?);
-    let document = if format.str() == "pkcs8" {
-        document::private(RSA_ENCRYPTION, &Parameters::Null, der)?
-    } else {
-        let key = rsa::pkcs1::RsaPublicKey {
-            modulus: UintRef::new(trimmed(n)).map_err(document::refused)?,
-            public_exponent: UintRef::new(trimmed(e)).map_err(document::refused)?,
-        }
-        .to_der()
-        .map_err(document::refused)?;
-        document::public(RSA_ENCRYPTION, &Parameters::Null, &key)?
-    };
-    Ok(call.buffer(&document))
+pub(super) fn encoded(n: &[u8], e: &[u8]) -> Result<Vec<u8>, Fault> {
+    rsa::pkcs1::RsaPublicKey {
+        modulus: UintRef::new(trimmed(n)).map_err(document::refused)?,
+        public_exponent: UintRef::new(trimmed(e)).map_err(document::refused)?,
+    }
+    .to_der()
+    .map_err(document::refused)
 }
 
-pub(super) fn sign(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let der = call.bytes(0)?;
-    let pss = call.boolean(1);
-    let hash = Hash::decode(call, 2)?;
-    let salt = size(call, 3)?;
-    let data = call.bytes(4)?;
+pub(super) fn sign(
+    call: &mut Call<'_>,
+    pss: bool,
+    der: &[u8],
+    hash: Hash,
+    data: &[u8],
+) -> Result<Vec<u8>, Fault> {
+    let salt = size(call, 4)?;
     let signing = || failed("OperationError", "RSA signing failed");
     let key = private(der).ok_or_else(signing)?;
     let hashed = hash.digest(data);
@@ -243,17 +210,20 @@ pub(super) fn sign(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     } else {
         by_hash!(hash, D => key.sign(Pkcs1v15Sign::new::<D>(), &hashed))
     };
-    Ok(call.buffer(&signature.map_err(|_| signing())?))
+    signature.map_err(|_| signing())
 }
 
-pub(super) fn verify(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let (n, e) = (call.bytes(0)?, call.bytes(1)?);
-    let pss = call.boolean(2);
-    let hash = Hash::decode(call, 3)?;
+pub(super) fn verify(
+    call: &Call<'_>,
+    pss: bool,
+    (n, e): (&[u8], &[u8]),
+    hash: Hash,
+    signature: &[u8],
+    data: &[u8],
+) -> Result<bool, Fault> {
     let salt = size(call, 4)?;
-    let (signature, data) = (call.bytes(5)?, call.bytes(6)?);
     let Some(key) = verifier(n, e) else {
-        return Ok(Call::boolean_value(false));
+        return Ok(false);
     };
     let hashed = hash.digest(data);
     let verified = if pss {
@@ -261,10 +231,10 @@ pub(super) fn verify(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     } else {
         by_hash!(hash, D => key.verify(Pkcs1v15Sign::new::<D>(), &hashed, signature))
     };
-    Ok(Call::boolean_value(verified.is_ok()))
+    Ok(verified.is_ok())
 }
 
-pub(super) fn encrypt(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn encrypt<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let (n, e) = (call.bytes(0)?, call.bytes(1)?);
     let hash = Hash::decode(call, 2)?;
     let label = optional(call, 3)?;
@@ -277,10 +247,10 @@ pub(super) fn encrypt(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         Some(label) => key.encrypt(&mut rng, Oaep::<D>::new_with_label(label), data),
         None => key.encrypt(&mut rng, Oaep::<D>::new(), data),
     });
-    Ok(call.buffer(&sealed.map_err(|_| encrypting())?))
+    Ok(call.ctx.buffer(&sealed.map_err(|_| encrypting())?)?)
 }
 
-pub(super) fn decrypt(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn decrypt<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let der = call.bytes(0)?;
     let hash = Hash::decode(call, 1)?;
     let label = optional(call, 2)?;
@@ -291,12 +261,12 @@ pub(super) fn decrypt(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         Some(label) => key.decrypt(Oaep::<D>::new_with_label(label), data),
         None => key.decrypt(Oaep::<D>::new(), data),
     });
-    Ok(call.buffer(&opened.map_err(|_| decrypting())?))
+    Ok(call.ctx.buffer(&opened.map_err(|_| decrypting())?)?)
 }
 
-pub(super) fn generate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let bits = size(call, 0)?;
-    let given = trimmed(call.bytes(1)?);
+pub(super) fn generate(call: &mut Call<'_>) -> Result<Key, Fault> {
+    let bits = size(call, 1)?;
+    let given = trimmed(call.bytes(2)?);
     let entropy = Entropy::open(call)?;
     let refused = || failed("OperationError", "failed to generate RSA key");
     // docs/spec/runtime/engine.yaml, Crypto
@@ -307,5 +277,5 @@ pub(super) fn generate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let mut rng = entropy.rng();
     let key =
         PrivateKey::new_with_exp_unchecked(&mut rng, bits, number(given)).map_err(|_| refused())?;
-    answer(call, &key)
+    answer(&key)
 }

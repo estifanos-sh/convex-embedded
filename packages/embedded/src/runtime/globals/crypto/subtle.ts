@@ -1,24 +1,20 @@
-import type { NativeCrypto, NativeRun, OkpCurve } from "../../engine";
+import type { NativeCrypto, NativeEncapsulated, NativeRun } from "../../engine";
 import { Uncatchable } from "../uncatchable";
-import { Curves } from "./curve";
-import { Edwards } from "./edwards";
 import { Jwk } from "./jwk";
 import {
-  type AesName,
-  type Curve,
   CURVES,
-  type EcName,
   type Hash,
   HASHES,
   type Held,
   Keyring,
   type LatticeName,
   type Material,
-  type RsaName,
+  type Named,
+  type Pair,
+  type PairMaterial,
   type Usage,
 } from "./key";
-import { KEMS, LATTICES, Lattices, SIGNERS } from "./lattice";
-import { Rsa } from "./rsa";
+import { Pairs } from "./pairs";
 import { type Format, type KeyData, type Made, Secrets } from "./secret";
 import { Serde, type Struct } from "./serde";
 import { Usages } from "./usages";
@@ -34,48 +30,29 @@ const FORMAT_NAMES: Record<Format, string> = {
   "raw-seed": "RawSeed",
 };
 const NO_CONTEXT = new Uint8Array();
-const AES_NAMES: Record<string, AesName> = {
-  "aes-ctr": "AES-CTR",
-  "aes-cbc": "AES-CBC",
-  "aes-gcm": "AES-GCM",
-};
-const RSA_NAMES: Record<string, RsaName> = {
-  "rsassa-pkcs1-v1_5": "RSASSA-PKCS1-v1_5",
-  "rsa-pss": "RSA-PSS",
-  "rsa-oaep": "RSA-OAEP",
-};
-const EC_NAMES: Record<string, EcName> = { ecdsa: "ECDSA", ecdh: "ECDH" };
-const DIGESTS: Record<string, Hash> = {
-  "sha-1": "SHA-1",
-  "sha-256": "SHA-256",
-  "sha-384": "SHA-384",
-  "sha-512": "SHA-512",
-};
+const I32_MAX = 2 ** 31 - 1;
 
 /** {@link Keyed} */
 type KeyAlgorithm =
-  | { kind: "rsa"; name: RsaName; hash: Hash; modulusLength: number; exponent: Uint8Array }
-  | { kind: "ec"; name: EcName; curve: Curve }
-  | { kind: "hmac"; hash: Hash; length: number | undefined }
-  | { kind: "aes"; name: AesName; length: number }
-  | { kind: "aes-kw" }
-  | { kind: "pbkdf2" | "hkdf" }
-  | { kind: "okp"; curve: OkpCurve }
-  | { kind: "lattice"; name: LatticeName };
+  | (Extract<Pair, { family: "rsa" }> & { modulusLength: number; exponent: Uint8Array })
+  | Exclude<Pair, { family: "rsa" }>
+  | { family: "hmac"; hash: Hash; length: number | undefined }
+  | (Extract<Named, { family: "aes" }> & { length: number })
+  | Extract<Named, { family: "aes-kw" | "derivation" }>;
 
 /** {@link Keyed} */
 type Derivation =
-  | { kind: "pbkdf2"; hash: Hash; iterations: number; salt: Uint8Array }
-  | { kind: "hkdf"; hash: Hash; salt: Uint8Array; info: Uint8Array }
-  | { kind: "ecdh" | "x25519"; peer: Held };
+  | { name: "PBKDF2"; hash: Hash; iterations: number; salt: Uint8Array }
+  | { name: "HKDF"; hash: Hash; salt: Uint8Array; info: Uint8Array }
+  | { name: "ECDH" | "X25519"; peer: Held };
 
 /** {@link Keyed} */
 type Cipher =
-  | { kind: "rsa-oaep"; label: Uint8Array | undefined }
-  | { kind: "aes-ctr"; counter: Uint8Array; length: number }
-  | { kind: "aes-cbc"; iv: Uint8Array }
+  | { name: "RSA-OAEP"; label: Uint8Array | undefined }
+  | { name: "AES-CTR"; counter: Uint8Array; length: number }
+  | { name: "AES-CBC"; iv: Uint8Array }
   | {
-      kind: "aes-gcm";
+      name: "AES-GCM";
       iv: Uint8Array;
       additional: Uint8Array | undefined;
       tagLength: number | undefined;
@@ -83,16 +60,13 @@ type Cipher =
 
 /** {@link Keyed} */
 type Scheme =
-  | { kind: "RSASSA-PKCS1-v1_5" | "RSA-PSS"; salt: number }
-  | { kind: "ecdsa"; hash: Hash }
-  | { kind: "hmac" | "ed25519" }
-  | { kind: "lattice"; name: LatticeName; context: Uint8Array };
+  | { name: "RSASSA-PKCS1-v1_5" | "HMAC" | "Ed25519"; parameter: null }
+  | { name: "RSA-PSS"; parameter: number }
+  | { name: "ECDSA"; parameter: Hash }
+  | { name: LatticeName; parameter: Uint8Array };
 
 /** {@link Keyed} */
-type Derived =
-  | { kind: "hmac"; hash: Hash; length: number | undefined }
-  | { kind: "aes"; name: AesName; length: number }
-  | { kind: "aes-kw" };
+type Derived = Extract<KeyAlgorithm, { family: "hmac" | "aes" | "aes-kw" }>;
 
 const invalid = (): never => {
   throw new DOMException("invalid algorithm for key", "InvalidAccessError");
@@ -106,20 +80,14 @@ const unrecognized = (name: string): never => {
 export class Subtle {
   readonly keyring = new Keyring();
   readonly secrets: Secrets;
-  readonly rsa: Rsa;
-  readonly curves: Curves;
-  readonly edwards: Edwards;
-  readonly lattices: Lattices;
+  readonly pairs: Pairs;
 
   constructor(
     readonly native: NativeCrypto,
     readonly run: NativeRun,
   ) {
     this.secrets = new Secrets(native);
-    this.rsa = new Rsa(native);
-    this.curves = new Curves(native);
-    this.edwards = new Edwards(native);
-    this.lattices = new Lattices(native);
+    this.pairs = new Pairs(native);
   }
 
   /** {@link Keyed} */
@@ -149,54 +117,57 @@ export class Subtle {
     );
   }
 
+  /** {@link Keyed} */
+  private algorithm(value: unknown): { name: string; found: Named | null } {
+    const name = Subtle.named(value);
+    return { name, found: this.native.algorithm(name) };
+  }
+
   digest(algorithm: unknown, data: unknown): ArrayBuffer {
-    const name = Subtle.named(algorithm);
-    const hash = DIGESTS[name] ?? unrecognized(name);
+    const { name, found } = this.algorithm(algorithm);
+    const hash = found?.family === "hash" ? found.name : unrecognized(name);
     return this.native.digest(hash, Serde.view(data));
   }
 
   private keyAlgorithm(value: unknown, generate: boolean): KeyAlgorithm {
-    const name = Subtle.named(value);
-    const rsa = RSA_NAMES[name];
-    if (rsa !== undefined) {
-      const fields = Serde.struct(value);
-      if (!generate)
+    const { name, found } = this.algorithm(value);
+    switch (found?.family) {
+      case "rsa": {
+        const fields = Serde.struct(value);
+        if (!generate) {
+          const hash = Subtle.hash(fields);
+          return { ...found, hash, modulusLength: 0, exponent: new Uint8Array() };
+        }
+        const modulusLength = fields.read("modulusLength", (inner) => Serde.unsigned(inner, 32));
+        const exponent = fields.read("publicExponent", Serde.buffer);
+        const hash = fields.read("hash", (inner) => Serde.nullary(inner, HASHES));
         return {
-          kind: "rsa",
-          name: rsa,
-          hash: Subtle.hash(fields),
-          modulusLength: 0,
-          exponent: new Uint8Array(),
+          ...found,
+          modulusLength: modulusLength ?? Serde.missing("modulusLength"),
+          exponent: exponent ?? Serde.missing("publicExponent"),
+          hash: hash ?? Serde.missing("hash"),
         };
-      const modulusLength = fields.read("modulusLength", (inner) => Serde.unsigned(inner, 32));
-      const exponent = fields.read("publicExponent", Serde.buffer);
-      const hash = fields.read("hash", (inner) => Serde.nullary(inner, HASHES));
-      return {
-        kind: "rsa",
-        name: rsa,
-        modulusLength: modulusLength ?? Serde.missing("modulusLength"),
-        exponent: exponent ?? Serde.missing("publicExponent"),
-        hash: hash ?? Serde.missing("hash"),
-      };
+      }
+      case "ec": {
+        const fields = Serde.struct(value);
+        const curve = fields.read("namedCurve", (inner) => Serde.variant(inner, CURVES));
+        return { ...found, curve: curve ?? Serde.missing("namedCurve") };
+      }
+      case "hmac":
+        return { family: "hmac", ...Subtle.hmacParams(value) };
+      case "aes":
+        return { ...found, length: generate ? Subtle.aesParams(value) : 0 };
+      case "derivation":
+        return generate ? unrecognized(name) : found;
+      case "aes-kw":
+      case "okp":
+      case "dsa":
+      case "kem":
+      case "hybrid":
+        return found;
+      default:
+        return unrecognized(name);
     }
-    const ec = EC_NAMES[name];
-    if (ec !== undefined) {
-      const curve = Serde.struct(value).read("namedCurve", (inner) => Serde.variant(inner, CURVES));
-      return { kind: "ec", name: ec, curve: curve ?? Serde.missing("namedCurve") };
-    }
-    if (name === "hmac") return { kind: "hmac", ...Subtle.hmacParams(value) };
-    const aes = AES_NAMES[name];
-    if (aes !== undefined) {
-      if (!generate) return { kind: "aes", name: aes, length: 0 };
-      return { kind: "aes", name: aes, length: Subtle.aesParams(value) };
-    }
-    if (name === "aes-kw") return { kind: "aes-kw" };
-    if (!generate && (name === "pbkdf2" || name === "hkdf")) return { kind: name };
-    if (name === "ed25519") return { kind: "okp", curve: "Ed25519" };
-    if (name === "x25519") return { kind: "okp", curve: "X25519" };
-    const lattice = LATTICES[name];
-    if (lattice !== undefined) return { kind: "lattice", name: lattice };
-    return unrecognized(name);
   }
 
   private static hmacParams(value: unknown): { hash: Hash; length: number | undefined } {
@@ -244,18 +215,7 @@ export class Subtle {
     extractable: boolean,
     usages: Usage[],
   ): Made {
-    switch (algorithm.kind) {
-      case "rsa":
-        return this.rsa.import(format, data, algorithm.name, algorithm.hash, extractable, usages);
-      case "ec":
-        return this.curves.import(
-          format,
-          data,
-          algorithm.name,
-          algorithm.curve,
-          extractable,
-          usages,
-        );
+    switch (algorithm.family) {
       case "hmac":
         return this.secrets.importHmac(
           format,
@@ -269,68 +229,35 @@ export class Subtle {
         return this.secrets.importAes(format, data, algorithm.name, extractable, usages);
       case "aes-kw":
         return this.unimplemented("importKey", "AES-KW");
-      case "pbkdf2":
-      case "hkdf":
-        return this.secrets.importDerivation(algorithm.kind, format, data, extractable, usages);
-      case "okp":
-        return this.edwards.import(format, data, algorithm.curve, extractable, usages);
-      case "lattice":
-        return this.lattices.import(format, data, algorithm.name, extractable, usages);
+      case "derivation":
+        return this.secrets.importDerivation(algorithm.name, format, data, extractable, usages);
+      default:
+        return this.pairs.import(format, data, algorithm, extractable, usages);
     }
   }
 
   exportKey(format: unknown, key: unknown): ArrayBuffer | Record<string, unknown> {
     const form = Serde.variant(format, FORMATS);
     const held = this.keyring.read(key);
-    const kind = held.material.kind;
-    if (kind === "pbkdf2" || kind === "hkdf") {
-      const name = kind === "pbkdf2" ? "PBKDF2" : "HKDF";
-      throw new DOMException(`${name} keys are not exportable`, "NotSupportedError");
+    const material = held.material;
+    if (material.family === "derivation") {
+      throw new DOMException(`${material.name} keys are not exportable`, "NotSupportedError");
     }
     if (!held.extractable) throw new DOMException("key is not extractable", "InvalidAccessError");
-    switch (held.material.kind) {
-      case "rsa-private":
-      case "rsa-public":
-        return this.rsa.export(form, held);
-      case "ec-private":
-      case "ec-public":
-        return this.curves.export(form, held);
-      case "ed25519-private":
-      case "ed25519-public":
-        return this.edwards.export(form, held, "Ed25519");
-      case "x25519-private":
-      case "x25519-public":
-        return this.edwards.export(form, held, "X25519");
-      case "lattice-private":
-      case "lattice-public":
-        return this.lattices.export(form, held);
-      default:
-        return this.secrets.export(form, held);
-    }
+    return material.family === "hmac" || material.family === "aes"
+      ? this.secrets.export(form, material, held)
+      : this.pairs.export(form, material, held);
   }
 
   generateKey(algorithm: unknown, extractable: boolean, keyUsages: unknown): object {
     const parsed = this.keyAlgorithm(algorithm, true);
     const usages = Usages.decode(keyUsages);
     this.native.entropy();
-    switch (parsed.kind) {
+    switch (parsed.family) {
       case "rsa":
         return this.pair(
-          this.rsa.generate(
-            parsed.name,
-            parsed.modulusLength,
-            parsed.exponent,
-            parsed.hash,
-            extractable,
-            usages,
-          ),
+          this.pairs.generate(parsed, parsed.modulusLength, parsed.exponent, extractable, usages),
         );
-      case "ec":
-        return this.pair(this.curves.generate(parsed.name, parsed.curve, extractable, usages));
-      case "okp":
-        return this.pair(this.edwards.generate(parsed.curve, extractable, usages));
-      case "lattice":
-        return this.pair(this.lattices.generate(parsed.name, extractable, usages));
       case "hmac":
         return this.single(
           this.secrets.generateHmac(parsed.hash, parsed.length, extractable, usages),
@@ -341,8 +268,10 @@ export class Subtle {
         );
       case "aes-kw":
         return this.unimplemented("generateKey", "AES-KW");
-      default:
+      case "derivation":
         return unrecognized("");
+      default:
+        return this.pair(this.pairs.generate(parsed, null, null, extractable, usages));
     }
   }
 
@@ -360,41 +289,42 @@ export class Subtle {
   }
 
   private cipher(value: unknown): Cipher {
-    const name = Subtle.named(value);
-    if (name === "rsa-oaep") {
-      return {
-        kind: name,
-        label: Serde.struct(value).read("label", (inner) => Serde.optional(inner, Serde.buffer)),
-      };
+    const { found } = this.algorithm(value);
+    switch (found?.name) {
+      case "RSA-OAEP": {
+        const fields = Serde.struct(value);
+        const label = fields.read("label", (inner) => Serde.optional(inner, Serde.buffer));
+        return { name: "RSA-OAEP", label };
+      }
+      case "AES-CTR": {
+        const fields = Serde.struct(value);
+        const counter = fields.read("counter", Serde.buffer);
+        const length = fields.read("length", (inner) => Serde.unsigned(inner, 8));
+        return {
+          name: "AES-CTR",
+          counter: counter ?? Serde.missing("counter"),
+          length: length ?? Serde.missing("length"),
+        };
+      }
+      case "AES-CBC":
+        return {
+          name: "AES-CBC",
+          iv: Serde.struct(value).read("iv", Serde.buffer) ?? Serde.missing("iv"),
+        };
+      case "AES-GCM": {
+        const fields = Serde.struct(value);
+        const iv = fields.read("iv", Serde.buffer);
+        const additional = fields.read("additionalData", (inner) =>
+          Serde.optional(inner, Serde.buffer),
+        );
+        const tagLength = fields.read("tagLength", (inner) =>
+          Serde.optional(inner, (bits) => Serde.unsigned(bits, 8)),
+        );
+        return { name: "AES-GCM", iv: iv ?? Serde.missing("iv"), additional, tagLength };
+      }
+      default:
+        return invalid();
     }
-    if (name === "aes-ctr") {
-      const fields = Serde.struct(value);
-      const counter = fields.read("counter", Serde.buffer);
-      const length = fields.read("length", (inner) => Serde.unsigned(inner, 8));
-      return {
-        kind: name,
-        counter: counter ?? Serde.missing("counter"),
-        length: length ?? Serde.missing("length"),
-      };
-    }
-    if (name === "aes-cbc") {
-      return {
-        kind: name,
-        iv: Serde.struct(value).read("iv", Serde.buffer) ?? Serde.missing("iv"),
-      };
-    }
-    if (name === "aes-gcm") {
-      const fields = Serde.struct(value);
-      const iv = fields.read("iv", Serde.buffer);
-      const additional = fields.read("additionalData", (inner) =>
-        Serde.optional(inner, Serde.buffer),
-      );
-      const tagLength = fields.read("tagLength", (inner) =>
-        Serde.optional(inner, (bits) => Serde.unsigned(bits, 8)),
-      );
-      return { kind: name, iv: iv ?? Serde.missing("iv"), additional, tagLength };
-    }
-    return invalid();
   }
 
   encrypt(algorithm: unknown, key: unknown, data: unknown): ArrayBuffer {
@@ -411,19 +341,29 @@ export class Subtle {
     const bytes = Serde.buffer(data);
     Usages.require(held, encrypt ? "encrypt" : "decrypt");
     const material = held.material;
-    switch (params.kind) {
-      case "rsa-oaep":
-        return encrypt
-          ? this.rsa.encrypt(material, params.label, bytes)
-          : this.rsa.decrypt(material, params.label, bytes);
-      case "aes-ctr":
-        return this.secrets.aesCtr(Subtle.aes(material), params.counter, params.length, bytes);
-      case "aes-cbc":
-        return this.secrets.aesCbc(encrypt, Subtle.aes(material), params.iv, bytes);
-      case "aes-gcm":
+    switch (params.name) {
+      case "RSA-OAEP": {
+        if (material.family !== "rsa" || material.name !== params.name) return invalid();
+        const label = params.label ?? null;
+        if (!encrypt) {
+          const secret = material.secret ?? invalid();
+          return this.native.rsaDecrypt(secret, material.hash, label, bytes);
+        }
+        if (material.secret !== null) return invalid();
+        const { public: modulus, exponent, hash } = material;
+        return this.native.rsaEncrypt(modulus, exponent, hash, label, bytes);
+      }
+      case "AES-CTR":
+        if (material.name !== params.name) return invalid();
+        return this.secrets.aesCtr(material.secret, params.counter, params.length, bytes);
+      case "AES-CBC":
+        if (material.name !== params.name) return invalid();
+        return this.secrets.aesCbc(encrypt, material.secret, params.iv, bytes);
+      case "AES-GCM":
+        if (material.name !== params.name) return invalid();
         return this.secrets.aesGcm(
           encrypt,
-          Subtle.aes(material),
+          material.secret,
           params.iv,
           params.additional,
           params.tagLength,
@@ -432,129 +372,142 @@ export class Subtle {
     }
   }
 
-  /** {@link Keyed} */
-  private static aes(material: Material): Material {
-    return material.kind === "aes" ? material : invalid();
-  }
-
   private signing(value: unknown): Scheme {
-    const name = Subtle.named(value);
-    if (name === "rsassa-pkcs1-v1_5") return { kind: "RSASSA-PKCS1-v1_5", salt: 0 };
-    if (name === "rsa-pss") {
-      const salt = Serde.struct(value).read("saltLength", (inner) => Serde.unsigned(inner, 32));
-      return { kind: "RSA-PSS", salt: salt ?? Serde.missing("saltLength") };
-    }
-    if (name === "ecdsa") return { kind: "ecdsa", hash: Subtle.hash(Serde.struct(value)) };
-    if (name === "hmac" || name === "ed25519") return { kind: name };
-    const signer = SIGNERS[name];
-    if (signer !== undefined) {
+    const { found } = this.algorithm(value);
+    if (found?.family === "dsa") {
       const context =
         typeof value === "string"
           ? undefined
           : Serde.struct(value).read("context", (inner) => Serde.optional(inner, Serde.buffer));
-      return { kind: "lattice", name: signer, context: context ?? NO_CONTEXT };
+      return { name: found.name, parameter: context ?? NO_CONTEXT };
     }
-    return invalid();
+    switch (found?.name) {
+      case "RSASSA-PKCS1-v1_5":
+      case "HMAC":
+      case "Ed25519":
+        return { name: found.name, parameter: null };
+      case "RSA-PSS": {
+        const fields = Serde.struct(value);
+        const salt = fields.read("saltLength", (inner) => Serde.unsigned(inner, 32));
+        return { name: "RSA-PSS", parameter: salt ?? Serde.missing("saltLength") };
+      }
+      case "ECDSA":
+        return { name: "ECDSA", parameter: Subtle.hash(Serde.struct(value)) };
+      default:
+        return invalid();
+    }
+  }
+
+  /** {@link Keyed} */
+  private static pairOf(material: Material, name: string): PairMaterial {
+    return material.family !== "hmac" &&
+      material.family !== "aes" &&
+      material.family !== "derivation" &&
+      material.name === name
+      ? material
+      : invalid();
+  }
+
+  private static salt(salt: number): void {
+    if (salt > I32_MAX) throw new DOMException("invalid saltLength", "OperationError");
   }
 
   sign(algorithm: unknown, key: unknown, data: unknown): ArrayBuffer {
-    const params = this.signing(algorithm);
+    const scheme = this.signing(algorithm);
     const held = this.keyring.read(key);
     const bytes = Serde.buffer(data);
     Usages.require(held, "sign");
     const material = held.material;
-    switch (params.kind) {
-      case "RSASSA-PKCS1-v1_5":
-      case "RSA-PSS":
-        if (material.kind !== "rsa-private") return invalid();
-        return this.rsa.sign(material, params.kind, params.salt, bytes);
-      case "ecdsa":
-        return this.curves.sign(material, params.hash, bytes);
-      case "hmac":
-        if (material.kind !== "hmac") return invalid();
-        return this.native.hmac(material.hash, material.secret, bytes);
-      case "ed25519":
-        if (material.kind !== "ed25519-private") return invalid();
-        return this.native.edSign(material.secret, bytes);
-      case "lattice":
-        return this.lattices.sign(material, params.name, params.context, bytes);
+    if (scheme.name === "HMAC") {
+      if (material.family !== "hmac") return invalid();
+      return this.native.sign(scheme.name, material.secret, bytes, material.hash, null);
     }
+    const pair = Subtle.pairOf(material, scheme.name);
+    const secret = pair.secret ?? invalid();
+    if (scheme.name === "ECDSA" || scheme.name === "RSA-PSS") this.native.entropy();
+    if (scheme.name === "RSA-PSS") Subtle.salt(scheme.parameter);
+    const hash = pair.family === "rsa" ? pair.hash : null;
+    return this.native.sign(Pairs.operand(pair), secret, bytes, hash, scheme.parameter);
   }
 
   verify(algorithm: unknown, key: unknown, signature: unknown, data: unknown): boolean {
-    const params = this.signing(algorithm);
+    const scheme = this.signing(algorithm);
     const held = this.keyring.read(key);
     const signed = Serde.buffer(signature);
     const bytes = Serde.buffer(data);
     Usages.require(held, "verify");
     const material = held.material;
-    switch (params.kind) {
-      case "RSASSA-PKCS1-v1_5":
-      case "RSA-PSS":
-        if (material.kind !== "rsa-public") return invalid();
-        return this.rsa.verify(material, params.kind, params.salt, signed, bytes);
-      case "ecdsa":
-        return this.curves.verify(material, params.hash, signed, bytes);
-      case "hmac":
-        if (material.kind !== "hmac") return invalid();
-        return this.native.hmacVerify(material.hash, material.secret, bytes, signed);
-      case "ed25519":
-        if (material.kind !== "ed25519-public") return invalid();
-        return this.native.edVerify(material.x, signed, bytes);
-      case "lattice":
-        return this.lattices.verify(material, params.name, params.context, signed, bytes);
+    if (scheme.name === "HMAC") {
+      if (material.family !== "hmac") return invalid();
+      const { secret, hash } = material;
+      return this.native.verify(scheme.name, secret, bytes, hash, null, signed, null);
     }
+    const pair = Subtle.pairOf(material, scheme.name);
+    if (pair.secret !== null) return invalid();
+    if (scheme.name === "RSA-PSS") Subtle.salt(scheme.parameter);
+    return this.native.verify(
+      Pairs.operand(pair),
+      pair.public,
+      bytes,
+      pair.family === "rsa" ? pair.hash : null,
+      scheme.parameter,
+      signed,
+      pair.exponent,
+    );
   }
 
   private derivation(value: unknown): Derivation {
-    const name = Subtle.named(value);
-    if (name === "pbkdf2") {
-      const fields = Serde.struct(value);
-      const hash = fields.read("hash", (inner) => Serde.nullary(inner, HASHES));
-      const iterations = fields.read("iterations", (inner) => Serde.unsigned(inner, 32));
-      const salt = fields.read("salt", Serde.buffer);
-      return {
-        kind: name,
-        hash: hash ?? Serde.missing("hash"),
-        iterations: iterations ?? Serde.missing("iterations"),
-        salt: salt ?? Serde.missing("salt"),
-      };
-    }
-    if (name === "hkdf") {
-      const fields = Serde.struct(value);
-      const hash = fields.read("hash", (inner) => Serde.nullary(inner, HASHES));
-      const salt = fields.read("salt", Serde.buffer);
-      const info = fields.read("info", Serde.buffer);
-      return {
-        kind: name,
-        hash: hash ?? Serde.missing("hash"),
-        salt: salt ?? Serde.missing("salt"),
-        info: info ?? Serde.missing("info"),
-      };
-    }
-    if (name === "ecdh" || name === "x25519") {
-      if ((typeof value !== "object" && typeof value !== "function") || value === null) {
-        throw new TypeError("algorithm requires 'public' parameter");
+    const { name, found } = this.algorithm(value);
+    switch (found?.name) {
+      case "PBKDF2": {
+        const fields = Serde.struct(value);
+        const hash = fields.read("hash", (inner) => Serde.nullary(inner, HASHES));
+        const iterations = fields.read("iterations", (inner) => Serde.unsigned(inner, 32));
+        const salt = fields.read("salt", Serde.buffer);
+        return {
+          name: "PBKDF2",
+          hash: hash ?? Serde.missing("hash"),
+          iterations: iterations ?? Serde.missing("iterations"),
+          salt: salt ?? Serde.missing("salt"),
+        };
       }
-      return { kind: name, peer: this.keyring.read(Reflect.get(value, "public")) };
+      case "HKDF": {
+        const fields = Serde.struct(value);
+        const hash = fields.read("hash", (inner) => Serde.nullary(inner, HASHES));
+        const salt = fields.read("salt", Serde.buffer);
+        const info = fields.read("info", Serde.buffer);
+        return {
+          name: "HKDF",
+          hash: hash ?? Serde.missing("hash"),
+          salt: salt ?? Serde.missing("salt"),
+          info: info ?? Serde.missing("info"),
+        };
+      }
+      case "ECDH":
+      case "X25519":
+        if ((typeof value !== "object" && typeof value !== "function") || value === null) {
+          throw new TypeError("algorithm requires 'public' parameter");
+        }
+        return { name: found.name, peer: this.keyring.read(Reflect.get(value, "public")) };
+      default:
+        return unrecognized(name);
     }
-    return unrecognized(name);
   }
 
   /** {@link Keyed} */
   private static derives(params: Derivation, material: Material): void {
     const fits =
-      params.kind === "ecdh"
-        ? material.kind === "ec-private"
-        : params.kind === "x25519"
-          ? material.kind === "x25519-private"
-          : material.kind === params.kind;
+      params.name === "ECDH"
+        ? material.family === "ec" && material.secret !== null
+        : params.name === "X25519"
+          ? material.name === "X25519" && material.secret !== null
+          : material.name === params.name;
     if (!fits) invalid();
   }
 
   private bits(params: Derivation, held: Held, length: number | undefined): Uint8Array {
-    switch (params.kind) {
-      case "pbkdf2":
+    switch (params.name) {
+      case "PBKDF2":
         return this.secrets.pbkdf2(
           held.material,
           params.hash,
@@ -562,13 +515,45 @@ export class Subtle {
           params.salt,
           length,
         );
-      case "hkdf":
+      case "HKDF":
         return this.secrets.hkdf(held.material, params.hash, params.salt, params.info, length);
-      case "ecdh":
-        return Subtle.truncated(this.curves.derive(held.material, params.peer.material), length);
-      case "x25519":
-        return Subtle.truncated(this.edwards.derive(held.material, params.peer.material), length);
+      case "ECDH":
+        return Subtle.truncated(this.agreed(held.material, params.peer.material), length);
+      case "X25519":
+        return Subtle.truncated(this.exchanged(held.material, params.peer.material), length);
     }
+  }
+
+  /** {@link Keyed} */
+  private agreed(base: Material, peer: Material): Uint8Array {
+    if (base.family !== "ec" || base.secret === null) {
+      throw new DOMException("Base key must be an EC private key", "InvalidAccessError");
+    }
+    if (base.name !== "ECDH")
+      throw new DOMException("Base key algorithm must be ECDH", "InvalidAccessError");
+    if (peer.family !== "ec" || peer.secret !== null) {
+      throw new DOMException("Public key must be an EC public key", "InvalidAccessError");
+    }
+    if (peer.name !== "ECDH")
+      throw new DOMException("Public key algorithm must be ECDH", "InvalidAccessError");
+    if (peer.curve !== base.curve) {
+      throw new DOMException(
+        "Private and public keys must use the same curve",
+        "InvalidAccessError",
+      );
+    }
+    return new Uint8Array(this.native.derive(base.curve, base.secret, peer.public));
+  }
+
+  /** {@link Keyed} */
+  private exchanged(base: Material, peer: Material): Uint8Array {
+    if (base.name !== "X25519" || base.secret === null) {
+      throw new DOMException("Base key must be an X25519 private key", "InvalidAccessError");
+    }
+    if (peer.name !== "X25519" || peer.secret !== null) {
+      throw new DOMException("Public key must be an X25519 public key", "InvalidAccessError");
+    }
+    return new Uint8Array(this.native.derive(base.name, base.secret, peer.public));
   }
 
   /** {@link Keyed} */
@@ -595,12 +580,17 @@ export class Subtle {
   }
 
   private derived(value: unknown): Derived {
-    const name = Subtle.named(value);
-    if (name === "hmac") return { kind: "hmac", ...Subtle.hmacParams(value) };
-    const aes = AES_NAMES[name];
-    if (aes !== undefined) return { kind: "aes", name: aes, length: Subtle.aesParams(value) };
-    if (name === "aes-kw") return { kind: "aes-kw" };
-    return unrecognized(name);
+    const { name, found } = this.algorithm(value);
+    switch (found?.family) {
+      case "hmac":
+        return { family: "hmac", ...Subtle.hmacParams(value) };
+      case "aes":
+        return { ...found, length: Subtle.aesParams(value) };
+      case "aes-kw":
+        return found;
+      default:
+        return unrecognized(name);
+    }
   }
 
   deriveKey(
@@ -616,23 +606,23 @@ export class Subtle {
     const usages = Usages.decode(keyUsages);
     Subtle.derives(params, held.material);
     Usages.require(held, "deriveKey");
-    if (derived.kind === "aes-kw") return this.unimplemented("deriveKey", "AES-KW");
+    if (derived.family === "aes-kw") return this.unimplemented("deriveKey", "AES-KW");
     const length =
-      derived.kind === "hmac"
+      derived.family === "hmac"
         ? Secrets.hmacLength(derived.hash, derived.length, "derive")
         : Secrets.aesLength(derived.length);
     const secret = this.bits(params, held, length);
     const made =
-      derived.kind === "hmac"
+      derived.family === "hmac"
         ? this.secrets.importHmac("raw", secret, derived.hash, derived.length, extractable, usages)
         : this.secrets.importAes("raw", secret, derived.name, extractable, usages);
     Usages.useless(made.held.type, made.held.usages);
     return this.keyring.mint(made.held, made.shown);
   }
 
-  private static kem(value: unknown): LatticeName {
-    const name = Subtle.named(value);
-    return KEMS[name] ?? unrecognized(name);
+  private kem(value: unknown): LatticeName {
+    const { name, found } = this.algorithm(value);
+    return found?.family === "kem" || found?.family === "hybrid" ? found.name : unrecognized(name);
   }
 
   /** {@link Keyed} */
@@ -643,21 +633,40 @@ export class Subtle {
     usages: Usage[],
   ): object {
     if (
-      algorithm.kind !== "hmac" &&
-      algorithm.kind !== "aes" &&
-      algorithm.kind !== "aes-kw" &&
-      algorithm.kind !== "pbkdf2" &&
-      algorithm.kind !== "hkdf"
+      algorithm.family !== "hmac" &&
+      algorithm.family !== "aes" &&
+      algorithm.family !== "aes-kw" &&
+      algorithm.family !== "derivation"
     ) {
       throw new DOMException("shared key algorithm does not have secret keys", "NotSupportedError");
     }
     return this.single(this.imported("raw", secret, algorithm, extractable, usages));
   }
 
+  /** {@link Keyed} */
+  private encapsulated(held: Held, name: LatticeName, usage: Usage): NativeEncapsulated {
+    const pair = Subtle.pairOf(held.material, name);
+    if (pair.secret !== null) return invalid();
+    Usages.require(held, usage);
+    return this.native.encapsulate(name, pair.public);
+  }
+
+  /** {@link Keyed} */
+  private decapsulated(
+    held: Held,
+    name: LatticeName,
+    usage: Usage,
+    ciphertext: Uint8Array,
+  ): Uint8Array {
+    const secret = Subtle.pairOf(held.material, name).secret ?? invalid();
+    Usages.require(held, usage);
+    return new Uint8Array(this.native.decapsulate(name, secret, ciphertext));
+  }
+
   encapsulateBits(algorithm: unknown, key: unknown): Record<string, ArrayBuffer> {
-    const name = Subtle.kem(algorithm);
+    const name = this.kem(algorithm);
     const held = this.keyring.read(key);
-    const encapsulated = this.lattices.encapsulate(held, name, "encapsulateBits");
+    const encapsulated = this.encapsulated(held, name, "encapsulateBits");
     return {
       sharedKey: encapsulated.sharedKey.slice().buffer,
       ciphertext: encapsulated.ciphertext.slice().buffer,
@@ -671,11 +680,11 @@ export class Subtle {
     extractable: boolean,
     keyUsages: unknown,
   ): Record<string, object> {
-    const name = Subtle.kem(algorithm);
+    const name = this.kem(algorithm);
     const held = this.keyring.read(key);
     const shared = this.keyAlgorithm(sharedKeyAlgorithm, false);
     const usages = Usages.decode(keyUsages);
-    const encapsulated = this.lattices.encapsulate(held, name, "encapsulateKey");
+    const encapsulated = this.encapsulated(held, name, "encapsulateKey");
     return {
       sharedKey: this.shared(encapsulated.sharedKey, shared, extractable, usages),
       ciphertext: encapsulated.ciphertext.slice().buffer,
@@ -683,10 +692,10 @@ export class Subtle {
   }
 
   decapsulateBits(algorithm: unknown, key: unknown, ciphertext: unknown): ArrayBuffer {
-    const name = Subtle.kem(algorithm);
+    const name = this.kem(algorithm);
     const held = this.keyring.read(key);
     const bytes = Serde.buffer(ciphertext);
-    return this.lattices.decapsulate(held, name, "decapsulateBits", bytes).slice().buffer;
+    return this.decapsulated(held, name, "decapsulateBits", bytes).slice().buffer;
   }
 
   decapsulateKey(
@@ -697,12 +706,12 @@ export class Subtle {
     extractable: boolean,
     keyUsages: unknown,
   ): object {
-    const name = Subtle.kem(algorithm);
+    const name = this.kem(algorithm);
     const held = this.keyring.read(key);
     const bytes = Serde.buffer(ciphertext);
     const shared = this.keyAlgorithm(sharedKeyAlgorithm, false);
     const usages = Usages.decode(keyUsages);
-    const secret = this.lattices.decapsulate(held, name, "decapsulateKey", bytes);
+    const secret = this.decapsulated(held, name, "decapsulateKey", bytes);
     return this.shared(secret, shared, extractable, usages);
   }
 }

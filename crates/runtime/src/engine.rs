@@ -1,60 +1,44 @@
-use std::ffi::{CStr, c_char, c_int, c_void};
-use std::ptr::{self, NonNull};
-
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
+use ::pack::{Lease, Pack};
 use rustc_hash::FxHashMap;
 
 use crate::ScriptError;
 use crate::budget;
 use crate::built::Builder;
-use crate::disclosure::Disclosure;
+use crate::disclosure::{self, Disclosure};
 use crate::modules;
-use crate::native::{self, Natives, Text};
-use crate::port::{Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
+use crate::native::{self, Call, Entry, Fault, Natives, entry};
+use crate::port::{self, Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId};
 use crate::region;
 use crate::spelling::Speller;
-use crate::sys::{self, JSContext, JSMallocFunctions, JSModuleDef, JSRuntime, JSValue};
+use crate::value::{
+    Args, Context, Data, Held, Job, Leaked, Module, PromiseState, Slot, Text, Thrown, Vm, pinned,
+};
 
-/// docs/spec/runtime/engine.yaml, Warm
-const ENTRY: &CStr = c"__script";
-/// docs/spec/runtime/engine.yaml, Port
-const PORT: &CStr = c"__port";
 /// docs/spec/runtime/engine.yaml, Settled
 const NEVER: &str = "Returned promise will never resolve";
 
 /// docs/spec/runtime/engine.yaml, Warm, Port, Clock
 pub struct Engine {
-    runtime: NonNull<JSRuntime>,
-    context: NonNull<JSContext>,
-    state: NonNull<State>,
-    pack: NonNull<Box<dyn ::pack::Pack>>,
+    ctx: &'static Context,
+    /// docs/spec/runtime/engine.yaml, Freed
+    vm: Vm,
+    state: Leaked<State>,
     /// docs/spec/storage/arenas.md, Regions; docs/spec/runtime/engine.yaml, Memory
-    heap: Box<region::Heap>,
+    heap: Rc<region::Heap>,
 }
-
-// SAFETY: docs/spec/runtime/engine.yaml, Entered
-unsafe impl Send for Engine {}
 
 /// docs/spec/runtime/engine.yaml, Entered
 pub(crate) struct State {
-    port: Option<NonNull<dyn Port>>,
-    /// docs/spec/runtime/engine.yaml, Warm
-    pack: NonNull<Box<dyn ::pack::Pack>>,
+    pub(crate) port: Slot,
     pub(crate) random: Random,
     now: Now,
     /// docs/spec/runtime/modules.yaml, Import
     import: (Now, [u8; 16]),
     /// docs/spec/runtime/engine.yaml, Warm
-    read: FxHashMap<Box<str>, NonNull<JSModuleDef>>,
-    /// docs/spec/runtime/modules.yaml, Bodies; docs/spec/runtime/engine.yaml, Freed
-    leases: FxHashMap<Box<str>, ::pack::Lease>,
-    /// docs/spec/runtime/modules.yaml, Bodies
-    #[expect(
-        dead_code,
-        reason = "held for its bytes, which QuickJS reads through the runtime"
-    )]
-    atoms: ::pack::Lease,
+    read: FxHashMap<Box<str>, Module>,
     /// docs/spec/runtime/modules.yaml, Failed
     pub(crate) failed: FxHashMap<Box<str>, Failed>,
     /// docs/spec/runtime/pack/manifest.yaml, Absent
@@ -65,80 +49,122 @@ pub(crate) struct State {
     pub(crate) disclosure: Disclosure,
     /// docs/spec/runtime/engine.yaml, Encoded
     out: Vec<u8>,
-    placeholder: JSValue,
     /// docs/spec/runtime/engine.yaml, Returned
-    spelling: Speller,
-    date: JSValue,
-    entry: JSValue,
-    /// docs/spec/runtime/engine.yaml, Returned
-    decoded: JSValue,
-    /// docs/spec/runtime/shim.yaml, Spelled
-    spelled: JSValue,
-    /// docs/spec/errors/names.yaml, Embedded
-    refused: JSValue,
-    /// docs/spec/runtime/engine.yaml, Registered
-    #[cfg(feature = "compile")]
-    describe: JSValue,
-    names: FxHashMap<Box<str>, JSValue>,
-    effects: FxHashMap<u64, Awaited>,
+    spelling: Option<Speller>,
+    /// docs/spec/runtime/engine.yaml, Clock
+    date: Option<Held<'static>>,
+    script: Option<Script>,
+    names: FxHashMap<Box<str>, Held<'static>>,
     /// docs/spec/runtime/engine.yaml, Settled
-    outstanding: FxHashMap<u64, u32>,
-    next_effect: u64,
-    pending: BTreeMap<u64, Held>,
-    /// docs/spec/runtime/engine.yaml, Settled
-    ready: BTreeSet<u64>,
+    runs: BTreeMap<RunId, Record>,
     /// docs/spec/runtime/engine.yaml, Batched
     deferred: Vec<Deferred>,
+    /// docs/spec/runtime/engine.yaml, Settled
+    awaiting: FxHashMap<Effect, RunId>,
+    next_effect: u64,
+    /// docs/spec/runtime/engine.yaml, Settled
+    ready: BTreeSet<RunId>,
+    /// docs/spec/runtime/engine.yaml, Unhandled
+    unhandled: FxHashMap<usize, RunId>,
+    pub(crate) natives: Natives,
+    /// docs/spec/runtime/modules.yaml, Bodies; docs/spec/runtime/engine.yaml, Freed
+    leases: FxHashMap<Box<str>, Lease>,
+    /// docs/spec/runtime/modules.yaml, Bodies
+    #[expect(
+        dead_code,
+        reason = "held for its bytes, which QuickJS reads through the runtime"
+    )]
+    atoms: Lease,
+    /// docs/spec/runtime/engine.yaml, Warm
+    pack: Box<dyn Pack>,
+    /// docs/spec/runtime/engine.yaml, Memory
+    heap: Rc<region::Heap>,
+}
+
+/// docs/spec/runtime/engine.yaml, Warm
+struct Script {
+    run: Held<'static>,
+    /// docs/spec/runtime/engine.yaml, Returned
+    decoded: Held<'static>,
+    /// docs/spec/runtime/shim.yaml, Spelled
+    spelled: Held<'static>,
+    /// docs/spec/errors/names.yaml, Embedded
+    refused: Held<'static>,
+    /// docs/spec/runtime/engine.yaml, Registered
+    #[cfg(feature = "compile")]
+    describe: Held<'static>,
+    placeholder: Held<'static>,
+}
+
+/// docs/spec/runtime/engine.yaml, Settled
+#[derive(Default)]
+struct Record {
+    /// docs/spec/runtime/engine.yaml, Port
+    awaited: FxHashMap<Effect, [Held<'static>; 2]>,
+    pending: Option<Unsettled>,
     /// docs/spec/runtime/engine.yaml, Unhandled
     rejected: Vec<Unhandled>,
     /// docs/spec/errors/codes.yaml, Forged
     coded: Vec<Coded>,
     /// docs/spec/runtime/shim.yaml, Timed
-    timers: FxHashMap<RunId, FxHashMap<u64, JSValue>>,
-    pub(crate) natives: Natives,
-    /// docs/spec/runtime/engine.yaml, Memory
-    heap: NonNull<region::Heap>,
+    timers: FxHashMap<u64, Held<'static>>,
+}
+
+impl Record {
+    fn empty(&self) -> bool {
+        let Self {
+            awaited,
+            pending,
+            rejected,
+            coded,
+            timers,
+        } = self;
+        awaited.is_empty()
+            && pending.is_none()
+            && rejected.is_empty()
+            && coded.is_empty()
+            && timers.is_empty()
+    }
+}
+
+/// docs/spec/runtime/engine.yaml, Settled
+struct Unsettled {
+    kind: Kind,
+    promise: Held<'static>,
+    spent: u64,
+    budget: Option<u64>,
+}
+
+/// docs/spec/runtime/engine.yaml, Batched
+struct Deferred {
+    settle: Held<'static>,
+    value: Held<'static>,
+}
+
+/// docs/spec/runtime/engine.yaml, Unhandled
+struct Unhandled {
+    body: Body,
+    promise: Held<'static>,
+    reason: Held<'static>,
 }
 
 /// docs/spec/errors/codes.yaml, Forged
 struct Coded {
-    run: RunId,
-    error: JSValue,
+    error: Held<'static>,
     /// docs/spec/errors/codes.yaml, Rethrown
-    message: Option<JSValue>,
+    message: Option<Held<'static>>,
     name: Box<str>,
     code: Box<str>,
     refusal: Option<Box<str>>,
 }
 
 impl Coded {
-    /// docs/spec/runtime/engine.yaml, Freed
-    unsafe fn free(&self, ctx: *mut JSContext) {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            sys::JS_FreeValue(ctx, self.error);
-            if let Some(message) = self.message {
-                sys::JS_FreeValue(ctx, message);
-            }
-        }
-    }
-
     /// docs/spec/errors/codes.yaml, Rethrown
-    fn carried_by(&self, message: JSValue) -> bool {
-        self.message.is_some_and(|own| {
-            own.tag() == sys::JS_TAG_STRING
-                && message.tag() == sys::JS_TAG_STRING
-                && own.ptr() == message.ptr()
-        })
+    fn carried_by(&self, message: &Held<'_>) -> bool {
+        self.message
+            .as_ref()
+            .is_some_and(|own| own.is_flat_string() && own.identical(message))
     }
-}
-
-/// docs/spec/runtime/engine.yaml, Unhandled
-struct Unhandled {
-    run: RunId,
-    importing: bool,
-    promise: JSValue,
-    reason: JSValue,
 }
 
 /// docs/spec/runtime/engine.yaml, Ended
@@ -155,7 +181,7 @@ pub(crate) enum Failed {
     /// docs/spec/runtime/modules.yaml, Failed
     Ended(Abort),
     /// docs/spec/runtime/modules.yaml, Failed; docs/spec/runtime/engine.yaml, Unhandled
-    Rejected(JSValue),
+    Rejected(Held<'static>),
 }
 
 /// docs/spec/runtime/modules.yaml, Import
@@ -167,18 +193,11 @@ pub(crate) struct Caller {
     unseen: u64,
 }
 
-/// docs/spec/runtime/engine.yaml, Port
-struct Awaited {
-    run: RunId,
-    settle: [JSValue; 2],
-}
-
-/// docs/spec/runtime/engine.yaml, Settled
-struct Held {
-    kind: Kind,
-    promise: JSValue,
-    spent: u64,
-    budget: Option<u64>,
+/// docs/spec/runtime/modules.yaml, Kind
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Body {
+    Handler,
+    Import,
 }
 
 /// docs/spec/runtime/engine.yaml, Polled
@@ -192,11 +211,11 @@ pub(crate) struct Segment {
     /// docs/spec/runtime/engine.yaml, Polled
     calls: u64,
     /// docs/spec/runtime/engine.yaml, Polled
-    start: c_int,
+    start: std::ffi::c_int,
     /// docs/spec/mutations/nested.yaml, Serial
     ended: Option<Failed>,
     /// docs/spec/runtime/modules.yaml, Kind
-    pub(crate) importing: bool,
+    pub(crate) body: Body,
 }
 
 impl Segment {
@@ -216,9 +235,8 @@ impl Segment {
     }
 
     /// docs/spec/runtime/engine.yaml, Polled
-    fn unseen(&self, ctx: *mut JSContext) -> u64 {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let counter = unsafe { sys::JS_GetInterruptCounter(ctx) };
+    fn unseen(&self, ctx: &Context) -> u64 {
+        let counter = ctx.interrupt_counter();
         0u64.saturating_add_signed(i64::from(self.start) - i64::from(counter))
     }
 }
@@ -256,58 +274,147 @@ impl Random {
     }
 }
 
-pub(crate) fn state<'a>(ctx: *mut JSContext) -> &'a mut State {
-    // SAFETY: docs/spec/runtime/engine.yaml, Entered
-    unsafe { &mut *sys::JS_GetContextOpaque(ctx).cast::<State>() }
-}
-
 impl State {
-    /// docs/spec/runtime/shim.yaml, Timed
-    pub(crate) fn hold(&mut self, ctx: *mut JSContext, id: f64, task: JSValue) {
-        let run = self.segment.run;
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let task = unsafe { sys::JS_DupValue(ctx, task) };
-        if let Some(previous) = self
-            .timers
-            .entry(run)
-            .or_default()
-            .insert(id.to_bits(), task)
-        {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, previous) };
+    /// docs/spec/runtime/engine.yaml, Polled, Memory
+    pub(crate) fn interrupted(&mut self) -> bool {
+        self.segment.calls += 1;
+        if self.ended() {
+            return true;
         }
+        let segment = &mut self.segment;
+        if segment
+            .budget
+            .is_some_and(|budget| segment.spent() > budget)
+        {
+            segment.end(Failed::Exceeded(budget::MESSAGE));
+            return true;
+        }
+        false
     }
 
-    /// docs/spec/runtime/shim.yaml, Timed
-    pub(crate) fn held(&self, ctx: *mut JSContext, id: f64) -> JSValue {
-        self.timers
-            .get(&self.segment.run)
-            .and_then(|timers| timers.get(&id.to_bits()))
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            .map_or(JSValue::UNDEFINED, |task| unsafe {
-                sys::JS_DupValue(ctx, *task)
-            })
+    /// docs/spec/runtime/modules.yaml, Bodies
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(crate) fn unreadable(&mut self, reason: &str) {
+        let message = format!("a function body the engine cannot read: {reason}");
+        let code = ScriptError::pack(&message).code();
+        self.segment.end(Failed::Ended(Abort {
+            code: Some(code),
+            message,
+        }));
     }
 
-    /// docs/spec/runtime/shim.yaml, Timed
-    pub(crate) fn release(&mut self, ctx: *mut JSContext, id: f64) {
+    /// docs/spec/runtime/engine.yaml, Unhandled
+    pub(crate) fn tracked(&mut self, promise: &Held<'_>, reason: &Held<'_>, handled: bool) {
+        if handled {
+            self.handled(promise);
+            return;
+        }
         let run = self.segment.run;
-        let Some(timers) = self.timers.get_mut(&run) else {
+        self.unhandled.insert(promise.address(), run);
+        self.runs.entry(run).or_default().rejected.push(Unhandled {
+            body: self.segment.body,
+            promise: promise.dup().keep(),
+            reason: reason.dup().keep(),
+        });
+    }
+
+    /// docs/spec/runtime/engine.yaml, Unhandled
+    pub(crate) fn handled(&mut self, promise: &Held<'_>) {
+        let address = promise.address();
+        let Some(run) = self.unhandled.remove(&address) else {
             return;
         };
-        if let Some(task) = timers.remove(&id.to_bits()) {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, task) };
+        if let Some(record) = self.runs.get_mut(&run) {
+            record
+                .rejected
+                .retain(|held| held.promise.address() != address);
         }
-        if timers.is_empty() {
-            self.timers.remove(&run);
+        self.prune(run);
+    }
+
+    /// docs/spec/runtime/engine.yaml, Unhandled
+    fn take_rejection(&mut self, run: RunId) -> Option<Held<'static>> {
+        let record = self.runs.get_mut(&run)?;
+        let mut first = None;
+        for Unhandled {
+            promise, reason, ..
+        } in std::mem::take(&mut record.rejected)
+        {
+            self.unhandled.remove(&promise.address());
+            first.get_or_insert(reason);
         }
+        first
+    }
+
+    /// docs/spec/mutations/nested.yaml, Serial
+    fn checkpoint(&mut self) {
+        let run = self.segment.run;
+        // docs/spec/runtime/engine.yaml, Memory
+        if run == RunId(0) || self.segment.body == Body::Import || self.ended() {
+            return;
+        }
+        if !self.runs.get(&run).is_some_and(|record| {
+            record
+                .rejected
+                .iter()
+                .any(|held| held.body == Body::Handler)
+        }) {
+            return;
+        }
+        if let Some(reason) = self.take_rejection(run) {
+            self.segment.end(Failed::Rejected(reason));
+        }
+    }
+
+    /// docs/spec/errors/codes.yaml, Forged; docs/spec/runtime/shim.yaml, Timed
+    fn forget(&mut self, run: RunId) {
+        if let Some(record) = self.runs.get_mut(&run) {
+            record.coded.clear();
+            record.timers.clear();
+        }
+    }
+
+    fn prune(&mut self, run: RunId) {
+        if self.runs.get(&run).is_some_and(Record::empty) {
+            self.runs.remove(&run);
+        }
+    }
+
+    /// docs/spec/runtime/shim.yaml, Timed
+    pub(crate) fn hold(&mut self, id: f64, task: &Held<'_>) {
+        self.runs
+            .entry(self.segment.run)
+            .or_default()
+            .timers
+            .insert(id.to_bits(), task.dup().keep());
+    }
+
+    /// docs/spec/runtime/shim.yaml, Timed
+    pub(crate) fn held<'c>(&self, ctx: &'c Context, id: f64) -> Held<'c> {
+        match self
+            .runs
+            .get(&self.segment.run)
+            .and_then(|record| record.timers.get(&id.to_bits()))
+        {
+            Some(task) => task.dup(),
+            None => ctx.undefined(),
+        }
+    }
+
+    /// docs/spec/runtime/shim.yaml, Timed
+    pub(crate) fn release(&mut self, id: f64) {
+        let run = self.segment.run;
+        if let Some(record) = self.runs.get_mut(&run) {
+            record.timers.remove(&id.to_bits());
+        }
+        self.prune(run);
     }
 
     /// docs/spec/runtime/engine.yaml, Memory
     fn refusal(&mut self) {
-        // SAFETY: docs/spec/runtime/engine.yaml, Memory, Freed
-        if unsafe { self.heap.as_ref() }.refused() {
+        if self.heap.refused() {
             self.segment.end(Failed::Exceeded(region::MESSAGE));
         }
     }
@@ -318,28 +425,11 @@ impl State {
         self.segment.ended()
     }
 
-    /// docs/spec/runtime/engine.yaml, Unhandled
-    pub(crate) fn handled(&mut self, ctx: *mut JSContext, promise: JSValue) {
-        if let Some(at) = self
-            .rejected
-            .iter()
-            .position(|held| held.promise.ptr() == promise.ptr())
-        {
-            let held = self.rejected.remove(at);
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                sys::JS_FreeValue(ctx, held.promise);
-                sys::JS_FreeValue(ctx, held.reason);
-            }
-        }
-    }
-
     /// docs/spec/runtime/modules.yaml, Import, Kind
-    pub(crate) fn import(&mut self, ctx: *mut JSContext) -> Caller {
+    pub(crate) fn import(&mut self, ctx: &Context) -> Caller {
         self.refusal();
         let (now, seed) = self.import;
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let start = unsafe { sys::JS_GetInterruptCounter(ctx) };
+        let start = ctx.interrupt_counter();
         let segment = Segment {
             run: self.segment.run,
             kind: self.segment.kind,
@@ -348,7 +438,7 @@ impl State {
             calls: 0,
             start,
             ended: None,
-            importing: true,
+            body: Body::Import,
         };
         let unseen = self.segment.unseen(ctx);
         Caller {
@@ -360,30 +450,42 @@ impl State {
     }
 
     /// docs/spec/runtime/modules.yaml, Import, Failed
-    pub(crate) fn resume(&mut self, ctx: *mut JSContext, mut caller: Caller) -> Option<Failed> {
+    pub(crate) fn resume(&mut self, ctx: &Context, mut caller: Caller) -> Option<Failed> {
         self.refusal();
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let counter = unsafe { sys::JS_GetInterruptCounter(ctx) };
-        caller.segment.start =
-            counter.saturating_add(c_int::try_from(caller.unseen).unwrap_or(c_int::MAX));
+        let counter = ctx.interrupt_counter();
+        caller.segment.start = counter.saturating_add(
+            std::ffi::c_int::try_from(caller.unseen).unwrap_or(std::ffi::c_int::MAX),
+        );
         let mut import = std::mem::replace(&mut self.segment, caller.segment);
         self.now = caller.now;
         self.random = caller.random;
-        for Unhandled {
-            promise, reason, ..
-        } in self.rejected.extract_if(.., |held| held.importing)
-        {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                sys::JS_FreeValue(ctx, promise);
+        if let Some(record) = self.runs.get_mut(&import.run) {
+            for Unhandled {
+                promise, reason, ..
+            } in record
+                .rejected
+                .extract_if(.., |held| held.body == Body::Import)
+            {
+                self.unhandled.remove(&promise.address());
                 if import.ended.is_none() {
                     import.ended = Some(Failed::Rejected(reason));
-                } else {
-                    sys::JS_FreeValue(ctx, reason);
                 }
             }
         }
         import.ended
+    }
+
+    /// docs/spec/runtime/modules.yaml, Bodies; docs/spec/runtime/engine.yaml, Freed
+    pub(crate) fn leased(
+        &mut self,
+        name: &str,
+        read: impl FnOnce(&mut Self) -> Option<Lease>,
+    ) -> Option<&'static [u8]> {
+        if let Some(lease) = self.leases.get(name) {
+            return Some(pinned(lease));
+        }
+        let lease = read(self)?;
+        Some(pinned(self.leases.entry(name.into()).or_insert(lease)))
     }
 
     /// docs/spec/runtime/engine.yaml, Clock
@@ -392,7 +494,7 @@ impl State {
     }
 
     /// docs/spec/runtime/engine.yaml, Clock
-    pub(crate) fn monotonic(&self, ctx: *mut JSContext) -> f64 {
+    pub(crate) fn monotonic(&self, ctx: &Context) -> f64 {
         let (opened, _) = self.import;
         let started = (self.now.wall_ms - opened.wall_ms).max(0.0);
         if self.segment.kind == Kind::Query {
@@ -412,6 +514,49 @@ impl State {
     pub(crate) const fn origin(&self) -> f64 {
         self.import.0.wall_ms
     }
+
+    /// docs/spec/runtime/engine.yaml, Freed
+    fn close(&mut self) {
+        let Self {
+            port: _,
+            random: _,
+            now: _,
+            import: _,
+            read: _,
+            failed,
+            unlinked: _,
+            segment,
+            builder,
+            disclosure,
+            out: _,
+            spelling,
+            date,
+            script,
+            names,
+            runs,
+            deferred,
+            awaiting: _,
+            next_effect: _,
+            ready: _,
+            unhandled: _,
+            natives,
+            leases: _,
+            atoms: _,
+            pack: _,
+            heap: _,
+        } = self;
+        failed.clear();
+        segment.ended = None;
+        *builder = Builder::default();
+        disclosure.close();
+        *spelling = None;
+        *date = None;
+        *script = None;
+        names.clear();
+        runs.clear();
+        deferred.clear();
+        natives.close();
+    }
 }
 
 impl Engine {
@@ -422,34 +567,26 @@ impl Engine {
         seed: [u8; 16],
     ) -> Result<Self, ScriptError> {
         Self::verify(&mut pack)?;
-        let entries: Box<dyn ::pack::Pack> = Box::new(pack.fork());
-        let chunks: Box<dyn ::pack::Pack> = Box::new(pack.fork());
-        let mut pack: Box<dyn ::pack::Pack> = Box::new(pack);
+        let entries: Box<dyn Pack> = Box::new(pack.fork());
+        let chunks: Box<dyn Pack> = Box::new(pack.fork());
+        let mut pack: Box<dyn Pack> = Box::new(pack);
         let entry = modules::entry(&mut *pack)?;
-        let heap = Box::new(region::Heap::new());
-        let runtime =
-            NonNull::new(runtime(&heap)).ok_or_else(|| ScriptError::engine("no runtime"))?;
-        // SAFETY: docs/spec/runtime/modules.yaml, Bodies; docs/spec/runtime/engine.yaml, Freed
-        let installed = modules::atoms(&mut *pack).filter(|atoms| unsafe {
-            sys::JS_InstallPackAtoms(runtime.as_ptr(), atoms.as_ptr(), atoms.len()) == 0
-        });
-        let Some(atoms) = installed else {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeRuntime(runtime.as_ptr()) };
+        let heap = Rc::new(region::Heap::new());
+        let mut vm = Vm::open(&heap).ok_or_else(|| ScriptError::engine("no runtime"))?;
+        // docs/spec/runtime/modules.yaml, Bodies; docs/spec/runtime/engine.yaml, Freed
+        let Some(atoms) =
+            modules::atoms(&mut *pack).filter(|atoms| vm.install_atoms(pinned(atoms)))
+        else {
             return Err(ScriptError::pack(
                 "a pack whose atoms the engine cannot install",
             ));
         };
-        let pack = NonNull::from(Box::leak(Box::new(pack)));
-        let state = NonNull::from(Box::leak(Box::new(State {
-            port: None,
-            pack,
+        let state = Leaked::new(State {
+            port: Slot::default(),
             random: Random::seeded(seed),
             now,
             import: (now, seed),
             read: FxHashMap::default(),
-            leases: FxHashMap::default(),
-            atoms,
             failed: FxHashMap::default(),
             unlinked: None,
             segment: Segment {
@@ -460,52 +597,40 @@ impl Engine {
                 calls: 0,
                 start: 0,
                 ended: None,
-                importing: false,
+                body: Body::Handler,
             },
             builder: Builder::default(),
             disclosure: Disclosure::default(),
             out: Vec::new(),
-            placeholder: JSValue::UNDEFINED,
-            spelling: Speller::default(),
-            date: JSValue::UNDEFINED,
-            entry: JSValue::UNDEFINED,
-            decoded: JSValue::UNDEFINED,
-            spelled: JSValue::UNDEFINED,
-            refused: JSValue::UNDEFINED,
-            #[cfg(feature = "compile")]
-            describe: JSValue::UNDEFINED,
+            spelling: None,
+            date: None,
+            script: None,
             names: FxHashMap::default(),
-            effects: FxHashMap::default(),
-            outstanding: FxHashMap::default(),
-            next_effect: 0,
-            pending: BTreeMap::new(),
-            ready: BTreeSet::new(),
+            runs: BTreeMap::new(),
             deferred: Vec::new(),
-            rejected: Vec::new(),
-            coded: Vec::new(),
-            timers: FxHashMap::default(),
+            awaiting: FxHashMap::default(),
+            next_effect: 0,
+            ready: BTreeSet::new(),
+            unhandled: FxHashMap::default(),
             natives: Natives::open(entries, chunks),
-            heap: NonNull::from(&*heap),
-        })));
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let context = unsafe { context(runtime.as_ptr()) };
-        let Some(context) = NonNull::new(context) else {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                sys::JS_FreeRuntime(runtime.as_ptr());
-                drop(Box::from_raw(state.as_ptr()));
-                drop(Box::from_raw(pack.as_ptr()));
-            }
+            leases: FxHashMap::default(),
+            atoms,
+            pack,
+            heap: Rc::clone(&heap),
+        });
+        let Some(ctx) = vm.context(state.pointer()) else {
+            drop(vm);
             return Err(ScriptError::engine("no context"));
         };
         let mut engine = Self {
-            runtime,
-            context,
+            ctx,
+            vm,
             state,
-            pack,
             heap,
         };
-        engine.install();
+        engine
+            .install()
+            .map_err(|Thrown| ScriptError::engine(&engine.exception()))?;
         engine.load(&entry)?;
         Ok(engine)
     }
@@ -518,190 +643,112 @@ impl Engine {
         modules::entry(pack).map(drop)
     }
 
-    fn ctx(&self) -> *mut JSContext {
-        self.context.as_ptr()
-    }
-
-    fn rt(&self) -> *mut JSRuntime {
-        self.runtime.as_ptr()
-    }
-
     /// docs/spec/runtime/engine.yaml, Clock, Natives
-    fn install(&mut self) {
-        let ctx = self.ctx();
-        let opaque: *mut c_void = self.state.as_ptr().cast();
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            sys::JS_SetContextOpaque(ctx, opaque);
-            sys::JS_SetModuleLoaderFunc(self.rt(), None, Some(load), ptr::null_mut());
-            sys::JS_SetInterruptHandler(self.rt(), Some(interrupt), opaque);
-            sys::JS_SetPackRefusal(self.rt(), Some(unreadable));
-            sys::JS_SetHostPromiseRejectionTracker(self.rt(), Some(track), opaque);
-            let global = sys::JS_GetGlobalObject(ctx);
-            let port = sys::JS_NewObject(ctx);
-            define(ctx, port, c"read", function(ctx, read, c"read", 2));
-            define(ctx, port, c"write", function(ctx, write, c"write", 2));
-            define(ctx, port, c"effect", function(ctx, effect, c"effect", 2));
-            define(ctx, port, c"sync", function(ctx, sync, c"sync", 2));
-            define(ctx, global, PORT, port);
-            native::install(ctx, global);
-
-            let math = sys::JS_GetPropertyStr(ctx, global, c"Math".as_ptr());
-            // docs/spec/runtime/engine.yaml, Clock
-            enumerable(ctx, math, c"random", function(ctx, random, c"random", 0));
-            sys::JS_FreeValue(ctx, math);
-
-            let state = state(ctx);
-            state.spelling = Speller::open(ctx, global);
-
-            let original = sys::JS_GetPropertyStr(ctx, global, c"Date".as_ptr());
-            let frozen = sys::JS_NewCFunction2(
-                ctx,
-                date,
-                c"Date".as_ptr(),
-                0,
-                sys::JS_CFUNC_CONSTRUCTOR_OR_FUNC,
-                0,
-            );
-            let prototype = sys::JS_GetPropertyStr(ctx, original, c"prototype".as_ptr());
-            sys::JS_DefinePropertyValueStr(
-                ctx,
-                prototype,
-                c"constructor".as_ptr(),
-                sys::JS_DupValue(ctx, frozen),
-                sys::JS_PROP_CONFIGURABLE_WRITABLE,
-            );
-            sys::JS_DefinePropertyValueStr(ctx, frozen, c"prototype".as_ptr(), prototype, 0);
-            for name in [c"parse", c"UTC"] {
-                let method = sys::JS_GetPropertyStr(ctx, original, name.as_ptr());
-                define(ctx, frozen, name, method);
-            }
-            define(ctx, frozen, c"now", function(ctx, wall, c"now", 0));
-            enumerable(ctx, global, c"Date", frozen);
-            state.date = original;
-            sys::JS_FreeValue(ctx, global);
+    fn install(&self) -> Result<(), Thrown> {
+        let ctx = self.ctx;
+        let global = ctx.global();
+        // docs/spec/runtime/engine.yaml, Port
+        global.define(c"__port", native::object(ctx, c"port")?);
+        native::install(ctx, &global)?;
+        // docs/spec/runtime/engine.yaml, Clock
+        let random = native::object(ctx, c"math")?.property(c"random");
+        global.property(c"Math").set(c"random", random);
+        ctx.state().spelling = Some(Speller::open(ctx, &global));
+        let original = global.property(c"Date");
+        let frozen = ctx.date_function()?;
+        let prototype = original.property(c"prototype");
+        prototype.define(c"constructor", frozen.dup());
+        frozen.fix(c"prototype", prototype);
+        for name in [c"parse", c"UTC"] {
+            frozen.define(name, original.property(name));
         }
+        frozen.define(c"now", native::object(ctx, c"date")?.property(c"now"));
+        global.set(c"Date", frozen);
+        ctx.state().date = Some(original);
+        Ok(())
     }
 
     /// docs/spec/runtime/engine.yaml, Warm; docs/spec/errors/codes.yaml, Forged
     fn load(&mut self, entry: &str) -> Result<(), ScriptError> {
         let loaded = self.warm(entry);
-        self.forget_rejections(RunId(0));
-        self.forget(RunId(0));
+        let state = self.ctx.state();
+        drop(state.take_rejection(RunId(0)));
+        state.forget(RunId(0));
+        state.prune(RunId(0));
         loaded
     }
 
     /// docs/spec/runtime/engine.yaml, Warm
     fn warm(&mut self, entry: &str) -> Result<(), ScriptError> {
-        let ctx = self.ctx();
+        let ctx = self.ctx;
         self.begin(RunId(0), Kind::Query, 0, Some(budget::CALLS));
-        let code = leased(ctx, entry, |held| {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            modules::module(unsafe { &mut **held.pack.as_ptr() }, entry)
-        })
-        .ok_or_else(|| ScriptError::pack("a pack without its entry module"))?;
-        // SAFETY: docs/spec/runtime/modules.yaml, Bodies; docs/spec/runtime/engine.yaml, Freed
-        let module = unsafe {
-            sys::JS_ReadObject(ctx, code.as_ptr(), code.len(), sys::JS_READ_OBJ_BYTECODE)
-        };
-        if module.is_exception() {
-            return Err(ScriptError::load(self.exception()));
-        }
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let evaluated = unsafe {
-            if sys::JS_ResolveModule(ctx, module) < 0 {
-                sys::JS_FreeValue(ctx, module);
-                return Err(ScriptError::load(self.exception()));
-            }
-            sys::JS_EvalFunction(ctx, module)
-        };
-        if evaluated.is_exception() {
-            return Err(ScriptError::load(self.exception()));
-        }
+        let code = ctx
+            .state()
+            .leased(entry, |state| modules::module(&mut *state.pack, entry))
+            .ok_or_else(|| ScriptError::pack("a pack without its entry module"))?;
+        let evaluated = ctx
+            .read_bytecode(code)
+            .and_then(|module| {
+                ctx.resolve(&module)?;
+                ctx.evaluate(module)
+            })
+            .map_err(|Thrown| ScriptError::load(self.exception()))?;
         self.drain()?;
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let failed = unsafe {
-            let failed = sys::JS_IsPromise(evaluated)
-                && sys::JS_PromiseState(ctx, evaluated) != sys::JS_PROMISE_FULFILLED;
-            let reason = if failed {
-                sys::JS_PromiseResult(ctx, evaluated)
-            } else {
-                JSValue::UNDEFINED
-            };
-            sys::JS_FreeValue(ctx, evaluated);
-            failed.then_some(reason)
-        };
-        if let Some(reason) = failed {
-            return Err(ScriptError::load(self.describe(reason)));
+        if evaluated.is_promise() && evaluated.promise_state() != PromiseState::Fulfilled {
+            let reason = evaluated.promise_result();
+            drop(evaluated);
+            return Err(ScriptError::load(describe(&reason)));
         }
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed, Warm
-        unsafe {
-            let global = sys::JS_GetGlobalObject(ctx);
-            let entry = sys::JS_GetPropertyStr(ctx, global, ENTRY.as_ptr());
-            let atom = sys::JS_NewAtom(ctx, ENTRY.as_ptr());
-            sys::JS_DeleteProperty(ctx, global, atom, 0);
-            sys::JS_FreeAtom(ctx, atom);
-            sys::JS_FreeValue(ctx, global);
-            let run = sys::JS_GetPropertyStr(ctx, entry, c"run".as_ptr());
-            let decoded = sys::JS_GetPropertyStr(ctx, entry, c"decoded".as_ptr());
-            let spelled = sys::JS_GetPropertyStr(ctx, entry, c"spelled".as_ptr());
-            let refused = sys::JS_GetPropertyStr(ctx, entry, c"refused".as_ptr());
+        drop(evaluated);
+        // docs/spec/runtime/engine.yaml, Warm
+        let global = ctx.global();
+        let script = global.property(c"__script");
+        global.delete("__script");
+        let run = script.property(c"run");
+        let callable = run.is_function();
+        ctx.state().script = Some(Script {
+            run,
+            decoded: script.property(c"decoded"),
+            spelled: script.property(c"spelled"),
+            refused: script.property(c"refused"),
             #[cfg(feature = "compile")]
-            let describe = sys::JS_GetPropertyStr(ctx, entry, c"describe".as_ptr());
-            let placeholder = sys::JS_GetPropertyStr(ctx, entry, c"commitTs".as_ptr());
-            sys::JS_FreeValue(ctx, entry);
-            let state = state(ctx);
-            state.placeholder = placeholder;
-            state.entry = run;
-            state.decoded = decoded;
-            state.spelled = spelled;
-            state.refused = refused;
-            #[cfg(feature = "compile")]
-            {
-                state.describe = describe;
-            }
-            if !sys::JS_IsFunction(ctx, run) {
-                return Err(ScriptError::load(
-                    "the pack defines no __script.run".to_owned(),
-                ));
-            }
+            describe: script.property(c"describe"),
+            placeholder: script.property(c"commitTs"),
+        });
+        if !callable {
+            return Err(ScriptError::load(
+                "the pack defines no __script.run".to_owned(),
+            ));
         }
         Ok(())
     }
 
     /// docs/spec/runtime/engine.yaml, Polled
     fn begin(&mut self, run: RunId, kind: Kind, base: u64, budget: Option<u64>) {
-        let ctx = self.ctx();
-        // SAFETY: docs/spec/runtime/engine.yaml, Memory, Freed
-        unsafe { state(ctx).heap.as_ref() }.refused();
-        // SAFETY: docs/spec/runtime/engine.yaml, Entered
-        unsafe { sys::JS_UpdateStackTop(self.rt()) };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let start = unsafe { sys::JS_GetInterruptCounter(ctx) };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed, Settled
-        unsafe { sys::JS_SetContinuationData(ctx, JSValue::UNDEFINED) };
-        let ended = std::mem::replace(
-            &mut state(ctx).segment,
-            Segment {
-                run,
-                kind,
-                base,
-                budget,
-                calls: 0,
-                start,
-                ended: None,
-                importing: false,
-            },
-        );
-        if let Some(Failed::Rejected(reason)) = ended.ended {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, reason) };
-        }
+        let ctx = self.ctx;
+        // docs/spec/runtime/engine.yaml, Memory
+        self.heap.refused();
+        // docs/spec/runtime/engine.yaml, Entered
+        self.vm.update_stack_top();
+        let start = ctx.interrupt_counter();
+        // docs/spec/runtime/engine.yaml, Settled
+        ctx.set_continuation(&ctx.undefined());
+        let state = ctx.state();
+        state.segment = Segment {
+            run,
+            kind,
+            base,
+            budget,
+            calls: 0,
+            start,
+            ended: None,
+            body: Body::Handler,
+        };
     }
 
     /// docs/spec/runtime/engine.yaml, Settled
     pub fn run(&mut self, port: &mut dyn Port, run: Run<'_>) -> Result<(), ScriptError> {
-        let ctx = self.ctx();
+        let ctx = self.ctx;
         self.begin(
             run.id,
             run.kind,
@@ -709,29 +756,24 @@ impl Engine {
             (run.bounded && run.kind != Kind::Action).then_some(budget::CALLS),
         );
         Disclosure::open(ctx, run.kind);
-        let held = state(ctx);
-        held.random = Random::seeded(run.seed);
-        held.now = run.now;
+        let state = ctx.state();
+        state.random = Random::seeded(run.seed);
+        state.now = run.now;
         let name = self.name(run.function)?;
-        let state = state(ctx);
-        let Ok(args) = state.builder.build(ctx, run.args, state.placeholder) else {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, name) };
+        let placeholder = scripted(ctx, |script| &script.placeholder);
+        let Ok(args) = ctx.state().builder.build(ctx, run.args, &placeholder) else {
             return Err(ScriptError::engine("arguments that are not a value"));
         };
-        let _bound = Bound::new(ctx, port);
-        let call = [name, args];
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let result = unsafe {
-            let result = sys::JS_Call(ctx, state.entry, JSValue::UNDEFINED, 2, call.as_ptr());
-            sys::JS_FreeValue(ctx, name);
-            sys::JS_FreeValue(ctx, args);
-            result
-        };
-        let drained = self.drain();
-        self.conclude(run.id, run.kind, result);
-        self.settle_pending(run.id.0);
-        drained
+        let entry = scripted(ctx, |script| &script.run);
+        ctx.lend(port, move || {
+            let result = entry.call(&ctx.undefined(), [&name, &args]);
+            drop((name, args));
+            let drained = self.drain();
+            self.conclude(run.id, run.kind, result);
+            self.settle_pending(run.id);
+            ctx.state().prune(run.id);
+            drained
+        })
     }
 
     /// docs/spec/runtime/engine.yaml, Port, Settled
@@ -742,64 +784,60 @@ impl Engine {
         effect: Effect,
         answer: Result<&[u8], Rejected<'_>>,
     ) -> Result<(), ScriptError> {
-        let ctx = self.ctx();
-        let state = state(ctx);
-        let Some(Awaited {
-            run,
-            settle: [resolve, reject],
-            ..
-        }) = state.effects.remove(&effect.0)
-        else {
+        let ctx = self.ctx;
+        let state = ctx.state();
+        let Some((run, [resolve, reject])) = state.awaiting.remove(&effect).and_then(|run| {
+            let settle = state.runs.get_mut(&run)?.awaited.remove(&effect)?;
+            Some((run, settle))
+        }) else {
             return Err(ScriptError::engine("an effect the engine is not awaiting"));
         };
-        if let Some(count) = state.outstanding.get_mut(&run.0) {
-            *count -= 1;
-            if *count == 0 {
-                state.outstanding.remove(&run.0);
-            }
-        }
         let (kind, base, budget) = state
-            .pending
-            .get(&run.0)
+            .runs
+            .get(&run)
+            .and_then(|record| record.pending.as_ref())
             .map_or((Kind::Action, 0, None), |held| {
                 (held.kind, held.spent, held.budget)
             });
         self.begin(run, kind, base, budget);
-        let state = self::state(ctx);
-        state.now = now;
+        ctx.state().now = now;
         let (settle, value) = match answer {
-            Ok(bytes) => match state.builder.build(ctx, bytes, state.placeholder) {
-                Ok(value) => (resolve, value),
-                Err(_) => (
-                    reject,
-                    error(ctx, "the effect answered bytes that are not a value"),
-                ),
-            },
+            Ok(bytes) => {
+                let placeholder = scripted(ctx, |script| &script.placeholder);
+                match ctx.state().builder.build(ctx, bytes, &placeholder) {
+                    Ok(value) => (resolve, value),
+                    Err(_) => (
+                        reject,
+                        made(
+                            ctx,
+                            ctx.error("the effect answered bytes that are not a value"),
+                        ),
+                    ),
+                }
+            }
             Err(rejected) => (reject, refused(ctx, &rejected)),
         };
-        let _bound = Bound::new(ctx, port);
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            let result = sys::JS_Call(ctx, settle, JSValue::UNDEFINED, 1, &raw const value);
-            sys::JS_FreeValue(ctx, result);
-            sys::JS_FreeValue(ctx, value);
-            sys::JS_FreeValue(ctx, resolve);
-            sys::JS_FreeValue(ctx, reject);
-        }
-        let drained = self.drain();
-        let ended = self::state(ctx).ended();
-        let spent = self::state(ctx).segment.spent();
-        if ended {
-            if let Some(held) = self::state(ctx).pending.remove(&run.0) {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                unsafe { sys::JS_FreeValue(ctx, held.promise) };
+        ctx.lend(port, move || {
+            drop(settle.call(&ctx.undefined(), [&value]));
+            drop((settle, value));
+            let drained = self.drain();
+            let state = ctx.state();
+            let ended = state.ended();
+            let spent = state.segment.spent();
+            if let Some(record) = state.runs.get_mut(&run) {
+                if ended {
+                    record.pending = None;
+                } else if let Some(held) = &mut record.pending {
+                    held.spent = spent;
+                }
             }
-            self.exceeded(run);
-        } else if let Some(held) = self::state(ctx).pending.get_mut(&run.0) {
-            held.spent = spent;
-        }
-        self.settle_pending(run.0);
-        drained
+            if ended {
+                self.exceeded(run);
+            }
+            self.settle_pending(run);
+            ctx.state().prune(run);
+            drained
+        })
     }
 
     /// docs/spec/storage/arenas.md, Regions
@@ -809,468 +847,290 @@ impl Engine {
 
     /// docs/spec/storage/arenas.md, Regions
     #[must_use]
-    pub fn held(&self) -> value::region::Held {
+    pub fn held(&self) -> ::value::region::Held {
         self.heap.region.held()
     }
 
     /// docs/spec/runtime/engine.yaml, Registered
     #[cfg(feature = "compile")]
     pub(crate) fn functions(&mut self) -> Result<Vec<u8>, ScriptError> {
-        let ctx = self.ctx();
+        let ctx = self.ctx;
         self.begin(RunId(0), Kind::Query, 0, Some(budget::CALLS));
-        let describe = state(ctx).describe;
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let answer = unsafe { sys::JS_Call(ctx, describe, JSValue::UNDEFINED, 0, ptr::null()) };
-        if answer.is_exception() {
+        let describe = scripted(ctx, |script| &script.describe);
+        let Ok(answer) = describe.call(&ctx.undefined(), []) else {
             return Err(ScriptError::load(self.exception()));
-        }
+        };
         let mut out = Vec::new();
-        let written = texted(ctx, answer, &mut out);
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, answer) };
+        let written = texted(&answer, &mut out);
         written
             .map(|()| out)
             .map_err(|_| ScriptError::engine("the manifest is no Convex JSON"))
     }
 
     /// docs/spec/runtime/engine.yaml, Warm
-    fn name(&mut self, function: &str) -> Result<JSValue, ScriptError> {
-        let ctx = self.ctx();
-        let state = state(ctx);
-        let name = if let Some(name) = state.names.get(function) {
-            *name
-        } else {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            let name =
-                unsafe { sys::JS_NewStringLen(ctx, function.as_ptr().cast(), function.len()) };
-            if name.is_exception() {
-                return Err(ScriptError::engine("no memory for a function's name"));
-            }
-            state.names.insert(function.into(), name);
-            name
-        };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        Ok(unsafe { sys::JS_DupValue(ctx, name) })
+    fn name(&mut self, function: &str) -> Result<Held<'static>, ScriptError> {
+        let ctx = self.ctx;
+        if let Some(name) = ctx.state().names.get(function) {
+            return Ok(name.dup());
+        }
+        let name = ctx
+            .string(function)
+            .map_err(|Thrown| ScriptError::engine("no memory for a function's name"))?;
+        ctx.state().names.insert(function.into(), name.dup());
+        Ok(name)
     }
 
     /// docs/spec/runtime/engine.yaml, Polled, Settled
     fn drain(&mut self) -> Result<(), ScriptError> {
-        let ctx = self.ctx();
-        let mut job = ptr::null_mut();
+        let ctx = self.ctx;
         loop {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            match unsafe { sys::JS_ExecutePendingJob(self.rt(), &raw mut job) } {
-                0 => {
-                    self.checkpoint();
-                    if state(ctx).deferred.is_empty() {
+            match self.vm.run_job() {
+                Job::Idle => {
+                    let state = ctx.state();
+                    state.checkpoint();
+                    if state.deferred.is_empty() {
                         return Ok(());
                     }
                     self.settle_deferred();
                 }
-                1 => {}
-                _ if state(ctx).ended() => {
-                    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                    unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
-                }
-                _ => return Err(ScriptError::engine(&self.exception())),
+                Job::Ran => {}
+                Job::Threw if ctx.state().ended() => ctx.swallow(),
+                Job::Threw => return Err(ScriptError::engine(&self.exception())),
             }
         }
     }
 
     /// docs/spec/runtime/engine.yaml, Batched
     fn settle_deferred(&mut self) {
-        let ctx = self.ctx();
-        let mut batch = std::mem::take(&mut state(ctx).deferred);
-        for &Deferred {
-            settle,
-            other,
-            value,
-        } in &batch
-        {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                let result = sys::JS_Call(ctx, settle, JSValue::UNDEFINED, 1, &raw const value);
-                if result.is_exception() {
-                    sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
-                }
-                sys::JS_FreeValue(ctx, result);
-                sys::JS_FreeValue(ctx, value);
-                sys::JS_FreeValue(ctx, settle);
-                sys::JS_FreeValue(ctx, other);
+        let ctx = self.ctx;
+        let mut batch = std::mem::take(&mut ctx.state().deferred);
+        for Deferred { settle, value } in &batch {
+            if settle.call(&ctx.undefined(), [value]).is_err() {
+                ctx.swallow();
             }
         }
         batch.clear();
-        let held = &mut state(ctx).deferred;
-        if held.is_empty() {
-            *held = batch;
+        let deferred = &mut ctx.state().deferred;
+        if deferred.is_empty() {
+            *deferred = batch;
         }
     }
 
     /// docs/spec/runtime/engine.yaml, Settled
-    fn conclude(&mut self, run: RunId, kind: Kind, result: JSValue) {
-        let ctx = self.ctx();
-        if state(ctx).ended() {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                if result.is_exception() {
-                    sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
-                }
-                sys::JS_FreeValue(ctx, result);
+    fn conclude(&mut self, run: RunId, kind: Kind, result: Result<Held<'static>, Thrown>) {
+        let ctx = self.ctx;
+        if ctx.state().ended() {
+            if result.is_err() {
+                ctx.swallow();
             }
+            drop(result);
             self.exceeded(run);
             return;
         }
-        if result.is_exception() {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            let thrown = unsafe { sys::JS_GetException(ctx) };
-            self.forget_rejections(run);
-            self.threw(run, thrown);
+        let Ok(result) = result else {
+            let thrown = ctx.exception();
+            drop(ctx.state().take_rejection(run));
+            self.threw(run, &thrown);
             return;
-        }
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let pending = unsafe {
-            sys::JS_IsPromise(result)
-                && sys::JS_PromiseState(ctx, result) == sys::JS_PROMISE_PENDING
         };
-        if pending {
-            let held = state(ctx);
-            let spent = held.segment.spent();
-            let budget = held.segment.budget;
-            held.pending.insert(
-                run.0,
-                Held {
-                    kind,
-                    promise: result,
-                    spent,
-                    budget,
-                },
-            );
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { report(ctx, run.0, result) };
+        if result.is_promise() && result.promise_state() == PromiseState::Unsettled {
+            let state = ctx.state();
+            let spent = state.segment.spent();
+            let budget = state.segment.budget;
+            report(ctx, run, &result);
+            ctx.state().runs.entry(run).or_default().pending = Some(Unsettled {
+                kind,
+                promise: result,
+                spent,
+                budget,
+            });
             return;
         }
         self.settle(run, result);
     }
 
     /// docs/spec/runtime/engine.yaml, Settled
-    fn settle(&mut self, run: RunId, result: JSValue) {
-        let ctx = self.ctx();
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let (fulfilled, value) = unsafe {
-            if sys::JS_IsPromise(result) {
-                let fulfilled = sys::JS_PromiseState(ctx, result) == sys::JS_PROMISE_FULFILLED;
-                let value = sys::JS_PromiseResult(ctx, result);
-                self.handled(result);
-                sys::JS_FreeValue(ctx, result);
-                (fulfilled, value)
-            } else {
-                (true, result)
-            }
+    fn settle(&mut self, run: RunId, result: Held<'static>) {
+        let ctx = self.ctx;
+        let (fulfilled, value) = if result.is_promise() {
+            let fulfilled = result.promise_state() == PromiseState::Fulfilled;
+            let value = result.promise_result();
+            ctx.state().handled(&result);
+            drop(result);
+            (fulfilled, value)
+        } else {
+            (true, result)
         };
         if !fulfilled {
-            self.forget_rejections(run);
-            self.threw(run, value);
+            drop(ctx.state().take_rejection(run));
+            self.threw(run, &value);
             return;
         }
         self.returned(run, value);
     }
 
     /// docs/spec/runtime/engine.yaml, Settled
-    fn settle_pending(&mut self, again: u64) {
-        let ctx = self.ctx();
-        let engine = state(ctx);
-        engine.ready.insert(again);
-        let candidates = std::mem::take(&mut engine.ready);
-        let ready: Vec<u64> = candidates
+    fn settle_pending(&mut self, again: RunId) {
+        let ctx = self.ctx;
+        let state = ctx.state();
+        state.ready.insert(again);
+        let ready: Vec<RunId> = std::mem::take(&mut state.ready)
             .into_iter()
             .filter(|run| {
-                engine.pending.get(run).is_some_and(|held| {
-                    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                    let pending = unsafe { sys::JS_PromiseState(ctx, held.promise) }
-                        == sys::JS_PROMISE_PENDING;
-                    !pending || !engine.outstanding.contains_key(run)
+                state.runs.get(run).is_some_and(|record| {
+                    record.pending.as_ref().is_some_and(|held| {
+                        held.promise.promise_state() != PromiseState::Unsettled
+                            || record.awaited.is_empty()
+                    })
                 })
             })
             .collect();
         for run in ready {
-            let Some(Held { promise, .. }) = state(ctx).pending.remove(&run) else {
+            let Some(Unsettled { promise, .. }) = ctx
+                .state()
+                .runs
+                .get_mut(&run)
+                .and_then(|record| record.pending.take())
+            else {
                 continue;
             };
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            let pending = unsafe { sys::JS_PromiseState(ctx, promise) } == sys::JS_PROMISE_PENDING;
-            if pending {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                unsafe { sys::JS_FreeValue(ctx, promise) };
-                self.forget_rejections(RunId(run));
-                self.failed(RunId(run), NEVER);
+            if promise.promise_state() == PromiseState::Unsettled {
+                drop(promise);
+                drop(ctx.state().take_rejection(run));
+                self.finish(run, unstacked(None, "Error", NEVER));
             } else {
-                self.settle(RunId(run), promise);
+                self.settle(run, promise);
             }
+            ctx.state().prune(run);
         }
     }
 
-    fn port(&mut self) -> Option<&mut dyn Port> {
-        state(self.ctx()).port.map(|port| {
-            // SAFETY: docs/spec/runtime/engine.yaml, Entered
-            unsafe { &mut *port.as_ptr() }
-        })
+    /// docs/spec/errors/codes.yaml, Forged; docs/spec/runtime/shim.yaml, Timed
+    fn finish(&mut self, run: RunId, outcome: Outcome<'_>) {
+        let state = self.ctx.state();
+        state.forget(run);
+        if let Some(port) = state.port.port() {
+            port.finish(run, outcome);
+        }
     }
 
     /// docs/spec/runtime/engine.yaml, Ended
     fn exceeded(&mut self, run: RunId) {
-        let segment = &mut state(self.ctx()).segment;
-        let ended = match segment.ended {
+        let state = self.ctx.state();
+        let ended = match state.segment.ended {
             Some(Failed::Exceeded(message)) => Some(Failed::Exceeded(message)),
             None => None,
-            Some(Failed::Ended(_) | Failed::Rejected(_)) => segment.ended.take(),
+            Some(Failed::Ended(_) | Failed::Rejected(_)) => state.segment.ended.take(),
         };
-        self.forget_rejections(run);
+        drop(state.take_rejection(run));
         match ended {
-            Some(Failed::Rejected(reason)) => self.threw(run, reason),
+            Some(Failed::Rejected(reason)) => self.threw(run, &reason),
             Some(Failed::Ended(Abort { code, message })) => {
-                self.forget(run);
-                if let Some(port) = self.port() {
-                    port.finish(
-                        run,
-                        Outcome::Threw(Thrown {
-                            code,
-                            refusal: None,
-                            name: if code.is_some() {
-                                "ConvexEmbeddedError"
-                            } else {
-                                ""
-                            },
-                            message: &message,
-                            stack: "",
-                            data: None,
-                        }),
-                    );
-                }
+                let name = if code.is_some() {
+                    "ConvexEmbeddedError"
+                } else {
+                    ""
+                };
+                self.finish(run, unstacked(code, name, &message));
             }
-            Some(Failed::Exceeded(message)) => {
-                self.forget(run);
-                if let Some(port) = self.port() {
-                    port.finish(run, Outcome::Exceeded(message));
-                }
-            }
-            None => {
-                self.forget(run);
-                if let Some(port) = self.port() {
-                    port.finish(run, Outcome::Exceeded(budget::MESSAGE));
-                }
-            }
+            Some(Failed::Exceeded(message)) => self.finish(run, Outcome::Exceeded(message)),
+            None => self.finish(run, Outcome::Exceeded(budget::MESSAGE)),
         }
-        // SAFETY: docs/spec/runtime/engine.yaml, Memory
-        unsafe { sys::JS_RunGC(self.rt()) };
-    }
-
-    fn failed(&mut self, run: RunId, message: &str) {
-        self.forget(run);
-        if let Some(port) = self.port() {
-            port.finish(
-                run,
-                Outcome::Threw(Thrown {
-                    code: None,
-                    refusal: None,
-                    name: "Error",
-                    message,
-                    stack: "",
-                    data: None,
-                }),
-            );
-        }
+        // docs/spec/runtime/engine.yaml, Memory
+        self.vm.run_gc();
     }
 
     /// docs/spec/runtime/engine.yaml, Returned
-    fn returned(&mut self, run: RunId, value: JSValue) {
-        let ctx = self.ctx();
-        let mut out = std::mem::take(&mut state(ctx).out);
-        let written = texted(ctx, value, &mut out);
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, value) };
-        self.forget(run);
-        if let Some(port) = self.port() {
+    fn returned(&mut self, run: RunId, value: Held<'static>) {
+        let ctx = self.ctx;
+        let mut out = std::mem::take(&mut ctx.state().out);
+        let written = texted(&value, &mut out);
+        drop(value);
+        self.finish(
+            run,
             match written {
-                Ok(()) => port.finish(run, Outcome::Returned(&out)),
-                Err(Unspelled::Deep) => port.finish(run, Outcome::Nested),
-                Err(unspelled @ Unspelled::Unread) => port.finish(
-                    run,
-                    Outcome::Threw(Thrown {
-                        code: None,
-                        refusal: None,
-                        name: "Error",
-                        message: unspelled.message(),
-                        stack: "",
-                        data: None,
-                    }),
-                ),
-            }
-        }
-        state(ctx).out = out;
+                Ok(()) => Outcome::Returned(&out),
+                Err(Unspelled::Deep) => Outcome::Nested,
+                Err(unspelled @ Unspelled::Unread) => unstacked(None, "Error", unspelled.message()),
+            },
+        );
+        ctx.state().out = out;
     }
 
-    fn threw(&mut self, run: RunId, thrown: JSValue) {
-        let ctx = self.ctx();
+    fn threw(&mut self, run: RunId, thrown: &Held<'static>) {
+        let ctx = self.ctx;
         // docs/spec/errors/codes.yaml, Forged
-        let built = state(ctx).coded.iter().any(|coded| {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            coded.run == run && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, thrown) }
+        let built = ctx.state().runs.get(&run).is_some_and(|record| {
+            record
+                .coded
+                .iter()
+                .any(|coded| coded.error.strict_equals(thrown))
         });
-        let extracted = {
-            let state = state(ctx);
-            state.spelling.extracted(ctx, thrown, state.decoded, built)
+        let decoded = scripted(ctx, |script| &script.decoded);
+        let spelling = ctx.state().spelling.take();
+        let extracted = spelling
+            .as_ref()
+            .and_then(|spelling| spelling.extracted(ctx, thrown, &decoded, built));
+        let described = match (&spelling, &extracted) {
+            (Some(spelling), None) => Some(spelling.described(ctx, thrown)),
+            _ => None,
         };
-        let described = extracted
-            .is_none()
-            .then(|| state(ctx).spelling.described(ctx, thrown));
+        ctx.state().spelling = spelling;
         let held = match &extracted {
-            Some(read) if !read.data.is_undefined() => {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                unsafe { sys::JS_DupValue(ctx, read.data) }
-            }
-            _ => JSValue::UNDEFINED,
+            Some(read) if !read.data.is_undefined() => read.data.dup(),
+            _ => ctx.undefined(),
         };
         // docs/spec/errors/codes.yaml, Typed
-        let code = property(ctx, held, c"code");
-        let current = code.is_string().then(|| Text::of(ctx, code));
+        let code = held.property(c"code");
+        let current = code.is_string().then(|| code.text()).flatten();
         // docs/spec/errors/codes.yaml, Rethrown
-        let carrier = extracted
-            .as_ref()
-            .map_or(JSValue::UNDEFINED, |read| read.message);
+        let carrier = extracted.as_ref().map(|read| &read.message);
         // docs/spec/errors/codes.yaml, Forged
-        let coded = state(ctx)
-            .coded
-            .iter()
-            .position(|coded| {
-                let same = |current: &Text| current.str() == &*coded.code;
-                coded.run == run
-                    && (coded.carried_by(carrier) && current.as_ref().is_none_or(same)
-                        || current.as_ref().is_some_and(same)
-                            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                            && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, thrown) })
-            })
-            .map(|at| state(ctx).coded.swap_remove(at));
+        let coded = ctx.state().runs.get_mut(&run).and_then(|record| {
+            let at = record.coded.iter().position(|coded| {
+                let same = |current: &Text<'_>| current.str() == &*coded.code;
+                carrier.is_some_and(|carrier| coded.carried_by(carrier))
+                    && current.as_ref().is_none_or(same)
+                    || current.as_ref().is_some_and(same) && coded.error.strict_equals(thrown)
+            })?;
+            Some(record.coded.swap_remove(at))
+        });
         let forged = coded.is_none()
             && current
                 .as_ref()
                 .is_some_and(|current| current.str().starts_with("EMBEDDED_"));
         let kept = if coded.is_some() {
-            property(ctx, held, c"data")
+            held.property(c"data")
         } else if forged {
-            JSValue::UNDEFINED
+            ctx.undefined()
         } else {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_DupValue(ctx, held) }
+            held.dup()
         };
         let data = if kept.is_undefined() {
             None
         } else {
-            spelled(ctx, kept)
+            spelled(ctx, &kept)
         };
-        self.forget(run);
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            sys::JS_FreeValue(ctx, kept);
-            sys::JS_FreeValue(ctx, code);
-            sys::JS_FreeValue(ctx, held);
-            sys::JS_FreeValue(ctx, thrown);
-            if let Some(read) = &extracted {
-                read.free(ctx);
-            }
-            if let Some(coded) = &coded {
-                coded.free(ctx);
-            }
-        }
-        if let Some(port) = self.port() {
-            port.finish(
-                run,
-                Outcome::Threw(Thrown {
-                    code: coded.as_ref().map(|coded| &*coded.code),
-                    refusal: coded.as_ref().and_then(|coded| coded.refusal.as_deref()),
-                    name: match &coded {
-                        Some(coded) => &coded.name,
-                        None if forged => "Error",
-                        None => extracted.as_ref().map_or_default(|read| read.name.as_str()),
-                    },
-                    message: described
-                        .as_deref()
-                        .or_else(|| extracted.as_ref().map(|read| read.text.as_str()))
-                        .unwrap_or_default(),
-                    stack: extracted
-                        .as_ref()
-                        .map_or_default(|read| read.stack.as_str()),
-                    data: data.as_deref(),
-                }),
-            );
-        }
-    }
-
-    /// docs/spec/mutations/nested.yaml, Serial
-    fn checkpoint(&mut self) {
-        let ctx = self.ctx();
-        let held = state(ctx);
-        let run = held.segment.run;
-        // docs/spec/runtime/engine.yaml, Memory
-        if run == RunId(0) || held.segment.importing || held.ended() {
-            return;
-        }
-        if !held
-            .rejected
-            .iter()
-            .any(|held| held.run == run && !held.importing)
-        {
-            return;
-        }
-        if let Some(reason) = self.take_rejection(run) {
-            state(ctx).segment.end(Failed::Rejected(reason));
-        }
-    }
-
-    /// docs/spec/runtime/engine.yaml, Unhandled
-    fn handled(&mut self, promise: JSValue) {
-        let ctx = self.ctx();
-        state(ctx).handled(ctx, promise);
-    }
-
-    /// docs/spec/errors/codes.yaml, Forged; docs/spec/runtime/shim.yaml, Timed
-    fn forget(&mut self, run: RunId) {
-        let ctx = self.ctx();
-        for coded in state(ctx).coded.extract_if(.., |coded| coded.run == run) {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { coded.free(ctx) };
-        }
-        for (_, task) in state(ctx).timers.remove(&run).into_iter().flatten() {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, task) };
-        }
-    }
-
-    /// docs/spec/runtime/engine.yaml, Unhandled
-    fn take_rejection(&mut self, run: RunId) -> Option<JSValue> {
-        let ctx = self.ctx();
-        let mut first = None;
-        for Unhandled {
-            promise, reason, ..
-        } in state(ctx).rejected.extract_if(.., |held| held.run == run)
-        {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                sys::JS_FreeValue(ctx, promise);
-                if first.is_none() {
-                    first = Some(reason);
-                } else {
-                    sys::JS_FreeValue(ctx, reason);
-                }
-            }
-        }
-        first
-    }
-
-    fn forget_rejections(&mut self, run: RunId) {
-        if let Some(reason) = self.take_rejection(run) {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(self.ctx(), reason) };
-        }
+        self.finish(
+            run,
+            Outcome::Threw(port::Thrown {
+                code: coded.as_ref().map(|coded| &*coded.code),
+                refusal: coded.as_ref().and_then(|coded| coded.refusal.as_deref()),
+                name: match &coded {
+                    Some(coded) => &coded.name,
+                    None if forged => "Error",
+                    None => extracted.as_ref().map_or_default(|read| read.name.as_str()),
+                },
+                message: described
+                    .as_deref()
+                    .or_else(|| extracted.as_ref().map(|read| read.text.as_str()))
+                    .unwrap_or_default(),
+                stack: extracted
+                    .as_ref()
+                    .map_or_default(|read| read.stack.as_str()),
+                data: data.as_deref(),
+            }),
+        );
     }
 
     /// docs/spec/runtime/engine.yaml, Failures
@@ -1278,214 +1138,62 @@ impl Engine {
     #[optimize(size)]
     #[inline(never)]
     fn exception(&self) -> String {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let thrown = unsafe { sys::JS_GetException(self.ctx()) };
-        self.describe(thrown)
-    }
-
-    /// docs/spec/runtime/engine.yaml, Failures
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    fn describe(&self, thrown: JSValue) -> String {
-        let ctx = self.ctx();
-        let message = Text::of(ctx, thrown);
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let stack = unsafe {
-            let stack = if thrown.is_object() {
-                sys::JS_GetPropertyStr(ctx, thrown, c"stack".as_ptr())
-            } else {
-                JSValue::UNDEFINED
-            };
-            let stack = if stack.is_exception() {
-                sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
-                JSValue::UNDEFINED
-            } else {
-                stack
-            };
-            let text = Text::of(ctx, stack);
-            sys::JS_FreeValue(ctx, stack);
-            sys::JS_FreeValue(ctx, thrown);
-            text
-        };
-        let mut out = message.str().to_owned();
-        if !stack.str().is_empty() {
-            out.push('\n');
-            out.push_str(stack.str());
-        }
-        out
+        describe(&self.ctx.exception())
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        let ctx = self.ctx();
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            let state = state(ctx);
-            for value in [
-                state.placeholder,
-                state.date,
-                state.entry,
-                state.decoded,
-                state.spelled,
-                state.refused,
-            ] {
-                sys::JS_FreeValue(ctx, value);
-            }
-            state.spelling.free(ctx);
-            #[cfg(feature = "compile")]
-            sys::JS_FreeValue(ctx, state.describe);
-            for (_, name) in state.names.drain() {
-                sys::JS_FreeValue(ctx, name);
-            }
-            for (
-                _,
-                Awaited {
-                    settle: [resolve, reject],
-                    ..
-                },
-            ) in state.effects.drain()
-            {
-                sys::JS_FreeValue(ctx, resolve);
-                sys::JS_FreeValue(ctx, reject);
-            }
-            for held in std::mem::take(&mut state.pending).into_values() {
-                sys::JS_FreeValue(ctx, held.promise);
-            }
-            for deferred in state.deferred.drain(..) {
-                sys::JS_FreeValue(ctx, deferred.settle);
-                sys::JS_FreeValue(ctx, deferred.other);
-                sys::JS_FreeValue(ctx, deferred.value);
-            }
-            for held in state.rejected.drain(..) {
-                sys::JS_FreeValue(ctx, held.promise);
-                sys::JS_FreeValue(ctx, held.reason);
-            }
-            for coded in state.coded.drain(..) {
-                coded.free(ctx);
-            }
-            for (_, task) in state.timers.drain().flat_map(|(_, timers)| timers) {
-                sys::JS_FreeValue(ctx, task);
-            }
-            for (_, failed) in state.failed.drain() {
-                if let Failed::Rejected(reason) = failed {
-                    sys::JS_FreeValue(ctx, reason);
-                }
-            }
-            Disclosure::close(ctx);
-            state.natives.shim.close(ctx);
-            sys::JS_FreeContext(ctx);
-            sys::JS_FreeRuntime(self.rt());
-            drop(Box::from_raw(self.state.as_ptr()));
-            drop(Box::from_raw(self.pack.as_ptr()));
-        }
+        // docs/spec/runtime/engine.yaml, Freed
+        self.state.as_mut().close();
     }
 }
 
-/// docs/spec/runtime/engine.yaml, Entered
-struct Bound {
-    ctx: *mut JSContext,
+/// docs/spec/runtime/engine.yaml, Failures
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn describe(thrown: &Held<'_>) -> String {
+    let message = (!thrown.is_undefined()).then(|| thrown.text()).flatten();
+    let stack = thrown.property(c"stack");
+    let stack = (!stack.is_undefined()).then(|| stack.text()).flatten();
+    let mut out = message.map_or_else(String::new, |text| text.str().to_owned());
+    if let Some(stack) = stack
+        && !stack.str().is_empty()
+    {
+        out.push('\n');
+        out.push_str(stack.str());
+    }
+    out
 }
 
-impl Bound {
-    fn new(ctx: *mut JSContext, port: &mut dyn Port) -> Self {
-        let port = NonNull::from(port);
-        // SAFETY: docs/spec/runtime/engine.yaml, Entered
-        let port: NonNull<dyn Port> = unsafe { std::mem::transmute(port) };
-        state(ctx).port = Some(port);
-        Self { ctx }
+const fn unstacked<'a>(code: Option<&'a str>, name: &'a str, message: &'a str) -> Outcome<'a> {
+    Outcome::Threw(port::Thrown {
+        code,
+        refusal: None,
+        name,
+        message,
+        stack: "",
+        data: None,
+    })
+}
+
+fn scripted(ctx: &Context, pick: fn(&Script) -> &Held<'static>) -> Held<'_> {
+    match &ctx.state().script {
+        Some(script) => pick(script).dup(),
+        None => ctx.undefined(),
     }
 }
 
-impl Drop for Bound {
-    fn drop(&mut self) {
-        state(self.ctx).port = None;
-    }
+fn made<'c>(ctx: &'c Context, value: Result<Held<'c>, Thrown>) -> Held<'c> {
+    value.unwrap_or_else(|Thrown| ctx.exception())
 }
 
-static HOOKS: JSMallocFunctions = JSMallocFunctions {
-    calloc: Some(region::calloc),
-    malloc: Some(region::malloc),
-    free: Some(region::free),
-    realloc: Some(region::realloc),
-    usable: Some(region::usable),
-};
-
-/// docs/spec/storage/arenas.md, Regions
-fn runtime(heap: &region::Heap) -> *mut JSRuntime {
-    // SAFETY: docs/spec/storage/arenas.md, Regions
-    unsafe { sys::JS_NewRuntime2(&raw const HOOKS, ptr::from_ref(heap).cast_mut().cast()) }
-}
-
-/// docs/spec/runtime/engine.yaml, Intrinsics
-unsafe fn context(rt: *mut JSRuntime) -> *mut JSContext {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        let ctx = sys::JS_NewContextRaw(rt);
-        if ctx.is_null() {
-            return ctx;
-        }
-        let failed = sys::JS_AddIntrinsicBaseObjects(ctx) != 0
-            || sys::JS_AddIntrinsicDate(ctx) != 0
-            || sys::JS_AddIntrinsicRegExp(ctx) != 0
-            || sys::JS_AddIntrinsicJSON(ctx) != 0
-            || sys::JS_AddIntrinsicProxy(ctx) != 0
-            || sys::JS_AddIntrinsicMapSet(ctx) != 0
-            || sys::JS_AddIntrinsicTypedArrays(ctx) != 0
-            || sys::JS_AddIntrinsicPromise(ctx) != 0
-            || sys::JS_AddIntrinsicDOMException(ctx) != 0
-            || sys::JS_AddIntrinsicAToB(ctx) != 0;
-        if failed {
-            sys::JS_FreeContext(ctx);
-            return ptr::null_mut();
-        }
-        ctx
-    }
-}
-
-unsafe fn define(ctx: *mut JSContext, object: JSValue, name: &CStr, value: JSValue) {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        sys::JS_DefinePropertyValueStr(
-            ctx,
-            object,
-            name.as_ptr(),
-            value,
-            sys::JS_PROP_CONFIGURABLE_WRITABLE,
-        );
-    }
-}
-
-unsafe fn enumerable(ctx: *mut JSContext, object: JSValue, name: &CStr, value: JSValue) {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        sys::JS_DefinePropertyValueStr(
-            ctx,
-            object,
-            name.as_ptr(),
-            value,
-            sys::JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE,
-        );
-    }
-}
-
-unsafe fn function(
-    ctx: *mut JSContext,
-    function: sys::JSCFunction,
-    name: &CStr,
-    length: c_int,
-) -> JSValue {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        sys::JS_NewCFunction2(
-            ctx,
-            function,
-            name.as_ptr(),
-            length,
-            sys::JS_CFUNC_GENERIC,
-            0,
-        )
+/// docs/spec/runtime/engine.yaml, Port
+fn raise(ctx: &Context, message: &str) -> Thrown {
+    match ctx.error(message) {
+        Ok(error) => ctx.throw(error),
+        Err(thrown) => thrown,
     }
 }
 
@@ -1508,25 +1216,14 @@ impl Unspelled {
 }
 
 /// docs/spec/runtime/engine.yaml, Encoded
-pub(crate) fn texted(
-    ctx: *mut JSContext,
-    text: JSValue,
-    out: &mut Vec<u8>,
-) -> Result<(), Unspelled> {
+pub(crate) fn texted(text: &Held<'_>, out: &mut Vec<u8>) -> Result<(), Unspelled> {
     if !text.is_string() {
         return Err(Unspelled::Unread);
     }
-    let mut len = 0;
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    let ptr = unsafe { sys::JS_ToCStringLen2(ctx, &raw mut len, text, false) };
-    if ptr.is_null() {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
+    let Some(text) = text.text() else {
         return Err(Unspelled::Unread);
-    }
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
-    let read = std::str::from_utf8(bytes)
+    };
+    let read = std::str::from_utf8(text.bytes())
         .map_err(|_| Unspelled::Unread)
         .and_then(|text| {
             storage::json::encode_into(text, out).map_err(|error| match error {
@@ -1538,252 +1235,91 @@ pub(crate) fn texted(
                 _ => Unspelled::Unread,
             })
         });
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe { sys::JS_FreeCString(ctx, ptr) };
     #[cfg(feature = "tally")]
     crate::tally::encoded(out.len());
     read
 }
 
 /// docs/spec/runtime/shim.yaml, Spelled
-fn spelled(ctx: *mut JSContext, value: JSValue) -> Option<Vec<u8>> {
-    let spell = state(ctx).spelled;
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    let text = unsafe { sys::JS_Call(ctx, spell, JSValue::UNDEFINED, 1, &raw const value) };
-    if text.is_exception() {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
+fn spelled(ctx: &Context, value: &Held<'_>) -> Option<Vec<u8>> {
+    let spell = scripted(ctx, |script| &script.spelled);
+    let Ok(text) = spell.call(&ctx.undefined(), [value]) else {
+        ctx.swallow();
         return None;
-    }
+    };
     let mut out = Vec::new();
-    let written = texted(ctx, text, &mut out);
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe { sys::JS_FreeValue(ctx, text) };
+    let written = texted(&text, &mut out);
     written.ok().map(|()| out)
 }
 
-/// docs/spec/runtime/engine.yaml, Returned
-pub(crate) fn property(ctx: *mut JSContext, object: JSValue, name: &CStr) -> JSValue {
-    if !object.is_object() {
-        return JSValue::UNDEFINED;
-    }
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        let value = sys::JS_GetPropertyStr(ctx, object, name.as_ptr());
-        if value.is_exception() {
-            sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
-            JSValue::UNDEFINED
-        } else {
-            value
-        }
-    }
-}
-
 /// docs/spec/runtime/engine.yaml, Port
-fn error(ctx: *mut JSContext, message: &str) -> JSValue {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        let error = sys::JS_NewError(ctx);
-        let text = sys::JS_NewStringLen(ctx, message.as_ptr().cast(), message.len());
-        define(ctx, error, c"message", text);
-        error
-    }
-}
-
-/// docs/spec/runtime/engine.yaml, Port
-pub(crate) fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
-    let string = |text: &str| {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_NewStringLen(ctx, text.as_ptr().cast(), text.len()) }
-    };
+pub(crate) fn refused<'c>(ctx: &'c Context, rejected: &Rejected<'_>) -> Held<'c> {
+    let string = |text: &str| made(ctx, ctx.string(text));
     let kept = rejected.data.and_then(|data| {
-        let state = state(ctx);
-        state.builder.build(ctx, data, state.placeholder).ok()
+        let placeholder = scripted(ctx, |script| &script.placeholder);
+        ctx.state().builder.build(ctx, data, &placeholder).ok()
     });
     let name = rejected.name.unwrap_or("Error");
     // docs/spec/errors/names.yaml, Embedded, Convex
     let value = if let Some(code) = rejected.code.filter(|_| name != "Error") {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            let data = sys::JS_NewObject(ctx);
-            enumerable(ctx, data, c"code", string(code));
-            if let Some(refusal) = rejected.refusal {
-                enumerable(ctx, data, c"refusal", string(refusal));
-            }
-            if let Some(kept) = kept {
-                enumerable(ctx, data, c"data", kept);
-            }
-            let mut given = [string(rejected.message), data];
-            let built = sys::JS_Call(
-                ctx,
-                state(ctx).refused,
-                JSValue::UNDEFINED,
-                2,
-                given.as_mut_ptr(),
-            );
-            for value in given {
-                sys::JS_FreeValue(ctx, value);
-            }
-            if built.is_exception() {
-                return sys::JS_GetException(ctx);
-            }
-            built
+        let data = made(ctx, ctx.object());
+        data.set(c"code", string(code));
+        if let Some(refusal) = rejected.refusal {
+            data.set(c"refusal", string(refusal));
         }
+        if let Some(kept) = kept {
+            data.set(c"data", kept);
+        }
+        let message = string(rejected.message);
+        let refused = scripted(ctx, |script| &script.refused);
+        let Ok(built) = refused.call(&ctx.undefined(), [&message, &data]) else {
+            return ctx.exception();
+        };
+        built
     } else {
-        let value = error(ctx, rejected.message);
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            define(ctx, value, c"name", string(name));
-            if let Some(kept) = kept {
-                define(ctx, value, c"data", kept);
-            }
+        let value = made(ctx, ctx.error(rejected.message));
+        value.define(c"name", string(name));
+        if let Some(kept) = kept {
+            value.define(c"data", kept);
         }
         value
     };
     if let Some(code) = rejected.code {
         // docs/spec/errors/codes.yaml, Rethrown
-        let message = (!rejected.message.is_empty()).then(|| {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_GetPropertyStr(ctx, value, c"message".as_ptr()) }
-        });
-        let state = state(ctx);
-        state.coded.push(Coded {
-            run: state.segment.run,
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            error: unsafe { sys::JS_DupValue(ctx, value) },
-            message,
-            name: name.into(),
-            code: code.into(),
-            refusal: rejected
-                .refusal
-                .filter(|refusal| !refusal.is_empty())
-                .map(Into::into),
-        });
+        let message = (!rejected.message.is_empty()).then(|| value.property(c"message"));
+        let state = ctx.state();
+        state
+            .runs
+            .entry(state.segment.run)
+            .or_default()
+            .coded
+            .push(Coded {
+                error: value.dup().keep(),
+                message: message.map(Held::keep),
+                name: name.into(),
+                code: code.into(),
+                refusal: rejected
+                    .refusal
+                    .filter(|refusal| !refusal.is_empty())
+                    .map(Into::into),
+            });
     }
     value
 }
 
-fn throw(ctx: *mut JSContext, message: &str) -> JSValue {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe { sys::JS_Throw(ctx, error(ctx, message)) }
-}
-
-fn argument(values: *mut JSValue, count: c_int, at: usize) -> JSValue {
-    if usize::try_from(count).is_ok_and(|count| at < count) {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { *values.add(at) }
-    } else {
-        JSValue::UNDEFINED
-    }
-}
-
-/// docs/spec/runtime/engine.yaml, Polled, Memory
-unsafe extern "C" fn interrupt(_rt: *mut JSRuntime, opaque: *mut c_void) -> c_int {
-    // SAFETY: docs/spec/runtime/engine.yaml, Entered
-    let state = unsafe { &mut *opaque.cast::<State>() };
-    state.segment.calls += 1;
-    if state.ended() {
-        return 1;
-    }
-    let segment = &mut state.segment;
-    if segment
-        .budget
-        .is_some_and(|budget| segment.spent() > budget)
-    {
-        segment.end(Failed::Exceeded(budget::MESSAGE));
-        return 1;
-    }
-    0
-}
-
-/// docs/spec/runtime/modules.yaml, Bodies
-unsafe extern "C" fn unreadable(ctx: *mut JSContext, reason: *const c_char) {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    let reason = unsafe { CStr::from_ptr(reason) }.to_string_lossy();
-    let message = format!("a function body the engine cannot read: {reason}");
-    let code = ScriptError::pack(&message).code();
-    state(ctx).segment.end(Failed::Ended(Abort {
-        code: Some(code),
-        message,
-    }));
-}
-
-/// docs/spec/runtime/engine.yaml, Unhandled
-unsafe extern "C" fn track(
-    ctx: *mut JSContext,
-    promise: JSValue,
-    reason: JSValue,
-    handled: bool,
-    opaque: *mut c_void,
-) {
-    // SAFETY: docs/spec/runtime/engine.yaml, Entered
-    let state = unsafe { &mut *opaque.cast::<State>() };
-    if handled {
-        state.handled(ctx, promise);
-        return;
-    }
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        state.rejected.push(Unhandled {
-            run: state.segment.run,
-            importing: state.segment.importing,
-            promise: sys::JS_DupValue(ctx, promise),
-            reason: sys::JS_DupValue(ctx, reason),
-        });
-    }
-}
-
-/// # Safety
-/// docs/spec/runtime/engine.yaml, Settled, Freed
-unsafe fn report(ctx: *mut JSContext, run: u64, promise: JSValue) {
-    let mut data = [
-        JSValue::number(f64::from(
-            u32::try_from(run & 0xffff_ffff).unwrap_or(0).cast_signed(),
-        )),
-        JSValue::number(f64::from(
-            u32::try_from(run >> 32).unwrap_or(0).cast_signed(),
-        )),
-    ];
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        let ready = sys::JS_NewCFunctionData(ctx, settled, 1, 0, 2, data.as_mut_ptr());
-        let derived = sys::JS_PromiseThen(ctx, promise, ready, ready);
-        sys::JS_FreeValue(ctx, derived);
-        sys::JS_FreeValue(ctx, ready);
-    }
-}
-
-/// docs/spec/runtime/engine.yaml, Settled
-unsafe extern "C" fn settled(
-    ctx: *mut JSContext,
-    _this: JSValue,
-    _argc: c_int,
-    _argv: *mut JSValue,
-    _magic: c_int,
-    data: *mut JSValue,
-) -> JSValue {
-    let mut parts = [0_i32; 2];
-    for (at, part) in parts.iter_mut().enumerate() {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_ToInt32(ctx, part, *data.add(at)) };
-    }
-    let run = u64::from(parts[1].cast_unsigned()) << 32 | u64::from(parts[0].cast_unsigned());
-    state(ctx).ready.insert(run);
-    JSValue::UNDEFINED
-}
-
 /// docs/spec/runtime/engine.yaml, Port, Ended
-fn live(ctx: *mut JSContext) -> Option<NonNull<dyn Port>> {
-    let state = state(ctx);
-    state.port.filter(|_| !state.ended())
+fn live<'p>(ctx: &Context) -> Option<&'p mut dyn Port> {
+    let state = ctx.state();
+    state.port.port().filter(|_| !state.ended())
 }
 
-/// docs/spec/runtime/engine.yaml, Batched
-struct Deferred {
-    settle: JSValue,
-    other: JSValue,
-    value: JSValue,
-}
+/// docs/spec/runtime/engine.yaml, Port
+pub(crate) const PORT: &[Entry] = &[
+    entry(c"read", 2, read),
+    entry(c"write", 2, write),
+    entry(c"effect", 2, effect),
+    entry(c"sync", 2, sync),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Verb {
@@ -1793,348 +1329,236 @@ enum Verb {
 }
 
 /// docs/spec/runtime/engine.yaml, Port
-type Ported = (u32, NonNull<dyn Port>, Vec<u8>);
+type Ported<'p> = (u32, &'p mut dyn Port, Vec<u8>);
 
 /// docs/spec/runtime/engine.yaml, Port
-fn ported(ctx: *mut JSContext, count: c_int, values: *mut JSValue) -> Result<Ported, JSValue> {
-    let mut op = 0;
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    if unsafe { sys::JS_ToInt32(ctx, &raw mut op, argument(values, count, 0)) } < 0 {
-        return Err(JSValue::EXCEPTION);
-    }
+fn ported<'p>(call: &Call<'_>) -> Result<Ported<'p>, Fault> {
+    let ctx = call.ctx;
+    let op = call.arg(0).to_int32()?;
     let Some(port) = live(ctx) else {
-        return Err(throw(ctx, "the port is called outside a run"));
+        return Err(raise(ctx, "the port is called outside a run").into());
     };
-    let mut out = std::mem::take(&mut state(ctx).out);
-    if let Err(unspelled) = texted(ctx, argument(values, count, 1), &mut out) {
-        state(ctx).out = out;
-        return Err(throw(ctx, unspelled.message()));
+    let mut out = std::mem::take(&mut ctx.state().out);
+    if let Err(unspelled) = texted(&call.arg(1), &mut out) {
+        ctx.state().out = out;
+        return Err(raise(ctx, unspelled.message()).into());
     }
     Ok((op.cast_unsigned(), port, out))
 }
 
 /// docs/spec/runtime/engine.yaml, Port, Batched
-fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> JSValue {
-    let (op, port, out) = match ported(ctx, count, values) {
-        Ok(ported) => ported,
-        Err(thrown) => return thrown,
-    };
-    // SAFETY: docs/spec/runtime/engine.yaml, Entered
-    let port = unsafe { &mut *port.as_ptr() };
+fn exchange<'c>(call: &mut Call<'c>, verb: Verb) -> Result<Held<'c>, Fault> {
+    let ctx = call.ctx;
+    let (op, port, out) = ported(call)?;
     let answer = match verb {
         Verb::Read | Verb::Sync => port.read(op, &out),
         Verb::Write => port.write(op, &out),
     };
-    let state = state(ctx);
-    let (reject, value) = match answer {
-        Ok(answered) => match built(ctx, state, &answered) {
-            Ok(value) => (false, value),
-            Err(()) => (
+    let (rejected, value) = match answer {
+        Ok(answered) => match built(ctx, &answered) {
+            Some(value) => (false, value),
+            None => (
                 true,
-                error(ctx, "the port answered bytes that are not a value"),
+                made(
+                    ctx,
+                    ctx.error("the port answered bytes that are not a value"),
+                ),
             ),
         },
         Err(rejected) => (true, refused(ctx, &rejected)),
     };
-    state.out = out;
+    ctx.state().out = out;
     if verb == Verb::Sync {
-        if reject {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            return unsafe { sys::JS_Throw(ctx, value) };
-        }
-        return value;
+        return if rejected {
+            Err(ctx.throw(value).into())
+        } else {
+            Ok(value)
+        };
     }
-    let mut funcs = [JSValue::UNDEFINED; 2];
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    let promise = unsafe { sys::JS_NewPromiseCapability(ctx, funcs.as_mut_ptr()) };
-    if promise.is_exception() {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, value) };
-        return promise;
-    }
-    let [resolve, rejecting] = funcs;
-    state.deferred.push(if reject {
-        Deferred {
-            settle: rejecting,
-            other: resolve,
-            value,
-        }
-    } else {
-        Deferred {
-            settle: resolve,
-            other: rejecting,
-            value,
-        }
+    let (promise, [resolve, reject]) = ctx.promise()?;
+    let settle = if rejected { reject } else { resolve };
+    ctx.state().deferred.push(Deferred {
+        settle: settle.keep(),
+        value: value.keep(),
     });
-    promise
+    Ok(promise)
 }
 
 /// docs/spec/runtime/engine.yaml, Port, Built; docs/spec/fields/disclosure.yaml, Accessors
-fn built(ctx: *mut JSContext, state: &mut State, answered: &Answered<'_>) -> Result<JSValue, ()> {
-    let value = state
-        .builder
-        .build(ctx, answered.value, state.placeholder)
-        .map_err(drop)?;
+fn built<'c>(ctx: &'c Context, answered: &Answered<'_>) -> Option<Held<'c>> {
+    let placeholder = scripted(ctx, |script| &script.placeholder);
+    let build = |bytes: &[u8]| ctx.state().builder.build(ctx, bytes, &placeholder).ok();
+    let value = build(answered.value)?;
     if let Some(row) = answered.row {
-        let Ok(row) = state.builder.build(ctx, row, state.placeholder) else {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, value) };
-            return Err(());
-        };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            sys::JS_DefinePropertyValueStr(
-                ctx,
-                value,
-                c"row".as_ptr(),
-                row,
-                sys::JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE,
-            );
-        }
+        value.set(c"row", build(row)?);
     }
     if let Some((handed, under)) = answered.handed
-        && Disclosure::hand(ctx, value, handed, under).is_err()
+        && Disclosure::hand(ctx, &value, handed, under).is_err()
     {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, value) };
-        return Err(());
+        return None;
     }
-    Ok(value)
+    Some(value)
 }
 
 /// docs/spec/fields/disclosure.yaml, Unbuilt
-pub(crate) fn asked(ctx: *mut JSContext, op: u32, args: &[u8]) -> Result<JSValue, ()> {
+pub(crate) fn asked<'c>(ctx: &'c Context, op: u32, args: &[u8]) -> Result<Held<'c>, Thrown> {
     let Some(port) = live(ctx) else {
-        throw(ctx, "the port is called outside a run");
-        return Err(());
+        return Err(raise(ctx, "the port is called outside a run"));
     };
-    // SAFETY: docs/spec/runtime/engine.yaml, Entered
-    let port = unsafe { &mut *port.as_ptr() };
     match port.read(op, args) {
         Ok(answered) => {
-            let state = state(ctx);
-            state
+            let placeholder = scripted(ctx, |script| &script.placeholder);
+            ctx.state()
                 .builder
-                .build(ctx, answered.value, state.placeholder)
-                .map_err(|_| {
-                    throw(ctx, "the port answered bytes that are not a value");
-                })
+                .build(ctx, answered.value, &placeholder)
+                .map_err(|_| raise(ctx, "the port answered bytes that are not a value"))
         }
-        Err(rejected) => {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_Throw(ctx, refused(ctx, &rejected)) };
-            Err(())
-        }
+        Err(rejected) => Err(ctx.throw(refused(ctx, &rejected))),
     }
 }
 
-unsafe extern "C" fn read(
-    ctx: *mut JSContext,
-    _this: JSValue,
-    count: c_int,
-    values: *mut JSValue,
-) -> JSValue {
-    call(ctx, count, values, Verb::Read)
+fn read<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    exchange(call, Verb::Read)
 }
 
-unsafe extern "C" fn write(
-    ctx: *mut JSContext,
-    _this: JSValue,
-    count: c_int,
-    values: *mut JSValue,
-) -> JSValue {
-    call(ctx, count, values, Verb::Write)
+fn write<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    exchange(call, Verb::Write)
 }
 
-unsafe extern "C" fn sync(
-    ctx: *mut JSContext,
-    _this: JSValue,
-    count: c_int,
-    values: *mut JSValue,
-) -> JSValue {
-    call(ctx, count, values, Verb::Sync)
+fn sync<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    exchange(call, Verb::Sync)
 }
 
 /// docs/spec/runtime/engine.yaml, Port
-unsafe extern "C" fn effect(
-    ctx: *mut JSContext,
-    _this: JSValue,
-    count: c_int,
-    values: *mut JSValue,
-) -> JSValue {
-    let (op, port, out) = match ported(ctx, count, values) {
-        Ok(ported) => ported,
-        Err(thrown) => return thrown,
-    };
-    let state = state(ctx);
-    state.out = out;
-    let mut funcs = [JSValue::UNDEFINED; 2];
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    let promise = unsafe { sys::JS_NewPromiseCapability(ctx, funcs.as_mut_ptr()) };
-    if promise.is_exception() {
-        return promise;
-    }
+fn effect<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    let ctx = call.ctx;
+    let (op, port, out) = ported(call)?;
+    ctx.state().out = out;
+    let (promise, settle) = ctx.promise()?;
+    let state = ctx.state();
     let id = Effect(state.next_effect);
     state.next_effect += 1;
-    // SAFETY: docs/spec/runtime/engine.yaml, Entered
-    let port = unsafe { &mut *port.as_ptr() };
     match port.effect(op, &state.out, id) {
         Ok(()) => {
             let run = state.segment.run;
-            state.effects.insert(id.0, Awaited { run, settle: funcs });
-            *state.outstanding.entry(run.0).or_default() += 1;
-            promise
+            state.awaiting.insert(id, run);
+            state
+                .runs
+                .entry(run)
+                .or_default()
+                .awaited
+                .insert(id, settle.map(Held::keep));
+            Ok(promise)
         }
         Err(rejected) => {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                sys::JS_FreeValue(ctx, promise);
-                sys::JS_FreeValue(ctx, funcs[0]);
-                sys::JS_FreeValue(ctx, funcs[1]);
-                sys::JS_Throw(ctx, refused(ctx, &rejected))
-            }
+            drop((promise, settle));
+            Err(ctx.throw(refused(ctx, &rejected)).into())
         }
     }
-}
-
-/// docs/spec/runtime/globals.yaml, Drawn
-unsafe extern "C" fn random(
-    ctx: *mut JSContext,
-    _this: JSValue,
-    _argc: c_int,
-    _argv: *mut JSValue,
-) -> JSValue {
-    let mut unit = 0.0;
-    draw(ctx, &mut |random| unit = random.unit());
-    JSValue::number(unit)
 }
 
 /// docs/spec/mutations/nested.yaml, Random
-pub(crate) fn draw(ctx: *mut JSContext, work: &mut dyn FnMut(&mut Random)) {
-    let held = state(ctx);
-    if held.segment.importing {
-        return work(&mut held.random);
+pub(crate) fn draw(ctx: &Context, work: &mut dyn FnMut(&mut Random)) {
+    if ctx.state().segment.body == Body::Import {
+        return work(&mut ctx.state().random);
     }
-    let generator = native::context::part(ctx, 1);
-    let mut size = 0;
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        let bytes = if sys::JS_IsArrayBuffer(generator) {
-            sys::JS_GetArrayBuffer(ctx, &raw mut size, generator)
-        } else {
-            ptr::null_mut()
-        };
-        sys::JS_FreeValue(ctx, generator);
-        if bytes.is_null() || size != 4 {
-            return work(&mut held.random);
+    let mut kept = false;
+    native::context::part(ctx, 1).with_bytes_mut(&mut |bytes| {
+        if let Ok(bytes) = <&mut [u8; 4]>::try_from(bytes) {
+            let mut random = Random {
+                state: u32::from_le_bytes(*bytes),
+            };
+            work(&mut random);
+            *bytes = random.state.to_le_bytes();
+            kept = true;
         }
-        let kept = std::slice::from_raw_parts_mut(bytes, 4);
-        let mut random = Random {
-            state: u32::from_le_bytes([kept[0], kept[1], kept[2], kept[3]]),
-        };
-        work(&mut random);
-        kept.copy_from_slice(&random.state.to_le_bytes());
+    });
+    if !kept {
+        work(&mut ctx.state().random);
     }
 }
 
-/// docs/spec/runtime/engine.yaml, Clock
-unsafe extern "C" fn wall(
-    ctx: *mut JSContext,
-    _this: JSValue,
-    _argc: c_int,
-    _argv: *mut JSValue,
-) -> JSValue {
-    JSValue::number(state(ctx).wall())
+/// docs/spec/runtime/engine.yaml, Settled
+fn report(ctx: &Context, run: RunId, promise: &Held<'_>) {
+    let half = |bits: u64| ctx.number(f64::from(u32::try_from(bits).unwrap_or(0).cast_signed()));
+    let (low, high) = (half(run.0 & 0xffff_ffff), half(run.0 >> 32));
+    if let Ok(ready) = ctx.closure(1, Data::Settled, [&low, &high]) {
+        drop(promise.then(&ready, &ready));
+    }
+}
+
+/// docs/spec/runtime/engine.yaml, Settled; docs/spec/fields/disclosure.yaml, Accessors
+pub(crate) fn called<'c>(
+    ctx: &'c Context,
+    magic: Data,
+    this: &Held<'c>,
+    args: Args<'c>,
+    data: Args<'c>,
+) -> Result<Held<'c>, Thrown> {
+    match magic {
+        Data::Get => disclosure::access(ctx, false, this, args, data),
+        Data::Set => disclosure::access(ctx, true, this, args, data),
+        Data::Settled => {
+            let half = |at| data.get(at).to_int32().unwrap_or_default().cast_unsigned();
+            let run = u64::from(half(1)) << 32 | u64::from(half(0));
+            ctx.state().ready.insert(RunId(run));
+            Ok(ctx.undefined())
+        }
+    }
 }
 
 /// docs/spec/runtime/engine.yaml, Clock; docs/spec/runtime/globals.yaml, Drawn
-unsafe extern "C" fn date(
-    ctx: *mut JSContext,
-    new_target: JSValue,
-    count: c_int,
-    values: *mut JSValue,
-) -> JSValue {
-    let state = state(ctx);
-    let now = JSValue::number(state.wall());
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        if new_target.is_undefined() {
-            let printed = sys::JS_CallConstructor2(ctx, state.date, state.date, 1, &raw const now);
-            if printed.is_exception() {
-                return printed;
-            }
-            let to_string = sys::JS_GetPropertyStr(ctx, printed, c"toString".as_ptr());
-            let text = sys::JS_Call(ctx, to_string, printed, 0, ptr::null());
-            sys::JS_FreeValue(ctx, to_string);
-            sys::JS_FreeValue(ctx, printed);
-            return text;
-        }
-        if count == 0 {
-            return sys::JS_CallConstructor2(ctx, state.date, new_target, 1, &raw const now);
-        }
-        sys::JS_CallConstructor2(ctx, state.date, new_target, count, values)
+pub(crate) fn date<'c>(
+    ctx: &'c Context,
+    new_target: &Held<'_>,
+    args: Args<'c>,
+) -> Result<Held<'c>, Thrown> {
+    let state = ctx.state();
+    let now = ctx.number(state.wall());
+    let Some(original) = state.date.as_ref().map(Held::dup) else {
+        return Ok(ctx.undefined());
+    };
+    if new_target.is_undefined() {
+        let printed = original.construct_with(&original, [&now])?;
+        let to_string = printed
+            .get(c"toString")
+            .unwrap_or_else(|Thrown| ctx.undefined());
+        return to_string.call(&printed, []);
     }
+    if args.len() == 0 {
+        return original.construct_with(new_target, [&now]);
+    }
+    original.construct(new_target, args.raw())
 }
 
 /// docs/spec/runtime/engine.yaml, Warm; docs/spec/runtime/modules.yaml, Lazy
-unsafe extern "C" fn load(
-    ctx: *mut JSContext,
-    name: *const c_char,
-    _opaque: *mut c_void,
-) -> *mut JSModuleDef {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    let name = unsafe { CStr::from_ptr(name) };
-    let Ok(name) = name.to_str() else {
-        throw(ctx, "an import names a module the pack does not hold");
-        return ptr::null_mut();
+pub(crate) fn load(ctx: &Context, name: &[u8]) -> Option<Module> {
+    let Ok(name) = std::str::from_utf8(name) else {
+        raise(ctx, "an import names a module the pack does not hold");
+        return None;
     };
-    module(ctx, name).map_or(ptr::null_mut(), NonNull::as_ptr)
-}
-
-/// docs/spec/runtime/modules.yaml, Bodies; docs/spec/runtime/engine.yaml, Freed
-pub(crate) fn leased(
-    ctx: *mut JSContext,
-    name: &str,
-    read: impl FnOnce(&mut State) -> Option<::pack::Lease>,
-) -> Option<&'static [u8]> {
-    if !state(ctx).leases.contains_key(name) {
-        let code = read(state(ctx))?;
-        state(ctx).leases.insert(name.into(), code);
-    }
-    let code: &[u8] = state(ctx).leases.get(name)?;
-    // SAFETY: docs/spec/runtime/modules.yaml, Bodies; docs/spec/runtime/engine.yaml, Freed
-    Some(unsafe { std::slice::from_raw_parts(code.as_ptr(), code.len()) })
+    module(ctx, name)
 }
 
 /// docs/spec/runtime/engine.yaml, Warm
-pub(crate) fn module(ctx: *mut JSContext, name: &str) -> Option<NonNull<JSModuleDef>> {
-    let held = state(ctx);
-    if let Some(definition) = held.read.get(name) {
-        return Some(*definition);
+pub(crate) fn module(ctx: &Context, name: &str) -> Option<Module> {
+    if let Some(module) = ctx.state().read.get(name) {
+        return Some(*module);
     }
-    let Some(code) = leased(ctx, name, |held| {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        modules::module(unsafe { &mut **held.pack.as_ptr() }, name)
-    }) else {
-        throw(ctx, "an import names a module the pack does not hold");
+    let Some(code) = ctx
+        .state()
+        .leased(name, |state| modules::module(&mut *state.pack, name))
+    else {
+        raise(ctx, "an import names a module the pack does not hold");
         return None;
     };
-    // SAFETY: docs/spec/runtime/modules.yaml, Bodies; docs/spec/runtime/engine.yaml, Freed
-    let definition = unsafe {
-        let module = sys::JS_ReadObject(ctx, code.as_ptr(), code.len(), sys::JS_READ_OBJ_BYTECODE);
-        if module.is_exception() {
-            return None;
-        }
-        if module.tag() != sys::JS_TAG_MODULE {
-            sys::JS_FreeValue(ctx, module);
-            throw(ctx, "a pack's module that is not a module");
-            return None;
-        }
-        let definition = NonNull::new(module.ptr().cast::<JSModuleDef>());
-        sys::JS_FreeValue(ctx, module);
-        definition?
+    let value = ctx.read_bytecode(code).ok()?;
+    let Some(module) = value.module() else {
+        drop(value);
+        raise(ctx, "a pack's module that is not a module");
+        return None;
     };
     // docs/spec/runtime/engine.yaml, Entered
-    state(ctx).read.insert(name.into(), definition);
-    Some(definition)
+    ctx.state().read.insert(name.into(), module);
+    Some(module)
 }

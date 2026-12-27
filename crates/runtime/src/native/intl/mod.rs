@@ -13,8 +13,8 @@ mod temporal;
 use icu::{Bytes, Error, Strings};
 
 pub(crate) use self::temporal::State as TemporalState;
-use crate::native::{Call, Entry, Fault, Text, entry};
-use crate::sys::{self, JSValue};
+use crate::native::{Call, Entry, Fault, entry};
+use crate::value::{Held, Spare, Stack, Text};
 
 pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"canonical", 1, locale::canonical),
@@ -52,10 +52,10 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"segmenter", 2, segment::segmenter),
     entry(c"segments", 2, segment::segments),
     entry(c"timeSeparator", 1, date::time_separator),
-    entry(c"temporalMake", 2, temporal::make),
-    entry(c"temporalParse", 3, temporal::parse),
+    entry(c"temporalMake", 1, temporal::make),
+    entry(c"temporalParse", 4, temporal::parse),
     entry(c"temporalGet", 2, temporal::get),
-    entry(c"temporalCall", 5, temporal::call),
+    entry(c"temporalCall", 4, temporal::call),
     entry(c"temporalIso", 1, temporal::iso),
 ];
 
@@ -92,41 +92,39 @@ fn fault(error: Error) -> Fault {
 }
 
 /// docs/spec/runtime/engine.yaml, Natives
-fn array(call: &Call<'_>, head: &[JSValue], strings: Strings<'_>) -> JSValue {
-    let mut items = head.to_vec();
-    items.extend(strings.map(|text| call.string(text)));
-    call.array(&items)
+fn array<'c>(
+    call: &Call<'c>,
+    head: Option<Held<'c>>,
+    strings: Strings<'_>,
+) -> Result<Held<'c>, Fault> {
+    let mut items = Stack::new(call.ctx, Spare::default());
+    if let Some(head) = head {
+        items.push(head);
+    }
+    for text in strings {
+        items.push(call.ctx.string(text)?);
+    }
+    Ok(items.array(0)?)
 }
 
 /// docs/spec/runtime/engine.yaml, Natives
-fn first(call: &Call<'_>, answer: &Bytes) -> JSValue {
-    call.string(answer.strings().next().unwrap_or_default())
+fn first<'c>(call: &Call<'c>, answer: &Bytes) -> Result<Held<'c>, Fault> {
+    Ok(call
+        .ctx
+        .string(answer.strings().next().unwrap_or_default())?)
 }
 
 /// docs/spec/runtime/engine.yaml, Natives
-fn string_array(call: &Call<'_>, at: usize) -> Result<Vec<Text>, Fault> {
-    let ctx = call.ctx;
+fn string_array<'c>(call: &Call<'c>, at: usize) -> Result<Vec<Option<Text<'c>>>, Fault> {
     let array = call.arg(at);
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    if !unsafe { sys::JS_IsArray(array) } {
+    if !array.is_array() {
         return Err(Fault::kind("a native takes an array of strings"));
     }
-    let mut len = 0i64;
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    if unsafe { sys::JS_GetLength(ctx, array, &raw mut len) } < 0 {
-        return Err(Fault::Thrown);
-    }
-    let count = u32::try_from(len).map_err(|_| Fault::range("too many strings"))?;
+    let count = u32::try_from(array.length()?).map_err(|_| Fault::range("too many strings"))?;
     let mut out = Vec::with_capacity(usize::try_from(count).unwrap_or_default());
     for item in 0..count {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let value = unsafe { sys::JS_GetPropertyUint32(ctx, array, item) };
-        if value.is_exception() {
-            return Err(Fault::Thrown);
-        }
-        out.push(Text::of(ctx, value));
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, value) };
+        let value = array.index(item)?;
+        out.push((!value.is_undefined()).then(|| value.text()).flatten());
     }
     Ok(out)
 }

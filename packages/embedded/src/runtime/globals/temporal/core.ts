@@ -1,17 +1,9 @@
-import { DateTimeFormat } from "../intl/datetime";
-import { DurationFormat } from "../intl/duration";
 import type { Icu } from "../intl/icu";
 import { Options } from "../intl/options";
-import { Duration } from "./duration";
-import { Instant } from "./instant";
 import type { TemporalKind, TemporalSlots } from "./fields";
-import type { Records, TemporalRecord } from "./natives";
-import { PlainDate } from "./plain-date";
-import { PlainDateTime } from "./plain-date-time";
-import { PlainMonthDay } from "./plain-month-day";
-import { PlainTime } from "./plain-time";
-import { PlainYearMonth } from "./plain-year-month";
-import { ZonedDateTime } from "./zoned-date-time";
+import type { KindName } from "./kind";
+import { Instance } from "./made";
+import type { Call, Make, Records, TemporalRecord } from "./natives";
 import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Laid} */
@@ -52,6 +44,58 @@ const UNITS = new Map([
 ]);
 
 const DATE_UNITS = new Set(["year", "month", "week", "day"]);
+
+/** {@link Laid} */
+export const CLOCK = [
+  "hour",
+  "minute",
+  "second",
+  "millisecond",
+  "microsecond",
+  "nanosecond",
+] as const;
+
+/** {@link Laid} */
+interface Conversion {
+  op: Call;
+  of: readonly KindName[];
+}
+
+/** {@link Laid} */
+interface Dated {
+  refused: string;
+  partial: Make;
+  wanted: Wanted;
+  conversion?: Conversion;
+}
+
+const DATE = { day: true, month: true, year: true };
+
+/** {@link Laid} */
+const DATED: Record<"PlainDate" | "PlainDateTime" | "PlainYearMonth" | "PlainMonthDay", Dated> = {
+  PlainDate: {
+    refused: "Date argument must be object or string.",
+    partial: "DatePartial",
+    wanted: DATE,
+    conversion: { op: "toPlainDate", of: ["ZonedDateTime", "PlainDateTime"] },
+  },
+  PlainDateTime: {
+    refused: "DateTime argument must be object or string.",
+    partial: "DateTimePartial",
+    wanted: { ...DATE, time: true },
+    conversion: { op: "toPlainDateTime", of: ["ZonedDateTime", "PlainDate"] },
+  },
+  PlainYearMonth: {
+    refused: "YearMonth argument must be object or string.",
+    partial: "YearMonthPartial",
+    wanted: { month: true, year: true },
+  },
+  PlainMonthDay: {
+    refused: "MonthDay argument must be object or string.",
+    partial: "MonthDayPartial",
+    wanted: DATE,
+  },
+};
 
 const MODES = [
   "ceil",
@@ -198,16 +242,86 @@ export class Core {
   }
 
   /** {@link Laid} */
-  localized(
-    value: object,
-    locales: unknown,
-    options: unknown,
-    kind: "DateTimeFormat" | "DurationFormat",
-    method: string,
-  ): unknown {
-    if (kind === "DateTimeFormat")
-      return DateTimeFormat.localized(this.icu, value, locales, options, method);
-    return DurationFormat.localized(this.icu, value, locales, options, method);
+  static branded(value: unknown, names: readonly KindName[]): object | undefined {
+    const made = Instance.decode(value);
+    return made !== undefined && names.includes(made.name) ? made.value : undefined;
+  }
+
+  /** {@link Laid} */
+  static iso(year: number, month: number, day: number): void {
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
+    if (month < 1 || month > 12 || year < -(2 ** 31) || year >= 2 ** 31 || day < 1 || day > days)
+      throw Core.range("Invalid ISO date.");
+  }
+
+  /** {@link Laid} */
+  static clock(args: unknown[]): TemporalRecord {
+    const out: TemporalRecord = {};
+    CLOCK.forEach((name, place) => {
+      out[name] = Core.truncationOrZero(args[place]);
+    });
+    return out;
+  }
+
+  /** {@link Laid} */
+  static timed(clock: TemporalRecord): void {
+    const maxima = [23, 59, 59, 999, 999, 999];
+    const valid = CLOCK.every((name, place) => {
+      const field = Number(clock[name]);
+      return field >= 0 && field <= (maxima[place] ?? 0);
+    });
+    if (!valid) throw Core.range("Invalid time");
+  }
+
+  /** {@link Laid} */
+  static amended(fields: unknown): object {
+    const partial = Core.partial(fields);
+    if (partial === undefined)
+      throw Core.type("Argument to with() must contain some date/time fields.");
+    return partial;
+  }
+
+  /** {@link Laid} */
+  static bigint(value: unknown): bigint {
+    const primitive = Core.receiver(value) === undefined ? value : Core.primitive(value);
+    switch (typeof primitive) {
+      case "bigint":
+        return primitive;
+      case "boolean":
+        return primitive ? 1n : 0n;
+      case "string":
+        try {
+          return BigInt(primitive);
+        } catch {
+          throw new SyntaxError(`Cannot convert ${primitive} to a BigInt`);
+        }
+      case "symbol":
+        throw new TypeError("Cannot convert a Symbol value to a BigInt");
+      default:
+        throw new TypeError(`Cannot convert ${Core.string(primitive)} to a BigInt`);
+    }
+  }
+
+  /** {@link Laid} */
+  static checked(ns: bigint): bigint {
+    const limit = 8_640_000_000_000_000_000_000n;
+    if (ns < -limit || ns > limit) throw Core.range("Nanoseconds out of range.");
+    return ns;
+  }
+
+  /** {@link Laid} */
+  nanoseconds(ns: bigint): object {
+    return this.natives.temporalMake("Instant", { ns: Core.checked(ns).toString() });
+  }
+
+  /** {@link Laid} */
+  milliseconds(value: unknown): object {
+    const ms = Core.number(value);
+    if (!Number.isFinite(ms) || Math.trunc(ms) !== ms || ms < -(2 ** 63) || ms >= 2 ** 63) {
+      throw Core.range("Expected finite integer.");
+    }
+    return this.natives.temporalMake("Milliseconds", { ms });
   }
 
   /** {@link Laid} */
@@ -222,27 +336,28 @@ export class Core {
   offset(value: unknown): string {
     const offset = Core.primitive(value);
     if (typeof offset !== "string") throw Core.type("Offset must be string.");
-    this.natives.temporalParse("Offset", offset, null);
+    this.natives.temporalParse("Offset", offset);
     return offset;
   }
 
   /** {@link Laid} */
   timeZone(value: unknown): string {
-    const zoned = ZonedDateTime.brand.value(value);
+    const zoned = Core.branded(value, ["ZonedDateTime"]);
     if (zoned !== undefined) return Core.text(this.natives.temporalGet(zoned, "timeZoneId"));
     if (typeof value !== "string")
       throw Core.type("Time zone must be string or ZonedDateTime object.");
-    return Core.text(this.natives.temporalParse("TimeZone", value, null));
+    return Core.text(this.natives.temporalParse("TimeZone", value));
   }
 
   /** {@link Laid} */
   calendarOf(value: unknown): string | undefined {
-    const held =
-      PlainDate.brand.value(value) ??
-      PlainDateTime.brand.value(value) ??
-      PlainMonthDay.brand.value(value) ??
-      PlainYearMonth.brand.value(value) ??
-      ZonedDateTime.brand.value(value);
+    const held = Core.branded(value, [
+      "PlainDate",
+      "PlainDateTime",
+      "PlainMonthDay",
+      "PlainYearMonth",
+      "ZonedDateTime",
+    ]);
     return held === undefined ? undefined : this.calendarId(held);
   }
 
@@ -252,7 +367,7 @@ export class Core {
     if (own !== undefined) return own;
     if (typeof value !== "string")
       throw Core.type("Calendar must be string or calendared Temporal object.");
-    const id = Core.text(this.natives.temporalParse("Calendar", value, null));
+    const id = Core.text(this.natives.temporalParse("Calendar", value));
     if (id === "") throw Core.range("Invalid calendar string");
     return id;
   }
@@ -269,7 +384,7 @@ export class Core {
   canonical(value: unknown): string {
     if (value === undefined) return "iso8601";
     if (typeof value !== "string") throw Core.type("Calendar must be string.");
-    const id = Core.text(this.natives.temporalParse("CalendarName", value, null));
+    const id = Core.text(this.natives.temporalParse("CalendarName", value));
     if (id === "") throw new RangeError(`Temporal error: Unknown calendar type ${value}.`);
     return id;
   }
@@ -338,16 +453,15 @@ export class Core {
   static partial(value: unknown): object | undefined {
     const object = Core.receiver(value);
     if (object === undefined) return undefined;
-    if (
-      PlainDate.brand.value(object) !== undefined ||
-      PlainDateTime.brand.value(object) !== undefined ||
-      PlainMonthDay.brand.value(object) !== undefined ||
-      PlainTime.brand.value(object) !== undefined ||
-      PlainYearMonth.brand.value(object) !== undefined ||
-      ZonedDateTime.brand.value(object) !== undefined
-    ) {
-      return undefined;
-    }
+    const temporal = Core.branded(object, [
+      "PlainDate",
+      "PlainDateTime",
+      "PlainMonthDay",
+      "PlainTime",
+      "PlainYearMonth",
+      "ZonedDateTime",
+    ]);
+    if (temporal !== undefined) return undefined;
     if (Reflect.get(object, "calendar") !== undefined) return undefined;
     return Reflect.get(object, "timeZone") === undefined ? object : undefined;
   }
@@ -494,12 +608,12 @@ export class Core {
 
   /** {@link Laid} */
   duration(item: unknown): object {
-    const own = Duration.brand.value(item);
+    const own = Core.branded(item, ["Duration"]);
     if (own !== undefined) return own;
     if (Core.receiver(item) === undefined) {
       if (typeof item !== "string")
         throw Core.type("Duration argument must be Duration or string.");
-      return this.object(this.natives.temporalParse("Duration", item, null));
+      return this.object(this.natives.temporalParse("Duration", item));
     }
     return this.natives.temporalMake("PartialDuration", Core.durationFields(item));
   }
@@ -540,41 +654,29 @@ export class Core {
 
   /** {@link Laid} */
   instant(item: unknown): object {
-    const own = Instant.brand.value(item);
+    const own = Core.branded(item, ["Instant"]);
     if (own !== undefined) return own;
-    const zoned = ZonedDateTime.brand.value(item);
-    if (zoned !== undefined)
-      return this.object(this.natives.temporalCall("toInstant", zoned, undefined, undefined, {}));
+    const zoned = Core.branded(item, ["ZonedDateTime"]);
+    if (zoned !== undefined) return this.object(this.natives.temporalCall("toInstant", zoned));
     const text = Core.primitive(item);
     if (typeof text !== "string") throw Core.type("Instant argument must be Instant or string.");
-    return this.object(this.natives.temporalParse("Instant", text, null));
+    return this.object(this.natives.temporalParse("Instant", text));
   }
 
   /** {@link Laid} */
-  held(kind: TemporalKind | undefined, item: unknown, options: unknown, method: string): object {
+  held(kind: KindName, item: unknown, options: unknown, method: string): object {
     switch (kind) {
-      case undefined:
+      case "Duration":
         return this.duration(item);
       case "Instant":
         return this.instant(item);
       case "ZonedDateTime":
         return this.zonedDateTime(item, options, method);
-      case "PlainDate":
-        return this.date(item, options, method);
       case "PlainTime":
         return this.time(item, options, method);
-      case "PlainDateTime":
-        return this.dateTime(item, options, method);
-      case "PlainYearMonth":
-        return this.yearMonth(item, options, method);
-      case "PlainMonthDay":
-        return this.monthDay(item, options, method);
+      default:
+        return this.#dated(kind, item, options, method);
     }
-  }
-
-  /** {@link Laid} */
-  elapsed(value: object): Duration {
-    return Duration.brand.made(this, value);
   }
 
   /** {@link Laid} */
@@ -587,142 +689,74 @@ export class Core {
   /** {@link Laid} */
   time(item: unknown, options: unknown, method: string): object {
     if (typeof item === "string") {
-      const parsed = this.object(this.natives.temporalParse("PlainTime", item, null));
+      const parsed = this.object(this.natives.temporalParse("PlainTime", item));
       Core.overflow(options, method);
       return parsed;
     }
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("Time-like argument must be object or string");
-    const held =
-      Core.#branded(PlainTime.brand.value(item), options, method) ??
-      this.#converted(
-        "toPlainTime",
-        PlainDateTime.brand.value(item) ?? ZonedDateTime.brand.value(item),
-        options,
-        method,
-      );
+    const conversion: Conversion = { op: "toPlainTime", of: ["PlainDateTime", "ZonedDateTime"] };
+    const held = this.#ready(object, "PlainTime", conversion, options, method);
     if (held !== undefined) return held;
     const record = Core.time(object, false);
     record.overflow = Core.overflow(options, method);
     return this.natives.temporalMake("TimePartial", record);
   }
 
-  static #branded(own: object | undefined, options: unknown, method: string): object | undefined {
-    if (own !== undefined) Core.overflow(options, method);
-    return own;
-  }
-
-  #converted(
-    convert: string,
-    from: object | undefined,
+  /** {@link Laid} */
+  #ready(
+    item: object,
+    kind: KindName,
+    conversion: Conversion | undefined,
     options: unknown,
     method: string,
   ): object | undefined {
+    const own = Core.branded(item, [kind]);
+    if (own !== undefined) {
+      Core.overflow(options, method);
+      return own;
+    }
+    if (conversion === undefined) return undefined;
+    const from = Core.branded(item, conversion.of);
     if (from === undefined) return undefined;
     Core.overflow(options, method);
-    return this.object(this.natives.temporalCall(convert, from, undefined, undefined, {}));
+    return this.object(this.natives.temporalCall(conversion.op, from));
   }
 
-  #parsed(kind: string, item: string, options: unknown, method: string): object {
-    this.natives.temporalParse(kind, item, null);
-    Core.overflow(options, method);
-    return this.object(this.natives.temporalParse(kind, item, {}));
-  }
-
-  #partial(kind: string, item: object, wanted: Wanted, options: unknown, method: string): object {
-    const record = this.fields(this.calendarOrIso(item), item, wanted, "none");
+  /** {@link Laid} */
+  #dated(kind: keyof typeof DATED, item: unknown, options: unknown, method: string): object {
+    if (typeof item === "string") {
+      this.natives.temporalParse(kind, item);
+      Core.overflow(options, method);
+      return this.object(this.natives.temporalParse(kind, item, "compatible"));
+    }
+    const { refused, partial, wanted, conversion } = DATED[kind];
+    const object = Core.receiver(item);
+    if (object === undefined) throw Core.type(refused);
+    const held = this.#ready(object, kind, conversion, options, method);
+    if (held !== undefined) return held;
+    const record = this.fields(this.calendarOrIso(object), object, wanted, "none");
     record.overflow = Core.overflow(options, method);
-    return this.natives.temporalMake(kind, record);
-  }
-
-  /** {@link Laid} */
-  date(item: unknown, options: unknown, method: string): object {
-    if (typeof item === "string") return this.#parsed("PlainDate", item, options, method);
-    const object = Core.receiver(item);
-    if (object === undefined) throw Core.type("Date argument must be object or string.");
-    const held =
-      Core.#branded(PlainDate.brand.value(item), options, method) ??
-      this.#converted(
-        "toPlainDate",
-        ZonedDateTime.brand.value(item) ?? PlainDateTime.brand.value(item),
-        options,
-        method,
-      );
-    if (held !== undefined) return held;
-    return this.#partial(
-      "DatePartial",
-      object,
-      { day: true, month: true, year: true },
-      options,
-      method,
-    );
-  }
-
-  /** {@link Laid} */
-  dateTime(item: unknown, options: unknown, method: string): object {
-    if (typeof item === "string") return this.#parsed("PlainDateTime", item, options, method);
-    const object = Core.receiver(item);
-    if (object === undefined) throw Core.type("DateTime argument must be object or string.");
-    const held =
-      Core.#branded(PlainDateTime.brand.value(item), options, method) ??
-      this.#converted(
-        "toPlainDateTime",
-        ZonedDateTime.brand.value(item) ?? PlainDate.brand.value(item),
-        options,
-        method,
-      );
-    if (held !== undefined) return held;
-    const wanted = { day: true, month: true, year: true, time: true };
-    return this.#partial("DateTimePartial", object, wanted, options, method);
-  }
-
-  /** {@link Laid} */
-  yearMonth(item: unknown, options: unknown, method: string): object {
-    if (typeof item === "string") return this.#parsed("PlainYearMonth", item, options, method);
-    const object = Core.receiver(item);
-    if (object === undefined) throw Core.type("YearMonth argument must be object or string.");
-    const held = Core.#branded(PlainYearMonth.brand.value(item), options, method);
-    if (held !== undefined) return held;
-    return this.#partial("YearMonthPartial", object, { month: true, year: true }, options, method);
-  }
-
-  /** {@link Laid} */
-  monthDay(item: unknown, options: unknown, method: string): object {
-    if (typeof item === "string") return this.#parsed("PlainMonthDay", item, options, method);
-    const object = Core.receiver(item);
-    if (object === undefined) throw Core.type("MonthDay argument must be object or string.");
-    const held = Core.#branded(PlainMonthDay.brand.value(item), options, method);
-    if (held !== undefined) return held;
-    return this.#partial(
-      "MonthDayPartial",
-      object,
-      { day: true, month: true, year: true },
-      options,
-      method,
-    );
+    return this.natives.temporalMake(partial, record);
   }
 
   /** {@link Laid} */
   zonedDateTime(item: unknown, options: unknown, method: string): object {
     if (typeof item === "string") {
-      this.natives.temporalParse("ZonedDateTime", item, null);
-      const read = Core.zoned(options, method);
-      return this.object(this.natives.temporalParse("ZonedDateTime", item, read));
+      this.natives.temporalParse("ZonedDateTime", item);
+      const { disambiguation, offsetOption } = Core.zoned(options, method);
+      return this.object(
+        this.natives.temporalParse("ZonedDateTime", item, disambiguation, offsetOption),
+      );
     }
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("ZonedDateTime argument must be object or string.");
-    const own = ZonedDateTime.brand.value(item);
+    const own = Core.branded(item, ["ZonedDateTime"]);
     if (own !== undefined) {
       Core.zoned(options, method);
       return own;
     }
-    const calendar = this.calendarOrIso(object);
-    const record = this.fields(
-      calendar,
-      object,
-      { day: true, month: true, year: true, time: true, offset: true, timeZone: true },
-      "timeZone",
-    );
+    const record = this.#located(object, "timeZone");
     Object.assign(record, Core.zoned(options, method));
     return this.natives.temporalMake("ZonedPartial", record);
   }
@@ -732,26 +766,20 @@ export class Core {
     const value: unknown = Reflect.get(options, "relativeTo");
     if (value === undefined) return undefined;
     if (typeof value === "string")
-      return this.object(this.natives.temporalParse("RelativeTo", value, null));
+      return this.object(this.natives.temporalParse("RelativeTo", value));
     const object = Core.receiver(value);
     if (object === undefined) throw Core.type("relativeTo must be object or string.");
-    const zoned = ZonedDateTime.brand.value(value);
-    if (zoned !== undefined) return zoned;
-    const date = PlainDate.brand.value(value);
-    if (date !== undefined) return date;
-    const dateTime = PlainDateTime.brand.value(value);
-    if (dateTime !== undefined) {
-      return this.object(
-        this.natives.temporalCall("toPlainDate", dateTime, undefined, undefined, {}),
-      );
-    }
-    const calendar = this.calendarOrIso(object);
-    const record = this.fields(
-      calendar,
-      object,
-      { day: true, month: true, year: true, time: true, offset: true, timeZone: true },
-      "none",
-    );
-    return this.natives.temporalMake("RelativePartial", record);
+    const own = Core.branded(value, ["ZonedDateTime", "PlainDate"]);
+    if (own !== undefined) return own;
+    const dateTime = Core.branded(value, ["PlainDateTime"]);
+    if (dateTime !== undefined)
+      return this.object(this.natives.temporalCall("toPlainDate", dateTime));
+    return this.natives.temporalMake("RelativePartial", this.#located(object, "none"));
+  }
+
+  /** {@link Laid} */
+  #located(object: object, required: "none" | "timeZone"): TemporalRecord {
+    const wanted = { ...DATE, time: true, offset: true, timeZone: true };
+    return this.fields(this.calendarOrIso(object), object, wanted, required);
   }
 }

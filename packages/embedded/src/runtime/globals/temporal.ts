@@ -3,306 +3,36 @@ import { Builtins } from "./intl/builtins";
 import { Icu } from "./intl/icu";
 import { Locale } from "./intl/locale";
 import { Core } from "./temporal/core";
-import { Duration } from "./temporal/duration";
-import { Instant } from "./temporal/instant";
-import { PlainDate } from "./temporal/plain-date";
-import { PlainDateTime } from "./temporal/plain-date-time";
-import { PlainMonthDay } from "./temporal/plain-month-day";
-import { PlainTime } from "./temporal/plain-time";
+import { Kind, type KindName } from "./temporal/kind";
 import { Records } from "./temporal/natives";
-import { PlainYearMonth } from "./temporal/plain-year-month";
-import { type Getter, Surface } from "./temporal/surface";
-import { ZonedDateTime } from "./temporal/zoned-date-time";
 import type { Laid } from "../../../../../docs/spec/runtime/shim.yaml";
 import type { Temporal } from "../../../../../docs/spec/runtime/globals.yaml";
-
-/** {@link Laid} */
-const DAY: Getter[] = [
-  ["day", "day"],
-  ["dayOfWeek", "dayOfWeek"],
-  ["dayOfYear", "dayOfYear"],
-  ["weekOfYear", "weekOfYear"],
-  ["yearOfWeek", "YearOfWeek"],
-];
-
-const SIZES: Getter[] = [
-  ["daysInWeek", "daysInWeek"],
-  ["daysInMonth", "daysInMonth"],
-  ["daysInYear", "daysInYear"],
-  ["monthsInYear", "monthsInYear"],
-  ["inLeapYear", "inLeapYear"],
-];
-
-const TIME: Getter[] = [
-  ["hour", "hour"],
-  ["minute", "minute"],
-  ["second", "second"],
-  ["millisecond", "millisecond"],
-  ["microsecond", "microsecond"],
-  ["nanosecond", "nanosecond"],
-];
-
-const named = (names: string[]): Getter[] => names.map((name) => [name, name]);
 
 /** {@link Laid} {@link Temporal} */
 export class Temporals {
   readonly core: Core;
+  readonly kinds: Record<KindName, Kind>;
 
   constructor(readonly globals: Globals) {
     const natives = globals.engine.natives.intl;
     this.core = new Core(new Records(natives), new Icu(natives, (value) => Locale.tag(value)));
+    this.kinds = {
+      PlainDate: new Kind(this, "PlainDate"),
+      PlainTime: new Kind(this, "PlainTime"),
+      PlainDateTime: new Kind(this, "PlainDateTime"),
+      ZonedDateTime: new Kind(this, "ZonedDateTime"),
+      Duration: new Kind(this, "Duration"),
+      Instant: new Kind(this, "Instant"),
+      PlainYearMonth: new Kind(this, "PlainYearMonth"),
+      PlainMonthDay: new Kind(this, "PlainMonthDay"),
+    };
   }
 
   install(): void {
-    const core = this.core;
     const temporal = {};
     Builtins.tag(temporal, "Temporal");
     Builtins.method(temporal, "Now", {});
-
-    const date = Surface.define(PlainDate, core, "PlainDate", 3);
-    Surface.ordered(date, core, PlainDate.brand);
-    Surface.layout(
-      PlainDate.prototype,
-      "Temporal.PlainDate",
-      [...named(["era", "eraYear", "calendarId", "year", "month", "monthCode"]), ...DAY, ...SIZES],
-      PlainDate.brand,
-      [
-        ["toPlainYearMonth", 0],
-        ["toPlainMonthDay", 0],
-        ["add", 1],
-        ["subtract", 1],
-        ["with", 1],
-        ["withCalendar", 1],
-        ["until", 1],
-        ["since", 1],
-        ["equals", 1],
-        ["toPlainDateTime", 0],
-        ["toZonedDateTime", 1],
-        ["toString", 0],
-        ["toLocaleString", 0],
-        ["toJSON", 0],
-        ["valueOf", 0],
-      ],
-    );
-    Builtins.method(temporal, "PlainDate", date);
-
-    const time = Surface.define(PlainTime, core, "PlainTime", 0);
-    Surface.ordered(time, core, PlainTime.brand);
-    Surface.layout(PlainTime.prototype, "Temporal.PlainTime", TIME, PlainTime.brand, [
-      ["add", 1],
-      ["subtract", 1],
-      ["with", 1],
-      ["until", 1],
-      ["since", 1],
-      ["round", 1],
-      ["equals", 1],
-      ["toLocaleString", 0],
-      ["toString", 0],
-      ["toJSON", 0],
-      ["valueOf", 0],
-    ]);
-    Builtins.method(temporal, "PlainTime", time);
-
-    const dateTime = Surface.define(PlainDateTime, core, "PlainDateTime", 3);
-    Surface.ordered(dateTime, core, PlainDateTime.brand);
-    Surface.layout(
-      PlainDateTime.prototype,
-      "Temporal.PlainDateTime",
-      [
-        ...named(["calendarId", "era", "eraYear", "year", "month", "monthCode", "day"]),
-        ...TIME,
-        ...DAY.slice(1),
-        ...SIZES,
-      ],
-      PlainDateTime.brand,
-      [
-        ["with", 1],
-        ["withCalendar", 1],
-        ["withPlainTime", 0],
-        ["add", 1],
-        ["subtract", 1],
-        ["until", 1],
-        ["since", 1],
-        ["round", 1],
-        ["equals", 1],
-        ["toLocaleString", 0],
-        ["toJSON", 0],
-        ["toString", 0],
-        ["valueOf", 0],
-        ["toZonedDateTime", 1],
-        ["toPlainDate", 0],
-        ["toPlainTime", 0],
-      ],
-    );
-    Builtins.method(temporal, "PlainDateTime", dateTime);
-
-    const zoned = Surface.define(ZonedDateTime, core, "ZonedDateTime", 2);
-    Surface.ordered(zoned, core, ZonedDateTime.brand);
-    Surface.layout(
-      ZonedDateTime.prototype,
-      "Temporal.ZonedDateTime",
-      [
-        ["timeZoneId", "time_zone"],
-        ...named(["calendarId", "era", "eraYear", "year", "month", "monthCode", "day"]),
-        ...TIME,
-        ["epochMilliseconds", "epochMilliseconds"],
-        ["epochNanoseconds", "nanoseconds"],
-        ...DAY.slice(1),
-        ["hoursInDay", "hoursInDay"],
-        ...SIZES,
-        ["offsetNanoseconds", "offsetNanoseconds"],
-        ["offset", "offset"],
-      ],
-      ZonedDateTime.brand,
-      [
-        ["with", 1],
-        ["withCalendar", 1],
-        ["withPlainTime", 0],
-        ["withTimeZone", 1],
-        ["add", 1],
-        ["subtract", 1],
-        ["until", 1],
-        ["since", 1],
-        ["round", 1],
-        ["equals", 1],
-        ["toLocaleString", 0],
-        ["toString", 0],
-        ["toJSON", 0],
-        ["valueOf", 0],
-        ["startOfDay", 0],
-        ["getTimeZoneTransition", 1],
-        ["toInstant", 0],
-        ["toPlainDate", 0],
-        ["toPlainTime", 0],
-        ["toPlainDateTime", 0],
-      ],
-      (self, check, name) => ZonedDateTime.read(self, check, name),
-    );
-    Builtins.method(temporal, "ZonedDateTime", zoned);
-
-    const duration = Surface.define(Duration, core, "Duration", 0);
-    Surface.statics(duration, [
-      ["from", 1, (item) => Duration.from(core, item)],
-      ["compare", 2, (one, two, options) => Duration.compare(core, one, two, options)],
-    ]);
-    Surface.layout(
-      Duration.prototype,
-      "Temporal.Duration",
-      named([
-        "years",
-        "months",
-        "weeks",
-        "days",
-        "hours",
-        "minutes",
-        "seconds",
-        "milliseconds",
-        "microseconds",
-        "nanoseconds",
-        "sign",
-        "blank",
-      ]),
-      Duration.brand,
-      [
-        ["with", 1],
-        ["negated", 0],
-        ["abs", 0],
-        ["add", 1],
-        ["subtract", 1],
-        ["round", 1],
-        ["total", 1],
-        ["toLocaleString", 0],
-        ["toString", 0],
-        ["toJSON", 0],
-        ["valueOf", 0],
-      ],
-    );
-    Builtins.method(temporal, "Duration", duration);
-
-    const instant = Surface.define(Instant, core, "Instant", 1);
-    Surface.statics(instant, [
-      ["from", 1, (item) => Instant.brand.from(core, item, undefined)],
-      ["fromEpochMilliseconds", 1, (ms) => Instant.fromEpochMilliseconds(core, ms)],
-      ["fromEpochNanoseconds", 1, (ns) => Instant.fromEpochNanoseconds(core, ns)],
-      ["compare", 2, (one, two) => Instant.brand.compare(core, one, two)],
-    ]);
-    Surface.layout(
-      Instant.prototype,
-      "Temporal.Instant",
-      named(["epochMilliseconds", "epochNanoseconds"]),
-      Instant.brand,
-      [
-        ["add", 1],
-        ["subtract", 1],
-        ["until", 1],
-        ["since", 1],
-        ["round", 1],
-        ["equals", 1],
-        ["toLocaleString", 0],
-        ["toString", 0],
-        ["toJSON", 0],
-        ["valueOf", 0],
-        ["toZonedDateTimeISO", 1],
-      ],
-      (self, check, name) => Instant.read(self, check, name),
-    );
-    Builtins.method(temporal, "Instant", instant);
-
-    const yearMonth = Surface.define(PlainYearMonth, core, "PlainYearMonth", 2);
-    Surface.ordered(yearMonth, core, PlainYearMonth.brand);
-    Surface.layout(
-      PlainYearMonth.prototype,
-      "Temporal.PlainYearMonth",
-      named([
-        "calendarId",
-        "era",
-        "eraYear",
-        "year",
-        "month",
-        "monthCode",
-        "daysInYear",
-        "daysInMonth",
-        "monthsInYear",
-        "inLeapYear",
-      ]),
-      PlainYearMonth.brand,
-      [
-        ["with", 1],
-        ["add", 1],
-        ["subtract", 1],
-        ["until", 1],
-        ["since", 1],
-        ["equals", 1],
-        ["toLocaleString", 0],
-        ["toString", 0],
-        ["toJSON", 0],
-        ["valueOf", 0],
-        ["toPlainDate", 1],
-      ],
-    );
-    Builtins.method(temporal, "PlainYearMonth", yearMonth);
-
-    const monthDay = Surface.define(PlainMonthDay, core, "PlainMonthDay", 2, "PlainYearMonth");
-    Surface.statics(monthDay, [
-      ["from", 1, (item, options) => PlainMonthDay.brand.from(core, item, options)],
-    ]);
-    Surface.layout(
-      PlainMonthDay.prototype,
-      "Temporal.PlainMonthDay",
-      named(["calendarId", "monthCode", "day"]),
-      PlainMonthDay.brand,
-      [
-        ["with", 1],
-        ["equals", 1],
-        ["toLocaleString", 0],
-        ["toString", 0],
-        ["toJSON", 0],
-        ["valueOf", 0],
-        ["toPlainDate", 1],
-      ],
-    );
-    Builtins.method(temporal, "PlainMonthDay", monthDay);
-
+    for (const kind of Object.values(this.kinds)) kind.install(temporal);
     Builtins.method(globalThis, "Temporal", temporal);
     this.now(temporal);
     this.date();
@@ -311,9 +41,9 @@ export class Temporals {
   /** {@link Laid} {@link Temporal} */
   private now(temporal: object): void {
     const core = this.core;
+    const kind = this.kinds.Instant;
     const clock = Date.now;
-    const instant = (): Instant =>
-      Instant.fromEpochMilliseconds(core, Reflect.apply(clock, Date, []));
+    const instant = (): object => kind.wrap(core.milliseconds(Reflect.apply(clock, Date, [])));
     const zoned = (timeZone: unknown = "UTC"): unknown =>
       Temporals.invoke(instant(), "toZonedDateTimeISO", [timeZone]);
     const part =
@@ -351,8 +81,9 @@ export class Temporals {
   /** {@link Laid} */
   private date(): void {
     const core = this.core;
+    const kind = this.kinds.Instant;
     const getTime: unknown = Reflect.get(Date.prototype, "getTime");
-    const toTemporalInstant = function (this: unknown): Instant {
+    const toTemporalInstant = function (this: unknown): object {
       let time: number;
       try {
         if (typeof getTime !== "function") throw new TypeError("getTime");
@@ -365,7 +96,7 @@ export class Temporals {
           `The number ${time} cannot be converted to a BigInt because it is not an integer`,
         );
       }
-      return Instant.brand.made(core, Instant.nanoseconds(core, BigInt(time) * 1_000_000n));
+      return kind.wrap(core.nanoseconds(BigInt(time) * 1_000_000n));
     };
     Builtins.method(
       Date.prototype,

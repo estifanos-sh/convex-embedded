@@ -4,31 +4,34 @@ use aes::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use ghash::GHash;
 use ghash::universal_hash::UniversalHash;
 use hmac::{Hmac, Mac};
-use sha1::Sha1;
+use sha2::Digest;
 use sha2::digest::block_api::EagerHash;
-use sha2::{Digest, Sha256, Sha384, Sha512};
 
-use super::{Hash, failed, size};
+use super::algorithm::{Hash, by_hash};
+use super::{failed, size};
 use crate::native::{Call, Fault};
-use crate::sys::JSValue;
+use crate::value::Held;
 
 const BLOCK: usize = 16;
 
 impl Hash {
     pub(super) fn digest(self, data: &[u8]) -> Vec<u8> {
-        match self {
-            Self::Sha1 => Sha1::digest(data).to_vec(),
-            Self::Sha256 => Sha256::digest(data).to_vec(),
-            Self::Sha384 => Sha384::digest(data).to_vec(),
-            Self::Sha512 => Sha512::digest(data).to_vec(),
-        }
+        by_hash!(self, D => D::digest(data).to_vec())
+    }
+
+    pub(super) fn sign(self, secret: &[u8], data: &[u8]) -> Vec<u8> {
+        by_hash!(self, D => mac::<D>(secret, data).finalize().into_bytes().to_vec())
+    }
+
+    pub(super) fn verify(self, secret: &[u8], data: &[u8], signature: &[u8]) -> bool {
+        by_hash!(self, D => mac::<D>(secret, data).verify_slice(signature).is_ok())
     }
 }
 
-pub(super) fn digest(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn digest<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let hash = Hash::decode(call, 0)?;
     let data = call.bytes(1)?;
-    Ok(call.buffer(&hash.digest(data)))
+    Ok(call.ctx.buffer(&hash.digest(data))?)
 }
 
 fn mac<D: EagerHash>(secret: &[u8], data: &[u8]) -> Hmac<D> {
@@ -36,33 +39,6 @@ fn mac<D: EagerHash>(secret: &[u8], data: &[u8]) -> Hmac<D> {
         .unwrap_or_else(|_| <Hmac<D> as KeyInit>::new(&Array::default()));
     mac.update(data);
     mac
-}
-
-fn sign(hash: Hash, secret: &[u8], data: &[u8]) -> Vec<u8> {
-    match hash {
-        Hash::Sha1 => mac::<Sha1>(secret, data).finalize().into_bytes().to_vec(),
-        Hash::Sha256 => mac::<Sha256>(secret, data).finalize().into_bytes().to_vec(),
-        Hash::Sha384 => mac::<Sha384>(secret, data).finalize().into_bytes().to_vec(),
-        Hash::Sha512 => mac::<Sha512>(secret, data).finalize().into_bytes().to_vec(),
-    }
-}
-
-pub(super) fn hmac(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let hash = Hash::decode(call, 0)?;
-    let (secret, data) = (call.bytes(1)?, call.bytes(2)?);
-    Ok(call.buffer(&sign(hash, secret, data)))
-}
-
-pub(super) fn hmac_verify(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let hash = Hash::decode(call, 0)?;
-    let (secret, data, signature) = (call.bytes(1)?, call.bytes(2)?, call.bytes(3)?);
-    let valid = match hash {
-        Hash::Sha1 => mac::<Sha1>(secret, data).verify_slice(signature).is_ok(),
-        Hash::Sha256 => mac::<Sha256>(secret, data).verify_slice(signature).is_ok(),
-        Hash::Sha384 => mac::<Sha384>(secret, data).verify_slice(signature).is_ok(),
-        Hash::Sha512 => mac::<Sha512>(secret, data).verify_slice(signature).is_ok(),
-    };
-    Ok(Call::boolean_value(valid))
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
@@ -109,7 +85,7 @@ fn block(bytes: &[u8]) -> [u8; BLOCK] {
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-pub(super) fn cbc(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn cbc<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let encrypt = call.boolean(0);
     let (secret, iv, data) = (call.bytes(1)?, call.bytes(2)?, call.bytes(3)?);
     let cipher = Aes::new(secret)?;
@@ -127,7 +103,7 @@ pub(super) fn cbc(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             out.extend_from_slice(&current);
             chain = current;
         }
-        return Ok(call.buffer(&out));
+        return Ok(call.ctx.buffer(&out)?);
     }
     if data.is_empty() || data.len() % BLOCK != 0 {
         return Err(failed("OperationError", "invalid ciphertext"));
@@ -152,11 +128,11 @@ pub(super) fn cbc(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         return Err(failed("OperationError", "invalid ciphertext"));
     }
     out.truncate(out.len() - pad);
-    Ok(call.buffer(&out))
+    Ok(call.ctx.buffer(&out)?)
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-pub(super) fn ctr(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn ctr<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let (secret, counter) = (call.bytes(0)?, call.bytes(1)?);
     let length = size(call, 2)?.min(128);
     let data = call.bytes(3)?;
@@ -175,11 +151,11 @@ pub(super) fn ctr(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         out.extend(chunk.iter().zip(stream).map(|(byte, key)| byte ^ key));
         current = (current & !mask) | (current.wrapping_add(1) & mask);
     }
-    Ok(call.buffer(&out))
+    Ok(call.ctx.buffer(&out)?)
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-pub(super) fn gcm(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn gcm<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let encrypt = call.boolean(0);
     let (secret, iv, additional) = (call.bytes(1)?, call.bytes(2)?, call.bytes(3)?);
     let tag = size(call, 4)?.min(BLOCK);
@@ -228,7 +204,7 @@ pub(super) fn gcm(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     match sealed {
         None => {
             out.extend_from_slice(&full[..tag]);
-            Ok(call.buffer(&out))
+            Ok(call.ctx.buffer(&out)?)
         }
         Some(given) => {
             let differs = given
@@ -238,7 +214,7 @@ pub(super) fn gcm(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             if differs != 0 || given.len() != tag {
                 return Err(failed("OperationError", "Decryption failed"));
             }
-            Ok(call.buffer(&out))
+            Ok(call.ctx.buffer(&out)?)
         }
     }
 }
@@ -257,35 +233,26 @@ fn lengths(additional: usize, ciphertext: usize) -> [u8; BLOCK] {
     out
 }
 
-pub(super) fn pbkdf2(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn pbkdf2<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let hash = Hash::decode(call, 0)?;
     let (secret, salt) = (call.bytes(1)?, call.bytes(2)?);
     let rounds = u32::try_from(size(call, 3)?).unwrap_or(u32::MAX);
     let mut out = vec![0u8; size(call, 4)?];
-    match hash {
-        Hash::Sha1 => pbkdf2::pbkdf2_hmac::<Sha1>(secret, salt, rounds, &mut out),
-        Hash::Sha256 => pbkdf2::pbkdf2_hmac::<Sha256>(secret, salt, rounds, &mut out),
-        Hash::Sha384 => pbkdf2::pbkdf2_hmac::<Sha384>(secret, salt, rounds, &mut out),
-        Hash::Sha512 => pbkdf2::pbkdf2_hmac::<Sha512>(secret, salt, rounds, &mut out),
-    }
-    Ok(call.buffer(&out))
+    by_hash!(hash, D => pbkdf2::pbkdf2_hmac::<D>(secret, salt, rounds, &mut out));
+    Ok(call.ctx.buffer(&out)?)
 }
 
-pub(super) fn hkdf(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn hkdf<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let hash = Hash::decode(call, 0)?;
     let (secret, salt, info) = (call.bytes(1)?, call.bytes(2)?, call.bytes(3)?);
     let mut out = vec![0u8; size(call, 4)?];
-    let expanded = match hash {
-        Hash::Sha1 => hkdf::Hkdf::<Sha1>::new(Some(salt), secret).expand(info, &mut out),
-        Hash::Sha256 => hkdf::Hkdf::<Sha256>::new(Some(salt), secret).expand(info, &mut out),
-        Hash::Sha384 => hkdf::Hkdf::<Sha384>::new(Some(salt), secret).expand(info, &mut out),
-        Hash::Sha512 => hkdf::Hkdf::<Sha512>::new(Some(salt), secret).expand(info, &mut out),
-    };
+    let expanded =
+        by_hash!(hash, D => hkdf::Hkdf::<D>::new(Some(salt), secret).expand(info, &mut out));
     expanded.map_err(|_| {
         failed(
             "OperationError",
             "requested length exceeds the maximum for HKDF",
         )
     })?;
-    Ok(call.buffer(&out))
+    Ok(call.ctx.buffer(&out)?)
 }

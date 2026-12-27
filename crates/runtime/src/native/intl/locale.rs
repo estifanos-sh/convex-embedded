@@ -4,10 +4,10 @@ use icu::locale::{Keywords, Values};
 
 use super::{array, fault, first};
 use crate::native::{Call, Fault};
-use crate::sys::JSValue;
+use crate::value::Held;
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn canonical(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn canonical<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let tag = call.text(0)?;
     let answer = call
         .state()
@@ -16,11 +16,11 @@ pub(super) fn canonical(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .locale
         .canonical(tag.str())
         .map_err(fault)?;
-    Ok(first(call, &answer))
+    first(call, &answer)
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn available(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn available<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let service = call.text(0)?;
     let tag = call.text(1)?;
     let found = call
@@ -30,11 +30,11 @@ pub(super) fn available(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .locale
         .available(service.str(), tag.str())
         .map_err(fault)?;
-    Ok(call.string(found))
+    Ok(call.ctx.string(found)?)
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn valid(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn valid<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let key = call.text(0)?;
     let value = call.text(1)?;
     let base = call.text(2)?;
@@ -45,20 +45,20 @@ pub(super) fn valid(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .locale
         .valid(key.str(), value.str(), base.str())
         .map_err(fault)?;
-    Ok(Call::boolean_value(valid))
+    Ok(call.ctx.boolean(valid))
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn maximize(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn maximize<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     likely(call, false)
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn minimize(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn minimize<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     likely(call, true)
 }
 
-fn likely(call: &mut Call<'_>, minimize: bool) -> Result<JSValue, Fault> {
+fn likely<'c>(call: &mut Call<'c>, minimize: bool) -> Result<Held<'c>, Fault> {
     let tag = call.text(0)?;
     let answer = call
         .state()
@@ -67,20 +67,20 @@ fn likely(call: &mut Call<'_>, minimize: bool) -> Result<JSValue, Fault> {
         .locale
         .likely(tag.str(), minimize)
         .map_err(fault)?;
-    Ok(first(call, &answer))
+    first(call, &answer)
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn calendars(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn calendars<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     keywords(call, Keywords::Calendars)
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn collations(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn collations<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     keywords(call, Keywords::Collations)
 }
 
-fn keywords(call: &mut Call<'_>, kind: Keywords) -> Result<JSValue, Fault> {
+fn keywords<'c>(call: &mut Call<'c>, kind: Keywords) -> Result<Held<'c>, Fault> {
     let tag = call.text(0)?;
     let found = call
         .state()
@@ -89,11 +89,11 @@ fn keywords(call: &mut Call<'_>, kind: Keywords) -> Result<JSValue, Fault> {
         .locale
         .keywords(kind, tag.str())
         .map_err(fault)?;
-    Ok(array(call, &[], found.strings()))
+    array(call, None, found.strings())
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn numbering(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn numbering<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let tag = call.text(0)?;
     let found = call
         .state()
@@ -102,11 +102,11 @@ pub(super) fn numbering(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .locale
         .numbering(tag.str())
         .map_err(fault)?;
-    Ok(first(call, &found))
+    first(call, &found)
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn zones(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn zones<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let region = call.text(0)?;
     let found = call
         .state()
@@ -115,11 +115,11 @@ pub(super) fn zones(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .locale
         .zones(region.str())
         .map_err(fault)?;
-    Ok(array(call, &[], found.strings()))
+    array(call, None, found.strings())
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn direction(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn direction<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let tag = call.text(0)?;
     let rtl = call
         .state()
@@ -128,11 +128,11 @@ pub(super) fn direction(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .locale
         .right_to_left(tag.str())
         .map_err(fault)?;
-    Ok(call.string(if rtl { "rtl" } else { "ltr" }))
+    Ok(call.ctx.string(if rtl { "rtl" } else { "ltr" })?)
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn week(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn week<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let tag = call.text(0)?;
     let days = call
         .state()
@@ -141,15 +141,12 @@ pub(super) fn week(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .locale
         .week(tag.str())
         .map_err(fault)?;
-    let values: Vec<JSValue> = days
-        .iter()
-        .map(|day| JSValue::number(f64::from(*day)))
-        .collect();
-    Ok(call.array(&values))
+    let ctx = call.ctx;
+    Ok(ctx.array(days.iter().map(|day| ctx.number(f64::from(*day))))?)
 }
 
 /// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn values(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn values<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let key = call.text(0)?;
     let kind = match key.str() {
         "calendar" => Values::Calendar,
@@ -158,7 +155,7 @@ pub(super) fn values(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         "numberingSystem" => Values::NumberingSystem,
         "timeZone" => Values::TimeZone,
         "unit" => Values::Unit,
-        _ => return Ok(JSValue::NULL),
+        _ => return Ok(call.ctx.null()),
     };
     let found = call
         .state()
@@ -167,5 +164,5 @@ pub(super) fn values(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .locale
         .values(kind)
         .map_err(fault)?;
-    Ok(array(call, &[], found.strings()))
+    array(call, None, found.strings())
 }

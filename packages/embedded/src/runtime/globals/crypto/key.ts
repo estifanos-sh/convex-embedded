@@ -1,3 +1,4 @@
+import type { NativeKey } from "../../engine";
 import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 export const HASHES = ["SHA-1", "SHA-256", "SHA-384", "SHA-512"] as const;
 export type Hash = (typeof HASHES)[number];
@@ -25,6 +26,7 @@ export type Curve = (typeof CURVES)[number];
 export type AesName = "AES-CTR" | "AES-CBC" | "AES-GCM";
 export type RsaName = "RSASSA-PKCS1-v1_5" | "RSA-PSS" | "RSA-OAEP";
 export type EcName = "ECDSA" | "ECDH";
+export type OkpCurve = "Ed25519" | "X25519";
 
 /** {@link Keyed} */
 export type LatticeName =
@@ -39,29 +41,35 @@ export type LatticeName =
   | "MLKEM1024-P384";
 
 /** {@link Keyed} */
-export type Material =
-  | { kind: "hmac"; hash: Hash; length: number; secret: Uint8Array }
-  | { kind: "aes"; name: AesName; length: number; secret: Uint8Array }
-  | { kind: "pbkdf2"; secret: Uint8Array }
-  | { kind: "hkdf"; secret: Uint8Array }
-  | {
-      kind: "rsa-private";
-      name: RsaName;
-      hash: Hash;
-      der: Uint8Array;
-      primes: boolean;
-      n: Uint8Array;
-      e: Uint8Array;
-    }
-  | { kind: "rsa-public"; name: RsaName; hash: Hash; n: Uint8Array; e: Uint8Array }
-  | { kind: "ec-private"; name: EcName; curve: Curve; d: Uint8Array; point: Uint8Array }
-  | { kind: "ec-public"; name: EcName; curve: Curve; point: Uint8Array }
-  | { kind: "ed25519-private"; secret: Uint8Array; x: Uint8Array }
-  | { kind: "ed25519-public"; x: Uint8Array }
-  | { kind: "x25519-private"; secret: Uint8Array; x: Uint8Array }
-  | { kind: "x25519-public"; x: Uint8Array }
-  | { kind: "lattice-private"; name: LatticeName; seed: Uint8Array; pub: Uint8Array }
-  | { kind: "lattice-public"; name: LatticeName; pub: Uint8Array };
+export type Named =
+  | { family: "hash"; name: Hash }
+  | { family: "hmac"; name: "HMAC" }
+  | { family: "aes"; name: AesName }
+  | { family: "aes-kw"; name: "AES-KW" }
+  | { family: "derivation"; name: "PBKDF2" | "HKDF" }
+  | { family: "rsa"; name: RsaName }
+  | { family: "ec"; name: EcName }
+  | { family: "okp"; name: OkpCurve }
+  | { family: "dsa" | "kem" | "hybrid"; name: LatticeName };
+
+/** {@link Keyed} */
+export type Pair =
+  | { family: "rsa"; name: RsaName; hash: Hash }
+  | { family: "ec"; name: EcName; curve: Curve }
+  | { family: "okp"; name: OkpCurve }
+  | { family: "dsa" | "kem" | "hybrid"; name: LatticeName };
+
+/** {@link Keyed} */
+export type PairMaterial = Pair & NativeKey & { primes: boolean };
+
+/** {@link Keyed} */
+export type SecretMaterial =
+  | { family: "hmac"; name: "HMAC"; hash: Hash; length: number; secret: Uint8Array }
+  | { family: "aes"; name: AesName; length: number; secret: Uint8Array }
+  | { family: "derivation"; name: "PBKDF2" | "HKDF"; secret: Uint8Array };
+
+/** {@link Keyed} */
+export type Material = SecretMaterial | PairMaterial;
 
 export type KeyType = "secret" | "private" | "public";
 

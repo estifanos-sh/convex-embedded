@@ -1,11 +1,8 @@
 //! docs/spec/runtime/engine.yaml, Polled, Built, Encoded
 
 use std::cell::RefCell;
-use std::ffi::CStr;
 
 use rustc_hash::FxHashMap;
-
-use crate::sys::{self, JSContext};
 
 /// docs/spec/runtime/engine.yaml, Polled, Built, Encoded
 #[derive(Clone, Debug, Default)]
@@ -35,37 +32,15 @@ thread_local! {
 }
 
 /// docs/spec/runtime/engine.yaml, Polled
-#[unsafe(no_mangle)]
-extern "C" fn convex_embedded_tally(
-    ctx: *mut JSContext,
-    filename: u32,
-    name: u32,
-    line: i32,
-    column: i32,
-) {
+pub(crate) fn dispatched(at: (usize, u32, u32, i32, i32), named: &mut dyn FnMut(u32) -> String) {
     LEDGER.with_borrow_mut(|counting| {
-        *counting
-            .counts
-            .entry((ctx as usize, filename, name, line, column))
-            .or_default() += 1;
+        *counting.counts.entry(at).or_default() += 1;
+        let (ctx, filename, name, ..) = at;
         for atom in [filename, name] {
             counting
                 .names
-                .entry((ctx as usize, atom))
-                .or_insert_with(|| {
-                    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                    unsafe {
-                        let mut len = 0;
-                        let text = sys::JS_AtomToCStringLen(ctx, &raw mut len, atom);
-                        let name = if text.is_null() {
-                            "?".to_owned()
-                        } else {
-                            CStr::from_ptr(text).to_string_lossy().into_owned()
-                        };
-                        sys::JS_FreeCString(ctx, text);
-                        name
-                    }
-                });
+                .entry((ctx, atom))
+                .or_insert_with(|| named(atom));
         }
     });
 }

@@ -6,6 +6,7 @@ import {
   type Held,
   Keyring,
   type Material,
+  type SecretMaterial,
   type Shown,
   type Usage,
 } from "./key";
@@ -122,7 +123,8 @@ export class Secrets {
       }
       bits = requested;
     }
-    return this.made({ kind: "hmac", hash, length: bits, secret }, extractable, usages);
+    const material = { family: "hmac", name: "HMAC", hash, length: bits, secret } as const;
+    return this.made(material, extractable, usages);
   }
 
   generateHmac(
@@ -134,7 +136,8 @@ export class Secrets {
     Usages.subset(usages, ["sign", "verify"]);
     const bits = Secrets.hmacLength(hash, length, "generate");
     const secret = this.native.random(Math.ceil(bits / 8));
-    return this.made({ kind: "hmac", hash, length: bits, secret }, extractable, usages);
+    const material = { family: "hmac", name: "HMAC", hash, length: bits, secret } as const;
+    return this.made(material, extractable, usages);
   }
 
   importAes(
@@ -159,7 +162,7 @@ export class Secrets {
       return bytes;
     });
     const length = Secrets.aesBits(secret);
-    return this.made({ kind: "aes", name, length, secret }, extractable, usages);
+    return this.made({ family: "aes", name, length, secret }, extractable, usages);
   }
 
   private static aesBits(secret: Uint8Array): number {
@@ -172,11 +175,11 @@ export class Secrets {
     Usages.subset(usages, AES_USAGES);
     const bits = Secrets.aesLength(length);
     const secret = this.native.random(bits / 8);
-    return this.made({ kind: "aes", name, length: bits, secret }, extractable, usages);
+    return this.made({ family: "aes", name, length: bits, secret }, extractable, usages);
   }
 
   importDerivation(
-    kind: "pbkdf2" | "hkdf",
+    name: "PBKDF2" | "HKDF",
     format: Format,
     data: KeyData,
     extractable: boolean,
@@ -187,46 +190,43 @@ export class Secrets {
     }
     Usages.subset(usages, DERIVE_USAGES);
     if (extractable) {
-      throw new DOMException(
-        `${kind === "pbkdf2" ? "PBKDF2" : "HKDF"} keys cannot be extractable`,
-        "SyntaxError",
-      );
+      throw new DOMException(`${name} keys cannot be extractable`, "SyntaxError");
     }
-    return this.made({ kind, secret: data }, extractable, usages);
+    return this.made({ family: "derivation", name, secret: data }, extractable, usages);
   }
 
-  private made(material: Material, extractable: boolean, usages: Usage[]): Made {
+  private made(material: SecretMaterial, extractable: boolean, usages: Usage[]): Made {
     return {
       held: { material, type: "secret", extractable, usages },
       shown: Secrets.shown(material),
     };
   }
 
-  static shown(material: Material): Shown {
-    switch (material.kind) {
-      case "hmac":
-        return { name: "HMAC", hash: Secrets.hashShown(material.hash), length: material.length };
+  private static shown(material: SecretMaterial): Shown {
+    switch (material.family) {
+      case "hmac": {
+        const hash = Secrets.hashShown(material.hash);
+        return { name: material.name, hash, length: material.length };
+      }
       case "aes":
         return { name: material.name, length: material.length };
-      case "pbkdf2":
-        return { name: "PBKDF2" };
-      case "hkdf":
-        return { name: "HKDF" };
       default:
-        return {};
+        return { name: material.name };
     }
   }
 
   /** {@link Keyed} */
-  export(format: Format, held: Held): ArrayBuffer | Record<string, unknown> {
-    const material = held.material;
-    if (material.kind !== "hmac" && material.kind !== "aes") return {};
+  export(
+    format: Format,
+    material: Extract<SecretMaterial, { family: "hmac" | "aes" }>,
+    held: Held,
+  ): ArrayBuffer | Record<string, unknown> {
     if (format === "pkcs8" || format === "spki" || MODERN.includes(format)) {
       throw new DOMException("unsupported export format", "NotSupportedError");
     }
     if (format === "raw") return material.secret.slice().buffer;
     const alg =
-      material.kind === "hmac"
+      material.family === "hmac"
         ? HMAC_ALGS[material.hash]
         : `A${material.length}${AES_SUFFIX[material.name]}`;
     return Jwk.export(held.usages, held.extractable, {
@@ -236,10 +236,7 @@ export class Secrets {
     });
   }
 
-  aesCtr(material: Material, counter: Uint8Array, length: number, data: Uint8Array): ArrayBuffer {
-    if (material.kind !== "aes" || material.name !== "AES-CTR") {
-      throw new DOMException("invalid algorithm for key", "InvalidAccessError");
-    }
+  aesCtr(secret: Uint8Array, counter: Uint8Array, length: number, data: Uint8Array): ArrayBuffer {
     if (counter.length !== 16) throw new DOMException("counter must be 16 bytes", "OperationError");
     if (length === 0 || length > 128)
       throw new DOMException("invalid counter length", "OperationError");
@@ -248,28 +245,22 @@ export class Secrets {
     if (length < 64 && data.length > limit) {
       throw new DOMException("too much data for counter length", "OperationError");
     }
-    return this.native.ctr(material.secret, counter, length, data);
+    return this.native.ctr(secret, counter, length, data);
   }
 
-  aesCbc(encrypt: boolean, material: Material, iv: Uint8Array, data: Uint8Array): ArrayBuffer {
-    if (material.kind !== "aes" || material.name !== "AES-CBC") {
-      throw new DOMException("invalid algorithm for key", "InvalidAccessError");
-    }
+  aesCbc(encrypt: boolean, secret: Uint8Array, iv: Uint8Array, data: Uint8Array): ArrayBuffer {
     if (iv.length !== 16) throw new DOMException("iv must be 16 bytes", "OperationError");
-    return this.native.cbc(encrypt, material.secret, iv, data);
+    return this.native.cbc(encrypt, secret, iv, data);
   }
 
   aesGcm(
     encrypt: boolean,
-    material: Material,
+    secret: Uint8Array,
     iv: Uint8Array,
     additional: Uint8Array | undefined,
     tagLength: number | undefined,
     data: Uint8Array,
   ): ArrayBuffer {
-    if (material.kind !== "aes" || material.name !== "AES-GCM") {
-      throw new DOMException("invalid algorithm for key", "InvalidAccessError");
-    }
     const tag = tagLength ?? 128;
     if (!GCM_TAGS.includes(tag)) {
       throw new DOMException(
@@ -281,14 +272,7 @@ export class Secrets {
     if (!encrypt && data.length < tag / 8) {
       throw new DOMException("The provided data is too small.", "OperationError");
     }
-    return this.native.gcm(
-      encrypt,
-      material.secret,
-      iv,
-      additional ?? new Uint8Array(),
-      tag / 8,
-      data,
-    );
+    return this.native.gcm(encrypt, secret, iv, additional ?? new Uint8Array(), tag / 8, data);
   }
 
   pbkdf2(
@@ -303,7 +287,7 @@ export class Secrets {
     if (bits > DERIVE_BITS_MAX) {
       throw new DOMException(`cannot generate more than ${DERIVE_BITS_MAX} bits`, "OperationError");
     }
-    if (material.kind !== "pbkdf2") return new Uint8Array();
+    if (material.name !== "PBKDF2") return new Uint8Array();
     return new Uint8Array(this.native.pbkdf2(hash, material.secret, salt, iterations, bits / 8));
   }
 
@@ -315,7 +299,7 @@ export class Secrets {
     length: number | undefined,
   ): Uint8Array {
     const bits = Secrets.derivedLength(length);
-    if (material.kind !== "hkdf") return new Uint8Array();
+    if (material.name !== "HKDF") return new Uint8Array();
     return new Uint8Array(this.native.hkdf(hash, material.secret, salt, info, bits / 8));
   }
 

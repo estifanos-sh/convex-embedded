@@ -4,10 +4,10 @@ use icu::names::Kind;
 
 use super::{fault, index, small};
 use crate::native::{Call, Fault};
-use crate::sys::JSValue;
+use crate::value::Held;
 
 /// docs/spec/runtime/icu.yaml, Named; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn names(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn names<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let locale = call.text(0)?;
     let spec = call.text(1)?;
     let at = call
@@ -17,11 +17,11 @@ pub(super) fn names(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .names
         .open(locale.str(), spec.str())
         .map_err(fault)?;
-    Ok(JSValue::number(f64::from(at)))
+    Ok(call.ctx.number(f64::from(at)))
 }
 
 /// docs/spec/runtime/icu.yaml, Named; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn of(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn of<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let at = index(call, 0)?;
     let kind = match small(call, 1)? {
         0 => Kind::Language,
@@ -41,8 +41,9 @@ pub(super) fn of(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .names
         .of(at, kind, code.str(), style, substitute)
         .map_err(fault)?;
-    Ok(answer
-        .strings()
-        .next()
-        .map_or(JSValue::NULL, |name| call.string(name)))
+    let name = answer.strings().next();
+    Ok(match name {
+        Some(name) => call.ctx.string(name)?,
+        None => call.ctx.null(),
+    })
 }

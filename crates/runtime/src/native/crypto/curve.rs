@@ -1,5 +1,7 @@
 //! docs/spec/runtime/engine.yaml, Crypto
 
+use std::ffi::CStr;
+
 use der::asn1::ObjectIdentifier;
 use der::{Decode, Encode};
 use ecdsa::hazmat::{sign_prehashed, verify_prehashed};
@@ -14,33 +16,25 @@ use p384::NistP384;
 use p521::NistP521;
 use sec1::EcPrivateKey;
 
-use super::document::{self, Parameters};
-use super::{Entropy, Hash, base64url, failed, member, optional, record, texts};
+use super::algorithm::Hash;
+use super::document;
+use super::key::Key;
+use super::{Entropy, base64url, failed, member};
 use crate::native::{Call, Fault};
-use crate::sys::JSValue;
 
 /// docs/spec/runtime/engine.yaml, Crypto
-const EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+pub(super) const EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 
 /// docs/spec/runtime/engine.yaml, Crypto
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Named {
+pub(super) enum Named {
     P256,
     P384,
     P521,
 }
 
 impl Named {
-    fn decode(call: &Call<'_>, at: usize) -> Result<Self, Fault> {
-        match call.text(at)?.str() {
-            "P-256" => Ok(Self::P256),
-            "P-384" => Ok(Self::P384),
-            "P-521" => Ok(Self::P521),
-            _ => Err(Fault::kind("a curve the shim does not name")),
-        }
-    }
-
-    fn arcs(self) -> &'static [u8] {
+    pub(super) fn arcs(self) -> &'static [u8] {
         match self {
             Self::P256 => &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07],
             Self::P384 => &[0x2b, 0x81, 0x04, 0x00, 0x22],
@@ -130,13 +124,17 @@ fn sized(bytes: &[u8], size: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn private(call: &Call<'_>, d: &[u8], point: &[u8]) -> JSValue {
-    record(call, &[(c"d", Some(d)), (c"point", Some(point))])
+pub(super) fn import(named: Named, format: &str, bytes: &[u8]) -> Result<Key, Fault> {
+    match format {
+        "pkcs8" => pkcs8(named, bytes),
+        "spki" => spki(named, bytes).map(Key::public),
+        _ => point_of(named, bytes)
+            .map(Key::public)
+            .ok_or_else(|| failed("DataError", "invalid EC public key")),
+    }
 }
 
-pub(super) fn pkcs8(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let named = Named::decode(call, 0)?;
-    let document = call.bytes(1)?;
+fn pkcs8(named: Named, document: &[u8]) -> Result<Key, Fault> {
     let unreadable = || failed("DataError", "invalid PublicKeyInfo");
     let info = pkcs8::PrivateKeyInfoRef::from_der(document).map_err(|_| unreadable())?;
     if info.algorithm.oid.as_bytes() != EC_PUBLIC_KEY {
@@ -161,12 +159,10 @@ pub(super) fn pkcs8(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             return Err(invalid());
         }
     }
-    Ok(private(call, &d, &point))
+    Ok(Key::private(d, point))
 }
 
-pub(super) fn spki(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let named = Named::decode(call, 0)?;
-    let document = call.bytes(1)?;
+fn spki(named: Named, document: &[u8]) -> Result<Vec<u8>, Fault> {
     let unreadable = || failed("DataError", "invalid SubjectPublicKeyInfo document");
     let info = spki::SubjectPublicKeyInfoRef::from_der(document).map_err(|_| unreadable())?;
     let curve = match info.algorithm.parameters {
@@ -186,20 +182,11 @@ pub(super) fn spki(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     if curve != named {
         return Err(failed("DataError", "EC curve mismatch"));
     }
-    let point = point_of(named, info.subject_public_key.raw_bytes())
-        .ok_or_else(|| failed("DataError", "invalid SubjectPublicKey"))?;
-    Ok(call.uint8(&point))
+    point_of(named, info.subject_public_key.raw_bytes())
+        .ok_or_else(|| failed("DataError", "invalid SubjectPublicKey"))
 }
 
-pub(super) fn point(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let named = Named::decode(call, 0)?;
-    let point = point_of(named, call.bytes(1)?)
-        .ok_or_else(|| failed("DataError", "invalid EC public key"))?;
-    Ok(call.uint8(&point))
-}
-
-pub(super) fn jwk(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let named = Named::decode(call, 0)?;
+pub(super) fn jwk(call: &Call<'_>, named: Named) -> Result<Key, Fault> {
     let size = named.size();
     let coordinates = || failed("DataError", "invalid EC public key coordinates");
     let coordinate = |at: usize| -> Result<Vec<u8>, Fault> {
@@ -210,8 +197,8 @@ pub(super) fn jwk(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let (x, y) = (coordinate(1)?, coordinate(2)?);
     let encoded = [&[0x04][..], &x, &y].concat();
     let point = point_of(named, &encoded).ok_or_else(coordinates)?;
-    if call.arg(3).tag() == crate::sys::JS_TAG_NULL {
-        return Ok(record(call, &[(c"d", None), (c"point", Some(&point))]));
+    if call.arg(3).is_null() {
+        return Ok(Key::public(point));
     }
     let invalid = || failed("DataError", "invalid EC private key");
     let d = member(call, 3)?
@@ -220,43 +207,24 @@ pub(super) fn jwk(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     if public_of(named, &d).as_ref() != Some(&point) {
         return Err(invalid());
     }
-    Ok(private(call, &d, &point))
+    Ok(Key::private(d, point))
 }
 
-pub(super) fn export(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let named = Named::decode(call, 0)?;
-    let format = call.text(1)?;
-    let d = optional(call, 2)?;
-    let point = call.bytes(3)?;
-    let parameters = Parameters::Curve(named.arcs());
-    let document = match d {
-        Some(d) if format.str() == "pkcs8" => {
-            let key = EcPrivateKey {
-                private_key: d,
-                parameters: None,
-                public_key: Some(point),
-            }
-            .to_der()
-            .map_err(document::refused)?;
-            document::private(EC_PUBLIC_KEY, &parameters, &key)?
-        }
-        _ => document::public(EC_PUBLIC_KEY, &parameters, point)?,
-    };
-    Ok(call.buffer(&document))
+pub(super) fn encoded(d: &[u8], point: &[u8]) -> Result<Vec<u8>, Fault> {
+    EcPrivateKey {
+        private_key: d,
+        parameters: None,
+        public_key: Some(point),
+    }
+    .to_der()
+    .map_err(document::refused)
 }
 
-pub(super) fn members(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let named = Named::decode(call, 0)?;
-    let d = optional(call, 1)?;
-    let point = call.bytes(2)?;
+pub(super) fn coordinates(named: Named, point: &[u8]) -> Vec<(&'static CStr, String)> {
     let size = named.size();
     let x = point.get(1..=size).unwrap_or_default();
     let y = point.get(size + 1..).unwrap_or_default();
-    let mut fields = vec![(c"x", base64url(x)), (c"y", base64url(y))];
-    if let Some(d) = d {
-        fields.push((c"d", base64url(d)));
-    }
-    Ok(texts(call, &fields))
+    vec![(c"x", base64url(x)), (c"y", base64url(y))]
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto, Entropy
@@ -290,24 +258,28 @@ where
     verify_prehashed::<C>(&key.to_projective(), digest, &signature).is_ok()
 }
 
-pub(super) fn sign(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let named = Named::decode(call, 0)?;
-    let hash = Hash::decode(call, 1)?;
-    let (d, data) = (call.bytes(2)?, call.bytes(3)?);
+pub(super) fn sign(
+    call: &mut Call<'_>,
+    named: Named,
+    hash: Hash,
+    d: &[u8],
+    data: &[u8],
+) -> Result<Vec<u8>, Fault> {
     let entropy = Entropy::open(call)?;
     let digest = hash.digest(data);
-    let signature = by_curve!(named, C => signed::<C>(d, &digest, &entropy))
-        .ok_or_else(|| failed("OperationError", "ECDSA signing failed"))?;
-    Ok(call.buffer(&signature))
+    by_curve!(named, C => signed::<C>(d, &digest, &entropy))
+        .ok_or_else(|| failed("OperationError", "ECDSA signing failed"))
 }
 
-pub(super) fn verify(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let named = Named::decode(call, 0)?;
-    let hash = Hash::decode(call, 1)?;
-    let (point, signature, data) = (call.bytes(2)?, call.bytes(3)?, call.bytes(4)?);
+pub(super) fn verify(
+    named: Named,
+    hash: Hash,
+    point: &[u8],
+    signature: &[u8],
+    data: &[u8],
+) -> bool {
     let digest = hash.digest(data);
-    let valid = by_curve!(named, C => verified::<C>(point, signature, &digest));
-    Ok(Call::boolean_value(valid))
+    by_curve!(named, C => verified::<C>(point, signature, &digest))
 }
 
 pub(super) fn shared<C>(d: &[u8], point: &[u8]) -> Option<Vec<u8>>
@@ -322,12 +294,9 @@ where
     Some(shared.raw_secret_bytes().to_vec())
 }
 
-pub(super) fn derive(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let named = Named::decode(call, 0)?;
-    let (d, point) = (call.bytes(1)?, call.bytes(2)?);
-    let secret = by_curve!(named, C => shared::<C>(d, point))
-        .ok_or_else(|| failed("OperationError", "ECDH key derivation failed"))?;
-    Ok(call.buffer(&secret))
+pub(super) fn derive(named: Named, d: &[u8], point: &[u8]) -> Result<Vec<u8>, Fault> {
+    by_curve!(named, C => shared::<C>(d, point))
+        .ok_or_else(|| failed("OperationError", "ECDH key derivation failed"))
 }
 
 fn generated<C>(entropy: &Entropy) -> Option<(Vec<u8>, Vec<u8>)>
@@ -351,10 +320,9 @@ impl Entropy {
     }
 }
 
-pub(super) fn generate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let named = Named::decode(call, 0)?;
+pub(super) fn generate(call: &mut Call<'_>, named: Named) -> Result<Key, Fault> {
     let entropy = Entropy::open(call)?;
     let (d, point) =
         by_curve!(named, C => generated::<C>(&entropy)).ok_or_else(super::unavailable)?;
-    Ok(private(call, &d, &point))
+    Ok(Key::private(d, point))
 }

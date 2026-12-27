@@ -10,18 +10,19 @@ use p384::NistP384;
 use sha3::{Digest, Sha3_256};
 use shake::{ExtendableOutput, Shake256, Update, XofReader};
 
+use super::algorithm::Algorithm;
 use super::curve::{scalar, shared};
-use super::document::{self, Parameters};
+use super::key::Key;
 use super::{Entropy, failed, record};
 use crate::native::{Call, Fault};
-use crate::sys::JSValue;
+use crate::value::Held;
 
 /// docs/spec/runtime/engine.yaml, Crypto
 const MAX_CONTEXT: usize = 255;
 
 /// docs/spec/runtime/engine.yaml, Crypto
 #[derive(Clone, Copy)]
-enum Dsa {
+pub(super) enum Dsa {
     L44,
     L65,
     L87,
@@ -29,7 +30,7 @@ enum Dsa {
 
 /// docs/spec/runtime/engine.yaml, Crypto
 #[derive(Clone, Copy)]
-enum Kem {
+pub(super) enum Kem {
     K512,
     K768,
     K1024,
@@ -37,7 +38,7 @@ enum Kem {
 
 /// docs/spec/runtime/engine.yaml, Crypto
 #[derive(Clone, Copy)]
-enum Hybrid {
+pub(super) enum Hybrid {
     P256,
     X25519,
     P384,
@@ -45,7 +46,7 @@ enum Hybrid {
 
 /// docs/spec/runtime/engine.yaml, Crypto
 #[derive(Clone, Copy)]
-enum Lattice {
+pub(super) enum Lattice {
     Dsa(Dsa),
     Kem(Kem),
     Hybrid(Hybrid),
@@ -388,16 +389,8 @@ impl Hybrid {
 
 impl Lattice {
     fn decode(call: &Call<'_>, at: usize) -> Result<Self, Fault> {
-        match call.text(at)?.str() {
-            "ML-DSA-44" => Ok(Self::Dsa(Dsa::L44)),
-            "ML-DSA-65" => Ok(Self::Dsa(Dsa::L65)),
-            "ML-DSA-87" => Ok(Self::Dsa(Dsa::L87)),
-            "ML-KEM-512" => Ok(Self::Kem(Kem::K512)),
-            "ML-KEM-768" => Ok(Self::Kem(Kem::K768)),
-            "ML-KEM-1024" => Ok(Self::Kem(Kem::K1024)),
-            "MLKEM768-P256" => Ok(Self::Hybrid(Hybrid::P256)),
-            "MLKEM768-X25519" => Ok(Self::Hybrid(Hybrid::X25519)),
-            "MLKEM1024-P384" => Ok(Self::Hybrid(Hybrid::P384)),
+        match Algorithm::decode(call, at)? {
+            Algorithm::Lattice(lattice) => Ok(lattice),
             _ => Err(Fault::kind("a lattice algorithm the shim does not name")),
         }
     }
@@ -410,7 +403,7 @@ impl Lattice {
         }
     }
 
-    fn arcs(self) -> Result<&'static [u8], Fault> {
+    pub(super) fn arcs(self) -> Result<&'static [u8], Fault> {
         match self {
             Self::Dsa(set) => Ok(set.arcs()),
             Self::Kem(set) => Ok(set.arcs()),
@@ -427,7 +420,7 @@ impl Lattice {
     }
 
     /// docs/spec/runtime/engine.yaml, Crypto
-    fn public(self, seed: &[u8]) -> Result<Vec<u8>, Fault> {
+    pub(super) fn public(self, seed: &[u8]) -> Result<Vec<u8>, Fault> {
         match self {
             Self::Dsa(set) => Ok(set.public(&exact(seed, "ML-DSA seed must be 256 bits")?)),
             Self::Kem(set) => Ok(set.public(&exact(seed, "ML-KEM seed must be 512 bits")?)),
@@ -449,7 +442,7 @@ impl Lattice {
     }
 
     /// docs/spec/runtime/engine.yaml, Crypto
-    fn private(self, document: &[u8]) -> Result<Vec<u8>, Fault> {
+    fn seed(self, document: &[u8]) -> Result<Vec<u8>, Fault> {
         let label = self.label();
         let invalid = || data(&format!("invalid {label} private key"));
         let key = AnyRef::from_der(document).map_err(|_| invalid())?;
@@ -498,6 +491,75 @@ impl Lattice {
             _ => Err(invalid()),
         }
     }
+
+    pub(super) fn import(self, format: &str, bytes: &[u8]) -> Result<Key, Fault> {
+        match format {
+            "spki" => self.spki(bytes).map(Key::public),
+            "pkcs8" => {
+                let seed = self.pkcs8(bytes)?;
+                let public = self.public(&seed)?;
+                Ok(Key::private(seed, public))
+            }
+            "raw-public" => {
+                self.raw(bytes)?;
+                Ok(Key::public(bytes.to_vec()))
+            }
+            _ => Ok(Key::private(bytes.to_vec(), self.public(bytes)?)),
+        }
+    }
+
+    fn spki(self, document: &[u8]) -> Result<Vec<u8>, Fault> {
+        let label = self.label();
+        let info = spki::SubjectPublicKeyInfoRef::from_der(document)
+            .map_err(|_| data("invalid SubjectPublicKeyInfo document"))?;
+        if info.algorithm.oid.as_bytes() != self.arcs()? {
+            return Err(data(&format!(
+                "SubjectPublicKeyInfo algorithm does not match the {label} parameter set"
+            )));
+        }
+        if info.algorithm.parameters.is_some() {
+            return Err(data("SubjectPublicKeyInfo parameters must not be present"));
+        }
+        let key = info
+            .subject_public_key
+            .as_bytes()
+            .ok_or_else(|| data("SubjectPublicKeyInfo public key has unused bits"))?;
+        self.raw(key)?;
+        Ok(key.to_vec())
+    }
+
+    fn pkcs8(self, document: &[u8]) -> Result<Vec<u8>, Fault> {
+        let label = self.label();
+        let info = pkcs8::PrivateKeyInfoRef::from_der(document)
+            .map_err(|_| data("invalid PrivateKeyInfo document"))?;
+        if info.algorithm.oid.as_bytes() != self.arcs()? {
+            return Err(data(&format!(
+                "PrivateKeyInfo algorithm does not match the {label} parameter set"
+            )));
+        }
+        if info.algorithm.parameters.is_some() {
+            return Err(data("PrivateKeyInfo parameters must not be present"));
+        }
+        self.seed(info.private_key.as_bytes())
+    }
+
+    pub(super) fn generate(self, call: &mut Call<'_>) -> Result<Key, Fault> {
+        let mut entropy = Entropy::open(call)?;
+        let length = match self {
+            Self::Kem(_) => 64,
+            Self::Dsa(_) | Self::Hybrid(_) => 32,
+        };
+        let mut seed = vec![0u8; length];
+        entropy.fill(&mut seed)?;
+        let public = self.public(&seed)?;
+        Ok(Key::private(seed, public))
+    }
+}
+
+/// The seed a PKCS #8 document holds, in its `seed` form.
+pub(super) fn encoded(seed: &[u8]) -> Result<Vec<u8>, Fault> {
+    let length = u8::try_from(seed.len()).map_err(|_| Fault::kind("a seed"))?;
+    Ok([&[0x80, length][..], seed].concat())
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
@@ -510,98 +572,39 @@ fn context(bytes: &[u8]) -> Result<&[u8], Fault> {
     Ok(bytes)
 }
 
-fn dsa(lattice: Lattice) -> Result<Dsa, Fault> {
+pub(super) fn dsa(lattice: Lattice) -> Result<Dsa, Fault> {
     match lattice {
         Lattice::Dsa(set) => Ok(set),
         Lattice::Kem(_) | Lattice::Hybrid(_) => Err(Fault::kind("an ML-DSA algorithm")),
     }
 }
 
-pub(super) fn seed(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let lattice = Lattice::decode(call, 0)?;
-    let public = lattice.public(call.bytes(1)?)?;
-    Ok(call.uint8(&public))
-}
-
-pub(super) fn raw(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let lattice = Lattice::decode(call, 0)?;
-    let bytes = call.bytes(1)?;
-    lattice.raw(bytes)?;
-    Ok(call.uint8(bytes))
-}
-
-pub(super) fn spki(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let lattice = Lattice::decode(call, 0)?;
-    let label = lattice.label();
-    let info = spki::SubjectPublicKeyInfoRef::from_der(call.bytes(1)?)
-        .map_err(|_| data("invalid SubjectPublicKeyInfo document"))?;
-    if info.algorithm.oid.as_bytes() != lattice.arcs()? {
-        return Err(data(&format!(
-            "SubjectPublicKeyInfo algorithm does not match the {label} parameter set"
-        )));
-    }
-    if info.algorithm.parameters.is_some() {
-        return Err(data("SubjectPublicKeyInfo parameters must not be present"));
-    }
-    let key = info
-        .subject_public_key
-        .as_bytes()
-        .ok_or_else(|| data("SubjectPublicKeyInfo public key has unused bits"))?;
-    lattice.raw(key)?;
-    Ok(call.uint8(key))
-}
-
-pub(super) fn pkcs8(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let lattice = Lattice::decode(call, 0)?;
-    let label = lattice.label();
-    let info = pkcs8::PrivateKeyInfoRef::from_der(call.bytes(1)?)
-        .map_err(|_| data("invalid PrivateKeyInfo document"))?;
-    if info.algorithm.oid.as_bytes() != lattice.arcs()? {
-        return Err(data(&format!(
-            "PrivateKeyInfo algorithm does not match the {label} parameter set"
-        )));
-    }
-    if info.algorithm.parameters.is_some() {
-        return Err(data("PrivateKeyInfo parameters must not be present"));
-    }
-    let seed = lattice.private(info.private_key.as_bytes())?;
-    Ok(call.uint8(&seed))
-}
-
-pub(super) fn export(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let lattice = Lattice::decode(call, 0)?;
-    let format = call.text(1)?;
-    let bytes = call.bytes(2)?;
-    let arcs = lattice.arcs()?;
-    let document = if format.str() == "pkcs8" {
-        let length = u8::try_from(bytes.len()).map_err(|_| Fault::kind("a seed"))?;
-        let seed = [&[0x80, length][..], bytes].concat();
-        document::private(arcs, &Parameters::None, &seed)?
-    } else {
-        document::public(arcs, &Parameters::None, bytes)?
-    };
-    Ok(call.buffer(&document))
-}
-
-pub(super) fn sign(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let set = dsa(Lattice::decode(call, 0)?)?;
+/// The context is the scheme's parameter, [`super::key::sign`]'s fifth argument.
+pub(super) fn sign(
+    call: &mut Call<'_>,
+    set: Dsa,
+    seed: &[u8],
+    data: &[u8],
+) -> Result<Vec<u8>, Fault> {
     let entropy = Entropy::open(call)?;
-    let seed = exact(call.bytes(1)?, "ML-DSA seed must be 256 bits")?;
-    let context = context(call.bytes(2)?)?;
-    let signature = set
-        .sign(&seed, context, call.bytes(3)?, &entropy)
-        .ok_or_else(|| operation("ML-DSA signing failed"))?;
-    Ok(call.buffer(&signature))
+    let seed = exact(seed, "ML-DSA seed must be 256 bits")?;
+    let context = context(call.bytes(4)?)?;
+    set.sign(&seed, context, data, &entropy)
+        .ok_or_else(|| operation("ML-DSA signing failed"))
 }
 
-pub(super) fn verify(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let set = dsa(Lattice::decode(call, 0)?)?;
-    let context = context(call.bytes(2)?)?;
-    let valid = set.verify(call.bytes(1)?, context, call.bytes(3)?, call.bytes(4)?);
-    Ok(Call::boolean_value(valid))
+pub(super) fn verify(
+    call: &Call<'_>,
+    set: Dsa,
+    public: &[u8],
+    data: &[u8],
+    signature: &[u8],
+) -> Result<bool, Fault> {
+    let context = context(call.bytes(4)?)?;
+    Ok(set.verify(public, context, data, signature))
 }
 
-pub(super) fn encapsulate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn encapsulate<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let lattice = Lattice::decode(call, 0)?;
     let mut entropy = Entropy::open(call)?;
     let public = call.bytes(1)?;
@@ -610,16 +613,16 @@ pub(super) fn encapsulate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         Lattice::Hybrid(set) => set.encapsulate(public, &mut entropy)?,
         Lattice::Dsa(_) => return Err(Fault::kind("a KEM algorithm")),
     };
-    Ok(record(
+    record(
         call,
         &[
             (c"sharedKey", Some(shared.as_slice())),
             (c"ciphertext", Some(ciphertext.as_slice())),
         ],
-    ))
+    )
 }
 
-pub(super) fn decapsulate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn decapsulate<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let lattice = Lattice::decode(call, 0)?;
     let (seed, ciphertext) = (call.bytes(1)?, call.bytes(2)?);
     let shared = match lattice {
@@ -632,5 +635,5 @@ pub(super) fn decapsulate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         )?,
         Lattice::Dsa(_) => return Err(Fault::kind("a KEM algorithm")),
     };
-    Ok(call.buffer(&shared))
+    Ok(call.ctx.buffer(&shared)?)
 }

@@ -2,10 +2,10 @@
 
 use super::{fault, index, small};
 use crate::native::{Call, Fault};
-use crate::sys::JSValue;
+use crate::value::Held;
 
 /// docs/spec/runtime/icu.yaml, Segmented; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn segmenter(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn segmenter<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let locale = call.text(0)?;
     let granularity = small(call, 1)?;
     let at = call
@@ -15,11 +15,11 @@ pub(super) fn segmenter(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .segment
         .open(locale.str(), granularity)
         .map_err(fault)?;
-    Ok(JSValue::number(f64::from(at)))
+    Ok(call.ctx.number(f64::from(at)))
 }
 
 /// docs/spec/runtime/icu.yaml, Segmented; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn segments(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn segments<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let at = index(call, 0)?;
     let units: Vec<u16> = call
         .bytes(1)?
@@ -35,10 +35,11 @@ pub(super) fn segments(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .segment
         .segments(at, &units)
         .map_err(fault)?;
-    let values: Vec<JSValue> = answer
-        .strings()
-        .filter_map(|number| number.parse::<u32>().ok())
-        .map(|value| JSValue::number(f64::from(value)))
-        .collect();
-    Ok(call.array(&values))
+    let ctx = call.ctx;
+    Ok(ctx.array(
+        answer
+            .strings()
+            .filter_map(|number| number.parse::<u32>().ok())
+            .map(|value| ctx.number(f64::from(value))),
+    )?)
 }

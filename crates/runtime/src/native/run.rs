@@ -1,9 +1,9 @@
 //! docs/spec/runtime/engine.yaml, Ended; docs/spec/runtime/modules.yaml, Kind
 
-use crate::engine::{Abort, Failed, refused, state};
+use crate::engine::{Abort, Body, Failed, refused};
 use crate::native::{Call, Entry, Fault, entry};
 use crate::port::{Kind, Rejected};
-use crate::sys::{self, JSContext, JSValue};
+use crate::value::{Context, Held, Thrown};
 
 pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"kind", 0, kind),
@@ -16,42 +16,35 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"release", 1, release),
 ];
 
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "a native has the table's signature, which answers a fault"
-)]
-fn kind(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn kind<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let kind = match call.state().segment.kind {
         Kind::Query => "query",
         Kind::Mutation => "mutation",
         Kind::Action => "action",
     };
-    Ok(call.string(kind))
+    Ok(call.ctx.string(kind)?)
 }
 
 #[expect(
     clippy::unnecessary_wraps,
     reason = "a native has the table's signature, which answers a fault"
 )]
-fn importing(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    Ok(Call::boolean_value(call.state().segment.importing))
+fn importing<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    let ctx = call.ctx;
+    Ok(ctx.boolean(call.state().segment.body == Body::Import))
 }
 
 /// docs/spec/runtime/engine.yaml, Ended
-fn end(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn end<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let message = call.text(0)?.str().to_owned();
-    fail(
-        call.ctx,
-        Abort {
-            code: None,
-            message,
-        },
-    );
-    Err(Fault::Thrown)
+    Err(Fault::Failed(Abort {
+        code: None,
+        message,
+    }))
 }
 
 /// docs/spec/errors/unsupported.yaml, Syscalls; docs/spec/errors/codes.yaml, Forged
-fn unsupported(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn unsupported<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let message = call.text(0)?;
     let error = refused(
         call.ctx,
@@ -63,54 +56,41 @@ fn unsupported(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             data: None,
         },
     );
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe { sys::JS_Throw(call.ctx, error) };
-    Err(Fault::Thrown)
+    Err(call.ctx.throw(error).into())
 }
 
 /// docs/spec/runtime/shim.yaml, Timed
-fn hold(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn hold<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let id = call.number(0)?;
-    let (ctx, task) = (call.ctx, call.arg(1));
-    call.state().hold(ctx, id, task);
-    Ok(JSValue::UNDEFINED)
+    let task = call.arg(1);
+    call.state().hold(id, &task);
+    Ok(call.ctx.undefined())
 }
 
 /// docs/spec/runtime/shim.yaml, Timed
-fn held(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn held<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let id = call.number(0)?;
     let ctx = call.ctx;
     Ok(call.state().held(ctx, id))
 }
 
 /// docs/spec/runtime/shim.yaml, Timed
-fn release(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn release<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let id = call.number(0)?;
-    let ctx = call.ctx;
-    call.state().release(ctx, id);
-    Ok(JSValue::UNDEFINED)
+    call.state().release(id);
+    Ok(call.ctx.undefined())
 }
 
 /// docs/spec/runtime/engine.yaml, Ended
-pub(crate) fn fail(ctx: *mut JSContext, ending: Abort) -> JSValue {
-    state(ctx).segment.end(Failed::Ended(ending));
-    uncatchable(ctx)
+pub(crate) fn fail(ctx: &Context, ending: Abort) -> Thrown {
+    ctx.state().segment.end(Failed::Ended(ending));
+    ctx.throw_uncatchable()
 }
 
 /// docs/spec/runtime/engine.yaml, Ended
-pub(crate) fn exceed(ctx: *mut JSContext, message: &'static str) -> JSValue {
-    state(ctx).segment.end(Failed::Exceeded(message));
-    uncatchable(ctx)
-}
-
-fn uncatchable(ctx: *mut JSContext) -> JSValue {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        sys::JS_ThrowInternalError(ctx, c"%s".as_ptr(), c"uncatchable".as_ptr());
-        let thrown = sys::JS_GetException(ctx);
-        sys::JS_SetUncatchableError(ctx, thrown);
-        sys::JS_Throw(ctx, thrown)
-    }
+pub(crate) fn exceed(ctx: &Context, message: &'static str) -> Thrown {
+    ctx.state().segment.end(Failed::Exceeded(message));
+    ctx.throw_uncatchable()
 }
 
 /// docs/spec/runtime/globals.yaml, Clone
@@ -118,12 +98,6 @@ fn uncatchable(ctx: *mut JSContext) -> JSValue {
     clippy::unnecessary_wraps,
     reason = "a native has the table's signature, which answers a fault"
 )]
-fn proxy(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    let proxied = unsafe { sys::JS_IsProxy(call.arg(0)) };
-    Ok(if proxied {
-        JSValue::TRUE
-    } else {
-        JSValue::FALSE
-    })
+fn proxy<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    Ok(call.ctx.boolean(call.arg(0).is_proxy()))
 }

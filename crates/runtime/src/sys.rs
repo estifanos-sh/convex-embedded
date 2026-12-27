@@ -1,9 +1,19 @@
 //! docs/spec/runtime/engine.yaml, Declared
 
+#[cfg(feature = "tally")]
+use std::ffi::CStr;
 use std::ffi::{c_char, c_int, c_void};
+use std::ptr;
+
+use value::region::Region;
+
+use crate::region::Heap;
 
 pub(crate) enum JSRuntime {}
-pub(crate) enum JSContext {}
+#[repr(C)]
+pub(crate) struct JSContext {
+    _private: [u8; 0],
+}
 pub(crate) enum JSModuleDef {}
 pub(crate) enum JSShape {}
 pub(crate) type JSAtom = u32;
@@ -25,7 +35,6 @@ pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE: c_int = 0b011;
 pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE: c_int = 0b111;
 pub(crate) const JS_PROP_CONFIGURABLE_ENUMERABLE: c_int = 0b101;
 pub(crate) const JS_PROP_GETSET: c_int = 1 << 4;
-pub(crate) const JS_CFUNC_GENERIC: c_int = 0;
 pub(crate) const JS_CFUNC_GENERIC_MAGIC: c_int = 1;
 pub(crate) const JS_CFUNC_CONSTRUCTOR_OR_FUNC: c_int = 4;
 pub(crate) const JS_READ_OBJ_BYTECODE: c_int = 1;
@@ -104,6 +113,10 @@ impl JSValue {
 
     pub(crate) fn tag(self) -> i64 {
         self.tag
+    }
+
+    pub(crate) fn counted(self) -> bool {
+        self.tag < 0
     }
 
     pub(crate) fn is_exception(self) -> bool {
@@ -251,8 +264,8 @@ unsafe extern "C" {
     pub(crate) fn JS_FreeValue(ctx: *mut JSContext, v: JSValue);
     pub(crate) fn JS_DupValue(ctx: *mut JSContext, v: JSValue) -> JSValue;
     pub(crate) fn JS_NewAtomLen(ctx: *mut JSContext, s: *const c_char, len: usize) -> JSAtom;
+    pub(crate) fn JS_DupAtom(ctx: *mut JSContext, atom: JSAtom) -> JSAtom;
     pub(crate) fn JS_FreeAtom(ctx: *mut JSContext, atom: JSAtom);
-    pub(crate) fn JS_NewAtom(ctx: *mut JSContext, s: *const c_char) -> JSAtom;
     pub(crate) fn JS_DeleteProperty(
         ctx: *mut JSContext,
         obj: JSValue,
@@ -468,4 +481,115 @@ unsafe extern "C" {
 #[repr(C)]
 pub(crate) struct JSPackWriter {
     _private: [u8; 0],
+}
+
+/// docs/spec/runtime/engine.yaml, Memory; docs/spec/storage/arenas.md, Regions
+pub(crate) static HOOKS: JSMallocFunctions = JSMallocFunctions {
+    calloc: Some(calloc),
+    malloc: Some(malloc),
+    free: Some(free),
+    realloc: Some(realloc),
+    usable: Some(usable),
+};
+
+unsafe extern "C" fn malloc(opaque: *mut c_void, size: usize) -> *mut c_void {
+    // SAFETY: docs/spec/runtime/engine.yaml, Memory
+    let heap = unsafe { &*opaque.cast::<Heap>() };
+    // docs/spec/runtime/engine.yaml, Memory
+    let Some(layout) = heap.admit(size) else {
+        return heap.refuse();
+    };
+    let block = heap.region.alloc(layout);
+    if block.is_null() {
+        return heap.refuse();
+    }
+    // SAFETY: docs/spec/runtime/engine.yaml, Memory
+    heap.taken(unsafe { Region::usable(block) });
+    block.cast()
+}
+
+unsafe extern "C" fn calloc(opaque: *mut c_void, count: usize, size: usize) -> *mut c_void {
+    let Some(total) = count.checked_mul(size) else {
+        // SAFETY: docs/spec/runtime/engine.yaml, Memory
+        return unsafe { &*opaque.cast::<Heap>() }.refuse();
+    };
+    // SAFETY: docs/spec/runtime/engine.yaml, Memory
+    unsafe {
+        let block = malloc(opaque, total);
+        if !block.is_null() {
+            block.cast::<u8>().write_bytes(0, total);
+        }
+        block
+    }
+}
+
+unsafe extern "C" fn free(opaque: *mut c_void, block: *mut c_void) {
+    if !block.is_null() {
+        // SAFETY: docs/spec/runtime/engine.yaml, Memory
+        unsafe {
+            let heap = &*opaque.cast::<Heap>();
+            heap.given(Region::usable(block.cast()));
+            Region::free(block.cast());
+        }
+    }
+}
+
+unsafe extern "C" fn realloc(opaque: *mut c_void, block: *mut c_void, size: usize) -> *mut c_void {
+    if block.is_null() {
+        // SAFETY: docs/spec/runtime/engine.yaml, Memory
+        return unsafe { malloc(opaque, size) };
+    }
+    if size == 0 {
+        // SAFETY: docs/spec/runtime/engine.yaml, Memory
+        unsafe { free(opaque, block) };
+        return ptr::null_mut();
+    }
+    // SAFETY: docs/spec/runtime/engine.yaml, Memory
+    if unsafe { Region::fits(block.cast(), size, 16) } {
+        return block;
+    }
+    // SAFETY: docs/spec/runtime/engine.yaml, Memory
+    unsafe {
+        let held = Region::usable(block.cast());
+        let moved = malloc(opaque, size);
+        if !moved.is_null() {
+            ptr::copy_nonoverlapping(block.cast::<u8>(), moved.cast::<u8>(), held.min(size));
+            free(opaque, block);
+        }
+        moved
+    }
+}
+
+unsafe extern "C" fn usable(block: *const c_void) -> usize {
+    if block.is_null() {
+        return 0;
+    }
+    // SAFETY: docs/spec/runtime/engine.yaml, Memory
+    unsafe { Region::usable(block.cast()) }
+}
+
+/// docs/spec/runtime/engine.yaml, Polled
+#[cfg(feature = "tally")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn convex_embedded_tally(
+    ctx: *mut JSContext,
+    filename: u32,
+    name: u32,
+    line: i32,
+    column: i32,
+) {
+    crate::tally::dispatched((ctx as usize, filename, name, line, column), &mut |atom| {
+        let mut len = 0;
+        // SAFETY: docs/spec/runtime/engine.yaml, Memory
+        unsafe {
+            let text = JS_AtomToCStringLen(ctx, &raw mut len, atom);
+            let name = if text.is_null() {
+                "?".to_owned()
+            } else {
+                CStr::from_ptr(text).to_string_lossy().into_owned()
+            };
+            JS_FreeCString(ctx, text);
+            name
+        }
+    });
 }

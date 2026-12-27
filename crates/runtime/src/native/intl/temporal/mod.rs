@@ -1,41 +1,85 @@
 //! docs/spec/runtime/globals.yaml, Temporal
 
-mod held;
 mod ops;
 mod record;
+mod table;
 
 use icu::zones::Provider;
 use temporal_rs::error::ErrorKind;
-use temporal_rs::fields::{DateTimeFields, YearMonthCalendarFields, ZonedDateTimeFields};
-use temporal_rs::options::RelativeTo;
-use temporal_rs::options::{OffsetDisambiguation, Overflow};
+use temporal_rs::fields::ZonedDateTimeFields;
+use temporal_rs::options::{Disambiguation, OffsetDisambiguation, Overflow, RelativeTo};
 use temporal_rs::parsed_intermediates::{ParsedDate, ParsedDateTime, ParsedZonedDateTime};
-use temporal_rs::partial::{
-    PartialDate, PartialDateTime, PartialDuration, PartialYearMonth, PartialZonedDateTime,
-};
+use temporal_rs::partial::{PartialDate, PartialDateTime, PartialYearMonth, PartialZonedDateTime};
 use temporal_rs::{
     Duration, Instant, PlainDate, PlainDateTime, PlainMonthDay, PlainTime, PlainYearMonth,
     TemporalError, TimeZone, ZonedDateTime,
 };
 
-use self::held::{Held, held, wrap};
-use self::record::{Record, calendar_of, range};
-use crate::engine::state;
-use crate::native::class::Class;
+use self::record::{Record, calendar_of};
+use self::table::{Get, Make, Parse, ZONING};
 use crate::native::{Call, Fault};
-use crate::sys::{JSContext, JSValue};
+use crate::value::{Class, Context, Held, Text};
 
 pub(crate) use self::ops::{call, iso};
+
+macro_rules! classes {
+    ($($class:ident($value:ty))*) => {
+        /// docs/spec/runtime/engine.yaml, Held
+        enum Temporal {
+            $($class($value)),*
+        }
+
+        $(impl From<$value> for Temporal {
+            fn from(value: $value) -> Self {
+                Self::$class(value)
+            }
+        })*
+    };
+}
+
+classes! {
+    Instant(Instant) Zoned(ZonedDateTime) Date(PlainDate) Time(PlainTime)
+    DateTime(PlainDateTime) YearMonth(PlainYearMonth) MonthDay(PlainMonthDay) Duration(Duration)
+}
 
 /// docs/spec/runtime/engine.yaml, Held
 #[derive(Default)]
 pub(crate) struct State {
-    class: Class<Held>,
+    class: Class<Temporal>,
+}
+
+/// docs/spec/runtime/engine.yaml, Held
+fn wrap(ctx: &Context, value: impl Into<Temporal>) -> Result<Held<'_>, Fault> {
+    ctx.state()
+        .natives
+        .temporal
+        .class
+        .wrap(ctx, c"TemporalValue", value.into())
+}
+
+/// docs/spec/runtime/engine.yaml, Held
+fn held<'v>(object: &'v Held<'_>) -> Result<&'v Temporal, Fault> {
+    object
+        .ctx()
+        .state()
+        .natives
+        .temporal
+        .class
+        .held(object)
+        .ok_or_else(|| Fault::kind("not a Temporal value"))
+}
+
+fn numbered<T: Copy>(call: &Call<'_>, at: usize, all: &[T], refusal: &str) -> Result<T, Fault> {
+    call.arg(at)
+        .int32()
+        .and_then(|number| usize::try_from(number).ok())
+        .and_then(|number| all.get(number).copied())
+        .ok_or_else(|| Fault::kind(refusal))
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal; docs/spec/runtime/intl.yaml, Untouched
-pub(crate) fn provider<'a>(ctx: *mut JSContext) -> Result<&'a Provider, Fault> {
-    state(ctx)
+fn provider<'a>(ctx: &Context) -> Result<&'a Provider, Fault> {
+    ctx.state()
         .natives
         .intl
         .zone
@@ -44,406 +88,265 @@ pub(crate) fn provider<'a>(ctx: *mut JSContext) -> Result<&'a Provider, Fault> {
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-pub(crate) fn fault(error: TemporalError) -> Fault {
-    let kind = error.kind();
-    let message = error.into_message();
-    match kind {
-        ErrorKind::Type => Fault::Type(format!("Temporal error: {message}")),
-        ErrorKind::Range => Fault::Range(format!("Temporal error: {message}")),
-        ErrorKind::Syntax => Fault::Syntax(format!("Temporal error: {message}")),
-        _ => Fault::Error(format!("Temporal error: Internal error: {message}.")),
+impl From<TemporalError> for Fault {
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn from(error: TemporalError) -> Self {
+        let kind = error.kind();
+        let message = error.into_message();
+        match kind {
+            ErrorKind::Type => Self::Type(format!("Temporal error: {message}")),
+            ErrorKind::Range => Self::Range(format!("Temporal error: {message}")),
+            ErrorKind::Syntax => Self::Syntax(format!("Temporal error: {message}")),
+            _ => Self::Error(format!("Temporal error: Internal error: {message}.")),
+        }
     }
-}
-
-fn ns(text: &str) -> Result<i128, Fault> {
-    text.parse::<i128>()
-        .map_err(|_| range("Nanoseconds out of range."))
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal
 #[expect(
     clippy::too_many_lines,
-    reason = "one arm per kind of value a record builds"
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "one arm per kind of value a record builds, its fields checked by the shim and cast \
+              as V8 casts them"
 )]
-pub(crate) fn make(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let kind = call.text(0)?;
-    let value = call.value(1)?;
-    let record = Record::of(&value);
-    let num = |name: &str| record.number(name).unwrap_or(0.0);
-    let held = match kind.str() {
-        "Instant" => Held::Instant(
-            Instant::try_new(ns(record.text("ns").unwrap_or_default())?).map_err(fault)?,
-        ),
-        "Milliseconds" => {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "an integral i64 the shim checked"
-            )]
-            let ms = num("ms") as i64;
-            Held::Instant(Instant::from_epoch_milliseconds(ms).map_err(fault)?)
-        }
-        "ZonedDateTime" => {
+pub(crate) fn make<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    let kind = numbered(call, 0, Make::ALL, "no such Temporal kind")?;
+    let record = Record::read(call, 1, kind.names())
+        .ok_or_else(|| Fault::kind("a record the engine cannot read"))?;
+    let ctx = call.ctx;
+    let overflow: Overflow = record.option("overflow");
+    let whole = |name| record.number(name).unwrap_or(0.0);
+    let value: Temporal = match kind {
+        Make::Instant => Instant::try_new(record.nanoseconds()?)?.into(),
+        Make::Milliseconds => Instant::from_epoch_milliseconds(whole("ms") as i64)?.into(),
+        Make::ZonedDateTime => {
             let time_zone = TimeZone::try_from_identifier_str_with_provider(
-                record.text("timeZone").unwrap_or_default(),
-                provider(call.ctx)?,
-            )
-            .map_err(fault)?;
-            Held::Zoned(
-                ZonedDateTime::try_new_with_provider(
-                    ns(record.text("ns").unwrap_or_default())?,
-                    time_zone,
-                    record.calendar()?,
-                    provider(call.ctx)?,
-                )
-                .map_err(fault)?,
-            )
+                record.text("timeZone").as_ref().map_or_default(Text::str),
+                provider(ctx)?,
+            )?;
+            ZonedDateTime::try_new_with_provider(
+                record.nanoseconds()?,
+                time_zone,
+                record.calendar()?,
+                provider(ctx)?,
+            )?
+            .into()
         }
-        "PlainDate" => Held::Date(
-            PlainDate::try_new(
-                int(num("year")),
-                byte(num("month")),
-                byte(num("day")),
-                record.calendar()?,
-            )
-            .map_err(fault)?,
-        ),
-        "PlainTime" => Held::Time(
-            PlainTime::try_new(
-                byte(num("hour")),
-                byte(num("minute")),
-                byte(num("second")),
-                short(num("millisecond")),
-                short(num("microsecond")),
-                short(num("nanosecond")),
-            )
-            .map_err(fault)?,
-        ),
-        "PlainDateTime" => Held::DateTime(
-            PlainDateTime::try_new(
-                int(num("year")),
-                byte(num("month")),
-                byte(num("day")),
-                byte(num("hour")),
-                byte(num("minute")),
-                byte(num("second")),
-                short(num("millisecond")),
-                short(num("microsecond")),
-                short(num("nanosecond")),
-                record.calendar()?,
-            )
-            .map_err(fault)?,
-        ),
-        "PlainYearMonth" => Held::YearMonth(
-            PlainYearMonth::new_with_overflow(
-                int(num("year")),
-                byte(num("month")),
-                Some(byte(num("day"))),
-                record.calendar()?,
-                Overflow::Reject,
-            )
-            .map_err(fault)?,
-        ),
-        "PlainMonthDay" => Held::MonthDay(
-            PlainMonthDay::new_with_overflow(
-                byte(num("month")),
-                byte(num("day")),
-                record.calendar()?,
-                Overflow::Reject,
-                Some(int(num("year"))),
-            )
-            .map_err(fault)?,
-        ),
-        "Duration" => Held::Duration(duration(&record, false)?),
-        "PartialDuration" => Held::Duration(duration(&record, true)?),
-        "DatePartial" => {
-            let overflow = record.overflow();
-            let partial = PartialDate {
-                calendar_fields: record.date(overflow)?,
-                calendar: record.calendar()?,
-            };
-            Held::Date(PlainDate::from_partial(partial, Some(overflow)).map_err(fault)?)
+        Make::PlainDate => PlainDate::try_new(
+            whole("year") as i32,
+            whole("month") as u8,
+            whole("day") as u8,
+            record.calendar()?,
+        )?
+        .into(),
+        Make::PlainTime => PlainTime::try_new(
+            whole("hour") as u8,
+            whole("minute") as u8,
+            whole("second") as u8,
+            whole("millisecond") as u16,
+            whole("microsecond") as u16,
+            whole("nanosecond") as u16,
+        )?
+        .into(),
+        Make::PlainDateTime => PlainDateTime::try_new(
+            whole("year") as i32,
+            whole("month") as u8,
+            whole("day") as u8,
+            whole("hour") as u8,
+            whole("minute") as u8,
+            whole("second") as u8,
+            whole("millisecond") as u16,
+            whole("microsecond") as u16,
+            whole("nanosecond") as u16,
+            record.calendar()?,
+        )?
+        .into(),
+        Make::PlainYearMonth => PlainYearMonth::new_with_overflow(
+            whole("year") as i32,
+            whole("month") as u8,
+            Some(whole("day") as u8),
+            record.calendar()?,
+            Overflow::Reject,
+        )?
+        .into(),
+        Make::PlainMonthDay => PlainMonthDay::new_with_overflow(
+            whole("month") as u8,
+            whole("day") as u8,
+            record.calendar()?,
+            Overflow::Reject,
+            Some(whole("year") as i32),
+        )?
+        .into(),
+        Make::Duration => record.duration()?.into(),
+        Make::PartialDuration => Duration::from_partial_duration(record.units())?.into(),
+        Make::DatePartial => {
+            PlainDate::from_partial(record.partial_date(overflow)?, Some(overflow))?.into()
         }
-        "MonthDayPartial" => {
-            let overflow = record.overflow();
-            let partial = PartialDate {
-                calendar_fields: record.date(overflow)?,
-                calendar: record.calendar()?,
-            };
-            Held::MonthDay(PlainMonthDay::from_partial(partial, Some(overflow)).map_err(fault)?)
+        Make::MonthDayPartial => {
+            PlainMonthDay::from_partial(record.partial_date(overflow)?, Some(overflow))?.into()
         }
-        "YearMonthPartial" => {
-            let overflow = record.overflow();
-            let fields = record.date(overflow)?;
+        Make::YearMonthPartial => {
             let partial = PartialYearMonth {
-                calendar_fields: YearMonthCalendarFields {
-                    year: fields.year,
-                    month: fields.month,
-                    month_code: fields.month_code,
-                    era: fields.era,
-                    era_year: fields.era_year,
-                },
+                calendar_fields: record.year_month(overflow)?,
                 calendar: record.calendar()?,
             };
-            Held::YearMonth(PlainYearMonth::from_partial(partial, Some(overflow)).map_err(fault)?)
+            PlainYearMonth::from_partial(partial, Some(overflow))?.into()
         }
-        "TimePartial" => {
-            let overflow = record.overflow();
-            Held::Time(
-                PlainTime::from_partial(record.time(overflow)?, Some(overflow)).map_err(fault)?,
-            )
+        Make::TimePartial => {
+            PlainTime::from_partial(record.time(overflow)?, Some(overflow))?.into()
         }
-        "DateTimePartial" => {
-            let overflow = record.overflow();
+        Make::DateTimePartial => {
             let partial = PartialDateTime {
-                fields: DateTimeFields {
-                    calendar_fields: record.date(overflow)?,
-                    time: record.time(overflow)?,
-                },
+                fields: record.date_time(overflow)?,
                 calendar: record.calendar()?,
             };
-            Held::DateTime(PlainDateTime::from_partial(partial, Some(overflow)).map_err(fault)?)
+            PlainDateTime::from_partial(partial, Some(overflow))?.into()
         }
-        "ZonedPartial" => {
-            let overflow = record.overflow();
+        Make::ZonedPartial => {
             let partial = PartialZonedDateTime {
-                fields: ZonedDateTimeFields {
-                    calendar_fields: record.date(overflow)?,
-                    time: record.time(overflow)?,
-                    offset: record.offset()?,
-                },
-                timezone: record.time_zone("timeZone", call.ctx)?,
+                fields: record.zoned(overflow)?,
+                timezone: record.time_zone(ctx)?,
                 calendar: record.calendar()?,
             };
-            Held::Zoned(
-                ZonedDateTime::from_partial_with_provider(
-                    partial,
-                    Some(overflow),
-                    Some(record.disambiguation()),
-                    Some(record.offset_option(OffsetDisambiguation::Reject)),
-                    provider(call.ctx)?,
-                )
-                .map_err(fault)?,
-            )
+            ZonedDateTime::from_partial_with_provider(
+                partial,
+                Some(overflow),
+                Some(record.option("disambiguation")),
+                Some(offset_option(record, OffsetDisambiguation::Reject)),
+                provider(ctx)?,
+            )?
+            .into()
         }
-        "RelativePartial" => {
-            let overflow = Overflow::Constrain;
+        Make::RelativePartial => {
             let calendar = record.calendar()?;
-            let calendar_fields = record.date(overflow)?;
-            let time = record.time(overflow)?;
-            match record.time_zone("timeZone", call.ctx)? {
-                None => Held::Date(
-                    PlainDate::from_partial(
-                        PartialDate {
+            let calendar_fields = record.date(Overflow::Constrain)?;
+            let time = record.time(Overflow::Constrain)?;
+            match record.time_zone(ctx)? {
+                None => {
+                    let partial = PartialDate {
+                        calendar_fields,
+                        calendar,
+                    };
+                    PlainDate::from_partial(partial, Some(Overflow::Constrain))?.into()
+                }
+                Some(time_zone) => {
+                    let partial = PartialZonedDateTime {
+                        fields: ZonedDateTimeFields {
                             calendar_fields,
-                            calendar,
+                            time,
+                            offset: record.offset()?,
                         },
-                        Some(overflow),
-                    )
-                    .map_err(fault)?,
-                ),
-                Some(time_zone) => Held::Zoned(
+                        timezone: Some(time_zone),
+                        calendar,
+                    };
                     ZonedDateTime::from_partial_with_provider(
-                        PartialZonedDateTime {
-                            fields: ZonedDateTimeFields {
-                                calendar_fields,
-                                time,
-                                offset: record.offset()?,
-                            },
-                            timezone: Some(time_zone),
-                            calendar,
-                        },
-                        Some(overflow),
-                        Some(temporal_rs::options::Disambiguation::Compatible),
+                        partial,
+                        Some(Overflow::Constrain),
+                        Some(Disambiguation::Compatible),
                         Some(OffsetDisambiguation::Reject),
-                        provider(call.ctx)?,
-                    )
-                    .map_err(fault)?,
-                ),
+                        provider(ctx)?,
+                    )?
+                    .into()
+                }
             }
         }
-        _ => return Err(Fault::kind("no such Temporal kind")),
     };
-    wrap(call, held)
+    wrap(ctx, value)
 }
 
-fn duration(record: &Record<'_>, partial: bool) -> Result<Duration, Fault> {
-    let long = |name: &str| {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "an integral i64 the shim checked"
-        )]
-        record.number(name).map(|value| value as i64)
-    };
-    let wide = |name: &str| {
-        #[expect(clippy::cast_possible_truncation, reason = "a finite integral double")]
-        record.number(name).map(|value| value as i128)
-    };
-    if partial {
-        return Duration::from_partial_duration(PartialDuration {
-            years: long("years"),
-            months: long("months"),
-            weeks: long("weeks"),
-            days: long("days"),
-            hours: long("hours"),
-            minutes: long("minutes"),
-            seconds: long("seconds"),
-            milliseconds: long("milliseconds"),
-            microseconds: wide("microseconds"),
-            nanoseconds: wide("nanoseconds"),
-        })
-        .map_err(fault);
-    }
-    Duration::new(
-        long("years").unwrap_or_default(),
-        long("months").unwrap_or_default(),
-        long("weeks").unwrap_or_default(),
-        long("days").unwrap_or_default(),
-        long("hours").unwrap_or_default(),
-        long("minutes").unwrap_or_default(),
-        long("seconds").unwrap_or_default(),
-        long("milliseconds").unwrap_or_default(),
-        wide("microseconds").unwrap_or_default(),
-        wide("nanoseconds").unwrap_or_default(),
-    )
-    .map_err(fault)
+fn offset_option(record: Record<'_, '_>, fallback: OffsetDisambiguation) -> OffsetDisambiguation {
+    record.parsed("offsetOption").unwrap_or(fallback)
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a field the shim checked fits, as V8 casts it"
-)]
-fn int(value: f64) -> i32 {
-    value as i32
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a field the shim checked fits, as V8 casts it"
-)]
-fn byte(value: f64) -> u8 {
-    value as u8
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a field the shim checked fits, as V8 casts it"
-)]
-fn short(value: f64) -> u16 {
-    value as u16
+macro_rules! plain {
+    ($ctx:ident, $check:ident, $parsed:expr => $class:ident) => {{
+        let parsed = $parsed?;
+        if $check {
+            return Ok($ctx.undefined());
+        }
+        $class::from_parsed(parsed)?.into()
+    }};
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal
-pub(crate) fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let kind = call.text(0)?;
+pub(crate) fn parse<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    let kind = numbered(call, 0, Parse::ALL, "no such Temporal kind")?;
+    let call: &Call<'c> = call;
     let source = call.text(1)?;
     let text = source.str();
     let bytes = text.as_bytes();
     let check = !call.arg(2).is_string();
-    let value = call.value(2).unwrap_or(value::Value::Null);
-    let record = Record::of(&value);
-    let held = match kind.str() {
-        "Instant" => Held::Instant(Instant::from_utf8(bytes).map_err(fault)?),
-        "Duration" => Held::Duration(Duration::from_utf8(bytes).map_err(fault)?),
-        "PlainTime" => Held::Time(PlainTime::from_utf8(bytes).map_err(fault)?),
-        "PlainDate" => {
-            let parsed = ParsedDate::from_utf8(bytes).map_err(fault)?;
+    let record = Record::read(call, 2, ZONING).unwrap_or_else(|| Record::empty(call));
+    let ctx = call.ctx;
+    let value: Temporal = match kind {
+        Parse::Instant => Instant::from_utf8(bytes)?.into(),
+        Parse::Duration => Duration::from_utf8(bytes)?.into(),
+        Parse::PlainTime => PlainTime::from_utf8(bytes)?.into(),
+        Parse::PlainDate => plain!(ctx, check, ParsedDate::from_utf8(bytes) => PlainDate),
+        Parse::PlainDateTime => {
+            plain!(ctx, check, ParsedDateTime::from_utf8(bytes) => PlainDateTime)
+        }
+        Parse::PlainYearMonth => {
+            plain!(ctx, check, ParsedDate::year_month_from_utf8(bytes) => PlainYearMonth)
+        }
+        Parse::PlainMonthDay => {
+            plain!(ctx, check, ParsedDate::month_day_from_utf8(bytes) => PlainMonthDay)
+        }
+        Parse::ZonedDateTime => {
+            let parsed = ParsedZonedDateTime::from_utf8_with_provider(bytes, provider(ctx)?)?;
             if check {
-                return Ok(JSValue::UNDEFINED);
+                return Ok(ctx.undefined());
             }
-            Held::Date(PlainDate::from_parsed(parsed).map_err(fault)?)
+            ZonedDateTime::from_parsed_with_provider(
+                parsed,
+                record.option("disambiguation"),
+                offset_option(record, OffsetDisambiguation::Reject),
+                provider(ctx)?,
+            )?
+            .into()
         }
-        "PlainDateTime" => {
-            let parsed = ParsedDateTime::from_utf8(bytes).map_err(fault)?;
-            if check {
-                return Ok(JSValue::UNDEFINED);
-            }
-            Held::DateTime(PlainDateTime::from_parsed(parsed).map_err(fault)?)
+        Parse::RelativeTo => match RelativeTo::try_from_str_with_provider(text, provider(ctx)?)? {
+            RelativeTo::PlainDate(date) => date.into(),
+            RelativeTo::ZonedDateTime(zoned) => zoned.into(),
+        },
+        Parse::TimeZone | Parse::TimeZoneIdentifier => {
+            let provider = provider(ctx)?;
+            let zone = if kind == Parse::TimeZone {
+                TimeZone::try_from_str_with_provider(text, provider)
+            } else {
+                TimeZone::try_from_identifier_str_with_provider(text, provider)
+            }?;
+            let id = zone.identifier_with_provider(provider).unwrap_or_default();
+            return Ok(ctx.string(&id)?);
         }
-        "PlainYearMonth" => {
-            let parsed = ParsedDate::year_month_from_utf8(bytes).map_err(fault)?;
-            if check {
-                return Ok(JSValue::UNDEFINED);
-            }
-            Held::YearMonth(PlainYearMonth::from_parsed(parsed).map_err(fault)?)
+        Parse::Offset => {
+            temporal_rs::UtcOffset::from_utf8(bytes)?;
+            return Ok(ctx.string(text)?);
         }
-        "PlainMonthDay" => {
-            let parsed = ParsedDate::month_day_from_utf8(bytes).map_err(fault)?;
-            if check {
-                return Ok(JSValue::UNDEFINED);
-            }
-            Held::MonthDay(PlainMonthDay::from_parsed(parsed).map_err(fault)?)
-        }
-        "ZonedDateTime" => {
-            let parsed = ParsedZonedDateTime::from_utf8_with_provider(bytes, provider(call.ctx)?)
-                .map_err(fault)?;
-            if check {
-                return Ok(JSValue::UNDEFINED);
-            }
-            Held::Zoned(
-                ZonedDateTime::from_parsed_with_provider(
-                    parsed,
-                    record.disambiguation(),
-                    record.offset_option(OffsetDisambiguation::Reject),
-                    provider(call.ctx)?,
-                )
-                .map_err(fault)?,
-            )
-        }
-        "RelativeTo" => {
-            match RelativeTo::try_from_str_with_provider(text, provider(call.ctx)?)
-                .map_err(fault)?
-            {
-                RelativeTo::PlainDate(date) => Held::Date(date),
-                RelativeTo::ZonedDateTime(zoned) => Held::Zoned(zoned),
-            }
-        }
-        "TimeZone" => {
-            let zone =
-                TimeZone::try_from_str_with_provider(text, provider(call.ctx)?).map_err(fault)?;
-            let id = zone
-                .identifier_with_provider(provider(call.ctx)?)
-                .unwrap_or_default();
-            return Ok(call.string(&id));
-        }
-        "TimeZoneIdentifier" => {
-            let zone = TimeZone::try_from_identifier_str_with_provider(text, provider(call.ctx)?)
-                .map_err(fault)?;
-            let id = zone
-                .identifier_with_provider(provider(call.ctx)?)
-                .unwrap_or_default();
-            return Ok(call.string(&id));
-        }
-        "Offset" => {
-            temporal_rs::UtcOffset::from_utf8(bytes).map_err(fault)?;
-            return Ok(call.string(text));
-        }
-        "Calendar" => {
+        Parse::Calendar => {
             let found = match temporal_rs::parsers::parse_allowed_calendar_formats(bytes) {
                 Some([]) => Some(temporal_rs::Calendar::ISO),
                 Some(inner) => std::str::from_utf8(inner).ok().and_then(calendar_of),
                 None => calendar_of(text),
             };
             let id = found.map_or_default(|calendar| calendar.identifier());
-            return Ok(call.string(id));
+            return Ok(ctx.string(id)?);
         }
-        "CalendarName" => {
+        Parse::CalendarName => {
             let id = calendar_of(&text.to_ascii_lowercase())
                 .map_or_default(|calendar| calendar.identifier());
-            return Ok(call.string(id));
+            return Ok(ctx.string(id)?);
         }
-        _ => return Err(Fault::kind("no such Temporal kind")),
     };
-    wrap(call, held)
+    wrap(ctx, value)
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal
-pub(crate) fn get(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let field = call.text(1)?;
-    let value = held(call, 0)?;
-    ops::field(call, value, field.str())
+pub(crate) fn get<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    let field = numbered(call, 1, Get::ALL, "no such Temporal field")?;
+    let object = call.arg(0);
+    ops::field(call.ctx, held(&object)?, field)
 }

@@ -41,105 +41,31 @@ impl Heap {
     }
 
     /// docs/spec/runtime/engine.yaml, Memory
-    fn refuse(&self) -> *mut c_void {
+    pub(crate) fn refuse(&self) -> *mut c_void {
         self.refused.store(true, Ordering::Relaxed);
         ptr::null_mut()
     }
-}
 
-pub(crate) unsafe extern "C" fn malloc(opaque: *mut c_void, size: usize) -> *mut c_void {
-    // SAFETY: docs/spec/storage/arenas.md, Regions
-    let heap = unsafe { &*opaque.cast::<Heap>() };
-    let Ok(layout) = Layout::from_size_align(size.max(1), 16) else {
-        return heap.refuse();
-    };
-    // docs/spec/runtime/engine.yaml, Memory
-    if heap
-        .held
-        .load(Ordering::Relaxed)
-        .saturating_add(layout.size())
-        > LIMIT
-    {
-        return heap.refuse();
+    /// docs/spec/runtime/engine.yaml, Memory
+    pub(crate) fn admit(&self, size: usize) -> Option<Layout> {
+        let layout = Layout::from_size_align(size.max(1), 16).ok()?;
+        (self
+            .held
+            .load(Ordering::Relaxed)
+            .saturating_add(layout.size())
+            <= LIMIT)
+            .then_some(layout)
     }
-    let block = heap.region.alloc(layout);
-    if block.is_null() {
-        return heap.refuse();
-    }
-    // SAFETY: docs/spec/storage/arenas.md, Regions
-    let usable = unsafe { Region::usable(block) };
-    heap.held.fetch_add(usable, Ordering::Relaxed);
-    #[cfg(feature = "counters")]
-    heap.allocated.fetch_add(usable as u64, Ordering::Relaxed);
-    block.cast()
-}
 
-pub(crate) unsafe extern "C" fn calloc(
-    opaque: *mut c_void,
-    count: usize,
-    size: usize,
-) -> *mut c_void {
-    let Some(total) = count.checked_mul(size) else {
-        // SAFETY: docs/spec/storage/arenas.md, Regions
-        return unsafe { &*opaque.cast::<Heap>() }.refuse();
-    };
-    // SAFETY: docs/spec/storage/arenas.md, Regions
-    unsafe {
-        let block = malloc(opaque, total);
-        if !block.is_null() {
-            block.cast::<u8>().write_bytes(0, total);
-        }
-        block
+    /// docs/spec/runtime/engine.yaml, Memory
+    pub(crate) fn taken(&self, bytes: usize) {
+        self.held.fetch_add(bytes, Ordering::Relaxed);
+        #[cfg(feature = "counters")]
+        self.allocated.fetch_add(bytes as u64, Ordering::Relaxed);
     }
-}
 
-pub(crate) unsafe extern "C" fn free(opaque: *mut c_void, block: *mut c_void) {
-    if !block.is_null() {
-        // SAFETY: docs/spec/storage/arenas.md, Regions
-        let heap = unsafe { &*opaque.cast::<Heap>() };
-        // SAFETY: docs/spec/storage/arenas.md, Regions
-        unsafe {
-            heap.held
-                .fetch_sub(Region::usable(block.cast()), Ordering::Relaxed);
-            Region::free(block.cast());
-        }
+    /// docs/spec/runtime/engine.yaml, Memory
+    pub(crate) fn given(&self, bytes: usize) {
+        self.held.fetch_sub(bytes, Ordering::Relaxed);
     }
-}
-
-pub(crate) unsafe extern "C" fn realloc(
-    opaque: *mut c_void,
-    block: *mut c_void,
-    size: usize,
-) -> *mut c_void {
-    if block.is_null() {
-        // SAFETY: docs/spec/storage/arenas.md, Regions
-        return unsafe { malloc(opaque, size) };
-    }
-    if size == 0 {
-        // SAFETY: docs/spec/storage/arenas.md, Regions
-        unsafe { free(opaque, block) };
-        return ptr::null_mut();
-    }
-    // SAFETY: docs/spec/storage/arenas.md, Regions
-    if unsafe { Region::fits(block.cast(), size, 16) } {
-        return block;
-    }
-    // SAFETY: docs/spec/storage/arenas.md, Regions
-    unsafe {
-        let held = Region::usable(block.cast());
-        let moved = malloc(opaque, size);
-        if !moved.is_null() {
-            ptr::copy_nonoverlapping(block.cast::<u8>(), moved.cast::<u8>(), held.min(size));
-            free(opaque, block);
-        }
-        moved
-    }
-}
-
-pub(crate) unsafe extern "C" fn usable(block: *const c_void) -> usize {
-    if block.is_null() {
-        return 0;
-    }
-    // SAFETY: docs/spec/storage/arenas.md, Regions
-    unsafe { Region::usable(block.cast()) }
 }

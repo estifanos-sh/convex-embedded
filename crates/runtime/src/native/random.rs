@@ -2,7 +2,7 @@
 
 use crate::engine::draw;
 use crate::native::{Call, Entry, Fault, context, entry};
-use crate::sys::{self, JSValue};
+use crate::value::Held;
 
 pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"bytes", 1, bytes),
@@ -11,11 +11,14 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"leave", 1, leave),
 ];
 
+/// docs/spec/runtime/globals.yaml, Drawn
+pub(crate) const MATH: &[Entry] = &[entry(c"random", 0, random)];
+
 /// docs/spec/runtime/engine.yaml, Entropy
 const MOST: usize = 65_536;
 
 /// docs/spec/runtime/engine.yaml, Entropy
-fn bytes(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn bytes<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let count = call.number(0)?;
     if !(0.0..=f64::from(u32::MAX)).contains(&count) {
         return Err(Fault::range("a byte count out of range"));
@@ -33,15 +36,11 @@ fn bytes(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     }
     let mut out = vec![0u8; count];
     draw(call.ctx, &mut |random| random.fill(&mut out));
-    Ok(call.buffer(&out))
+    Ok(call.ctx.buffer(&out)?)
 }
 
 /// docs/spec/runtime/engine.yaml, Entropy
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "a native has the table's signature, which answers a fault"
-)]
-fn uuid(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn uuid<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let mut raw = [0u8; 16];
     draw(call.ctx, &mut |random| random.fill(&mut raw));
     raw[6] = (raw[6] & 0x0f) | 0x40;
@@ -54,33 +53,38 @@ fn uuid(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         text.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
         text.push(char::from(b"0123456789abcdef"[usize::from(byte & 0x0f)]));
     }
-    Ok(call.string(&text))
+    Ok(call.ctx.string(&text)?)
+}
+
+/// docs/spec/runtime/globals.yaml, Drawn
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a native has the table's signature, which answers a fault"
+)]
+fn random<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    let mut unit = 0.0;
+    draw(call.ctx, &mut |random| unit = random.unit());
+    Ok(call.ctx.number(unit))
 }
 
 /// docs/spec/mutations/nested.yaml, Random
-fn enter(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn enter<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let seed = state(call)?;
     let ctx = call.ctx;
-    let generator = call.buffer(&seed.to_le_bytes());
+    let generator = ctx.buffer(&seed.to_le_bytes())?;
     let stores = context::part(ctx, 0);
-    // SAFETY: docs/spec/runtime/engine.yaml, Continued, Freed
-    unsafe {
-        let caller = sys::JS_GetContinuationData(ctx);
-        context::hold(ctx, stores, generator);
-        sys::JS_FreeValue(ctx, stores);
-        sys::JS_FreeValue(ctx, generator);
-        Ok(caller)
-    }
+    let caller = ctx.continuation();
+    context::hold(ctx, &stores, &generator);
+    Ok(caller)
 }
 
 #[expect(
     clippy::unnecessary_wraps,
     reason = "a native has the table's signature, which answers a fault"
 )]
-fn leave(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    // SAFETY: docs/spec/runtime/engine.yaml, Continued, Freed
-    unsafe { sys::JS_SetContinuationData(call.ctx, call.arg(0)) };
-    Ok(JSValue::UNDEFINED)
+fn leave<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    call.ctx.set_continuation(&call.arg(0));
+    Ok(call.ctx.undefined())
 }
 
 /// docs/spec/runtime/engine.yaml, Entropy

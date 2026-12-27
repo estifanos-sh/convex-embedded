@@ -1,14 +1,13 @@
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::ptr;
 use std::rc::Rc;
 
 use ::pack::{Digest, Installed, Manifest, Memory, Place, Section, Source};
 
 use crate::modules::{self, ENGINE};
 use crate::port::Now;
-use crate::sys::{self, JSContext, JSModuleDef, JSValue};
+use crate::value::{Context, Imports, Module, PackWriter, compiling, version};
 use crate::{Engine, ScriptError};
 use value::Value;
 
@@ -18,7 +17,25 @@ pub struct Compiler;
 struct Graph<'a> {
     sources: &'a [(String, String)],
     at: HashMap<&'a str, usize>,
-    compiled: Vec<Option<*mut JSModuleDef>>,
+    compiled: Vec<Cell<Option<Module>>>,
+}
+
+/// docs/spec/runtime/engine.yaml, Compiled
+impl Imports for Graph<'_> {
+    fn import(&self, ctx: &Context, name: &str) -> Option<Module> {
+        let Some(&index) = self.at.get(name) else {
+            ctx.throw_reference(&format!(
+                "an import names {name}, which is no module of the pack"
+            ));
+            return None;
+        };
+        if let Some(module) = self.compiled[index].get() {
+            return Some(module);
+        }
+        let module = ctx.compile(name, &self.sources[index].1)?;
+        self.compiled[index].set(Some(module));
+        Some(module)
+    }
 }
 
 /// docs/spec/runtime/engine.yaml, Registered
@@ -130,168 +147,65 @@ impl Compiler {
         for (index, (name, _)) in sources.iter().enumerate() {
             at.entry(name.as_str()).or_insert(index);
         }
-        let mut held = Graph {
+        let graph = Graph {
             sources,
             at,
-            compiled: vec![None; sources.len()],
+            compiled: vec![Cell::new(None); sources.len()],
         };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            let rt = sys::JS_NewRuntime();
-            if rt.is_null() {
-                return Err(ScriptError::engine("no runtime"));
-            }
-            sys::JS_SetModuleLoaderFunc(rt, None, Some(compile), (&raw mut held).cast());
-            let ctx = sys::JS_NewContext(rt);
-            let written = Self::write(ctx, &mut held);
-            sys::JS_FreeContext(ctx);
-            sys::JS_FreeRuntime(rt);
-            written
-        }
+        compiling(&graph, |ctx| Self::write(ctx, &graph))
+            .ok_or_else(|| ScriptError::engine("no runtime"))?
     }
 
-    unsafe fn write(
-        ctx: *mut JSContext,
-        held: &mut Graph<'_>,
-    ) -> Result<Vec<(String, Vec<u8>)>, ScriptError> {
-        for (index, (name, _)) in held.sources.iter().enumerate() {
-            if held.compiled[index].is_some() || held.at[name.as_str()] != index {
+    fn write(ctx: &Context, graph: &Graph<'_>) -> Result<Vec<(String, Vec<u8>)>, ScriptError> {
+        for (index, (name, _)) in graph.sources.iter().enumerate() {
+            if graph.compiled[index].get().is_some() || graph.at[name.as_str()] != index {
                 continue;
             }
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            if unsafe { module(ctx, held, name) }.is_null() {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                return Err(ScriptError::load(unsafe { message(ctx) }));
+            if graph.import(ctx, name).is_none() {
+                return Err(ScriptError::load(message(ctx)));
             }
         }
         let shim = |name: &str| {
             name.strip_prefix(modules::SHIM)
                 .is_some_and(|rest| rest.starts_with('/'))
         };
-        let mut order: Vec<usize> = (0..held.sources.len()).collect();
-        order.sort_by_key(|at| !shim(&held.sources[*at].0));
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            let writer = sys::JS_NewPackWriter(ctx);
-            if writer.is_null() {
-                return Err(ScriptError::engine("no pack writer"));
-            }
-            let mut modules = Vec::with_capacity(order.len() + 1);
-            let mut written = Ok(());
-            for at in order {
-                let (name, _) = &held.sources[at];
-                let Some(definition) = held.compiled[at] else {
-                    continue;
-                };
-                let flags = if shim(name) {
-                    sys::JS_WRITE_OBJ_STRIP_SOURCE
-                } else {
-                    0
-                };
-                let mut size = 0;
-                let value = JSValue::module(definition);
-                let bytes = sys::JS_PackWriteObject(writer, &raw mut size, value, flags);
-                if bytes.is_null() {
-                    written = Err(ScriptError::load(message(ctx)));
-                    break;
-                }
-                modules.push((
-                    name.clone(),
-                    std::slice::from_raw_parts(bytes, size).to_vec(),
-                ));
-                sys::js_free(ctx, bytes.cast());
-            }
-            if written.is_ok() {
-                let mut size = 0;
-                let bytes = sys::JS_PackWriteAtoms(writer, &raw mut size);
-                if bytes.is_null() {
-                    written = Err(ScriptError::engine("no atom table"));
-                } else {
-                    let atoms = std::slice::from_raw_parts(bytes, size).to_vec();
-                    modules.push((modules::ATOMS.to_owned(), atoms));
-                    sys::js_free(ctx, bytes.cast());
-                }
-            }
-            sys::JS_FreePackWriter(writer);
-            written.map(|()| modules)
+        let mut order: Vec<usize> = (0..graph.sources.len()).collect();
+        order.sort_by_key(|at| !shim(&graph.sources[*at].0));
+        let mut writer =
+            PackWriter::open(ctx).ok_or_else(|| ScriptError::engine("no pack writer"))?;
+        let mut modules = Vec::with_capacity(order.len() + 1);
+        for at in order {
+            let (name, _) = &graph.sources[at];
+            let Some(module) = graph.compiled[at].get() else {
+                continue;
+            };
+            let Some(bytes) = writer.module(module, shim(name)) else {
+                return Err(ScriptError::load(message(ctx)));
+            };
+            modules.push((name.clone(), bytes));
         }
+        let atoms = writer
+            .atoms()
+            .ok_or_else(|| ScriptError::engine("no atom table"))?;
+        modules.push((modules::ATOMS.to_owned(), atoms));
+        Ok(modules)
     }
 
     /// docs/spec/runtime/engine.yaml, Patched
     #[must_use]
     pub fn version() -> &'static str {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { CStr::from_ptr(sys::JS_GetVersion()) }
-            .to_str()
-            .unwrap_or_default()
+        version()
     }
-}
-
-/// docs/spec/runtime/engine.yaml, Compiled
-unsafe fn module(ctx: *mut JSContext, held: &mut Graph<'_>, name: &str) -> *mut JSModuleDef {
-    let Some(&index) = held.at.get(name) else {
-        let message = format!("an import names {name}, which is no module of the pack");
-        if let Ok(message) = CString::new(message) {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_ThrowReferenceError(ctx, c"%s".as_ptr(), message.as_ptr()) };
-        }
-        return ptr::null_mut();
-    };
-    if let Some(definition) = held.compiled[index] {
-        return definition;
-    }
-    let source = &held.sources[index].1;
-    let (Ok(file), Ok(text)) = (CString::new(name), CString::new(source.as_str())) else {
-        return ptr::null_mut();
-    };
-    let flags = sys::JS_EVAL_TYPE_MODULE | sys::JS_EVAL_FLAG_COMPILE_ONLY;
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        let value = sys::JS_Eval(ctx, text.as_ptr(), source.len(), file.as_ptr(), flags);
-        if value.is_exception() {
-            return ptr::null_mut();
-        }
-        let definition = value.ptr().cast::<JSModuleDef>();
-        sys::JS_FreeValue(ctx, value);
-        held.compiled[index] = Some(definition);
-        definition
-    }
-}
-
-/// docs/spec/runtime/engine.yaml, Compiled
-unsafe extern "C" fn compile(
-    ctx: *mut JSContext,
-    name: *const c_char,
-    opaque: *mut c_void,
-) -> *mut JSModuleDef {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    let (held, name) = unsafe { (&mut *opaque.cast::<Graph<'_>>(), CStr::from_ptr(name)) };
-    let Ok(name) = name.to_str() else {
-        return ptr::null_mut();
-    };
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe { module(ctx, held, name) }
 }
 
 /// docs/spec/runtime/engine.yaml, Failures
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-unsafe fn message(ctx: *mut JSContext) -> String {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        let thrown = sys::JS_GetException(ctx);
-        let mut len = 0;
-        let text = sys::JS_ToCStringLen2(ctx, &raw mut len, thrown, false);
-        let message = if text.is_null() {
-            String::from("an exception")
-        } else {
-            let bytes = std::slice::from_raw_parts(text.cast::<u8>(), len);
-            let message = String::from_utf8_lossy(bytes).into_owned();
-            sys::JS_FreeCString(ctx, text);
-            message
-        };
-        sys::JS_FreeValue(ctx, thrown);
-        message
-    }
+fn message(ctx: &Context) -> String {
+    let thrown = ctx.exception();
+    thrown.try_text().map_or_else(
+        |_| String::from("an exception"),
+        |text| String::from_utf8_lossy(text.bytes()).into_owned(),
+    )
 }

@@ -4,28 +4,19 @@ use der::Decode;
 use der::asn1::OctetStringRef;
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 
-use super::document::{self, Parameters};
+use super::key::Key;
 use super::{Entropy, failed};
 use crate::native::{Call, Fault};
-use crate::sys::JSValue;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Curve {
+pub(super) enum Curve {
     Ed25519,
     X25519,
 }
 
 impl Curve {
-    fn decode(call: &Call<'_>, at: usize) -> Result<Self, Fault> {
-        match call.text(at)?.str() {
-            "Ed25519" => Ok(Self::Ed25519),
-            "X25519" => Ok(Self::X25519),
-            _ => Err(Fault::kind("a curve the shim does not name")),
-        }
-    }
-
     /// docs/spec/runtime/engine.yaml, Crypto
-    fn arcs(self) -> &'static [u8] {
+    pub(super) fn arcs(self) -> &'static [u8] {
         match self {
             Self::Ed25519 => &[0x2b, 0x65, 0x70],
             Self::X25519 => &[0x2b, 0x65, 0x6e],
@@ -39,7 +30,7 @@ impl Curve {
         }
     }
 
-    fn public(self, secret: [u8; 32]) -> [u8; 32] {
+    pub(super) fn public(self, secret: [u8; 32]) -> [u8; 32] {
         match self {
             Self::Ed25519 => SigningKey::from_bytes(&secret).verifying_key().to_bytes(),
             Self::X25519 => {
@@ -50,7 +41,7 @@ impl Curve {
     }
 }
 
-fn exact(bytes: &[u8]) -> Option<[u8; 32]> {
+pub(super) fn exact(bytes: &[u8]) -> Option<[u8; 32]> {
     <[u8; 32]>::try_from(bytes).ok()
 }
 
@@ -81,15 +72,18 @@ fn secret(curve: Curve, document: &[u8]) -> Result<[u8; 32], Fault> {
     Ok(secret)
 }
 
-pub(super) fn pkcs8(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let curve = Curve::decode(call, 0)?;
-    let secret = secret(curve, call.bytes(1)?)?;
-    Ok(call.uint8(&secret))
+pub(super) fn import(curve: Curve, format: &str, bytes: &[u8]) -> Result<Key, Fault> {
+    match format {
+        "pkcs8" => {
+            let secret = secret(curve, bytes)?;
+            Ok(Key::private(secret.to_vec(), curve.public(secret).to_vec()))
+        }
+        "spki" => spki(curve, bytes).map(Key::public),
+        _ => Ok(Key::public(bytes.to_vec())),
+    }
 }
 
-pub(super) fn spki(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let curve = Curve::decode(call, 0)?;
-    let document = call.bytes(1)?;
+fn spki(curve: Curve, document: &[u8]) -> Result<Vec<u8>, Fault> {
     let info = spki::SubjectPublicKeyInfoRef::from_der(document)
         .map_err(|_| failed("DataError", "invalid SubjectPublicKeyInfo document"))?;
     if info.algorithm.oid.as_bytes() != curve.arcs() {
@@ -112,60 +106,39 @@ pub(super) fn spki(call: &mut Call<'_>) -> Result<JSValue, Fault> {
                 "SubjectPublicKeyInfo public key has wrong length",
             )
         })?;
-    Ok(call.uint8(&key))
+    Ok(key.to_vec())
 }
 
-pub(super) fn public(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let curve = Curve::decode(call, 0)?;
-    let secret = exact(call.bytes(1)?).ok_or_else(|| Fault::kind("a secret of 32 bytes"))?;
-    Ok(call.uint8(&curve.public(secret)))
-}
-
-pub(super) fn export(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let curve = Curve::decode(call, 0)?;
-    let format = call.text(1)?;
-    let bytes = call.bytes(2)?;
-    let document = if format.str() == "pkcs8" {
-        document::private(curve.arcs(), &Parameters::None, &document::octets(bytes)?)?
-    } else {
-        document::public(curve.arcs(), &Parameters::None, bytes)?
-    };
-    Ok(call.buffer(&document))
-}
-
-pub(super) fn generate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    Curve::decode(call, 0)?;
+pub(super) fn generate(call: &mut Call<'_>, curve: Curve) -> Result<Key, Fault> {
     let mut entropy = Entropy::open(call)?;
     let mut secret = [0u8; 32];
     entropy.fill(&mut secret)?;
-    Ok(call.uint8(&secret))
+    Ok(Key::private(secret.to_vec(), curve.public(secret).to_vec()))
 }
 
-pub(super) fn sign(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let secret =
-        exact(call.bytes(0)?).ok_or_else(|| failed("OperationError", "ED25519 signing failed"))?;
-    let data = call.bytes(1)?;
-    let signature = SigningKey::from_bytes(&secret).sign(data);
-    Ok(call.buffer(&signature.to_bytes()))
+pub(super) fn sign(secret: &[u8], data: &[u8]) -> Result<Vec<u8>, Fault> {
+    let secret = exact(secret).ok_or_else(|| failed("OperationError", "ED25519 signing failed"))?;
+    Ok(SigningKey::from_bytes(&secret)
+        .sign(data)
+        .to_bytes()
+        .to_vec())
 }
 
-pub(super) fn verify(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let (x, signature, data) = (call.bytes(0)?, call.bytes(1)?, call.bytes(2)?);
-    let valid = exact(x)
+pub(super) fn verify(x: &[u8], signature: &[u8], data: &[u8]) -> bool {
+    exact(x)
         .and_then(|x| VerifyingKey::from_bytes(&x).ok())
         .zip(ed25519_dalek::Signature::from_slice(signature).ok())
-        .is_some_and(|(key, signature)| key.verify(data, &signature).is_ok());
-    Ok(Call::boolean_value(valid))
+        .is_some_and(|(key, signature)| key.verify(data, &signature).is_ok())
 }
 
-pub(super) fn derive(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn derive(secret: &[u8], peer: &[u8]) -> Result<Vec<u8>, Fault> {
     let failure = || failed("OperationError", "X25519 key derivation failed");
-    let secret = exact(call.bytes(0)?).ok_or_else(failure)?;
-    let peer = exact(call.bytes(1)?).ok_or_else(failure)?;
+    let secret = exact(secret).ok_or_else(failure)?;
+    let peer = exact(peer).ok_or_else(failure)?;
     let shared = x25519_dalek::StaticSecret::from(secret)
         .diffie_hellman(&x25519_dalek::PublicKey::from(peer));
     if !shared.was_contributory() {
         return Err(failure());
     }
-    Ok(call.buffer(shared.as_bytes()))
+    Ok(shared.as_bytes().to_vec())
 }

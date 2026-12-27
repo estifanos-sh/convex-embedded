@@ -30,58 +30,19 @@ export interface DateRequest {
 type Style = "full" | "long" | "medium" | "short";
 
 const STYLES: readonly Style[] = ["full", "long", "medium", "short"];
-const TEXTS = ["narrow", "long", "short"] as const;
-const NUMERIC = ["2-digit", "numeric"] as const;
-const ZONE_NAMES = [
-  "long",
-  "short",
-  "longOffset",
-  "shortOffset",
-  "longGeneric",
-  "shortGeneric",
-] as const;
 
 /** {@link Located} */
 interface Component {
   name: string;
-  values: readonly string[];
-  skeleton: Record<string, string>;
+  /** {@link HOURS} */
+  spellings: ReadonlyArray<readonly [letters: string, value: string]>;
 }
 
 /** {@link Located} */
-const COMPONENTS: Component[] = [
-  { name: "weekday", values: TEXTS, skeleton: { narrow: "EEEEE", long: "EEEE", short: "EEE" } },
-  { name: "era", values: TEXTS, skeleton: { narrow: "GGGGG", long: "GGGG", short: "GGG" } },
-  { name: "year", values: NUMERIC, skeleton: { "2-digit": "yy", numeric: "y" } },
+const COMPONENTS: readonly Component[] = [
   {
-    name: "month",
-    values: ["narrow", "long", "short", "2-digit", "numeric"],
-    skeleton: { narrow: "MMMMM", long: "MMMM", short: "MMM", "2-digit": "MM", numeric: "M" },
-  },
-  { name: "day", values: NUMERIC, skeleton: { "2-digit": "dd", numeric: "d" } },
-  { name: "dayPeriod", values: TEXTS, skeleton: { narrow: "BBBBB", long: "BBBB", short: "B" } },
-  { name: "hour", values: NUMERIC, skeleton: {} },
-  { name: "minute", values: NUMERIC, skeleton: { "2-digit": "mm", numeric: "m" } },
-  { name: "second", values: NUMERIC, skeleton: { "2-digit": "ss", numeric: "s" } },
-  {
-    name: "timeZoneName",
-    values: ZONE_NAMES,
-    skeleton: {
-      long: "zzzz",
-      short: "z",
-      longOffset: "OOOO",
-      shortOffset: "O",
-      longGeneric: "vvvv",
-      shortGeneric: "v",
-    },
-  },
-];
-
-/** {@link Located} */
-const PATTERN_ITEMS: Array<[string, Array<[string, string]>]> = [
-  [
-    "weekday",
-    [
+    name: "weekday",
+    spellings: [
       ["EEEEE", "narrow"],
       ["EEEE", "long"],
       ["EEE", "short"],
@@ -89,25 +50,25 @@ const PATTERN_ITEMS: Array<[string, Array<[string, string]>]> = [
       ["cccc", "long"],
       ["ccc", "short"],
     ],
-  ],
-  [
-    "era",
-    [
+  },
+  {
+    name: "era",
+    spellings: [
       ["GGGGG", "narrow"],
       ["GGGG", "long"],
       ["GGG", "short"],
     ],
-  ],
-  [
-    "year",
-    [
+  },
+  {
+    name: "year",
+    spellings: [
       ["yy", "2-digit"],
       ["y", "numeric"],
     ],
-  ],
-  [
-    "month",
-    [
+  },
+  {
+    name: "month",
+    spellings: [
       ["MMMMM", "narrow"],
       ["MMMM", "long"],
       ["MMM", "short"],
@@ -119,17 +80,17 @@ const PATTERN_ITEMS: Array<[string, Array<[string, string]>]> = [
       ["LL", "2-digit"],
       ["L", "numeric"],
     ],
-  ],
-  [
-    "day",
-    [
+  },
+  {
+    name: "day",
+    spellings: [
       ["dd", "2-digit"],
       ["d", "numeric"],
     ],
-  ],
-  [
-    "dayPeriod",
-    [
+  },
+  {
+    name: "dayPeriod",
+    spellings: [
       ["BBBBB", "narrow"],
       ["bbbbb", "narrow"],
       ["BBBB", "long"],
@@ -137,10 +98,10 @@ const PATTERN_ITEMS: Array<[string, Array<[string, string]>]> = [
       ["B", "short"],
       ["b", "short"],
     ],
-  ],
-  [
-    "hour",
-    [
+  },
+  {
+    name: "hour",
+    spellings: [
       ["HH", "2-digit"],
       ["H", "numeric"],
       ["hh", "2-digit"],
@@ -150,24 +111,24 @@ const PATTERN_ITEMS: Array<[string, Array<[string, string]>]> = [
       ["KK", "2-digit"],
       ["K", "numeric"],
     ],
-  ],
-  [
-    "minute",
-    [
+  },
+  {
+    name: "minute",
+    spellings: [
       ["mm", "2-digit"],
       ["m", "numeric"],
     ],
-  ],
-  [
-    "second",
-    [
+  },
+  {
+    name: "second",
+    spellings: [
       ["ss", "2-digit"],
       ["s", "numeric"],
     ],
-  ],
-  [
-    "timeZoneName",
-    [
+  },
+  {
+    name: "timeZoneName",
+    spellings: [
       ["zzzz", "long"],
       ["z", "short"],
       ["OOOO", "longOffset"],
@@ -175,7 +136,7 @@ const PATTERN_ITEMS: Array<[string, Array<[string, string]>]> = [
       ["vvvv", "longGeneric"],
       ["v", "shortGeneric"],
     ],
-  ],
+  },
 ];
 
 /** {@link Located} */
@@ -295,7 +256,10 @@ export class DateTimeFormat {
         if (digits > 0) components.add("fractionalSecondDigits");
         skeleton += "S".repeat(digits);
       }
-      const value = read.string(component.name, component.values);
+      const value = read.string(
+        component.name,
+        component.spellings.map(([, shown]) => shown),
+      );
       if (value === undefined) continue;
       components.add(component.name);
       const [two, numeric] = HOURS[hc] ?? ["jj", "j"];
@@ -304,7 +268,7 @@ export class DateTimeFormat {
           ? value === "2-digit"
             ? two
             : numeric
-          : (component.skeleton[value] ?? "");
+          : (component.spellings.find(([, shown]) => shown === value)?.[0] ?? "");
     }
     read.string("formatMatcher", ["best fit", "basic"], "best fit");
     const dateStyle = read.string("dateStyle", STYLES);
@@ -540,14 +504,14 @@ export class DateTimeFormat {
     }
     if (self.#dateStyle === undefined && self.#timeStyle === undefined) {
       const pattern = self.#pattern;
-      for (const [name, pairs] of PATTERN_ITEMS) {
+      for (const { name, spellings } of COMPONENTS) {
         if (name === "timeZoneName") {
           let digits = 0;
           for (const ch of pattern) if (ch === "S" && digits < 3) digits += 1;
           if (digits > 0) out.fractionalSecondDigits = digits;
         }
-        for (const [skeleton, value] of pairs) {
-          if (pattern.includes(skeleton)) {
+        for (const [letters, value] of spellings) {
+          if (pattern.includes(letters)) {
             out[name] = value;
             break;
           }

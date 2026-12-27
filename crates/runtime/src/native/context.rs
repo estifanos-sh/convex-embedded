@@ -1,40 +1,28 @@
 //! docs/spec/runtime/engine.yaml, Continued
 
 use crate::native::{Call, Entry, Fault, entry};
-use crate::sys::{self, JSContext, JSValue};
+use crate::value::{Context, Held, Thrown};
 
 pub(crate) const ENTRIES: &[Entry] = &[entry(c"get", 0, get), entry(c"set", 1, set)];
 
 /// docs/spec/runtime/engine.yaml, Continued
-pub(crate) fn part(ctx: *mut JSContext, at: u32) -> JSValue {
-    // SAFETY: docs/spec/runtime/engine.yaml, Continued, Freed
-    unsafe {
-        let slot = sys::JS_GetContinuationData(ctx);
-        let part = if sys::JS_IsArray(slot) {
-            sys::JS_GetPropertyUint32(ctx, slot, at)
-        } else {
-            JSValue::UNDEFINED
-        };
-        sys::JS_FreeValue(ctx, slot);
-        part
+pub(crate) fn part(ctx: &Context, at: u32) -> Held<'_> {
+    let slot = ctx.continuation();
+    if slot.is_array() {
+        slot.index(at).unwrap_or_else(|Thrown| ctx.undefined())
+    } else {
+        ctx.undefined()
     }
 }
 
 /// docs/spec/runtime/engine.yaml, Continued
-pub(crate) fn hold(ctx: *mut JSContext, stores: JSValue, generator: JSValue) {
-    // SAFETY: docs/spec/runtime/engine.yaml, Continued, Freed
-    unsafe {
-        if stores.is_undefined() && generator.is_undefined() {
-            sys::JS_SetContinuationData(ctx, JSValue::UNDEFINED);
-            return;
-        }
-        let parts = [
-            sys::JS_DupValue(ctx, stores),
-            sys::JS_DupValue(ctx, generator),
-        ];
-        let slot = sys::JS_NewArrayFrom(ctx, 2, parts.as_ptr());
-        sys::JS_SetContinuationData(ctx, slot);
-        sys::JS_FreeValue(ctx, slot);
+pub(crate) fn hold(ctx: &Context, stores: &Held<'_>, generator: &Held<'_>) {
+    if stores.is_undefined() && generator.is_undefined() {
+        ctx.set_continuation(&ctx.undefined());
+        return;
+    }
+    if let Ok(slot) = ctx.tuple([stores.dup(), generator.dup()]) {
+        ctx.set_continuation(&slot);
     }
 }
 
@@ -42,7 +30,7 @@ pub(crate) fn hold(ctx: *mut JSContext, stores: JSValue, generator: JSValue) {
     clippy::unnecessary_wraps,
     reason = "a native has the table's signature, which answers a fault"
 )]
-fn get(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn get<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     Ok(part(call.ctx, 0))
 }
 
@@ -50,10 +38,8 @@ fn get(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     clippy::unnecessary_wraps,
     reason = "a native has the table's signature, which answers a fault"
 )]
-fn set(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn set<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let generator = part(call.ctx, 1);
-    hold(call.ctx, call.arg(0), generator);
-    // SAFETY: docs/spec/runtime/engine.yaml, Continued, Freed
-    unsafe { sys::JS_FreeValue(call.ctx, generator) };
-    Ok(JSValue::UNDEFINED)
+    hold(call.ctx, &call.arg(0), &generator);
+    Ok(call.ctx.undefined())
 }

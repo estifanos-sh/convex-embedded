@@ -181,9 +181,10 @@ export class DurationFormat {
   /** {@link Located} */
   #record(value: unknown): Record10 {
     const natives = this.#icu.natives;
-    const duration = new Core(new Records(natives), this.#icu).duration(value);
+    const records = new Records(natives);
+    const duration = new Core(records, this.#icu).duration(value);
     const out: Partial<Record10> = {};
-    for (const unit of UNITS) out[unit] = Number(natives.temporalGet(duration, unit));
+    for (const unit of UNITS) out[unit] = Number(records.temporalGet(duration, unit));
     return {
       years: out.years ?? 0,
       months: out.months ?? 0,

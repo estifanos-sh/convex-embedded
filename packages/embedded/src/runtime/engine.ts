@@ -8,6 +8,7 @@ import type { EmbeddedData } from "../lib/error";
 import type { NativeShim } from "./chunks";
 import { Ported } from "./ported";
 import type { IntlNatives } from "./globals/intl/natives";
+import type { Named } from "./globals/crypto/key";
 import type { Syscalls } from "../../../../docs/spec/errors/unsupported.yaml";
 import type {
   Asked,
@@ -180,9 +181,9 @@ export interface NativeCrypto {
   decode(text: string): Uint8Array | null;
   /** {@link Keyed} */
   encode(bytes: Uint8Array): string;
+  /** {@link Keyed} */
+  algorithm(name: string): Named | null;
   digest(hash: string, data: Uint8Array): ArrayBuffer;
-  hmac(hash: string, secret: Uint8Array, data: Uint8Array): ArrayBuffer;
-  hmacVerify(hash: string, secret: Uint8Array, data: Uint8Array, signature: Uint8Array): boolean;
   cbc(encrypt: boolean, secret: Uint8Array, iv: Uint8Array, data: Uint8Array): ArrayBuffer;
   /** {@link Keyed} */
   ctr(secret: Uint8Array, counter: Uint8Array, length: number, data: Uint8Array): ArrayBuffer;
@@ -208,39 +209,9 @@ export interface NativeCrypto {
     info: Uint8Array,
     bytes: number,
   ): ArrayBuffer;
-  /** {@link Keyed} */
-  rsaPkcs8(der: Uint8Array): NativeRsaKey;
-  /** {@link Keyed} */
-  rsaSpki(der: Uint8Array): NativeRsaKey;
-  /** {@link Keyed} */
-  rsaJwk(
-    n: string,
-    e: string,
-    d: string,
-    p: string | null,
-    q: string | null,
-    dp: string | null,
-    dq: string | null,
-    qi: string | null,
-  ): NativeRsaKey;
-  /** {@link Keyed} */
-  rsaPublic(n: string, e: string): NativeRsaKey;
-  /** {@link Keyed} */
-  rsaMembers(der: Uint8Array): Record<string, string>;
-  rsaExport(format: "pkcs8" | "spki", der: Uint8Array, n: Uint8Array, e: Uint8Array): ArrayBuffer;
-  rsaSign(der: Uint8Array, pss: boolean, hash: string, salt: number, data: Uint8Array): ArrayBuffer;
-  rsaVerify(
-    n: Uint8Array,
-    e: Uint8Array,
-    pss: boolean,
-    hash: string,
-    salt: number,
-    signature: Uint8Array,
-    data: Uint8Array,
-  ): boolean;
   rsaEncrypt(
     n: Uint8Array,
-    e: Uint8Array,
+    e: Uint8Array | null,
     hash: string,
     label: Uint8Array | null,
     data: Uint8Array,
@@ -251,67 +222,50 @@ export interface NativeCrypto {
     label: Uint8Array | null,
     data: Uint8Array,
   ): ArrayBuffer;
-  rsaGenerate(bits: number, exponent: Uint8Array): NativeRsaKey;
   /** {@link Keyed} */
-  ecPkcs8(curve: string, der: Uint8Array): NativeEcKey;
+  importKey(algorithm: string, format: string, bytes: Uint8Array): NativeKey;
   /** {@link Keyed} */
-  ecSpki(curve: string, der: Uint8Array): Uint8Array;
+  importJwk(algorithm: string, ...members: Array<string | null>): NativeKey;
   /** {@link Keyed} */
-  ecPoint(curve: string, bytes: Uint8Array): Uint8Array;
-  /** {@link Keyed} */
-  ecJwk(curve: string, x: string | null, y: string | null, d: string | null): NativeEcKey;
-  ecExport(
-    curve: string,
+  publicKey(algorithm: string, secret: Uint8Array): Uint8Array;
+  exportKey(
+    algorithm: string,
     format: "pkcs8" | "spki",
-    d: Uint8Array | null,
-    point: Uint8Array,
+    secret: Uint8Array | null,
+    publicKey: Uint8Array,
+    exponent: Uint8Array | null,
   ): ArrayBuffer;
   /** {@link Keyed} */
-  ecMembers(curve: string, d: Uint8Array | null, point: Uint8Array): Record<string, string>;
-  ecSign(curve: string, hash: string, d: Uint8Array, data: Uint8Array): ArrayBuffer;
-  ecVerify(
-    curve: string,
-    hash: string,
-    point: Uint8Array,
-    signature: Uint8Array,
+  members(
+    algorithm: string,
+    secret: Uint8Array | null,
+    publicKey: Uint8Array,
+    exponent: Uint8Array | null,
+  ): Record<string, string>;
+  generate(algorithm: string, modulusLength: number | null, exponent: Uint8Array | null): NativeKey;
+  /** {@link Keyed} */
+  sign(
+    algorithm: string,
+    key: Uint8Array,
     data: Uint8Array,
-  ): boolean;
-  ecDerive(curve: string, d: Uint8Array, point: Uint8Array): ArrayBuffer;
-  ecGenerate(curve: string): NativeEcKey;
+    hash: string | null,
+    parameter: number | string | Uint8Array | null,
+  ): ArrayBuffer;
   /** {@link Keyed} */
-  okpPkcs8(curve: OkpCurve, der: Uint8Array): Uint8Array;
-  /** {@link Keyed} */
-  okpSpki(curve: OkpCurve, der: Uint8Array): Uint8Array;
-  /** {@link Keyed} */
-  okpPublic(curve: OkpCurve, secret: Uint8Array): Uint8Array;
-  okpExport(curve: OkpCurve, format: "pkcs8" | "spki", bytes: Uint8Array): ArrayBuffer;
-  okpGenerate(curve: OkpCurve): Uint8Array;
-  edSign(secret: Uint8Array, data: Uint8Array): ArrayBuffer;
-  edVerify(x: Uint8Array, signature: Uint8Array, data: Uint8Array): boolean;
-  xDerive(secret: Uint8Array, x: Uint8Array): ArrayBuffer;
-  /** {@link Keyed} */
-  latticeSeed(name: string, seed: Uint8Array): Uint8Array;
-  /** {@link Keyed} */
-  latticeRaw(name: string, bytes: Uint8Array): Uint8Array;
-  /** {@link Keyed} */
-  latticeSpki(name: string, der: Uint8Array): Uint8Array;
-  /** {@link Keyed} */
-  latticePkcs8(name: string, der: Uint8Array): Uint8Array;
-  latticeExport(name: string, format: "pkcs8" | "spki", bytes: Uint8Array): ArrayBuffer;
-  /** {@link Keyed} */
-  latticeSign(name: string, seed: Uint8Array, context: Uint8Array, data: Uint8Array): ArrayBuffer;
-  /** {@link Keyed} */
-  latticeVerify(
-    name: string,
-    pub: Uint8Array,
-    context: Uint8Array,
+  verify(
+    algorithm: string,
+    key: Uint8Array,
     data: Uint8Array,
+    hash: string | null,
+    parameter: number | string | Uint8Array | null,
     signature: Uint8Array,
+    exponent: Uint8Array | null,
   ): boolean;
+  derive(algorithm: string, secret: Uint8Array, publicKey: Uint8Array): ArrayBuffer;
   /** {@link Keyed} */
-  latticeEncapsulate(name: string, pub: Uint8Array): NativeEncapsulated;
+  encapsulate(name: string, publicKey: Uint8Array): NativeEncapsulated;
   /** {@link Keyed} */
-  latticeDecapsulate(name: string, seed: Uint8Array, ciphertext: Uint8Array): ArrayBuffer;
+  decapsulate(name: string, seed: Uint8Array, ciphertext: Uint8Array): ArrayBuffer;
 }
 
 /** {@link Keyed} */
@@ -320,19 +274,11 @@ export interface NativeEncapsulated {
   ciphertext: Uint8Array;
 }
 
-export type OkpCurve = "Ed25519" | "X25519";
-
 /** {@link Keyed} */
-export interface NativeRsaKey {
-  der: Uint8Array;
-  n: Uint8Array;
-  e: Uint8Array;
-}
-
-/** {@link Keyed} */
-export interface NativeEcKey {
-  d: Uint8Array | null;
-  point: Uint8Array;
+export interface NativeKey {
+  secret: Uint8Array | null;
+  public: Uint8Array;
+  exponent: Uint8Array | null;
 }
 
 /** {@link Computed} */

@@ -6,266 +6,179 @@ use std::hash::BuildHasher;
 use hashbrown::HashTable;
 use rustc_hash::FxBuildHasher;
 
-use value::{Limits, Minted, Reader, Refusal, Tag, Writer};
+use ::value::{Limits, Minted, Reader, Refusal, Tag, Writer};
 
-use crate::disclosure::text;
-use crate::sys::{self, JSContext, JSValue};
+use crate::value::{Context, Held, Shape, Spare, Stack, Thrown};
 
 #[derive(Default)]
 pub(crate) struct Builder {
-    values: Vec<JSValue>,
+    values: Spare,
     names: Vec<(usize, usize)>,
     text: String,
     /// docs/spec/runtime/engine.yaml, Built
-    templates: HashTable<(usize, usize, *mut sys::JSShape)>,
+    templates: HashTable<(usize, usize, Shape<'static>)>,
     keys: Vec<u8>,
     key: Vec<u8>,
 }
 
 impl Builder {
     /// docs/spec/runtime/engine.yaml, Built
-    pub(crate) fn build(
+    pub(crate) fn build<'c>(
         &mut self,
-        ctx: *mut JSContext,
+        ctx: &'c Context,
         bytes: &[u8],
-        placeholder: JSValue,
-    ) -> Result<JSValue, Refusal> {
+        placeholder: &Held<'_>,
+    ) -> Result<Held<'c>, Refusal> {
         #[cfg(feature = "tally")]
         crate::tally::built(bytes.len());
-        let mut input = Reader::new(bytes);
-        let mut names = std::mem::take(&mut self.names);
-        names.clear();
-        let built = self.value(ctx, &mut input, bytes, placeholder, 0, &mut names);
-        self.names = names;
-        for (_, _, shape) in self.templates.drain() {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeShapeRef(ctx, shape) };
-        }
+        self.names.clear();
+        let values = Stack::new(ctx, std::mem::take(&mut self.values));
+        let mut frame = Build {
+            ctx,
+            input: Reader::new(bytes),
+            bytes,
+            placeholder,
+            values,
+            builder: self,
+        };
+        let built = frame
+            .value(0)
+            .and_then(|built| frame.input.finish().map(|()| built));
+        self.values = frame.values.spare();
+        self.templates.clear();
         self.keys.clear();
-        let built = built?;
-        if let Err(refusal) = input.finish() {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, built) };
-            return Err(refusal);
-        }
-        Ok(built)
+        built
     }
+}
 
-    fn value(
-        &mut self,
-        ctx: *mut JSContext,
-        input: &mut Reader<'_>,
-        bytes: &[u8],
-        placeholder: JSValue,
-        depth: usize,
-        names: &mut Vec<(usize, usize)>,
-    ) -> Result<JSValue, Refusal> {
-        let at = input.at();
-        let built = match input.byte()? {
-            Tag::NULL => JSValue::NULL,
-            Tag::FALSE => JSValue::FALSE,
-            Tag::TRUE => JSValue::TRUE,
-            Tag::FLOAT64 => JSValue::number(input.f64()?),
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            Tag::INT64 => unsafe { sys::JS_NewBigInt64(ctx, input.i64()?) },
-            Tag::STRING => text(ctx, input.text()?),
+/// docs/spec/runtime/engine.yaml, Built
+struct Build<'b, 'c> {
+    ctx: &'c Context,
+    input: Reader<'b>,
+    bytes: &'b [u8],
+    placeholder: &'b Held<'b>,
+    values: Stack<'c>,
+    builder: &'b mut Builder,
+}
+
+impl<'c> Build<'_, 'c> {
+    fn value(&mut self, depth: usize) -> Result<Held<'c>, Refusal> {
+        let at = self.input.at();
+        let built = match self.input.byte()? {
+            Tag::NULL => Ok(self.ctx.null()),
+            Tag::FALSE => Ok(self.ctx.boolean(false)),
+            Tag::TRUE => Ok(self.ctx.boolean(true)),
+            Tag::FLOAT64 => Ok(self.ctx.number(self.input.f64()?)),
+            Tag::INT64 => self.ctx.bigint(self.input.i64()?),
+            Tag::STRING => self.ctx.string(self.input.text()?),
             Tag::ID => {
-                let id = Minted::read(input)?;
-                self.text.clear();
-                id.push(&mut self.text);
-                text(ctx, &self.text)
+                let id = Minted::read(&mut self.input)?;
+                self.builder.text.clear();
+                id.push(&mut self.builder.text);
+                self.ctx.string(&self.builder.text)
             }
-            Tag::BYTES => {
-                let bytes = input.slice()?;
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                unsafe { sys::JS_NewArrayBufferCopy(ctx, bytes.as_ptr(), bytes.len()) }
-            }
-            Tag::COMMIT_TS if placeholder.is_object() => {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                unsafe { sys::JS_DupValue(ctx, placeholder) }
-            }
+            Tag::BYTES => self.ctx.buffer(self.input.slice()?),
+            Tag::COMMIT_TS if self.placeholder.is_object() => Ok(self.ctx.dup(self.placeholder)),
             Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
-                return Err(input.refusal_at(at, "a value nested within the depth limit"));
+                return Err(self
+                    .input
+                    .refusal_at(at, "a value nested within the depth limit"));
             }
-            Tag::ARRAY => self.array(ctx, input, bytes, placeholder, depth, names)?,
-            Tag::OBJECT => self.object(ctx, input, bytes, placeholder, depth, names)?,
-            _ => return Err(input.refusal_at(at, "a value's tag")),
+            Tag::ARRAY => self.array(depth)?,
+            Tag::OBJECT => Ok(self.object(depth)?),
+            _ => return Err(self.input.refusal_at(at, "a value's tag")),
         };
-        if built.is_exception() {
-            return Err(input.refusal_at(at, "a value QuickJS could allocate"));
-        }
-        Ok(built)
+        built.map_err(|Thrown| self.input.refusal_at(at, "a value QuickJS could allocate"))
     }
 
-    fn array(
-        &mut self,
-        ctx: *mut JSContext,
-        input: &mut Reader<'_>,
-        bytes: &[u8],
-        placeholder: JSValue,
-        depth: usize,
-        names: &mut Vec<(usize, usize)>,
-    ) -> Result<JSValue, Refusal> {
-        let at = input.at();
-        let count = input.count()?;
+    fn array(&mut self, depth: usize) -> Result<Result<Held<'c>, Thrown>, Refusal> {
+        let at = self.input.at();
+        let count = self.input.count()?;
         let base = self.values.len();
         for _ in 0..count {
-            match self.value(ctx, input, bytes, placeholder, depth + 1, names) {
-                Ok(item) => self.values.push(item),
-                Err(refusal) => {
-                    self.unwind(ctx, base);
-                    return Err(refusal);
-                }
-            }
+            let item = self.value(depth + 1)?;
+            self.values.push(item);
         }
-        let Ok(count) = c_int::try_from(count) else {
-            self.unwind(ctx, base);
-            return Err(input.refusal_at(at, "an array QuickJS can hold"));
-        };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let array = unsafe { sys::JS_NewArrayFrom(ctx, count, self.values[base..].as_ptr()) };
-        self.values.truncate(base);
-        Ok(array)
+        if c_int::try_from(count).is_err() {
+            return Err(self.input.refusal_at(at, "an array QuickJS can hold"));
+        }
+        Ok(self.values.array(base))
     }
 
     /// docs/spec/runtime/engine.yaml, Built
-    fn object(
-        &mut self,
-        ctx: *mut JSContext,
-        input: &mut Reader<'_>,
-        bytes: &[u8],
-        placeholder: JSValue,
-        depth: usize,
-        names: &mut Vec<(usize, usize)>,
-    ) -> Result<JSValue, Refusal> {
-        let at = input.at();
-        let count = input.count()?;
+    fn object(&mut self, depth: usize) -> Result<Held<'c>, Refusal> {
+        let at = self.input.at();
+        let count = self.input.count()?;
         let base = self.values.len();
-        let first = names.len();
+        let first = self.builder.names.len();
         for _ in 0..count {
-            let field = input.text().and_then(|name| {
-                let end = input.at();
-                let name = (end - name.len(), end);
-                Ok((
-                    name,
-                    self.value(ctx, input, bytes, placeholder, depth + 1, names)?,
-                ))
-            });
-            match field {
-                Ok((name, value)) => {
-                    names.push(name);
-                    self.values.push(value);
-                }
-                Err(refusal) => {
-                    self.unwind(ctx, base);
-                    names.truncate(first);
-                    return Err(refusal);
-                }
-            }
+            let length = self.input.text()?.len();
+            let end = self.input.at();
+            let value = self.value(depth + 1)?;
+            self.builder.names.push((end - length, end));
+            self.values.push(value);
         }
-        let fields = &names[first..];
-        self.key.clear();
-        for &(start, end) in fields {
-            Writer::varint(&mut self.key, (end - start) as u64);
-            self.key.extend_from_slice(&bytes[start..end]);
+        let Builder {
+            names,
+            templates,
+            keys,
+            key,
+            ..
+        } = &mut *self.builder;
+        key.clear();
+        for &(start, end) in &names[first..] {
+            Writer::varint(key, (end - start) as u64);
+            key.extend_from_slice(&self.bytes[start..end]);
         }
-        let template = self.templates.find(
-            FxBuildHasher.hash_one(self.key.as_slice()),
-            |&(start, end, _)| self.keys[start..end] == self.key[..],
+        let template = templates.find(
+            FxBuildHasher.hash_one(key.as_slice()),
+            |&(start, end, _)| keys[start..end] == key[..],
         );
-        let object = if let Some(&(_, _, shape)) = template {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_NewObjectFromShapeRef(ctx, shape, self.values[base..].as_mut_ptr()) }
+        let object = if let Some((_, _, shape)) = template {
+            self.values.object(shape, base)
         } else {
-            self.define(ctx, base, bytes, fields)
+            self.define(base, first)
         };
-        self.values.truncate(base);
-        names.truncate(first);
-        if object.is_exception() {
-            return Err(input.refusal_at(at, "an object QuickJS could allocate"));
-        }
-        Ok(object)
+        self.builder.names.truncate(first);
+        object.map_err(|Thrown| {
+            self.input
+                .refusal_at(at, "an object QuickJS could allocate")
+        })
     }
 
     /// docs/spec/runtime/engine.yaml, Built
-    fn define(
-        &mut self,
-        ctx: *mut JSContext,
-        base: usize,
-        bytes: &[u8],
-        names: &[(usize, usize)],
-    ) -> JSValue {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let object = unsafe { sys::JS_NewObject(ctx) };
-        let mut values = self.values.drain(base..);
-        if object.is_exception() {
-            for value in values {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                unsafe { sys::JS_FreeValue(ctx, value) };
-            }
-            return object;
-        }
-        let mut defined = true;
-        for (&(start, end), value) in names.iter().zip(values.by_ref()) {
-            let name = &bytes[start..end];
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                let key = sys::JS_NewAtomLen(ctx, name.as_ptr().cast(), name.len());
-                if key == 0 {
-                    sys::JS_FreeValue(ctx, value);
-                    defined = false;
-                    break;
-                }
-                let held = sys::JS_DefinePropertyValue(
-                    ctx,
-                    object,
-                    key,
-                    value,
-                    sys::JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE,
-                );
-                sys::JS_FreeAtom(ctx, key);
-                if held < 0 {
-                    defined = false;
-                    break;
-                }
-            }
-        }
-        for value in values {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, value) };
-        }
-        if !defined {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, object) };
-            return JSValue::EXCEPTION;
-        }
+    fn define(&mut self, base: usize, first: usize) -> Result<Held<'c>, Thrown> {
+        let object = self.ctx.object()?;
+        let names = &self.builder.names[first..];
+        let mut values = self.values.drain(base);
+        let defined = names
+            .iter()
+            .zip(values.by_ref())
+            .try_for_each(|(&(start, end), value)| {
+                let name = std::str::from_utf8(&self.bytes[start..end]).map_err(|_| Thrown)?;
+                object.set_atom(&self.ctx.atom(name).ok_or(Thrown)?, value)
+            });
+        values.for_each(drop);
+        defined?;
         let Ok(count) = c_int::try_from(names.len()) else {
-            return object;
+            return Ok(object);
         };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let shape = unsafe { sys::JS_GetShapeRef(ctx, object, count) };
-        if shape.is_null() {
-            return object;
-        }
-        let start = self.keys.len();
-        self.keys.extend_from_slice(&self.key);
-        let keys = &self.keys;
-        self.templates.insert_unique(
-            FxBuildHasher.hash_one(self.key.as_slice()),
-            (start, keys.len(), shape),
+        let Some(shape) = object.shape(count) else {
+            return Ok(object);
+        };
+        let Builder {
+            templates,
+            keys,
+            key,
+            ..
+        } = &mut *self.builder;
+        let start = keys.len();
+        keys.extend_from_slice(key);
+        templates.insert_unique(
+            FxBuildHasher.hash_one(key.as_slice()),
+            (start, keys.len(), shape.keep()),
             |&(start, end, _)| FxBuildHasher.hash_one(&keys[start..end]),
         );
-        object
-    }
-
-    /// docs/spec/runtime/engine.yaml, Built
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    fn unwind(&mut self, ctx: *mut JSContext, values: usize) {
-        for value in self.values.drain(values..) {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, value) };
-        }
+        Ok(object)
     }
 }

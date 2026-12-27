@@ -2,80 +2,79 @@
 
 use core::cmp::Ordering;
 
-use temporal_rs::fields::{DateTimeFields, YearMonthCalendarFields, ZonedDateTimeFields};
-use temporal_rs::options::{OffsetDisambiguation, Overflow, RelativeTo, Unit};
+use temporal_rs::options::{DisplayCalendar, OffsetDisambiguation, Overflow, RelativeTo, Unit};
 use temporal_rs::provider::TransitionDirection;
-use temporal_rs::{Calendar, Duration, PlainDate, PlainTime, TimeZone};
+use temporal_rs::{Duration, PlainDate, PlainTime};
 
-use super::held::{Held, held, wrap};
-use super::record::{Record, calendar_of, range};
-use super::{fault, provider};
+use super::record::Record;
+use super::table::{Get, Op};
+use super::{Temporal, held, numbered, offset_option, provider, wrap};
 use crate::native::{Call, Fault};
-use crate::sys::{JSContext, JSValue};
+use crate::value::{Context, Held};
 
-fn num(value: impl Into<f64>) -> JSValue {
-    JSValue::number(value.into())
+fn num(ctx: &Context, value: impl Into<f64>) -> Held<'_> {
+    ctx.number(value.into())
 }
 
 #[expect(clippy::cast_precision_loss, reason = "V8 answers these as doubles")]
-fn wide(value: i64) -> JSValue {
-    JSValue::number(value as f64)
+fn wide(ctx: &Context, value: i64) -> Held<'_> {
+    ctx.number(value as f64)
 }
 
 #[expect(clippy::cast_precision_loss, reason = "V8 answers these as doubles")]
-fn huge(value: i128) -> JSValue {
-    JSValue::number(value as f64)
+fn huge(ctx: &Context, value: i128) -> Held<'_> {
+    ctx.number(value as f64)
 }
 
-fn optional<T: Into<f64>>(value: Option<T>) -> JSValue {
-    value.map_or(JSValue::UNDEFINED, num)
+fn optional<T: Into<f64>>(ctx: &Context, value: Option<T>) -> Held<'_> {
+    value.map_or_else(|| ctx.undefined(), |value| num(ctx, value))
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal
 macro_rules! calendar_field {
-    ($call:expr, $value:expr, $field:expr) => {
+    ($ctx:expr, $value:expr, $field:expr) => {
         match $field {
-            "calendarId" => $call.string($value.calendar().identifier()),
-            "era" => match $value.era() {
-                Some(era) if !era.is_empty() => $call.string(era.as_str()),
-                _ => JSValue::UNDEFINED,
+            Get::CalendarId => $ctx.string($value.calendar().identifier())?,
+            Get::Era => match $value.era() {
+                Some(era) if !era.is_empty() => $ctx.string(era.as_str())?,
+                _ => $ctx.undefined(),
             },
-            "eraYear" => optional($value.era_year()),
-            "year" => num($value.year()),
-            "month" => num($value.month()),
-            "monthCode" => $call.string($value.month_code().as_str()),
-            "daysInMonth" => num($value.days_in_month()),
-            "daysInYear" => num($value.days_in_year()),
-            "monthsInYear" => num($value.months_in_year()),
-            "inLeapYear" => Call::boolean_value($value.in_leap_year()),
+            Get::EraYear => optional($ctx, $value.era_year()),
+            Get::Year => num($ctx, $value.year()),
+            Get::Month => num($ctx, $value.month()),
+            Get::MonthCode => $ctx.string($value.month_code().as_str())?,
+            Get::DaysInMonth => num($ctx, $value.days_in_month()),
+            Get::DaysInYear => num($ctx, $value.days_in_year()),
+            Get::MonthsInYear => num($ctx, $value.months_in_year()),
+            Get::InLeapYear => $ctx.boolean($value.in_leap_year()),
             _ => return Err(unknown()),
         }
     };
 }
 
 macro_rules! date_field {
-    ($call:expr, $value:expr, $field:expr) => {
+    ($ctx:expr, $value:expr, $field:expr) => {
         match $field {
-            "day" => num($value.day()),
-            "dayOfWeek" => num($value.day_of_week()),
-            "dayOfYear" => num($value.day_of_year()),
-            "weekOfYear" => optional($value.week_of_year()),
-            "yearOfWeek" => optional($value.year_of_week()),
-            "daysInWeek" => num($value.days_in_week()),
-            other => calendar_field!($call, $value, other),
+            Get::Day => num($ctx, $value.day()),
+            Get::DayOfWeek => num($ctx, $value.day_of_week()),
+            Get::DayOfYear => num($ctx, $value.day_of_year()),
+            Get::WeekOfYear => optional($ctx, $value.week_of_year()),
+            Get::YearOfWeek => optional($ctx, $value.year_of_week()),
+            Get::DaysInWeek => num($ctx, $value.days_in_week()),
+            other => calendar_field!($ctx, $value, other),
         }
     };
 }
 
 macro_rules! time_field {
-    ($value:expr, $field:expr) => {
+    ($ctx:expr, $value:expr, $field:expr) => {
         match $field {
-            "hour" => Some(num($value.hour())),
-            "minute" => Some(num($value.minute())),
-            "second" => Some(num($value.second())),
-            "millisecond" => Some(num($value.millisecond())),
-            "microsecond" => Some(num($value.microsecond())),
-            "nanosecond" => Some(num($value.nanosecond())),
+            Get::Hour => Some(num($ctx, $value.hour())),
+            Get::Minute => Some(num($ctx, $value.minute())),
+            Get::Second => Some(num($ctx, $value.second())),
+            Get::Millisecond => Some(num($ctx, $value.millisecond())),
+            Get::Microsecond => Some(num($ctx, $value.microsecond())),
+            Get::Nanosecond => Some(num($ctx, $value.nanosecond())),
             _ => None,
         }
     };
@@ -89,96 +88,106 @@ fn unknown() -> Fault {
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal
-pub(crate) fn field(call: &mut Call<'_>, value: &Held, field: &str) -> Result<JSValue, Fault> {
+pub(super) fn field<'c>(ctx: &'c Context, value: &Temporal, field: Get) -> Result<Held<'c>, Fault> {
     Ok(match value {
-        Held::Instant(instant) => match field {
-            "epochMilliseconds" => wide(instant.epoch_milliseconds()),
-            "epochNanoseconds" => call.string(&instant.epoch_nanoseconds().as_i128().to_string()),
+        Temporal::Instant(instant) => match field {
+            Get::EpochMilliseconds => wide(ctx, instant.epoch_milliseconds()),
+            Get::EpochNanoseconds => {
+                ctx.string(&instant.epoch_nanoseconds().as_i128().to_string())?
+            }
             _ => return Err(unknown()),
         },
-        Held::Zoned(zoned) => match field {
-            "timeZoneId" => {
+        Temporal::Zoned(zoned) => match field {
+            Get::TimeZoneId => {
                 let id = zoned
                     .time_zone()
-                    .identifier_with_provider(provider(call.ctx)?)
+                    .identifier_with_provider(provider(ctx)?)
                     .unwrap_or_default();
-                call.string(&id)
+                ctx.string(&id)?
             }
-            "epochMilliseconds" => wide(zoned.epoch_milliseconds()),
-            "epochNanoseconds" => call.string(&zoned.epoch_nanoseconds().as_i128().to_string()),
-            "hoursInDay" => num(zoned
-                .hours_in_day_with_provider(provider(call.ctx)?)
-                .map_err(fault)?),
-            "offsetNanoseconds" => wide(zoned.offset_nanoseconds()),
-            "offset" => call.string(&zoned.offset()),
-            other => match time_field!(zoned, other) {
+            Get::EpochMilliseconds => wide(ctx, zoned.epoch_milliseconds()),
+            Get::EpochNanoseconds => {
+                ctx.string(&zoned.epoch_nanoseconds().as_i128().to_string())?
+            }
+            Get::HoursInDay => num(ctx, zoned.hours_in_day_with_provider(provider(ctx)?)?),
+            Get::OffsetNanoseconds => wide(ctx, zoned.offset_nanoseconds()),
+            Get::Offset => ctx.string(&zoned.offset())?,
+            other => match time_field!(ctx, zoned, other) {
                 Some(out) => out,
-                None => date_field!(call, zoned, other),
+                None => date_field!(ctx, zoned, other),
             },
         },
-        Held::Date(date) => date_field!(call, date, field),
-        Held::DateTime(date) => match time_field!(date, field) {
+        Temporal::Date(date) => date_field!(ctx, date, field),
+        Temporal::DateTime(date) => match time_field!(ctx, date, field) {
             Some(out) => out,
-            None => date_field!(call, date, field),
+            None => date_field!(ctx, date, field),
         },
-        Held::Time(time) => time_field!(time, field).ok_or_else(unknown)?,
-        Held::YearMonth(month) => calendar_field!(call, month, field),
-        Held::MonthDay(day) => match field {
-            "calendarId" => call.string(day.calendar().identifier()),
-            "monthCode" => call.string(day.month_code().as_str()),
-            "day" => num(day.day()),
+        Temporal::Time(time) => time_field!(ctx, time, field).ok_or_else(unknown)?,
+        Temporal::YearMonth(month) => calendar_field!(ctx, month, field),
+        Temporal::MonthDay(day) => match field {
+            Get::CalendarId => ctx.string(day.calendar().identifier())?,
+            Get::MonthCode => ctx.string(day.month_code().as_str())?,
+            Get::Day => num(ctx, day.day()),
             _ => return Err(unknown()),
         },
-        Held::Duration(duration) => match field {
-            "years" => wide(duration.years()),
-            "months" => wide(duration.months()),
-            "weeks" => wide(duration.weeks()),
-            "days" => wide(duration.days()),
-            "hours" => wide(duration.hours()),
-            "minutes" => wide(duration.minutes()),
-            "seconds" => wide(duration.seconds()),
-            "milliseconds" => wide(duration.milliseconds()),
-            "microseconds" => huge(duration.microseconds()),
-            "nanoseconds" => huge(duration.nanoseconds()),
-            "sign" => num(f64::from(duration.sign() as i8)),
-            "blank" => Call::boolean_value(duration.is_zero()),
+        Temporal::Duration(duration) => match field {
+            Get::Years => wide(ctx, duration.years()),
+            Get::Months => wide(ctx, duration.months()),
+            Get::Weeks => wide(ctx, duration.weeks()),
+            Get::Days => wide(ctx, duration.days()),
+            Get::Hours => wide(ctx, duration.hours()),
+            Get::Minutes => wide(ctx, duration.minutes()),
+            Get::Seconds => wide(ctx, duration.seconds()),
+            Get::Milliseconds => wide(ctx, duration.milliseconds()),
+            Get::Microseconds => huge(ctx, duration.microseconds()),
+            Get::Nanoseconds => huge(ctx, duration.nanoseconds()),
+            Get::Sign => num(ctx, f64::from(duration.sign() as i8)),
+            Get::Blank => ctx.boolean(duration.is_zero()),
             _ => return Err(unknown()),
         },
     })
 }
 
-fn order(ordering: Ordering) -> JSValue {
-    num(match ordering {
+fn order(ctx: &Context, ordering: Ordering) -> Held<'_> {
+    ctx.number(match ordering {
         Ordering::Less => -1.0,
         Ordering::Equal => 0.0,
         Ordering::Greater => 1.0,
     })
 }
 
-fn duration_of<'a>(call: &mut Call<'a>, at: usize) -> Result<&'a Duration, Fault> {
-    match held(call, at)? {
-        Held::Duration(duration) => Ok(duration),
+fn verdict(ctx: &Context, op: Op, ordering: Ordering, equal: bool) -> Held<'_> {
+    if op == Op::Compare {
+        order(ctx, ordering)
+    } else {
+        ctx.boolean(equal)
+    }
+}
+
+fn duration_of<'v>(object: &'v Held<'_>) -> Result<&'v Duration, Fault> {
+    match held(object)? {
+        Temporal::Duration(duration) => Ok(duration),
         _ => Err(Fault::kind("not a Temporal.Duration")),
     }
 }
 
-fn time_of<'a>(call: &mut Call<'a>, at: usize) -> Result<Option<&'a PlainTime>, Fault> {
-    if call.arg(at).is_undefined() {
+fn time_of(object: &Held<'_>) -> Result<Option<PlainTime>, Fault> {
+    if object.is_undefined() {
         return Ok(None);
     }
-    match held(call, at)? {
-        Held::Time(time) => Ok(Some(time)),
+    match held(object)? {
+        Temporal::Time(time) => Ok(Some(*time)),
         _ => Err(Fault::kind("not a Temporal.PlainTime")),
     }
 }
 
-fn relative_of(call: &mut Call<'_>, at: usize) -> Result<Option<RelativeTo>, Fault> {
-    if call.arg(at).is_undefined() {
+fn relative_of(object: &Held<'_>) -> Result<Option<RelativeTo>, Fault> {
+    if object.is_undefined() {
         return Ok(None);
     }
-    Ok(match held(call, at)? {
-        Held::Date(date) => Some(RelativeTo::PlainDate(date.clone())),
-        Held::Zoned(zoned) => Some(RelativeTo::ZonedDateTime(zoned.clone())),
+    Ok(match held(object)? {
+        Temporal::Date(date) => Some(RelativeTo::PlainDate(date.clone())),
+        Temporal::Zoned(zoned) => Some(RelativeTo::ZonedDateTime(zoned.clone())),
         _ => None,
     })
 }
@@ -197,15 +206,61 @@ fn unsupported() -> Fault {
     Fault::kind("no such Temporal operation")
 }
 
-fn calendar(record: &Record<'_>) -> Result<Calendar, Fault> {
-    let id = record.text("calendar").unwrap_or("iso8601");
-    calendar_of(id).ok_or_else(|| range("Invalid calendar string"))
+macro_rules! peer {
+    ($object:expr, $class:ident) => {{
+        let Temporal::$class(other) = held($object)? else {
+            return Err(unsupported());
+        };
+        other
+    }};
 }
 
-fn time_zone(record: &Record<'_>, ctx: *mut JSContext) -> Result<TimeZone, Fault> {
-    record
-        .time_zone("timeZone", ctx)?
-        .ok_or_else(|| range("Must specify time zone."))
+macro_rules! calendared {
+    ($value:ident, $object:expr, $class:ident) => {{
+        let other = peer!($object, $class);
+        if $value.calendar() != other.calendar() {
+            return Err(mismatched());
+        }
+        other
+    }};
+}
+
+macro_rules! shift {
+    ($op:ident, $value:ident.$add:ident | $subtract:ident($($argument:expr),+)) => {
+        if $op == Op::Add {
+            $value.$add($($argument),+)?
+        } else {
+            $value.$subtract($($argument),+)?
+        }
+    };
+}
+
+macro_rules! differ {
+    ($op:ident, $record:ident, $value:ident.$until:ident | $since:ident($other:expr $(, $provider:expr)?)) => {{
+        let other = $other;
+        let settings = $record.difference()?;
+        if $op == Op::Until {
+            $value.$until(other, settings $(, $provider)?)?
+        } else {
+            $value.$since(other, settings $(, $provider)?)?
+        }
+    }};
+}
+
+macro_rules! versus {
+    ($ctx:ident, $op:ident, $value:ident.$order:ident($other:expr)) => {{
+        let other = $other;
+        return Ok(verdict($ctx, $op, $value.$order(other), $value == other));
+    }};
+}
+
+macro_rules! with {
+    ($record:ident.$fields:ident, $value:ident) => {{
+        let overflow = $record.option("overflow");
+        $value
+            .with($record.$fields(overflow)?, Some(overflow))?
+            .into()
+    }};
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal
@@ -213,514 +268,285 @@ fn time_zone(record: &Record<'_>, ctx: *mut JSContext) -> Result<TimeZone, Fault
     clippy::too_many_lines,
     reason = "one arm per operation of each Temporal class"
 )]
-pub(crate) fn call(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let op = call.text(0)?;
-    let value = held(call, 1)?;
-    let record_value = call.value(4).unwrap_or(value::Value::Null);
-    let record = Record::of(&record_value);
-    let op = op.str();
-    let out = match value {
-        Held::Instant(instant) => match op {
-            "add" => Held::Instant(instant.add(duration_of(call, 2)?).map_err(fault)?),
-            "subtract" => Held::Instant(instant.subtract(duration_of(call, 2)?).map_err(fault)?),
-            "until" | "since" => {
-                let Held::Instant(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                let settings = record.difference()?;
-                let out = if op == "until" {
-                    instant.until(other, settings)
-                } else {
-                    instant.since(other, settings)
-                };
-                Held::Duration(out.map_err(fault)?)
+pub(crate) fn call<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    let op = numbered(call, 0, Op::ALL, "no such Temporal operation")?;
+    let call: &Call<'c> = call;
+    let (object, other, relative) = (call.arg(1), call.arg(2), call.arg(3));
+    let value = held(&object)?;
+    let record = Record::read(call, 4, op.names()).unwrap_or_else(|| Record::empty(call));
+    let ctx = call.ctx;
+    let text = |text: &str| -> Result<Held<'c>, Fault> { Ok(ctx.string(text)?) };
+    let out: Temporal = match value {
+        Temporal::Instant(instant) => match op {
+            Op::Add | Op::Subtract => {
+                shift!(op, instant.add | subtract(duration_of(&other)?)).into()
             }
-            "round" => Held::Instant(instant.round(record.rounding()?).map_err(fault)?),
-            "compare" | "equals" => {
-                let Held::Instant(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                let ordering = instant
-                    .epoch_nanoseconds()
-                    .as_i128()
-                    .cmp(&other.epoch_nanoseconds().as_i128());
-                return Ok(if op == "compare" {
-                    order(ordering)
-                } else {
-                    Call::boolean_value(ordering == Ordering::Equal)
-                });
+            Op::Until | Op::Since => {
+                differ!(op, record, instant.until | since(peer!(&other, Instant))).into()
             }
-            "toString" => {
-                let zone = record.time_zone("timeZone", call.ctx)?;
-                let text = instant
-                    .to_ixdtf_string_with_provider(
-                        zone,
-                        record.to_string_options(),
-                        provider(call.ctx)?,
-                    )
-                    .map_err(fault)?;
-                return Ok(call.string(&text));
+            Op::Round => instant.round(record.rounding()?)?.into(),
+            Op::Compare | Op::Equals => {
+                let theirs = peer!(&other, Instant).epoch_nanoseconds().as_i128();
+                let ours = instant.epoch_nanoseconds().as_i128();
+                return Ok(verdict(ctx, op, ours.cmp(&theirs), ours == theirs));
             }
-            "toZonedDateTimeISO" => Held::Zoned(
-                instant
-                    .to_zoned_date_time_iso_with_provider(
-                        time_zone(&record, call.ctx)?,
-                        provider(call.ctx)?,
-                    )
-                    .map_err(fault)?,
-            ),
-            "toInstant" => Held::Instant(*instant),
+            Op::ToString => {
+                return text(&instant.to_ixdtf_string_with_provider(
+                    record.time_zone(ctx)?,
+                    record.to_string_options(),
+                    provider(ctx)?,
+                )?);
+            }
+            Op::ToZonedDateTimeIso => instant
+                .to_zoned_date_time_iso_with_provider(
+                    record.required_time_zone(ctx)?,
+                    provider(ctx)?,
+                )?
+                .into(),
             _ => return Err(unsupported()),
         },
-        Held::Zoned(zoned) => match op {
-            "add" | "subtract" => {
-                let duration = duration_of(call, 2)?;
-                let overflow = Some(record.overflow());
-                let out = if op == "add" {
-                    zoned.add_with_provider(duration, overflow, provider(call.ctx)?)
-                } else {
-                    zoned.subtract_with_provider(duration, overflow, provider(call.ctx)?)
-                };
-                Held::Zoned(out.map_err(fault)?)
-            }
-            "until" | "since" => {
-                let Held::Zoned(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                if zoned.calendar() != other.calendar() {
-                    return Err(mismatched());
-                }
-                let settings = record.difference()?;
-                let out = if op == "until" {
-                    zoned.until_with_provider(other, settings, provider(call.ctx)?)
-                } else {
-                    zoned.since_with_provider(other, settings, provider(call.ctx)?)
-                };
-                Held::Duration(out.map_err(fault)?)
-            }
-            "round" => Held::Zoned(
-                zoned
-                    .round_with_provider(record.rounding()?, provider(call.ctx)?)
-                    .map_err(fault)?,
-            ),
-            "compare" => {
-                let Held::Zoned(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                return Ok(order(zoned.compare_instant(other)));
-            }
-            "equals" => {
-                let Held::Zoned(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                return Ok(Call::boolean_value(
-                    zoned
-                        .equals_with_provider(other, provider(call.ctx)?)
-                        .map_err(fault)?,
-                ));
-            }
-            "with" => {
-                let overflow = record.overflow();
-                let fields = ZonedDateTimeFields {
-                    calendar_fields: record.date(overflow)?,
-                    time: record.time(overflow)?,
-                    offset: record.offset()?,
-                };
-                Held::Zoned(
-                    zoned
-                        .with_with_provider(
-                            fields,
-                            Some(record.disambiguation()),
-                            Some(record.offset_option(OffsetDisambiguation::Prefer)),
-                            Some(overflow),
-                            provider(call.ctx)?,
-                        )
-                        .map_err(fault)?,
-                )
-            }
-            "withCalendar" => Held::Zoned(zoned.with_calendar(calendar(&record)?)),
-            "withTimeZone" => Held::Zoned(
-                zoned
-                    .with_time_zone_with_provider(
-                        time_zone(&record, call.ctx)?,
-                        provider(call.ctx)?,
+        Temporal::Zoned(zoned) => match op {
+            Op::Add | Op::Subtract => shift!(
+                op,
+                zoned.add_with_provider
+                    | subtract_with_provider(
+                        duration_of(&other)?,
+                        Some(record.option("overflow")),
+                        provider(ctx)?
                     )
-                    .map_err(fault)?,
-            ),
-            "withPlainTime" => {
-                let time = time_of(call, 2)?.copied();
-                Held::Zoned(
-                    zoned
-                        .with_plain_time_and_provider(time, provider(call.ctx)?)
-                        .map_err(fault)?,
-                )
+            )
+            .into(),
+            Op::Until | Op::Since => differ!(
+                op,
+                record,
+                zoned.until_with_provider
+                    | since_with_provider(calendared!(zoned, &other, Zoned), provider(ctx)?)
+            )
+            .into(),
+            Op::Round => zoned
+                .round_with_provider(record.rounding()?, provider(ctx)?)?
+                .into(),
+            Op::Compare => return Ok(order(ctx, zoned.compare_instant(peer!(&other, Zoned)))),
+            Op::Equals => {
+                let equal = zoned.equals_with_provider(peer!(&other, Zoned), provider(ctx)?)?;
+                return Ok(ctx.boolean(equal));
             }
-            "toString" => {
-                let options = record.to_string_options();
-                let text = zoned
-                    .to_ixdtf_string_with_provider(
-                        record.display_offset(),
-                        record.display_time_zone(),
-                        record.display_calendar(),
-                        options,
-                        provider(call.ctx)?,
-                    )
-                    .map_err(fault)?;
-                return Ok(call.string(&text));
-            }
-            "startOfDay" => Held::Zoned(
+            Op::With => {
+                let overflow = record.option("overflow");
                 zoned
-                    .start_of_day_with_provider(provider(call.ctx)?)
-                    .map_err(fault)?,
-            ),
-            "transition" => {
-                let direction = if record.text("direction") == Some("previous") {
+                    .with_with_provider(
+                        record.zoned(overflow)?,
+                        Some(record.option("disambiguation")),
+                        Some(offset_option(record, OffsetDisambiguation::Prefer)),
+                        Some(overflow),
+                        provider(ctx)?,
+                    )?
+                    .into()
+            }
+            Op::WithCalendar => zoned.with_calendar(record.calendar()?).into(),
+            Op::WithTimeZone => zoned
+                .with_time_zone_with_provider(record.required_time_zone(ctx)?, provider(ctx)?)?
+                .into(),
+            Op::WithPlainTime => zoned
+                .with_plain_time_and_provider(time_of(&other)?, provider(ctx)?)?
+                .into(),
+            Op::ToString => {
+                return text(&zoned.to_ixdtf_string_with_provider(
+                    record.option("offset"),
+                    record.option("timeZoneName"),
+                    record.option("calendarName"),
+                    record.to_string_options(),
+                    provider(ctx)?,
+                )?);
+            }
+            Op::StartOfDay => zoned.start_of_day_with_provider(provider(ctx)?)?.into(),
+            Op::Transition => {
+                let previous = record
+                    .text("direction")
+                    .is_some_and(|direction| direction.str() == "previous");
+                let direction = if previous {
                     TransitionDirection::Previous
                 } else {
                     TransitionDirection::Next
                 };
-                match zoned
-                    .get_time_zone_transition_with_provider(direction, provider(call.ctx)?)
-                    .map_err(fault)?
-                {
-                    Some(next) => Held::Zoned(next),
-                    None => return Ok(JSValue::NULL),
-                }
+                let next =
+                    zoned.get_time_zone_transition_with_provider(direction, provider(ctx)?)?;
+                return next.map_or_else(|| Ok(ctx.null()), |next| wrap(ctx, next));
             }
-            "toInstant" => Held::Instant(zoned.to_instant()),
-            "toPlainDate" => Held::Date(zoned.to_plain_date()),
-            "toPlainTime" => Held::Time(zoned.to_plain_time()),
-            "toPlainDateTime" => Held::DateTime(zoned.to_plain_date_time()),
-            "toZonedDateTime" => Held::Zoned(zoned.clone()),
+            Op::ToInstant => zoned.to_instant().into(),
+            Op::ToPlainDate => zoned.to_plain_date().into(),
+            Op::ToPlainTime => zoned.to_plain_time().into(),
+            Op::ToPlainDateTime => zoned.to_plain_date_time().into(),
             _ => return Err(unsupported()),
         },
-        Held::Date(date) => match op {
-            "add" | "subtract" => {
-                let duration = duration_of(call, 2)?;
-                let overflow = Some(record.overflow());
-                let out = if op == "add" {
-                    date.add(duration, overflow)
-                } else {
-                    date.subtract(duration, overflow)
-                };
-                Held::Date(out.map_err(fault)?)
+        Temporal::Date(date) => match op {
+            Op::Add | Op::Subtract => shift!(
+                op,
+                date.add | subtract(duration_of(&other)?, Some(record.option("overflow")))
+            )
+            .into(),
+            Op::Until | Op::Since => differ!(
+                op,
+                record,
+                date.until | since(calendared!(date, &other, Date))
+            )
+            .into(),
+            Op::Compare | Op::Equals => {
+                versus!(ctx, op, date.compare_iso(peer!(&other, Date)))
             }
-            "until" | "since" => {
-                let Held::Date(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                if date.calendar() != other.calendar() {
-                    return Err(mismatched());
-                }
-                let settings = record.difference()?;
-                let out = if op == "until" {
-                    date.until(other, settings)
-                } else {
-                    date.since(other, settings)
-                };
-                Held::Duration(out.map_err(fault)?)
+            Op::With => with!(record.date, date),
+            Op::WithCalendar => date.with_calendar(record.calendar()?).into(),
+            Op::ToPlainDateTime => date.to_plain_date_time(time_of(&other)?)?.into(),
+            Op::ToPlainYearMonth => date.to_plain_year_month()?.into(),
+            Op::ToPlainMonthDay => date.to_plain_month_day()?.into(),
+            Op::ToZonedDateTime => {
+                let time = time_of(&other)?;
+                let zone = record.required_time_zone(ctx)?;
+                date.to_zoned_date_time_with_provider(zone, time, provider(ctx)?)?
+                    .into()
             }
-            "compare" | "equals" => {
-                let Held::Date(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                return Ok(if op == "compare" {
-                    order(date.compare_iso(other))
-                } else {
-                    Call::boolean_value(date == other)
-                });
-            }
-            "with" => {
-                let overflow = record.overflow();
-                Held::Date(
-                    date.with(record.date(overflow)?, Some(overflow))
-                        .map_err(fault)?,
-                )
-            }
-            "withCalendar" => Held::Date(date.with_calendar(calendar(&record)?)),
-            "toPlainDateTime" => {
-                let time = time_of(call, 2)?.copied();
-                Held::DateTime(date.to_plain_date_time(time).map_err(fault)?)
-            }
-            "toPlainYearMonth" => Held::YearMonth(date.to_plain_year_month().map_err(fault)?),
-            "toPlainMonthDay" => Held::MonthDay(date.to_plain_month_day().map_err(fault)?),
-            "toZonedDateTime" => {
-                let time = time_of(call, 2)?.copied();
-                Held::Zoned(
-                    date.to_zoned_date_time_with_provider(
-                        time_zone(&record, call.ctx)?,
-                        time,
-                        provider(call.ctx)?,
-                    )
-                    .map_err(fault)?,
-                )
-            }
-            "toString" => return Ok(call.string(&date.to_ixdtf_string(record.display_calendar()))),
-            "toPlainDate" => Held::Date(date.clone()),
+            Op::ToString => return text(&date.to_ixdtf_string(record.option("calendarName"))),
             _ => return Err(unsupported()),
         },
-        Held::Time(time) => match op {
-            "add" => Held::Time(time.add(duration_of(call, 2)?).map_err(fault)?),
-            "subtract" => Held::Time(time.subtract(duration_of(call, 2)?).map_err(fault)?),
-            "until" | "since" => {
-                let Held::Time(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                let settings = record.difference()?;
-                let out = if op == "until" {
-                    time.until(other, settings)
-                } else {
-                    time.since(other, settings)
-                };
-                Held::Duration(out.map_err(fault)?)
+        Temporal::Time(time) => match op {
+            Op::Add | Op::Subtract => shift!(op, time.add | subtract(duration_of(&other)?)).into(),
+            Op::Until | Op::Since => {
+                differ!(op, record, time.until | since(peer!(&other, Time))).into()
             }
-            "round" => Held::Time(time.round(record.rounding()?).map_err(fault)?),
-            "compare" | "equals" => {
-                let Held::Time(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                return Ok(if op == "compare" {
-                    order(time.cmp(other))
-                } else {
-                    Call::boolean_value(time == other)
-                });
+            Op::Round => time.round(record.rounding()?)?.into(),
+            Op::Compare | Op::Equals => {
+                versus!(ctx, op, time.cmp(peer!(&other, Time)))
             }
-            "with" => {
-                let overflow = record.overflow();
-                Held::Time(
-                    time.with(record.time(overflow)?, Some(overflow))
-                        .map_err(fault)?,
-                )
-            }
-            "toString" => {
-                let text = time
-                    .to_ixdtf_string(record.to_string_options())
-                    .map_err(fault)?;
-                return Ok(call.string(&text));
-            }
-            "toPlainTime" => Held::Time(*time),
+            Op::With => with!(record.time, time),
+            Op::ToString => return text(&time.to_ixdtf_string(record.to_string_options())?),
             _ => return Err(unsupported()),
         },
-        Held::DateTime(date) => match op {
-            "add" | "subtract" => {
-                let duration = duration_of(call, 2)?;
-                let overflow = Some(record.overflow());
-                let out = if op == "add" {
-                    date.add(duration, overflow)
-                } else {
-                    date.subtract(duration, overflow)
-                };
-                Held::DateTime(out.map_err(fault)?)
+        Temporal::DateTime(date) => match op {
+            Op::Add | Op::Subtract => shift!(
+                op,
+                date.add | subtract(duration_of(&other)?, Some(record.option("overflow")))
+            )
+            .into(),
+            Op::Until | Op::Since => differ!(
+                op,
+                record,
+                date.until | since(calendared!(date, &other, DateTime))
+            )
+            .into(),
+            Op::Round => date.round(record.rounding()?)?.into(),
+            Op::Compare | Op::Equals => {
+                versus!(ctx, op, date.compare_iso(peer!(&other, DateTime)))
             }
-            "until" | "since" => {
-                let Held::DateTime(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                if date.calendar() != other.calendar() {
-                    return Err(mismatched());
-                }
-                let settings = record.difference()?;
-                let out = if op == "until" {
-                    date.until(other, settings)
-                } else {
-                    date.since(other, settings)
-                };
-                Held::Duration(out.map_err(fault)?)
+            Op::With => with!(record.date_time, date),
+            Op::WithCalendar => date.with_calendar(record.calendar()?).into(),
+            Op::WithPlainTime => date.with_time(time_of(&other)?)?.into(),
+            Op::ToZonedDateTime => {
+                let zone = record.required_time_zone(ctx)?;
+                let disambiguation = record.option("disambiguation");
+                date.to_zoned_date_time_with_provider(zone, disambiguation, provider(ctx)?)?
+                    .into()
             }
-            "round" => Held::DateTime(date.round(record.rounding()?).map_err(fault)?),
-            "compare" | "equals" => {
-                let Held::DateTime(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                return Ok(if op == "compare" {
-                    order(date.compare_iso(other))
-                } else {
-                    Call::boolean_value(date == other)
-                });
-            }
-            "with" => {
-                let overflow = record.overflow();
-                let fields = DateTimeFields {
-                    calendar_fields: record.date(overflow)?,
-                    time: record.time(overflow)?,
-                };
-                Held::DateTime(date.with(fields, Some(overflow)).map_err(fault)?)
-            }
-            "withCalendar" => Held::DateTime(date.with_calendar(calendar(&record)?)),
-            "withPlainTime" => {
-                let time = time_of(call, 2)?.copied();
-                Held::DateTime(date.with_time(time).map_err(fault)?)
-            }
-            "toZonedDateTime" => Held::Zoned(
-                date.to_zoned_date_time_with_provider(
-                    time_zone(&record, call.ctx)?,
-                    record.disambiguation(),
-                    provider(call.ctx)?,
-                )
-                .map_err(fault)?,
-            ),
-            "toPlainDate" => Held::Date(date.to_plain_date()),
-            "toPlainTime" => Held::Time(date.to_plain_time()),
-            "toPlainDateTime" => Held::DateTime(date.clone()),
-            "toString" => {
-                let text = date
-                    .to_ixdtf_string(record.to_string_options(), record.display_calendar())
-                    .map_err(fault)?;
-                return Ok(call.string(&text));
+            Op::ToPlainDate => date.to_plain_date().into(),
+            Op::ToPlainTime => date.to_plain_time().into(),
+            Op::ToString => {
+                let options = record.to_string_options();
+                return text(&date.to_ixdtf_string(options, record.option("calendarName"))?);
             }
             _ => return Err(unsupported()),
         },
-        Held::YearMonth(month) => match op {
-            "add" | "subtract" => {
-                let duration = duration_of(call, 2)?;
-                let overflow = record.overflow();
-                let out = if op == "add" {
-                    month.add(duration, overflow)
-                } else {
-                    month.subtract(duration, overflow)
-                };
-                Held::YearMonth(out.map_err(fault)?)
+        Temporal::YearMonth(month) => match op {
+            Op::Add | Op::Subtract => shift!(
+                op,
+                month.add | subtract(duration_of(&other)?, record.option("overflow"))
+            )
+            .into(),
+            Op::Until | Op::Since => differ!(
+                op,
+                record,
+                month.until | since(calendared!(month, &other, YearMonth))
+            )
+            .into(),
+            Op::Compare | Op::Equals => {
+                versus!(ctx, op, month.compare_iso(peer!(&other, YearMonth)))
             }
-            "until" | "since" => {
-                let Held::YearMonth(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                if month.calendar() != other.calendar() {
-                    return Err(mismatched());
-                }
-                let settings = record.difference()?;
-                let out = if op == "until" {
-                    month.until(other, settings)
-                } else {
-                    month.since(other, settings)
-                };
-                Held::Duration(out.map_err(fault)?)
-            }
-            "compare" | "equals" => {
-                let Held::YearMonth(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                return Ok(if op == "compare" {
-                    order(month.compare_iso(other))
-                } else {
-                    Call::boolean_value(month == other)
-                });
-            }
-            "with" => {
-                let overflow = record.overflow();
-                let fields = record.date(overflow)?;
-                let fields = YearMonthCalendarFields {
-                    year: fields.year,
-                    month: fields.month,
-                    month_code: fields.month_code,
-                    era: fields.era,
-                    era_year: fields.era_year,
-                };
-                Held::YearMonth(month.with(fields, Some(overflow)).map_err(fault)?)
-            }
-            "toPlainDate" => Held::Date(
-                month
-                    .to_plain_date(Some(record.date(Overflow::Constrain)?))
-                    .map_err(fault)?,
-            ),
-            "toString" => return Ok(call.string(&month.to_ixdtf_string(record.display_calendar()))),
+            Op::With => with!(record.year_month, month),
+            Op::ToPlainDate => month
+                .to_plain_date(Some(record.date(Overflow::Constrain)?))?
+                .into(),
+            Op::ToString => return text(&month.to_ixdtf_string(record.option("calendarName"))),
             _ => return Err(unsupported()),
         },
-        Held::MonthDay(day) => match op {
-            "equals" => {
-                let Held::MonthDay(other) = held(call, 2)? else {
-                    return Err(unsupported());
-                };
-                return Ok(Call::boolean_value(day == other));
-            }
-            "with" => {
-                let overflow = record.overflow();
-                Held::MonthDay(
-                    day.with(record.date(overflow)?, Some(overflow))
-                        .map_err(fault)?,
-                )
-            }
-            "toPlainDate" => Held::Date(
-                day.to_plain_date(Some(record.date(Overflow::Constrain)?))
-                    .map_err(fault)?,
-            ),
-            "toString" => return Ok(call.string(&day.to_ixdtf_string(record.display_calendar()))),
+        Temporal::MonthDay(day) => match op {
+            Op::Equals => return Ok(ctx.boolean(day == peer!(&other, MonthDay))),
+            Op::With => with!(record.date, day),
+            Op::ToPlainDate => day
+                .to_plain_date(Some(record.date(Overflow::Constrain)?))?
+                .into(),
+            Op::ToString => return text(&day.to_ixdtf_string(record.option("calendarName"))),
             _ => return Err(unsupported()),
         },
-        Held::Duration(duration) => match op {
-            "add" => Held::Duration(duration.add(duration_of(call, 2)?).map_err(fault)?),
-            "subtract" => Held::Duration(duration.subtract(duration_of(call, 2)?).map_err(fault)?),
-            "negated" => Held::Duration(duration.negated()),
-            "abs" => Held::Duration(duration.abs()),
-            "round" => {
-                let relative = relative_of(call, 3)?;
-                Held::Duration(
-                    duration
-                        .round_with_provider(record.rounding()?, relative, provider(call.ctx)?)
-                        .map_err(fault)?,
-                )
+        Temporal::Duration(duration) => match op {
+            Op::Add | Op::Subtract => {
+                shift!(op, duration.add | subtract(duration_of(&other)?)).into()
             }
-            "total" => {
-                let relative = relative_of(call, 3)?;
-                let unit = record.unit("unit").unwrap_or(Unit::Nanosecond);
-                let total = duration
-                    .total_with_provider(unit, relative, provider(call.ctx)?)
-                    .map_err(fault)?;
-                return Ok(num(total.as_inner()));
+            Op::Negated => duration.negated().into(),
+            Op::Abs => duration.abs().into(),
+            Op::Round => {
+                let relative = relative_of(&relative)?;
+                duration
+                    .round_with_provider(record.rounding()?, relative, provider(ctx)?)?
+                    .into()
             }
-            "compare" => {
-                let other = duration_of(call, 2)?;
-                let relative = relative_of(call, 3)?;
-                return Ok(order(
-                    duration
-                        .compare_with_provider(other, relative, provider(call.ctx)?)
-                        .map_err(fault)?,
-                ));
+            Op::Total => {
+                let relative = relative_of(&relative)?;
+                let unit = record.parsed("unit").unwrap_or(Unit::Nanosecond);
+                let total = duration.total_with_provider(unit, relative, provider(ctx)?)?;
+                return Ok(num(ctx, total.as_inner()));
             }
-            "toString" => {
-                let text = duration
-                    .as_temporal_string(record.to_string_options())
-                    .map_err(fault)?;
-                return Ok(call.string(&text));
+            Op::Compare => {
+                let other = duration_of(&other)?;
+                let relative = relative_of(&relative)?;
+                let ordering = duration.compare_with_provider(other, relative, provider(ctx)?)?;
+                return Ok(order(ctx, ordering));
+            }
+            Op::ToString => {
+                return text(&duration.as_temporal_string(record.to_string_options())?);
             }
             _ => return Err(unsupported()),
         },
     };
-    wrap(call, out)
+    wrap(ctx, out)
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal; docs/spec/runtime/intl.yaml, Data
-pub(crate) fn iso(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let value = held(call, 0)?;
-    let (date, time, epoch) = match value {
-        Held::Instant(instant) => (None, None, Some(instant.epoch_milliseconds())),
-        Held::Zoned(zoned) => (
+pub(crate) fn iso<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    let object = call.arg(0);
+    let ctx = call.ctx;
+    let (date, time, epoch) = match held(&object)? {
+        Temporal::Instant(instant) => (None, None, Some(instant.epoch_milliseconds())),
+        Temporal::Zoned(zoned) => (
             Some(zoned.to_plain_date_time().to_plain_date()),
             Some(zoned.to_plain_time()),
             Some(zoned.epoch_milliseconds()),
         ),
-        Held::Date(date) => (Some(date.clone()), None, None),
-        Held::DateTime(date) => (Some(date.to_plain_date()), Some(date.to_plain_time()), None),
-        Held::Time(time) => (None, Some(*time), None),
-        Held::YearMonth(month) => (
-            Some(iso_date(&month.to_ixdtf_string(
-                temporal_rs::options::DisplayCalendar::Always,
-            ))?),
+        Temporal::Date(date) => (Some(date.clone()), None, None),
+        Temporal::DateTime(date) => (Some(date.to_plain_date()), Some(date.to_plain_time()), None),
+        Temporal::Time(time) => (None, Some(*time), None),
+        Temporal::YearMonth(month) => (
+            Some(iso_date(&month.to_ixdtf_string(DisplayCalendar::Always))?),
             None,
             None,
         ),
-        Held::MonthDay(day) => (
-            Some(iso_date(&day.to_ixdtf_string(
-                temporal_rs::options::DisplayCalendar::Always,
-            ))?),
+        Temporal::MonthDay(day) => (
+            Some(iso_date(&day.to_ixdtf_string(DisplayCalendar::Always))?),
             None,
             None,
         ),
-        Held::Duration(_) => return Err(unsupported()),
+        Temporal::Duration(_) => return Err(unsupported()),
     };
     let (year, month, day) = match &date {
         Some(date) => {
-            let iso = date.to_plain_date_time(None).map_err(fault)?;
+            let iso = date.to_plain_date_time(None)?;
             (
                 f64::from(iso.iso_year()),
                 f64::from(iso.iso_month()),
@@ -730,25 +556,23 @@ pub(crate) fn iso(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         None => (1970.0, 1.0, 1.0),
     };
     let time = time.unwrap_or_default();
-    let mut values = vec![
-        num(year),
-        num(month),
-        num(day),
-        num(time.hour()),
-        num(time.minute()),
-        num(time.second()),
-        num(time.millisecond()),
-        num(time.microsecond()),
-        num(time.nanosecond()),
+    let values = [
+        ctx.number(year),
+        ctx.number(month),
+        ctx.number(day),
+        num(ctx, time.hour()),
+        num(ctx, time.minute()),
+        num(ctx, time.second()),
+        num(ctx, time.millisecond()),
+        num(ctx, time.microsecond()),
+        num(ctx, time.nanosecond()),
     ];
-    if let Some(epoch) = epoch {
-        values.push(wide(epoch));
-    }
-    Ok(call.array(&values))
+    let epoch = epoch.map(|epoch| wide(ctx, epoch));
+    Ok(ctx.array(values.into_iter().chain(epoch))?)
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal
 fn iso_date(text: &str) -> Result<PlainDate, Fault> {
     let date = text.split('[').next().unwrap_or_default();
-    PlainDate::from_utf8(date.as_bytes()).map_err(fault)
+    Ok(PlainDate::from_utf8(date.as_bytes())?)
 }

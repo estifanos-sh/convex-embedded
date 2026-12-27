@@ -4,10 +4,10 @@ use icu::Strings;
 
 use super::{array, fault, first, index};
 use crate::native::{Call, Fault};
-use crate::sys::JSValue;
+use crate::value::Held;
 
 /// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn zone(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn zone<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let name = call.text(0)?;
     let answer = call
         .state()
@@ -16,11 +16,11 @@ pub(super) fn zone(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .date
         .zone(name.str())
         .map_err(fault)?;
-    Ok(first(call, &answer))
+    first(call, &answer)
 }
 
 /// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn time_separator(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn time_separator<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let tag = call.text(0)?;
     let answer = call
         .state()
@@ -29,11 +29,11 @@ pub(super) fn time_separator(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .date
         .time_separator(tag.str())
         .map_err(fault)?;
-    Ok(first(call, &answer))
+    first(call, &answer)
 }
 
 /// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn cycle(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn cycle<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let tag = call.text(0)?;
     let answer = call
         .state()
@@ -42,11 +42,11 @@ pub(super) fn cycle(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .date
         .cycle(tag.str())
         .map_err(fault)?;
-    Ok(first(call, &answer))
+    first(call, &answer)
 }
 
 /// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn date_format(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn date_format<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let tag = call.text(0)?;
     let spec = call.text(1)?;
     let (at, answer) = call
@@ -57,15 +57,11 @@ pub(super) fn date_format(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .open(tag.str(), spec.str())
         .map_err(fault)?;
     let answer = answer.to_vec();
-    Ok(array(
-        call,
-        &[JSValue::number(f64::from(at))],
-        Strings(&answer),
-    ))
+    array(call, Some(call.ctx.number(f64::from(at))), Strings(&answer))
 }
 
 /// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn format(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn format<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let at = index(call, 0)?;
     let ms = call.number(1)?;
     let answer = call
@@ -75,11 +71,11 @@ pub(super) fn format(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .date
         .format(at, ms)
         .map_err(fault)?;
-    Ok(array(call, &[], answer.strings()))
+    array(call, None, answer.strings())
 }
 
 /// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
-pub(super) fn range(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+pub(super) fn range<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let at = index(call, 0)?;
     let x = call.number(1)?;
     let y = call.number(2)?;
@@ -90,5 +86,5 @@ pub(super) fn range(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .date
         .range(at, x, y)
         .map_err(fault)?;
-    Ok(array(call, &[], answer.strings()))
+    array(call, None, answer.strings())
 }

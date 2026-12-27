@@ -16,6 +16,7 @@ mod spelling;
 mod sys;
 #[cfg(feature = "tally")]
 pub mod tally;
+mod value;
 
 #[cfg(feature = "compile")]
 pub use compile::Compiler;

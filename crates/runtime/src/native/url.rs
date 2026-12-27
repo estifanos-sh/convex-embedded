@@ -8,8 +8,9 @@ use std::task::{Context, Poll, Waker};
 
 use url::{Url, form_urlencoded, quirks};
 
-use crate::native::{Call, Entry, Fault, Text, entry};
-use crate::sys::{self, JSValue};
+use crate::native::{Call, Entry, Fault, entry};
+use crate::sys;
+use crate::value::{Held, Spare, Stack};
 
 pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"parse", 2, parse),
@@ -24,7 +25,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
 const MULTIPART_LIMIT: u64 = 20 << 20;
 
 /// docs/spec/runtime/engine.yaml, Urls
-fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn parse<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let url = call.text(0)?;
     let base = if call.arg(1).is_string() {
         let text = call.text(1)?;
@@ -42,12 +43,12 @@ fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 }
 
 /// docs/spec/runtime/engine.yaml, Urls
-fn update(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn update<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let original = call.text(0)?;
     let part = call.text(1)?;
     let mut url = Url::parse(original.str()).map_err(|error| Fault::Error(error.to_string()))?;
     if part.str() == "searchParams" {
-        let pairs = pairs_of(call, call.arg(2))?;
+        let pairs = pairs_of(&call.arg(2))?;
         if pairs.is_empty() {
             url.set_query(None);
         } else {
@@ -74,39 +75,39 @@ fn update(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 }
 
 /// docs/spec/runtime/engine.yaml, Urls
-fn pairs(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn pairs<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let query = call.text(0)?;
-    let items: Vec<JSValue> = form_urlencoded::parse(query.str().as_bytes())
-        .map(|(name, value)| call.array(&[call.string(&name), call.string(&value)]))
-        .collect();
-    Ok(call.array(&items))
+    let ctx = call.ctx;
+    let mut items = Stack::new(ctx, Spare::default());
+    for (name, value) in form_urlencoded::parse(query.str().as_bytes()) {
+        items.push(ctx.tuple([ctx.string(&name)?, ctx.string(&value)?])?);
+    }
+    Ok(items.array(0)?)
 }
 
 /// docs/spec/runtime/engine.yaml, Urls
-fn serialize(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    let pairs = pairs_of(call, call.arg(0))?;
+fn serialize<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
+    let pairs = pairs_of(&call.arg(0))?;
     let text = form_urlencoded::Serializer::new(String::new())
         .extend_pairs(pairs)
         .finish();
-    Ok(call.string(&text))
+    Ok(call.ctx.string(&text)?)
 }
 
 /// docs/spec/runtime/engine.yaml, Urls
-fn mime(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn mime<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let text = call.text(0)?;
+    let ctx = call.ctx;
     let Ok(parsed) = mime::Mime::from_str(text.str()) else {
-        return Ok(JSValue::NULL);
+        return Ok(ctx.null());
     };
-    let out = call.object();
-    if out.is_exception() {
-        return Err(Fault::Thrown);
-    }
-    call.set(out, c"essence", call.string(parsed.essence_str()));
+    let out = ctx.object()?;
+    out.set(c"essence", ctx.string(parsed.essence_str())?);
     let boundary = match parsed.get_param(mime::BOUNDARY) {
-        Some(boundary) => call.string(boundary.as_str()),
-        None => JSValue::NULL,
+        Some(boundary) => ctx.string(boundary.as_str())?,
+        None => ctx.null(),
     };
-    call.set(out, c"boundary", boundary);
+    out.set(c"boundary", boundary);
     Ok(out)
 }
 
@@ -124,7 +125,7 @@ struct FormFile {
 }
 
 /// docs/spec/runtime/engine.yaml, Urls
-fn multipart(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn multipart<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let content_type = call.text(0)?;
     let content_type = content_type.str();
     let body = multer::bytes::Bytes::copy_from_slice(call.bytes(1)?);
@@ -188,35 +189,32 @@ fn multipart(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         ));
     };
     let parts = parts?;
-    let mut items = Vec::with_capacity(parts.len());
+    let ctx = call.ctx;
+    let mut items = Stack::new(ctx, Spare::default());
     for part in parts {
-        let item = call.object();
-        if item.is_exception() {
-            return Err(Fault::Thrown);
-        }
-        call.set(item, c"name", call.string(&part.name));
-        let text = part.text.map_or(JSValue::NULL, |text| call.string(&text));
-        call.set(item, c"text", text);
+        let item = ctx.object()?;
+        item.set(c"name", ctx.string(&part.name)?);
+        let text = part
+            .text
+            .map_or_else(|| Ok(ctx.null()), |text| ctx.string(&text))?;
+        item.set(c"text", text);
         let file = match part.file {
-            None => JSValue::NULL,
+            None => ctx.null(),
             Some(file) => {
-                let out = call.object();
-                if out.is_exception() {
-                    return Err(Fault::Thrown);
-                }
+                let out = ctx.object()?;
                 let content_type = file
                     .content_type
-                    .map_or(JSValue::NULL, |content_type| call.string(&content_type));
-                call.set(out, c"contentType", content_type);
-                call.set(out, c"fileName", call.string(&file.file_name));
-                call.set(out, c"data", call.buffer(&file.data));
+                    .map_or_else(|| Ok(ctx.null()), |content_type| ctx.string(&content_type))?;
+                out.set(c"contentType", content_type);
+                out.set(c"fileName", ctx.string(&file.file_name)?);
+                out.set(c"data", ctx.buffer(&file.data)?);
                 out
             }
         };
-        call.set(item, c"file", file);
+        item.set(c"file", file);
         items.push(item);
     }
-    Ok(call.array(&items))
+    Ok(items.array(0)?)
 }
 
 /// docs/spec/runtime/engine.yaml, Urls
@@ -241,11 +239,8 @@ fn multipart_fault(error: &multer::Error) -> Fault {
 }
 
 /// docs/spec/runtime/engine.yaml, Urls
-fn parts(call: &Call<'_>, url: &Url) -> Result<JSValue, Fault> {
-    let out = call.object();
-    if out.is_exception() {
-        return Err(Fault::Thrown);
-    }
+fn parts<'c>(call: &Call<'c>, url: &Url) -> Result<Held<'c>, Fault> {
+    let out = call.ctx.object()?;
     let origin = quirks::origin(url);
     let fields: [(&CStr, &str); 11] = [
         (c"href", quirks::href(url)),
@@ -261,44 +256,30 @@ fn parts(call: &Call<'_>, url: &Url) -> Result<JSValue, Fault> {
         (c"hash", quirks::hash(url)),
     ];
     for (name, text) in fields {
-        call.set(out, name, call.string(text));
+        out.set(name, call.ctx.string(text)?);
     }
     Ok(out)
 }
 
 /// docs/spec/runtime/engine.yaml, Urls
-fn pairs_of(call: &Call<'_>, array: JSValue) -> Result<Vec<(String, String)>, Fault> {
-    let ctx = call.ctx;
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    if !unsafe { sys::JS_IsArray(array) } {
+fn pairs_of(array: &Held<'_>) -> Result<Vec<(String, String)>, Fault> {
+    if !array.is_array() {
         return Err(not_array(array));
     }
-    let mut len = 0i64;
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    if unsafe { sys::JS_GetLength(ctx, array, &raw mut len) } < 0 {
-        return Err(Fault::Thrown);
-    }
-    let count = u32::try_from(len).map_err(|_| Fault::range("too many pairs"))?;
+    let count = u32::try_from(array.length()?).map_err(|_| Fault::range("too many pairs"))?;
     let mut out = Vec::with_capacity(usize::try_from(count).unwrap_or_default());
     for at in 0..count {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let pair = unsafe { sys::JS_GetPropertyUint32(ctx, array, at) };
-        if pair.is_exception() {
-            return Err(Fault::Thrown);
-        }
+        let pair = array.index(at)?;
         let item = |index: u32| {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            let value = unsafe { sys::JS_GetPropertyUint32(ctx, pair, index) };
-            let text = Text::of(ctx, value).str().to_owned();
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, value) };
-            text
+            let text = if let Ok(value) = pair.index(index) {
+                (!value.is_undefined()).then(|| value.text()).flatten()
+            } else {
+                pair.ctx().swallow();
+                None
+            };
+            text.map_or_else(String::new, |text| text.str().to_owned())
         };
-        let name = item(0);
-        let value = item(1);
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, pair) };
-        out.push((name, value));
+        out.push((item(0), item(1)));
     }
     Ok(out)
 }
@@ -314,7 +295,7 @@ fn invalid(url: &str) -> Fault {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn not_array(value: JSValue) -> Fault {
+fn not_array(value: &Held<'_>) -> Fault {
     let kind = match value.tag() {
         sys::JS_TAG_UNDEFINED => "undefined",
         sys::JS_TAG_NULL => "null",

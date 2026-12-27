@@ -1,13 +1,11 @@
 //! docs/spec/runtime/engine.yaml, Natives
 
-use std::ffi::{CStr, CString, c_char, c_int};
-use std::ptr;
+use std::ffi::{CStr, c_int};
 
 use icu::Icu;
-use value::Value;
 
-use crate::engine::{Abort, State, state};
-use crate::sys::{self, JSContext, JSValue};
+use crate::engine::{self, Abort, State};
+use crate::value::{Args, Context, Held, Lent, Text, Thrown, Unbytes};
 
 /// docs/spec/runtime/engine.yaml, Natives
 #[derive(Debug)]
@@ -62,38 +60,37 @@ impl Fault {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    fn throw(self, ctx: *mut JSContext) -> JSValue {
-        let text = |message: String| {
-            CString::new(message).unwrap_or_else(|_| CString::from(c"an error with a NUL byte"))
-        };
-        let format = c"%s".as_ptr();
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            match self {
-                Self::Type(message) => sys::JS_ThrowTypeError(ctx, format, text(message).as_ptr()),
-                Self::Range(message) => {
-                    sys::JS_ThrowRangeError(ctx, format, text(message).as_ptr())
-                }
-                Self::Syntax(message) => {
-                    sys::JS_ThrowSyntaxError(ctx, format, text(message).as_ptr())
-                }
-                Self::Error(message) => {
-                    sys::JS_ThrowPlainError(ctx, format, text(message).as_ptr())
-                }
-                Self::Dom(name, message) => {
-                    let name = text(name.to_owned());
-                    sys::JS_ThrowDOMException(ctx, name.as_ptr(), format, text(message).as_ptr())
-                }
-                Self::Thrown => JSValue::EXCEPTION,
-                Self::Failed(ending) => run::fail(ctx, ending),
-                Self::Exceeded(message) => run::exceed(ctx, message),
-            }
+    pub(crate) fn throw(self, ctx: &Context) -> Thrown {
+        match self {
+            Self::Type(message) => ctx.throw_type(&message),
+            Self::Range(message) => ctx.throw_range(&message),
+            Self::Syntax(message) => ctx.throw_syntax(&message),
+            Self::Error(message) => ctx.throw_plain(&message),
+            Self::Dom(name, message) => ctx.throw_dom(name, &message),
+            Self::Thrown => Thrown,
+            Self::Failed(ending) => run::fail(ctx, ending),
+            Self::Exceeded(message) => run::exceed(ctx, message),
+        }
+    }
+}
+
+impl From<Thrown> for Fault {
+    fn from(Thrown: Thrown) -> Self {
+        Self::Thrown
+    }
+}
+
+impl From<Unbytes> for Fault {
+    fn from(unbytes: Unbytes) -> Self {
+        match unbytes {
+            Unbytes::Kind => Self::kind("a native takes an ArrayBuffer or a typed array"),
+            Unbytes::Thrown => Self::Thrown,
         }
     }
 }
 
 /// docs/spec/runtime/engine.yaml, Natives
-pub(crate) type Native = fn(&mut Call<'_>) -> Result<JSValue, Fault>;
+pub(crate) type Native = for<'c> fn(&mut Call<'c>) -> Result<Held<'c>, Fault>;
 
 /// docs/spec/runtime/engine.yaml, Natives
 pub(crate) struct Entry {
@@ -116,7 +113,6 @@ pub(crate) struct Module {
     pub(crate) entries: &'static [Entry],
 }
 
-mod class;
 mod clock;
 pub(crate) mod context;
 mod crypto;
@@ -124,7 +120,7 @@ mod intl;
 mod module;
 mod random;
 mod run;
-mod shim;
+pub(crate) mod shim;
 mod text;
 mod url;
 
@@ -170,7 +166,22 @@ const MODULES: &[Module] = &[
         name: c"module",
         entries: module::ENTRIES,
     },
+    Module {
+        name: c"port",
+        entries: engine::PORT,
+    },
+    Module {
+        name: c"math",
+        entries: random::MATH,
+    },
+    Module {
+        name: c"date",
+        entries: clock::DATE,
+    },
 ];
+
+/// docs/spec/runtime/engine.yaml, Natives
+const SHIMMED: usize = MODULES.len() - 3;
 
 /// docs/spec/runtime/engine.yaml, Natives
 pub(crate) struct Natives {
@@ -181,6 +192,17 @@ pub(crate) struct Natives {
 }
 
 impl Natives {
+    /// docs/spec/runtime/engine.yaml, Freed
+    pub(crate) fn close(&mut self) {
+        let Self {
+            text: _,
+            intl: _,
+            temporal: _,
+            shim,
+        } = self;
+        shim.close();
+    }
+
     /// docs/spec/runtime/engine.yaml, Natives; docs/spec/runtime/intl.yaml, Untouched
     pub(crate) fn open(entries: Box<dyn ::pack::Pack>, chunks: Box<dyn ::pack::Pack>) -> Self {
         Self {
@@ -193,262 +215,89 @@ impl Natives {
 }
 
 /// docs/spec/runtime/engine.yaml, Natives
-pub(crate) struct Call<'a> {
-    pub(crate) ctx: *mut JSContext,
-    args: &'a [JSValue],
+pub(crate) struct Call<'c> {
+    pub(crate) ctx: &'c Context,
+    args: Args<'c>,
 }
 
-impl<'a> Call<'a> {
+impl<'c> Call<'c> {
     /// docs/spec/runtime/engine.yaml, Natives
     pub(crate) fn state(&mut self) -> &mut State {
-        state(self.ctx)
+        self.ctx.state()
     }
 
     /// docs/spec/runtime/engine.yaml, Natives
-    pub(crate) fn arg(&self, at: usize) -> JSValue {
-        self.args.get(at).copied().unwrap_or(JSValue::UNDEFINED)
+    pub(crate) fn arg(&self, at: usize) -> Lent<'c> {
+        self.args.get(at)
     }
 
     /// docs/spec/runtime/engine.yaml, Natives
-    pub(crate) fn text(&self, at: usize) -> Result<Text, Fault> {
+    pub(crate) fn text(&self, at: usize) -> Result<Text<'c>, Fault> {
         let value = self.arg(at);
         if !value.is_string() {
             return Err(Fault::kind("a native takes a string argument"));
         }
-        let text = Text::of(self.ctx, value);
-        if text.ptr.is_null() {
-            return Err(Fault::Thrown);
-        }
-        Ok(text)
+        value.text().ok_or(Fault::Thrown)
     }
 
     pub(crate) fn number(&self, at: usize) -> Result<f64, Fault> {
-        let mut out = 0.0;
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        if unsafe { sys::JS_ToFloat64(self.ctx, &raw mut out, self.arg(at)) } < 0 {
-            return Err(Fault::Thrown);
-        }
-        Ok(out)
+        Ok(self.arg(at).to_number()?)
     }
 
     pub(crate) fn boolean(&self, at: usize) -> bool {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_ToBool(self.ctx, self.arg(at)) > 0 }
+        self.arg(at).truthy()
     }
 
     /// docs/spec/runtime/engine.yaml, Natives, Freed
-    pub(crate) fn bytes(&self, at: usize) -> Result<&'a [u8], Fault> {
-        let value = self.arg(at);
-        let ctx = self.ctx;
-        let mut len = 0;
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            if sys::JS_IsArrayBuffer(value) {
-                let data = sys::JS_GetArrayBuffer(ctx, &raw mut len, value);
-                return Ok(slice(data, len));
-            }
-            if sys::JS_GetTypedArrayType(value) < 0 {
-                return Err(Fault::kind(
-                    "a native takes an ArrayBuffer or a typed array",
-                ));
-            }
-            let (mut offset, mut length, mut width) = (0, 0, 0);
-            let buffer = sys::JS_GetTypedArrayBuffer(
-                ctx,
-                value,
-                &raw mut offset,
-                &raw mut length,
-                &raw mut width,
-            );
-            if buffer.is_exception() {
-                return Err(Fault::Thrown);
-            }
-            let data = sys::JS_GetArrayBuffer(ctx, &raw mut len, buffer);
-            sys::JS_FreeValue(ctx, buffer);
-            if data.is_null() || offset + length > len {
-                return Ok(&[]);
-            }
-            Ok(slice(data.add(offset), length))
-        }
-    }
-
-    /// docs/spec/runtime/engine.yaml, Natives
-    pub(crate) fn value(&self, at: usize) -> Result<Value, Fault> {
-        let text = self.text(at)?;
-        Value::parse(text.str()).map_err(|_| Fault::kind("a record the engine cannot read"))
-    }
-
-    pub(crate) fn string(&self, text: &str) -> JSValue {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_NewStringLen(self.ctx, text.as_ptr().cast(), text.len()) }
-    }
-
-    /// docs/spec/runtime/engine.yaml, Natives
-    pub(crate) fn buffer(&self, bytes: &[u8]) -> JSValue {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_NewArrayBufferCopy(self.ctx, bytes.as_ptr(), bytes.len()) }
-    }
-
-    /// docs/spec/runtime/engine.yaml, Natives
-    pub(crate) fn uint8(&self, bytes: &[u8]) -> JSValue {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_NewUint8ArrayCopy(self.ctx, bytes.as_ptr(), bytes.len()) }
-    }
-
-    pub(crate) fn boolean_value(value: bool) -> JSValue {
-        if value { JSValue::TRUE } else { JSValue::FALSE }
-    }
-
-    /// docs/spec/runtime/engine.yaml, Natives
-    pub(crate) fn array(&self, items: &[JSValue]) -> JSValue {
-        let Ok(count) = c_int::try_from(items.len()) else {
-            return JSValue::EXCEPTION;
-        };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_NewArrayFrom(self.ctx, count, items.as_ptr()) }
-    }
-
-    /// docs/spec/runtime/engine.yaml, Natives
-    pub(crate) fn set(&self, object: JSValue, name: &CStr, value: JSValue) {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe {
-            sys::JS_DefinePropertyValueStr(
-                self.ctx,
-                object,
-                name.as_ptr(),
-                value,
-                sys::JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE,
-            );
-        }
-    }
-
-    pub(crate) fn object(&self) -> JSValue {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_NewObject(self.ctx) }
-    }
-}
-
-/// # Safety
-/// docs/spec/runtime/engine.yaml, Freed
-unsafe fn slice<'a>(data: *const u8, len: usize) -> &'a [u8] {
-    if data.is_null() {
-        return &[];
-    }
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe { std::slice::from_raw_parts(data, len) }
-}
-
-/// docs/spec/runtime/engine.yaml, Natives, Freed
-pub(crate) struct Text {
-    ctx: *mut JSContext,
-    ptr: *const c_char,
-    len: usize,
-}
-
-impl Text {
-    pub(crate) fn of(ctx: *mut JSContext, value: JSValue) -> Self {
-        let mut len = 0;
-        let ptr = if value.is_undefined() {
-            ptr::null()
-        } else {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_ToCStringLen2(ctx, &raw mut len, value, false) }
-        };
-        if ptr.is_null() && !value.is_undefined() {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
-        }
-        Self { ctx, ptr, len }
-    }
-
-    pub(crate) fn str(&self) -> &str {
-        if self.ptr.is_null() {
-            return "";
-        }
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let bytes = unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) };
-        std::str::from_utf8(bytes).unwrap_or_default()
-    }
-}
-
-impl Drop for Text {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeCString(self.ctx, self.ptr) };
-        }
+    pub(crate) fn bytes(&self, at: usize) -> Result<&'c [u8], Fault> {
+        Ok(self.args.bytes(at)?)
     }
 }
 
 /// docs/spec/runtime/engine.yaml, Natives
-pub(crate) fn install(ctx: *mut JSContext, global: JSValue) {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    unsafe {
-        let natives = sys::JS_NewObject(ctx);
-        for (at, module) in MODULES.iter().enumerate() {
-            let object = sys::JS_NewObject(ctx);
-            for (index, entry) in module.entries.iter().enumerate() {
-                // docs/spec/runtime/engine.yaml, Natives
-                let magic = c_int::try_from((at << 8) | index).unwrap_or(c_int::MAX);
-                let function = sys::JS_NewCFunction2(
-                    ctx,
-                    // SAFETY: docs/spec/runtime/engine.yaml, Natives
-                    std::mem::transmute::<sys::JSCFunctionMagic, sys::JSCFunction>(dispatch),
-                    entry.name.as_ptr(),
-                    entry.length,
-                    sys::JS_CFUNC_GENERIC_MAGIC,
-                    magic,
-                );
-                sys::JS_DefinePropertyValueStr(
-                    ctx,
-                    object,
-                    entry.name.as_ptr(),
-                    function,
-                    sys::JS_PROP_CONFIGURABLE_WRITABLE,
-                );
-            }
-            sys::JS_DefinePropertyValueStr(
-                ctx,
-                natives,
-                module.name.as_ptr(),
-                object,
-                sys::JS_PROP_CONFIGURABLE_WRITABLE,
-            );
-        }
-        sys::JS_DefinePropertyValueStr(
-            ctx,
-            global,
-            c"__native".as_ptr(),
-            natives,
-            sys::JS_PROP_CONFIGURABLE_WRITABLE,
-        );
+pub(crate) fn install(ctx: &Context, global: &Held<'_>) -> Result<(), Thrown> {
+    let natives = ctx.object()?;
+    for (at, module) in MODULES.iter().enumerate().take(SHIMMED) {
+        natives.define(module.name, functions(ctx, at, module)?);
+    }
+    global.define(c"__native", natives);
+    Ok(())
+}
+
+/// docs/spec/runtime/engine.yaml, Natives
+pub(crate) fn object<'c>(ctx: &'c Context, name: &CStr) -> Result<Held<'c>, Thrown> {
+    match MODULES
+        .iter()
+        .enumerate()
+        .find(|(_, module)| module.name == name)
+    {
+        Some((at, module)) => functions(ctx, at, module),
+        None => ctx.object(),
     }
 }
 
-unsafe extern "C" fn dispatch(
-    ctx: *mut JSContext,
-    _this: JSValue,
-    count: c_int,
-    values: *mut JSValue,
+fn functions<'c>(ctx: &'c Context, at: usize, module: &Module) -> Result<Held<'c>, Thrown> {
+    let object = ctx.object()?;
+    for (index, entry) in module.entries.iter().enumerate() {
+        // docs/spec/runtime/engine.yaml, Natives
+        let magic = c_int::try_from((at << 8) | index).unwrap_or(c_int::MAX);
+        object.define(entry.name, ctx.native(entry.name, entry.length, magic)?);
+    }
+    Ok(object)
+}
+
+/// docs/spec/runtime/engine.yaml, Natives
+pub(crate) fn entered<'c>(
+    ctx: &'c Context,
+    args: Args<'c>,
     magic: c_int,
-) -> JSValue {
+) -> Result<Held<'c>, Thrown> {
     let magic = usize::try_from(magic).unwrap_or(usize::MAX);
     let Some(entry) = MODULES
         .get(magic >> 8)
         .and_then(|module| module.entries.get(magic & 0xff))
     else {
-        return Fault::kind("no such native").throw(ctx);
+        return Err(Fault::kind("no such native").throw(ctx));
     };
-    let count = usize::try_from(count).unwrap_or(0);
-    let args = if values.is_null() || count == 0 {
-        &[][..]
-    } else {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { std::slice::from_raw_parts(values.cast_const(), count) }
-    };
-    let mut call = Call { ctx, args };
-    match (entry.native)(&mut call) {
-        Ok(value) => value,
-        Err(fault) => fault.throw(ctx),
-    }
+    (entry.native)(&mut Call { ctx, args }).map_err(|fault| fault.throw(ctx))
 }

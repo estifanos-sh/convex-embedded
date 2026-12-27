@@ -2,90 +2,145 @@
 
 use std::str::FromStr;
 
-use temporal_rs::fields::CalendarFields;
+use temporal_rs::fields::{
+    CalendarFields, DateTimeFields, YearMonthCalendarFields, ZonedDateTimeFields,
+};
 use temporal_rs::options::{
-    DifferenceSettings, Disambiguation, DisplayCalendar, DisplayOffset, DisplayTimeZone,
-    OffsetDisambiguation, Overflow, RoundingIncrement, RoundingMode, RoundingOptions,
-    ToStringRoundingOptions, Unit,
+    DifferenceSettings, Overflow, RoundingIncrement, RoundingMode, RoundingOptions,
+    ToStringRoundingOptions,
 };
 use temporal_rs::parsers::Precision;
-use temporal_rs::partial::PartialTime;
-use temporal_rs::{Calendar, MonthCode, TemporalError, TimeZone, TinyAsciiStr, UtcOffset};
-use value::{Object, Value};
+use temporal_rs::partial::{PartialDate, PartialDuration, PartialTime};
+use temporal_rs::{
+    Calendar, Duration, MonthCode, TemporalError, TimeZone, TinyAsciiStr, UtcOffset,
+};
 
-use super::{fault, provider};
-use crate::native::Fault;
-use crate::sys::JSContext;
+use super::provider;
+use crate::native::{Call, Fault};
+use crate::value::{Context, Lent, Text};
 
 /// docs/spec/runtime/globals.yaml, Temporal
-pub(crate) struct Record<'a>(pub(crate) Option<&'a Object>);
+#[derive(Clone, Copy)]
+pub(super) struct Record<'a, 'c> {
+    call: &'a Call<'c>,
+    base: usize,
+    names: &'static [&'static str],
+}
 
-impl<'a> Record<'a> {
-    pub(crate) fn of(value: &'a Value) -> Self {
-        match value {
-            Value::Object(object) => Self(Some(object)),
-            _ => Self(None),
+impl<'a, 'c> Record<'a, 'c> {
+    pub(super) fn read(
+        call: &'a Call<'c>,
+        base: usize,
+        names: &'static [&'static str],
+    ) -> Option<Self> {
+        (base..base + names.len())
+            .map(|at| call.arg(at))
+            .filter(|value| value.is_string())
+            .all(|value| {
+                value
+                    .text()
+                    .is_some_and(|text| std::str::from_utf8(text.bytes()).is_ok())
+            })
+            .then_some(Self { call, base, names })
+    }
+
+    pub(super) fn empty(call: &'a Call<'c>) -> Self {
+        Self {
+            call,
+            base: 0,
+            names: &[],
         }
     }
 
-    pub(crate) fn number(&self, name: &str) -> Option<f64> {
-        match self.0?.get(name)? {
-            Value::Float64(number) => Some(*number),
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "an integer the shim wrote, within a double's range"
-            )]
-            Value::Int64(number) => Some(*number as f64),
-            _ => None,
+    fn arg(&self, name: &str) -> Option<Lent<'c>> {
+        let at = self.names.iter().position(|&held| held == name)?;
+        Some(self.call.arg(self.base + at))
+    }
+
+    pub(super) fn number(&self, name: &str) -> Option<f64> {
+        let value = self.arg(name)?;
+        value.is_number().then(|| value.to_number().ok()).flatten()
+    }
+
+    pub(super) fn text(&self, name: &str) -> Option<Text<'c>> {
+        let value = self.arg(name)?;
+        value.is_string().then(|| value.text()).flatten()
+    }
+
+    pub(super) fn parsed<T: FromStr>(&self, name: &str) -> Option<T> {
+        self.text(name)?.str().parse().ok()
+    }
+
+    pub(super) fn option<T: FromStr + Default>(&self, name: &str) -> T {
+        self.parsed(name).unwrap_or_default()
+    }
+
+    pub(super) fn nanoseconds(&self) -> Result<i128, Fault> {
+        self.text("ns")
+            .and_then(|text| text.str().parse().ok())
+            .ok_or_else(|| range("Nanoseconds out of range."))
+    }
+
+    pub(super) fn units(&self) -> PartialDuration {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "an integral i64 the shim checked"
+        )]
+        let long = |name| self.number(name).map(|value| value as i64);
+        #[expect(clippy::cast_possible_truncation, reason = "a finite integral double")]
+        let wide = |name| self.number(name).map(|value| value as i128);
+        PartialDuration {
+            years: long("years"),
+            months: long("months"),
+            weeks: long("weeks"),
+            days: long("days"),
+            hours: long("hours"),
+            minutes: long("minutes"),
+            seconds: long("seconds"),
+            milliseconds: long("milliseconds"),
+            microseconds: wide("microseconds"),
+            nanoseconds: wide("nanoseconds"),
         }
     }
 
-    pub(crate) fn text(&self, name: &str) -> Option<&'a str> {
-        match self.0?.get(name)? {
-            Value::String(text) => Some(text),
-            _ => None,
-        }
+    pub(super) fn duration(&self) -> Result<Duration, Fault> {
+        let units = self.units();
+        Ok(Duration::new(
+            units.years.unwrap_or_default(),
+            units.months.unwrap_or_default(),
+            units.weeks.unwrap_or_default(),
+            units.days.unwrap_or_default(),
+            units.hours.unwrap_or_default(),
+            units.minutes.unwrap_or_default(),
+            units.seconds.unwrap_or_default(),
+            units.milliseconds.unwrap_or_default(),
+            units.microseconds.unwrap_or_default(),
+            units.nanoseconds.unwrap_or_default(),
+        )?)
     }
 
     /// docs/spec/runtime/globals.yaml, Temporal
-    pub(crate) fn calendar(&self) -> Result<Calendar, Fault> {
+    pub(super) fn calendar(&self) -> Result<Calendar, Fault> {
         match self.text("calendar") {
-            Some(id) => calendar_of(id).ok_or_else(|| range("Invalid calendar string")),
+            Some(id) => calendar_of(id.str()).ok_or_else(|| range("Invalid calendar string")),
             None => Ok(Calendar::default()),
         }
     }
 
-    pub(crate) fn time_zone(
-        &self,
-        name: &str,
-        ctx: *mut JSContext,
-    ) -> Result<Option<TimeZone>, Fault> {
-        self.text(name)
-            .map(|id| TimeZone::try_from_str_with_provider(id, provider(ctx)?).map_err(fault))
+    pub(super) fn time_zone(&self, ctx: &Context) -> Result<Option<TimeZone>, Fault> {
+        self.text("timeZone")
+            .map(|id| {
+                TimeZone::try_from_str_with_provider(id.str(), provider(ctx)?).map_err(Fault::from)
+            })
             .transpose()
     }
 
-    pub(crate) fn overflow(&self) -> Overflow {
-        self.parsed("overflow").unwrap_or_default()
+    pub(super) fn required_time_zone(&self, ctx: &Context) -> Result<TimeZone, Fault> {
+        self.time_zone(ctx)?
+            .ok_or_else(|| range("Must specify time zone."))
     }
 
-    pub(crate) fn disambiguation(&self) -> Disambiguation {
-        self.parsed("disambiguation").unwrap_or_default()
-    }
-
-    pub(crate) fn offset_option(&self, fallback: OffsetDisambiguation) -> OffsetDisambiguation {
-        self.parsed("offsetOption").unwrap_or(fallback)
-    }
-
-    fn parsed<T: FromStr>(&self, name: &str) -> Option<T> {
-        self.text(name)?.parse().ok()
-    }
-
-    pub(crate) fn unit(&self, name: &str) -> Option<Unit> {
-        self.parsed(name)
-    }
-
-    pub(crate) fn rounding_mode(&self) -> Option<RoundingMode> {
+    fn rounding_mode(&self) -> Option<RoundingMode> {
         self.parsed("roundingMode")
     }
 
@@ -98,31 +153,31 @@ impl<'a> Record<'a> {
                     reason = "an integer in [1, 1e9] the shim checked"
                 )]
                 let increment = increment as u32;
-                RoundingIncrement::try_new(increment).map_err(fault)
+                RoundingIncrement::try_new(increment).map_err(Fault::from)
             })
             .transpose()
     }
 
-    pub(crate) fn difference(&self) -> Result<DifferenceSettings, Fault> {
+    pub(super) fn difference(&self) -> Result<DifferenceSettings, Fault> {
         let mut settings = DifferenceSettings::default();
-        settings.largest_unit = self.unit("largestUnit");
-        settings.smallest_unit = self.unit("smallestUnit");
+        settings.largest_unit = self.parsed("largestUnit");
+        settings.smallest_unit = self.parsed("smallestUnit");
         settings.rounding_mode = self.rounding_mode();
         settings.increment = self.increment()?;
         Ok(settings)
     }
 
-    pub(crate) fn rounding(&self) -> Result<RoundingOptions, Fault> {
+    pub(super) fn rounding(&self) -> Result<RoundingOptions, Fault> {
         let mut options = RoundingOptions::default();
-        options.largest_unit = self.unit("largestUnit");
-        options.smallest_unit = self.unit("smallestUnit");
+        options.largest_unit = self.parsed("largestUnit");
+        options.smallest_unit = self.parsed("smallestUnit");
         options.rounding_mode = self.rounding_mode();
         options.increment = self.increment()?;
         Ok(options)
     }
 
     /// docs/spec/runtime/globals.yaml, Temporal
-    pub(crate) fn to_string_options(&self) -> ToStringRoundingOptions {
+    pub(super) fn to_string_options(self) -> ToStringRoundingOptions {
         let precision = match self.number("fractionalSecondDigits") {
             #[expect(
                 clippy::cast_possible_truncation,
@@ -134,73 +189,58 @@ impl<'a> Record<'a> {
         };
         ToStringRoundingOptions {
             precision,
-            smallest_unit: self.unit("smallestUnit"),
+            smallest_unit: self.parsed("smallestUnit"),
             rounding_mode: self.rounding_mode(),
         }
     }
 
-    pub(crate) fn display_calendar(&self) -> DisplayCalendar {
-        self.parsed("calendarName").unwrap_or_default()
-    }
-
-    pub(crate) fn display_offset(&self) -> DisplayOffset {
-        self.parsed("offset").unwrap_or_default()
-    }
-
-    pub(crate) fn display_time_zone(&self) -> DisplayTimeZone {
-        self.parsed("timeZoneName").unwrap_or_default()
-    }
-
     /// docs/spec/runtime/globals.yaml, Temporal
-    pub(crate) fn date(&self, overflow: Overflow) -> Result<CalendarFields, Fault> {
+    pub(super) fn date(&self, overflow: Overflow) -> Result<CalendarFields, Fault> {
         let constrain = overflow == Overflow::Constrain;
         let month_code = self
             .text("monthCode")
-            .map(|code| MonthCode::try_from_utf8(code.as_bytes()).map_err(fault))
+            .map(|code| MonthCode::try_from_utf8(code.str().as_bytes()))
             .transpose()?;
         let era = self
             .text("era")
             .map(|era| {
-                TinyAsciiStr::<19>::try_from_utf8(era.as_bytes())
-                    .map_err(|_| fault(TemporalError::range().with_message("Invalid era code.")))
+                TinyAsciiStr::<19>::try_from_utf8(era.str().as_bytes()).map_err(|_| {
+                    Fault::from(TemporalError::range().with_message("Invalid era code."))
+                })
             })
             .transpose()?;
-        let year = self
-            .number("year")
-            .map(|year| int32(year, constrain))
-            .transpose()?;
-        let month = self
-            .number("month")
-            .map(|month| small(month, constrain))
-            .transpose()?;
-        let day = self
-            .number("day")
-            .map(|day| small(day, constrain))
-            .transpose()?;
-        let era_year = self
-            .number("eraYear")
-            .map(|year| int32(year, constrain))
-            .transpose()?;
         Ok(CalendarFields {
-            year,
-            month,
+            year: self.ranged("year", constrain, int32)?,
+            month: self.ranged("month", constrain, small)?,
             month_code,
-            day,
+            day: self.ranged("day", constrain, small)?,
             era,
-            era_year,
+            era_year: self.ranged("eraYear", constrain, int32)?,
         })
     }
 
+    fn ranged<T>(
+        &self,
+        name: &str,
+        constrain: bool,
+        check: fn(f64, bool) -> Result<T, Fault>,
+    ) -> Result<Option<T>, Fault> {
+        self.number(name)
+            .map(|value| check(value, constrain))
+            .transpose()
+    }
+
     /// docs/spec/runtime/globals.yaml, Temporal
-    pub(crate) fn time(&self, overflow: Overflow) -> Result<PartialTime, Fault> {
+    pub(super) fn time(&self, overflow: Overflow) -> Result<PartialTime, Fault> {
         let fields = [
-            self.number("hour"),
-            self.number("minute"),
-            self.number("second"),
-            self.number("millisecond"),
-            self.number("microsecond"),
-            self.number("nanosecond"),
-        ];
+            "hour",
+            "minute",
+            "second",
+            "millisecond",
+            "microsecond",
+            "nanosecond",
+        ]
+        .map(|name| self.number(name));
         let maxima = [23.0, 59.0, 59.0, 999.0, 999.0, 999.0];
         if overflow == Overflow::Reject
             && fields
@@ -227,15 +267,48 @@ impl<'a> Record<'a> {
         })
     }
 
-    pub(crate) fn offset(&self) -> Result<Option<UtcOffset>, Fault> {
+    pub(super) fn offset(&self) -> Result<Option<UtcOffset>, Fault> {
         self.text("offset")
-            .map(|offset| UtcOffset::from_utf8(offset.as_bytes()).map_err(fault))
+            .map(|offset| UtcOffset::from_utf8(offset.str().as_bytes()).map_err(Fault::from))
             .transpose()
+    }
+
+    pub(super) fn partial_date(&self, overflow: Overflow) -> Result<PartialDate, Fault> {
+        Ok(PartialDate {
+            calendar_fields: self.date(overflow)?,
+            calendar: self.calendar()?,
+        })
+    }
+
+    pub(super) fn year_month(&self, overflow: Overflow) -> Result<YearMonthCalendarFields, Fault> {
+        let fields = self.date(overflow)?;
+        Ok(YearMonthCalendarFields {
+            year: fields.year,
+            month: fields.month,
+            month_code: fields.month_code,
+            era: fields.era,
+            era_year: fields.era_year,
+        })
+    }
+
+    pub(super) fn date_time(&self, overflow: Overflow) -> Result<DateTimeFields, Fault> {
+        Ok(DateTimeFields {
+            calendar_fields: self.date(overflow)?,
+            time: self.time(overflow)?,
+        })
+    }
+
+    pub(super) fn zoned(&self, overflow: Overflow) -> Result<ZonedDateTimeFields, Fault> {
+        Ok(ZonedDateTimeFields {
+            calendar_fields: self.date(overflow)?,
+            time: self.time(overflow)?,
+            offset: self.offset()?,
+        })
     }
 }
 
 /// docs/spec/runtime/globals.yaml, Temporal
-pub(crate) fn calendar_of(id: &str) -> Option<Calendar> {
+pub(super) fn calendar_of(id: &str) -> Option<Calendar> {
     Calendar::try_from_utf8(id.as_bytes())
         .ok()
         .filter(|calendar| {
@@ -290,6 +363,6 @@ fn small(value: f64, constrain: bool) -> Result<u8, Fault> {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-pub(crate) fn range(text: &str) -> Fault {
+fn range(text: &str) -> Fault {
     Fault::Range(format!("Temporal error: {text}"))
 }

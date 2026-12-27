@@ -4,11 +4,13 @@ use std::ffi::CStr;
 
 use crate::native::{Call, Entry, Fault, entry};
 use crate::port::Kind;
-use crate::sys::{self, JSValue};
+use crate::value::Held;
 
+mod algorithm;
 mod curve;
 mod document;
 mod edwards;
+mod key;
 mod lattice;
 mod rsa;
 mod secret;
@@ -18,74 +20,27 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"random", 1, random),
     entry(c"decode", 1, decode),
     entry(c"encode", 1, encode),
+    entry(c"algorithm", 1, algorithm::named),
     entry(c"digest", 2, secret::digest),
-    entry(c"hmac", 3, secret::hmac),
-    entry(c"hmacVerify", 4, secret::hmac_verify),
     entry(c"cbc", 4, secret::cbc),
     entry(c"ctr", 4, secret::ctr),
     entry(c"gcm", 6, secret::gcm),
     entry(c"pbkdf2", 5, secret::pbkdf2),
     entry(c"hkdf", 5, secret::hkdf),
-    entry(c"rsaPkcs8", 1, rsa::pkcs8),
-    entry(c"rsaSpki", 1, rsa::spki),
-    entry(c"rsaJwk", 4, rsa::jwk),
-    entry(c"rsaPublic", 2, rsa::public),
-    entry(c"rsaMembers", 1, rsa::members),
-    entry(c"rsaExport", 4, rsa::export),
-    entry(c"rsaSign", 5, rsa::sign),
-    entry(c"rsaVerify", 7, rsa::verify),
     entry(c"rsaEncrypt", 5, rsa::encrypt),
     entry(c"rsaDecrypt", 4, rsa::decrypt),
-    entry(c"rsaGenerate", 2, rsa::generate),
-    entry(c"ecPkcs8", 2, curve::pkcs8),
-    entry(c"ecSpki", 2, curve::spki),
-    entry(c"ecPoint", 2, curve::point),
-    entry(c"ecJwk", 4, curve::jwk),
-    entry(c"ecExport", 4, curve::export),
-    entry(c"ecMembers", 3, curve::members),
-    entry(c"ecSign", 4, curve::sign),
-    entry(c"ecVerify", 5, curve::verify),
-    entry(c"ecDerive", 3, curve::derive),
-    entry(c"ecGenerate", 1, curve::generate),
-    entry(c"okpPkcs8", 2, edwards::pkcs8),
-    entry(c"okpSpki", 2, edwards::spki),
-    entry(c"okpPublic", 2, edwards::public),
-    entry(c"okpExport", 3, edwards::export),
-    entry(c"okpGenerate", 1, edwards::generate),
-    entry(c"edSign", 2, edwards::sign),
-    entry(c"edVerify", 3, edwards::verify),
-    entry(c"xDerive", 2, edwards::derive),
-    entry(c"latticeSeed", 2, lattice::seed),
-    entry(c"latticeRaw", 2, lattice::raw),
-    entry(c"latticeSpki", 2, lattice::spki),
-    entry(c"latticePkcs8", 2, lattice::pkcs8),
-    entry(c"latticeExport", 3, lattice::export),
-    entry(c"latticeSign", 4, lattice::sign),
-    entry(c"latticeVerify", 5, lattice::verify),
-    entry(c"latticeEncapsulate", 2, lattice::encapsulate),
-    entry(c"latticeDecapsulate", 3, lattice::decapsulate),
+    entry(c"importKey", 3, key::import),
+    entry(c"importJwk", 9, key::jwk),
+    entry(c"publicKey", 2, key::public),
+    entry(c"exportKey", 5, key::export),
+    entry(c"members", 4, key::members),
+    entry(c"generate", 3, key::generate),
+    entry(c"sign", 5, key::sign),
+    entry(c"verify", 7, key::verify),
+    entry(c"derive", 3, key::derive),
+    entry(c"encapsulate", 2, lattice::encapsulate),
+    entry(c"decapsulate", 3, lattice::decapsulate),
 ];
-
-/// docs/spec/runtime/engine.yaml, Crypto
-#[derive(Clone, Copy)]
-enum Hash {
-    Sha1,
-    Sha256,
-    Sha384,
-    Sha512,
-}
-
-impl Hash {
-    fn decode(call: &Call<'_>, at: usize) -> Result<Self, Fault> {
-        match call.text(at)?.str() {
-            "SHA-1" => Ok(Self::Sha1),
-            "SHA-256" => Ok(Self::Sha256),
-            "SHA-384" => Ok(Self::Sha384),
-            "SHA-512" => Ok(Self::Sha512),
-            _ => Err(Fault::kind("a hash the shim does not name")),
-        }
-    }
-}
 
 /// docs/spec/runtime/engine.yaml, Entropy
 const RANDOMNESS: &str = "Can't use cryptographic randomness in queries and mutations. Please \
@@ -146,33 +101,33 @@ impl Entropy {
     }
 }
 
-fn entropy(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn entropy<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     allowed(call)?;
-    Ok(JSValue::UNDEFINED)
+    Ok(call.ctx.undefined())
 }
 
-fn random(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn random<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let count = size(call, 0)?.min(1024);
     let mut entropy = Entropy::open(call)?;
     let mut out = vec![0u8; count];
     entropy.fill(&mut out)?;
-    Ok(call.uint8(&out))
+    Ok(call.ctx.uint8(&out)?)
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
 const JWK: base64_13::Config = base64_13::URL_SAFE_NO_PAD.decode_allow_trailing_bits(true);
 
-fn decode(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn decode<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let text = call.text(0)?;
     Ok(match base64_13::decode_config(text.str(), JWK) {
-        Ok(bytes) => call.uint8(&bytes),
-        Err(_) => JSValue::NULL,
+        Ok(bytes) => call.ctx.uint8(&bytes)?,
+        Err(_) => call.ctx.null(),
     })
 }
 
-fn encode(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn encode<'c>(call: &mut Call<'c>) -> Result<Held<'c>, Fault> {
     let bytes = call.bytes(0)?;
-    Ok(call.string(&base64url(bytes)))
+    Ok(call.ctx.string(&base64url(bytes))?)
 }
 
 fn base64url(bytes: &[u8]) -> String {
@@ -181,7 +136,7 @@ fn base64url(bytes: &[u8]) -> String {
 
 /// docs/spec/runtime/engine.yaml, Crypto
 fn member(call: &Call<'_>, at: usize) -> Result<Option<Vec<u8>>, Fault> {
-    if call.arg(at).tag() == sys::JS_TAG_NULL {
+    if call.arg(at).is_null() {
         return Ok(None);
     }
     let text = call.text(at)?;
@@ -189,8 +144,8 @@ fn member(call: &Call<'_>, at: usize) -> Result<Option<Vec<u8>>, Fault> {
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-fn optional<'a>(call: &Call<'a>, at: usize) -> Result<Option<&'a [u8]>, Fault> {
-    if call.arg(at).tag() == sys::JS_TAG_NULL {
+fn optional<'c>(call: &Call<'c>, at: usize) -> Result<Option<&'c [u8]>, Fault> {
+    if call.arg(at).is_null() {
         Ok(None)
     } else {
         call.bytes(at).map(Some)
@@ -209,21 +164,23 @@ fn size(call: &Call<'_>, at: usize) -> Result<usize, Fault> {
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-fn record(call: &Call<'_>, fields: &[(&CStr, Option<&[u8]>)]) -> JSValue {
-    let object = call.object();
-    for (name, bytes) in fields {
-        let value = bytes.map_or(JSValue::NULL, |bytes| call.uint8(bytes));
-        call.set(object, name, value);
+fn record<'c>(call: &Call<'c>, fields: &[(&CStr, Option<&[u8]>)]) -> Result<Held<'c>, Fault> {
+    let object = call.ctx.object()?;
+    for &(name, bytes) in fields {
+        let value = match bytes {
+            Some(bytes) => call.ctx.uint8(bytes)?,
+            None => call.ctx.null(),
+        };
+        object.set(name, value);
     }
-    object
+    Ok(object)
 }
 
 /// docs/spec/runtime/engine.yaml, Crypto
-fn texts(call: &Call<'_>, fields: &[(&CStr, String)]) -> JSValue {
-    let object = call.object();
+fn texts<'c>(call: &Call<'c>, fields: &[(&CStr, String)]) -> Result<Held<'c>, Fault> {
+    let object = call.ctx.object()?;
     for (name, text) in fields {
-        let value = call.string(text);
-        call.set(object, name, value);
+        object.set(name, call.ctx.string(text)?);
     }
-    object
+    Ok(object)
 }

@@ -14,7 +14,7 @@ export class Usages {
   }
 
   /** {@link Keyed} */
-  static roles(kind: "sign" | "derive" | "encrypt"): {
+  static roles(kind: "sign" | "derive" | "encrypt" | "encapsulate"): {
     private: Usage[];
     public: Usage[];
     use: string;
@@ -24,6 +24,12 @@ export class Usages {
         return { private: ["sign"], public: ["verify"], use: "sig" };
       case "derive":
         return { private: ["deriveKey", "deriveBits"], public: [], use: "enc" };
+      case "encapsulate":
+        return {
+          private: ["decapsulateKey", "decapsulateBits"],
+          public: ["encapsulateKey", "encapsulateBits"],
+          use: "enc",
+        };
       default:
         return { private: ["decrypt", "unwrapKey"], public: ["encrypt", "wrapKey"], use: "enc" };
     }
