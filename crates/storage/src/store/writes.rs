@@ -14,6 +14,7 @@ use super::fields::Minted;
 use super::origin::{unheld, unminted};
 use super::outbox::Quotes;
 use super::pages::packed;
+use super::revision::devices_own;
 use super::txn::Txn;
 use crate::error::StorageError;
 use crate::keyspace::Keys;
@@ -30,7 +31,8 @@ use crate::push::{HeldRow, Image, Push, Unset};
 use crate::types::write::{Record, Uncommitted, Unreleased};
 use crate::types::{
     Answered, AuthoritativeRow, CommitMutation, CommitOptions, CommitPush, CommitResult, CommitSeq,
-    Origin, Patched, Queued, REVISIONS, Released, Rowed, Seals, TablePlacement, Under, WriteBatch,
+    DocWrite, Origin, Patched, Queued, REVISIONS, Released, Rowed, Seals, TablePlacement, Under,
+    WriteBatch,
 };
 
 type Front = (CommitSeq, value::Version, Box<[DocId]>);
@@ -124,7 +126,9 @@ impl Writes<'_, '_> {
         let mut touched = Vec::with_capacity(batch.doc_writes.len() + batch.deletes.len());
         for (table, id, write) in writes.chain(deletes) {
             let runtime = self.txn.store().runtime(table)?;
-            if runtime.def.placement != TablePlacement::Replicated || table == REVISIONS {
+            if runtime.def.placement != TablePlacement::Replicated
+                || table == REVISIONS && self.own_written(id, write)?
+            {
                 continue;
             }
             let doc = self.doc(table, id)?;
@@ -153,6 +157,22 @@ impl Writes<'_, '_> {
             });
         }
         Ok(touched)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Own, Refused
+    fn own_written(&self, id: &str, write: Option<&DocWrite<'_>>) -> Result<bool, StorageError> {
+        let held = match write {
+            Some(write) => match Value::decode(&write.data).map_err(crate::data::unread)? {
+                Value::Object(fields) => Some(fields),
+                _ => None,
+            },
+            None => self.txn.doc_before(REVISIONS, id)?,
+        };
+        Ok(devices_own(
+            held.as_ref()
+                .and_then(|fields| fields.get("revId"))
+                .and_then(Value::as_str),
+        ))
     }
 
     fn queue(

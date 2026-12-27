@@ -3,6 +3,7 @@ pub(crate) mod view;
 use sequence::Kind;
 
 use super::batch::BatchRows;
+use super::revision::ARCHIVE;
 use super::{
     Arc, ColValue, CommitOptions, CommitResult, CommitSource, DEFAULT_READ_PAGE, DocWrite,
     EmbeddedStore, FxHashMap, FxHashSet, Ident, Page, READ_CAP, ReadSpec, StorageError, TableDef,
@@ -24,8 +25,8 @@ use std::collections::BTreeMap;
 pub(crate) struct Token(());
 
 /// docs/spec/mutations/revisions.yaml, Kept
-fn alone(origin: Option<&value::Value>) -> bool {
-    matches!(origin, Some(value::Value::String(origin)) if matches!(origin.as_str(), "rejected" | "replaced"))
+fn alone(rev_id: Option<&value::Value>) -> bool {
+    matches!(rev_id, Some(value::Value::String(rev_id)) if rev_id.starts_with(ARCHIVE))
 }
 
 /// docs/spec/storage/outbox.md, Kept
@@ -862,13 +863,13 @@ impl Txn<'_> {
             }
             let unread = |refusal| StorageError::unread("a written revision", &refusal);
             // docs/spec/principles.yaml, Cost
-            let origin = value::Entries::new(&write.data)
+            let rev_id = value::Entries::new(&write.data)
                 .map_err(unread)?
-                .find(|(name, _)| *name == "origin")
-                .map(|(_, origin)| value::Value::decode(origin))
+                .find(|(name, _)| *name == "revId")
+                .map(|(_, rev_id)| value::Value::decode(rev_id))
                 .transpose()
                 .map_err(unread)?;
-            if alone(origin.as_ref()) {
+            if alone(rev_id.as_ref()) {
                 // docs/spec/mutations/revisions.yaml, Refused
                 if asks && self.alone_held(&write.id)? {
                     continue;
@@ -877,8 +878,6 @@ impl Txn<'_> {
                     ("", &write.id),
                     Carry::Rejected(write.creation_time, &write.data),
                 );
-            } else if !write.insert && self.alone_held(&write.id)? {
-                items.insert(("", &write.id), Carry::Retracted);
             }
         }
         for delete in &batch.deletes {
@@ -898,7 +897,7 @@ impl Txn<'_> {
         Ok(alone(
             self.doc_before(REVISIONS, id)?
                 .as_ref()
-                .and_then(|fields| fields.get("origin")),
+                .and_then(|fields| fields.get("revId")),
         ))
     }
 

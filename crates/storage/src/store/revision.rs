@@ -8,8 +8,18 @@ use crate::push::{Image, Push};
 use crate::types::{Bound, ColValue, REVISIONS};
 
 /// docs/spec/mutations/revisions.yaml, Own
-pub(super) fn devices_own(origin: Option<&str>) -> bool {
-    matches!(origin, Some("rejected" | "replaced" | "unseen"))
+pub(super) const ARCHIVE: &str = "archive:";
+
+/// docs/spec/mutations/revisions.yaml, Refused
+const NOTICE: &str = "notice:";
+
+/// docs/spec/mutations/revisions.yaml, Own
+const OWN: [(&str, &str); 2] = [(ARCHIVE, "archive;"), (NOTICE, "notice;")];
+
+/// docs/spec/mutations/revisions.yaml, Own
+#[must_use]
+pub fn devices_own(rev_id: Option<&str>) -> bool {
+    rev_id.is_some_and(|rev_id| OWN.iter().any(|(name, _)| rev_id.starts_with(name)))
 }
 
 impl crate::store::EmbeddedStore {
@@ -17,12 +27,15 @@ impl crate::store::EmbeddedStore {
     pub fn keeps_own(&self) -> Result<bool, StorageError> {
         self.read(|txn| {
             let runtime = txn.store().runtime(REVISIONS)?;
-            for origin in ["rejected", "replaced", "unseen"] {
+            for (name, past) in OWN {
                 let scan = super::documents::doc_scan(
                     &runtime,
-                    Some("by_origin_and_createdat_and_revid"),
-                    &[Bound::Eq {
-                        value: ColValue::Text(origin.to_owned()),
+                    Some("by_revid"),
+                    &[Bound::Range {
+                        lower: Some(ColValue::Text(name.to_owned())),
+                        lower_inclusive: true,
+                        upper: Some(ColValue::Text(past.to_owned())),
+                        upper_inclusive: false,
                     }],
                     false,
                 )?;
@@ -46,7 +59,7 @@ impl crate::store::EmbeddedStore {
         self.read(|txn| {
             Ok(txn
                 .doc_before(REVISIONS, id)?
-                .is_some_and(|row| devices_own(row.get("origin").and_then(value::Value::as_str))))
+                .is_some_and(|row| devices_own(row.get("revId").and_then(value::Value::as_str))))
         })
     }
 }
@@ -81,7 +94,13 @@ fn hashed(rev_id: &str) -> String {
 
 /// docs/spec/mutations/revisions.yaml, Refused
 fn noticed(place: &str) -> String {
-    format!("notice:{place}")
+    format!("{NOTICE}{place}")
+}
+
+/// docs/spec/mutations/revisions.yaml, Stored
+pub(super) fn rev_value(bytes: &[u8]) -> Result<value::Value, StorageError> {
+    value::Value::decode(bytes)
+        .map_err(|refusal| StorageError::unread("a revision's value", &refusal))
 }
 
 /// docs/spec/mutations/revisions.yaml, Refused
@@ -465,10 +484,7 @@ impl Txn<'_> {
         let id = self.rev_local_id(&rev_id)?;
         self.doc_before(REVISIONS, &id)?
             .and_then(|row| match row.get("value") {
-                Some(value::Value::Bytes(bytes)) => Some(
-                    value::Value::decode(bytes)
-                        .map_err(|refusal| StorageError::unread("a revision's value", &refusal)),
-                ),
+                Some(value::Value::Bytes(bytes)) => Some(rev_value(bytes)),
                 _ => None,
             })
             .transpose()
@@ -756,20 +772,22 @@ impl Txn<'_> {
         let Some(row) = &record.row else {
             return Ok(());
         };
-        let text = |name: &str| {
-            let field = value::Entries::new(row.bytes())
-                .map_err(|refusal| {
-                    StorageError::undecoded("a pulled revision", refusal.to_string())
-                })?
-                .find(|(held, _)| *held == name)
-                .map(|(_, field)| value::Value::decode(field));
-            match field {
-                Some(Ok(value::Value::String(text))) => Ok(text),
-                _ => Err(StorageError::undecoded(
-                    "a pulled revision",
-                    name.to_owned(),
-                )),
-            }
+        let entry = |name: &str| {
+            Ok::<_, StorageError>(
+                value::Entries::new(row.bytes())
+                    .map_err(|refusal| {
+                        StorageError::undecoded("a pulled revision", refusal.to_string())
+                    })?
+                    .find(|(held, _)| *held == name)
+                    .map(|(_, field)| field),
+            )
+        };
+        let text = |name: &str| match entry(name)?.map(value::Value::decode) {
+            Some(Ok(value::Value::String(text))) => Ok(text),
+            _ => Err(StorageError::undecoded(
+                "a pulled revision",
+                name.to_owned(),
+            )),
         };
         let rev_id = text("revId")?;
         let table = text("table")?;
@@ -777,32 +795,15 @@ impl Txn<'_> {
         let row_id = self.local_id_for_server(&table, &hosted)?.unwrap_or(hosted);
         let id = self.rev_local_id(&rev_id)?;
         let named = value::Value::String(row_id).encode();
+        // docs/spec/mutations/revisions.yaml, Stored
+        let stored = entry("value")?.map(|value| value::Value::Bytes(value.to_vec()).encode());
         let bytes = row
-            .patched(&mut [("rowId", Some(&named))])
+            .patched(&mut [("rowId", Some(&named)), ("value", stored.as_deref())])
             .map_err(|refusal| StorageError::undecoded("a pulled revision", refusal.to_string()))?;
         let owned = record.to_mut();
         owned.row = Some(value::Shared::new(bytes));
         owned.local_document_id = Some(id);
         Ok(())
-    }
-
-    pub(super) fn rev_beneath(
-        &self,
-        record: &AuthoritativeRow,
-        local_id: &str,
-    ) -> Result<bool, StorageError> {
-        let Some(dirty) = self.read_dirty_head(REVISIONS, local_id)? else {
-            return Ok(false);
-        };
-        if dirty
-            .committed_at
-            .zip(record.logical_clock)
-            .is_some_and(|(committed, at)| at >= committed)
-        {
-            self.clear_pending_row(REVISIONS, local_id)?;
-            return Ok(false);
-        }
-        Ok(true)
     }
 
     #[inline(never)]

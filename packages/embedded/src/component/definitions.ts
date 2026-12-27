@@ -59,13 +59,6 @@ const placed = {
   paginationOpts: paginationOptsValidator(),
 };
 /** docs/spec/mutations/revisions.yaml, Replicas */
-const disclose = { disclose: v.optional(v.boolean()) };
-const disclosed = v.object({
-  ...revisionRowValidator.fields,
-  row: v.optional(v.object({ id: v.string(), fields: v.any() })),
-});
-const disclosedPage = v.object({ ...revisionPageValidator.fields, page: v.array(disclosed) });
-
 export const revisionFunctions = {
   /** docs/spec/mutations/revisions.yaml, Content */
   create: {
@@ -84,33 +77,32 @@ export const revisionFunctions = {
   },
 
   get: {
-    args: { ...at, ...disclose },
-    returns: v.union(disclosed, v.null()),
-    handler: (ctx: QueryCtx, args: ObjectType<typeof at> & ObjectType<typeof disclose>) =>
-      new Revisions(ctx).get(args.table, args.rowId, args.revId, args.disclose),
+    args: at,
+    returns: v.union(revisionRowValidator, v.null()),
+    handler: (ctx: QueryCtx, args: ObjectType<typeof at>) => new Revisions(ctx).get(args),
   },
 
   list: {
-    args: { ...listed, ...disclose },
-    returns: disclosedPage,
-    handler: (ctx: QueryCtx, args: ObjectType<typeof listed> & ObjectType<typeof disclose>) =>
-      new Revisions(ctx).list(args.where, args.paginationOpts, args.disclose),
+    args: listed,
+    returns: revisionPageValidator,
+    handler: (ctx: QueryCtx, args: ObjectType<typeof listed>) =>
+      new Revisions(ctx).list(args.where, args.paginationOpts),
   },
 
   /** docs/spec/mutations/revisions.yaml, Newest */
   newest: {
-    args: { ...newest, ...disclose },
-    returns: v.array(v.union(disclosed, v.null())),
-    handler: (ctx: QueryCtx, args: ObjectType<typeof newest> & ObjectType<typeof disclose>) =>
-      new Revisions(ctx).newest(args.table, args.rowIds, args.disclose),
+    args: newest,
+    returns: v.array(v.union(revisionRowValidator, v.null())),
+    handler: (ctx: QueryCtx, args: ObjectType<typeof newest>) =>
+      new Revisions(ctx).newest(args.table, args.rowIds),
   },
 
   /** docs/spec/mutations/revisions.yaml, Scope */
   scoped: {
-    args: { ...scoped, ...disclose },
-    returns: v.union(disclosed, v.null()),
-    handler: (ctx: QueryCtx, args: ObjectType<typeof scoped> & ObjectType<typeof disclose>) =>
-      new Revisions(ctx).scoped(args.table, args.scope, args.disclose),
+    args: scoped,
+    returns: v.union(revisionRowValidator, v.null()),
+    handler: (ctx: QueryCtx, args: ObjectType<typeof scoped>) =>
+      new Revisions(ctx).scoped(args.table, args.scope),
   },
 
   restore: {

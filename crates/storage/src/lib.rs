@@ -208,7 +208,7 @@ pub use store::{
     MaintenanceStep, Moved, Named, Namers, Passed, PlacedHeld, Rejected, Rendered, Retaken, SEALED,
     Step, Target, Written, reference,
 };
-pub use store::{CALLED, REVISIONS};
+pub use store::{CALLED, REVISIONS, devices_own};
 pub use types::push;
 pub use types::{
     Answered, AuthoritativeApplyResult, AuthoritativeRow, Borne, Bound, Budget, Changed, ColValue,

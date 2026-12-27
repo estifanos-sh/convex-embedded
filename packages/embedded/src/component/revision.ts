@@ -39,6 +39,7 @@ type CallRevision = Extract<Revision, { subject: "call" }>;
 type Notice = Extract<Revision, { subject: "notice" }>;
 type Refusal = Extract<Revision, { origin: "rejected" }>;
 type Origin = Exclude<Revision["origin"], "rejected" | "replaced" | "unseen">;
+type At = { table: string; rowId: string; revId: string };
 type Where = { table: string; rowId: string; lineage?: string; hosted?: string };
 /** docs/spec/mutations/revisions.yaml, Kept */
 type Of = { subject: "row"; table: string; rowId: string };
@@ -48,16 +49,15 @@ type Position = { createdAt: number; revId: string };
 export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
-  async get(table: string, rowId: string, revId: string, disclose = false) {
+  async get({ table, rowId, revId }: At) {
     const row = await this.#read(table, rowId, revId);
-    return row ? Revisions.#value(row, disclose) : null;
+    return row ? Revisions.#value(row) : null;
   }
 
   /** {@link Replicas}, {@link Scoped} */
   async list(
     { table, rowId, lineage, hosted = lineage }: Where,
     paginationOpts: PaginationOptions,
-    disclose = false,
   ) {
     if (lineage === undefined)
       throw hostedError(
@@ -81,7 +81,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
             ],
       ),
     );
-    return { ...page, page: page.page.flatMap((row) => Revisions.#rowed(row, disclose)) };
+    return { ...page, page: page.page.flatMap((row) => Revisions.#rowed(row)) };
   }
 
   /** {@link Refused} */
@@ -161,7 +161,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /** {@link Newest} */
-  async newest(table: string, rowIds: readonly string[], disclose = false) {
+  async newest(table: string, rowIds: readonly string[]) {
     const newest = [];
     for (const rowId of rowIds) {
       const row = await this.ctx.db
@@ -171,13 +171,13 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         )
         .order("desc")
         .first();
-      newest.push(row?.subject === "row" ? Revisions.#value(row, disclose) : null);
+      newest.push(row?.subject === "row" ? Revisions.#value(row) : null);
     }
     return newest;
   }
 
   /** {@link Scope} */
-  async scoped(table: string, scope: string, disclose = false) {
+  async scoped(table: string, scope: string) {
     const row = await this.ctx.db
       .query("revisions")
       .withIndex("by_table_and_scope_and_createdat_and_revid", (q) =>
@@ -185,7 +185,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       )
       .order("desc")
       .first();
-    return row?.subject === "row" ? Revisions.#value(row, disclose) : null;
+    return row?.subject === "row" ? Revisions.#value(row) : null;
   }
 
   /** {@link Content} */
@@ -340,8 +340,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return row?.subject === "row" ? row : null;
   }
 
-  static #rowed(row: Revision, disclose: boolean) {
-    return row.subject === "row" ? [Revisions.#value(row, disclose)] : [];
+  static #rowed(row: Revision) {
+    return row.subject === "row" ? [Revisions.#value(row)] : [];
   }
 
   static #shown(row: Refusal) {
@@ -371,10 +371,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       : data;
   }
 
-  static #value(row: RowRevision, disclose = false) {
-    const { _id, _creationTime, ...fields } = row;
+  static #value(row: RowRevision) {
     return {
-      ...(disclose ? { row: { id: _id, fields } } : {}),
       subject: row.subject,
       revId: row.revId,
       mutationId: row.mutationId,

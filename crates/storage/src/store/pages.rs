@@ -11,6 +11,7 @@ use value::{DocId, Object, QueryKey, Shared, TableId, Time, Value};
 
 use super::EmbeddedStore;
 use super::remote::{Ids, Resolved, adopt_batch};
+use super::revision::rev_value;
 use super::txn::Txn;
 use super::{MapEntry, REVISIONS};
 use crate::error::StorageError;
@@ -157,11 +158,31 @@ fn respell(value: &mut Value, stands: &BTreeMap<&str, &str>) {
 }
 
 /// docs/spec/sync/pages.yaml, Held
-fn unchanged(before: Option<Object>, bytes: &Shared) -> bool {
+fn unchanged(table: &str, before: Option<Object>, bytes: &Shared) -> bool {
     before.is_some_and(|mut held| {
         held.remove("_id");
+        // docs/spec/sync/pages.yaml, Projected
+        if table == REVISIONS {
+            held.remove("_creationTime");
+        }
         Value::Object(held).encode() == bytes.bytes()
     })
+}
+
+/// docs/spec/sync/pages.yaml, Projected
+fn spliced(table: &str, id: String, row: &mut Object) -> Result<(), StorageError> {
+    if table != REVISIONS {
+        row.insert("_id", Value::String(id));
+        return Ok(());
+    }
+    row.remove("_id");
+    row.remove("_creationTime");
+    if let Some(value) = row.get_mut("value")
+        && let Value::Bytes(bytes) = value
+    {
+        *value = rev_value(bytes)?;
+    }
+    Ok(())
 }
 
 /// docs/spec/sync/pages.yaml, Projected
@@ -224,7 +245,12 @@ fn placed<'r, 'a>(
         }
         let place = u32::try_from(position).map_err(|_| unplaced(&at.path))?;
         object.insert(PLACE, Value::Float64(f64::from(place)));
-        let Some(Value::String(hosted)) = row.remove("_id") else {
+        let key = if at.table == REVISIONS {
+            row.get("revId").cloned()
+        } else {
+            row.remove("_id")
+        };
+        let Some(Value::String(hosted)) = key else {
             return Err(unplaced(&at.path));
         };
         if let Some(slot) = places.get_mut(position) {
@@ -667,7 +693,9 @@ impl Txn<'_> {
             return Ok(());
         }
         self.commit_ts_observe(session.through.nanos())?;
-        self.hosted_numbers_note(rows.iter().map(|row| &row.record))?;
+        self.hosted_numbers_note(
+            (rows.iter().map(|row| &row.record)).filter(|record| record.table != REVISIONS),
+        )?;
         let mut fresh = Vec::with_capacity(rows.len());
         let mut deleted: BTreeMap<&str, bool> = BTreeMap::new();
         for row in rows.iter() {
@@ -730,7 +758,7 @@ impl Txn<'_> {
     ) -> Result<Vec<CarriedRow>, StorageError> {
         let mut carried = Vec::with_capacity(rows.len());
         let held = !self.held_none()?;
-        for row in rows {
+        for row in rows.iter().filter(|row| row.record.table != REVISIONS) {
             let Some(shown) = &row.shown else {
                 return Err(unlanded());
             };
@@ -831,14 +859,7 @@ impl Txn<'_> {
             },
             _ => std::mem::take(&mut row.object),
         };
-        let beneath = table == REVISIONS && {
-            if let Some(mapping) = unfiled.take() {
-                self.page_id_file(&mapping)?;
-            }
-            self.rev_beneath(&record, &local_id)?
-        };
-        row.stands =
-            !beneath && self.page_stands((doc, &table, &local_id), (fresh, outstanding))?;
+        row.stands = self.page_stands((doc, &table, &local_id), (fresh, outstanding))?;
         if row.stands {
             if let Some(mapping) = unfiled.take() {
                 self.page_id_file(&mapping)?;
@@ -856,7 +877,7 @@ impl Txn<'_> {
             if copied && self.writes().applied_only(doc)? {
                 self.page_advance(doc, (&table, &local_id), now, written)?;
             }
-        } else if let Some(mut bytes) = record.row.clone().filter(|_| !beneath) {
+        } else if let Some(mut bytes) = record.row.clone() {
             let before = if fresh {
                 None
             } else {
@@ -869,7 +890,7 @@ impl Txn<'_> {
                 (record.row.as_ref(), &bytes),
                 &mut shown,
             )?;
-            let same = unchanged(before, &bytes);
+            let same = unchanged(&table, before, &bytes);
             if let Some(mapping) = unfiled.take() {
                 self.page_id_file(&mapping)?;
             }
@@ -891,7 +912,7 @@ impl Txn<'_> {
                 written.moved.insert(doc, RowChangeOp::Write);
             }
         }
-        shown.insert("_id", Value::String(local_id));
+        spliced(&table, local_id, &mut shown)?;
         row.doc = Some(doc);
         row.shown = Some(Arc::new(shown));
         Ok(())
@@ -1210,7 +1231,7 @@ impl Txn<'_> {
                 .collect::<Result<Vec<_>, StorageError>>()
         })?;
         let mut rows = Vec::with_capacity(named.len());
-        for (table, id) in named {
+        for (table, id) in named.into_iter().filter(|(table, _)| table != REVISIONS) {
             let hosted = match self.id_read(&table, &id)? {
                 Some(mapping) => mapping.convex_id().map(str::to_owned),
                 None => Hosted::decode(&id).map(|_| id.clone()),
@@ -1267,7 +1288,7 @@ impl Txn<'_> {
                 }
             };
             let mut object = object.ok_or_else(|| unheld(&table, &id))?;
-            object.insert("_id", Value::String(id));
+            spliced(&table, id, &mut object)?;
             let object = Arc::new(object);
             held.insert(member.doc, Arc::clone(&object));
             rows.push(object);

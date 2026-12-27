@@ -220,8 +220,7 @@ fn alone(
     if table == storage::REVISIONS
         && (first == storage::CALLED
             || walk.starts_with("by_origin_") && matches!(first.as_str(), "unseen" | "rejected")
-            || walk.starts_with("by_revid")
-                && (first.starts_with("archive:") || first.starts_with("notice:")))
+            || walk.starts_with("by_revid") && storage::devices_own(Some(first)))
     {
         return Ok(true);
     }

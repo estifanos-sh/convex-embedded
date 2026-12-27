@@ -376,7 +376,7 @@ its kind holds:
 | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `0x00` | a kept row (Kept): its creation time, then its fields in the value codec, a length and bytes                                                                                                                                                                                                                                                   |
 | `0x01` | `gone`, a kept row's deletion (Kept): nothing                                                                                                                                                                                                                                                                                                  |
-| `0x02` | a `rejected` or `replaced` revision (Kept), its table empty and its row that of the revisions table: its creation time and fields, as a row's                                                                                                                                                                                                  |
+| `0x02` | a device's own `rejected` or `replaced` revision (Kept), its table empty and its row that of the revisions table: its creation time and fields, as a row's                                                                                                                                                                                     |
 | `0x03` | `retracted`, a revision moved out of `rejected` and `replaced`, or removed (Kept), its table empty: nothing                                                                                                                                                                                                                                    |
 | `0x04` | a job its device ended (Kept), its table `_scheduled_functions` and its row the job: its kind, path, arguments, due time, state, creation and update times, error and scheduling call, in the value codec, a length and bytes                                                                                                                  |
 | `0x05` | `frame`, one of this device's own room frame records (Kept), its table `_rooms/` then the room and its row the author and the turn in decimal with `:` between: the store's contract id as a value-codec string, then the record as the store's `RoomFrames` lays it (storage/layout.md, RoomKeys), a length and bytes, all a length and bytes |
@@ -758,9 +758,10 @@ the device whose upload waits or no call has named yet (fields/sealed.yaml, Atta
 from a keep before an emptying of a store this build reads.
 
 A commit that writes a local table's row carries the row's item, its values as the commit left
-them, one that leaves a revision `rejected` or `replaced` its `rejected` item, one that deletes such a row
-its `gone`, one that moves a revision out of both or removes it its `retracted`, but where a call
-the commit queues changed or removed such a revision the settlement lays that item instead
+them, one that writes a device's own `rejected` or `replaced` revision (mutations/revisions.yaml,
+Own) its `rejected` item, one that deletes such a row its `gone`, one that removes such a revision
+its `retracted`, but where a call the commit queues changed or removed such a revision the
+settlement lays that item instead
 once the deployment applied the call, so an emptying before it leaves the revision as it stood
 (mutations/revisions.yaml, Refused), one that cancels,
 completes or fails a job whose scheduling call the outbox holds or the commit queues its `job`,

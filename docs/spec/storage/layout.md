@@ -311,11 +311,12 @@ A row's local history, per identity:
 
 - revs: `[Revs][identity][table][row][rev]` → the snapshot, frontier, lifecycle and times;
 - dirty heads: `[DirtyHeads][identity][table][row]` → the pending change, with
-  `[DirtyHeadsByCommit][identity][committed at][table][row]` a queue of those a settled write
-  keeps, by the deployment time each waits for, and
+  `[DirtyHeadsByCommit][identity][committed at][table][row]` a queue of the heads that name a
+  deployment time, by that time, and
   `[DirtyRevisionsBySeq][identity][updated sequence][table][row]` the revisions' alone, by the
-  commit that last wrote them: a push writes a revision through the embedded component, so no
-  image of its own names it, and its settlement finds it here.
+  commit that last wrote them. A push's write of a revision not its device's own
+  (mutations/revisions.yaml, Own) stands and is released as its write of any row is
+  (sync/pages.yaml, Applied).
 
 ## RoomKeys
 

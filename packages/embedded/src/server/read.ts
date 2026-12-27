@@ -28,7 +28,7 @@ import type { Disclosed } from "./asked";
 import { Files } from "./files";
 import { Lineages } from "./lineage";
 import { Paged } from "./paged";
-import { applicationName } from "./hosted";
+import { applicationName, componentPath } from "./hosted";
 import { queryCall, type QueryRun, replicatedRunQuery, unplaced } from "./query";
 import { type Held, Reader } from "./reader";
 import { Syscalls } from "./syscalls";
@@ -108,9 +108,12 @@ export class Read {
     const scoped = new Rows<true>();
     for (const { table, rowId } of this.request.scoped ?? []) scoped.set(table, rowId, true);
     const reader = new Reader(ctx.db, installation, () => lineages, scoped);
-    const run: Parameters<typeof replicatedRunQuery>[2] = (reference, args, options) => {
+    const run: Parameters<typeof replicatedRunQuery>[2] = async (reference, args, options) => {
       if (applicationName(reference) !== undefined) reader.missed("scan");
-      return ctx.runQuery(reference, args, options);
+      const result: unknown = await ctx.runQuery(reference, args, options);
+      const component = componentPath(reference);
+      if (component !== undefined) reader.revised(component, result);
+      return result;
     };
     const runQuery = queryCall(
       "query",

@@ -87,7 +87,7 @@ pub use records::Samples;
 pub use revision::CALLED;
 #[cfg(feature = "counters")]
 pub use revision::archived_nested;
-use revision::devices_own;
+pub use revision::devices_own;
 pub(crate) use txn::Txn;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -120,7 +120,6 @@ struct DirtyHead {
     row: RowKey,
     op: RowChangeOp,
     updated_time: i64,
-    committed_at: Option<i64>,
 }
 
 impl DirtyHead {
@@ -129,7 +128,6 @@ impl DirtyHead {
             op: dirty.op,
             row: dirty.row,
             updated_time: dirty.updated_time,
-            committed_at: dirty.committed_at,
         }
     }
 }

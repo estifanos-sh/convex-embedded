@@ -224,8 +224,9 @@ Lean:
 
 Projected:
   rule: >-
-    A result object holding the `_id` of a row the run returned (Unreturned) is spliced in as that
-    row: whole where it holds each of the row's fields at the row's value, else as its projection
+    A result object holding the `_id` of a row the run returned (Unreturned), or a revision's
+    `revId`, is spliced in as that row, a revision as a row of the device's revisions table:
+    whole where it holds each of the row's fields at the row's value, else as its projection
     onto the keys it holds at the row's value, which the device reads from the row it holds. Its
     other keys (a join's `author`, a value the handler changed) stay in the part at the object's
     place, each spliced again where it holds a returned row, and the device writes them beside the
@@ -250,10 +251,10 @@ Unreturned:
     other row is withheld: the answer carries nothing of it, neither its table nor its id, no
     change, fingerprint, member, body, lineage, manifest or file. Its result's part
     carries one mark of how the run came by them (`withheld`): `scan` where a range, a page, a
-    search or a revision list handed the run one, or a `.unique()` threw over more than one, though
-    its handler catches the throw, `unique` where a `.unique()` found one alone, `both` where each
-    did, and none otherwise. A row a query's own `.filter` dropped was handed to no run and sets
-    none. A row read by its id sets no mark, for the device's own run names that id
+    search or a revision `list`, `newest` or `scoped` handed the run one, or a `.unique()` threw
+    over more than one, though its handler catches the throw, `unique` where a `.unique()` or a
+    revision `get` found one alone, `both` where each did, and none otherwise. A row a query's own
+    `.filter` dropped was handed to no run and sets none. A row read by its id sets no mark, for the device's own run names that id
     (queries/watches.yaml, Unreturned). So an answer tells its caller at most two bits about
     withheld rows, whatever it asked, with no third mark, and a read names nothing of what a run
     withheld. A range keyed by a value the caller chose is an existence test for that key, and a

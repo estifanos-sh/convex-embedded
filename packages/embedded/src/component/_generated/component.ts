@@ -429,7 +429,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       get: FunctionReference<
         "query",
         "internal",
-        { disclose?: boolean; revId: string; rowId: string; table: string },
+        { revId: string; rowId: string; table: string },
         {
           call?: { args: any; path: string };
           code?:
@@ -463,7 +463,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             "rejected" | "replaced" | "savepoint" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
-          row?: { fields: any; id: string };
           rowId: string;
           scope?: string;
           status: "active" | "retained";
@@ -477,7 +476,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          disclose?: boolean;
           paginationOpts: {
             cursor: string | null;
             endCursor?: string | null;
@@ -529,7 +527,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               "rejected" | "replaced" | "savepoint" | "displaced" | "delete";
             parentRevId?: string;
             revId: string;
-            row?: { fields: any; id: string };
             rowId: string;
             scope?: string;
             status: "active" | "retained";
@@ -545,7 +542,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       newest: FunctionReference<
         "query",
         "internal",
-        { disclose?: boolean; rowIds: Array<string>; table: string },
+        { rowIds: Array<string>; table: string },
         Array<{
           call?: { args: any; path: string };
           code?:
@@ -579,7 +576,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             "rejected" | "replaced" | "savepoint" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
-          row?: { fields: any; id: string };
           rowId: string;
           scope?: string;
           status: "active" | "retained";
@@ -1010,7 +1006,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       scoped: FunctionReference<
         "query",
         "internal",
-        { disclose?: boolean; scope: string; table: string },
+        { scope: string; table: string },
         {
           call?: { args: any; path: string };
           code?:
@@ -1044,7 +1040,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             "rejected" | "replaced" | "savepoint" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
-          row?: { fields: any; id: string };
           rowId: string;
           scope?: string;
           status: "active" | "retained";

@@ -119,8 +119,8 @@ Origin:
     settling transaction, `code` and `data`: the thrown `ConvexError` data, or
     `{ refusal: "limitExceeded" }` when inadmissible. One the deployment keeps of an applied record
     (Displaced) has origin `replaced`: the deployment's value stands in place of another, so it is
-    no refusal. A device's store alone writes a `rejected` one and the deployment's push alone a
-    `replaced` one: the component's `retain` takes neither.
+    no refusal. A device's store alone writes a `rejected` one, and it and the deployment's push
+    each a `replaced` one: the component's `retain` takes neither.
   from: [Archive, principles.Typed]
 
 Sequenced:
@@ -214,12 +214,12 @@ Linked:
 
 Replicas:
   rule: >-
-    A deployment revision replicates like a row, whoever wrote it: a page reading a row's revisions
-    (`list`, `get`, `newest`) holds each it returns whole and withholds the rest (sync/pages.yaml, Unreturned),
-    and re-runs on every change to them. A device's own applied write of a revision is released as
-    any row its write wrote is (sync/pages.yaml, Applied): it stays while a held query lists it, and
-    one no held page returned, whose hosted id the device never learned, leaves the device then, its
-    write resolved.
+    A deployment revision replicates like a row, whoever wrote it: a page reading revisions
+    (`list`, `get`, `newest`, `scoped`) holds each it returns whole and withholds the rest
+    (sync/pages.yaml, Unreturned), and re-runs on every change to them. A device's own applied
+    write of a revision is released as any row its write wrote is (sync/pages.yaml, Applied): it
+    stays while a held query lists it, and one no held page returned, whose hosted id the device
+    never learned, leaves the device then, its write resolved.
   from: [principles.Authorization, sync/pages.Watch, sync/pages.Unreturned, sync/pages.Applied]
 
 Listed:
@@ -239,9 +239,12 @@ Listed:
 
 Own:
   rule: >-
-    A refused write's revision is its device's alone and no deployment copy ever holds it, so a
-    watch whose run read one answers that run online as offline: a row it read counts as held where
-    any page the store keeps returns it whole, a dormant one included (sync/pages.yaml, Held), and a
+    A device's own revisions are those its store wrote and the deployment never takes: a
+    `rejected` or `replaced` one, which the store names by its archive id (`archive:`), and a
+    notice (`notice:`). The name says who wrote it, so one a page lands is the deployment's,
+    whatever its origin, and leaves with its pages. No deployment copy ever holds a device's own,
+    so a watch whose run read one answers that run online as offline: a row it read counts as
+    held where any page the store keeps returns it whole, a dormant one included (sync/pages.yaml, Held), and a
     copy of the deployment's landing does not replace the run. Closing the screen that held the
     row's other queries, or reopening the store, so leaves the revision listed by every query that
     lists it. Only a run that met a row no page the store keeps returns whole, or whose held result
@@ -371,9 +374,9 @@ Scope:
 Kept:
   rule: >-
     A revision is kept until the application `remove`s it; nothing collects one, the active one is
-    never removed, a deleted row's are kept, and a `rejected` or `replaced` one, which its device
-    alone holds, is kept in the outbox by the commit that writes it, as a `rejected` item of its own kind and never
-    as a row of the store's revisions table, whose name and fields stay the store's layout, and
+    never removed, a deleted row's are kept, and a `rejected` or `replaced` one of its device's
+    own (Own) is kept in the outbox by the commit that writes it, as a `rejected` item of its own
+    kind and never as a row of the store's revisions table, whose name and fields stay the store's layout, and
     carried across every emptying (storage/outbox.md, Items, Kept).
   from: [principles.NoLoss]
 
@@ -446,7 +449,8 @@ Refused:
     clears the mark of the place's first, in its transaction and in the outbox with it, so one
     with an older `createdAt` than a dismissed one has a card, which sorts where that first
     refusal does (`arrived_shows`). A restore writes back refusals already kept and clears none.
-    The deployment holds neither notice nor refusal, nor a `replaced` revision, so the first run
+    The deployment holds no notice, no refusal and no `replaced` revision of a device's own
+    (Own), so the first run
     that writes one of the last two keeps the row as it found it as an accepted row
     (storage/layout.md, Accepted), and the settlement of the run that wrote it last restores that
     row, its mark dropped, where the deployment refused the run, and drops it either way. A dismissal or a removal reaches the

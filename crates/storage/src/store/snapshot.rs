@@ -191,7 +191,7 @@ pub(crate) fn called_rev_id(mutation_id: &str, path: &str) -> String {
 }
 
 fn archived(digest: &value::Digest) -> String {
-    const ARCHIVE: &str = "archive:";
+    use super::revision::ARCHIVE;
     let mut id = String::with_capacity(ARCHIVE.len() + 32);
     id.push_str(ARCHIVE);
     for &byte in &digest[..16] {

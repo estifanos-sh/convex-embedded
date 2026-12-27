@@ -44,10 +44,14 @@ import type {
   Scope,
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
+import type { Replicas } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Rows as FileRows } from "../../../../docs/spec/files/hosted.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 
 type Mark = Infer<ReturnType<typeof withheldValidator>>;
+
+/** docs/spec/sync/retention.yaml, Revisions */
+const REVISIONS = "__e_revisions";
 
 /** {@link Unreturned} */
 export type Found = "id" | "unique" | "scan";
@@ -105,6 +109,8 @@ interface Placed {
 /** {@link Unreturned} */
 export class Reader implements GenericDatabaseReader<GenericDataModel> {
   readonly #rows = new Map<string, Noted>();
+  /** {@link Replicas} */
+  readonly #revisions = new Map<string, Noted>();
   readonly #minted = new Map<string, Cursored>();
   #missed: Mark | undefined;
   #paged: Partial<Usage> = {};
@@ -197,6 +203,36 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     return watched.row(table, row._id, row);
   }
 
+  /** {@link Unreturned}, {@link Replicas} */
+  revised(path: string, result: unknown): void {
+    if (path.endsWith("/rev/get")) this.#revision(result, "unique");
+    else if (path.endsWith("/rev/scoped")) this.#revision(result, "scan");
+    else {
+      const handed = path.endsWith("/rev/list")
+        ? record(result)?.page
+        : path.endsWith("/rev/newest")
+          ? result
+          : undefined;
+      if (Array.isArray(handed)) for (const revision of handed) this.#revision(revision, "scan");
+    }
+  }
+
+  #revision(revision: unknown, found: Found): void {
+    if (revision === null || revision === undefined) return;
+    const row: GenericDocument = {};
+    for (const [key, value] of Object.entries(Value.object(revision)))
+      if (value !== undefined) row[key] = Value.clone(value);
+    const id = row.revId;
+    if (typeof id !== "string") return;
+    this.#revisions.set(id, {
+      table: REVISIONS,
+      keys: Object.keys(row).sort(),
+      row,
+      held: {},
+      mark: joined(this.#revisions.get(id)?.mark, found),
+    });
+  }
+
   /** docs/spec/fields/disclosure.yaml, Returned */
   #lent(table: string, id: string, row: GenericDocument): GenericDocument {
     const tops = [...this.#collaborative(table)].filter((top) => Object.hasOwn(row, top));
@@ -282,8 +318,8 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
         });
     }
     let withheld = this.#missed;
-    for (const [rowId, noted] of this.#rows)
-      if (!whole.has(rowId)) withheld = joined(withheld, noted.mark);
+    for (const handed of [this.#rows, this.#revisions])
+      for (const [id, noted] of handed) if (!whole.has(id)) withheld = joined(withheld, noted.mark);
     return {
       rows: found.filter(({ id }) => whole.has(id)).map((each) => this.#at(each)),
       withheld,
@@ -323,8 +359,9 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     }
     const fields = record(value);
     if (fields === undefined || value instanceof ArrayBuffer) return;
-    const id = fields._id;
-    const noted = typeof id === "string" ? this.#rows.get(id) : undefined;
+    const document = typeof fields._id === "string" ? this.#rows.get(fields._id) : undefined;
+    const id = document === undefined ? fields.revId : fields._id;
+    const noted = document ?? (typeof id === "string" ? this.#revisions.get(id) : undefined);
     if (typeof id === "string" && noted !== undefined) {
       const collaborative = this.#collaborative(noted.table);
       const kept = noted.keys.filter(

@@ -159,6 +159,10 @@ impl Session<'_, '_> {
                     fields.remove("call");
                 }
                 let local = self.revision_local(revision)?;
+                // docs/spec/mutations/revisions.yaml, Own, Replayed
+                if !storage::devices_own(text(&local, "revId")) {
+                    return Ok(local);
+                }
                 let table = text(&local, "table").unwrap_or("").to_owned();
                 let frame = self.state.frame();
                 if let Some(replay) = &mut self.state.replay {

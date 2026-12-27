@@ -13,7 +13,6 @@ pub(crate) struct Dirty {
     pub(crate) row: RowKey,
     pub(crate) op: RowChangeOp,
     pub(crate) updated_time: i64,
-    pub(crate) committed_at: Option<i64>,
 }
 
 pub(crate) struct Base {
@@ -33,13 +32,10 @@ impl Dirty {
             values.int()?;
         }
         let updated_time = values.int()?;
-        values.opt_bytes()?;
-        values.opt_bytes()?;
         Ok(Self {
             row,
             op,
             updated_time,
-            committed_at: values.opt_int()?,
         })
     }
 
