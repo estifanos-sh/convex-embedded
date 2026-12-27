@@ -20,6 +20,18 @@ What is proved:
 - The sealer reads a row before the write whether or not the deployment sent one (`before_read`).
 
 Restored as if it were whole, a partial revision clears another writer's field (`unmarked_clears`).
+
+A collaborative field is refused one at a time, or with its record whole, and the same write and
+row is archived again, so a revision is built, then rebuilt over itself or over the landed copy.
+Each time it takes the landed copy of then without the fields the write changed, the write set and
+the views of those fields, never the row the device renders: so in every state each of its values
+is one of those (`mine`), a field the write changed holds a view of it or nothing (`viewed`), a
+refusal of the whole record keeps the view of each record that still pends (`pending_kept`) and a
+later archive keeps each view held (`refused_kept`, `rebuilt_kept`). Other designs take a value
+only a peer wrote, from the rendered row (`rendered_discloses`) or filling from it what the landed
+copy lacks (`filled_discloses`); restore an older value over an applied one, from a landed copy
+kept whole (`landed_reverts`); or lose what was typed, from the plain after-image alone
+(`unviewed_loses`).
 -/
 
 namespace Embedded.Partial
@@ -111,5 +123,135 @@ theorem unmarked_clears :
           current field := by
   refine ⟨fun _ => some 1, { set := fun _ => none, unset := fun _ => false }, 0, rfl, rfl, ?_⟩
   simp [restore, archive, written]
+
+/-! ## Collaborative fields refused one at a time -/
+
+/-- `base` with `field` as the write's view rendered it. -/
+def refused (base : Row) (field : Nat) (view : Option Nat) : Row := fun at_ =>
+  if at_ = field then view else base at_
+
+/-- The landed copy's values of the fields the write changed are of before it. -/
+def unwritten (changed : Nat → Bool) (base : Row) : Row := fun field =>
+  if changed field then none else base field
+
+/-- The whole record's archive over the revision held, empty where none is: a field the write
+changed is the view of its pending record, else as held; any other as the landed copy and write set
+give it, else as held. -/
+def rebuilt (built : Row) (changed : Nat → Bool) (pending kept : Row) : Row := fun field =>
+  if changed field then (pending field).or (kept field) else (built field).or (kept field)
+
+/-- The revisions of a write that changed the collaborative fields `changed`, where `mine` holds
+every landed value, run's value and view, and `view` every view. -/
+inductive Built (changed : Nat → Bool) (mine view : Nat → Nat → Prop) : Row → Prop where
+  | empty : Built changed mine view fun _ => none
+  | first (landed : Option Row) (inserted : Bool) (run : Run) (field : Nat) (shown : Option Nat)
+      (of : ∀ at_ value, (archive landed inserted run).value at_ = some value → mine at_ value)
+      (seen : ∀ value, shown = some value → view field value) :
+      Built changed mine view
+        (refused (unwritten changed (archive landed inserted run).value) field shown)
+  | later (field : Nat) (shown : Option Nat)
+      (seen : ∀ value, shown = some value → view field value) :
+      Built changed mine view kept → Built changed mine view (refused kept field shown)
+  | whole (landed : Option Row) (inserted : Bool) (run : Run) (pending : Row)
+      (of : ∀ at_ value, (archive landed inserted run).value at_ = some value → mine at_ value)
+      (seen : ∀ at_ value, pending at_ = some value → view at_ value) :
+      Built changed mine view kept →
+        Built changed mine view
+          (rebuilt (archive landed inserted run).value changed pending kept)
+
+theorem mine {changed : Nat → Bool} {own view : Nat → Nat → Prop} {revision : Row}
+    (own_view : ∀ field value, view field value → own field value)
+    (built : Built changed own view revision) :
+    ∀ field value, revision field = some value → own field value := by
+  induction built with
+  | empty => simp
+  | first landed inserted run at_ shown of seen =>
+    intro field value held
+    by_cases same : field = at_
+    · subst same; exact own_view _ _ (seen value (by simpa [refused] using held))
+    · cases wrote : changed field with
+      | true => simp [refused, unwritten, same, wrote] at held
+      | false => exact of field value (by simpa [refused, unwritten, same, wrote] using held)
+  | later at_ shown seen _ ih =>
+    intro field value held
+    by_cases same : field = at_
+    · subst same; exact own_view _ _ (seen value (by simpa [refused] using held))
+    · exact ih field value (by simpa [refused, same] using held)
+  | @whole kept landed inserted run pending of seen _ ih =>
+    intro field value held
+    cases wrote : changed field with
+    | true =>
+      cases now : pending field with
+      | none => exact ih field value (by simpa [rebuilt, wrote, now] using held)
+      | some other =>
+        have : other = value := by simpa [rebuilt, wrote, now] using held
+        exact own_view _ _ (seen field value (this ▸ now))
+    | false =>
+      cases found : (archive landed inserted run).value field with
+      | none => exact ih field value (by simpa [rebuilt, wrote, found] using held)
+      | some other =>
+        have : other = value := by simpa [rebuilt, wrote, found] using held
+        exact of field value (this ▸ found)
+
+theorem viewed {changed : Nat → Bool} {own view : Nat → Nat → Prop} {revision : Row}
+    (built : Built changed own view revision) :
+    ∀ field value, changed field = true → revision field = some value → view field value := by
+  induction built with
+  | empty => simp
+  | first landed inserted run at_ shown of seen =>
+    intro field value wrote held
+    by_cases same : field = at_
+    · subst same; exact seen value (by simpa [refused] using held)
+    · simp [refused, unwritten, same, wrote] at held
+  | later at_ shown seen _ ih =>
+    intro field value wrote held
+    by_cases same : field = at_
+    · subst same; exact seen value (by simpa [refused] using held)
+    · exact ih field value wrote (by simpa [refused, same] using held)
+  | @whole kept landed inserted run pending of seen _ ih =>
+    intro field value wrote held
+    cases now : pending field with
+    | none => exact ih field value wrote (by simpa [rebuilt, wrote, now] using held)
+    | some other =>
+      have : other = value := by simpa [rebuilt, wrote, now] using held
+      exact seen field value (this ▸ now)
+
+theorem pending_kept (built pending kept : Row) (changed : Nat → Bool) (field value : Nat)
+    (wrote : changed field = true) (now : pending field = some value) :
+    rebuilt built changed pending kept field = some value := by
+  simp [rebuilt, wrote, now]
+
+theorem refused_kept (base : Row) (first second : Nat) (one two : Option Nat)
+    (apart : first ≠ second) : refused (refused base first one) second two first = one := by
+  simp [refused, apart]
+
+theorem rebuilt_kept (built pending kept : Row) (changed : Nat → Bool) (field : Nat)
+    (wrote : changed field = true) (gone : pending field = none) :
+    rebuilt built changed pending kept field = kept field := by
+  simp [rebuilt, wrote, gone]
+
+/-- The rendered row holds a peer's 2 at field 1, which the deployment holds as 1; field 0 is
+refused. -/
+theorem rendered_discloses :
+    let shown : Row := fun field => if field = 1 then some 2 else none
+    refused shown 0 (some 3) 1 = some 2 := by decide
+
+/-- The landed copy lacks field 1, and it is filled from the rendered row. -/
+theorem filled_discloses :
+    let shown : Row := fun field => if field = 1 then some 2 else none
+    let landed : Row := fun _ => none
+    (refused landed 0 (some 3) 1).or (shown 1) = some 2 := by decide
+
+/-- The write changed fields 0 and 1, field 1 applied as 2 and field 0 refused. The landed copy
+kept whole holds 1 at field 1, and a restore writes it over the 2. -/
+theorem landed_reverts :
+    let landed : Row := fun field => if field = 1 then some 1 else none
+    let applied : Row := fun field => if field = 1 then some 2 else none
+    restore applied { value := refused landed 0 (some 3), clears := none } 1 = some 1 := by decide
+
+/-- The record refused whole, built from the plain after-image, which holds no collaborative value:
+what was typed is gone. -/
+theorem unviewed_loses :
+    rebuilt (fun _ => none) (fun _ => true) (fun _ => none) (fun _ => none) 0 = none := by decide
 
 end Embedded.Partial

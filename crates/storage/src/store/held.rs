@@ -1178,6 +1178,32 @@ impl Txn<'_> {
         Ok(shows)
     }
 
+    /// docs/spec/mutations/revisions.yaml, Archive, Shown
+    pub(super) fn held_shown(&self, rows: &[&HeldRow]) -> Result<Vec<Option<Value>>, StorageError> {
+        // docs/spec/storage/migration.md, Policy
+        let names: Vec<String> = (rows.iter())
+            .filter(|row| self.fields_kind(&row.table, &row.name).is_ok())
+            .map(|row| row.field.clone())
+            .collect();
+        let mut views = Vec::with_capacity(rows.len());
+        if names.is_empty() {
+            return Ok(views);
+        }
+        self.held_with(&names, &mut |holds| {
+            views.clear();
+            for row in rows {
+                views.push(match holds.fields.get_mut(&row.field) {
+                    Some(field) if field.record(row.counter).is_some() => {
+                        super::fields::stays(field.image(row.counter)?)
+                    }
+                    _ => None,
+                });
+            }
+            Ok(())
+        })?;
+        Ok(views)
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag
     pub(super) fn held_fell(&self, deletes: &[DeleteIn]) -> Result<(), StorageError> {
         self.held_moved(

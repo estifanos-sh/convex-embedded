@@ -8,10 +8,15 @@ Archive:
     released, is kept in that revision all the same. On a row a room's render stands on (sync/peers.yaml, Overlaid), or that the
     record's push framed for a room, which an emptied store renders no longer, the revision is the
     row's landed copy with what the record's run wrote of the row over it, its write set
-    (sync/peers.yaml, Effects), which a replayed push's frames name: never the rendered row, so it
-    holds no value another account's write rendered there. Where the row has no landed copy and the
-    record did not insert it, the revision is that write set alone and its `clears` names the fields
-    the run unset. An applied record keeps none on its
+    (sync/peers.yaml, Effects), which a replayed push's frames name, and over it each
+    collaborative field the write changed as its view rendered it (Shown): a refused field at its
+    refusal, and each whose record still pends where the record is refused whole. One it changed
+    whose view neither rendered is absent, never the landed value, which a restore would write
+    over what the record applied. The rendered row is read for nothing else, at any archive of it,
+    so no other field holds a value another account's write rendered there, and one the landed
+    copy lacks is absent (`lean/Embedded/Partial.lean`, `mine`, `viewed`). Where the row has no
+    landed copy and the record did not insert it, the revision is the write set and those fields alone and its
+    `clears` names the fields the run unset. An applied record keeps none on its
     device: where the value its device showed does not stand, the deployment keeps it (Displaced).
   from: [principles.NoLoss, fields/merge.Head]
 
@@ -59,7 +64,8 @@ Unwritten:
 AfterImage:
   rule: >-
     That revision is the row's whole after-image: plain values, each collaborative value the write
-    changed as the device rendered it after the write, every other as held when archived.
+    changed as the device rendered it after the write, every other as held when archived, or on a
+    row a room renders, as Archive states.
   from: [Archive]
 
 Named:

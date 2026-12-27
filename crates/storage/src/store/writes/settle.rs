@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use value::{DocId, Object, Value};
 
 use super::{Writes, unqueued};
+use crate::data::put_path;
 use crate::error::StorageError;
 use crate::keyspace::counts::Count;
 use crate::keyspace::table::Table;
@@ -560,8 +561,10 @@ impl Writes<'_, '_> {
         now_ms: i64,
     ) -> Result<Vec<RetainedRevision>, StorageError> {
         let push = &record.push;
+        let written = Written::new(Some(push), &self.written(seq, &record.docs)?);
+        let images = self.viewed(push, &written)?;
         let mut retained = Vec::new();
-        for image in &push.after_images {
+        for image in &images {
             let (table, id) = image.row();
             if table != REVISIONS {
                 retained.extend(self.txn.archive_row_image(
@@ -573,7 +576,6 @@ impl Writes<'_, '_> {
                 )?);
             }
         }
-        let written = Written::new(Some(push), &self.written(seq, &record.docs)?);
         let archive = Archive {
             mutation_id: &push.mutation_id,
             time: push.mutation_time,
@@ -584,7 +586,7 @@ impl Writes<'_, '_> {
         };
         self.txn.rev_list_archived(
             &archive,
-            &Images::new(&push.after_images),
+            &Images::new(&images),
             // docs/spec/mutations/revisions.yaml, Called
             (
                 &retained,
@@ -594,6 +596,37 @@ impl Writes<'_, '_> {
             now_ms,
         )?;
         Ok(retained)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Archive, Shown
+    fn viewed(&self, push: &Push, written: &Written) -> Result<Vec<Image>, StorageError> {
+        let mut rowed = Vec::new();
+        for held in &push.held {
+            if self.txn.room_rowed(&held.table, &held.row_id)?
+                || written.framed(&held.table, &held.row_id)
+            {
+                rowed.push(held);
+            }
+        }
+        let views = self.txn.held_shown(&rowed)?;
+        let mut images = push.after_images.clone();
+        for (held, view) in rowed.into_iter().zip(views) {
+            let Some(view) = view else { continue };
+            for image in &mut images {
+                if let Image::Value {
+                    table,
+                    row_id,
+                    value: Value::Object(fields),
+                    ..
+                } = image
+                    && *table == held.table
+                    && *row_id == held.row_id
+                {
+                    put_path(fields, &held.name, Some(view.clone()));
+                }
+            }
+        }
+        Ok(images)
     }
 
     /// docs/spec/sync/pages.yaml, Applied

@@ -523,14 +523,25 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Option<value::Value>, StorageError> {
+        match self.rev_refused_field(mutation_id, table, local_id, "value")? {
+            Some(value::Value::Bytes(bytes)) => rev_value(&bytes).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Denial
+    fn rev_refused_field(
+        &self,
+        mutation_id: &str,
+        table: &str,
+        local_id: &str,
+        field: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
         let rev_id = super::snapshot::refused_rev_id(mutation_id, table, local_id);
         let id = self.rev_local_id(&rev_id)?;
-        self.doc_before(REVISIONS, &id)?
-            .and_then(|row| match row.get("value") {
-                Some(value::Value::Bytes(bytes)) => Some(rev_value(bytes)),
-                _ => None,
-            })
-            .transpose()
+        Ok(self
+            .doc_before(REVISIONS, &id)?
+            .and_then(|mut row| row.remove(field)))
     }
 
     /// docs/spec/mutations/revisions.yaml, Kept
@@ -883,13 +894,15 @@ impl Txn<'_> {
         if let Some(refused) = archive.refused {
             refused.write(&mut row);
         }
-        let roomed = if !archive.whole
-            && (self.room_rowed(table, local_id)? || archive.written.framed(table, local_id))
-        {
+        let rowed = self.room_rowed(table, local_id)? || archive.written.framed(table, local_id);
+        let roomed = if rowed && !archive.whole {
             let writes = self.writes();
-            let accepted = writes
-                .advanced(writes.doc(table, local_id)?)?
-                .map(value::Value::Object);
+            let doc = writes.doc(table, local_id)?;
+            // docs/spec/mutations/revisions.yaml, Archive
+            let accepted = match writes.copy(doc)? {
+                Some(_) => writes.advanced(doc)?.map(value::Value::Object),
+                None => None,
+            };
             let (image, clears) = self.room_archive(
                 archive.written,
                 (table, local_id),
@@ -903,6 +916,12 @@ impl Txn<'_> {
             }
             Some(image)
         } else {
+            if archive.whole
+                && let Some(clears) =
+                    self.rev_refused_field(mutation_id, table, local_id, "clears")?
+            {
+                row.insert("clears".to_owned(), clears);
+            }
             None
         };
         let image = roomed.as_ref().or_else(|| images.get(table, local_id));
@@ -923,7 +942,6 @@ impl Txn<'_> {
                 archive_left(fields, collaborative, &left);
                 // docs/spec/storage/ids.md, Reached
                 self.local_bind(table, fields)?;
-                let held = self.doc_before(table, local_id)?;
                 let def = self.store().def(table)?;
                 // docs/spec/mutations/revisions.yaml, Scope
                 if let Some(value::Value::String(scope)) = def
@@ -945,7 +963,10 @@ impl Txn<'_> {
                         }
                     }
                 }
-                archive_held(fields, merge(), held.as_ref());
+                if !rowed {
+                    let held = self.doc_before(table, local_id)?;
+                    archive_held(fields, merge(), held.as_ref());
+                }
             }
             row.insert("value".to_owned(), value::Value::Bytes(value.encode()));
         }

@@ -31,11 +31,11 @@ impl Txn<'_> {
         };
         // docs/spec/mutations/revisions.yaml, Archive
         let whole = matches!(kept, Some(Value::Object(_)));
+        let roomed = self.room_rowed(table, id)?;
         let (mut object, created) = match (kept, &doc) {
             (Some(Value::Object(kept)), _) => (kept, doc.as_ref()),
-            (_, Some(doc)) => (Object::clone(doc), Some(doc)),
-            // docs/spec/mutations/revisions.yaml, Archive
-            _ if value.is_some() => (Object::new(), None),
+            (_, Some(doc)) if !roomed => (Object::clone(doc), Some(doc)),
+            _ if value.is_some() || doc.is_some() => (Object::new(), doc.as_ref()),
             _ => return Ok(None),
         };
         let creation_time =
@@ -54,12 +54,22 @@ impl Txn<'_> {
         object.remove("_id");
         object.remove("_creationTime");
         put_path(&mut object, field, value);
+        let push = self.queued_push_held(mutation_id)?;
+        // docs/spec/mutations/revisions.yaml, Archive
+        let mut collaborative = match push
+            .as_ref()
+            .and_then(|push| crate::store::revision::Images::new(&push.after_images).get(table, id))
+        {
+            Some(crate::push::Image::Value { collaborative, .. }) => collaborative.clone(),
+            _ => Vec::new(),
+        };
+        collaborative.push(field.clone());
         let images = [crate::push::Image::Value {
             table: table.clone(),
             row_id: id.clone(),
             value: Value::Object(object),
             creation_time,
-            collaborative: Vec::new(),
+            collaborative,
         }];
         let now = self.store().clock.lock().reading.now_ms();
         let retained: Vec<_> = self
@@ -67,7 +77,6 @@ impl Txn<'_> {
             .into_iter()
             .collect();
         let written = self.queued_written(mutation_id)?.unwrap_or_default();
-        let push = self.queued_push_held(mutation_id)?;
         let archive = crate::store::revision::Archive {
             mutation_id,
             time,

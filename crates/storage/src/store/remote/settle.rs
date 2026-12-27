@@ -1,4 +1,5 @@
 use super::super::{OriginKind, StorageError, Txn};
+use crate::data::put_path;
 use crate::keyspace::writes::Copy;
 use crate::push::Image;
 
@@ -98,7 +99,16 @@ impl Txn<'_> {
             }
         };
         let accepted = accepted.or(removed.as_ref());
-        if deleted || (wrote.is_none() && accepted.is_none()) {
+        let (own, made, named) = match own {
+            Some(Image::Value {
+                value: value::Value::Object(own),
+                creation_time,
+                collaborative,
+                ..
+            }) => (Some(own), *creation_time, collaborative.as_slice()),
+            _ => (None, 0.0, Default::default()),
+        };
+        if deleted || (wrote.is_none() && accepted.is_none() && named.is_empty()) {
             let image = Image::Deleted {
                 table: table.to_owned(),
                 row_id: local_id.to_owned(),
@@ -108,19 +118,12 @@ impl Txn<'_> {
         // docs/spec/mutations/revisions.yaml, Patch
         let clears = match (accepted, wrote) {
             (None, Some(super::super::revision::Wrote::Set { unset, .. })) => Some(unset.clone()),
+            (None, None) => Some(Vec::new()),
             _ => None,
         };
         let mut row = match accepted {
             Some(value::Value::Object(row)) => row.clone(),
             _ => value::Object::new(),
-        };
-        let (own, made) = match own {
-            Some(Image::Value {
-                value: value::Value::Object(own),
-                creation_time,
-                ..
-            }) => (Some(own), *creation_time),
-            _ => (None, 0.0),
         };
         let creation_time = match row.remove("_creationTime") {
             Some(value::Value::Float64(created)) => created,
@@ -148,6 +151,9 @@ impl Txn<'_> {
             .iter()
             .map(|def| def.field.clone())
             .collect();
+        for field in named {
+            put_path(&mut row, field, None);
+        }
         let left = left.of(table, local_id);
         let collaborative = super::super::revision::archive_collaborative(
             &mut row,
