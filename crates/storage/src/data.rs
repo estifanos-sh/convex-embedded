@@ -459,8 +459,10 @@ impl Data {
         let mut fields: Vec<(&str, &[u8])> = self.entries(data)?.collect();
         fields.sort_unstable_by_key(|(name, _)| *name);
         let (top, rest) = path.split_once('.').unwrap_or((path, ""));
-        let at = fields.binary_search_by_key(&top, |(name, _)| *name);
-        let held = at.ok().and_then(|at| fields.get(at)).map(|(_, held)| *held);
+        let held = fields
+            .iter()
+            .find(|(name, _)| *name == top)
+            .map(|(_, held)| *held);
         let set = if rest.is_empty() {
             value
         } else {
@@ -472,44 +474,9 @@ impl Data {
             put_path(&mut object, rest, value);
             Some(Value::Object(object))
         };
-        let write = |out: &mut Writer| -> (usize, usize) {
-            out.byte(Tag::OBJECT);
-            out.count(fields.len() - usize::from(held.is_some()) + usize::from(set.is_some()));
-            let mut spot = (0, 0);
-            let mut put = |out: &mut Writer| {
-                if let Some(set) = &set {
-                    out.str(top);
-                    let start = out.size();
-                    set.write(out);
-                    spot = (start, out.size());
-                }
-            };
-            let mut placed = false;
-            for (name, bytes) in &fields {
-                if !placed && *name >= top {
-                    put(out);
-                    placed = true;
-                }
-                if *name != top {
-                    out.str(name);
-                    out.raw(bytes);
-                }
-            }
-            if !placed {
-                put(out);
-            }
-            spot
-        };
-        if held.is_none() && set.is_none() {
-            return Ok(None);
-        }
-        let mut measured = Writer::measure();
-        write(&mut measured);
-        let mut out = Writer::with_capacity(measured.size());
-        let (start, end) = write(&mut out);
-        let bytes = out.finish();
-        let same = set.is_some() && held.is_some() && held == bytes.get(start..end);
-        Ok((!same).then_some(bytes))
+        let set = set.as_ref().map(Value::encode);
+        Ok((set.as_deref() != held)
+            .then(|| value::Entries::spliced(fields.into_iter(), &[(top, set.as_deref())])))
     }
 
     pub(crate) fn resolve_commit_ts(value: &mut Value, timestamp: i64) {

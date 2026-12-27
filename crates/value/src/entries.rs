@@ -24,7 +24,14 @@ impl<'a> Entries<'a> {
     /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn patched(object: &[u8], edits: &mut [(&str, Option<&[u8]>)]) -> Result<Vec<u8>, Refusal> {
         edits.sort_unstable_by_key(|(name, _)| *name);
-        let fields = Entries::new(object)?;
+        Ok(Self::spliced(Entries::new(object)?, edits))
+    }
+
+    /// docs/spec/runtime/value.yaml, Unbuilt
+    pub fn spliced<'b>(
+        fields: impl Iterator<Item = (&'b str, &'b [u8])>,
+        edits: &[(&'b str, Option<&'b [u8]>)],
+    ) -> Vec<u8> {
         let mut merged = Vec::with_capacity(fields.size_hint().1.unwrap_or(0) + edits.len());
         let mut edit = edits.iter().peekable();
         for (name, bytes) in fields {
@@ -49,7 +56,7 @@ impl<'a> Entries<'a> {
         write(&mut measured);
         let mut out = Writer::with_capacity(measured.size());
         write(&mut out);
-        Ok(out.finish())
+        out.finish()
     }
 }
 
