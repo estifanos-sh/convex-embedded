@@ -459,8 +459,11 @@ export class Replay {
       }
       const write = written.get(table, rowId)?.get(name);
       written.get(table, rowId)?.delete(name);
+      /** docs/spec/fields/base.yaml, Declared */
       const passed =
-        entry.argument !== undefined && Object.hasOwn(bound, entry.argument)
+        held.kind !== "count" &&
+        entry.argument !== undefined &&
+        Object.hasOwn(bound, entry.argument)
           ? entry.argument
           : undefined;
       const argument = passed === undefined ? undefined : bound[passed];
