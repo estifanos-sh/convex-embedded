@@ -708,8 +708,8 @@ Priced:
 
 Text:
   rule: >-
-    A read's result and a nested query's answer cross as Convex JSON text, never as a Convex value,
-    so their depth and arrays are the text's. An answer past Convex's return limit
+    A read's result and a query's answer through its transport (Nested) cross as Convex JSON text,
+    never as a Convex value, so their depth and arrays are the text's. An answer past Convex's return limit
     (`functionResultBytes`) is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, and none is split.
   from: [principles.OnePath, principles.Typed]
 

@@ -112,8 +112,8 @@ Carried:
     each file and revision checkpoint it and its own calls made that no call which threw rolled back
     (mutations/nested.yaml, Framed), the run fails whole, writing nothing, whatever its handler
     caught, since the call's rollback would leave its record a smaller call than its device ran.
-    What a call answers besides, the value each field it seated held before (mutations/nested.yaml,
-    Seated), the device does not hold as the call answers it: the deployment's run measures it and
+    What a call answers besides, what each collaborative field it wrote held before
+    (mutations/nested.yaml, Seated), the device does not hold as the call answers it: the deployment's run measures it and
     refuses the record, which is archived, never lost. A nested query of an application function
     whose own arguments pass the 16 MiB is refused so to its caller, a query's or a mutation's, on
     the device and on the deployment, before its caller seats, defers or counts anything for it, as
