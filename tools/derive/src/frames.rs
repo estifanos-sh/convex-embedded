@@ -38,6 +38,7 @@ pub(crate) fn run() {
         Value::Array(vec![Value::Int64(1), string("x")]),
         object(vec![("", Value::Null), ("z", Value::Float64(2.0))]),
     ];
+    line("born.apart", &sequence::chunk::fold::APART.to_be_bytes());
     line("writer", &writer.0);
     line("writer.head", &Writer::head(writer, 5).0);
     for (at, value) in values.iter().enumerate() {

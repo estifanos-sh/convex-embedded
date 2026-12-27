@@ -10,7 +10,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Chunk } from "../../sequence/chunk/codec";
 import { type Address, type Content, type Edited, Fold } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
-import { type El, type Inc, OWN, type Run } from "../../sequence/chunk/key";
+import { APART, type El, type Inc, OWN, type Run } from "../../sequence/chunk/key";
 import { Author } from "../../sequence/chunk/author";
 import { KeyMap } from "../../sequence/chunk/map";
 import { KeyMaps } from "../../sequence/chunk/keymaps";
@@ -1152,7 +1152,7 @@ export class Field {
     const first = this.#first !== undefined && this.#chain.length === 0;
     try {
       const by = { author: Author.device(own), tie, born: first };
-      return yield* this.#correcting({ kind: "whole", written: value }, by, { next: 0 });
+      return yield* this.#correcting({ kind: "whole", written: value }, by, { next: APART });
     } catch (error) {
       if (error instanceof EmbeddedInvalidArgumentError) return undefined;
       throw error;

@@ -1418,6 +1418,9 @@ type By<'a> = ((super::key::Author, Hand<'a>), &'a mut i64, bool);
 pub const DICTIONARY: u32 = 1 << 31;
 
 /// docs/spec/fields/merge.yaml, Born
+pub const APART: i64 = 1 << 32;
+
+/// docs/spec/fields/merge.yaml, Born
 #[must_use]
 pub fn reserve(kind: &Kind, value: &Value) -> u32 {
     match (kind, value) {

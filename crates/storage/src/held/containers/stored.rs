@@ -49,7 +49,7 @@ impl Containers {
         next: &mut Inc,
     ) -> Result<Self, StorageError> {
         let mut seeded = Self::first(kind, next)?;
-        let mut counter = 0;
+        let mut counter = sequence::chunk::fold::APART;
         let edits = match seeded.adopting(value, adopter, &mut counter) {
             Ok(edits) => edits,
             Err(StorageError::InvalidArgument(_)) => {

@@ -551,7 +551,10 @@ Born:
   rule: >-
     A held field's first state is born under the page bound (fields/log.yaml, Paged): a text's
     value as one chunk of incarnation 1, every other kind's empty containers numbered in address
-    order from the field's one counter with the row's value adopted into them, then every chunk of
+    order from the field's one counter with the row's value adopted into them (the `_id`s that
+    adoption mints for the items of a list or tree no other item holds it numbers from 2³², where an
+    insert numbers from 0 (Assigned), so no first state gives such an item the `_id` another was
+    inserted under; ids and offsets inside an item's containers start at 0), then every chunk of
     it past the bound re-keyed and split by the fold's own finish, its incarnations and index chunks
     numbered on from that counter. It is a pure function of the value, so a device seeding a field
     it holds no chunk of builds the deployment's first state document for document and keys against
@@ -595,7 +598,7 @@ Assigned:
   rule: >-
     A row inserted holding a field whose value holds a list item or tree node without an `_id`, a
     node naming its parent by its index in the write among them, holds that field as written, each
-    such item under the `_id` its first state gives it and each such parent named by it, so every
+    such item under an `_id` numbered from 0 and each such parent named by it, so every
     new `_id` is assigned at the insert's commit and carried by the next read (fields/kinds.yaml,
     Opaque). Those `_id`s are a pure function of the value (Born), so the deployment's run of the
     insert, a device's own or the deployment's, and a device committing it write one row with no

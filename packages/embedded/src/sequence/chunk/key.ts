@@ -20,6 +20,9 @@ export const OWN: Named = { named: 0 };
 /** {@link Born} */
 export const DICTIONARY = 2 ** 31;
 
+/** docs/spec/fields/merge.yaml, Born */
+export const APART = 2 ** 32;
+
 export type El =
   | { readonly kind: "inc"; readonly inc: Inc }
   | { readonly kind: "off"; readonly off: number }
