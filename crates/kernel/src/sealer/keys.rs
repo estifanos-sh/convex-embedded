@@ -1053,6 +1053,62 @@ impl Successor {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Sender, Held; docs/spec/sync/sealer.yaml, Opened
+struct Record {
+    bytes: Vec<u8>,
+    state: Recorded,
+}
+
+/// docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Opened
+enum Recorded {
+    /// docs/spec/sync/keys.yaml, Held
+    Arrived,
+    Held,
+    /// docs/spec/sync/sealer.yaml, Opened
+    Opened(Key),
+    Unverified,
+}
+
+impl Record {
+    /// docs/spec/sync/keys.yaml, Held
+    const fn held(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            state: Recorded::Held,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Held
+    const fn arrived(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            state: Recorded::Arrived,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Held
+    fn keep(&mut self) -> bool {
+        let arrived = matches!(self.state, Recorded::Arrived);
+        if arrived {
+            self.state = Recorded::Held;
+        }
+        arrived
+    }
+
+    /// docs/spec/sync/sealer.yaml, Opened
+    const fn opened(&self) -> Option<&Key> {
+        match &self.state {
+            Recorded::Opened(key) => Some(key),
+            Recorded::Arrived | Recorded::Held | Recorded::Unverified => None,
+        }
+    }
+
+    /// docs/spec/sync/sealer.yaml, Opened
+    const fn tried(&self) -> bool {
+        matches!(self.state, Recorded::Opened(_) | Recorded::Unverified)
+    }
+}
+
 /// docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked, Opened
 #[derive(Clone, Copy)]
 enum Hunt {
@@ -1100,14 +1156,8 @@ struct Audience {
     wrap: Wrapped,
     /// docs/spec/sync/sealer.yaml, Opened
     opened: BTreeMap<u32, (Key, Holder)>,
-    /// docs/spec/sync/sealer.yaml, Opened
-    records: BTreeMap<u32, BTreeMap<[u8; KEY_ID], Vec<u8>>>,
-    /// docs/spec/sync/keys.yaml, Held
-    arrived: BTreeSet<(u32, [u8; KEY_ID])>,
-    /// docs/spec/sync/sealer.yaml, Opened
-    senders: BTreeMap<(u32, [u8; KEY_ID]), Key>,
-    /// docs/spec/sync/sealer.yaml, Opened
-    unverified: BTreeSet<(u32, [u8; KEY_ID])>,
+    /// docs/spec/sync/keys.yaml, Sender, Held; docs/spec/sync/sealer.yaml, Opened
+    records: BTreeMap<u32, BTreeMap<[u8; KEY_ID], Record>>,
     /// docs/spec/sync/sealer.yaml, Opened
     own: Option<(u32, Key)>,
     /// docs/spec/sync/keys.yaml, Staged
@@ -1160,9 +1210,6 @@ impl Audience {
             wrap: Wrapped::Unanswered,
             opened: BTreeMap::new(),
             records: BTreeMap::new(),
-            arrived: BTreeSet::new(),
-            senders: BTreeMap::new(),
-            unverified: BTreeSet::new(),
             own: None,
             staging: None,
             hunts: BTreeMap::new(),

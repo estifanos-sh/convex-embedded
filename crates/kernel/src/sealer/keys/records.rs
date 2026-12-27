@@ -1,8 +1,10 @@
 //! docs/spec/sync/keys.yaml, Sender, Added
 
+use std::collections::btree_map::Entry;
+
 use super::{
     BTreeSet, Deleted, Digest, Found, HANDLE, KEY_ID, KeyringDeleted, KeyringSender, Keys, Log,
-    Name, Resolve, Ring, Successor, Unopened, audience_name, fixed, sender_of, walk,
+    Name, Record, Resolve, Ring, Successor, Unopened, audience_name, fixed, sender_of, walk,
 };
 
 impl Keys {
@@ -39,8 +41,8 @@ impl Keys {
                     .into_iter()
                     .flat_map(|records| records.range(lower..))
                     .take_while(|(id, _)| id[..HANDLE] == handle)
-                    .any(|(_, bytes)| {
-                        sender_of(bytes).is_some_and(|record| record.signer == device)
+                    .any(|(_, record)| {
+                        sender_of(&record.bytes).is_some_and(|record| record.signer == device)
                     })
             })
             .map(|(name, _)| name.clone());
@@ -68,8 +70,12 @@ impl Keys {
         };
         let mut walked = 0;
         if let Some(at) = walk(log, &sender.key, &mut walked) {
-            let records = audience.records.entry(at).or_default();
-            records.insert(id, sender.bytes);
+            match audience.records.entry(at).or_default().entry(id) {
+                Entry::Occupied(mut held) => held.get_mut().bytes = sender.bytes,
+                Entry::Vacant(place) => {
+                    place.insert(Record::held(sender.bytes));
+                }
+            }
         }
         self.counted.walked += walked;
     }

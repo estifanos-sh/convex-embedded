@@ -4,10 +4,10 @@ use remote::{KeyringAnswer, KeyringRefusal};
 
 use super::{
     Audience, BTreeSet, Digest, Entropy, Found, Generation, HANDLE, KEY_ID, KeyringEntry,
-    KeyringRecipient, KeyringUnsent, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Resend,
-    Ring, Rooted, Rooter, Sent, Signed, StorageError, Successor, Tended, Value, Wrapped, Wraps,
-    agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused,
-    sender_of, unordered, unrootable, unrun, walk,
+    KeyringRecipient, KeyringUnsent, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Record,
+    Resend, Ring, Rooted, Rooter, Sent, Signed, StorageError, Successor, Tended, Value, Wrapped,
+    Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed,
+    refused, sender_of, unordered, unrootable, unrun, walk,
 };
 
 /// docs/spec/sync/keys.yaml, Ordered, Filed
@@ -722,7 +722,7 @@ impl Keys {
             if held.contains_key(&sender) {
                 continue;
             }
-            held.insert(sender, bytes.to_vec());
+            held.insert(sender, Record::arrived(bytes.to_vec()));
             let prefix: [u8; HANDLE] = sender[..HANDLE].try_into().unwrap_or_default();
             if sender_of(bytes).is_some_and(|record| record.signer == device) {
                 self.handles.entry(prefix).or_default().insert(name.clone());
@@ -730,8 +730,6 @@ impl Keys {
             if let Some(hunt) = audience.hunts.get_mut(&(at, prefix)) {
                 *hunt = hunt.reopened();
             }
-            // docs/spec/sync/keys.yaml, Held
-            audience.arrived.insert((at, sender));
             moved = true;
         }
         let Some(handle) = handle else {

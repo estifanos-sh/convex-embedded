@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 
 use super::{
     Audience, Bound, Digest, Entropy, Found, HANDLE, Hex, Holder, KEY_ID, Key, KeyringSender,
-    KeyringUnsent, Keys, Name, Resend, Resolve, Sender, Tended, Unopened, audience_name, encoded,
+    KeyringUnsent, Keys, Name, Record, Resend, Resolve, Sender, Tended, Unopened, audience_name,
+    encoded,
 };
 
 impl Keys {
@@ -274,7 +275,9 @@ impl Keys {
                 .records
                 .entry(at)
                 .or_default()
-                .insert(*key.id(), bytes.clone());
+                .entry(*key.id())
+                .and_modify(|held| held.bytes.clone_from(&bytes))
+                .or_insert_with(|| Record::held(bytes.clone()));
         }
         if let Some(handle) = key.id().first_chunk::<HANDLE>() {
             self.handles

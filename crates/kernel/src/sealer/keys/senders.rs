@@ -2,8 +2,8 @@
 
 use super::{
     Audience, BTreeSet, Bound, Condition, Digest, Entropy, Found, HANDLE, Hex, Hunt, KEY_ID, Key,
-    KeyringDeleted, KeyringSender, Keys, Log, Name, Owed, Resolve, Sender, Tended, Under, Unopened,
-    Wrapped, audience_name, pending, removed_since, sender_of,
+    KeyringDeleted, KeyringSender, Keys, Log, Name, Owed, Record, Recorded, Resolve, Sender,
+    Tended, Under, Unopened, Wrapped, audience_name, pending, removed_since, sender_of,
 };
 
 impl Keys {
@@ -251,7 +251,7 @@ impl Keys {
             .into_iter()
             .flatten()
             .filter(|(id, _)| !self.unsealing.contains(*id))
-            .map(|(id, bytes)| (*id, bytes.clone()))
+            .map(|(id, record)| (*id, record.bytes.clone()))
             .collect();
         let (generation_key, generation_id, generation_public) = {
             let (key, holder) = Self::generation(audience, at).ok_or("newest generation")?;
@@ -274,7 +274,10 @@ impl Keys {
             ) {
                 audience.own = Some((at, key.clone()));
                 // docs/spec/sync/keys.yaml, Held
-                if audience.arrived.remove(&(at, id)) {
+                if (audience.records.get_mut(&at))
+                    .and_then(|records| records.get_mut(&id))
+                    .is_some_and(Record::keep)
+                {
                     self.unkept.senders.push(KeyringSender {
                         root,
                         key: generation_id,
@@ -435,10 +438,10 @@ impl Keys {
         let (mut lower, mut upper) = ([0; KEY_ID], [u8::MAX; KEY_ID]);
         lower[..HANDLE].copy_from_slice(&handle);
         upper[..HANDLE].copy_from_slice(&handle);
-        if held
-            .senders
-            .range((at, lower)..=(at, upper))
-            .any(|(_, key)| opens(&root, key))
+        if (held.records.get(&at).into_iter())
+            .flat_map(|records| records.range(lower..=upper))
+            .filter_map(|(_, record)| record.opened())
+            .any(|key| opens(&root, key))
         {
             return Ok(());
         }
@@ -485,16 +488,13 @@ impl Keys {
         let mut opened = false;
         let mut uncovered = None;
         // docs/spec/sync/keys.yaml, Sender
-        for (id, bytes) in held
-            .records
-            .get(&at)
-            .into_iter()
-            .flat_map(|records| records.range(lower..=upper))
+        for (id, held_record) in (held.records.get_mut(&at).into_iter())
+            .flat_map(|records| records.range_mut(lower..=upper))
         {
-            if held.senders.contains_key(&(at, *id)) || held.unverified.contains(&(at, *id)) {
+            if held_record.tried() {
                 continue;
             }
-            let Some(record) = sender_of(bytes) else {
+            let Some(record) = sender_of(&held_record.bytes) else {
                 continue;
             };
             let key = match log.sender(
@@ -509,23 +509,22 @@ impl Keys {
                     continue;
                 }
                 Err(_) => {
-                    held.arrived.remove(&(at, *id));
-                    held.unverified.insert((at, *id));
+                    held_record.state = Recorded::Unverified;
                     continue;
                 }
             };
             // docs/spec/sync/keys.yaml, Held
-            if held.arrived.remove(&(at, *id)) {
+            if held_record.keep() {
                 self.unkept.senders.push(KeyringSender {
                     root,
                     key: *generation_key.id(),
                     sender: Hex::encode(id),
-                    bytes: bytes.clone(),
+                    bytes: held_record.bytes.clone(),
                 });
             }
             self.counted.unwrapped += 1;
             opened = opens(&root, &key);
-            held.senders.insert((at, *id), key);
+            held_record.state = Recorded::Opened(key);
             if opened {
                 break;
             }
