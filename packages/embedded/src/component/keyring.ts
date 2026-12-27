@@ -210,6 +210,27 @@ type Known = {
   fresh: Set<string>;
   wrapped: Set<string>;
 };
+/** {@link Appended} */
+type Draft = {
+  readonly ctx: MutationCtx;
+  readonly call: Append;
+  readonly head: Head;
+  readonly joining: boolean;
+  readonly named: Named;
+  readonly staged: Staged;
+  readonly joined: Joined;
+  readonly known: Known;
+  readonly readded: ReadonlySet<string>;
+  readonly voids: Entry | undefined;
+  readonly deferred: Map<string, string | undefined>;
+  readonly unwrapped: Array<{ key: string; member: string }>;
+  readonly outrun: Array<Id<"keyrings">>;
+  key: string | undefined;
+  rooted: Entry | undefined;
+  members: number;
+  reappended: number;
+};
+type Fields = Pick<Doc<"entries">, "member" | "removed" | "sealer" | "key">;
 
 const ZERO = "0".repeat(64);
 const HANDLE_DIGITS = 16;
@@ -333,9 +354,6 @@ export class Keyrings {
     const standings = new Standings(ctx);
     const staged = new Staged(ctx, head, named, standings);
     let { length, generations, removals } = head;
-    let key = Keyrings.key(head);
-    let reappended = head.reappended ?? 0;
-    let members = head.members ?? 0;
     let tip = head.head;
     const run =
       audience && first !== undefined && !rooting && call.stage !== undefined
@@ -344,7 +362,6 @@ export class Keyrings {
     if (run !== undefined) {
       length += run.count;
       removals += run.count;
-      members -= run.count - (run.sealers ?? 0);
       tip = run.tip;
     }
     // {@link Staging}
@@ -365,188 +382,50 @@ export class Keyrings {
       return { root: head.root, head: head.head, length: head.length };
     if (run !== undefined && run.count > (run.sealers ?? 0)) await this.#void(ctx, head._id);
     const superseded = new Set<string>();
-    const unwrapped: Array<{ key: string; member: string }> = [];
-    const joined = new Joined(ctx, head.user);
-    const outrun: Array<Id<"keyrings">> = [];
-    const deferred = new Map<string, string | undefined>();
-    const readded = Keyrings.#readded(entries);
     let keyed: string | undefined;
-    let rooted: Entry | undefined;
-    const known: Known = {
-      members: new Map(),
-      roles: new Map(),
-      signers: new Map(),
-      anchors: new Map(),
-      fresh: new Set(),
-      wrapped: new Set(),
+    const draft: Draft = {
+      ctx,
+      call,
+      head,
+      joining,
+      named,
+      staged,
+      joined: new Joined(ctx, head.user),
+      known: {
+        members: new Map(),
+        roles: new Map(),
+        signers: new Map(),
+        anchors: new Map(),
+        fresh: new Set(),
+        wrapped: new Set(),
+      },
+      readded: Keyrings.#readded(entries),
+      voids: entries.findLast(
+        ({ entry: { body } }) => body.op.op === "remove" && body.op.member.kind === "account",
+      )?.entry,
+      deferred: new Map(),
+      unwrapped: [],
+      outrun: [],
+      key: Keyrings.key(head),
+      rooted: rooting ? first.entry : undefined,
+      members: (head.members ?? 0) - (run === undefined ? 0 : run.count - (run.sealers ?? 0)),
+      reappended: head.reappended ?? 0,
     };
-    const release = async (member: string, held: string | undefined) => {
-      if ((await named.remove(member)) === "member") {
-        members -= 1;
-        await staged.removed(member);
-        if (held !== undefined) unwrapped.push({ key: held, member });
-      }
-      known.members.set(member, false);
-    };
-    const voids = entries.findLastIndex(
-      ({ entry: { body } }) => body.op.op === "remove" && body.op.member.kind === "account",
-    );
-    for (const [at, { entry, bytes, digest }] of entries.entries()) {
+    for (const signed of entries) {
+      const { entry, bytes, digest } = signed;
       if (Hex.encode(entry.body.prev) !== tip)
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
       const { op } = entry.body;
       if (op.op === "root" && tip !== ZERO) throw refused("a root after another entry");
-      if (op.op === "key" && audience) {
-        rooted ??= rooting ? first.entry : await this.#opened(head);
-        if (Keyrings.#keyless(rooted)) throw refused(`a \`Key\` in keyless audience ${head.root}`);
+      const fields = await this.#entry(draft, signed, length);
+      const generation = fields.key;
+      if (generation !== undefined) {
+        draft.known.fresh.add(generation);
+        if (draft.key !== undefined) superseded.add(draft.key);
+        generations += 1;
+        if (audience) keyed = generation;
       }
-      if (
-        (op.op === "linked" ||
-          op.op === "labeled" ||
-          op.op === "reset" ||
-          op.op === "approved" ||
-          op.op === "joined") &&
-        audience
-      )
-        throw refused(`a \`${op.op}\` entry in an audience, which only an account's log holds`);
-      if ((op.op === "invite" || op.op === "invited" || op.op === "anchor") && !audience)
-        throw refused(`a \`${op.op}\` entry in an account's log, which only an audience holds`);
-      if (op.op === "invited" && !joining) throw refused("an `Invited` its call does not join by");
-      if (op.op === "approved" && key === undefined)
-        throw refused(`an \`Approved\` before the first \`Key\` of keyring ${head.root}`);
-      if (op.op === "succeeds" && length !== 1)
-        throw refused("a `Succeeds` entry that is not its keyring's second");
-      if ((op.op === "add" || op.op === "remove") && op.member.kind === "sealer" && !audience)
-        throw refused("a sealer in an account's log, which only an audience seats");
-      const carried = await this.#reappended(head, entry, reappended, named);
-      if (carried !== undefined) reappended = carried;
-      const member =
-        op.op === "root" || op.op === "add" || op.op === "remove"
-          ? op.member.key
-          : op.op === "linked"
-            ? op.key
-            : op.op === "reset"
-              ? op.keep
-              : op.op === "approved" || op.op === "invited"
-                ? op.member
-                : undefined;
-      if (audience !== (entry.body.anchor !== undefined))
-        throw refused(
-          audience ? "an audience entry with no anchor" : "an account entry with an anchor",
-        );
-      const signs =
-        op.op === "root"
-          ? await this.#rooted(head, op.member, entry.body.signer)
-          : await this.#signs(head, call.principal, entry.body.signer, known, joined);
-      if (signs === undefined)
-        throw refused(`an entry of keyring ${head.root} signed by no member the caller signs as`);
-      if (!audience && op.op !== "root") {
-        const role = await this.#role(head, Hex.encode(entry.body.signer), known, joined);
-        const removed =
-          op.op === "remove"
-            ? await this.#role(head, Hex.encode(op.member.key), known, joined)
-            : undefined;
-        if (!Keyrings.#permits(role, op, entry.body.signer, removed))
-          throw refused(
-            `an \`${op.op}\` entry of keyring ${head.root}, which its signer may not make`,
-          );
-      }
-      if (op.op === "invited") await this.#invited(head, op, signs.root);
-      const { anchor } = entry.body;
-      if (anchor !== undefined && !(await this.#anchors(signs, anchor, known)))
-        throw refused(`an entry anchored where account ${signs.root} holds no such entry`);
-      const hex = member === undefined ? undefined : Hex.encode(member);
-      let fields: { member?: string; removed?: true; sealer?: true } = {};
-      if (hex !== undefined && audience && op.op === "add" && op.member.kind === "sealer") {
-        if (key === undefined || op.recipient === undefined)
-          throw refused(`a sealer's \`Add\` before the first \`Key\` of keyring ${head.root}`);
-        if ((await named.seat(hex)) !== undefined)
-          throw refused(`an \`Add\` of sealer ${hex}, which keyring ${head.root} names`);
-        await named.add(hex, "sealer");
-        fields = { member: hex, sealer: true };
-      } else if (
-        hex !== undefined &&
-        audience &&
-        (op.op === "root" || op.op === "add" || op.op === "invited")
-      ) {
-        if ((await named.seat(hex)) === "sealer")
-          throw refused(`an \`Add\` of ${hex}, which keyring ${head.root} names a sealer`);
-        if (
-          op.op === "add" &&
-          head.succeeds !== undefined &&
-          key === undefined &&
-          entry.body.from === undefined
-        ) {
-          const prefix = await this.#prefix(head);
-          if (!(await this.#named(prefix, hex)))
-            throw refused(
-              `an \`Add\` of ${hex} to a successor of ${prefix.old.root}, which it did not name at ${prefix.length}`,
-            );
-        }
-        fields = { member: hex };
-        // docs/spec/sync/keys.yaml, Once
-        if (!deferred.delete(hex) && (await named.add(hex))) members += 1;
-        known.members.set(hex, true);
-      } else if (hex !== undefined && audience && op.op === "remove") {
-        fields = { member: hex, removed: true };
-        if (at === voids) await this.#void(ctx, head._id);
-        if (readded.has(hex) && (await named.holds(hex))) deferred.set(hex, key);
-        else await release(hex, key);
-      } else if (hex !== undefined) {
-        if (op.op === "reset") {
-          await joined.dismiss(head._id, entry.body.signer);
-          known.members.clear();
-          known.roles.clear();
-        }
-        if (op.op === "remove") {
-          await joined.leave(head._id, op.member.key);
-          known.roles.set(hex, undefined);
-        } else
-          known.roles.set(
-            hex,
-            await joined.join(
-              head._id,
-              hex,
-              op.op === "root" || op.op === "add"
-                ? op.member.kind === "recovery"
-                  ? "recovery"
-                  : "device"
-                : op.op === "linked"
-                  ? "link"
-                  : "device",
-            ),
-          );
-        const signer = Hex.encode(entry.body.signer);
-        if (op.op === "add" && known.roles.get(signer) === "link") {
-          await joined.spend(head._id, signer);
-          known.roles.set(signer, "spent");
-        }
-        if (op.op === "remove" && key !== undefined) unwrapped.push({ key, member: hex });
-        known.members.set(hex, op.op !== "remove");
-        fields = { member: hex };
-      }
-      const generation = op.op === "key" ? Hex.encode(op.id) : undefined;
-      if (generation !== undefined && audience) {
-        for (const [removed, held] of deferred) await release(removed, held);
-        deferred.clear();
-        if (key === undefined && head.succeeds !== undefined)
-          await this.#derived(head, named, members);
-        if (key === undefined) outrun.push(...(await this.#first(ctx, head)));
-        await staged.key(
-          generation,
-          Hex.encode(entry.body.signer),
-          signs.root,
-          call.wraps.filter((wrap) => wrap.key === generation),
-          members,
-          key,
-        );
-        keyed = generation;
-      }
-      if (generation !== undefined) known.fresh.add(generation);
-      if (generation !== undefined && key !== undefined) superseded.add(key);
-      if (generation !== undefined) generations += 1;
       if (op.op === "remove") removals += 1;
-      const committed = run !== undefined && generation === run.key ? { run: run.run } : {};
       await ctx.db.insert("entries", {
         keyring: head._id,
         at: length,
@@ -557,7 +436,7 @@ export class Keyrings {
           ? { after: { staged: run.key, run: run.run } }
           : {}),
         ...fields,
-        ...(generation === undefined ? {} : { key: generation, ...committed }),
+        ...(run !== undefined && generation === run.key ? { run: run.run } : {}),
       });
       named.appended(length);
       if (fields.member !== undefined)
@@ -565,9 +444,9 @@ export class Keyrings {
       const moved = op.op === "invite" ? entry.body.from : undefined;
       if (moved !== undefined) await this.#moved(ctx, head, Hex.encode(moved.tip), length);
       else if (op.op === "invite")
-        await this.#invite(ctx, head, call, { at: length, digest, op, key });
+        await this.#invite(ctx, head, call, { at: length, digest, op, key: draft.key });
       if (op.op === "invited") await this.#spent(ctx, head, Hex.encode(op.invite));
-      key = generation ?? key;
+      draft.key = generation ?? draft.key;
       tip = digest;
       length += 1;
     }
@@ -582,7 +461,8 @@ export class Keyrings {
       throw refused(
         `a staging of ${call.stage.key} beside the \`Key\` of ${keyed} in ${head.root}`,
       );
-    for (const [member, held] of deferred) await release(member, held);
+    for (const [member, held] of draft.deferred) await this.#release(draft, member, held);
+    const { joined, known, unwrapped, outrun, key, members, reappended } = draft;
     for (const { key: held, member } of unwrapped) {
       if (superseded.has(held) || known.fresh.has(held)) continue;
       const wrap = await ctx.db
@@ -631,6 +511,233 @@ export class Keyrings {
     if (staged.reaping) await reaper.start(head._id);
     for (const each of outrun) await reaper.start(each);
     return sending ? { filed: true } : { root: head.root, head: tip, length };
+  }
+
+  /** {@link Appended}, {@link Sealer} */
+  async #entry(draft: Draft, { entry }: Signed, at: number): Promise<Fields> {
+    const { op } = entry.body;
+    if (
+      (op.op === "add" || op.op === "remove") &&
+      op.member.kind === "sealer" &&
+      draft.head.user !== undefined
+    )
+      throw refused("a sealer in an account's log, which only an audience seats");
+    if (op.op === "root") return await this.#rootEntry(draft, entry, op);
+    if (op.op === "add") return await this.#addEntry(draft, entry, op);
+    if (op.op === "remove") return await this.#removeEntry(draft, entry, op);
+    if (op.op === "key") return await this.#keyEntry(draft, entry, op);
+    if (op.op === "succeeds") return await this.#succeedsEntry(draft, entry, at);
+    return await this.#otherEntry(draft, entry, op);
+  }
+
+  /** {@link Rooted} */
+  async #rootEntry(draft: Draft, entry: Entry, op: Extract<Op, { op: "root" }>): Promise<Fields> {
+    await this.#attributed(draft, entry);
+    const member = Hex.encode(op.member.key);
+    if (draft.head.user === undefined) await this.#enroll(draft, entry, member);
+    else await this.#join(draft, member, "device");
+    return { member };
+  }
+
+  /** {@link Sealer}, {@link Attributed} */
+  async #addEntry(draft: Draft, entry: Entry, op: Extract<Op, { op: "add" }>): Promise<Fields> {
+    const { head, named, joined, known, key } = draft;
+    await this.#attributed(draft, entry);
+    const member = Hex.encode(op.member.key);
+    if (head.user === undefined && op.member.kind === "sealer") {
+      if (key === undefined || op.recipient === undefined)
+        throw refused(`a sealer's \`Add\` before the first \`Key\` of keyring ${head.root}`);
+      if ((await named.seat(member)) !== undefined)
+        throw refused(`an \`Add\` of sealer ${member}, which keyring ${head.root} names`);
+      await named.add(member, "sealer");
+      return { member, sealer: true };
+    }
+    if (head.user === undefined) await this.#enroll(draft, entry, member);
+    else {
+      await this.#join(draft, member, op.member.kind === "recovery" ? "recovery" : "device");
+      const signer = Hex.encode(entry.body.signer);
+      if (known.roles.get(signer) === "link") {
+        await joined.spend(head._id, signer);
+        known.roles.set(signer, "spent");
+      }
+    }
+    return { member };
+  }
+
+  /** {@link Retained}, {@link Invited} */
+  async #removeEntry(
+    draft: Draft,
+    entry: Entry,
+    op: Extract<Op, { op: "remove" }>,
+  ): Promise<Fields> {
+    const { ctx, head, named, joined, known, key } = draft;
+    await this.#attributed(draft, entry);
+    const member = Hex.encode(op.member.key);
+    if (head.user === undefined) {
+      if (entry === draft.voids) await this.#void(ctx, head._id);
+      if (draft.readded.has(member) && (await named.holds(member))) draft.deferred.set(member, key);
+      else await this.#release(draft, member, key);
+      return { member, removed: true };
+    }
+    await joined.leave(head._id, op.member.key);
+    known.roles.set(member, undefined);
+    if (key !== undefined) draft.unwrapped.push({ key, member });
+    known.members.set(member, false);
+    return { member };
+  }
+
+  /** {@link Generation}, {@link Staging} */
+  async #keyEntry(draft: Draft, entry: Entry, op: Extract<Op, { op: "key" }>): Promise<Fields> {
+    const { ctx, call, head, named, key } = draft;
+    if (head.user === undefined) {
+      draft.rooted ??= await this.#opened(head);
+      if (Keyrings.#keyless(draft.rooted))
+        throw refused(`a \`Key\` in keyless audience ${head.root}`);
+    }
+    const signs = await this.#attributed(draft, entry);
+    const generation = Hex.encode(op.id);
+    if (head.user !== undefined) return { key: generation };
+    for (const [removed, held] of draft.deferred) await this.#release(draft, removed, held);
+    draft.deferred.clear();
+    if (key === undefined && head.succeeds !== undefined)
+      await this.#derived(head, named, draft.members);
+    if (key === undefined) draft.outrun.push(...(await this.#first(ctx, head)));
+    await draft.staged.key(
+      generation,
+      Hex.encode(entry.body.signer),
+      signs.root,
+      call.wraps.filter((wrap) => wrap.key === generation),
+      draft.members,
+      key,
+    );
+    return { key: generation };
+  }
+
+  /** {@link Succeeded} */
+  async #succeedsEntry(draft: Draft, entry: Entry, at: number): Promise<Fields> {
+    if (at !== 1) throw refused("a `Succeeds` entry that is not its keyring's second");
+    await this.#attributed(draft, entry);
+    return {};
+  }
+
+  /** {@link Attributed}, {@link Invited}, {@link Approved} */
+  async #otherEntry(
+    draft: Draft,
+    entry: Entry,
+    op: Exclude<Op, { op: "root" | "add" | "remove" | "key" | "succeeds" }>,
+  ): Promise<Fields> {
+    const { head, joined, known } = draft;
+    const audience = head.user === undefined;
+    if (
+      (op.op === "linked" ||
+        op.op === "labeled" ||
+        op.op === "reset" ||
+        op.op === "approved" ||
+        op.op === "joined") &&
+      audience
+    )
+      throw refused(`a \`${op.op}\` entry in an audience, which only an account's log holds`);
+    if ((op.op === "invite" || op.op === "invited" || op.op === "anchor") && !audience)
+      throw refused(`a \`${op.op}\` entry in an account's log, which only an audience holds`);
+    if (op.op === "invited" && !draft.joining)
+      throw refused("an `Invited` its call does not join by");
+    if (op.op === "approved" && draft.key === undefined)
+      throw refused(`an \`Approved\` before the first \`Key\` of keyring ${head.root}`);
+    await this.#attributed(draft, entry);
+    if (op.op === "invited") {
+      const invited = Hex.encode(op.member);
+      await this.#enroll(draft, entry, invited);
+      return { member: invited };
+    }
+    if (op.op === "reset") {
+      await joined.dismiss(head._id, entry.body.signer);
+      known.members.clear();
+      known.roles.clear();
+    }
+    const subject =
+      op.op === "approved"
+        ? op.member
+        : op.op === "linked"
+          ? op.key
+          : op.op === "reset"
+            ? op.keep
+            : undefined;
+    if (subject === undefined) return {};
+    const member = Hex.encode(subject);
+    await this.#join(draft, member, op.op === "linked" ? "link" : "device");
+    return { member };
+  }
+
+  /** {@link Attributed}, {@link Anchored}, {@link Reappended} */
+  async #attributed(draft: Draft, entry: Entry): Promise<Head> {
+    const { call, head, named, known, joined } = draft;
+    const { anchor, op, signer } = entry.body;
+    const audience = head.user === undefined;
+    const carried = await this.#reappended(head, entry, draft.reappended, named);
+    if (carried !== undefined) draft.reappended = carried;
+    if (audience !== (anchor !== undefined))
+      throw refused(
+        audience ? "an audience entry with no anchor" : "an account entry with an anchor",
+      );
+    const signs =
+      op.op === "root"
+        ? await this.#rooted(head, op.member, signer)
+        : await this.#signs(head, call.principal, signer, known, joined);
+    if (signs === undefined)
+      throw refused(`an entry of keyring ${head.root} signed by no member the caller signs as`);
+    if (!audience && op.op !== "root") {
+      const role = await this.#role(head, Hex.encode(signer), known, joined);
+      const removed =
+        op.op === "remove"
+          ? await this.#role(head, Hex.encode(op.member.key), known, joined)
+          : undefined;
+      if (!Keyrings.#permits(role, op, signer, removed))
+        throw refused(
+          `an \`${op.op}\` entry of keyring ${head.root}, which its signer may not make`,
+        );
+    }
+    if (op.op === "invited") await this.#invited(head, op, signs.root);
+    if (anchor !== undefined && !(await this.#anchors(signs, anchor, known)))
+      throw refused(`an entry anchored where account ${signs.root} holds no such entry`);
+    return signs;
+  }
+
+  /** {@link Succeeded} */
+  async #enroll(draft: Draft, { body }: Entry, member: string): Promise<void> {
+    const { head, named, known, key } = draft;
+    if ((await named.seat(member)) === "sealer")
+      throw refused(`an \`Add\` of ${member}, which keyring ${head.root} names a sealer`);
+    if (
+      body.op.op === "add" &&
+      head.succeeds !== undefined &&
+      key === undefined &&
+      body.from === undefined
+    ) {
+      const prefix = await this.#prefix(head);
+      if (!(await this.#named(prefix, member)))
+        throw refused(
+          `an \`Add\` of ${member} to a successor of ${prefix.old.root}, which it did not name at ${prefix.length}`,
+        );
+    }
+    // docs/spec/sync/keys.yaml, Once
+    if (!draft.deferred.delete(member) && (await named.add(member))) draft.members += 1;
+    known.members.set(member, true);
+  }
+
+  /** {@link Attributed} */
+  async #join({ head, joined, known }: Draft, member: string, role: Role): Promise<void> {
+    known.roles.set(member, await joined.join(head._id, member, role));
+    known.members.set(member, true);
+  }
+
+  /** {@link Retained} */
+  async #release(draft: Draft, member: string, held: string | undefined): Promise<void> {
+    if ((await draft.named.remove(member)) === "member") {
+      draft.members -= 1;
+      await draft.staged.removed(member);
+      if (held !== undefined) draft.unwrapped.push({ key: held, member });
+    }
+    draft.known.members.set(member, false);
   }
 
   /** {@link Invited} */
