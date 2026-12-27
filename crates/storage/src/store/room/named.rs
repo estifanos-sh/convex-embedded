@@ -2,7 +2,9 @@
 
 use value::{Reader, Refusal, Value, Writer};
 
-use crate::room::{Effect, Facts, Motion, Write};
+use super::frame::Motion;
+use super::key::{Effect, Write};
+use crate::room::Facts;
 
 /// docs/spec/sync/peers.yaml, Departed
 pub type Keyed = (Vec<Write>, Vec<(u32, Motion)>);
@@ -73,7 +75,7 @@ impl Named {
     /// docs/spec/sync/peers.yaml, Projected, Bounded
     fn framed(value: Option<&Value>) -> bool {
         value.is_none_or(|record| {
-            super::render::record_of(Some(record)).is_some_and(|(writer, _, rows, ..)| {
+            super::shown::record_of(Some(record)).is_some_and(|(writer, _, rows, ..)| {
                 crate::held::framed(rows, writer.tie()).is_ok()
             })
         })

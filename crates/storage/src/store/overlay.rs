@@ -73,15 +73,14 @@ impl Txn<'_> {
     pub(super) fn room_unseat(
         &self,
         named: Option<&[(String, String)]>,
-    ) -> Result<(Vec<(String, String)>, Rendered), StorageError> {
+    ) -> Result<Vec<(String, String)>, StorageError> {
         let mut moved = Vec::new();
-        let rendered = Rendered::default();
         if !self.rooms_rowed()? {
-            return Ok((moved, rendered));
+            return Ok(moved);
         }
         let under = self.room_under(named)?;
         if under.is_empty() {
-            return Ok((moved, rendered));
+            return Ok(moved);
         }
         let mut written = Vec::new();
         for (table, id) in &under {
@@ -91,7 +90,7 @@ impl Txn<'_> {
             }
         }
         self.room_committed(written)?;
-        Ok((moved, rendered))
+        Ok(moved)
     }
 
     /// docs/spec/sync/peers.yaml, Unseated

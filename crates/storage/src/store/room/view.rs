@@ -15,12 +15,6 @@ impl Rooms<'_> {
         self.store.rooms.lock().close(handle);
     }
 
-    /// docs/spec/storage/durability.md, Savepoint
-    #[must_use]
-    pub fn seated(&self, handle: u64) -> bool {
-        self.store.rooms.lock().seated(handle)
-    }
-
     /// docs/spec/sync/peers.yaml, Room
     #[must_use]
     pub fn me(&self, handle: u64) -> Option<sequence::room::Author> {
@@ -57,27 +51,12 @@ impl Rooms<'_> {
             .flatten()
     }
 
-    pub fn read(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| keys.room_read(&identity, room))
-        })
-    }
-
     /// docs/spec/sync/sealer.yaml, Needed
     pub fn framed(&self) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| {
             txn.driver
                 .keys(&mut |keys| keys.room_framed(&txn.identity_key.read()))
         })
-    }
-
-    /// docs/spec/sync/peers.yaml, Scope
-    pub fn projected(
-        &self,
-        rows: &[crate::RemotePrint],
-    ) -> Result<Vec<crate::RemotePrint>, StorageError> {
-        self.store.read(|txn| txn.room_projected(rows))
     }
 
     /// docs/spec/sync/peers.yaml, Scope, Switched
@@ -101,7 +80,9 @@ impl Rooms<'_> {
         &self,
         rows: Option<&[(String, String)]>,
     ) -> Result<(Vec<(String, String)>, crate::store::Rendered), StorageError> {
-        self.store.read(|txn| txn.atomic(|| txn.room_unseat(rows)))
+        self.store.read(|txn| {
+            txn.atomic(|| Ok((txn.room_unseat(rows)?, crate::store::Rendered::default())))
+        })
     }
 }
 

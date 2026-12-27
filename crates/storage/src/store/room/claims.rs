@@ -2,82 +2,74 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sequence::room::Author;
+use super::key::{CellKey, FrameId};
 
-use crate::room::CellKey;
-
-/// docs/spec/sync/peers.yaml, Superseded
-pub(crate) type Claimed = (Author, u32, CellKey);
+pub(super) type Foreign = (FrameId, CellKey);
 
 /// docs/spec/sync/peers.yaml, Superseded
-#[derive(Clone, Debug, PartialEq, Eq)]
 enum Claim {
     Queued { push: String },
     Accepted,
 }
 
-/// docs/spec/sync/peers.yaml, Superseded
-#[derive(Default)]
-pub struct Claims {
-    standing: BTreeMap<Claimed, Claim>,
-    queued: BTreeSet<(String, Claimed)>,
-    placed: BTreeMap<Open, u32>,
-    open: BTreeSet<Open>,
+struct Taken {
+    standing: u32,
+    claim: Claim,
 }
 
 /// docs/spec/sync/peers.yaml, Superseded
-type Open = (CellKey, Author, u32);
+#[derive(Default)]
+pub struct Claims {
+    open: BTreeMap<(CellKey, FrameId), u32>,
+    claimed: BTreeMap<Foreign, Taken>,
+    queued: BTreeSet<(String, Foreign)>,
+}
 
 impl Claims {
-    #[must_use]
-    pub fn holds(&self, claimed: &(Author, u32, CellKey)) -> bool {
-        self.standing.contains_key(claimed)
-    }
-
     /// docs/spec/sync/peers.yaml, Superseded
-    pub fn open<'a>(&'a self, cell: &'a CellKey) -> impl Iterator<Item = (Author, u32)> + 'a {
+    pub(super) fn open<'a>(&'a self, cell: &'a CellKey) -> impl Iterator<Item = FrameId> + 'a {
         self.open
-            .range((cell.clone(), Author::default(), 0)..)
-            .take_while(move |(at, _, _)| at == cell)
-            .map(|(_, author, turn)| (*author, *turn))
+            .range((cell.clone(), FrameId::default())..)
+            .map(|(key, _)| key)
+            .take_while(move |(at, _)| at == cell)
+            .map(|(_, id)| *id)
     }
 
     /// docs/spec/sync/peers.yaml, Superseded
-    pub(crate) fn placed(&mut self, cell: &CellKey, author: Author, turn: u32) {
-        let held = self.placed.entry((cell.clone(), author, turn)).or_default();
-        *held = held.saturating_add(1);
-        if *held == 1 && !self.standing.contains_key(&(author, turn, cell.clone())) {
-            self.open.insert((cell.clone(), author, turn));
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Superseded
-    pub(crate) fn left(&mut self, cell: &CellKey, author: Author, turn: u32) {
-        let key = (cell.clone(), author, turn);
-        let Some(held) = self.placed.get_mut(&key) else {
-            return;
+    pub(super) fn placed(&mut self, cell: &CellKey, id: FrameId) {
+        let standing = match self.claimed.get_mut(&(id, cell.clone())) {
+            Some(taken) => &mut taken.standing,
+            None => self.open.entry((cell.clone(), id)).or_default(),
         };
-        *held = held.saturating_sub(1);
-        if *held == 0 {
-            self.placed.remove(&key);
-            self.open.remove(&key);
+        *standing = standing.saturating_add(1);
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded
+    pub(super) fn left(&mut self, cell: &CellKey, id: FrameId) {
+        if let Some(taken) = self.claimed.get_mut(&(id, cell.clone())) {
+            taken.standing = taken.standing.saturating_sub(1);
+            return;
+        }
+        let key = (cell.clone(), id);
+        if let Some(standing) = self.open.get_mut(&key) {
+            *standing = standing.saturating_sub(1);
+            if *standing == 0 {
+                self.open.remove(&key);
+            }
         }
     }
 
-    fn freed(&mut self, (author, turn, cell): Claimed) {
-        let key = (cell, author, turn);
-        if self.placed.contains_key(&key) {
-            self.open.insert(key);
-        }
-    }
-
-    pub fn claim(&mut self, push: &str, claimed: Vec<(Author, u32, CellKey)>) {
+    pub(super) fn claim(&mut self, push: &str, claimed: Vec<Foreign>) {
         for key in claimed {
-            self.open.remove(&(key.2.clone(), key.0, key.1));
-            let claim = Claim::Queued {
+            let standing = self.open.remove(&(key.1.clone(), key.0)).unwrap_or(0);
+            let taken = self.claimed.entry(key.clone()).or_insert(Taken {
+                standing,
+                claim: Claim::Accepted,
+            });
+            let queued = Claim::Queued {
                 push: push.to_owned(),
             };
-            if let Some(Claim::Queued { push: before }) = self.standing.insert(key.clone(), claim) {
+            if let Claim::Queued { push: before } = std::mem::replace(&mut taken.claim, queued) {
                 self.queued.remove(&(before, key.clone()));
             }
             self.queued.insert((push.to_owned(), key));
@@ -85,9 +77,9 @@ impl Claims {
     }
 
     pub fn settle(&mut self, push: &str, rejected: bool) {
-        let settled: Vec<(String, Claimed)> = self
+        let settled: Vec<(String, Foreign)> = self
             .queued
-            .range((push.to_owned(), (Author::default(), 0, CellKey::low()))..)
+            .range((push.to_owned(), (FrameId::default(), CellKey::low()))..)
             .take_while(|(by, _)| by == push)
             .cloned()
             .collect();
@@ -95,43 +87,47 @@ impl Claims {
             self.queued.remove(&entry);
             let (_, key) = entry;
             if rejected {
-                self.standing.remove(&key);
-                self.freed(key);
-            } else if let Some(claim) = self.standing.get_mut(&key) {
-                *claim = Claim::Accepted;
+                self.release(key);
+            } else if let Some(taken) = self.claimed.get_mut(&key) {
+                taken.claim = Claim::Accepted;
             }
         }
     }
 
-    pub(crate) fn unclaim(&mut self, (author, turn): (Author, u32)) {
-        let claimed: Vec<Claimed> = self
-            .standing
-            .range((author, turn, CellKey::low())..)
+    /// docs/spec/sync/peers.yaml, Superseded
+    fn release(&mut self, key: Foreign) {
+        if let Some(taken) = self.claimed.remove(&key)
+            && taken.standing > 0
+        {
+            self.open.insert((key.1, key.0), taken.standing);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded
+    pub(super) fn unclaim(&mut self, id: FrameId) {
+        let claimed: Vec<Foreign> = self
+            .claimed
+            .range((id, CellKey::low())..)
             .map(|(key, _)| key)
-            .take_while(|(by, at, _)| (*by, *at) == (author, turn))
+            .take_while(|(by, _)| *by == id)
             .cloned()
             .collect();
         for key in claimed {
-            if let Some(Claim::Queued { push }) = self.standing.remove(&key) {
-                self.queued.remove(&(push, key.clone()));
+            if let Some(Claim::Queued { push }) = self.claimed.get(&key).map(|taken| &taken.claim) {
+                self.queued.remove(&(push.clone(), key.clone()));
             }
-            self.freed(key);
+            self.release(key);
         }
     }
 
     pub fn clear(&mut self) {
-        self.standing.clear();
         self.queued.clear();
-        self.open = self.placed.keys().cloned().collect();
-    }
-
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.standing.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.standing.is_empty()
+        let claimed = std::mem::take(&mut self.claimed);
+        self.open.extend(
+            claimed
+                .into_iter()
+                .filter(|(_, taken)| taken.standing > 0)
+                .map(|((id, cell), taken)| ((cell, id), taken.standing)),
+        );
     }
 }

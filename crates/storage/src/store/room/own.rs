@@ -4,10 +4,20 @@ use std::collections::BTreeSet;
 
 use value::{Object, Value};
 
+use super::frame::Motion;
+use super::key::Effect;
+use super::named::Named;
+use super::shown::Framed;
 use crate::StorageError;
 use crate::push::{Image, Insert, Push};
-use crate::room::{Effect, Framed, Motion, Named};
+use crate::room::Event;
 use crate::types::{Patched, Writes};
+
+/// docs/spec/sync/peers.yaml, Projected, Departed
+pub type Audience<'a> = dyn Fn(&str, &str) -> bool + 'a;
+
+/// docs/spec/sync/peers.yaml, Effects, Ranked
+pub type Projector<'a> = dyn FnMut(&Event<'_, '_>, &str, Writes) -> Result<(), StorageError> + 'a;
 
 /// docs/spec/sync/peers.yaml, Ranked
 pub type Record<'a> = (&'a Push, &'a Writes, &'a [Framed]);

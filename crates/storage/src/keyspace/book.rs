@@ -56,8 +56,10 @@ impl Addresses {
     }
 }
 
-fn decode(bytes: &[u8]) -> Result<Vec<SocketAddr>, StorageError> {
-    Addresses::decode(Values::new(bytes).bytes()?).ok_or_else(truncated)
+impl Addresses {
+    fn read(record: &[u8]) -> Result<Vec<SocketAddr>, StorageError> {
+        Self::decode(Values::new(record).bytes()?).ok_or_else(truncated)
+    }
 }
 
 #[cold]
@@ -156,7 +158,9 @@ impl Keys<'_> {
 
     pub(crate) fn book_read(&self, key: &[u8; 32]) -> Result<Vec<SocketAddr>, StorageError> {
         let mut found = Ok(Vec::new());
-        self.read_with(self.book_key(key), &mut |bytes| found = decode(bytes))?;
+        self.read_with(self.book_key(key), &mut |bytes| {
+            found = Addresses::read(bytes);
+        })?;
         found
     }
 
@@ -198,7 +202,7 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, bytes| {
                 let key = <[u8; 32]>::try_from(fields.fixed(32)?).map_err(|_| truncated())?;
-                members.insert(key, member(bytes)?);
+                members.insert(key, Member::read(bytes)?);
                 Ok(true)
             },
         )?;
@@ -254,7 +258,7 @@ impl Keys<'_> {
         principal: &str,
         key: &[u8; 32],
     ) -> Result<Option<Member>, StorageError> {
-        self.decoded(self.book_principal(principal).fixed(key), member)
+        self.decoded(self.book_principal(principal).fixed(key), Member::read)
     }
 
     fn book_put(&mut self, principal: &str, key: &[u8; 32], member: &Member) {
@@ -274,10 +278,12 @@ impl Keys<'_> {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Book
-fn member(bytes: &[u8]) -> Result<Member, StorageError> {
-    let mut values = Values::new(bytes);
-    let relay = values.opt_text()?;
-    let index = u32::try_from(values.int()?).map_err(|_| truncated())?;
-    Ok(Member { relay, index })
+impl Member {
+    /// docs/spec/sync/peers.yaml, Book
+    fn read(record: &[u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(record);
+        let relay = values.opt_text()?;
+        let index = u32::try_from(values.int()?).map_err(|_| truncated())?;
+        Ok(Self { relay, index })
+    }
 }

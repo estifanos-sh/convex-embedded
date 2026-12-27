@@ -1,11 +1,15 @@
-//! docs/spec/sync/peers.yaml, Landed
+//! docs/spec/sync/peers.yaml, Landed, Sourced, Snapshot
 
 use std::collections::BTreeSet;
 
 use sequence::room::{Marks, Reference};
 use value::Value;
 
-use crate::room::{CellKey, Motion, Order, Rowed};
+use super::frame::{Motion, Snapshots};
+use super::key::{CellKey, UnitKey};
+use crate::error::StorageError;
+use crate::keyspace::names::Kind;
+use crate::room::{Facts, Order, Rowed};
 use crate::types::{Paired, RemoteIdMap};
 
 /// docs/spec/sync/peers.yaml, Landed
@@ -91,7 +95,7 @@ impl Order<'_, '_> {
             let unheld: BTreeSet<[u8; 32]> = cells
                 .iter()
                 .filter_map(|(_, source)| source.as_ref())
-                .filter(|(reference, _)| self.room.cells(reference).is_none())
+                .filter(|(reference, _)| self.room.cited_frame(&reference.digest).is_none())
                 .map(|(reference, _)| reference.digest)
                 .collect();
             for digest in &unheld {
@@ -149,22 +153,28 @@ impl Order<'_, '_> {
 
     /// docs/spec/sync/pages.yaml, Echo; docs/spec/sync/peers.yaml, Overlaid
     fn inserted(&self, reference: &Reference, (table, name): (&str, &str)) -> Option<String> {
-        let (author, turn, cells) = self.room.cells(reference)?;
-        let (unit, id) = cells.iter().find_map(|cell| {
-            if cell.unit.field.is_some() {
-                return None;
-            }
-            let (at, id, _) = self.facts.spell(&cell.unit)?;
-            (at == table && self.facts.field(cell)? == name).then_some((cell.unit.clone(), id))
+        let (frame, held) = self.room.cited_frame(&reference.digest)?;
+        let table = self.facts.ordinal(Kind::Table, table, false)?;
+        let name = self.facts.ordinal(Kind::Field, name, false)?;
+        let unit = held.writes.iter().find_map(|write| {
+            let unit = &write.cell.unit;
+            (unit.field.is_none() && unit.table == table && write.cell.field == name)
+                .then_some(unit)
         })?;
-        let placed = cells.iter().enumerate().any(|(op, cell)| {
-            let Ok(op) = u32::try_from(op) else {
+        let (_, id, _) = self.facts.spell(unit)?;
+        let row = self.facts.ordinal(Kind::Field, "", false)?;
+        let placed = held.positions(unit).any(|at| {
+            let Ok(op) = u32::try_from(at) else {
                 return false;
             };
-            cell.unit == unit
-                && self.facts.field(cell).is_some_and(|field| field.is_empty())
-                && self.room.motion(author, turn, op) == Motion::Stay
-                && matches!(self.room.value(author, turn, op), Some(Value::Object(_)))
+            held.writes
+                .get(at)
+                .is_some_and(|write| write.cell.field == row)
+                && self.room.motion(frame.author, frame.turn, op) == Motion::Stay
+                && matches!(
+                    self.room.value(frame.author, frame.turn, op),
+                    Some(Value::Object(_))
+                )
         });
         (placed && matches!(value::RowId::decode(&id), Some(value::RowId::Minted { .. })))
             .then_some(id)
@@ -220,3 +230,54 @@ impl UnitLanded {
 
 /// docs/spec/sync/peers.yaml, Landed
 pub type LandedUnits = Vec<(String, String, Vec<(String, UnitLanded)>)>;
+
+impl Facts<'_, '_> {
+    /// docs/spec/sync/peers.yaml, Landed
+    #[must_use]
+    pub fn landed(&self, table: &str, row: &str, unit: &str) -> Option<UnitLanded> {
+        self.unit_landed(&self.landing(table, row, unit)?)
+    }
+
+    /// docs/spec/sync/peers.yaml, Landed; docs/spec/storage/ids.md, First
+    #[must_use]
+    pub(super) fn landed_in(&self, table: &str, row: &Rowed<'_>, unit: &str) -> Option<UnitLanded> {
+        self.unit_landed(&self.landing_in(table, row, unit)?)
+    }
+
+    fn unit_landed(&self, entry: &[u8]) -> Option<UnitLanded> {
+        match UnitLanded::decode(entry) {
+            Ok(landed) => Some(landed),
+            Err(refusal) => {
+                self.fail(StorageError::unread("a kept room landing", &refusal));
+                None
+            }
+        }
+    }
+}
+
+impl Snapshots for &Facts<'_, '_> {
+    /// docs/spec/fields/ids.yaml, Prefix
+    fn rowed(&mut self, cell: &CellKey) -> bool {
+        cell.unit.field.is_none() && self.field(cell).is_some_and(|field| field.is_empty())
+    }
+
+    fn marks(&mut self, unit: &UnitKey) -> Option<Marks> {
+        let (table, row, field) = self.spell(unit)?;
+        Some(
+            self.landed(&table, &row, field.as_deref().unwrap_or_default())?
+                .marks,
+        )
+    }
+
+    /// docs/spec/sync/peers.yaml, Sourced
+    fn source(&mut self, cell: &CellKey) -> Option<(Reference, u32)> {
+        let (table, row, field) = self.spell(&cell.unit)?;
+        let landing = self.landed(&table, &row, field.as_deref().unwrap_or_default())?;
+        let name = self.field(cell)?;
+        landing
+            .cells
+            .iter()
+            .find(|(at, _)| *at == name)
+            .and_then(|(_, source)| *source)
+    }
+}
