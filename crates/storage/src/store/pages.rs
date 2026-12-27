@@ -248,12 +248,16 @@ fn holds(at: &RowAt<'_>, name: &str) -> bool {
 }
 
 /// docs/spec/sync/pages.yaml, Projected
-fn within(at: &RowAt<'_>, paths: &BTreeMap<&str, &RowAt<'_>>) -> bool {
-    at.path.match_indices('/').any(|(split, _)| {
-        let (above, below) = at.path.split_at(split);
-        paths.get(above).is_some_and(|parent| {
+type Placements<'r, 'a> = BTreeMap<&'r str, Vec<(usize, &'r RowAt<'a>)>>;
+
+/// docs/spec/sync/pages.yaml, Projected
+fn within(path: &str, paths: &Placements<'_, '_>) -> bool {
+    path.match_indices('/').any(|(split, _)| {
+        let (above, below) = path.split_at(split);
+        paths.get(above).is_some_and(|parents| {
             let step = below.split('/').nth(1).unwrap_or_default();
-            holds(parent, &step.replace("~1", "/").replace("~0", "~"))
+            let step = step.replace("~1", "/").replace("~0", "~");
+            parents.iter().any(|(_, parent)| holds(parent, &step))
         })
     })
 }
@@ -263,44 +267,61 @@ fn placed<'r, 'a>(
     shape: &mut Value,
     rows: &'r [RowAt<'a>],
 ) -> Result<Vec<Place<'r, 'a>>, StorageError> {
-    let paths: BTreeMap<&str, &RowAt<'_>> = rows.iter().map(|at| (&*at.path, at)).collect();
-    let mut deepest: Vec<(usize, &RowAt<'_>)> = rows.iter().enumerate().collect();
-    deepest.sort_by_key(|(_, at)| std::cmp::Reverse(at.path.matches('/').count()));
+    let mut paths: Placements<'r, 'a> = BTreeMap::new();
+    for (position, at) in rows.iter().enumerate() {
+        paths.entry(&at.path).or_default().push((position, at));
+    }
+    let mut deepest: Vec<_> = paths.iter().collect();
+    deepest.sort_by_key(|(path, _)| std::cmp::Reverse(path.matches('/').count()));
     let mut places: Vec<Option<Place<'r, 'a>>> = rows.iter().map(|_| None).collect();
-    for (position, at) in deepest {
-        let held = shape
-            .pointer_mut(&at.path)
-            .ok_or_else(|| unplaced(&at.path))?;
+    for (&path, here) in deepest {
+        let held = shape.pointer_mut(path).ok_or_else(|| unplaced(path))?;
         let mut kept;
-        let object = if within(at, &paths) {
+        let object = if within(path, &paths) {
             kept = held.clone();
             &mut kept
         } else {
             held
         };
         let Value::Object(object) = object else {
-            return Err(unplaced(&at.path));
+            return Err(unplaced(path));
         };
-        let mut row = std::mem::take(object);
-        if at.keys.is_some() {
-            let (taken, beside): (Vec<_>, Vec<_>) =
-                row.into_iter().partition(|(name, _)| holds(at, name));
-            row = taken.into_iter().collect();
-            object.extend(beside);
+        let mut taken: Vec<Object> = here.iter().map(|_| Object::default()).collect();
+        for (name, value) in std::mem::take(object) {
+            let Some(last) = here.iter().rposition(|(_, at)| holds(at, &name)) else {
+                object.insert(name, value);
+                continue;
+            };
+            for ((_, at), row) in here.iter().zip(&mut taken).take(last) {
+                if holds(at, &name) {
+                    row.insert(Arc::clone(&name), value.clone());
+                }
+            }
+            if let Some(row) = taken.get_mut(last) {
+                row.insert(name, value);
+            }
         }
-        let place = u32::try_from(position).map_err(|_| unplaced(&at.path))?;
-        object.insert(PLACE, Value::Float64(f64::from(place)));
-        let key = if at.table == REVISIONS {
-            row.get("revId").cloned()
-        } else {
-            row.remove("_id")
-        };
-        let Some(Value::String(hosted)) = key else {
-            return Err(unplaced(&at.path));
-        };
-        if let Some(slot) = places.get_mut(position) {
-            *slot = Some(Place { at, hosted, row });
+        let mut marks = Vec::with_capacity(here.len());
+        for (&(position, at), mut row) in here.iter().zip(taken) {
+            let key = if at.table == REVISIONS {
+                row.get("revId").cloned()
+            } else {
+                row.remove("_id")
+            };
+            let Some(Value::String(hosted)) = key else {
+                return Err(unplaced(path));
+            };
+            if let Some(slot) = places.get_mut(position) {
+                *slot = Some(Place { at, hosted, row });
+            }
+            let position = u32::try_from(position).map_err(|_| unplaced(path))?;
+            marks.push(Value::Float64(f64::from(position)));
         }
+        let mark = match <[Value; 1]>::try_from(marks) {
+            Ok([mark]) => mark,
+            Err(marks) => Value::Array(marks),
+        };
+        object.insert(PLACE, mark);
     }
     places
         .into_iter()

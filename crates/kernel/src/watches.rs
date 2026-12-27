@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use binding::{CallRequest, CoreAnswer, WatchChange, WatchedDoc};
-use storage::page::{Answer, Body, Landed, Paged, Request};
+use storage::page::{Answer, Body, Landed, Member, Paged, Request};
 use storage::{Changed, CommitSeq, EmbeddedStore, Released};
 use value::{QueryKey, Value};
 
@@ -273,31 +273,50 @@ fn place(at: f64) -> Option<usize> {
 }
 
 /// docs/spec/sync/pages.yaml, Projected
-fn rendered(shape: &Value, rows: &[Arc<value::Object>]) -> Value {
+fn rendered(shape: &Value, rows: &[Arc<value::Object>], docs: &[Member]) -> Value {
     match shape {
         Value::Object(fields) => {
             let mut object = value::Object::default();
-            let mut placed = None;
+            let mut marks = None;
             for (name, field) in fields {
                 if name == "$row" {
-                    placed = match field {
-                        Value::Float64(at) => place(*at).and_then(|at| rows.get(at)),
-                        _ => None,
-                    };
+                    marks = Some(field);
                 } else {
-                    object.insert(name, rendered(field, rows));
+                    object.insert(name, rendered(field, rows, docs));
                 }
             }
-            if let Some(row) = placed {
+            let marks = match marks {
+                Some(Value::Array(marks)) => marks.as_slice(),
+                Some(mark) => std::slice::from_ref(mark),
+                None => &[],
+            };
+            let literal = object.get("_id").is_some();
+            for (nth, at) in marks.iter().enumerate() {
+                let Value::Float64(at) = at else { continue };
+                let Some(at) = place(*at) else { continue };
+                let (Some(row), Some(member)) = (rows.get(at), docs.get(at)) else {
+                    continue;
+                };
+                // docs/spec/sync/pages.yaml, Projected
+                let held = member.keys.as_ref().filter(|_| marks.len() > 1 || literal);
+                let last = nth + 1 == marks.len();
                 for (name, field) in row.iter() {
-                    object.insert(name, field.clone());
+                    if held
+                        .is_none_or(|keys| keys.binary_search_by(|key| (**key).cmp(name)).is_ok())
+                        || last && marks.len() > 1 && object.get(name).is_none()
+                    {
+                        object.insert(name, field.clone());
+                    }
                 }
             }
             Value::Object(object)
         }
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|item| rendered(item, rows)).collect())
-        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| rendered(item, rows, docs))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -385,9 +404,9 @@ fn localized(value: &mut Value, urls: &BTreeMap<Box<str>, Value>) {
 /// docs/spec/queries/watches.yaml, Publish, Refused
 fn answered(copy: &Answer, urls: &BTreeMap<Box<str>, Value>) -> CoreAnswer {
     match &copy.page.body {
-        Body::Result { shape, .. } => CoreAnswer::Returned {
+        Body::Result { shape, docs, .. } => CoreAnswer::Returned {
             value: {
-                let mut value = rendered(shape, &copy.rows);
+                let mut value = rendered(shape, &copy.rows, docs);
                 cursored(&mut value);
                 if !urls.is_empty() {
                     localized(&mut value, urls);

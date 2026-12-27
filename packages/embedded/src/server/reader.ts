@@ -359,10 +359,13 @@ export class Reader implements GenericDatabaseReader<GenericDataModel> {
     }
     const fields = record(value);
     if (fields === undefined || value instanceof ArrayBuffer) return;
-    const document = typeof fields._id === "string" ? this.#rows.get(fields._id) : undefined;
-    const id = document === undefined ? fields.revId : fields._id;
-    const noted = document ?? (typeof id === "string" ? this.#revisions.get(id) : undefined);
-    if (typeof id === "string" && noted !== undefined) {
+    /** {@link Projected}: the row's splice last, so a key both hold reads as the row's. */
+    for (const [id, handed] of [
+      [fields.revId, this.#revisions],
+      [fields._id, this.#rows],
+    ] as const) {
+      const noted = typeof id === "string" ? handed.get(id) : undefined;
+      if (typeof id !== "string" || noted === undefined) continue;
       const collaborative = this.#collaborative(noted.table);
       const kept = noted.keys.filter(
         (key) =>

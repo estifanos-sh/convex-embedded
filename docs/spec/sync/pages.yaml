@@ -199,7 +199,8 @@ Lean:
 Projected:
   rule: >-
     A result object holding the `_id` of a row the run returned (Unreturned), or a revision's
-    `revId`, is spliced in as that row, a revision as a row of the device's revisions table: whole
+    `revId`, is spliced in as that row, one holding both as each, a revision as a row of the
+    device's revisions table: whole
     where it holds each of the row's fields at the row's value, else as its projection onto the keys
     it holds at the row's value, which the device reads from the row it holds. Its other keys (a
     join's `author`, a value the handler changed) stay in the part at the object's place, each
