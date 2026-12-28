@@ -4,7 +4,8 @@
 //! did not. A file a local function stores or is posted is the device's alone, through an emptying
 //! of the store. A replicated mutation's delete of a local table's row is refused
 //! (docs/spec/runtime/dispatch.yaml, Reached), and a component's delete past the bytes its call may
-//! read is refused (docs/spec/runtime/dispatch.yaml, Metered). One `gate` line a case.
+//! read is refused (docs/spec/runtime/dispatch.yaml, Metered). A stale query reads none of its
+//! mutation's staged files and jobs (docs/spec/runtime/meta.yaml, Stale). One `gate` line a case.
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use std::cell::RefCell;
@@ -36,6 +37,7 @@ const NOTE: Function = (CallKind::Mutation, "notes:create");
 const SAVE: Function = (CallKind::Mutation, "history:save");
 const REMOVE: Function = (CallKind::Mutation, "history:remove");
 const REVISIONS: Function = (CallKind::Query, "history:list");
+const RESTAGE: Function = (CallKind::Mutation, "attachments:restaged");
 
 /// What a gate line found: whether it held, and what it saw.
 type Found = (bool, String);
@@ -100,14 +102,14 @@ fn url(driven: &mut Driven, id: &Value) -> Result<Value, String> {
     call(driven, URL, [("id", id.clone())])
 }
 
-/// What a watch of the query `of` over the file `id`, made as `watch`, first shows.
+/// What a watch of the query `of` over `args`, made as `watch`, first shows.
 fn watched(
     driven: &mut Driven,
     (provider, watch): (u32, u32),
     of: Function,
-    id: &Value,
+    args: impl IntoIterator<Item = (&'static str, Value)>,
 ) -> Result<Value, String> {
-    let args = Value::Object(Object::from([("id", id.clone())]));
+    let args = Value::Object(args.into_iter().collect::<Object>());
     driven.drive(vec![CoreInput::Watch {
         watch,
         provider,
@@ -181,7 +183,7 @@ fn dropped(
             Ends::Returns | Ends::Throws => local(driven, STORE)?,
             Ends::Shared => shared(driven)?,
         };
-        let before = watched(driven, (provider, watch), SEEN, &id)?;
+        let before = watched(driven, (provider, watch), SEEN, [("id", id.clone())])?;
         let deleted = call(
             driven,
             function,
@@ -238,7 +240,7 @@ fn unshared(driven: &mut Driven, on: (u32, u32), id: &Value) -> Result<Found, St
             ("file", id.clone()),
         ],
     );
-    let linked = watched(driven, on, LINK, id);
+    let linked = watched(driven, on, LINK, [("id", id.clone())]);
     let queued = queued(driven)? - before;
     let refused = |answer: &Result<Value, String>| {
         answer.as_ref().is_err_and(|message| {
@@ -438,13 +440,57 @@ fn narrowed(driven: &mut Driven, on: (u32, u32)) -> Result<Found, String> {
             ("bytesRead", Value::Float64(1.0)),
         ],
     );
-    let listed = watched(driven, on, REVISIONS, &id)?;
+    let listed = watched(driven, on, REVISIONS, [("id", id)])?;
     let refused = removed.as_ref().is_err_and(|message| {
         message.contains("Too many bytes read in a single function execution (limit: 1 bytes)")
     });
     Ok((
         refused && listed.as_array().is_some_and(|listed| listed.len() == 1),
         format!("remove {removed:?}, revisions {listed:?}"),
+    ))
+}
+
+/// A mutation cancels a job and deletes a file, schedules and stores others, and asks a stale and a
+/// fresh query what there is.
+fn restaged(driven: &mut Driven) -> Result<Found, String> {
+    let old = call(driven, RESTAGE, [])?;
+    let part = |of: &Value, name: &str| of.get(name).cloned().ok_or_else(|| format!("no {name}"));
+    let answer = call(
+        driven,
+        RESTAGE,
+        [("job", part(&old, "job")?), ("file", part(&old, "file")?)],
+    )?;
+    let lines = |lines: [&str; 6], walked: usize| {
+        let lines = lines.into_iter().take(walked);
+        Value::Array(lines.map(|line| Value::String(line.into())).collect())
+    };
+    let stale = lines(
+        [
+            "walked old job pending",
+            "walked old file",
+            "job pending",
+            "job none",
+            "file 6 6 url",
+            "file none none none",
+        ],
+        6,
+    );
+    let fresh = Value::Array(
+        [
+            "walked old job canceled",
+            "walked new job pending",
+            "walked new file",
+            "job canceled",
+            "job pending",
+            "file none none none",
+            "file 6 6 url",
+        ]
+        .map(|line| Value::String(line.into()))
+        .to_vec(),
+    );
+    Ok((
+        part(&answer, "stale")? == stale && part(&answer, "fresh")? == fresh,
+        format!("{answer:?}"),
     ))
 }
 
@@ -511,6 +557,11 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         // A store of its own, whose uploads are the case's alone.
         let (mut driven, provider) = opened(pack, &Path::new(dir).join("alone"))?;
         found.extend(device_alone(&mut driven, provider)?);
+        let (mut driven, _) = opened(pack, &Path::new(dir).join("views"))?;
+        found.push((
+            "stale: a stale query reads none of its mutation's staged jobs, files or deletes",
+            restaged(&mut driven).unwrap_or_else(|error| (false, error)),
+        ));
         Ok::<_, String>(found)
     };
     let cases = match cases() {

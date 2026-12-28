@@ -162,6 +162,56 @@ export const storeWalked = replicated.mutation({
   },
 });
 
+/**
+ * The `_scheduled_functions` and `_storage` walks, then each of `jobs` and `files`, the old one and
+ * the new, as this query reads them.
+ */
+export const seen = replicated.query({
+  args: { jobs: v.array(v.id("_scheduled_functions")), files: v.array(v.id("_storage")) },
+  handler: async (ctx, { jobs, files }) => {
+    const age = (ids: readonly string[], id: string) => ["old", "new"][ids.indexOf(id)];
+    const read: string[] = [];
+    for (const { _id, state } of await ctx.db.system.query("_scheduled_functions").collect())
+      read.push(`walked ${age(jobs, _id)} job ${state.kind}`);
+    for (const { _id } of await ctx.db.system.query("_storage").collect())
+      read.push(`walked ${age(files, _id)} file`);
+    for (const id of jobs) read.push(`job ${(await ctx.db.system.get(id))?.state.kind ?? "none"}`);
+    for (const id of files) {
+      const got = (await ctx.db.system.get(id))?.size ?? "none";
+      const metadata = (await ctx.storage.getMetadata(id))?.size ?? "none";
+      const url = (await ctx.storage.getUrl(id)) === null ? "none" : "url";
+      read.push(`file ${got} ${metadata} ${url}`);
+    }
+    return read;
+  },
+});
+
+const seenRef = makeFunctionReference<
+  "query",
+  { jobs: GenericId<"_scheduled_functions">[]; files: GenericId<"_storage">[] },
+  string[]
+>("attachments:seen");
+
+/**
+ * Schedules a job and stores a file. Handed an earlier run's `job` and `file`, it also cancels the
+ * one and deletes the other, and answers what a stale and a fresh query read after.
+ */
+export const restaged = replicated.mutation({
+  args: { job: v.optional(v.id("_scheduled_functions")), file: v.optional(v.id("_storage")) },
+  handler: async (ctx, old) => {
+    const job = await ctx.scheduler.runAfter(3_600_000, ping, { run: "stale" });
+    const file = await ctx.storage.store(new Blob(["staged"]));
+    if (old.job === undefined || old.file === undefined) return { job, file };
+    await ctx.scheduler.cancel(old.job);
+    await ctx.storage.delete(old.file);
+    const asked = { jobs: [old.job, job], files: [old.file, file] };
+    return {
+      stale: await ctx.runQuery(seenRef, asked, { useStaleSnapshot: true }),
+      fresh: await ctx.runQuery(seenRef, asked),
+    };
+  },
+});
+
 /** Stores `bytes` and throws: the mutation stores nothing. */
 export const storeThenThrow = replicated.mutation({
   args: { run: v.string(), n: v.number(), bytes: v.bytes() },

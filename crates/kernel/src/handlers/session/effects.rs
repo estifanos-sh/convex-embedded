@@ -168,13 +168,14 @@ impl Session<'_, '_> {
         }
     }
 
-    fn stored(&self, storage_id: &str) -> Option<&(FileMetadata, Vec<u8>)> {
-        self.state.log.files.get(storage_id)
+    pub(crate) fn stored(&self, storage_id: &str) -> Option<&(FileMetadata, Vec<u8>)> {
+        self.log()?.files.get(storage_id)
     }
 
     /// docs/spec/files/storage.yaml, Delete
     pub(crate) fn deleted(&self, storage_id: &str) -> bool {
-        self.state.log.deletes.contains(storage_id)
+        self.log()
+            .is_some_and(|log| log.deletes.contains(storage_id))
     }
 
     fn unstore(&mut self, storage_id: &str) {

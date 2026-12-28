@@ -70,7 +70,8 @@ impl SystemTable for Files {
     }
 
     fn staged(&self, session: &Session<'_, '_>) -> Vec<Object> {
-        (session.state.log.files.iter())
+        (session.log().into_iter())
+            .flat_map(|log| log.files.iter())
             .filter(|(file, _)| !session.deleted(&file.storage_id))
             .filter_map(|(file, _)| file_row(file))
             .collect()
@@ -97,7 +98,7 @@ impl SystemTable for Files {
         if session.deleted(local) {
             return Ok(None);
         }
-        if let Some((file, _)) = session.state.log.files.get(local) {
+        if let Some((file, _)) = session.stored(local) {
             return Ok(file_row(file));
         }
         let file = session.env.store.files().read(local).map_err(authored)?;
@@ -123,7 +124,8 @@ impl SystemTable for Jobs {
     }
 
     fn staged(&self, session: &Session<'_, '_>) -> Vec<Object> {
-        (session.state.log.schedules.iter())
+        (session.log().into_iter())
+            .flat_map(|log| log.schedules.iter())
             .map(|job| session.job_row(job))
             .collect()
     }
@@ -141,16 +143,18 @@ impl SystemTable for Jobs {
     }
 
     fn row(&self, session: &Session<'_, '_>, local: &str) -> Result<Option<Object>, Fault> {
-        Ok(match session.state.log.schedules.get(local) {
-            Some(job) => Some(session.job_row(job)),
-            None => (session
-                .env
-                .store
-                .schedules()
-                .read(local)
-                .map_err(authored)?)
-            .map(|job| session.job_row(&job)),
-        })
+        Ok(
+            match session.log().and_then(|log| log.schedules.get(local)) {
+                Some(job) => Some(session.job_row(job)),
+                None => (session
+                    .env
+                    .store
+                    .schedules()
+                    .read(local)
+                    .map_err(authored)?)
+                .map(|job| session.job_row(&job)),
+            },
+        )
     }
 
     fn found(&self, session: &mut Session<'_, '_>, local: &str) -> Result<(), Fault> {
@@ -452,7 +456,7 @@ impl Session<'_, '_> {
 
     /// docs/spec/runtime/dispatch.yaml, Systems
     fn job_row(&self, job: &ScheduledJob) -> Object {
-        let canceled = self.state.log.cancels.get(&job.job_id);
+        let canceled = self.log().and_then(|log| log.cancels.get(&job.job_id));
         let (state, updated) = match canceled {
             Some(cancel) if job.state == ScheduledState::Pending => ("canceled", cancel.now_ms),
             _ => (state_name(job.state), job.updated_time),

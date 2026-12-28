@@ -380,12 +380,11 @@ impl Session<'_, '_> {
 
     /// docs/spec/runtime/dispatch.yaml, Located
     fn minted_here(&self, table: &str, id: &str) -> bool {
-        self.writing()
-            && match table {
-                "_storage" => self.state.log.files.contains(id),
-                "_scheduled_functions" => self.state.log.schedules.contains(id),
-                _ => self.env.store.writes().run().minted(table, id),
-            }
+        self.log().is_some_and(|log| match table {
+            "_storage" => log.files.contains(id),
+            "_scheduled_functions" => log.schedules.contains(id),
+            _ => self.env.store.writes().run().minted(table, id),
+        })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Handed; docs/spec/fields/disclosure.yaml, Absent

@@ -17,7 +17,7 @@ use crate::files::Urls;
 use super::Done;
 use super::ids::Ids;
 use super::registry::{EMBEDDED_PREFIX, Registry, Scope, canonical};
-use super::state::{Access, Call, Decision, Mode, Mutation, State};
+use super::state::{Access, Call, Decision, Log, Mode, Mutation, State};
 use super::tracker::Tracker;
 
 pub(crate) use self::effects::{
@@ -226,6 +226,11 @@ impl<'a, 'e> Session<'a, 'e> {
         let frames = &self.state.frames;
         let frame = frames.get(self.frame).or_else(|| frames.last());
         frame.is_some_and(|frame| frame.access == Access::Writer)
+    }
+
+    /// docs/spec/runtime/meta.yaml, Stale
+    pub(super) fn log(&self) -> Option<&Log> {
+        self.writing().then_some(&self.state.log)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Tracked
