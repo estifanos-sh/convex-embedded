@@ -5,19 +5,20 @@ The rules: docs/spec/fields/conflicts.yaml, Keyed, Framed, Marks, Tombstone;
 docs/spec/fields/held.yaml, Jumped, Reranked; docs/spec/fields/log.yaml, Viewed.
 
 A view is the head with the pending records folded on in rank order, so a list of ops here is in
-rank order. A *cell* is what an op reaches: a keyed name, a text's character, an item, a mark key
-on a character. For each kind `fold_at` says the whole fold, read at a cell, is the fold of the ops
-filed there over the head's entry, and `moved_only` says a change of the head or of the pending ops
-moves only the cells whose entry or ops changed. At a keyed name a case Jumped or Reranked lists
-is then a value of the one function `stand`; theorems below show the cases that fold less.
+rank order. A *cell* is the least part of a container whose fold reads nothing outside it: in a
+keyed container a top-level name with every name under it (`Under`), in a text a character with its
+marks (`Chars`), in a list or a tree an item with its keys (`Items`). For each `fold_at` says the
+whole fold, read at a cell, is the fold of the ops filed there over the head's entries of the cell,
+and `moved_only` says a change of the head or of the pending ops moves only the cells whose entries
+or ops changed. At a name with none under it a case Jumped or Reranked lists is a value of the one
+function `stand`; theorems below show the cases that fold less.
 
-Two things `crates/sequence` holds are not such cells, each decided below: a map's head,
-which reads the names under it (`MapHead`), and a mark in a text chunk, which reads its
-character's inserts and deletes (`Marks.Chunk`).
+A name under a map is no cell, for the map's head reads the names under it, and neither is a mark,
+which a strike of its character takes: `Under` and `Chunk` decide the cases.
 
 Tree placements are not cell-local either; their join is `lean/Embedded/Joined.lean`. Not modelled
-here: text positions, moves, an item's nested containers, an op marked ahead, two principals'
-floors, sums past 2^53.
+here: text positions, moves, lent ranks, an item's nested texts and lists, an op marked ahead, the
+re-key, sums past 2^53, and two principals' floors outside `Under`.
 -/
 
 namespace Embedded.Cells
@@ -333,47 +334,6 @@ theorem lay_work (head : Field) (ops write : List (Name × Edit)) :
   rw [counted_eq]
   simp [view, List.foldl_append]
 
-/-! ## A strip: an unset reaches every name under it
-
-A name is a path. The head's entry at a name carries the floor the name holds, an unset at a name
-above it included (docs/spec/fields/conflicts.yaml, Framed). A map's own head is `MapHead`,
-below. -/
-
-namespace Strip
-
-abbrev Path := List Nat
-
-def resets : Edit → Bool
-  | .unset => true
-  | .framed _ none => true
-  | _ => false
-
-/-- The edit an op at path `op.1` is at name `n`. -/
-def seen (n : Path) (op : Path × Edit) : Option Edit :=
-  if op.1 = n ∨ (resets op.2 = true ∧ op.1 <+: n) then some op.2 else none
-
-def view (head : Path → Slot) (ops : List (Path × Edit)) : Path → Slot :=
-  whole seen apply head ops
-
-theorem fold_at (head : Path → Slot) (ops : List (Path × Edit)) (n : Path) :
-    view head ops n = stand (head n) (filed seen n ops) :=
-  whole_at seen apply head ops n
-
-theorem moved_only (head head' : Path → Slot) (ops ops' : List (Path × Edit)) (n : Path)
-    (same : head n = head' n) (kept : filed seen n ops = filed seen n ops') :
-    view head ops n = view head' ops' n :=
-  whole_moved seen apply head head' ops ops' n same kept
-
-def empty : Path → Slot := fun _ => ⟨none, none⟩
-
-/-- An unset of `[0]` empties `[0, 1]`; a put at `[0]` does not reach it. -/
-example : view empty [([0, 1], .put 5), ([0], .unset)] [0, 1] = ⟨none, none⟩ := by decide
-example : view empty [([0, 1], .put 5), ([0], .put 7)] [0, 1] = ⟨some 5, none⟩ := by decide
-example : view empty [([0], .framed 2 none), ([0, 1], .framed 1 (some 5))] [0, 1] =
-    ⟨none, some 2⟩ := by decide
-
-end Strip
-
 /-! ## A text's characters
 
 A cell is a character id (docs/spec/fields/conflicts.yaml, Tombstone). Where a character stands in
@@ -459,58 +419,13 @@ example : view empty [.delete 0, .insert 0] 0 = .shown := by decide
 
 end Text
 
-/-! ## Marks
+/-! ## A text chunk's law at one character
 
-A cell is a mark key on a character (docs/spec/fields/conflicts.yaml, Marks). A mark names the
-characters its author saw, never a range, and is a put at each of their cells. -/
-
-namespace Marks
-
-inductive Op
-  | mark (key : Nat) (on : List Nat) (value : Option Int)
-  | insert (c : Nat)
-  deriving DecidableEq, Repr
-
-def seen (x : Nat × Nat) : Op → Option (Option Int)
-  | .mark k on v => if k = x.1 ∧ x.2 ∈ on then some v else none
-  | .insert _ => none
-
-def apply (_ v : Option Int) : Option Int := v
-
-def stand (head : Option Int) (ops : List (Option Int)) : Option Int := ops.foldl apply head
-
-def view (head : Nat × Nat → Option Int) (ops : List Op) : Nat × Nat → Option Int :=
-  whole seen apply head ops
-
-theorem fold_at (head : Nat × Nat → Option Int) (ops : List Op) (x : Nat × Nat) :
-    view head ops x = stand (head x) (filed seen x ops) :=
-  whole_at seen apply head ops x
-
-theorem moved_only (head head' : Nat × Nat → Option Int) (ops ops' : List Op) (x : Nat × Nat)
-    (same : head x = head' x) (kept : filed seen x ops = filed seen x ops') :
-    view head ops x = view head' ops' x :=
-  whole_moved seen apply head head' ops ops' x same kept
-
-/-- The last mark in list order at a cell decides it, whatever stands below. -/
-theorem last_decides (head : Nat × Nat → Option Int) (pre post : List Op) (k c : Nat)
-    (on : List Nat) (v : Option Int) (covers : c ∈ on) (last : filed seen (k, c) post = []) :
-    view head (pre ++ .mark k on v :: post) (k, c) = v := by
-  rw [fold_at]
-  simp only [filed] at last
-  simp [filed, stand, seen, covers, apply, last, List.filterMap_append]
-
-/-- A character inserted by a later op between those an earlier mark names holds no mark. -/
-example : view (fun _ => none) [.insert 0, .insert 2, .mark 7 [0, 2] (some 1), .insert 1] (7, 1) =
-      none ∧
-    view (fun _ => none) [.insert 0, .insert 2, .mark 7 [0, 2] (some 1), .insert 1] (7, 0) =
-      some 1 := by decide
-
-/-! ### The mark as a text chunk holds it
-
-`crates/sequence/src/chunk/codec.rs` holds a mark on the characters the chunk holds: `strike` closes
-the struck character's marks and `paint` passes a character the chunk does not hold. So what the
-chunk holds at a mark cell is no fold of the marks filed there: the character's inserts and deletes
-move it too. One character under one key follows. -/
+`crates/sequence/src/chunk/codec.rs` holds a mark on the characters the chunk shows: `strike`
+removes the struck character and closes its marks, and `paint` passes a character the chunk does
+not hold (docs/spec/fields/conflicts.yaml, Marks). One character under one key follows. The chunk
+keeps nothing of a struck character, so `struck` renders and folds as `absent` does: an insert is
+folded only over a head that never held its characters (docs/spec/fields/log.yaml, Covered). -/
 
 namespace Chunk
 
@@ -524,59 +439,18 @@ inductive Op
 
 def chunk : Held → Op → Held
   | (.absent, _), .insert => (.shown, none)
+  | (.struck, _), .insert => (.shown, none)
   | (.shown, _), .delete => (.struck, none)
   | (.shown, _), .mark v => (.shown, v)
   | s, _ => s
-
-/-- The character and its mark as two cells, neither reading the other. -/
-def cells : Held → Op → Held
-  | (p, m), .insert => (Text.apply p (.insert 0), m)
-  | (p, m), .delete => (Text.apply p (.delete 0), m)
-  | (p, _), .mark v => (p, v)
 
 def render : Held → Option (Option Int)
   | (.shown, m) => some m
   | _ => none
 
-private theorem render_apart (ops : List Op) (s t : Held)
-    (order : ops.Pairwise fun a b => ¬ ((∃ v, a = .mark v) ∧ b = .insert))
-    (same : s.1 = t.1) (marked : s.1 = .shown → s.2 = t.2)
-    (bare : s.1 = .absent → t.2 = none ∨ .insert ∉ ops) :
-    render (ops.foldl chunk s) = render (ops.foldl cells t) := by
-  induction ops generalizing s t with
-  | nil =>
-    obtain ⟨p, m⟩ := s
-    obtain ⟨q, n⟩ := t
-    simp only at same marked
-    subst same
-    cases p <;> simp_all [render]
-  | cons op rest ih =>
-    rw [List.pairwise_cons] at order
-    obtain ⟨p, m⟩ := s
-    obtain ⟨q, n⟩ := t
-    simp only at same marked bare
-    subst same
-    have later : ∀ v, op = .mark v → .insert ∉ rest :=
-      fun v e h => order.1 _ h ⟨⟨v, e⟩, rfl⟩
-    apply ih _ _ order.2
-    all_goals cases op <;> cases p <;> simp_all [chunk, cells, Text.apply]
-
-/-- Folded whole, the chunk shows what two independent cells show, where no mark comes before the
-character's insert. -/
-theorem render_cells (s : Held) (ops : List Op)
-    (order : ops.Pairwise fun a b => ¬ ((∃ v, a = .mark v) ∧ b = .insert))
-    (bare : s.1 = .absent → s.2 = none) :
-    render (ops.foldl chunk s) = render (ops.foldl cells s) :=
-  render_apart ops s s order rfl (fun _ => rfl) (fun h => .inl (bare h))
-
-/-- A mark ranked before the insert: the chunk paints nothing, the cell holds it. -/
-example : render ([.mark (some 1), .insert].foldl chunk (.absent, none)) = some none ∧
-    render ([.mark (some 1), .insert].foldl cells (.absent, none)) = some (some 1) := by decide
-
-/-- **A departed delete.** The pending ops are a mark, then a delete, and the delete leaves. The
-whole fold shows the mark. The mark cell's ops did not change, so a view that stands only the
-character's cell keeps what the chunk held at the mark cell, which the strike had closed, and shows
-the character unmarked. -/
+/-- **A mark is no cell of its own.** The pending ops are a mark, then a delete, and the delete
+leaves. The whole fold shows the mark. The ops that are marks did not change, so a view that keeps
+what the chunk held of the mark, which the strike had closed, shows the character unmarked. -/
 theorem strike_loses_mark :
     let before := [.mark (some 1), .delete].foldl chunk (.shown, none)
     let after := [.mark (some 1)].foldl chunk (.shown, none)
@@ -585,205 +459,697 @@ theorem strike_loses_mark :
 
 end Chunk
 
-end Marks
+
+
+/-! ## A keyed cell: a top-level name with every name under it
+
+`crates/sequence/src/chunk/keyed.rs` (`plan`, `floored`, `Slots::put`, `take`, `strip`, `reach`,
+`marked`), `chunk/fold/keyed.rs` (`Judged::of`, `apply`, `summed`) and `chunk/rank.rs`. A name is
+the keys to it, a set's member last, so a set's add is a put at its member's name and its remove a
+take there. An op reads and writes its own name, the heads above it and the names under it, all of
+which share its first key: that key, with every name under it, is the cell, and its state is those
+entries. `U` lists the names the field holds, which a strip walks. A head is `Null` in the Rust
+and 0 here, and no sum is checked: a count at a name holding no integer, or past 64 bits, is an
+error there. -/
+
+namespace Under
+
+abbrev Path := List Nat
+
+/-- A principal and its place in the room's order, `(room, op)` as one number. -/
+structure Rank where
+  principal : Nat
+  number : Nat
+  deriving DecidableEq, Repr
+
+/-- A bare numeral ranks under principal 0. -/
+instance (n : Nat) : OfNat Rank n := ⟨⟨0, n⟩⟩
+
+/-- An entry as `Slot` holds it. A head is `some 0`. No entry is `blank`. -/
+structure Entry where
+  value : Option Int
+  floor : Option Rank
+  strip : Bool
+  deriving DecidableEq, Repr
+
+def blank : Entry := ⟨none, none, false⟩
+
+abbrev State := Path → Entry
+
+inductive Op
+  | put (p : Path) (r : Option Rank) (v : Int)
+  | take (p : Path) (r : Option Rank)
+  | strip (p : Path) (r : Option Rank)
+  | reach (p : Path) (r : Option Rank)
+  | count (p : Path) (d : Int)
+  /-- A framed count stating the floor its author saw. -/
+  | over (p : Path) (r : Rank) (d : Int) (stated : Option Rank)
+  deriving DecidableEq, Repr
+
+def Op.path : Op → Path
+  | .put p _ _ | .take p _ | .strip p _ | .reach p _ | .count p _ | .over p _ _ _ => p
+
+/-- `Rank::admits`: another principal's floor refuses nothing. -/
+def admits (r : Rank) : Option Rank → Bool
+  | none => true
+  | some f => f.principal != r.principal || decide (f.number < r.number)
+
+/-- `Rank::moves`. -/
+def moves (r : Rank) : Option Rank → Bool
+  | none => true
+  | some f => f.principal == r.principal
+
+/-- `Rank::standing`, its `None` 0 and below every number: a floor of another principal, or none,
+stands at nothing. -/
+def height (r : Rank) : Option Rank → Nat
+  | none => 0
+  | some f => if f.principal = r.principal then f.number + 1 else 0
+
+/-- `Rank::covers`. -/
+def covers (r : Rank) (f : Option Rank) : Bool := decide (height r f ≤ height r (some r))
+
+/-- `Judged::of`: an unset above that outranks the op refuses it, and so does the floor of its own
+name; `whole` counts the op's own name among its heads and `named` is false for a reach. -/
+def admitted (s : State) (p : Path) (whole named : Bool) : Option Rank → Bool
+  | none => true
+  | some r =>
+    (List.range (p.length + 1)).all (fun k =>
+      k == 0 || (k == p.length && !whole) || !(s (p.take k)).strip ||
+        admits r (s (p.take k)).floor) &&
+      (!named || admits r (s p).floor)
+
+/-- `Judged::of`, `Act::Over`: the highest floor standing at an unset above or at the name, with
+which the stated floor is compared. No floor above refuses the op. -/
+def highest (s : State) (p : Path) (r : Rank) : Nat :=
+  max
+    ((List.range p.length).foldl (init := 0) fun a k =>
+      if k != 0 && (s (p.take k)).strip then max a (height r (s (p.take k)).floor) else a)
+    (height r (s p).floor)
+
+def reachE (e : Entry) : Entry := { e with value := some (e.value.getD 0) }
+
+/-- `apply`'s heads: every map above the name, and the name itself when `whole`. -/
+def reached (s : State) (p : Path) (whole : Bool) (n : Path) : Entry :=
+  if n != [] && n.isPrefixOf p && (n != p || whole) then reachE (s n) else s n
+
+/-- `floored`, with the strip flag a write brings false. -/
+def floored (e : Entry) : Option Rank → Option Rank × Bool
+  | some r => if moves r e.floor then (some r, false) else (e.floor, e.strip)
+  | none => (e.floor, e.strip)
+
+def written (e : Entry) (r : Option Rank) (v : Option Int) : Entry :=
+  ⟨v, (floored e r).1, (floored e r).2⟩
+
+/-- `Slots::strip`, `outranks`. -/
+def outranks (r : Rank) (e : Entry) : Bool := !admits r e.floor
+
+/-- `Slots::strip`, `stood`: an entry under the prefix the unset does not outrank. -/
+def stood (U : List Path) (s : State) (p : Path) (r : Rank) : Bool :=
+  U.any fun y => p.isPrefixOf y && y != p && outranks r (s y)
+
+/-- `Slots::strip`, `outranked`: the entry itself, or an unset between it and the prefix. -/
+def stands (s : State) (p : Path) (r : Rank) (n : Path) : Bool :=
+  (List.range (n.length + 1)).any fun k =>
+    p.isPrefixOf (n.take k) && n.take k != p && outranks r (s (n.take k)) &&
+      (k == n.length || (s (n.take k)).strip)
+
+/-- `Slots::strip` on an entry it does not leave as it is: a floor the unset does not move stays,
+its value cleared, which is every floor for an unframed unset; any other entry goes. -/
+def swept (r : Option Rank) (e : Entry) : Entry :=
+  match e.floor with
+  | none => blank
+  | some f => if r.all (fun r => !moves r (some f)) then { e with value := none } else blank
+
+/-- `Slots::marked` on the unset's own entry, after the walk. -/
+def marked (r : Rank) (e : Entry) (head : Option Int) : Entry :=
+  if moves r e.floor then ⟨head, some r, true⟩ else ⟨head, e.floor, e.strip⟩
+
+def step (U : List Path) (s : State) : Op → State
+  | .put p r v => fun n =>
+    if admitted s p false true r then
+      if n = p then written (s p) r (some v) else reached s p false n
+    else s n
+  | .take p r => fun n =>
+    if admitted s p false true r then
+      if n = p then if (floored (s p) r).1.isNone then blank else written (s p) r none
+      else reached s p false n
+    else s n
+  | .strip p r => fun n =>
+    if p != [] && admitted s p false true r then
+      if p.isPrefixOf n then
+        match r with
+        | none => swept none (s n)
+        | some r =>
+          if n = p then
+            marked r (swept (some r) (s p)) (if stood U s p r then (s p).value else none)
+          else if stands s p r n then s n else swept (some r) (s n)
+      else reached s p false n
+    else s n
+  | .reach p r => fun n => if admitted s p true false r then reached s p true n else s n
+  | .count p d => fun n =>
+    if n = p then written (s p) none (some ((s p).value.getD 0 + d)) else reached s p false n
+  | .over p r d f => fun n =>
+    if covers r f && decide (highest s p r ≤ height r f) then
+      if n = p then
+        if decide (highest s p r < height r f) && moves r (s p).floor then
+          written (s p) f (some d)
+        else written (s p) none (some ((s p).value.getD 0 + d))
+      else reached s p false n
+    else s n
+
+/-- The whole fold: every pending op of the container in rank order over the head. -/
+def view (U : List Path) (head : State) (ops : List Op) : State := ops.foldl (step U) head
+
+/-- The ops filed at a cell: those whose path opens with its key. -/
+def filed (c : Option Nat) (ops : List Op) : List Op := ops.filter fun op => op.path.head? == c
+
+/-- The head's entries of a cell, and nothing else. -/
+def under (c : Option Nat) (head : State) : State := fun n => if n.head? = c then head n else blank
+
+/-- Two states alike at a cell. -/
+def Agree (c : Option Nat) (s t : State) : Prop := ∀ n, n.head? = c → s n = t n
+
+private theorem take_head (p : Path) (k : Nat) (h : (k == 0) = false) :
+    (p.take k).head? = p.head? := by
+  cases k with
+  | zero => simp at h
+  | succ k => cases p <;> rfl
+
+private theorem prefix_head (a b : Path) (pre : a.isPrefixOf b = true) (ne : (a != []) = true) :
+    a.head? = b.head? := by
+  cases a with
+  | nil => simp at ne
+  | cons x a =>
+    cases b with
+    | nil => simp [List.isPrefixOf] at pre
+    | cons y b =>
+      simp only [List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at pre
+      simp [pre.1]
+
+private theorem all_ext {α : Type} (l : List α) (f g : α → Bool) (h : ∀ x ∈ l, f x = g x) :
+    l.all f = l.all g := by
+  induction l with
+  | nil => rfl
+  | cons x l ih =>
+    simp only [List.all_cons]
+    rw [h x (by simp), ih fun y hy => h y (by simp [hy])]
+
+private theorem any_ext {α : Type} (l : List α) (f g : α → Bool) (h : ∀ x ∈ l, f x = g x) :
+    l.any f = l.any g := by
+  induction l with
+  | nil => rfl
+  | cons x l ih =>
+    simp only [List.any_cons]
+    rw [h x (by simp), ih fun y hy => h y (by simp [hy])]
+
+section Local
+
+variable {c : Option Nat} {s t : State}
+
+private theorem admitted_agree (a : Agree c s t) (p : Path) (hp : p.head? = c) (whole named : Bool)
+    (r : Option Rank) : admitted s p whole named r = admitted t p whole named r := by
+  cases r with
+  | none => rfl
+  | some r =>
+    simp only [admitted]
+    rw [a p hp]
+    congr 1
+    apply all_ext
+    intro k _
+    cases h : k == 0 with
+    | true => simp
+    | false => rw [a (p.take k) ((take_head p k h).trans hp)]
+
+private theorem foldl_ext {α β : Type} (l : List α) (f g : β → α → β) (b : β)
+    (h : ∀ b, ∀ x ∈ l, f b x = g b x) : l.foldl f b = l.foldl g b := by
+  induction l generalizing b with
+  | nil => rfl
+  | cons x l ih =>
+    simp only [List.foldl_cons]
+    rw [h b x (by simp)]
+    exact ih _ fun b y hy => h b y (by simp [hy])
+
+private theorem highest_agree (a : Agree c s t) (p : Path) (hp : p.head? = c) (r : Rank) :
+    highest s p r = highest t p r := by
+  simp only [highest]
+  rw [a p hp]
+  congr 1
+  apply foldl_ext
+  intro x k _
+  cases h : k == 0 with
+  | true => simp [bne, h]
+  | false => rw [a (p.take k) ((take_head p k h).trans hp)]
+
+private theorem reached_agree (a : Agree c s t) (p : Path) (whole : Bool) (n : Path)
+    (hn : n.head? = c) : reached s p whole n = reached t p whole n := by
+  simp only [reached, a n hn]
+
+private theorem stood_agree (U : List Path) (a : Agree c s t) (p : Path) (hp : p.head? = c)
+    (ne : (p != []) = true) (r : Rank) : stood U s p r = stood U t p r := by
+  apply any_ext
+  intro y _
+  cases pre : p.isPrefixOf y with
+  | false => simp
+  | true => rw [a y ((prefix_head p y pre ne).symm.trans hp)]
+
+private theorem stands_agree (a : Agree c s t) (p : Path) (hp : p.head? = c)
+    (ne : (p != []) = true) (r : Rank) (n : Path) : stands s p r n = stands t p r n := by
+  apply any_ext
+  intro k _
+  cases pre : p.isPrefixOf (n.take k) with
+  | false => simp
+  | true => rw [a (n.take k) ((prefix_head p _ pre ne).symm.trans hp)]
+
+/-- An op of the cell reads the cell alone. -/
+theorem step_local (U : List Path) (a : Agree c s t) (op : Op) (hop : op.path.head? = c) :
+    Agree c (step U s op) (step U t op) := by
+  intro n hn
+  cases op with
+  | put p r v =>
+    simp only [step, admitted_agree a p hop, reached_agree a p false n hn, a p hop, a n hn]
+  | take p r =>
+    simp only [step, admitted_agree a p hop, reached_agree a p false n hn, a p hop, a n hn]
+  | strip p r =>
+    simp only [step, admitted_agree a p hop, reached_agree a p false n hn, a p hop, a n hn]
+    cases ne : p != [] with
+    | false => simp
+    | true =>
+      cases r with
+      | none => rfl
+      | some r => simp only [stood_agree U a p hop ne r, stands_agree a p hop ne r n]
+  | reach p r => simp only [step, admitted_agree a p hop, reached_agree a p true n hn, a n hn]
+  | count p d => simp only [step, reached_agree a p false n hn, a p hop]
+  | over p r d f =>
+    simp only [step, highest_agree a p hop, reached_agree a p false n hn, a p hop, a n hn]
+
+end Local
+
+private theorem reached_apart (s : State) (p : Path) (whole : Bool) (n : Path)
+    (h : n.head? ≠ p.head?) : reached s p whole n = s n := by
+  simp only [reached]
+  cases ne : n != [] with
+  | false => simp
+  | true =>
+    cases pre : n.isPrefixOf p with
+    | false => simp
+    | true => exact absurd (prefix_head n p pre ne) h
+
+/-- An op of another cell writes nothing here. -/
+theorem step_apart (U : List Path) (s : State) (op : Op) (n : Path)
+    (h : n.head? ≠ op.path.head?) : step U s op n = s n := by
+  have ne : n ≠ op.path := fun e => h (by rw [e])
+  cases op with
+  | put p r v => simp only [step, Op.path] at *; simp [ne, reached_apart s p false n h]
+  | take p r => simp only [step, Op.path] at *; simp [ne, reached_apart s p false n h]
+  | strip p r =>
+    simp only [step, Op.path] at *
+    cases np : p != [] with
+    | false => simp
+    | true =>
+      cases pre : p.isPrefixOf n with
+      | true => exact absurd (prefix_head p n pre np).symm h
+      | false => simp [reached_apart s p false n h]
+  | reach p r => simp only [step, Op.path] at *; simp [reached_apart s p true n h]
+  | count p d => simp only [step, Op.path] at *; simp [ne, reached_apart s p false n h]
+  | over p r d f => simp only [step, Op.path] at *; simp [ne, reached_apart s p false n h]
+
+private theorem view_agree (U : List Path) (c : Option Nat) (ops : List Op) (s t : State)
+    (a : Agree c s t) : Agree c (view U s ops) (view U t (filed c ops)) := by
+  induction ops generalizing s t with
+  | nil => exact a
+  | cons op rest ih =>
+    show Agree c (view U (step U s op) rest) (view U t (filed c (op :: rest)))
+    by_cases hop : op.path.head? = c
+    · have keep : filed c (op :: rest) = op :: filed c rest := by simp [filed, hop]
+      rw [keep]
+      exact ih _ _ (step_local U a op hop)
+    · have skip : filed c (op :: rest) = filed c rest := by simp [filed, hop]
+      rw [skip]
+      exact ih _ _ fun n hn => (step_apart U s op n (fun e => hop (e ▸ hn))).trans (a n hn)
+
+/-- The whole fold read anywhere in a cell is the fold of the ops filed at the cell over the head's
+entries of the cell. -/
+theorem fold_at (U : List Path) (head : State) (ops : List Op) (c : Option Nat) (n : Path)
+    (hn : n.head? = c) : view U head ops n = view U (under c head) (filed c ops) n :=
+  view_agree U c ops head (under c head) (fun m hm => by simp [under, hm]) n hn
+
+/-- A change of the head or of the pending ops moves only the cells whose entries or ops changed. -/
+theorem moved_only (U : List Path) (head head' : State) (ops ops' : List Op) (c : Option Nat)
+    (same : Agree c head head') (kept : filed c ops = filed c ops') :
+    Agree c (view U head ops) (view U head' ops') := by
+  intro n hn
+  rw [view_agree U c ops head head' same n hn, view_agree U c ops' head' head' (fun _ _ => rfl) n hn,
+    kept]
+
+/-! ### A span stood whole, and the work -/
+
+/-- The ops that name a cell of `X`. -/
+def touches (X : List (Option Nat)) (ops : List Op) : List Op :=
+  ops.filter fun op => X.contains op.path.head?
+
+/-- A cell of `X` finds the same ops filed among those of `X` as among all. -/
+theorem filed_touching (X : List (Option Nat)) (ops : List Op) (c : Option Nat) (hc : c ∈ X) :
+    filed c (touches X ops) = filed c ops := by
+  simp only [filed, touches, List.filter_filter]
+  apply List.filter_congr
+  intro op _
+  cases h : op.path.head? == c with
+  | false => simp
+  | true => simp [beq_iff_eq.mp h, hc]
+
+/-- So the whole fold at a cell of `X` is the fold of the ops of `X`: an op may be filed once under
+the cells it names together. -/
+theorem fold_touching (U : List Path) (head : State) (ops : List Op) (X : List (Option Nat))
+    (c : Option Nat) (hc : c ∈ X) :
+    Agree c (view U head ops) (view U head (touches X ops)) :=
+  moved_only U head head ops _ c (fun _ _ => rfl) (filed_touching X ops c hc).symm
+
+/-- A record put among the pending ops, or taken from among them, moves no cell it does not name. -/
+theorem record_moves (U : List Path) (head : State) (pre record post : List Op) (c : Option Nat)
+    (apart : c ∉ record.map (·.path.head?)) :
+    Agree c (view U head (pre ++ record ++ post)) (view U head (pre ++ post)) := by
+  apply moved_only U head head _ _ c (fun _ _ => rfl)
+  have none_ : filed c record = [] := by
+    simp only [filed, List.filter_eq_nil_iff, beq_iff_eq]
+    intro op hop e
+    exact apart (List.mem_map.mpr ⟨op, hop, e⟩)
+  simp only [filed] at none_
+  simp [filed, List.filter_append, none_]
+
+/-- Each of the cells stood again over its entries of the head, with the ops each stand applied. -/
+def restand (U : List Path) (head : State) (ops : List Op) (cells : List (Option Nat)) :
+    List (State × Nat) :=
+  cells.map fun c => counted (step U) (under c head) (filed c ops)
+
+theorem restand_stands (U : List Path) (head : State) (ops : List Op) (cells : List (Option Nat)) :
+    (restand U head ops cells).map (·.1) = cells.map fun c => view U (under c head) (filed c ops) := by
+  simp [restand, counted_eq, view, Function.comp_def]
+
+/-- Standing the cells a changed record names, each once, applies the ops filed at each. -/
+theorem restand_work (U : List Path) (head : State) (ops : List Op) (cells : List (Option Nat)) :
+    ((restand U head ops cells).map (·.2)).sum = (cells.map fun c => (filed c ops).length).sum := by
+  simp [restand, counted_eq, Function.comp_def]
+
+/-! ### The cases a name alone gets wrong
+
+`m` is `[0]` and its key `[0, 1]`. In each the entry at `m` and the ops whose name is `m` are the
+same before and after a landing and `m` differs; the landing changed an entry of the cell, so the
+cell is stood again, and its fold is the whole fold. -/
+
+def names : List Path := [[0], [0, 1], [0, 2], [1], [0, 1, 0]]
+
+def of (l : List (Path × Entry)) : State := fun n => ((l.find? (·.1 = n)).map (·.2)).getD blank
+
+/-- The view where only the cells named are stood again over the new head, the rest kept. -/
+def restood (U : List Path) (old head : State) (ops : List Op) (moved : List (Option Nat)) :
+    State :=
+  fun n => if n.head? ∈ moved then view U (under n.head? head) (filed n.head? ops) n else old n
+
+def agrees (U : List Path) (old head : State) (ops : List Op) (moved : List (Option Nat)) : Bool :=
+  U.all fun n => restood U old head ops moved n == view U head ops n
+
+/-- A map's head kept by an unset: under a pending unset of the map at rank 3 a landing puts the
+key at rank 5 (`keptLive`), and then unsets it at rank 6 (`keptAfter`), so the head alone shows the
+map. -/
+def kept : List Op := [.strip [0] (some 3)]
+def keptBefore : State := of [([0], ⟨some 0, none, false⟩)]
+def keptLive : State := view names keptBefore [.put [0, 1] (some 5) 1]
+def keptAfter : State := view names keptLive [.strip [0, 1] (some 6)]
+
+theorem kept_head :
+    keptBefore [0] = keptLive [0] ∧ keptBefore [0] = keptAfter [0] ∧
+    view names keptBefore kept [0] = ⟨none, some 3, true⟩ ∧
+    view names keptLive kept [0] = ⟨some 0, some 3, true⟩ ∧
+    view names keptAfter kept [0] = ⟨some 0, some 3, true⟩ ∧
+    agrees names (view names keptBefore kept) keptLive kept [some 0] = true ∧
+    agrees names (view names keptBefore kept) keptAfter kept [some 0] = true := by decide
+
+/-- A map's head reached only by an admitted write: a landing floors the key at rank 5 and unsets
+the map, so the pending put at rank 3 is refused and reaches nothing. -/
+def refused : List Op := [.put [0, 1] (some 3) 1]
+def refusedAfter : State := view names blankState [.put [0, 1] (some 5) 1, .strip [0] none]
+  where blankState : State := fun _ => blank
+
+theorem refused_put :
+    (fun _ => blank : State) [0] = refusedAfter [0] ∧
+    (view names (fun _ => blank) refused [0]).value = some 0 ∧
+    (view names refusedAfter refused [0]).value = none ∧
+    agrees names (view names (fun _ => blank) refused) refusedAfter refused [some 0] = true := by
+  decide
+
+/-- A set under a key is the same cell: its head `[0]`, a member `[0, 1]` removed at rank 6. -/
+theorem set_head :
+    view names (of [([0], ⟨some 0, none, false⟩), ([0, 1], ⟨none, some 6, false⟩)])
+      [.strip [0] (some 3)] [0] = ⟨some 0, some 3, true⟩ := by decide
+
+/-- Another cell does not move: a landing under `[0]` leaves `[1]` as it stood. -/
+example : agrees names (view names keptBefore (.count [1] 2 :: kept)) keptAfter
+    (.count [1] 2 :: kept) [some 0] = true := by decide
+
+/-! ### A map under the unset map loses its head: the two orders differ
+
+docs/spec/fields/conflicts.yaml, Framed: "an unset keeps the head of a map one later write of the
+room left a key under". `Slots::strip` keeps the head of the map it unsets and removes the head of a
+map under it, whose key stands. `a` is `[0]`, `a.m` is `[0, 1]`, `a.m.k` is `[0, 1, 0]`: an unset of
+`a` at rank 3, a put of the key at rank 5 and its unset at rank 6, in rank order and then as they
+may commit. -/
+
+theorem nested_head_order :
+    (view names (fun _ => blank)
+      [.strip [0] (some 3), .put [0, 1, 0] (some 5) 1, .strip [0, 1, 0] (some 6)] [0, 1]).value =
+        some 0 ∧
+    (view names (fun _ => blank)
+      [.put [0, 1, 0] (some 5) 1, .strip [0, 1, 0] (some 6), .strip [0] (some 3)] [0, 1]).value =
+        none := by decide
+
+/-- The mend: one rule for every head, the unset map's own among them. An entry under the prefix is
+kept where it stands or an entry under it does. -/
+def held (U : List Path) (s : State) (p : Path) (r : Rank) (n : Path) : Bool :=
+  U.any fun y => n.isPrefixOf y && y != n && stands s p r y
+
+def mended (U : List Path) (s : State) : Op → State
+  | .strip p (some r) => fun n =>
+    if p != [] && admitted s p false true (some r) then
+      if n = p then
+        marked r (swept (some r) (s p)) (if held U s p r p then (s p).value else none)
+      else if p.isPrefixOf n then
+        if stands s p r n || held U s p r n then s n else swept (some r) (s n)
+      else reached s p false n
+    else s n
+  | op => step U s op
+
+private theorem held_agree (U : List Path) {c : Option Nat} {s t : State} (a : Agree c s t)
+    (p : Path) (hp : p.head? = c) (ne : (p != []) = true) (r : Rank) (n : Path) :
+    held U s p r n = held U t p r n := by
+  apply any_ext
+  intro y _
+  rw [stands_agree a p hp ne r y]
+
+theorem mended_local (U : List Path) {c : Option Nat} {s t : State} (a : Agree c s t) (op : Op)
+    (hop : op.path.head? = c) : Agree c (mended U s op) (mended U t op) := by
+  intro n hn
+  match op with
+  | .strip p (some r) =>
+    simp only [Op.path] at hop
+    simp only [mended, admitted_agree a p hop, reached_agree a p false n hn, a p hop, a n hn]
+    cases ne : p != [] with
+    | false => simp
+    | true =>
+      simp only [held_agree U a p hop ne r, stands_agree a p hop ne r n]
+  | .strip p none => exact step_local U a (.strip p none) hop n hn
+  | .put p r v => exact step_local U a (.put p r v) hop n hn
+  | .take p r => exact step_local U a (.take p r) hop n hn
+  | .reach p r => exact step_local U a (.reach p r) hop n hn
+  | .count p d => exact step_local U a (.count p d) hop n hn
+  | .over p r d f => exact step_local U a (.over p r d f) hop n hn
+
+theorem mended_apart (U : List Path) (s : State) (op : Op) (n : Path)
+    (h : n.head? ≠ op.path.head?) : mended U s op n = s n := by
+  match op with
+  | .strip p (some r) =>
+    simp only [Op.path] at h
+    have ne : n ≠ p := fun e => h (by rw [e])
+    simp only [mended]
+    cases np : p != [] with
+    | false => simp
+    | true =>
+      cases pre : p.isPrefixOf n with
+      | true => exact absurd (prefix_head p n pre np).symm h
+      | false => simp [ne, reached_apart s p false n h]
+  | .strip p none => exact step_apart U s (.strip p none) n h
+  | .put p r v => exact step_apart U s (.put p r v) n h
+  | .take p r => exact step_apart U s (.take p r) n h
+  | .reach p r => exact step_apart U s (.reach p r) n h
+  | .count p d => exact step_apart U s (.count p d) n h
+  | .over p r d f => exact step_apart U s (.over p r d f) n h
+
+theorem nested_head_mended :
+    ([.strip [0] (some 3), .put [0, 1, 0] (some 5) 1, .strip [0, 1, 0] (some 6)].foldl
+      (mended names) (fun _ => blank) [0, 1]).value = some 0 ∧
+    ([.put [0, 1, 0] (some 5) 1, .strip [0, 1, 0] (some 6), .strip [0] (some 3)].foldl
+      (mended names) (fun _ => blank) [0, 1]).value = some 0 ∧
+    names.all (fun n =>
+      [.strip [0] (some 3), .put [0, 1, 0] (some 5) 1, .strip [0, 1, 0] (some 6)].foldl
+        (mended names) (fun _ => blank) n ==
+      [.put [0, 1, 0] (some 5) 1, .strip [0, 1, 0] (some 6), .strip [0] (some 3)].foldl
+        (mended names) (fun _ => blank) n) = true := by decide
+
+/-- The mend does not make every order agree over every name: a take at a name that has names under
+it, which no kind writes, removes the head a put under it left only when it commits after the put.
+-/
+theorem mended_order_differs :
+    ([.take [0] (some 1), .put [0, 1] (some 2) 1].foldl
+      (mended names) (fun _ => blank) [0]).value = some 0 ∧
+    ([.put [0, 1] (some 2) 1, .take [0] (some 1)].foldl
+      (mended names) (fun _ => blank) [0]).value = none := by decide
+
+end Under
 
 /-! ## Items
 
-A cell is an item id: the item and its keys, each the keyed law. A drop is for good
+A cell is an item id: the item and its keys, a keyed container's entries (`Under`), so a map or a
+set under an item's key is inside the item's cell. A drop is for good
 (docs/spec/fields/conflicts.yaml, Retracted). -/
 
 namespace Items
 
 inductive Item
   | absent
-  | stands (keys : Field)
+  | stands (keys : Under.State)
   | gone
 
 inductive Op
   | put (x : Nat)
   | drop (x : Nat)
-  | set (x : Nat) (n : Name) (e : Edit)
+  | set (x : Nat) (op : Under.Op)
   deriving DecidableEq, Repr
 
 def Op.on : Op → Nat
   | .put x => x
   | .drop x => x
-  | .set x _ _ => x
+  | .set x _ => x
 
-def apply : Item → Op → Item
-  | .absent, .put _ => .stands fun _ => ⟨none, none⟩
+/-- `U` lists the names an item's keys hold, maps and sets among them. -/
+def apply (U : List Under.Path) : Item → Op → Item
+  | .absent, .put _ => .stands fun _ => Under.blank
   | .stands _, .drop _ => .gone
-  | .stands keys, .set _ n e => .stands (step keys (n, e))
+  | .stands keys, .set _ op => .stands (Under.step U keys op)
   | s, _ => s
 
-def stand (head : Item) (ops : List Op) : Item := ops.foldl apply head
+def stand (U : List Under.Path) (head : Item) (ops : List Op) : Item := ops.foldl (apply U) head
 
 def seen (x : Nat) (op : Op) : Option Op := if op.on = x then some op else none
 
-def view (head : Nat → Item) (ops : List Op) : Nat → Item := whole seen apply head ops
+def view (U : List Under.Path) (head : Nat → Item) (ops : List Op) : Nat → Item :=
+  whole seen (apply U) head ops
 
-theorem fold_at (head : Nat → Item) (ops : List Op) (x : Nat) :
-    view head ops x = stand (head x) (filed seen x ops) :=
-  whole_at seen apply head ops x
+theorem fold_at (U : List Under.Path) (head : Nat → Item) (ops : List Op) (x : Nat) :
+    view U head ops x = stand U (head x) (filed seen x ops) :=
+  whole_at seen (apply U) head ops x
 
-theorem moved_only (head head' : Nat → Item) (ops ops' : List Op) (x : Nat)
+theorem moved_only (U : List Under.Path) (head head' : Nat → Item) (ops ops' : List Op) (x : Nat)
     (same : head x = head' x) (kept : filed seen x ops = filed seen x ops') :
-    view head ops x = view head' ops' x :=
-  whole_moved seen apply head head' ops ops' x same kept
+    view U head ops x = view U head' ops' x :=
+  whole_moved seen (apply U) head head' ops ops' x same kept
 
-def Item.key (n : Name) : Item → Option Slot
+def Item.key (n : Under.Path) : Item → Option Under.Entry
   | .stands keys => some (keys n)
   | _ => none
 
-/-- With the drop, the item is gone; the drop removed, it stands and key 0 is 5. -/
-example : (view (fun _ => .absent) [.put 0, .set 0 0 (.put 5), .drop 0] 0).key 0 = none ∧
-    (view (fun _ => .absent) [.put 0, .set 0 0 (.put 5)] 0).key 0 = some ⟨some 5, none⟩ := by
+/-- With the drop, the item is gone; the drop removed, it stands, and the put under its key 0 left
+that key's map a head. -/
+example :
+    let held : List Op := [.put 0, .set 0 (.put [0, 1] none 5)]
+    (view Under.names (fun _ => .absent) (held ++ [.drop 0]) 0).key [0, 1] = none ∧
+    (view Under.names (fun _ => .absent) held 0).key [0, 1] = some ⟨some 5, none, false⟩ ∧
+    (view Under.names (fun _ => .absent) held 0).key [0] = some ⟨some 0, none, false⟩ := by
   decide
 
 end Items
 
-/-! ## A map's head is not a cell
+/-! ## A character with its marks is one cell
 
-One map and one key under it, as `crates/sequence/src/chunk/keyed.rs` folds them (`apply`,
-`Judged::of`, `Slots::strip`): an admitted write of the key puts the map's head where it is absent,
-and an unset of the map "keeps the head of a map one later write of the room left a key under"
-(docs/spec/fields/conflicts.yaml, Framed). Both make the head's fold read the key's slot. A present
-head is `some 0`. -/
+The chunk's own law (`Chunk.chunk`) is the fold of the cell: a character's inserts, its
+deletes and the marks that name it, in rank order, over what the head holds of it. An op names the
+characters it reaches (`Op::Insert`, `Delete` and `Mark` hold spans), so it is filed at them. -/
 
-namespace MapHead
+namespace Chars
 
-structure Map where
-  head : Slot
-  key : Slot
-  deriving DecidableEq, Repr
+abbrev Held := Chunk.Held
 
-/-- A put of the key, or an unset of the map; unframed or framed at a rank. -/
 inductive Op
-  | put (r : Option Rank) (v : Int)
-  | strip (r : Option Rank)
+  | insert (c : Nat)
+  | delete (on : List Nat)
+  | mark (on : List Nat) (v : Option Int)
   deriving DecidableEq, Repr
 
-def reach (s : Slot) : Slot := { s with value := some (s.value.getD 0) }
+def seen (c : Nat) : Op → Option Chunk.Op
+  | .insert x => if x = c then some .insert else none
+  | .delete on => if c ∈ on then some .delete else none
+  | .mark on v => if c ∈ on then some (.mark v) else none
 
-def step (m : Map) : Op → Map
-  | .put none v => ⟨reach m.head, { m.key with value := some v }⟩
-  | .put (some r) v =>
-    if below m.head.floor (some r) && below m.key.floor (some r) then
-      ⟨reach m.head, ⟨some v, some r⟩⟩
-    else m
-  | .strip none => ⟨{ m.head with value := none }, { m.key with value := none }⟩
-  | .strip (some r) =>
-    if below m.head.floor (some r) then
-      if below m.key.floor (some r) then ⟨⟨none, some r⟩, ⟨none, none⟩⟩
-      else ⟨⟨m.head.value, some r⟩, m.key⟩
-    else m
+def stand (head : Held) (ops : List Chunk.Op) : Held := ops.foldl Chunk.chunk head
 
-def view (head : Map) (ops : List Op) : Map := ops.foldl step head
+def view (head : Nat → Held) (ops : List Op) : Nat → Held := whole seen Chunk.chunk head ops
 
-def higher (a b : Option Rank) : Option Rank := if below a b then b else a
+theorem fold_at (head : Nat → Held) (ops : List Op) (c : Nat) :
+    view head ops c = stand (head c) (filed seen c ops) :=
+  whole_at seen Chunk.chunk head ops c
 
-/-- The key's entry with the floor it holds, the map's unset included. -/
-def effective (m : Map) : Slot := ⟨m.key.value, higher m.head.floor m.key.floor⟩
+theorem moved_only (head head' : Nat → Held) (ops ops' : List Op) (c : Nat)
+    (same : head c = head' c) (kept : filed seen c ops = filed seen c ops') :
+    view head ops c = view head' ops' c :=
+  whole_moved seen Chunk.chunk head head' ops ops' c same kept
 
-def seen : Op → Edit
-  | .put none v => .put v
-  | .put (some r) v => .framed r (some v)
-  | .strip none => .unset
-  | .strip (some r) => .framed r none
+def Op.names : Op → List Nat
+  | .insert x => [x]
+  | .delete on => on
+  | .mark on _ => on
 
-/- `below` at `Nat`, the type `omega` reads. -/
-private theorem below_some (a b : Nat) : below (some a) (some b) = decide (a < b) := rfl
-private theorem below_first (b : Nat) : below none (some b) = true := rfl
-private theorem below_last (a : Option Nat) : below a none = false := by cases a <;> rfl
+/-- The ops that name a character of `X`. -/
+def touches (X : List Nat) (ops : List Op) : List Op :=
+  ops.filter fun op => op.names.any (X.contains ·)
 
-private theorem below_higher (a b : Option Nat) (r : Nat) :
-    below (higher a b) (some r) = (below a (some r) && below b (some r)) := by
-  cases a with
-  | none => cases b <;> simp [higher, below_some, below_first, below_last]
-  | some a =>
-    cases b with
-    | none => simp [higher, below_some, below_first, below_last]
-    | some b =>
-      by_cases h : a < b <;> rw [Bool.eq_iff_iff] <;> simp [higher, below_some, h] <;> omega
-
-private theorem higher_under (a : Option Nat) (r : Nat) (h : below a (some r) = true) :
-    higher a none = a ∧ higher (some r) none = some r ∧
-      ∀ b : Nat, below (some b) (some r) = false →
-        higher (some r) (some b) = higher a (some b) := by
-  refine ⟨by cases a <;> simp [higher, below_last], by simp [higher, below_last], fun b k => ?_⟩
-  simp only [below_some, decide_eq_false_iff_not] at k
-  cases a with
-  | none =>
-    by_cases e : r < b
-    · simp [higher, below_some, below_first, e]
-    · have : r = b := by omega
-      simp [higher, below_some, below_first, this]
-  | some a =>
-    simp only [below_some, decide_eq_true_eq] at h
-    have above : a < b := by omega
-    by_cases e : r < b
-    · simp [higher, below_some, e, above]
-    · have : r = b := by omega
-      subst this
-      simp [higher, below_some, above]
-
-private theorem key_step (m : Map) (op : Op) :
-    effective (step m op) = Cells.apply (effective m) (seen op) := by
-  obtain ⟨⟨hv, hf⟩, ⟨kv, kf⟩⟩ := m
-  cases op with
-  | put r v =>
-    cases r with
-    | none => rfl
-    | some r =>
-      simp only [step, seen, effective, Cells.apply, below_higher]
-      cases h : below hf (some r) <;> cases k : below kf (some r) <;> try rfl
-      simp [reach, higher, h]
-  | strip r =>
-    cases r with
-    | none => rfl
-    | some r =>
-      simp only [step, seen, effective, Cells.apply, below_higher]
-      cases h : below hf (some r) with
-      | false => rfl
-      | true =>
-        cases k : below kf (some r) with
-        | true => simp [(higher_under _ r h).2.1]
-        | false =>
-          cases kf with
-          | none => simp [below] at k
-          | some b => simp [(higher_under _ r h).2.2 b k]
-
-/-- The key under a map is a cell: its fold is the `Strip` law over its effective entry. -/
-theorem key_local (head : Map) (ops : List Op) :
-    effective (view head ops) = stand (effective head) (ops.map seen) := by
-  induction ops generalizing head with
+theorem filed_touching (X : List Nat) (ops : List Op) (c : Nat) (hc : c ∈ X) :
+    filed seen c (touches X ops) = filed seen c ops := by
+  have named (op : Op) (e : Chunk.Op) (h : seen c op = some e) : c ∈ op.names := by
+    cases op <;> simp only [seen] at h <;> split at h <;> simp_all [Op.names]
+  induction ops with
   | nil => rfl
   | cons op rest ih =>
-    show effective (view (step head op) rest) = _
-    rw [ih, key_step]
-    rfl
+    simp only [filed, touches] at ih ⊢
+    rw [List.filter_cons]
+    split
+    · simp only [List.filterMap_cons, ih]
+    · rename_i skip
+      have none_ : seen c op = none := by
+        cases h : seen c op with
+        | none => rfl
+        | some e =>
+          exact absurd (List.any_eq_true.mpr ⟨c, named op e h, List.contains_iff_mem.mpr hc⟩) skip
+      simp only [List.filterMap_cons, none_, ih]
 
-/-- **A landing under a pending unset of the map.** The landing puts the key at rank 5, above the
-pending unset at rank 3. The head's entry at the map and the ops filed there are the same before
-and after, and the map is unset before and present after. -/
-theorem kept_head_reads_key :
-    let before : Map := ⟨⟨some 0, none⟩, ⟨none, none⟩⟩
-    let after : Map := ⟨⟨some 0, none⟩, ⟨some 1, some 5⟩⟩
-    step before (.put (some 5) 1) = after ∧ before.head = after.head ∧
-      (view before [.strip (some 3)]).head = ⟨none, some 3⟩ ∧
-      (view after [.strip (some 3)]).head = ⟨some 0, some 3⟩ := by decide
+/-- So the whole fold at a character of a span is the fold of the ops that touch the span: an op may
+be filed once under the span it names. -/
+theorem fold_touching (head : Nat → Held) (ops : List Op) (X : List Nat) (c : Nat) (hc : c ∈ X) :
+    view head ops c = view head (touches X ops) c :=
+  moved_only head head ops _ c rfl (filed_touching X ops c hc).symm
 
-/-- **A landing that only floors the key.** A pending put of the key at rank 3 puts the map's head.
-A landed put of the key at rank 5 and then an unframed unset of the map leave the map absent and
-the key floored, so the pending put is refused and puts nothing. The head's entry at the map is
-absent before and after and the op is the same. -/
-theorem refused_put_reaches_nothing :
-    let before : Map := ⟨⟨none, none⟩, ⟨none, none⟩⟩
-    let after : Map := ⟨⟨none, none⟩, ⟨none, some 5⟩⟩
-    view before [.put (some 5) 1, .strip none] = after ∧ before.head = after.head ∧
-      (view before [.put (some 3) 1]).head = ⟨some 0, none⟩ ∧
-      (view after [.put (some 3) 1]).head = ⟨none, none⟩ := by decide
+/-- The departed delete: the character's cell stood again over the head shows the mark, as the
+whole fold does, and the character beside it does not move. -/
+theorem departed_delete :
+    let head : Nat → Held := fun _ => (.shown, none)
+    Chunk.render (view head [.mark [0, 1] (some 1), .delete [0]] 0) = none ∧
+    Chunk.render (stand (head 0) (filed seen 0 [.mark [0, 1] (some 1)])) = some (some 1) ∧
+    view head [.mark [0, 1] (some 1)] 0 = stand (head 0) (filed seen 0 [.mark [0, 1] (some 1)]) ∧
+    view head [.mark [0, 1] (some 1), .delete [0]] 1 = view head [.mark [0, 1] (some 1)] 1 := by
+  decide
 
-end MapHead
+/-- A mark ranked below the insert of a character it names paints nothing, in the cell as in the
+chunk. -/
+example : Chunk.render (view (fun _ => (.absent, none)) [.mark [0] (some 1), .insert 0] 0) =
+    some none := by decide
+
+end Chars
 
 end Embedded.Cells
