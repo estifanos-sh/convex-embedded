@@ -200,7 +200,7 @@ impl Open {
             });
         // docs/spec/storage/end.md, Reopen; docs/spec/sync/remote.yaml, Ended
         if store.ended() {
-            drop(client.keyring_answers());
+            client.keyring_answers().clear();
         }
         // docs/spec/sync/keys.yaml, Withheld
         if let Some(withheld) = shared {

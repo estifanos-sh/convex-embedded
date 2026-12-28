@@ -3003,14 +3003,15 @@ impl Sealer {
         &mut self,
         store: &storage::Step<'_>,
         entropy: &mut Entropy,
-        answers: Vec<remote::KeyringAnswer>,
+        answers: &mut Vec<remote::KeyringAnswer>,
     ) -> Result<bool, storage::StorageError> {
         if self.stood.is_none() {
+            answers.clear();
             return Ok(false);
         }
         self.caught(store)?;
         let Some(keys) = self.held.keys_mut() else {
-            return self.unsent_turn(store, &answers);
+            return self.unsent_turn(store, answers);
         };
         self.unsent = None;
         keys.answered(store, &self.queue, answers)?;
@@ -3024,11 +3025,12 @@ impl Sealer {
     fn unsent_turn(
         &mut self,
         store: &storage::Step<'_>,
-        answers: &[remote::KeyringAnswer],
+        answers: &mut Vec<remote::KeyringAnswer>,
     ) -> Result<bool, storage::StorageError> {
         self.unsent_open(store)?;
+        let answers = std::mem::take(answers);
         match self.unsent.as_mut() {
-            Some(unsent) => unsent.answered(store, answers),
+            Some(unsent) => unsent.answered(store, &answers),
             None => Ok(false),
         }
     }

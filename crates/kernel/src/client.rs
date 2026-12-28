@@ -417,7 +417,7 @@ impl Client {
         self.drain(store, outbox, watches, broken, sealer);
     }
 
-    pub(crate) fn keyring_answers(&mut self) -> Vec<remote::KeyringAnswer> {
+    pub(crate) const fn keyring_answers(&mut self) -> &mut Vec<remote::KeyringAnswer> {
         self.driver.keyring_answers()
     }
 

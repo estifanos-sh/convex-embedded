@@ -647,6 +647,8 @@ impl Keys {
     ) -> Result<BTreeSet<Digest>, StorageError> {
         let mut unqueued = BTreeSet::new();
         for answer in answers {
+            #[cfg(feature = "counters")]
+            storage::owed("answered")?;
             let remote::KeyringAnswer::Read {
                 read: KeyringRead::Entries(ring),
                 ..
@@ -670,10 +672,10 @@ impl Keys {
         &mut self,
         store: &storage::Step<'_>,
         queue: &crate::sealer::queue::Queue,
-        answers: Vec<remote::KeyringAnswer>,
+        answers: &mut Vec<remote::KeyringAnswer>,
     ) -> Result<bool, StorageError> {
-        let unqueued = self.unborne(store, queue, &answers)?;
-        let moved = self.took(answers, &unqueued);
+        let unqueued = self.unborne(store, queue, answers)?;
+        let moved = self.took(std::mem::take(answers), &unqueued);
         self.untold |= moved;
         self.keep(store)?;
         Ok(moved)

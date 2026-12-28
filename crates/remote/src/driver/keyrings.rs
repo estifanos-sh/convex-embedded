@@ -499,9 +499,9 @@ impl Keyrings {
         self.answers.push(KeyringAnswer::Restarted);
     }
 
-    /// docs/spec/sync/remote.yaml, Keyrings
-    pub(crate) fn answers(&mut self) -> Vec<KeyringAnswer> {
-        std::mem::take(&mut self.answers)
+    /// docs/spec/sync/remote.yaml, Keyrings; docs/spec/sync/sealer.yaml, Asked
+    pub(crate) const fn answers(&mut self) -> &mut Vec<KeyringAnswer> {
+        &mut self.answers
     }
 
     pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {

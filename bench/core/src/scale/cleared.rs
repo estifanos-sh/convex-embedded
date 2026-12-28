@@ -2,8 +2,12 @@
 //! (docs/spec/sync/auth/partitions.yaml, Clear). A signed-in device of the notes demo watches its
 //! spaces, answered the deployment's copy, and a draft it alone holds, then clears; the control
 //! does not. One `gate` line.
+//!
+//! The `keyed` gate (docs/spec/sync/sealer.yaml, Asked; docs/spec/storage/end.md, Failed): a
+//! sign-in whose first read over a keyring answer fails unlocks its keys as the control does. One
+//! `gate` line.
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Sourced};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, KeysState, Sourced};
 use std::path::Path;
 use std::process::ExitCode;
 use value::{Object, Value};
@@ -15,8 +19,10 @@ const SPACES: u32 = 1;
 const DRAFT: u32 = 2;
 const TYPED: &str = "typed";
 
-/// Answers the core's token reads and the deployment's socket until neither is asked more.
-fn settle(driven: &mut Driven, socket: &mut Socket) -> Result<(), String> {
+/// Answers the core's token reads and the deployment's socket until neither is asked more, and the
+/// keys state the core last reported meanwhile.
+fn settle(driven: &mut Driven, socket: &mut Socket) -> Result<Option<KeysState>, String> {
+    let mut state = None;
     loop {
         socket.answer(driven)?;
         let reads: Vec<CoreInput<'static>> = std::mem::take(driven.heard.get_or_insert_default())
@@ -27,11 +33,15 @@ fn settle(driven: &mut Driven, socket: &mut Socket) -> Result<(), String> {
                     token: Some(super::paired::token("ada")),
                     failure: None,
                 }),
+                CoreEffect::Keys { report } => {
+                    state = Some(report.state);
+                    None
+                }
                 _ => None,
             })
             .collect();
         if reads.is_empty() {
-            return Ok(());
+            return Ok(state);
         }
         driven.drive(reads)?;
     }
@@ -57,18 +67,18 @@ fn shows(driven: &Driven, from: usize, watch: u32) -> Vec<String> {
         .collect()
 }
 
-/// What the watches of the spaces and of the draft show after `clear()`, or without it: before the
-/// deployment answers again, and once it has.
-fn after(
-    pack: &str,
-    program: &str,
-    dir: &Path,
-    clear: bool,
-) -> Result<[[Vec<String>; 2]; 2], String> {
-    let mut socket = Socket::serving(program, "notes", 1)?;
+/// A device of `pack` at `dir` signed in to a deployment of its own, the reads it is owed answered
+/// only by [`settle`].
+fn signing(pack: &str, program: &str, dir: &Path) -> Result<(Driven, Socket, u32), String> {
+    let socket = Socket::serving(program, "notes", 1)?;
     let mut driven = Driven::apart(pack, dir)?;
     driven.heard = Some(Vec::new());
     driven.published = Some(Vec::new());
+    driven.drive(vec![CoreInput::Observe {
+        peers: false,
+        keys: true,
+        spans: false,
+    }])?;
     let arrive = driven.next_call();
     driven.drive(vec![CoreInput::Arrive {
         call: arrive,
@@ -84,6 +94,37 @@ fn after(
         source: Sourced::Opening,
         fresh: true,
     }])?;
+    Ok((driven, socket, provider))
+}
+
+/// The keys state a device last reports once it signed in, the first `failed` reads the sealer
+/// makes over a keyring answer failing.
+fn keyed(pack: &str, program: &str, dir: &Path, failed: u32) -> Result<Option<KeysState>, String> {
+    *storage::OWED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(("answered", failed));
+    let (mut driven, mut socket, _) = signing(pack, program, dir)?;
+    let state = settle(&mut driven, &mut socket)?;
+    let unfailed = storage::OWED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .is_some_and(|(_, left)| left > 0);
+    if unfailed {
+        return Err("no read over a keyring answer failed".to_owned());
+    }
+    Ok(state)
+}
+
+/// What the watches of the spaces and of the draft show after `clear()`, or without it: before the
+/// deployment answers again, and once it has.
+fn after(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    clear: bool,
+) -> Result<[[Vec<String>; 2]; 2], String> {
+    let (mut driven, mut socket, provider) = signing(pack, program, dir)?;
     settle(&mut driven, &mut socket)?;
     let page = value::Minted {
         table: "pages",
@@ -174,7 +215,22 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             "control": format!("{control:?}"),
         })
     );
-    if pass {
+    let failed = keyed(pack, program, &dir.join("failed"), 1);
+    let sound = keyed(pack, program, &dir.join("sound"), 0);
+    let held = matches!(
+        (&failed, &sound),
+        (Ok(Some(KeysState::Unlocked)), Ok(Some(KeysState::Unlocked)))
+    );
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "keyed: a failed read over a keyring answer loses none",
+            "pass": held,
+            "failed": format!("{failed:?}"),
+            "control": format!("{sound:?}"),
+        })
+    );
+    if pass && held {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

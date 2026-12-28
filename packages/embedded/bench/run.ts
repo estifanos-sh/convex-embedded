@@ -27,7 +27,9 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                                           replaced by one that lacks the function (bench-core
                                           scale relaid)
                               cleared     a device's watches of the deployment's copy and of a
-                                          local row, through its clear (bench-core scale cleared)
+                                          local row, through its clear, and its keys through a
+                                          failed read over a keyring answer (bench-core scale
+                                          cleared)
                               files       a device's action or mutation deletes a stored file,
                                           returning or throwing after, and a replicated
                                           mutation's delete of a local row and a component's

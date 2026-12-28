@@ -678,7 +678,7 @@ impl Driver {
         self.keyrings.owed()
     }
 
-    pub fn keyring_answers(&mut self) -> Vec<KeyringAnswer> {
+    pub const fn keyring_answers(&mut self) -> &mut Vec<KeyringAnswer> {
         self.keyrings.answers()
     }
 
