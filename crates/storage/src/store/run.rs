@@ -26,94 +26,158 @@ use crate::types::{
     RunFinished, RunMerged, RunPriced, RunPushed, RunRow, RunStart, RunStarted, RunWrite,
 };
 
-/// docs/spec/sync/peers.yaml, Effects
-#[derive(Clone)]
-enum Set {
-    Untracked,
-    Whole(Vec<Arc<str>>),
-    Fields(Vec<Arc<str>>),
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Extent {
+    #[default]
+    Merged,
+    Patched,
+    Whole,
 }
 
-impl Set {
-    fn patched(&self, keys: &[&str], unset: &[String]) -> Self {
-        match self {
-            Self::Untracked => Self::Untracked,
-            Self::Whole(removed) => {
-                let mut removed: Vec<Arc<str>> = removed
-                    .iter()
-                    .filter(|field| {
-                        !keys.contains(&&***field) || unset.iter().any(|name| *name == ***field)
-                    })
-                    .cloned()
-                    .collect();
-                for name in unset {
-                    if !removed.iter().any(|field| **field == **name) {
-                        removed.push(Arc::from(name.as_str()));
-                    }
-                }
-                Self::Whole(removed)
-            }
-            Self::Fields(names) => {
-                let mut names = names.clone();
-                for key in keys {
-                    if !names.iter().any(|name| **name == **key) {
-                        names.push(Arc::from(*key));
-                    }
-                }
-                Self::Fields(names)
-            }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Field {
+    Written(u32),
+    Cleared(u32),
+}
+
+#[derive(Clone, Copy, Default)]
+struct Touch {
+    listed: Option<u32>,
+    field: Option<Field>,
+}
+
+/// docs/spec/sync/peers.yaml, Effects
+#[derive(Clone, Default)]
+struct Touches {
+    held: BTreeMap<Arc<str>, Touch>,
+    extent: Extent,
+    stamp: u32,
+}
+
+impl Touches {
+    fn touch(&mut self, name: Arc<str>) -> (&mut Touch, u32) {
+        self.stamp += 1;
+        (self.held.entry(name).or_default(), self.stamp)
+    }
+
+    fn patched(
+        &mut self,
+        (keys, unset): (&[&str], &[String]),
+        (written, present): (&[Arc<str>], &[Arc<str>]),
+        fresh: bool,
+    ) {
+        let merged = !written.is_empty() && written.len() == keys.len();
+        self.extent = self.extent.max(if merged {
+            Extent::Merged
+        } else {
+            Extent::Patched
+        });
+        let whole = self.extent == Extent::Whole;
+        for &key in keys {
+            let (touch, at) = self.touch(Arc::from(key));
+            touch.listed = (!whole || unset.iter().any(|name| name == key))
+                .then(|| touch.listed.unwrap_or(at));
+            let standing = touch
+                .field
+                .filter(|field| matches!(field, Field::Written(_)));
+            touch.field = match (
+                written.iter().any(|name| **name == *key),
+                present.iter().any(|name| **name == *key),
+            ) {
+                (_, true) => standing.or(Some(Field::Written(at))),
+                (true, false) => (!fresh).then_some(Field::Cleared(at)),
+                (false, false) => standing,
+            };
         }
+    }
+
+    fn replaced(
+        &mut self,
+        held: &[Arc<str>],
+        now: &Object,
+        written: &[Arc<str>],
+        cleared: &[Arc<str>],
+    ) {
+        let earlier: Vec<Arc<str>> = self
+            .ordered(|_, touch| touch.listed.filter(|_| self.extent == Extent::Whole))
+            .into_iter()
+            .map(Arc::clone)
+            .collect();
+        self.held.clear();
+        self.extent = Extent::Whole;
+        for name in held
+            .iter()
+            .chain(&earlier)
+            .filter(|name| !now.contains_key(name))
+        {
+            let (touch, at) = self.touch(Arc::clone(name));
+            touch.listed.get_or_insert(at);
+        }
+        for name in written {
+            let (touch, at) = self.touch(Arc::clone(name));
+            touch.field = Some(Field::Written(at));
+        }
+        for name in cleared {
+            let (touch, at) = self.touch(Arc::clone(name));
+            touch.field = Some(Field::Cleared(at));
+        }
+    }
+
+    fn ordered<K: Ord>(&self, key: impl Fn(&str, &Touch) -> Option<K>) -> Vec<&Arc<str>> {
+        let mut named: Vec<(K, &Arc<str>)> = self
+            .held
+            .iter()
+            .filter_map(|(name, touch)| Some((key(name, touch)?, name)))
+            .collect();
+        named.sort_unstable();
+        named.into_iter().map(|(_, name)| name).collect()
+    }
+
+    fn field(&self, name: &str) -> Option<Field> {
+        self.held.get(name).and_then(|touch| touch.field)
+    }
+
+    fn edited(&self) -> Vec<String> {
+        self.ordered(|_, touch| touch.field)
+            .into_iter()
+            .map(ToString::to_string)
+            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Departed
     fn sets(&self, field: &dyn Fn(&str) -> bool) -> bool {
-        match self {
-            Self::Untracked => false,
-            Self::Whole(_) => true,
-            Self::Fields(names) => names.iter().any(|name| field(name)),
-        }
+        self.extent == Extent::Whole || self.held.keys().any(|name| field(name))
     }
 
-    fn image(&self, data: &Object, merged: &[Arc<str>]) -> Option<(Object, Vec<String>)> {
+    fn image(&self, data: &Object, merged: &[Arc<str>]) -> (Object, Vec<String>) {
         let kept = |name: &str| {
             merged
                 .binary_search_by(|field| (**field).cmp(name))
                 .is_err()
         };
-        match self {
-            Self::Untracked => None,
-            Self::Whole(removed) => Some((
-                without(data, merged).into_owned(),
-                removed
-                    .iter()
-                    .filter(|field| kept(field) && !data.contains_key(field))
-                    .map(ToString::to_string)
-                    .collect(),
-            )),
-            Self::Fields(names) => {
-                let mut set = Object::with_capacity(names.len());
-                let mut unset = Vec::new();
-                for name in names.iter().filter(|name| kept(name)) {
-                    match data.get(name) {
-                        Some(value) => {
-                            set.insert(Arc::clone(name), value.clone());
-                        }
-                        None => unset.push(name.to_string()),
-                    }
-                }
-                Some((set, unset))
-            }
-        }
+        let whole = self.extent == Extent::Whole;
+        let set = data
+            .entries()
+            .filter(|(name, _)| kept(name) && (whole || self.held.contains_key(*name)))
+            .map(|(name, value)| (Arc::clone(name), value.clone()))
+            .collect();
+        let unset = self
+            .ordered(|name, touch| {
+                touch
+                    .listed
+                    .filter(|_| kept(name) && !data.contains_key(name))
+            })
+            .into_iter()
+            .map(ToString::to_string)
+            .collect();
+        (set, unset)
     }
 }
 
 #[derive(Clone)]
 struct Staged {
     data: Object,
-    written: Vec<Arc<str>>,
-    cleared: Vec<Arc<str>>,
     creation_time: f64,
-    merge_only: bool,
     /// docs/spec/storage/layout.md, Documents
     data_only: Option<Arc<Doc>>,
 }
@@ -124,6 +188,7 @@ struct Touched {
     id: String,
     root: bool,
     fresh: bool,
+    names: Touches,
     change: Change,
 }
 
@@ -149,17 +214,7 @@ struct Spot<'r> {
     id: &'r str,
     root: bool,
     fresh: bool,
-}
-
-impl<'r> Spot<'r> {
-    const fn new(table: &'r str, id: &'r str, root: bool, fresh: bool) -> Self {
-        Self {
-            table,
-            id,
-            root,
-            fresh,
-        }
-    }
+    names: &'r Touches,
 }
 
 /// docs/spec/storage/durability.md, Savepoint
@@ -284,7 +339,7 @@ fn shift(delta: &mut FxHashMap<String, i64>, table: &str, before: i64, after: i6
 type Current<'r> = (Cow<'r, Object>, f64, Option<Arc<Doc>>);
 
 enum Undo {
-    Row(usize, Touched, Set),
+    Row(usize, Touched),
     Added(usize),
     Mapped { key: Option<String> },
 }
@@ -298,7 +353,6 @@ pub(crate) struct Run {
     push: Option<crate::types::RunPush>,
     rows: Vec<Touched>,
     at: HashTable<usize>,
-    masks: Vec<Set>,
     mappings: Vec<IdMap>,
     mapped: FxHashSet<String>,
     hosted: FxHashMap<String, usize>,
@@ -317,7 +371,6 @@ pub(crate) struct Run {
 pub(crate) struct Spare {
     rows: Vec<Touched>,
     at: HashTable<usize>,
-    masks: Vec<Set>,
     delta: FxHashMap<String, i64>,
     doc_writes: Vec<DocWrite<'static>>,
 }
@@ -365,22 +418,6 @@ fn not_object() -> StorageError {
     refused("expected a Convex object".to_owned())
 }
 
-fn without<'o>(fields: &'o Object, skip: &[Arc<str>]) -> Cow<'o, Object> {
-    if fields
-        .entries()
-        .all(|(name, _)| skip.binary_search(name).is_err())
-    {
-        return Cow::Borrowed(fields);
-    }
-    let mut kept = Object::with_capacity(fields.len());
-    for (name, value) in fields.entries() {
-        if skip.binary_search(name).is_err() {
-            kept.insert(Arc::clone(name), value.clone());
-        }
-    }
-    Cow::Owned(kept)
-}
-
 pub(super) fn encode_without(fields: &Object, skip: &[Arc<str>]) -> Vec<u8> {
     let kept = || {
         fields
@@ -413,7 +450,6 @@ impl Run {
             call: start.call,
             push: start.push,
             rows: spare.rows,
-            masks: spare.masks,
             at: spare.at,
             mappings: Vec::new(),
             mapped: FxHashSet::default(),
@@ -430,7 +466,6 @@ impl Run {
     /// docs/spec/storage/segments.md, Staged
     fn spare(mut self) -> Spare {
         lsm::keep(&mut self.rows);
-        lsm::keep(&mut self.masks);
         lsm::keep(&mut self.doc_writes);
         self.at.clear();
         self.at
@@ -441,7 +476,6 @@ impl Run {
         Spare {
             rows: self.rows,
             at: self.at,
-            masks: self.masks,
             delta: self.delta,
             doc_writes: self.doc_writes,
         }
@@ -501,24 +535,6 @@ impl Run {
         self.place(table, id).map(|index| &self.rows[index])
     }
 
-    fn mask(&self, table: &str, id: &str) -> Option<&Set> {
-        self.place(table, id)
-            .and_then(|index| self.masks.get(index))
-            .filter(|mask| !matches!(mask, Set::Untracked))
-    }
-
-    fn masked(&mut self, index: usize, mask: Set) {
-        if self.push.is_none() {
-            return;
-        }
-        if self.masks.len() <= index {
-            self.masks.resize(index + 1, Set::Untracked);
-        }
-        if let Some(held) = self.masks.get_mut(index) {
-            *held = mask;
-        }
-    }
-
     fn spent(&mut self) {
         self.at.clear();
         self.mapped = FxHashSet::default();
@@ -537,13 +553,12 @@ impl Run {
                         )
                 });
                 if !saved {
-                    let mask = self.masks.get(index).cloned().unwrap_or(Set::Untracked);
                     journal
                         .saved
                         .insert(index, u32::try_from(journal.undo.len()).unwrap_or(u32::MAX));
                     journal
                         .undo
-                        .push(Undo::Row(index, self.rows[index].clone(), mask));
+                        .push(Undo::Row(index, self.rows[index].clone()));
                 }
             }
             self.rows[index].change = change;
@@ -559,6 +574,7 @@ impl Run {
             id: id.to_owned(),
             root,
             fresh: false,
+            names: Touches::default(),
             change,
         });
         let index = self.rows.len() - 1;
@@ -621,13 +637,10 @@ impl Run {
                 break;
             };
             match step {
-                Undo::Row(index, row, set) => {
+                Undo::Row(index, row) => {
                     let current = contribution(&self.rows[index]);
                     shift(&mut self.delta, &row.table, current, contribution(&row));
                     self.rows[index] = row;
-                    if let Some(held) = self.masks.get_mut(index) {
-                        *held = set;
-                    }
                 }
                 Undo::Added(_) => {
                     if let Some(row) = self.rows.pop() {
@@ -641,7 +654,6 @@ impl Run {
                         {
                             entry.remove();
                         }
-                        self.masks.truncate(self.rows.len());
                     }
                 }
                 Undo::Mapped { key } => {
@@ -1150,15 +1162,14 @@ impl Txn<'_> {
             target.root,
             Change::Written(Staged {
                 data: fields,
-                written,
-                cleared: Vec::new(),
                 creation_time,
-                merge_only: false,
                 data_only: None,
             }),
         );
-        run.rows[index].fresh = true;
-        run.masked(index, Set::Whole(Vec::new()));
+        let row = &mut run.rows[index];
+        row.fresh = true;
+        row.names = Touches::default();
+        row.names.replaced(&[], &Object::new(), &written, &[]);
         shift(&mut run.delta, target.table, before, 1);
         if !run.device {
             let time = crate::clock::millis(creation_time);
@@ -1199,34 +1210,16 @@ impl Txn<'_> {
         let keys: Vec<&str> = names.iter().map(String::as_str).collect();
         present(target.runtime, &partial, |field| keys.contains(&field))?;
         let written = collaborative(target.runtime, &keys, (&partial, &current), &self.owned())?;
-        let merge_only = !written.is_empty() && written.len() == keys.len();
-        let collaborative = merge_only;
+        let collaborative = !written.is_empty() && written.len() == keys.len();
         let touched = run.touched(table, id);
         let fresh = touched.is_some_and(|row| row.fresh);
         let previous = touched.and_then(Touched::write);
-        let mask = match (&run.push, run.mask(table, id)) {
-            (None, _) => Set::Untracked,
-            (Some(_), Some(earlier)) => earlier.patched(&keys, unset),
-            (Some(_), None) => Set::Fields(keys.iter().map(|key| Arc::from(*key)).collect()),
-        };
-        let mut carried: Vec<Arc<str>> =
-            previous.map_or_else(Vec::new, |previous| previous.written.clone());
         let partial_set: Vec<Arc<str>> = written
             .iter()
             .filter(|field| partial.contains_key(field))
             .cloned()
             .collect();
-        for field in &written {
-            if partial.contains_key(field) {
-                if !carried.contains(field) {
-                    carried.push(Arc::clone(field));
-                }
-            } else {
-                carried.retain(|held| held != field);
-            }
-        }
         let stored = !fresh && previous.is_none_or(|previous| previous.data_only.is_some());
-        let merge_only = merge_only && previous.is_none_or(|previous| previous.merge_only);
         let set = placed(target.runtime, &written);
         let presence = presence(target.runtime, &written, &partial, &current);
         let def = &target.runtime.def;
@@ -1241,14 +1234,6 @@ impl Txn<'_> {
         }
         for name in unset {
             merged.remove(name);
-        }
-        let mut cleared: Vec<Arc<str>> =
-            previous.map_or_else(Vec::new, |previous| previous.cleared.clone());
-        cleared.retain(|held| !keys.contains(&&**held));
-        for field in &written {
-            if !partial_set.contains(field) && !fresh {
-                cleared.push(Arc::clone(field));
-            }
         }
         let (merged, size) = stage_check(target.runtime, merged, &self.owned(), &|fields| {
             self.sized(target, fields)
@@ -1269,14 +1254,13 @@ impl Txn<'_> {
             target.root,
             Change::Written(Staged {
                 data: merged,
-                written: carried,
-                cleared,
                 creation_time,
-                merge_only,
                 data_only,
             }),
         );
-        run.masked(index, mask);
+        run.rows[index]
+            .names
+            .patched((&keys, unset), (&written, &partial_set), fresh);
         Ok(())
     }
 
@@ -1305,23 +1289,10 @@ impl Txn<'_> {
             cleared.push(Arc::from(merge.field.as_str()));
         }
         let fresh = run.touched(table, id).is_some_and(|row| row.fresh);
-        let set = if run.push.is_some() {
-            let mut removed: Vec<Arc<str>> = current
-                .keys()
-                .filter(|name| !replaced.contains_key(name))
-                .map(Arc::from)
-                .collect();
-            if let Some(Set::Whole(earlier)) = run.mask(table, id) {
-                for field in earlier {
-                    if !replaced.contains_key(field) && !removed.contains(field) {
-                        removed.push(Arc::clone(field));
-                    }
-                }
-            }
-            Set::Whole(removed)
-        } else {
-            Set::Untracked
-        };
+        let held: Vec<Arc<str>> = current
+            .entries()
+            .map(|(name, _)| Arc::clone(name))
+            .collect();
         let keys: Vec<&str> = replaced.keys().collect();
         let written = collaborative(target.runtime, &keys, (&replaced, &current), &self.owned())?;
         let merged = placed(target.runtime, &written);
@@ -1343,14 +1314,14 @@ impl Txn<'_> {
             target.root,
             Change::Written(Staged {
                 data: replaced,
-                written,
-                cleared,
                 creation_time,
-                merge_only: false,
                 data_only: None,
             }),
         );
-        run.masked(index, set);
+        let row = &mut run.rows[index];
+        if let Change::Written(write) = &row.change {
+            row.names.replaced(&held, &write.data, &written, &cleared);
+        }
         Ok(())
     }
 
@@ -1604,10 +1575,8 @@ impl Txn<'_> {
         let pushed = run.push.is_some();
         let mut built = Built::default();
         built.batch.doc_writes = std::mem::take(&mut run.doc_writes);
-        let mut edited: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut deleted = Vec::new();
-        let masks = &run.masks;
-        for (index, row) in run.rows.drain(..).enumerate() {
+        for row in run.rows.drain(..) {
             let runtime = self.store().runtime(&row.table)?;
             if row.fresh && !run.device {
                 built.batch.fresh_ids.push(RowKey {
@@ -1650,30 +1619,23 @@ impl Txn<'_> {
                     continue;
                 }
             };
-            if changes {
-                edited.entry(key(&row.table, &row.id)).or_default().extend(
-                    write
-                        .written
-                        .iter()
-                        .chain(&write.cleared)
-                        .map(std::string::ToString::to_string),
-                );
-            }
             if row.root
                 && pushed
                 && !row.fresh
                 && let Some(audience) = audience
-                && masks
-                    .get(index)
-                    .is_some_and(|set| set.sets(&|field| audience(&row.table, field)))
+                && row.names.sets(&|field| audience(&row.table, field))
             {
                 built.stood.keep(self, false, (&row.table, &row.id))?;
             }
-            let edited = changes.then_some(&mut edited);
-            let set = masks.get(index);
             let creation_time = write.creation_time;
-            let spot = Spot::new(&row.table, &row.id, row.root, row.fresh);
-            let data = self.run_staged(spot, (write, set), &runtime, pushed, edited, &mut built)?;
+            let spot = Spot {
+                table: &row.table,
+                id: &row.id,
+                root: row.root,
+                fresh: row.fresh,
+                names: &row.names,
+            };
+            let data = self.run_staged(spot, write, &runtime, (pushed, changes), &mut built)?;
             built.batch.doc_writes.push(DocWrite {
                 table: row.table,
                 id: row.id,
@@ -1690,10 +1652,9 @@ impl Txn<'_> {
     fn run_staged(
         &self,
         row: Spot<'_>,
-        (mut write, mask): (Staged, Option<&Set>),
+        mut write: Staged,
         runtime: &TableRuntime,
-        pushed: bool,
-        edited: Option<&mut FxHashMap<String, Vec<String>>>,
+        (pushed, changes): (bool, bool),
         built: &mut Built,
     ) -> Result<Vec<u8>, StorageError> {
         let data = encode_without(&write.data, &[]);
@@ -1716,7 +1677,7 @@ impl Txn<'_> {
         }
         self.run_fields(row, &write, runtime, built)?;
         let imaged = row.root && pushed;
-        if !imaged && edited.is_none() {
+        if !imaged && !changes {
             return Ok(data);
         }
         // docs/spec/fields/sealed.yaml, Unindexed
@@ -1725,16 +1686,14 @@ impl Txn<'_> {
             .iter()
             .filter(|field| {
                 write.data.get(field).map_or_else(
-                    || row.fresh || write.cleared.contains(field),
+                    || row.fresh || matches!(row.names.field(field), Some(Field::Cleared(_))),
                     |held| !veiled(Some(held)),
                 )
             })
             .cloned()
             .collect();
-        if imaged
-            && !row.fresh
-            && let Some((set, unset)) = mask.and_then(|mask| mask.image(&write.data, &merged))
-        {
+        if imaged && !row.fresh {
+            let (set, unset) = row.names.image(&write.data, &merged);
             built.written.0.push(crate::types::Patched {
                 table: row.table.to_owned(),
                 row_id: row.id.to_owned(),
@@ -1745,13 +1704,12 @@ impl Txn<'_> {
         let Staged {
             data: mut plain,
             creation_time,
-            merge_only,
             ..
         } = write;
         for merged in &merged {
             plain.remove(merged);
         }
-        if let Some(edited) = edited {
+        if changes {
             let mut after = if imaged {
                 plain.clone()
             } else {
@@ -1765,8 +1723,7 @@ impl Txn<'_> {
                 table: row.table.to_owned(),
                 id: row.id.to_owned(),
                 image: Some(Value::Object(after)),
-                fields: merge_only
-                    .then(|| edited.remove(&key(row.table, row.id)).unwrap_or_default()),
+                fields: (row.names.extent == Extent::Merged).then(|| row.names.edited()),
             });
         }
         if imaged {
@@ -1790,11 +1747,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         for field in &runtime.def.merge_fields {
             let name = field.field.as_str();
-            let (written, cleared) = (
-                write.written.iter().any(|held| &**held == name),
-                write.cleared.iter().any(|held| &**held == name),
-            );
-            if !(written || cleared || (row.fresh && write.data.contains_key(name)))
+            if !(row.names.field(name).is_some() || (row.fresh && write.data.contains_key(name)))
                 || veiled(write.data.get(name))
             {
                 continue;
