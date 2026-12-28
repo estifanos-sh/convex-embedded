@@ -3,8 +3,8 @@
 use seal::Now;
 
 use super::{
-    Account, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, Generation, Grantee, KEY_ID, Key,
-    KeyringRecipient, Keys, Kind, Member, Name, Op, Owed, Proposed, Public, Recipient, Ringed,
+    Account, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, Fold, Generation, Grantee, KEY_ID,
+    Key, KeyringRecipient, Keys, Kind, Member, Name, Op, Owed, Proposed, Public, Recipient, Ringed,
     Seen, Value, keyed, kind_byte, marked, ordinal,
 };
 
@@ -590,6 +590,22 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
+    pub(super) fn dropped_held(
+        &self,
+        name: &(String, String),
+        log: &Fold,
+    ) -> BTreeMap<Digest, String> {
+        let mut dropped = self.owners(&log.dropped().copied().collect());
+        dropped.retain(|root, user| {
+            let key = (name.0.clone(), name.1.clone(), user.clone());
+            self.rows.contains_key(&key)
+                && !self.deleted.contains_key(&key)
+                && log.kind(root) == Some(Kind::Account)
+        });
+        dropped
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored, Added
     pub(super) fn add_dropped(&mut self, entropy: &mut Entropy) -> bool {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return false;
@@ -599,7 +615,7 @@ impl Keys {
             .iter()
             .filter_map(|(name, audience)| {
                 let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
-                let dropped: BTreeSet<Digest> = log.dropped().copied().collect();
+                let dropped = self.dropped_held(name, log);
                 if dropped.is_empty()
                     || !audience.ring.settled(log.length())
                     || log.rooted(named, &own).is_err()
@@ -607,16 +623,13 @@ impl Keys {
                 {
                     return None;
                 }
-                let (member, root) =
-                    self.owners(&dropped).into_iter().find_map(|(root, user)| {
-                        let key = (name.0.clone(), name.1.clone(), user);
-                        let held = self.rows.contains_key(&key) && !self.deleted.contains_key(&key);
-                        let member = self
-                            .member(&key.2, false)
-                            .filter(|member| member.0 == root)?;
-                        (held && log.kind(&root) == Some(Kind::Account)).then_some((member, root))
-                    })?;
-                Some((name.clone(), member, self.basis(log, named, (&own, &root))))
+                let (member, via) = dropped.into_iter().find_map(|(root, user)| {
+                    let member = self
+                        .member(&user, false)
+                        .filter(|member| member.0 == root)?;
+                    Some((member, self.fitting(log, named, &root)?))
+                })?;
+                Some((name.clone(), member, via))
             })
             .collect();
         let mut moved = false;

@@ -284,17 +284,27 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Unverified, Unlocked
     fn unverified(&self) -> Vec<(String, Unverified)> {
         let mut users: BTreeMap<String, Unverified> = BTreeMap::new();
-        for owed in self.owed.values() {
-            if owed.removed || owed.user == self.user {
+        let inserted = self
+            .owed
+            .values()
+            .filter(|owed| !owed.removed)
+            .map(|owed| ((owed.table.clone(), owed.row.clone()), owed.user.clone()));
+        let dropped = self.audiences.iter().flat_map(|(name, audience)| {
+            (audience.ring.log.iter())
+                .flat_map(|log| self.dropped_held(name, log).into_values())
+                .map(move |user| (name.clone(), user))
+        });
+        for (name, user) in inserted.chain(dropped) {
+            if user == self.user {
                 continue;
             }
-            let Some(audience) = self.audiences.get(&(owed.table.clone(), owed.row.clone())) else {
+            let Some(audience) = self.audiences.get(&name) else {
                 continue;
             };
             let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
                 continue;
             };
-            let Some(root) = self.pins.get(&owed.user) else {
+            let Some(root) = self.pins.get(&user) else {
                 continue;
             };
             if log.rooted(named, root).is_ok() || self.fitting(log, named, root).is_some() {
@@ -302,7 +312,7 @@ impl Keys {
             }
             let changed = self
                 .logs
-                .get(&owed.user)
+                .get(&user)
                 .into_iter()
                 .flatten()
                 .any(|other| other != root && log.rooted(named, other).is_ok());
@@ -311,7 +321,7 @@ impl Keys {
             } else {
                 Unverified::Unpinned
             };
-            let listed = users.entry(owed.user.clone()).or_insert(kind);
+            let listed = users.entry(user).or_insert(kind);
             *listed = (*listed).max(kind);
         }
         users.into_iter().collect()

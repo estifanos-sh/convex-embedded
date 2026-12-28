@@ -308,6 +308,10 @@ impl Keys {
     pub(crate) fn delivered(&mut self, table: &str, row: &str, user: &str, member: &str) {
         self.wake_row(table, row);
         let key = (table.to_owned(), row.to_owned(), user.to_owned());
+        // docs/spec/sync/keys.yaml, Unverified
+        if !self.rows.contains_key(&key) {
+            self.restate();
+        }
         self.rows
             .entry(key.clone())
             .or_default()
@@ -327,6 +331,7 @@ impl Keys {
             rows.remove(member);
             if rows.is_empty() {
                 self.rows.remove(&key);
+                self.restate();
             }
         }
     }

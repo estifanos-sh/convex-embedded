@@ -110,7 +110,7 @@ struct Span {
 }
 
 /// docs/spec/sync/keys.yaml, Anchored
-struct Standing {
+struct Stand {
     kind: Kind,
     place: u32,
     word: Option<Word>,
@@ -120,7 +120,7 @@ struct Standing {
     wraps: Vec<Span>,
 }
 
-impl Standing {
+impl Stand {
     const fn new() -> Self {
         Self {
             kind: Kind::Account,
@@ -237,7 +237,7 @@ enum Said {
 pub struct Audience {
     chain: Chain,
     creator: [u8; 32],
-    standings: BTreeMap<Digest, Standing>,
+    standings: BTreeMap<Digest, Stand>,
     /// docs/spec/sync/keys.yaml, Anchored
     nodes: BTreeMap<u32, Node>,
     under: BTreeSet<(u32, u32)>,
@@ -384,10 +384,7 @@ impl Audience {
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per op an audience's log holds"
-    )]
+    #[expect(clippy::too_many_lines, reason = "docs/spec/sync/keys.yaml, Anchored")]
     pub fn judge(&self, entry: &Entry, held: &dyn Held) -> Result<Moves, Refusal> {
         let tip = self.chain.follows(entry)?;
         let anchor = entry
@@ -786,10 +783,7 @@ pub fn committed(recipients: &[Recipient]) -> Result<Digest, SealError> {
 
 impl Audience {
     /// docs/spec/sync/keys.yaml, Anchored, Generation, Invited
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per effect an audience's entry has"
-    )]
+    #[expect(clippy::too_many_lines, reason = "docs/spec/sync/keys.yaml, Anchored")]
     pub fn apply(&mut self, moves: Moves) {
         let Moves {
             tip,
@@ -928,8 +922,8 @@ impl Audience {
         self.chain.advance(tip);
     }
 
-    fn standing(&mut self, account: Digest) -> &mut Standing {
-        self.standings.entry(account).or_insert_with(Standing::new)
+    fn standing(&mut self, account: Digest) -> &mut Stand {
+        self.standings.entry(account).or_insert_with(Stand::new)
     }
 
     /// docs/spec/sync/keys.yaml, Anchored, Recipient

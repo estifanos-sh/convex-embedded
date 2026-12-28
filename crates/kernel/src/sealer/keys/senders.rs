@@ -176,6 +176,7 @@ impl Keys {
                 .any(|log| {
                     log.admitted_invite(root).is_some()
                         && log.admitted(root).is_some_and(|(by, _)| *by == own)
+                        && !log.dead_as_held(&*self.holdings, root)
                 })
     }
 
@@ -198,7 +199,7 @@ impl Keys {
                 return None;
             }
             let (by, _) = log.admitted(root)?;
-            if by == root || !self.direct(by) {
+            if by == root || !self.direct(by) || log.dead_as_held(&*self.holdings, root) {
                 return None;
             }
             let basis = log.basis(root)?;

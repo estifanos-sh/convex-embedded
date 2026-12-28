@@ -293,7 +293,7 @@ pub struct Log {
     dismissal: u64,
     /// docs/spec/sync/seal.yaml, Verifier
     keys: Keys,
-    pins: BTreeSet<Digest>,
+    pins: BTreeSet<(Digest, [u8; 32])>,
     /// docs/spec/sync/keys.yaml, Trusted
     joined: Vec<Joined>,
     /// docs/spec/sync/seal.yaml, Verifier
@@ -542,7 +542,7 @@ impl Log {
                 Kind::Device,
             ) => self.rotate(id, recipient, members, prev.as_ref())?,
             (Op::Pin { root }, Kind::Device) => {
-                self.pins.insert(*root);
+                self.pins.insert((*root, signer));
             }
             // docs/spec/sync/keys.yaml, Trusted
             (Op::Joined { nonce, sealed }, Kind::Device) if self.keys.keyed() => {
@@ -564,6 +564,7 @@ impl Log {
         close(&mut self.tenure, &device, place);
         self.dismissals.push((place, device));
         self.dismissal = place + 1;
+        self.pins.retain(|(_, by)| *by != device);
     }
 
     /// docs/spec/sync/seal.yaml, Verifier
@@ -854,7 +855,9 @@ impl Log {
 
     #[must_use]
     pub fn pinned(&self, root: &Digest) -> bool {
-        self.pins.contains(root)
+        (self.pins.range((*root, [0; 32])..=(*root, [u8::MAX; 32])))
+            .next()
+            .is_some()
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
