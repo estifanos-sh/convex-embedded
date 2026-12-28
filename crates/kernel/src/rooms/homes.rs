@@ -15,12 +15,12 @@ impl Rooms {
             let (Scope::Audience { .. }, Some(room)) = (scope, self.held.quiet(scope)) else {
                 continue;
             };
-            let own = me.and_then(|me| room.holder(&me)).map(|member| member.root);
+            let own = me.and_then(|me| room.holder(&me));
             let mut keys: Vec<[u8; 32]> = room
                 .members
-                .iter()
-                .filter(|member| Some(member.root) != own)
-                .flat_map(|member| member.devices.iter().map(|device| device.key))
+                .seats()
+                .filter(|(root, _)| Some(*root) != own)
+                .flat_map(|(_, account)| room.members.devices(account.place).copied())
                 .collect();
             keys.sort_unstable();
             keys.dedup();

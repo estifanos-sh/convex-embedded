@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use binding::{PeersDevice, PeersPart};
-use remote::link::room::{Author, Device, Member, Stream};
+use remote::link::room::{Author, Members, Stream};
 use value::{Digest, Hex};
 
 use super::{Place, Scope, Seats};
@@ -12,7 +12,7 @@ use crate::stamped::Stamps;
 
 pub(super) struct Room {
     pub(super) root: Digest,
-    pub(super) members: Vec<Member>,
+    pub(super) members: Members,
     /// docs/spec/sync/peers.yaml, Observed
     pub(super) users: BTreeMap<Digest, String>,
     pub(super) stream: Stream,
@@ -33,7 +33,7 @@ pub(super) struct Carrier {
 impl Room {
     pub(super) const fn new(
         root: Digest,
-        members: Vec<Member>,
+        members: Members,
         users: BTreeMap<Digest, String>,
         stream: Stream,
     ) -> Self {
@@ -49,37 +49,22 @@ impl Room {
         }
     }
 
-    pub(super) fn devices(&self) -> impl Iterator<Item = &Device> {
-        self.members.iter().flat_map(|member| &member.devices)
-    }
-
     /// docs/spec/sync/peers.yaml, Room; docs/spec/principles.yaml, Cost
     pub(super) fn shared(&self, me: &[u8; 32]) -> bool {
-        self.devices().any(|device| device.key != *me)
+        self.members.keys().any(|(key, _)| key != me)
     }
 
-    pub(super) fn member(&self, author: Author) -> Option<(&Member, &Device)> {
-        self.members.iter().find_map(|member| {
-            let device = member
-                .devices
-                .iter()
-                .find(|device| device.author == author)?;
-            Some((member, device))
-        })
-    }
-
-    pub(super) fn holder(&self, key: &[u8; 32]) -> Option<&Member> {
-        self.members
-            .iter()
-            .find(|member| member.devices.iter().any(|device| device.key == *key))
+    pub(super) fn holder(&self, key: &[u8; 32]) -> Option<&Digest> {
+        self.members.root(self.members.author(key)?.account)
     }
 
     /// docs/spec/sync/peers.yaml, Observed
     pub(super) fn named(&self, author: Author) -> Option<PeersDevice> {
-        let (member, device) = self.member(author)?;
+        let key = self.members.key(author)?;
+        let root = self.members.root(author.account)?;
         Some(PeersDevice {
-            user: self.users.get(&member.root)?.clone(),
-            device: Hex::encode(&device.key),
+            user: self.users.get(root)?.clone(),
+            device: Hex::encode(key),
         })
     }
 }

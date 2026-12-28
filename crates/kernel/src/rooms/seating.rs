@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use remote::link::room::{Author, Era, Moved, Room as Order, Stream};
+use remote::link::room::{Author, Era, Members, Moved, Room as Order, Stream};
 use storage::{EmbeddedStore, StorageError};
 use value::Digest;
 
@@ -75,13 +75,10 @@ impl Rooms {
             };
             if room.members != seat.members || room.stream.me() != Some(seat.me) {
                 // docs/spec/sync/peers.yaml, Dialed
-                let seated: BTreeSet<&[u8; 32]> =
-                    room.devices().map(|device| &device.key).collect();
                 self.redial |= seat
                     .members
-                    .iter()
-                    .flat_map(|member| &member.devices)
-                    .any(|device| !seated.contains(&device.key));
+                    .keys()
+                    .any(|(key, _)| room.members.author(key).is_none());
                 self.unshown
                     .join(room.stream.seat(seat.me, &seat.members, covers)?);
                 self.moved |= self.devices.seat(&seat.scope, &room.members, &seat.members);
@@ -126,9 +123,10 @@ impl Rooms {
         {
             self.unhanded.insert(old.root);
         }
+        let none = Members::default();
         self.moved |= self.devices.seat(
             &seat.scope,
-            old.map_or_default(|room| room.members.as_slice()),
+            old.map_or(&none, |room| &room.members),
             &seat.members,
         );
         self.held.insert(
@@ -184,7 +182,7 @@ impl Rooms {
         if room.asked.is_some() {
             self.unhanded.insert(room.root);
         }
-        self.moved |= self.devices.seat(scope, &room.members, &[]);
+        self.moved |= self.devices.seat(scope, &room.members, &Members::default());
         for carrier in room.carriers.into_values() {
             if let Some(link) = self.links.get_mut(&carrier.link) {
                 link.channels.remove(&carrier.stream);

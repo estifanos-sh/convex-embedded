@@ -113,8 +113,8 @@ impl Rooms {
         }
         self.held
             .accounts()
-            .flat_map(|(_, room)| room.devices())
-            .map(|device| device.key)
+            .flat_map(|(_, room)| room.members.keys())
+            .map(|(key, _)| *key)
             .filter(|device| self.signer.as_ref().is_none_or(|own| own.me() != device))
             .map(|device| {
                 let link = linked.get(&device).map(|&(at, link)| lived(at, link));
@@ -197,32 +197,31 @@ fn audience_part(
         .iter()
         .map(|(author, route)| (*author, route))
         .collect();
-    let mut holders = BTreeMap::new();
-    for member in &room.members {
-        for device in &member.devices {
-            holders.entry(device.key).or_insert(member.root);
-        }
-    }
+    let seated: BTreeMap<(u32, &[u8; 32]), Author> = room
+        .members
+        .authors()
+        .filter_map(|author| Some(((author.account, room.members.key(*author)?), *author)))
+        .collect();
     let through = |handle: u32| {
         let link = links.get(&room.carriers.get(&handle)?.link)?;
-        room.users.get(holders.get(&link.key)?)
+        room.users.get(room.holder(&link.key)?)
     };
     let me = room.stream.me();
     let members = room
         .members
-        .iter()
-        .filter_map(|member| {
-            let user = room.users.get(&member.root)?;
-            let mut devices = member
-                .devices
-                .iter()
-                .filter(|device| Some(device.author) != me)
+        .seats()
+        .filter_map(|(root, account)| {
+            let user = room.users.get(root)?;
+            let mut devices = seated
+                .range((account.place, &[0; 32])..=(account.place, &[u8::MAX; 32]))
+                .map(|(_, author)| author)
+                .filter(|author| Some(**author) != me)
                 .peekable();
             devices.peek()?;
             let (mut held, mut heard) = (0_i64, 0_i64);
             let mut via: Option<&String> = None;
             for device in devices {
-                let Some(route) = routes.get(&device.author) else {
+                let Some(route) = routes.get(device) else {
                     continue;
                 };
                 held = held.saturating_add(i64::from(route.held));
@@ -286,6 +285,6 @@ fn convicted(scope: &Scope, room: &Room) -> BTreeSet<[u8; 32]> {
         })
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|author| room.member(author).map(|(_, device)| device.key))
+        .filter_map(|author| room.members.key(author).copied())
         .collect()
 }

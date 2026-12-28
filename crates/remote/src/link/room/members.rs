@@ -1,105 +1,155 @@
 //! docs/spec/sync/peers.yaml, Room
 
-use super::{Author, BTreeMap, BTreeSet, Key, Member};
+use seal::layout::Kind;
+use seal::{Held, Log};
+
+use super::{Author, BTreeMap, BTreeSet, Key};
 
 /// docs/spec/sync/peers.yaml, Room
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Membership {
-    Seated,
-    Withheld,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Members {
+    roots: BTreeMap<Key, Account>,
+    places: BTreeMap<u32, Key>,
+    authors: BTreeMap<Author, Key>,
+    keys: BTreeMap<Key, Author>,
+    vacated: BTreeSet<Author>,
 }
 
 /// docs/spec/sync/peers.yaml, Room
-#[derive(Clone, Default)]
-pub(super) struct Members {
-    by_key: BTreeMap<Key, Author>,
-    by_author: BTreeMap<Author, Key>,
-    accounts: BTreeMap<Key, u32>,
-    memberships: BTreeMap<u32, Membership>,
-    removed: BTreeSet<Author>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub place: u32,
+    pub admitted: Key,
 }
 
 impl Members {
     /// docs/spec/sync/peers.yaml, Room
-    pub(super) fn seat(&mut self, members: &[Member]) {
-        self.by_key.clear();
-        self.by_author.clear();
-        self.removed = members
-            .iter()
-            .flat_map(|member| member.removed.iter().copied())
-            .collect();
-        let mut memberships = BTreeMap::new();
-        for member in members {
-            for device in &member.devices {
-                self.by_key.insert(device.key, device.author);
-                self.by_author.insert(device.author, device.key);
-                self.accounts.insert(member.root, device.author.account);
-                let held = self
-                    .memberships
-                    .get(&device.author.account)
-                    .copied()
-                    .unwrap_or(Membership::Seated);
-                memberships.insert(device.author.account, held);
-            }
-        }
-        self.memberships = memberships;
-    }
-
-    /// docs/spec/sync/peers.yaml, Room
-    pub(super) fn withhold(&mut self, withheld: &[u32]) -> Vec<u32> {
-        let mut silenced = Vec::new();
-        for (place, membership) in &mut self.memberships {
-            let now = if withheld.contains(place) {
-                Membership::Withheld
-            } else {
-                Membership::Seated
+    #[must_use]
+    pub fn audience(log: &Log, held: &dyn Held) -> Self {
+        let mut members = Self::default();
+        for member in log.members().filter(|member| member.kind == Kind::Account) {
+            let (Some((_, at)), Some(account)) =
+                (log.admitted(&member.key), held.account(&member.key))
+            else {
+                continue;
             };
-            if now == Membership::Withheld && *membership == Membership::Seated {
-                silenced.push(*place);
+            let Some(admitted) = log.digests().get(usize::try_from(at).unwrap_or(usize::MAX))
+            else {
+                continue;
+            };
+            let place = u32::try_from(at.saturating_add(1)).unwrap_or(u32::MAX);
+            let author = |at: u64| Author {
+                account: place,
+                device: u32::try_from(at.saturating_add(1)).unwrap_or(u32::MAX),
+            };
+            members.admit(
+                member.key,
+                Account {
+                    place,
+                    admitted: *admitted,
+                },
+            );
+            for device in account
+                .members()
+                .filter(|device| device.kind == Kind::Device)
+            {
+                if let Some(at) = account.seated(&device.key) {
+                    members.sit(author(at), device.key);
+                }
             }
-            *membership = now;
+            members.vacated.extend(account.vacated().map(author));
         }
-        silenced
+        members
     }
 
-    pub(super) fn withheld(&self, account: u32) -> bool {
-        self.memberships.get(&account) == Some(&Membership::Withheld)
+    /// docs/spec/sync/peers.yaml, Scope, Room
+    #[must_use]
+    pub fn account(log: &Log) -> Self {
+        let author = |account: u32| Author { account, device: 1 };
+        let place = |at: u64| u32::try_from(at.saturating_add(1)).ok();
+        let mut members = Self::default();
+        for member in log.members().filter(|member| member.kind == Kind::Device) {
+            let Some((at, place)) = log
+                .seated(&member.key)
+                .and_then(|at| Some((at, place(at)?)))
+            else {
+                continue;
+            };
+            let admitted = usize::try_from(at)
+                .ok()
+                .and_then(|at| log.digests().get(at))
+                .copied()
+                .unwrap_or_default();
+            members.admit(member.key, Account { place, admitted });
+            members.sit(author(place), member.key);
+        }
+        members.vacated = log.vacated().filter_map(place).map(author).collect();
+        members
     }
 
-    pub(super) fn author(&self, key: &Key) -> Option<Author> {
-        self.by_key.get(key).copied()
+    fn admit(&mut self, root: Key, account: Account) {
+        self.places.insert(account.place, root);
+        self.roots.insert(root, account);
     }
 
-    pub(super) fn key(&self, author: Author) -> Option<&Key> {
-        self.by_author.get(&author)
+    fn sit(&mut self, author: Author, key: Key) {
+        self.authors.insert(author, key);
+        self.keys.insert(key, author);
+    }
+
+    #[must_use]
+    pub fn author(&self, key: &Key) -> Option<Author> {
+        self.keys.get(key).copied()
+    }
+
+    #[must_use]
+    pub fn key(&self, author: Author) -> Option<&Key> {
+        self.authors.get(&author)
+    }
+
+    pub fn authors(&self) -> impl Iterator<Item = &Author> + '_ {
+        self.authors.keys()
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub(super) fn removed(&self) -> impl Iterator<Item = &Author> + '_ {
-        self.removed.iter()
+    pub fn vacated(&self) -> impl Iterator<Item = &Author> + '_ {
+        self.vacated.iter()
     }
 
-    pub(super) fn authors(&self) -> impl Iterator<Item = &Author> + '_ {
-        self.by_author.keys()
-    }
-
-    pub(super) fn devices(&self, account: u32) -> impl Iterator<Item = &Key> + '_ {
-        let first = Author { account, device: 0 };
+    pub fn devices(&self, place: u32) -> impl Iterator<Item = &Key> + '_ {
+        let first = Author {
+            account: place,
+            device: 0,
+        };
         let last = Author {
-            account,
+            account: place,
             device: u32::MAX,
         };
-        self.by_author.range(first..=last).map(|(_, key)| key)
+        self.authors.range(first..=last).map(|(_, key)| key)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = (&Key, Author)> + '_ {
+        self.keys.iter().map(|(key, author)| (key, *author))
+    }
+
+    pub fn seats(&self) -> impl Iterator<Item = (&Key, &Account)> + '_ {
+        self.roots.iter()
+    }
+
+    #[must_use]
+    pub fn root(&self, place: u32) -> Option<&Key> {
+        self.places.get(&place)
+    }
+
+    #[must_use]
+    pub fn place(&self, root: &Key) -> Option<u32> {
+        self.roots.get(root).map(|account| account.place)
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub(super) fn seated(&self, root: &Key) -> Option<u32> {
-        self.placed(root)
-            .filter(|account| self.devices(*account).next().is_some())
-    }
-
-    /// docs/spec/sync/peers.yaml, Room
-    pub(super) fn placed(&self, root: &Key) -> Option<u32> {
-        self.accounts.get(root).copied()
+    #[must_use]
+    pub fn seated(&self, root: &Key) -> Option<u32> {
+        self.place(root)
+            .filter(|place| self.devices(*place).next().is_some())
     }
 }

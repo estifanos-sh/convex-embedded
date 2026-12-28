@@ -245,65 +245,27 @@ impl Keys {
         if !held.needed() || !self.trusted(name, log, &own, &|_, row| Some(row.to_owned())) {
             return None;
         }
-        let mut me = None;
-        let mut places = BTreeMap::new();
-        let mut members = Vec::new();
-        let mut users = BTreeMap::new();
-        for member in log.members().filter(|member| member.kind == Kind::Account) {
-            let (Some((_, at)), Some(account)) = (
-                log.admitted(&member.key),
-                self.holdings.accounts.get(&member.key),
-            ) else {
-                continue;
-            };
-            let Some(admitted) = log.digests().get(usize::try_from(at).unwrap_or(usize::MAX))
-            else {
-                continue;
-            };
-            let place = u32::try_from(at.saturating_add(1)).unwrap_or(u32::MAX);
-            places.insert(member.key, place);
-            if let Some(Name::Account { user }) = self.rings.get(&member.key).and_then(Ring::name) {
-                users.insert(member.key, user.clone());
-            }
-            let seat = |at: u64| room::Author {
-                account: place,
-                device: u32::try_from(at.saturating_add(1)).unwrap_or(u32::MAX),
-            };
-            let mut devices = Vec::new();
-            for device_member in account.members() {
-                if device_member.kind != Kind::Device {
-                    continue;
-                }
-                let Some(seated) = account.seated(&device_member.key) else {
-                    continue;
+        let members = room::Members::audience(log, &*self.holdings);
+        let me = members.author(device)?;
+        let users = members
+            .seats()
+            .filter_map(|(root, _)| {
+                let Name::Account { user } = self.rings.get(root).and_then(Ring::name)? else {
+                    return None;
                 };
-                let author = seat(seated);
-                if device_member.key == *device {
-                    me = Some(author);
-                }
-                devices.push(room::Device {
-                    key: device_member.key,
-                    author,
-                });
-            }
-            members.push(room::Member {
-                root: member.key,
-                admitted: *admitted,
-                devices,
-                removed: account.vacated().map(seat).collect(),
-            });
-        }
-        let me = me?;
+                Some((*root, user.clone()))
+            })
+            .collect();
         let withheld = self
             .deleted
             .range((name.0.clone(), name.1.clone(), String::new())..)
             .take_while(|((table, row, _), _)| *table == name.0 && *row == name.1)
             .flat_map(|(_, deleted)| deleted.accounts.iter().flatten())
-            .filter_map(|account| places.get(account).copied())
+            .filter_map(|account| members.place(account))
             .collect();
         let (chain, before) = self.chains(held, log, &root);
         let read = log.length() >= held.ring.length().max(held.ring.behind);
-        let deleted = self.own_deletes(name, &places);
+        let deleted = self.own_deletes(name, &members);
         Some(Seated {
             scope: crate::rooms::Scope::Audience {
                 audience: name.clone(),
@@ -343,22 +305,10 @@ impl Keys {
         let root = self.account.as_ref()?.root;
         let log = self.holdings.accounts.get(&root)?;
         let ring = self.rings.get(&root)?;
-        let devices: Vec<([u8; 32], u32)> = log
-            .members()
-            .filter(|member| member.kind == Kind::Device)
-            .filter_map(|member| {
-                let place = log.seated(&member.key)?.saturating_add(1);
-                Some((member.key, u32::try_from(place).ok()?))
-            })
-            .collect();
-        let vacated: Vec<u32> = log
-            .vacated()
-            .filter_map(|at| u32::try_from(at.saturating_add(1)).ok())
-            .collect();
         let read = log.length() >= ring.length().max(ring.behind);
         Some(crate::rooms::Approval::seat(
             root,
-            (&devices, &vacated),
+            room::Members::account(log),
             device,
             (chain(ring, log, 0), read),
             own,
@@ -369,7 +319,7 @@ impl Keys {
     pub(super) fn own_deletes(
         &self,
         name: &(String, String),
-        places: &BTreeMap<Digest, u32>,
+        members: &room::Members,
     ) -> Vec<(Digest, u32)> {
         let flying = self
             .audiences
@@ -393,7 +343,7 @@ impl Keys {
                     .flatten()
                     .chain(self.pins.get(&owed.user).copied())
                     .chain(self.logs.get(&owed.user).into_iter().flatten().copied())
-                    .filter(|root| places.contains_key(root))
+                    .filter(|root| members.place(root).is_some())
                     .map(move |root| (root, at))
             })
             .collect();

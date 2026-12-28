@@ -104,6 +104,8 @@ impl Delta {
 pub struct Draft<'a> {
     pub(super) stream: &'a Stream,
     pub(super) members: &'a Members,
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) withheld: &'a BTreeSet<u32>,
     pub(super) delta: Delta,
     pub(super) kept: BTreeSet<(Author, u32)>,
     /// docs/spec/storage/ids.md, First
@@ -121,10 +123,15 @@ impl Deref for Draft<'_> {
 }
 
 impl<'a> Draft<'a> {
-    pub(super) fn new(stream: &'a Stream, members: &'a Members) -> Self {
+    pub(super) fn new(
+        stream: &'a Stream,
+        members: &'a Members,
+        withheld: &'a BTreeSet<u32>,
+    ) -> Self {
         Self {
             stream,
             members,
+            withheld,
             delta: Delta::default(),
             kept: BTreeSet::new(),
             renamed: storage::Paired::default(),

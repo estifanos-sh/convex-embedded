@@ -1368,7 +1368,7 @@ pub(crate) struct Seated {
     pub(crate) scope: crate::rooms::Scope,
     pub(crate) root: Digest,
     pub(crate) me: room::Author,
-    pub(crate) members: Vec<room::Member>,
+    pub(crate) members: room::Members,
     /// docs/spec/sync/peers.yaml, Observed
     pub(crate) users: BTreeMap<Digest, String>,
     pub(crate) withheld: Vec<u32>,

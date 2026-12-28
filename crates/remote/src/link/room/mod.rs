@@ -10,7 +10,6 @@ use storage::{EmbeddedStore, StorageError};
 use value::Value;
 
 use self::custody::Custody;
-use self::members::Members;
 use self::peer::Peer;
 use self::verdicts::Rejection;
 use super::Key;
@@ -37,9 +36,10 @@ mod verdicts;
 pub use self::draft::{Delta, Draft};
 pub use self::input::Packet;
 pub use self::landed::{landed, units};
+pub use self::members::{Account, Members};
 pub use self::message::{FRAME, KEYS, Message, TIPS, Told, body};
 pub use self::project::{Claims, Framer, Ours, Ranker, Stood, concerned, frames};
-pub use self::types::{Claim, Deletion, Device, Member, Motion, Principal, statement};
+pub use self::types::{Claim, Deletion, Motion, Principal, statement};
 pub use storage::room::digest;
 
 /// docs/spec/sync/peers.yaml, Projected
@@ -160,6 +160,10 @@ pub struct Stream {
     /// docs/spec/sync/peers.yaml, Projected
     rule: Rule,
     members: Members,
+    /// docs/spec/sync/peers.yaml, Room
+    withheld: BTreeSet<u32>,
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Learned
+    places: BTreeMap<Key, u32>,
     overlay: Overlay,
     links: BTreeMap<u32, Peer>,
     /// docs/spec/sync/peers.yaml, Observed
@@ -174,15 +178,25 @@ pub struct Stream {
     out: Vec<Out>,
 }
 
-fn seats(members: &[Member]) -> Vec<Seat> {
+fn seats(members: &Members) -> Vec<Seat> {
     members
-        .iter()
-        .map(|member| Seat {
-            root: member.root,
-            admitted: member.admitted,
-            devices: member.devices.iter().map(|device| device.key).collect(),
+        .seats()
+        .map(|(root, account)| {
+            let mut devices: Vec<Key> = members.devices(account.place).copied().collect();
+            devices.sort_unstable();
+            Seat {
+                root: *root,
+                admitted: account.admitted,
+                devices,
+            }
         })
         .collect()
+}
+
+fn seated_places(members: &Members) -> impl Iterator<Item = (Key, u32)> + '_ {
+    members
+        .seats()
+        .filter_map(|(root, _)| Some((*root, members.seated(root)?)))
 }
 
 impl Stream {
@@ -194,13 +208,11 @@ impl Stream {
         key: Key,
         me: Author,
         secret: &Key,
-        members: &[Member],
+        members: &Members,
         (tables, rule): (Tables, Rule),
     ) -> Self {
         let name = Arc::from(named(&scope));
         let order = store.rooms().seat(Room::new(me, scope));
-        let mut membership = Members::default();
-        membership.seat(members);
         Self {
             store,
             order,
@@ -210,7 +222,9 @@ impl Stream {
             seed: seal::Seed::take(secret.to_vec()),
             tables,
             rule,
-            members: membership,
+            members: members.clone(),
+            withheld: BTreeSet::new(),
+            places: seated_places(members).collect(),
             overlay: Overlay::new(ring, &seats(members)),
             links: BTreeMap::new(),
             routes: BTreeMap::new(),
@@ -227,12 +241,16 @@ impl Stream {
     pub fn seat(
         &mut self,
         me: Author,
-        members: &[Member],
+        members: &Members,
         covers: Option<&dyn storage::room::Covers>,
     ) -> Result<Moved, StorageError> {
-        let mut seated_members = self.members.clone();
-        seated_members.seat(members);
-        let mut draft = Draft::new(self, &seated_members);
+        let withheld: BTreeSet<u32> = self
+            .withheld
+            .iter()
+            .copied()
+            .filter(|place| members.devices(*place).next().is_some())
+            .collect();
+        let mut draft = Draft::new(self, members, &withheld);
         draft.covers = covers;
         let moved = self.store.rooms().event(|event| {
             Ok(draft
@@ -248,7 +266,9 @@ impl Stream {
         })?;
         let delta = draft.finish();
         self.publish(delta);
-        self.members = seated_members;
+        self.members = members.clone();
+        self.withheld = withheld;
+        self.places.extend(seated_places(members));
         self.overlay.seat(&seats(members));
         let seated: BTreeSet<Author> = self.members.authors().copied().collect();
         let out = &mut self.out;

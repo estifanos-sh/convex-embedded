@@ -15,7 +15,7 @@ use super::{Author, Carried, Moved, Stream, Unit};
 impl Stream {
     #[must_use]
     pub fn reading(&self) -> Draft<'_> {
-        Draft::new(self, &self.members)
+        Draft::new(self, &self.members, &self.withheld)
     }
 
     pub(super) fn lend<T>(
@@ -280,7 +280,7 @@ impl Draft<'_> {
 
     /// docs/spec/sync/peers.yaml, Room, Forked
     pub(super) fn depart(&self, order: &mut Order<'_, '_>) {
-        for author in self.members.removed() {
+        for author in self.members.vacated() {
             order.room.remove(storage::room::Departed::Device(*author));
         }
     }

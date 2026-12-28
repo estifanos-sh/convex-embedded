@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use remote::link::room::Member;
+use remote::link::room::Members;
 
 use super::Scope;
 
@@ -101,21 +101,14 @@ impl Devices {
             .map(|(key, _)| key)
     }
 
-    pub(super) fn seat(&mut self, scope: &Scope, before: &[Member], after: &[Member]) -> bool {
-        let keys = |members: &[Member]| -> BTreeSet<[u8; 32]> {
-            members
-                .iter()
-                .flat_map(|member| member.devices.iter().map(|device| device.key))
-                .collect()
-        };
-        let (before, after) = (keys(before), keys(after));
+    pub(super) fn seat(&mut self, scope: &Scope, before: &Members, after: &Members) -> bool {
         let mut changed = false;
-        for key in after.difference(&before) {
+        for (key, _) in after.keys().filter(|(key, _)| before.author(key).is_none()) {
             let rooms = &mut self.0.entry(*key).or_default().rooms;
             changed |= rooms.is_empty();
             rooms.insert(scope.clone());
         }
-        for key in before.difference(&after) {
+        for (key, _) in before.keys().filter(|(key, _)| after.author(key).is_none()) {
             if let Some(peer) = self.0.get_mut(key)
                 && peer.rooms.remove(scope)
                 && peer.rooms.is_empty()

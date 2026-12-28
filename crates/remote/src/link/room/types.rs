@@ -53,22 +53,6 @@ pub struct Claim {
     pub cells: Vec<Place>,
 }
 
-/// docs/spec/sync/peers.yaml, Room
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Device {
-    pub key: Key,
-    pub author: Author,
-}
-
-/// docs/spec/sync/peers.yaml, Room
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Member {
-    pub root: Key,
-    pub admitted: Key,
-    pub devices: Vec<Device>,
-    pub removed: Vec<Author>,
-}
-
 /// docs/spec/sync/keys.yaml, Learned; docs/spec/sync/peers.yaml, Room
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deletion {
