@@ -358,7 +358,6 @@ impl Seats {
     pub(crate) fn outweigh(&mut self, row: &Seat) {
         for &query in self.rows.get(row).into_iter().flatten() {
             self.outweighed.insert(query);
-            self.renamed.insert(query);
         }
     }
 
@@ -779,7 +778,6 @@ impl Reads {
     ) -> RemoteResult<()> {
         for query in std::mem::take(&mut self.seats.renamed) {
             let unlanded = self.seats.unlanded.remove(&query);
-            let outweighed = self.seats.outweighed.remove(&query);
             let Some(held) = self.queries.get(&query) else {
                 continue;
             };
@@ -788,15 +786,33 @@ impl Reads {
             }
             let now = self.seats.named(query);
             let served = match (held.state.named(), now.as_deref()) {
-                (Some(asked), Some(now)) => {
-                    asked == now || !unlanded && !outweighed && asked.serves(now)
-                }
+                (Some(asked), Some(now)) => asked == now || !unlanded && asked.serves(now),
                 (None, None) => true,
                 (Some(_), None) | (None, Some(_)) => false,
             };
             if !served {
                 self.restate(client, scoped, query, now)?;
             }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Restated
+    pub(crate) fn outweighed(
+        &mut self,
+        client: &mut SyncClient,
+        scoped: Scoper<'_>,
+    ) -> RemoteResult<()> {
+        while let Some(&query) = self.seats.outweighed.first() {
+            if let Some(held) = self.queries.get(&query)
+                && !matches!(held.state, Subscription::Behind { .. })
+            {
+                let now = self.seats.named(query);
+                if held.state.named() != now.as_deref() {
+                    self.restate(client, scoped, query, now)?;
+                }
+            }
+            self.seats.outweighed.remove(&query);
         }
         Ok(())
     }

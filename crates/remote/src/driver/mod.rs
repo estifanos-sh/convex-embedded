@@ -350,6 +350,7 @@ struct Interrupted {
 enum Next {
     Turn,
     Held,
+    Outweighed,
     Keyed,
     Fields,
     Flush,
@@ -990,7 +991,14 @@ impl Driver {
                     tick,
                     &mut self.reads.seats,
                 )
-                .map(|()| Some(Next::Keyed)),
+                .map(|()| Some(Next::Outweighed)),
+            Next::Outweighed => {
+                let Session { base, store, .. } = &mut self.session;
+                let scoped = |query| reads::scoped(store, query);
+                self.reads
+                    .outweighed(base, &scoped)
+                    .map(|()| Some(Next::Keyed))
+            }
             Next::Keyed => self.keyed(tick).map(|()| Some(Next::Fields)),
             Next::Fields => self.fields(tick).map(|()| Some(Next::Flush)),
             Next::Flush => self.flush(tick).map(|()| Some(Next::Release)),
