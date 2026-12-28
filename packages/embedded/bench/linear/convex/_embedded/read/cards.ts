@@ -11,8 +11,9 @@ export const experimental_reuseContext = true;
 const $reads = new Transports($app, "cards").reads([
   "collated",
   "one",
+  "pads",
   "page"
 ]);
 
 // prettier-ignore
-export const { collated, one, page } = $reads;
+export const { collated, one, pads, page } = $reads;

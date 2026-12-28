@@ -114,7 +114,11 @@ impl Open {
                     }
                     .map(|()| {
                         self.schedule.cleared();
-                        let rereads = self.watches.cleared();
+                        let rereads = self.watches.cleared((
+                            turn.out,
+                            &mut turn.budget.broken,
+                            &mut self.sealer,
+                        ));
                         self.tally.reread(rereads);
                         self.restart();
                         turn.out.cleared(false);

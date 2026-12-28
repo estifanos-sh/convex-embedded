@@ -9,9 +9,13 @@ export const experimental_reuseContext = true;
 
 // prettier-ignore
 const $transports = new Transports($app, "cards").register([
+  "change",
   "collated",
+  "narrowed",
+  "nearly",
   "note",
   "one",
+  "pads",
   "page",
   "seed",
   "tag",
@@ -19,4 +23,4 @@ const $transports = new Transports($app, "cards").register([
 ]);
 
 // prettier-ignore
-export const { collated, note, one, page, seed, tag, tagged } = $transports;
+export const { change, collated, narrowed, nearly, note, one, pads, page, seed, tag, tagged } = $transports;

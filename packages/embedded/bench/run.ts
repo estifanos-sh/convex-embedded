@@ -25,6 +25,8 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                               relaid      a sealed call laid before its account is read, its pack
                                           replaced by one that lacks the function (bench-core
                                           scale relaid)
+                              cleared     a device's watches of the deployment's copy and of a
+                                          local row, through its clear (bench-core scale cleared)
                               files       a device's action or mutation deletes a stored file,
                                           returning or throwing after, and a replicated
                                           mutation's delete of a local row and a component's
@@ -42,7 +44,7 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --axes A,...              with --rows enterprise: pages, blocks, history, spaces, devices, web
   --out PREFIX              report prefix (default target/bench/<race>)`;
 
-const GROUPS = ["parity", "relaid", "files", "unreturned", "enterprise"] as const;
+const GROUPS = ["parity", "relaid", "cleared", "files", "unreturned", "enterprise"] as const;
 type Group = (typeof GROUPS)[number];
 const DEFAULT: readonly Group[] = ["parity"];
 
@@ -277,7 +279,7 @@ const unreturnedRace = async (): Promise<Ran> => {
 /** A `bench-core scale` gate over the packs `packs` places in its stores directory, which it is
  * also handed. */
 const coreRace = async (
-  harness: "relaid" | "files",
+  harness: "relaid" | "cleared" | "files",
   packs: (stores: string) => Promise<string[]>,
 ): Promise<Ran> => {
   await workspace.cargo("-p", "bench-core", "--profile", "trace");
@@ -300,6 +302,11 @@ const linearPack = (stores: string): Promise<string> =>
  * application's, which has no `spaces:create`. */
 const relaidRace = (): Promise<Ran> =>
   coreRace("relaid", async (stores) => [await notesPack(stores), await linearPack(stores)]);
+
+/** The `cleared` gate (`bench-core scale cleared`): the notes demo's pack and the deployment's
+ * socket it runs against. */
+const clearedRace = (): Promise<Ran> =>
+  coreRace("cleared", async (stores) => [await notesPack(stores), (await oracleBuild()).socket]);
 
 /** The `files` gate (`bench-core scale files`): the bench application's pack, built as
  * {@link notesPack} builds what it compiles with. */
@@ -327,6 +334,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("parity")) failures.push(...(await parityRace(prefix)));
   const ran: Ran[] = [];
   if (groups.has("relaid")) ran.push(await relaidRace());
+  if (groups.has("cleared")) ran.push(await clearedRace());
   if (groups.has("files")) ran.push(await filesRace());
   if (groups.has("unreturned")) ran.push(await unreturnedRace());
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));

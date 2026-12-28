@@ -43,8 +43,10 @@ impl FunctionResult {
 
 /// docs/spec/queries/watches.yaml, Publish
 enum State {
-    /// docs/spec/queries/watches.yaml, Online
-    Unanswered,
+    /// docs/spec/queries/watches.yaml, Online; docs/spec/runtime/kernel.yaml, Admitted
+    Unanswered {
+        last: Option<(Arc<Answer>, Option<Run>)>,
+    },
     /// docs/spec/queries/watches.yaml, Online
     Local { result: Arc<FunctionResult> },
     /// docs/spec/queries/watches.yaml, Holds, Stood
@@ -76,7 +78,18 @@ impl State {
             Self::Landed { ahead, .. }
             | Self::Late { ahead, .. }
             | Self::Uninstalled { ahead, .. } => *ahead,
-            Self::Unanswered | Self::Local { .. } => false,
+            Self::Unanswered { .. } | Self::Local { .. } => false,
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    fn take(&mut self) -> Option<(Arc<Answer>, Option<Run>)> {
+        match self {
+            Self::Unanswered { last } => last.take(),
+            Self::Local { .. }
+            | Self::Landed { .. }
+            | Self::Late { .. }
+            | Self::Uninstalled { .. } => None,
         }
     }
 }
@@ -131,8 +144,6 @@ struct Watched {
     run: u32,
     reads: ReadSet,
     state: State,
-    /// docs/spec/runtime/kernel.yaml, Admitted
-    held: Option<(Arc<Answer>, Option<Run>)>,
 }
 
 /// docs/spec/runtime/kernel.yaml, Watched
@@ -204,7 +215,10 @@ fn stood(run: &mut Option<Run>, first: Option<CommitSeq>) -> bool {
 fn localize(entry: &mut Watched, result: Arc<FunctionResult>) -> Shown {
     entry.end = continued(&result.answer);
     let answer = result.answer.clone();
-    entry.state = State::Local { result };
+    // docs/spec/runtime/kernel.yaml, Admitted
+    if !matches!(entry.state, State::Unanswered { last: Some(_) }) {
+        entry.state = State::Local { result };
+    }
     Shown::Run(answer)
 }
 
@@ -493,8 +507,8 @@ impl Watches {
         };
         let end = stored.as_deref().and_then(ended);
         // docs/spec/runtime/kernel.yaml, Admitted
-        let (stored, held) = if self.gated.contains(&provider) {
-            (None, stored)
+        let (stored, last) = if self.gated.contains(&provider) {
+            (None, stored.map(|copy| (copy, None)))
         } else {
             (stored, None)
         };
@@ -505,7 +519,7 @@ impl Watches {
                 run: None,
                 ahead: copy.stands,
             },
-            None => State::Unanswered,
+            None => State::Unanswered { last },
         };
         self.watched.insert(
             watch,
@@ -520,7 +534,6 @@ impl Watches {
                 run: 0,
                 reads: ReadSet::empty(),
                 state,
-                held: held.map(|copy| (copy, None)),
             }),
         );
         match (stored, query) {
@@ -559,9 +572,8 @@ impl Watches {
                 State::Landed { copy, .. } | State::Uninstalled { copy, .. } => {
                     Some(Arc::clone(copy))
                 }
-                State::Unanswered | State::Local { .. } | State::Late { .. } => {
-                    watched.held.as_ref().map(|(copy, _)| Arc::clone(copy))
-                }
+                State::Unanswered { last } => last.as_ref().map(|(copy, _)| Arc::clone(copy)),
+                State::Local { .. } | State::Late { .. } => None,
             })
     }
 
@@ -716,11 +728,11 @@ impl Watches {
                 self.withdraw(watch, (outbox, broken, sealer));
                 continue;
             }
-            let held = self
+            let last = self
                 .watched
                 .get_mut(&watch)
-                .and_then(|entry| entry.held.take());
-            match held {
+                .and_then(|entry| entry.state.take());
+            match last {
                 Some((copy, mut run)) => {
                     // docs/spec/queries/watches.yaml, Stood
                     let stands = stood(&mut run, self.unreleased.first().copied());
@@ -766,14 +778,20 @@ impl Watches {
         if !owed.is_empty() {
             self.parked.insert(left.to_owned(), owed);
         }
+        self.cleared((outbox, broken, sealer));
+    }
+
+    /// docs/spec/sync/auth/partitions.yaml, Clear, Answered
+    pub(crate) fn cleared(&mut self, (outbox, broken, sealer): Sinks<'_>) -> u64 {
         let watches: Vec<Watch> = self.watched.keys().copied().collect();
-        for watch in watches {
-            self.withdraw(watch, (outbox, broken, sealer));
-            if let Some(entry) = self.watched.get_mut(&watch) {
-                entry.held = None;
+        for watch in &watches {
+            self.withdraw(*watch, (outbox, broken, sealer));
+            if let Some(entry) = self.watched.get_mut(watch) {
+                entry.state = State::Unanswered { last: None };
                 entry.end = None;
             }
         }
+        watches.len() as u64
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted
@@ -782,13 +800,13 @@ impl Watches {
             return;
         };
         entry.run = entry.run.wrapping_add(1);
-        match std::mem::replace(&mut entry.state, State::Unanswered) {
-            State::Landed { copy, run, .. } => entry.held = Some((copy, run)),
-            State::Late { copy, .. } | State::Uninstalled { copy, .. } => {
-                entry.held = Some((copy, None));
-            }
-            State::Unanswered | State::Local { .. } => {}
-        }
+        let last = match std::mem::replace(&mut entry.state, State::Unanswered { last: None }) {
+            State::Landed { copy, run, .. } => Some((copy, run)),
+            State::Late { copy, .. } | State::Uninstalled { copy, .. } => Some((copy, None)),
+            State::Unanswered { last } => last,
+            State::Local { .. } => None,
+        };
+        entry.state = State::Unanswered { last };
         let local = entry.query.is_none() || !self.online;
         self.queued.remove(&watch);
         self.fetching.remove(&watch);
@@ -813,19 +831,6 @@ impl Watches {
         rereads.len() as u64
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Clear
-    pub(crate) fn cleared(&mut self) -> u64 {
-        for entry in self.watched.values_mut() {
-            if let State::Landed { run, .. } = &mut entry.state {
-                *run = None;
-            }
-            if let Some((_, run)) = &mut entry.held {
-                *run = None;
-            }
-        }
-        self.reread(None)
-    }
-
     /// docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/queries/watches.yaml, Stood
     pub(crate) fn unlocked(&mut self, watch: Watch, sinks: Sinks<'_>) {
         let held = self
@@ -834,7 +839,7 @@ impl Watches {
             .and_then(|entry| match &entry.state {
                 State::Landed { run: Some(run), .. } => Some(run.result.answer.clone()),
                 State::Landed { .. }
-                | State::Unanswered
+                | State::Unanswered { .. }
                 | State::Local { .. }
                 | State::Late { .. }
                 | State::Uninstalled { .. } => None,
@@ -863,7 +868,7 @@ impl Watches {
         if entry.query.is_some() == hosted {
             return None;
         }
-        entry.held = None;
+        entry.state.take();
         if hosted {
             let shown = entry.args.clone().unwrap_or(Value::Null);
             let query = QueryKey::of(&entry.request.name, &shown, None);
@@ -938,8 +943,14 @@ impl Watches {
                 }
             }
             // docs/spec/queries/watches.yaml, Online, Reconnected
-            State::Local { .. } | State::Unanswered if self.online && entry.query.is_some() => None,
-            State::Local { .. } | State::Unanswered => self.queued.insert(watch, Over::Store),
+            State::Local { .. } | State::Unanswered { .. }
+                if self.online && entry.query.is_some() =>
+            {
+                None
+            }
+            State::Local { .. } | State::Unanswered { .. } => {
+                self.queued.insert(watch, Over::Store)
+            }
             State::Uninstalled { .. } | State::Late { .. } => None,
         };
     }
@@ -1086,11 +1097,12 @@ impl Watches {
                 };
                 None
             }
-            (State::Local { .. } | State::Unanswered, _) if upgraded => {
-                entry.state = State::Unanswered;
+            (State::Local { .. }, _) if upgraded => {
+                entry.state = State::Unanswered { last: None };
                 None
             }
-            (State::Local { .. } | State::Unanswered, _) => Some(localize(entry, result)),
+            (State::Unanswered { .. }, _) if upgraded => None,
+            (State::Local { .. } | State::Unanswered { .. }, _) => Some(localize(entry, result)),
         };
         match publish {
             Some(Shown::Run(answer)) => {
@@ -1117,7 +1129,10 @@ impl Watches {
                 *basis = Basis::Awaited;
                 *run = None;
             }
-            _ => entry.state = State::Unanswered,
+            State::Unanswered { .. } => {}
+            State::Local { .. } | State::Late { .. } | State::Uninstalled { .. } => {
+                entry.state = State::Unanswered { last: None };
+            }
         }
     }
 
@@ -1149,8 +1164,10 @@ impl Watches {
                 };
                 entry.end = ended(answer);
                 if self.gated.contains(&entry.provider) {
-                    let run = entry.held.take().and_then(|(_, run)| run);
-                    entry.held = Some((Arc::clone(answer), run));
+                    let run = entry.state.take().and_then(|(_, run)| run);
+                    entry.state = State::Unanswered {
+                        last: Some((Arc::clone(answer), run)),
+                    };
                     continue;
                 }
                 if stalled.contains(&watch) {
@@ -1167,12 +1184,13 @@ impl Watches {
             let Some(entry) = self.watched.get_mut(&watch) else {
                 continue;
             };
-            entry.state = match std::mem::replace(&mut entry.state, State::Unanswered) {
-                State::Landed { copy, ahead, .. }
-                | State::Late { copy, ahead }
-                | State::Uninstalled { copy, ahead } => State::Late { copy, ahead },
-                other @ (State::Unanswered | State::Local { .. }) => other,
-            };
+            entry.state =
+                match std::mem::replace(&mut entry.state, State::Unanswered { last: None }) {
+                    State::Landed { copy, ahead, .. }
+                    | State::Late { copy, ahead }
+                    | State::Uninstalled { copy, ahead } => State::Late { copy, ahead },
+                    other @ (State::Unanswered { .. } | State::Local { .. }) => other,
+                };
             if matches!(entry.state, State::Late { .. }) {
                 self.queued.remove(&watch);
                 outbox.owe(watch, self.version);
@@ -1200,7 +1218,7 @@ impl Watches {
             && !self.hidden.any()
             && !self.store.keeps_own().unwrap_or(false);
         // docs/spec/queries/watches.yaml, Stood
-        let run = match std::mem::replace(&mut entry.state, State::Unanswered) {
+        let run = match std::mem::replace(&mut entry.state, State::Unanswered { last: None }) {
             State::Landed { run, .. } if !now => run,
             _ => None,
         };
@@ -1276,7 +1294,7 @@ impl Watches {
                     | State::Uninstalled { .. }
                     | State::Late { .. }
                     | State::Local { .. }
-                    | State::Unanswered => {}
+                    | State::Unanswered { .. } => {}
                 }
             }
         }
@@ -1296,7 +1314,7 @@ impl Watches {
                 State::Landed { .. }
                 | State::Late { .. }
                 | State::Local { .. }
-                | State::Unanswered => false,
+                | State::Unanswered { .. } => false,
             }
             .then_some(*watch)
         }));
@@ -1513,26 +1531,26 @@ impl Watches {
             // docs/spec/queries/watches.yaml, Online, Late
             let mut restored = Vec::new();
             for (watch, entry) in &mut self.watched {
-                match (&entry.state, entry.query) {
+                match (&mut entry.state, entry.query) {
                     (State::Late { copy, .. }, _) => {
                         restored.push((*watch, Arc::clone(copy), true));
                     }
-                    (State::Unanswered, Some(query)) => {
+                    (State::Unanswered { last }, Some(query)) => {
                         let Ok(Some(copy)) = self.store.pages().read(query) else {
                             self.queued.insert(*watch, Over::Store);
                             continue;
                         };
                         entry.end = ended(&copy);
                         if self.gated.contains(&entry.provider) {
-                            let run = entry.held.take().and_then(|(_, run)| run);
-                            entry.held = Some((Arc::new(copy), run));
+                            let run = last.take().and_then(|(_, run)| run);
+                            *last = Some((Arc::new(copy), run));
                         } else {
                             let ahead = copy.stands;
                             restored.push((*watch, Arc::new(copy), ahead));
                         }
                     }
                     (State::Local { .. } | State::Landed { .. } | State::Uninstalled { .. }, _)
-                    | (State::Unanswered, None) => {}
+                    | (State::Unanswered { .. }, None) => {}
                 }
             }
             for (watch, copy, ahead) in restored {
@@ -1554,8 +1572,10 @@ impl Watches {
                 continue;
             }
             match &entry.state {
-                State::Local { result } if !result.returned() => entry.state = State::Unanswered,
-                State::Local { .. } | State::Unanswered => {}
+                State::Local { result } if !result.returned() => {
+                    entry.state = State::Unanswered { last: None };
+                }
+                State::Local { .. } | State::Unanswered { .. } => {}
                 State::Landed { .. } | State::Late { .. } | State::Uninstalled { .. } => continue,
             }
             self.queued.remove(watch);
@@ -1628,7 +1648,7 @@ impl Watches {
                         State::Landed { .. } | State::Late { .. } | State::Uninstalled { .. } => {
                             entry.state.ahead()
                         }
-                        State::Unanswered | State::Local { .. } => copy.stands,
+                        State::Unanswered { .. } | State::Local { .. } => copy.stands,
                     };
                     entry.state = State::Uninstalled {
                         copy: Arc::clone(copy),

@@ -23,9 +23,13 @@ export const { replicated, revisions } = new Module<typeof schema>({
   contexts,
   manifest: {
   "cards": {
+    "change": "mutation",
     "collated": "query",
+    "narrowed": "mutation",
+    "nearly": "mutation",
     "note": "mutation",
     "one": "query",
+    "pads": "query",
     "page": "query",
     "seed": "mutation",
     "tag": "mutation",

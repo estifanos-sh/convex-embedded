@@ -2,7 +2,8 @@
 # The device watch
 
 The model of one hosted watch of `crates/kernel/src/watches.rs`: `docs/spec/queries/watches.yaml`,
-Online, Holds, Unreturned, Rebuilt, Stood, Late, Reconnected. A watch is `Loading`, `Local` (no
+Online, Holds, Unreturned, Rebuilt, Stood, Late, Reconnected, and `docs/spec/sync/auth/partitions.yaml`,
+Clear (`cleared`). A watch is `Loading`, `Local` (no
 deployment answer exists), `Landed` (the deployment's copy, the `Basis` a device run may walk, the
 `Run` over this device's writes through a commit, and `ahead`: the store holds more than the copy,
 set where the copy holds a row a placed frame stands on (`Answer.stands`, `standing` here), by a
@@ -15,7 +16,7 @@ run's outcome its input. Rows are not modelled: a
 run's walked intervals are `Walked`, and those only this device's rows can hold are its `own`
 (`alone`). An event is one call of `Watches`: `committed`, `moved` (`placed` when `beyond`),
 `released`, `landed` (its release, its answer, its late pages, then `changed`), `unshown`,
-`online`, and a `_storage` change (`stored`), which lands a `uninstalled` watch's copy again
+`online`, `cleared`, and a `_storage` change (`stored`), which lands a `uninstalled` watch's copy again
 (`fetch`).
 
 Proved, in every state reachable from an opened watch by runs each served or refused
@@ -30,6 +31,9 @@ Proved, in every state reachable from an opened watch by runs each served or ref
   up to it drops a run that is not ahead (`released_drops`, `release_drops`);
 - a `Late` watch keeps what it showed until its page lands again or the device goes offline
   (`late_keeps`).
+
+A clear leaves a watch `Loading`, showing nothing, and until a copy lands it is `Loading` or `Local`
+and shows nothing or a run of its own over the emptied store (`cleared_keeps_nothing`).
 
 A landing that answers a watch with nothing unreleased, its files installed and no frame standing on
 its copy publishes its copy and queues only the run that learns its reads, whatever run the watch
@@ -142,6 +146,8 @@ inductive Event where
   | uninstall
   /-- They are installed: a `_storage` change. -/
   | stored
+  /-- `clear()` emptied the partition the watch read. -/
+  | cleared
   deriving DecidableEq, Repr
 
 /-- `Walked::within`. -/
@@ -300,6 +306,13 @@ def goOnline (w : Watch) (up : Bool) : Watch :=
   | true, .«local» _ true | true, .unanswered => { w with online := up, queued := none }
   | _, _ => { w with online := up }
 
+/-- Every state loads, showing nothing; offline the watch runs over the emptied store. -/
+def cleared (w : Watch) : Watch :=
+  { w with
+    state := .unanswered
+    shown := .nothing
+    queued := if w.online then none else some .store }
+
 def step (w : Watch) : Event → Watch
   | .committed c => { w with unreleased := c :: w.unreleased }
   | .moved reaches beyond => moved w reaches beyond
@@ -310,6 +323,7 @@ def step (w : Watch) : Event → Watch
   | .online up => goOnline w up
   | .uninstall => { w with installed := false }
   | .stored => moved { w with installed := true } false false true
+  | .cleared => cleared w
 
 /-- A watch opens: online it loads; offline it shows its stored copy, or runs over the store. -/
 def opened (online : Bool) (stored : Option Nat) (u : List Nat) (standing : List Nat := []) :
@@ -504,6 +518,10 @@ theorem ok_online {w : Watch} (h : Ok w) (up : Bool) : Ok (goOnline w up) := by
   rcases st with _ | ⟨i, _ | _⟩ | ⟨k, b, r, a⟩ | k | ⟨k, fa⟩ <;> cases up <;> simp only [Ok] at h <;>
     simp_all [goOnline, Ok]
 
+theorem ok_cleared (w : Watch) : Ok (cleared w) := by
+  rcases w with ⟨st, q, sh, u, on, rs, ins, sd⟩
+  cases on <;> simp [cleared, Ok]
+
 theorem ok_step {w : Watch} (h : Ok w) (e : Event) (hs : Served e) : Ok (step w e) := by
   cases e with
   | committed c =>
@@ -529,6 +547,7 @@ theorem ok_step {w : Watch} (h : Ok w) (e : Event) (hs : Served e) : Ok (step w 
   | online up => exact ok_online h up
   | uninstall => exact h
   | stored => exact ok_moved (w := { w with installed := true }) h false false true
+  | cleared => exact ok_cleared w
 
 theorem ok_opened (online : Bool) (stored : Option Nat) (u standing : List Nat) :
     Ok (opened online stored u standing) := by
@@ -592,7 +611,7 @@ theorem release_drops (w : Watch) {cs : List Nat} (hc : cs ≠ []) {k : Nat} {b 
 
 /-- **A `Late` watch keeps what it showed** until its page lands again or the device goes offline. -/
 theorem late_keeps {w : Watch} (h : Ok w) {k : Nat} (hs : w.state = .late k) (e : Event)
-    (hl : ∀ c l cs ch, e ≠ .land c l cs ch) (ho : e ≠ .online false) :
+    (hl : ∀ c l cs ch, e ≠ .land c l cs ch) (ho : e ≠ .online false) (hc : e ≠ .cleared) :
     (step w e).state = .late k ∧ (step w e).shown = w.shown := by
   rcases w with ⟨st, q, sh, u, on, rs, ins, sd⟩
   simp only at hs
@@ -604,6 +623,7 @@ theorem late_keeps {w : Watch} (h : Ok w) {k : Nat} (hs : w.state = .late k) (e 
   | online up => cases up <;> simp_all [step, goOnline]
   | ran o => simp [step, ran]
   | release cs => simp only [step, release]; split <;> simp_all
+  | cleared => exact absurd rfl hc
   | _ => simp [step, moved, mark, overlay, unshown]
 
 theorem release_installed (w : Watch) (cs : List Nat) :
@@ -670,6 +690,75 @@ theorem learn_publishes_nothing {w : Watch} (h : Ok w) (hq : w.queued = some .le
 theorem show_keeps_owed (w : Watch) (k : Nat) (hi : w.installed = true) {o : Over}
     (hq : w.queued = some o) : («show» w k).queued = some o := by
   simp [«show», publish, hi, hq]
+
+/-- A watch holding nothing of a copy: it loads or shows its own run. -/
+def Bare (w : Watch) : Prop :=
+  (w.state = .unanswered ∨ ∃ i r, w.state = .«local» i r) ∧
+    (w.shown = .nothing ∨ ∃ i, w.shown = .result i)
+
+theorem bare_step {w : Watch} (h : Bare w) (e : Event) (hl : ∀ k l cs ch, e ≠ .land (some k) l cs ch) :
+    Bare (step w e) := by
+  rcases w with ⟨st, q, sh, u, on, rs, ins, sd⟩
+  obtain ⟨hs, hv⟩ := h
+  simp only at hs hv
+  have idle : ∀ (w : Watch), Bare w → ∀ reaches beyond stored,
+      Bare (moved w reaches beyond stored) := by
+    intro w h reaches beyond stored
+    rcases w with ⟨st, q, sh, u, on, rs, ins, sd⟩
+    obtain ⟨hs, hv⟩ := h
+    simp only at hs hv
+    rcases hs with rfl | ⟨i, r, rfl⟩ <;> cases reaches <;> cases beyond <;> cases on <;>
+      simp_all [Bare, moved, mark, overlay, unrun]
+  have freed : ∀ cs, release ⟨st, q, sh, u, on, rs, ins, sd⟩ cs =
+      ⟨st, q, sh, (release ⟨st, q, sh, u, on, rs, ins, sd⟩ cs).unreleased, on, rs, ins, sd⟩ := by
+    intro cs
+    rcases hs with rfl | ⟨i, r, rfl⟩ <;> unfold release <;> split <;> rfl
+  cases e with
+  | committed c => exact ⟨hs, hv⟩
+  | moved r b => exact idle _ ⟨hs, hv⟩ r b false
+  | release cs => simp only [step]; rw [freed]; exact ⟨hs, hv⟩
+  | land c l cs ch =>
+    cases c with
+    | some k => exact absurd rfl (hl k l cs ch)
+    | none =>
+      have hf : Bare (release ⟨st, q, sh, u, on, rs, ins, sd⟩ cs) := by rw [freed]; exact ⟨hs, hv⟩
+      have hst : Bare (stalledStep (release ⟨st, q, sh, u, on, rs, ins, sd⟩ cs) (on && l)) := by
+        generalize release ⟨st, q, sh, u, on, rs, ins, sd⟩ cs = w1 at hf
+        unfold stalledStep
+        split
+        · rcases w1 with ⟨st1, q1, sh1, u1, on1, rs1, ins1, sd1⟩
+          obtain ⟨h1, h2⟩ := hf
+          simp only at h1 h2
+          rcases h1 with rfl | ⟨i, r, rfl⟩ <;> simp_all [stall, Bare]
+        · exact hf
+      simp only [step, land, answered]
+      cases ch with
+      | none => exact hst
+      | some r => exact idle _ hst r false false
+  | ran o =>
+    rcases o with _ | ⟨wt, up, fb, wk, own, rt⟩ <;> rcases q with _ | _ | _ <;>
+      rcases hs with rfl | ⟨i, r, rfl⟩ <;> simp only [step, ran, ranWith, publish] <;>
+      (repeat' split) <;> simp_all [Bare]
+  | unshown => rcases hs with rfl | ⟨i, r, rfl⟩ <;> cases on <;> simp_all [step, unshown, overlay, Bare]
+  | online up =>
+    rcases hs with rfl | ⟨i, _ | _, rfl⟩ <;> cases up <;> simp_all [step, goOnline, Bare]
+  | uninstall => exact ⟨hs, hv⟩
+  | stored => exact idle ⟨st, q, sh, u, on, rs, true, sd⟩ ⟨hs, hv⟩ false false true
+  | cleared => cases on <;> simp [step, cleared, Bare]
+
+theorem bare_after {w : Watch} (h : Bare w) (es : List Event)
+    (hl : ∀ e ∈ es, ∀ k l cs ch, e ≠ .land (some k) l cs ch) : Bare (after w es) := by
+  induction es generalizing w with
+  | nil => exact h
+  | cons e es ih =>
+    exact ih (bare_step h e (hl e List.mem_cons_self)) fun e m => hl e (List.mem_cons_of_mem _ m)
+
+/-- **After a clear nothing of the copy is shown until a copy lands**: the watch loads or shows its
+own run. -/
+theorem cleared_keeps_nothing (w : Watch) (es : List Event)
+    (hl : ∀ e ∈ es, ∀ k l cs ch, e ≠ .land (some k) l cs ch) :
+    Bare (after (step w .cleared) es) :=
+  bare_after (by cases h : w.online <;> simp [step, cleared, Bare]) es hl
 
 /-! ## Traces -/
 
