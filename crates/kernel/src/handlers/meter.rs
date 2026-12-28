@@ -808,6 +808,8 @@ struct Tally {
     bounds: &'static Bounds,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     predicted: [u64; COUNT],
+    /// docs/spec/runtime/limits/transactions.yaml, Query
+    paged: [u64; COUNT],
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     loaded: FxHashSet<String>,
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
@@ -822,6 +824,7 @@ impl Tally {
             limits: METRICS.map(bounds.metric),
             bounds,
             predicted: [0; COUNT],
+            paged: [0; COUNT],
             loaded: FxHashSet::default(),
             fields: 0,
         }
@@ -846,17 +849,22 @@ impl Tally {
             if used > handed[at] {
                 return Err(refuse(metric, handed[at]));
             }
-            if used.saturating_add(self.predicted[at]) > self.limits[at] {
+            if self.spent(at) > self.limits[at] {
                 return Err(refuse(metric, self.limits[at]));
             }
         }
         Ok(())
     }
 
+    /// docs/spec/runtime/limits/transactions.yaml, Query
+    fn spent(&self, at: usize) -> u64 {
+        self.used[at].saturating_add(self.predicted[at].saturating_sub(self.paged[at]))
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Metered
     fn spare(&self, metric: Metric) -> u64 {
         let at = metric.at();
-        self.limits[at].saturating_sub(self.used[at].saturating_add(self.predicted[at]))
+        self.limits[at].saturating_sub(self.spent(at))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Nested
@@ -1238,7 +1246,7 @@ impl Foresees {
 enum Mode {
     Plain,
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
-    Page([u64; COUNT]),
+    Page,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     Pushed(Foresees),
 }
@@ -1305,7 +1313,7 @@ impl Meter {
                 (Metric::DatabaseQueries, Limits::PAGE_INDEX_RANGES),
             ],
         );
-        self.mode = Mode::Page([0; COUNT]);
+        self.mode = Mode::Page;
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Replay, Component, Guarded; docs/spec/mutations/replay.yaml, Held
@@ -1373,7 +1381,7 @@ impl Meter {
     pub(crate) fn born(&self) -> Option<(&Born, &[crate::sealer::Seat])> {
         match &self.mode {
             Mode::Pushed(foresees) => Some((&foresees.born, foresees.sittings.as_slice())),
-            Mode::Plain | Mode::Page(_) => None,
+            Mode::Plain | Mode::Page => None,
         }
     }
 
@@ -1385,7 +1393,7 @@ impl Meter {
     ) -> T {
         match &mut self.mode {
             Mode::Pushed(foresees) => forecast(foresees, &mut self.tally),
-            Mode::Plain | Mode::Page(_) => otherwise,
+            Mode::Plain | Mode::Page => otherwise,
         }
     }
 
@@ -1743,33 +1751,24 @@ impl Meter {
         rows: usize,
         size: usize,
     ) -> Result<(), StorageError> {
-        let Mode::Page(paged) = &mut self.mode else {
-            return self.rows(table, rows, size);
-        };
-        if system(table) {
-            return Ok(());
+        if matches!(self.mode, Mode::Page) && !system(table) {
+            add(
+                &mut self.tally.paged,
+                &[(Metric::DocumentsRead, rows), (Metric::BytesRead, size)],
+            );
         }
-        [(Metric::DocumentsRead, rows), (Metric::BytesRead, size)]
-            .into_iter()
-            .try_for_each(|(metric, added)| {
-                add(paged, &[(metric, added)]);
-                let at = metric.at();
-                if self.tally.used[at].saturating_add(paged[at]) > metric.limit() {
-                    return Err(refuse(metric, metric.limit()));
-                }
-                Ok(())
-            })
+        self.rows(table, rows, size)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
     pub(crate) fn paged_residual(&self) -> (usize, usize) {
-        let Mode::Page(paged) = &self.mode else {
+        let Mode::Page = self.mode else {
             return self.residual();
         };
         let left = |metric: Metric| {
             let at = metric.at();
-            let used = self.tally.used[at].saturating_add(paged[at]);
-            usize::try_from(metric.limit().saturating_sub(used)).unwrap_or(usize::MAX)
+            let most = self.tally.limits[at].min(self.tally.handed[at]);
+            usize::try_from(most.saturating_sub(self.tally.used[at])).unwrap_or(usize::MAX)
         };
         (left(Metric::DocumentsRead), left(Metric::BytesRead))
     }

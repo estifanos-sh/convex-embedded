@@ -13,6 +13,7 @@ const $writes = new Transports($app, "attachments").writes([
   "jot",
   "read",
   "renumber",
+  "restaged",
   "sign",
   "store",
   "storeNested",
@@ -21,4 +22,4 @@ const $writes = new Transports($app, "attachments").writes([
 ]);
 
 // prettier-ignore
-export const { attach, jot, read, renumber, sign, store, storeNested, storeThenThrow, storeWalked } = $writes;
+export const { attach, jot, read, renumber, restaged, sign, store, storeNested, storeThenThrow, storeWalked } = $writes;

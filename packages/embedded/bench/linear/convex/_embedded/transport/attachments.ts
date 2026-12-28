@@ -17,6 +17,8 @@ const $transports = new Transports($app, "attachments").register([
   "peeked",
   "read",
   "renumber",
+  "restaged",
+  "seen",
   "sign",
   "store",
   "storeNested",
@@ -26,4 +28,4 @@ const $transports = new Transports($app, "attachments").register([
 ]);
 
 // prettier-ignore
-export const { attach, bare, jot, link, list, peeked, read, renumber, sign, store, storeNested, storeThenThrow, storeWalked, urls } = $transports;
+export const { attach, bare, jot, link, list, peeked, read, renumber, restaged, seen, sign, store, storeNested, storeThenThrow, storeWalked, urls } = $transports;

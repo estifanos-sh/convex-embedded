@@ -100,6 +100,16 @@ const entries = {
       "placement": "replicated",
       "visibility": "public"
     },
+    "restaged": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "seen": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
     "sign": {
       "kind": "mutation",
       "placement": "replicated",
@@ -2042,6 +2052,11 @@ const entries = {
       "placement": "replicated",
       "visibility": "public"
     },
+    "handed": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
     "headed": {
       "kind": "query",
       "placement": "replicated",
@@ -2238,6 +2253,11 @@ const entries = {
       "visibility": "public"
     },
     "topped": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "totals": {
       "kind": "query",
       "placement": "replicated",
       "visibility": "public"
@@ -3722,7 +3742,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "8297399b9383fb3177c6e667783511cb6d7ccdf2e859c843e9889e54442f79ee";
+export const moduleGraphHash = "7cd0ce330c3c07e0164a1dabda6f87d4cd6d36caf139c3a1d85c538253723d57";
 
 export const schemaHash = "0fba15347c7bab9a6395ba3ba51b43c83b6f9f10282756bf69b5aa853437effb";
 

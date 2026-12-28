@@ -624,6 +624,31 @@ export const heavy = replicated.query({
     ).length,
 });
 
+/**
+ * `bytesRead` as this query's metrics show it after a page of 8 rows of `run` and a read of `take`
+ * of them, the page `first` or last.
+ */
+export const totals = replicated.query({
+  args: { run: v.string(), take: v.number(), first: v.boolean() },
+  handler: async (ctx, { run, take, first }) => {
+    const rows = () => ctx.db.query("reads").withIndex("by_run", (q) => q.eq("run", run));
+    const page = () => rows().paginate({ cursor: null, numItems: 8 });
+    if (first) await page();
+    await rows().take(take);
+    if (!first) await page();
+    return (await ctx.meta.getTransactionMetrics()).bytesRead;
+  },
+});
+
+const pagedRef = makeFunctionReference<"query", { run: string }, unknown[]>("reads:paged");
+
+/** How many rows `paged` answers a nested call handed `documentsRead`. */
+export const handed = replicated.query({
+  args: { run: v.string(), documentsRead: v.number() },
+  handler: async (ctx, { run, documentsRead }): Promise<number> =>
+    (await ctx.runQuery(pagedRef, { run }, { transactionLimits: { documentsRead } })).length,
+});
+
 /** Parent `n` of `run`, `status` its own, and its first child holding `body`: a space and its name. */
 export const place = replicated.mutation({
   args: { run: v.string(), n: v.number(), status: v.string(), body: v.string() },

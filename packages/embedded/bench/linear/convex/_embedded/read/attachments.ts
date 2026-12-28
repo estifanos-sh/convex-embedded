@@ -13,8 +13,9 @@ const $reads = new Transports($app, "attachments").reads([
   "link",
   "list",
   "peeked",
+  "seen",
   "urls"
 ]);
 
 // prettier-ignore
-export const { bare, link, list, peeked, urls } = $reads;
+export const { bare, link, list, peeked, seen, urls } = $reads;

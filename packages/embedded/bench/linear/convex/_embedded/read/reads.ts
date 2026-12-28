@@ -22,6 +22,7 @@ const $reads = new Transports($app, "reads").reads([
   "flagged",
   "found",
   "gated",
+  "handed",
   "headed",
   "heavy",
   "labelled",
@@ -46,10 +47,11 @@ const $reads = new Transports($app, "reads").reads([
   "streamed",
   "thrown",
   "topped",
+  "totals",
   "under",
   "view",
   "wide"
 ]);
 
 // prettier-ignore
-export const { agreed, all, any, blocked, bodies, chained, counted, counting, doubled, exists, flagged, found, gated, headed, heavy, labelled, listed, looked, matched, named, nested, opened, paged, permitted, pointed, present, refusals, row, saved, shaped, single, spaced, straying, strays, streamed, thrown, topped, under, view, wide } = $reads;
+export const { agreed, all, any, blocked, bodies, chained, counted, counting, doubled, exists, flagged, found, gated, handed, headed, heavy, labelled, listed, looked, matched, named, nested, opened, paged, permitted, pointed, present, refusals, row, saved, shaped, single, spaced, straying, strays, streamed, thrown, topped, totals, under, view, wide } = $reads;

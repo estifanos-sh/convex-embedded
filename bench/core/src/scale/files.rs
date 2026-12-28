@@ -5,7 +5,9 @@
 //! of the store. A replicated mutation's delete of a local table's row is refused
 //! (docs/spec/runtime/dispatch.yaml, Reached), and a component's delete past the bytes its call may
 //! read is refused (docs/spec/runtime/dispatch.yaml, Metered). A stale query reads none of its
-//! mutation's staged files and jobs (docs/spec/runtime/meta.yaml, Stale). One `gate` line a case.
+//! mutation's staged files and jobs (docs/spec/runtime/meta.yaml, Stale), and a page's rows count
+//! in the totals a query and its nested calls are held to
+//! (docs/spec/runtime/limits/transactions.yaml, Query). One `gate` line a case.
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use std::cell::RefCell;
@@ -38,6 +40,10 @@ const SAVE: Function = (CallKind::Mutation, "history:save");
 const REMOVE: Function = (CallKind::Mutation, "history:remove");
 const REVISIONS: Function = (CallKind::Query, "history:list");
 const RESTAGE: Function = (CallKind::Mutation, "attachments:restaged");
+const BULK: Function = (CallKind::Mutation, "reads:bulk");
+const BUMP: Function = (CallKind::Mutation, "reads:bump");
+const TOTALS: Function = (CallKind::Query, "reads:totals");
+const HANDED: Function = (CallKind::Query, "reads:handed");
 
 /// What a gate line found: whether it held, and what it saw.
 type Found = (bool, String);
@@ -494,6 +500,72 @@ fn restaged(driven: &mut Driven) -> Result<Found, String> {
     ))
 }
 
+/// Queries over twelve rows of 900,000 bytes, a page of eight of which leaves the transaction room
+/// for no eleven more.
+fn paged(driven: &mut Driven, provider: u32) -> Result<[(&'static str, Found); 3], String> {
+    let run = || ("run", Value::String("totals".into()));
+    let number = |number: u32| Value::Float64(f64::from(number));
+    call(
+        driven,
+        BULK,
+        [run(), ("from", number(0)), ("count", number(12))],
+    )?;
+    for n in 0..12 {
+        let body = Value::String("x".repeat(900_000));
+        call(driven, BUMP, [run(), ("n", number(n)), ("body", body)])?;
+    }
+    let mut watch = 0;
+    let mut asked = |of: Function, args: Vec<(&'static str, Value)>| {
+        watch += 1;
+        watched(driven, (provider, watch), of, args)
+    };
+    let mut totals = |take: u32, first: bool| {
+        let first = ("first", Value::Boolean(first));
+        asked(TOTALS, vec![run(), ("take", number(take)), first])
+    };
+    let (before, after) = (totals(11, true), totals(11, false));
+    let counted = totals(1, true);
+    let refused = |answer: &Result<Value, String>, words: &str| {
+        answer
+            .as_ref()
+            .is_err_and(|message| message.contains(words))
+    };
+    let used = match counted.as_ref().ok().and_then(|held| held.get("used")) {
+        Some(Value::Float64(used)) => *used,
+        _ => f64::NAN,
+    };
+    let whole = Value::Object(Object::from([
+        ("used", Value::Float64(used)),
+        ("remaining", Value::Float64(16_777_216.0 - used)),
+    ]));
+    let mut handed =
+        |documents: u32| asked(HANDED, vec![run(), ("documentsRead", number(documents))]);
+    let (fits, past) = (handed(10), handed(9));
+    let shown = |answer: &Result<Value, String>| -> String {
+        format!("{answer:?}").chars().take(200).collect()
+    };
+    Ok([
+        (
+            "meter: a page and a read past the bytes a query may read are refused in either order",
+            (
+                refused(&before, "Too many bytes read") && refused(&after, "Too many bytes read"),
+                format!("page first {}, last {}", shown(&before), shown(&after)),
+            ),
+        ),
+        (
+            "meter: a query's metrics count its page's rows, its page reserve held past them",
+            (used >= 8_100_000.0 && counted == Ok(whole), shown(&counted)),
+        ),
+        (
+            "meter: a nested page past the documents its call is handed is refused",
+            (
+                fits == Ok(number(10)) && refused(&past, "Too many documents read"),
+                format!("handed 10 {}, handed 9 {}", shown(&fits), shown(&past)),
+            ),
+        ),
+    ])
+}
+
 const DELETES: [(&str, Function, Ends); 6] = [
     (
         "files: an action's delete stays applied where it returns after",
@@ -562,6 +634,8 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             "stale: a stale query reads none of its mutation's staged jobs, files or deletes",
             restaged(&mut driven).unwrap_or_else(|error| (false, error)),
         ));
+        let (mut driven, provider) = opened(pack, &Path::new(dir).join("totals"))?;
+        found.extend(paged(&mut driven, provider)?);
         Ok::<_, String>(found)
     };
     let cases = match cases() {
