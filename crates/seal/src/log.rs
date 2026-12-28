@@ -93,22 +93,16 @@ impl<'a> Audience<'a> {
 
     /// docs/spec/sync/seal.yaml, Spans
     fn behind(self, held: &dyn Held, length: u64) -> Option<Digest> {
-        let short = |account: &Digest| {
-            !held.read(account) && held.account(account).is_some_and(|log| log.length < length)
-        };
         match self {
-            Self::Held(log, at) => log
-                .wraps
-                .iter()
-                .filter(|((_, from), span)| *from <= at && at < span.until)
-                .map(|((account, _), _)| account)
-                .find(|account| short(account))
-                .copied(),
-            Self::Fresh(rows) => rows
-                .iter()
-                .map(|row| &row.account)
-                .find(|account| short(account))
-                .copied(),
+            Self::Held(log, at) => short(
+                held,
+                log.wraps
+                    .iter()
+                    .filter(|((_, from), span)| *from <= at && at < span.until)
+                    .map(|((account, _), _)| account),
+                length,
+            ),
+            Self::Fresh(rows) => short(held, rows.iter().map(|row| &row.account), length),
         }
     }
 
@@ -137,6 +131,19 @@ impl<'a> Audience<'a> {
         }
         Ok(account)
     }
+}
+
+/// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
+fn short<'a>(
+    held: &dyn Held,
+    mut accounts: impl Iterator<Item = &'a Digest>,
+    length: u64,
+) -> Option<Digest> {
+    accounts
+        .find(|account| {
+            !held.read(account) && held.account(account).is_some_and(|log| log.length < length)
+        })
+        .copied()
 }
 
 /// docs/spec/sync/seal.yaml, Spans; docs/spec/sync/keys.yaml, Recipient, Anchored
@@ -1064,9 +1071,15 @@ impl Log {
         signer: &[u8; 32],
         anchor: &Anchor,
     ) -> Result<Digest, SealError> {
-        let log = held
-            .anchored(&anchor.tip)
-            .ok_or_else(|| SealError::unadmitted("an anchor no member's log holds"))?;
+        let Some(log) = held.anchored(&anchor.tip) else {
+            let accounts = (self.members.iter())
+                .filter(|(_, kind)| **kind == Kind::Account)
+                .map(|(account, _)| account);
+            return Err(short(held, accounts, u64::from(anchor.length)).map_or_else(
+                || SealError::unadmitted("an anchor no member's log holds"),
+                SealError::behind,
+            ));
+        };
         let account = log.root;
         if self.members.get(&account) != Some(&Kind::Account) {
             return Err(SealError::unadmitted("an audience entry's signer"));
@@ -1099,7 +1112,10 @@ impl Log {
             .anchored(&anchor.tip)
             .filter(|log| log.root == *member)
             .ok_or_else(|| {
-                SealError::unadmitted("an invited entry anchored outside its account")
+                short(held, std::iter::once(member), u64::from(anchor.length)).map_or_else(
+                    || SealError::unadmitted("an invited entry anchored outside its account"),
+                    SealError::behind,
+                )
             })?;
         log.anchors(anchor, signer)?;
         let held_invite = self
