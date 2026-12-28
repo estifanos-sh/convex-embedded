@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::schema::Kind;
 
 use super::super::directory::Seats;
-use super::super::keyed::{Act, Plan, Shelf, Slot, Slots, least, plan};
+use super::super::keyed::{Act, Plan, Shelf, Slot, Slots, Unset, least, plan};
 use super::super::op::Op;
 use super::super::rank::Rank;
 use super::{Doc, Fold, Inc, Split, Touch, Touched, unkinded};
@@ -27,7 +27,7 @@ fn unsummed() -> Error {
     Error::mismatch("a count's entry that is not an integer sum within 64 bits")
 }
 
-impl Fold<'_> {
+impl<'a> Fold<'a> {
     /// docs/spec/fields/conflicts.yaml, Framed
     pub(super) fn entry_op(&mut self, op: &Op) -> Result<(), Error> {
         let Op::Keyed {
@@ -122,42 +122,47 @@ impl Fold<'_> {
     ) -> Result<(), Error> {
         self.trace(Doc::Scan);
         let first = self.directory.find(&prefix)?;
-        let head = self.load_slots(first, docs)?.get(&prefix).cloned();
-        let mut standing = 0;
-        let mut above = Vec::new();
-        let mut next = Some(first);
-        let mut lacking = None;
-        while let Some(number) = next {
-            next = self.directory.after(number, &prefix);
-            let slots = match self.load_slots(number, docs) {
-                Err(error @ Error::Absent(_)) => {
-                    lacking.get_or_insert(error);
-                    continue;
-                }
-                slots => slots?,
-            };
-            let (taken, left) = slots.strip(&prefix, rank.as_ref(), &mut above);
-            if taken > 0 {
-                self.restocked.insert(number);
-            }
-            standing += left;
-        }
-        if let Some(error) = lacking {
-            return Err(error);
-        }
-        if let Some(rank) = rank {
-            let kept = if standing > 0 { head.as_ref() } else { None };
-            if self
-                .load_slots(first, docs)?
-                .marked(prefix, rank, true, kept)
-            {
-                self.restocked.insert(first);
-            }
+        let mut unset = Unset::new(self.kind, &prefix, rank);
+        self.under(first, &prefix, docs, &mut |slots| {
+            unset.survey(slots);
+            false
+        })?;
+        self.under(first, &prefix, docs, &mut |slots| unset.sweep(slots))?;
+        if let Some(rank) = rank
+            && self.load_slots(first, docs)?.mark(prefix, rank, true)
+        {
+            self.restocked.insert(first);
         }
         Ok(())
     }
 
-    pub(super) fn item_kind(&self) -> Result<&Kind, Error> {
+    /// docs/spec/principles.yaml, Cost
+    fn under(
+        &mut self,
+        first: Inc,
+        prefix: &[u8],
+        docs: &mut Touched,
+        each: &mut dyn FnMut(&mut Slots) -> bool,
+    ) -> Result<(), Error> {
+        let mut next = Some(first);
+        let mut lacking = None;
+        while let Some(number) = next {
+            next = self.directory.after(number, prefix);
+            match self.load_slots(number, docs) {
+                Err(error @ Error::Absent(_)) => {
+                    lacking.get_or_insert(error);
+                }
+                slots => {
+                    if each(slots?) {
+                        self.restocked.insert(number);
+                    }
+                }
+            }
+        }
+        lacking.map_or(Ok(()), Err)
+    }
+
+    pub(super) fn item_kind(&self) -> Result<&'a Kind, Error> {
         match self.kind {
             Kind::List(item) | Kind::Tree(item) => Ok(item),
             _ => Err(unkinded(self.content)),
@@ -346,6 +351,7 @@ pub(super) fn changed(was: Option<&Value>, now: Option<&Value>) -> bool {
 /// docs/spec/fields/conflicts.yaml, Framed; docs/spec/fields/log.yaml, Keeps
 pub(super) fn apply(
     slots: &mut Slots,
+    kind: &Kind,
     plan: Plan<'_>,
     rank: Option<Rank>,
     following: bool,
@@ -374,11 +380,11 @@ pub(super) fn apply(
             slots.take(&name, rank);
         }
         Act::Strip(prefix) => {
-            let head = slots.get(&prefix).cloned();
-            let (_, left) = slots.strip(&prefix, rank.as_ref(), &mut Vec::new());
+            let mut unset = Unset::new(kind, &prefix, rank);
+            unset.survey(slots);
+            unset.sweep(slots);
             if let Some(rank) = rank {
-                let head = if left > 0 { head.as_ref() } else { None };
-                slots.marked(prefix, rank, true, head);
+                slots.mark(prefix, rank, true);
             }
         }
         Act::None => {}

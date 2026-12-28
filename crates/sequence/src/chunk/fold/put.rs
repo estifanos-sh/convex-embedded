@@ -365,13 +365,14 @@ impl Fold<'_> {
         let Some(at) = self.locate(id, docs)? else {
             return Ok(false);
         };
-        let plan = plan(self.item_kind()?, path, edit)?;
+        let kind = self.item_kind()?;
+        let plan = plan(kind, path, edit)?;
         let rank = self.rank.map(|rank| rank.at(self.op));
         let following = self.applied.is_some();
         let chunk = self.held.get_mut(inc_of(&at.run)?).ok_or_else(unread)?;
         let ran = chunk
             .item(&self.router, &at, |item| {
-                apply(item.slots(), plan, rank, following)
+                apply(item.slots(), kind, plan, rank, following)
             })?
             .transpose()?;
         let Some((judged, changed)) = ran else {

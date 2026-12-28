@@ -135,6 +135,10 @@ impl Weighed for Slot {
 }
 
 impl Slot {
+    fn outranks(&self, prefix: &[u8], rank: Option<Rank>) -> bool {
+        *self.name != *prefix && rank.is_some_and(|rank| !rank.admits(self.floor.as_ref()))
+    }
+
     fn write(&self, out: &mut Bytes, prev: &[u8]) {
         let shared = prev
             .iter()
@@ -257,83 +261,27 @@ impl Slots {
         }) == Some(true)
     }
 
-    /// docs/engineering/size.yaml, Resident
-    pub fn strip(
-        &mut self,
-        prefix: &[u8],
-        rank: Option<&Rank>,
-        above: &mut Vec<Arc<[u8]>>,
-    ) -> (usize, usize) {
-        let from = self.entries.partition_point(|slot| *slot.name < *prefix);
-        let mut taken = 0;
-        let mut stood = 0;
-        let mut at = from;
-        while let Some(slot) = self.entries.get(at) {
-            if !slot.name.starts_with(prefix) {
-                break;
-            }
-            while above
-                .last()
-                .is_some_and(|mark| !slot.name.starts_with(mark))
-            {
-                above.pop();
-            }
-            let outranks =
-                *slot.name != *prefix && rank.is_some_and(|rank| !rank.admits(slot.floor.as_ref()));
-            if outranks && slot.strip {
-                above.push(Arc::clone(&slot.name));
-            }
-            let outranked = outranks || !above.is_empty();
-            let floored = slot
-                .floor
-                .is_some_and(|floor| rank.is_none_or(|rank| !rank.moves(Some(&floor))));
-            if outranked {
-                stood += 1;
-                at += 1;
-            } else if floored {
-                if slot.value.is_some() {
-                    self.entries.update(at, |slot| slot.value = None);
-                    taken += 1;
-                }
-                at += 1;
-            } else {
-                self.entries.remove(at);
-                taken += 1;
-            }
-        }
-        (taken, stood)
-    }
-
     pub fn mark(&mut self, name: Arc<[u8]>, rank: Rank, strip: bool) -> bool {
-        self.marked(name, rank, strip, None)
-    }
-
-    pub fn marked(
-        &mut self,
-        name: Arc<[u8]>,
-        rank: Rank,
-        strip: bool,
-        head: Option<&Value>,
-    ) -> bool {
-        let (floor, strip) = self
-            .slot(&name)
-            .map_or((Some(rank), strip), |held| floored(held, Some(rank), strip));
-        let slot = Slot {
-            name,
-            value: head.cloned(),
-            floor,
-            strip,
-        };
-        match self.search(&slot.name) {
+        match self.search(&name) {
             Ok(at) => {
-                self.entries.update(at, |held| {
-                    let same = *held == slot;
-                    *held = slot;
+                self.entries.update(at, |slot| {
+                    let (floor, strip) = floored(slot, Some(rank), strip);
+                    let same = slot.floor == floor && slot.strip == strip;
+                    slot.floor = floor;
+                    slot.strip = strip;
                     !same
                 }) == Some(true)
             }
             Err(at) => {
-                self.entries.insert(at, slot);
+                self.entries.insert(
+                    at,
+                    Slot {
+                        name,
+                        value: None,
+                        floor: Some(rank),
+                        strip,
+                    },
+                );
                 true
             }
         }
@@ -423,6 +371,104 @@ impl Slots {
     pub fn decode(bytes: &[u8], number: Inc) -> Result<Self, Refusal> {
         Reader::whole(bytes, |reader| Self::read(reader, number))
     }
+}
+
+/// docs/spec/fields/conflicts.yaml, Framed
+pub(super) struct Unset<'a> {
+    kind: &'a Kind,
+    prefix: &'a [u8],
+    rank: Option<Rank>,
+    standing: Vec<Arc<[u8]>>,
+    over: Option<Arc<[u8]>>,
+}
+
+impl<'a> Unset<'a> {
+    pub(super) const fn new(kind: &'a Kind, prefix: &'a [u8], rank: Option<Rank>) -> Self {
+        Self {
+            kind,
+            prefix,
+            rank,
+            standing: Vec::new(),
+            over: None,
+        }
+    }
+
+    fn start(&self, slots: &Slots) -> usize {
+        slots
+            .entries
+            .partition_point(|slot| *slot.name < *self.prefix)
+    }
+
+    /// docs/engineering/size.yaml, Resident
+    pub(super) fn survey(&mut self, slots: &Slots) {
+        let from = self.start(slots);
+        self.standing.extend(
+            slots
+                .entries
+                .range(from..slots.entries.len())
+                .take_while(|slot| slot.name.starts_with(self.prefix))
+                .filter(|slot| slot.outranks(self.prefix, self.rank))
+                .map(|slot| Arc::clone(&slot.name)),
+        );
+    }
+
+    /// docs/engineering/size.yaml, Resident
+    pub(super) fn sweep(&mut self, slots: &mut Slots) -> bool {
+        let mut taken = false;
+        let mut at = self.start(slots);
+        while let Some(slot) = slots.entries.get(at) {
+            if !slot.name.starts_with(self.prefix) {
+                break;
+            }
+            let under = self
+                .over
+                .as_ref()
+                .is_some_and(|over| slot.name.starts_with(over));
+            let outranks = slot.outranks(self.prefix, self.rank);
+            if outranks && slot.strip && !under {
+                self.over = Some(Arc::clone(&slot.name));
+            }
+            let kept = outranks || under || self.holds(&slot.name);
+            let floored = slot
+                .floor
+                .is_some_and(|floor| self.rank.is_none_or(|rank| !rank.moves(Some(&floor))));
+            if kept {
+                at += 1;
+            } else if floored {
+                if slot.value.is_some() {
+                    slots.entries.update(at, |slot| slot.value = None);
+                    taken = true;
+                }
+                at += 1;
+            } else {
+                slots.entries.remove(at);
+                taken = true;
+            }
+        }
+        taken
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed
+    fn holds(&self, head: &[u8]) -> bool {
+        let next = self.standing.partition_point(|name| **name < *head);
+        self.standing
+            .get(next)
+            .is_some_and(|name| heads(self.kind, name).any(|held| held == head))
+    }
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
+fn heads<'n>(kind: &Kind, name: &'n [u8]) -> impl Iterator<Item = &'n [u8]> {
+    let mut reader = Reader::new(name);
+    let mut at = Some(kind);
+    std::iter::from_fn(move || {
+        let Some(map @ Kind::Map(_)) = at else {
+            return None;
+        };
+        at = map.field(reader.text().ok()?);
+        name.get(..reader.at())
+            .filter(|head| head.len() < name.len())
+    })
 }
 
 impl Edge for Vec<u8> {

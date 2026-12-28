@@ -1388,19 +1388,15 @@ fn nested_ops(order: [usize; 3]) -> Out<Deployment> {
     Ok(deployment)
 }
 
-/// `Under.nested_head_order`: the model's entries in rank order and with the unset of `a` last. The
-/// model transcribes the engine as it is, so the two differ; a mend of the strip changes these to
-/// `Under.mended`'s.
+/// The ops of `Under.nested_head_order`: `Under.mended`'s entries, alike in rank order and with the
+/// unset of `a` last.
 fn nested_head_order() -> Out<()> {
     let a: Modelled = (&["a"], Some(Value::Null), Some(3), true);
-    let key: Modelled = (&["a", "m", "k"], None, Some(6), true);
     let map: Modelled = (&["a", "m"], Some(Value::Null), None, false);
-    holds(
-        "in rank order",
-        &nested_ops([0, 1, 2])?,
-        &[a.clone(), map, key.clone()],
-    )?;
-    holds("the unset of a last", &nested_ops([1, 2, 0])?, &[a, key])
+    let key: Modelled = (&["a", "m", "k"], None, Some(6), true);
+    let want = [a, map, key];
+    holds("in rank order", &nested_ops([0, 1, 2])?, &want)?;
+    holds("the unset of a last", &nested_ops([1, 2, 0])?, &want)
 }
 
 /// What the member's field reads once flushed, and opened again from its closed store.
@@ -1454,6 +1450,19 @@ fn placed_under_own_write(typed: bool) -> Out<()> {
     (live == want && again == want)
         .then_some(())
         .ok_or_else(|| format!("want {want:?}, shows {live:?}, reopened {again:?}"))
+}
+
+/// docs/spec/fields/conflicts.yaml, Framed: a room row's resets stand whatever order they commit
+/// in, and an unset keeps the head of a map one later write of the room left a key under.
+fn two_unsets() -> Out<()> {
+    let want = entries_of(&[("a", entries_of(&[("m", entries_of(&[]))]))]);
+    let ranked = nested_ops([0, 1, 2])?.shows()?;
+    let unset_last = nested_ops([1, 2, 0])?.shows()?;
+    (ranked == want && unset_last == want)
+        .then_some(())
+        .ok_or_else(|| {
+            format!("want {want:?}, in rank order {ranked:?}, the unset of a last {unset_last:?}")
+        })
 }
 
 /// The held view's work as `records` more pending records are folded or stood: the records its
@@ -1552,9 +1561,10 @@ pub(super) fn counted_under(k: usize) -> Out<[u64; 2]> {
     Ok(work)
 }
 
-fn fields() -> [(&'static str, Out<()>); 5] {
+fn fields() -> [(&'static str, Out<()>); 6] {
     [
         ("placed under own write", placed_under_own_write(false)),
+        ("two unsets, both orders", two_unsets()),
         ("model kept_head", kept_head()),
         ("model refused_put", refused_put()),
         ("model departed_delete", departed_delete()),

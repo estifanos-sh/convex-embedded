@@ -463,8 +463,8 @@ end Chunk
 
 /-! ## A keyed cell: a top-level name with every name under it
 
-`crates/sequence/src/chunk/keyed.rs` (`plan`, `floored`, `Slots::put`, `take`, `strip`, `reach`,
-`marked`), `chunk/fold/keyed.rs` (`Judged::of`, `apply`, `summed`) and `chunk/rank.rs`. A name is
+`crates/sequence/src/chunk/keyed.rs` (`plan`, `floored`, `Slots::put`, `take`, `reach`, `mark`,
+`Unset`), `chunk/fold/keyed.rs` (`Judged::of`, `apply`, `summed`) and `chunk/rank.rs`. A name is
 the keys to it, a set's member last, so a set's add is a put at its member's name and its remove a
 take there. An op reads and writes its own name, the heads above it and the names under it, all of
 which share its first key: that key, with every name under it, is the cell, and its state is those
@@ -560,27 +560,27 @@ def floored (e : Entry) : Option Rank → Option Rank × Bool
 def written (e : Entry) (r : Option Rank) (v : Option Int) : Entry :=
   ⟨v, (floored e r).1, (floored e r).2⟩
 
-/-- `Slots::strip`, `outranks`. -/
+/-- `Slot::outranks`. -/
 def outranks (r : Rank) (e : Entry) : Bool := !admits r e.floor
 
-/-- `Slots::strip`, `stood`: an entry under the prefix the unset does not outrank. -/
+/-- `step`'s strip: an entry under the prefix the unset does not outrank. -/
 def stood (U : List Path) (s : State) (p : Path) (r : Rank) : Bool :=
   U.any fun y => p.isPrefixOf y && y != p && outranks r (s y)
 
-/-- `Slots::strip`, `outranked`: the entry itself, or an unset between it and the prefix. -/
+/-- `Unset::sweep`: the entry itself is outranked, or an unset between it and the prefix is. -/
 def stands (s : State) (p : Path) (r : Rank) (n : Path) : Bool :=
   (List.range (n.length + 1)).any fun k =>
     p.isPrefixOf (n.take k) && n.take k != p && outranks r (s (n.take k)) &&
       (k == n.length || (s (n.take k)).strip)
 
-/-- `Slots::strip` on an entry it does not leave as it is: a floor the unset does not move stays,
+/-- `Unset::sweep` on an entry it does not keep: a floor the unset does not move stays,
 its value cleared, which is every floor for an unframed unset; any other entry goes. -/
 def swept (r : Option Rank) (e : Entry) : Entry :=
   match e.floor with
   | none => blank
   | some f => if r.all (fun r => !moves r (some f)) then { e with value := none } else blank
 
-/-- `Slots::marked` on the unset's own entry, after the walk. -/
+/-- The unset's own entry after the walk: `Slots::mark`, holding `head`. -/
 def marked (r : Rank) (e : Entry) (head : Option Int) : Entry :=
   if moves r e.floor then ⟨head, some r, true⟩ else ⟨head, e.floor, e.strip⟩
 
@@ -906,13 +906,13 @@ theorem set_head :
 example : agrees names (view names keptBefore (.count [1] 2 :: kept)) keptAfter
     (.count [1] 2 :: kept) [some 0] = true := by decide
 
-/-! ### A map under the unset map loses its head: the two orders differ
+/-! ### A map under the unset map loses its head under `step`: the two orders differ
 
 docs/spec/fields/conflicts.yaml, Framed: "an unset keeps the head of a map one later write of the
-room left a key under". `Slots::strip` keeps the head of the map it unsets and removes the head of a
-map under it, whose key stands. `a` is `[0]`, `a.m` is `[0, 1]`, `a.m.k` is `[0, 1, 0]`: an unset of
-`a` at rank 3, a put of the key at rank 5 and its unset at rank 6, in rank order and then as they
-may commit. -/
+room left a key under". `step`'s strip keeps the head of the map it unsets and removes the head of a
+map under it, whose key stands; the engine's (`crates/sequence/src/chunk/keyed.rs`, `Unset`) is
+`mended`'s. `a` is `[0]`, `a.m` is `[0, 1]`, `a.m.k` is `[0, 1, 0]`: an unset of `a` at rank 3, a put
+of the key at rank 5 and its unset at rank 6, in rank order and then as they may commit. -/
 
 theorem nested_head_order :
     (view names (fun _ => blank)
