@@ -22,8 +22,8 @@ use super::file::Held;
 use super::file::Place;
 use super::file::RESERVE;
 use super::file::Reader;
-use super::file::SHUT_HEADER;
-use super::file::Shut;
+use super::file::SEALED_HEADER;
+use super::file::Writer;
 use super::indeterminate;
 use super::index::Index;
 use super::io;
@@ -86,7 +86,7 @@ impl Outbox {
             outbox.held = size;
             outbox.index = scanned.index;
             outbox.index.rows.hold();
-            outbox.reopen(&header, holding, scanned.last, size)?;
+            outbox.reopen(&header, holding, scanned.mark, scanned.last)?;
             for (file, shelf) in outbox.retire.iter_mut().enumerate() {
                 if !outbox.index.kept.names(file) {
                     *shelf = Shelf::Retired;
@@ -139,7 +139,6 @@ impl Outbox {
             current: 0,
             epoch: 0,
             end: 0,
-            shut: Shut::Open,
             held: 0,
             index: Index::default(),
             filled,
@@ -169,57 +168,38 @@ impl Outbox {
         }
     }
 
-    /// docs/spec/storage/lifecycle.yaml, Shut
-    pub(super) fn opened(&mut self) -> Result<(), StorageError> {
-        if self.shut == Shut::Open {
-            return Ok(());
-        }
-        let header = Header::new(&self.cipher, self.id, self.epoch, self.region, Shut::Open);
-        header
-            .lay(self.files[self.current].as_ref())
-            .map_err(|_| indeterminate())?;
-        self.shut = Shut::Open;
-        Ok(())
-    }
-
-    /// docs/spec/storage/lifecycle.yaml, Shut
+    /// docs/spec/storage/outbox.md, Rewritten
     pub(crate) fn shut(&mut self) -> Result<(), StorageError> {
-        if self.end == 0 || self.shut != Shut::Open {
+        if self.end == 0 {
             return Ok(());
         }
         self.sync()?;
-        let file = self.files[self.current].as_ref();
-        let end = file.size().map_err(|_| indeterminate())?;
-        let shut = Shut::Closed { end };
-        let header = Header::new(&self.cipher, self.id, self.epoch, self.region, shut);
-        header
-            .lay(file)
-            .and_then(|()| file.sync())
+        let file = Arc::clone(&self.files[self.current]);
+        let sealing = self.sealing(Place::Calls(self.epoch));
+        let mut writer = Writer::new(file.as_ref(), self.end, sealing).marked(self.synced);
+        writer
+            .laid(&[], &[])
+            .and_then(|_| writer.flush())
             .map_err(|_| indeterminate())?;
-        self.shut = shut;
+        self.end = writer.end();
+        self.durability = self.durability.laid(self.epoch);
         Ok(())
     }
 
-    /// docs/spec/storage/lifecycle.yaml, Shut; docs/spec/storage/outbox.md, Rewritten, Order
+    /// docs/spec/storage/outbox.md, Rewritten, Order
     fn reopen(
         &mut self,
         header: &Header,
         holding: Held,
+        mark: u64,
         last: Option<u64>,
-        size: u64,
     ) -> Result<(), StorageError> {
         let file = Arc::clone(&self.files[self.current]);
-        if last.is_some()
-            || header.shut != (Shut::Closed { end: size })
-            || !header.twin(file.as_ref())
-        {
-            if holding == Held::Second {
-                repaired(file.as_ref(), header)?;
-            }
-            self.cut(last)?;
-            written_again(file.as_ref(), header, self.end, holding)?;
+        if holding == Held::Second {
+            repaired(file.as_ref(), header)?;
         }
-        self.shut = header.shut;
+        self.cut(last)?;
+        written_again(file.as_ref(), header, (mark, self.end), holding)?;
         self.durability = Durability::Synced;
         Ok(())
     }
@@ -333,9 +313,9 @@ impl Outbox {
     pub(super) fn start(&mut self) -> Result<(), StorageError> {
         self.epoch = self.next();
         self.region = (0, lsm::Accumulator::new().finish());
-        let header = Header::new(&self.cipher, self.id, self.epoch, self.region, Shut::Open);
+        let header = Header::new(&self.cipher, self.id, self.epoch, self.region);
         let mut bytes = vec![0; FRAMES + 2 * RESERVE];
-        bytes[..SHUT_HEADER].copy_from_slice(&header.bytes);
+        bytes[..SEALED_HEADER].copy_from_slice(&header.bytes);
         bytes[COPY..FRAMES].copy_from_slice(&header.bytes);
         let file = &self.files[self.current];
         file.truncate(0).map_err(io)?;
@@ -358,7 +338,6 @@ impl Outbox {
         if !self.reserving() {
             return Ok(0);
         }
-        self.opened()?;
         self.files[self.current]
             .write(self.held, &vec![0; RESERVE])
             .map_err(io)?;

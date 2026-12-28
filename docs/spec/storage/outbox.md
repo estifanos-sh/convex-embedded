@@ -205,36 +205,33 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 32 alone (the formats of betas before it are not read: Frozen): big-endian
-integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
-the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
+This version writes and reads format 33 alone (the formats of betas before it are not read: Frozen): big-endian
+integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 80-byte header at byte 0,
+the same header again at byte 16384, zeros between, then frames from byte 16464; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
 two files once a header goes bad, since only the header holds the epoch; 16 KiB apart, no page of
 the flash or of a 16 KiB kernel's cache holds both.
 
-| Bytes | Header field                                                                                                          |
-| ----- | --------------------------------------------------------------------------------------------------------------------- |
-| 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x20`                                                                                                    |
-| 9     | zero                                                                                                                  |
-| 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
-| 11    | zero                                                                                                                  |
-| 12–19 | the file's epoch, `u64`                                                                                               |
-| 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote                                                    |
-| 28–31 | the region's checksum, `u32`, taken over its frames as written                                                        |
-| 32–35 | the checksum of bytes 0–31, `u32`                                                                                     |
-| 36–51 | the outbox's id, 16 bytes drawn when its first file is written, which every compaction keeps                          |
-| 52–63 | the copy's nonce                                                                                                      |
-| 64–79 | the copy's tag: AES-256-GCM over no bytes, its additional data the kind 6, the id, 0, then bytes 8–35 and bytes 80–87 |
-| 80–87 | the file's length when its outbox was shut, zero otherwise, `u64`                                                     |
+| Bytes | Header field                                                                                          |
+| ----- | ----------------------------------------------------------------------------------------------------- |
+| 0–7   | `CEOUTBOX`                                                                                            |
+| 8     | the format, `0x21`                                                                                    |
+| 9–11  | zero                                                                                                  |
+| 12–19 | the file's epoch, `u64`                                                                               |
+| 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote                                    |
+| 28–31 | the region's checksum, `u32`, taken over its frames as written                                        |
+| 32–35 | the checksum of bytes 0–31, `u32`                                                                     |
+| 36–51 | the outbox's id, 16 bytes drawn when its first file is written, which every compaction keeps          |
+| 52–63 | the copy's nonce                                                                                      |
+| 64–79 | the copy's tag: AES-256-GCM over no bytes, its additional data the kind 6, the id, 0, then bytes 8–35 |
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x20` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x20`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x21` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x21`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 32's whole layout: it holds no kept file's name in
+This section, Frame, Records and Items are format 33's whole layout: it holds no kept file's name in
 a header, no kept index's counts of the items a copy and the moves since it laid and of the
 partitions cleared since, and no chunk sealed apart from an item (Kept, Compact).
 
@@ -249,8 +246,11 @@ outbox's draws, its messages and its id, added into its last eight bytes (storag
 Counted), so no outbox nonce meets one of the engine's. A copy re-seals each frame whose tag holds
 and carries each whose does not, its payload sealed under 3 at its length, and the rest of a run
 whose length cannot be trusted in such frames of at most 64 KiB (Damaged), so a copy never makes
-damage read and never joins it to the partition's next run. In a file of calls the payload is one or
-more records (Records). A record of kind 3 to 6 is in the value codec's primitives (Coded):
+damage read and never joins it to the partition's next run. In a file of calls the payload is the
+frame's mark, a `u64`: the end of its file that a sync that had returned covered when the frame was
+laid, 16464, where the frames begin, while none had; a frame a compaction lays in the other file
+states that file's. Then come its records (Records), none in the frame a close lays (Rewritten). A
+record of kind 3 to 6 is in the value codec's primitives (Coded):
 
 | Kind   | Body                                                                                    | Holds                                                                                                             |
 | ------ | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -261,8 +261,8 @@ more records (Records). A record of kind 3 to 6 is in the value codec's primitiv
 
 ## Records
 
-A payload is one or more records, each its kind (one byte), its body's length (`u32`) and its body,
-so a commit's frame holds everything its transaction wrote under one seal.
+After its mark (Frame) a payload is records, each its kind (one byte), its body's length (`u32`) and
+its body, so a commit's frame holds everything its transaction wrote under one seal.
 
 | Kind   | Body                                                                                                                                               |
 | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -622,7 +622,7 @@ next fence or barrier, since no index names it (storage/lifecycle.yaml, Copied).
 emptied once a fence or a barrier ordered an index naming none of its bytes and the file of calls
 that replaced each one naming it, neither file of calls names it and no
 compaction under way writes its items into it, and an open's first fence or barrier, after the open
-synced all its current file holds, header too (Rewritten), empties the one neither names: the kept
+synced its current file (Rewritten), empties the one neither names: the kept
 file a copy retired stays, named by the file of calls the compaction left behind, until the next
 compaction writes over that file, so an open whose newer region does not hold reads the older file
 of calls with its kept runs whole (Current). That compaction is due from the copy on (above), so
@@ -665,35 +665,31 @@ with its settlement, a `bound` with the settlement mapping its rows, a framing w
 stamps it, an item with the write of its row, a kept index with the clear that lays it), none on rollback, and a transaction that writes the store nothing appends them as a
 frame alone; so a power cut keeps a commit's records exactly when it keeps its batch. Every fence (a
 flush, a close, a FULL commit) syncs the outbox, the log's one file (storage/durability.md, Fence);
-an open that wrote its current file again synced it before it returned (Rewritten), so the first
-fence after it syncs nothing it holds. A
+an open syncs its current file before it returns (Rewritten), so the first fence after it syncs
+nothing the file held then. A
 failed sync or order of the outbox ends the instance. A kept index that waits (Kept, Restored) is the first record of the next frame, and a write whose
 sync fails withdraws it with the rest: a sync empties a kept file only once it returned.
 
 ## Rewritten
 
-An open writes every byte of the current file's frames its scan kept back in place, a copy's worth
-at a time, then its header from the bytes it decoded, and syncs the file before it returns: a sync
-that failed may have left those bytes only in the platform's cache, marked written though no disk
-holds them, and a later sync on the reopened file reports nothing of that (Linux clears the error
-once one descriptor saw it). Written again, they are dirty once more, so the open's sync makes them
-durable or fails and refuses the open, and no commit a reopen answers as landed rests on bytes only
-a cache holds. A frame ending before the file's end it scanned is a read that failed. The copy of
-the header that held is written last: where the first held, the frames, the second, an order and
-the first; where only the second held, the first and an order before anything else, then the
-frames and the second. So no write reaches a copy that held, or a sector it lies in (the second's
-is the first frame's), before the other is written and ordered, and a power cut leaves one holding
-(Current) even on a disk whose write in flight fails every sector it touches; a frame written again
-over the bytes it held reads as it did on a disk that writes a sector whole. A clean close is the
-one event that tells an open the last sync held: once its last sync landed, the close writes the
-header shut at the file's length, the copies ordered apart, and syncs it, and the first write after
-an open that read it shut writes it open first, ordered before that write (storage/lifecycle.yaml,
-Shut). An open that reads it shut in both copies at the file's length, nothing past its last frame
-to cut, writes and syncs nothing: no byte the file holds then rests on a sync that failed
-(`lean/Embedded/Shut.lean`, `shut_safe`). Every other open, after a
-crash, an end with no close or a close that failed, rewrites, costing one write and one sync of the
-current file beside the read of it, the file a compaction keeps near twice its live bytes
-(Compact).
+An open writes again in place the current file's bytes from the mark its newest frame states (Frame)
+to the last frame its scan kept, a copy's worth at a time, and syncs the file before it returns; a
+file no frame of which states a mark past its header it writes whole, header too. A sync that failed
+may have left bytes only in the platform's cache, marked written though no disk holds them, and a
+later sync on the reopened file reports nothing of that (Linux clears the error once one descriptor
+saw it). Written again, they are dirty once more, so the open's sync makes them durable or fails and
+refuses the open, and no commit a reopen answers as landed rests on bytes only a cache holds; what
+lies below a mark a sync that returned had covered (`lean/Embedded/Mark.lean`, `mark_safe`,
+`lost_rewritten`, `open_whole`). A close syncs and then lays one frame of no records, which states
+the mark, so the open after it writes that frame alone. A frame ending before the file's end it
+scanned is a read that failed. Where the header is written whole, the copy that held is written
+last: where the first held, the frames, the second, an order and the first; where only the second
+held, the first and an order before anything else, then the frames and the second. Past a mark that
+leaves the header covered, only a copy that does not hold is written (Current): the first, ordered,
+before the frames, the second after them. So no write reaches a copy that held, or a sector it lies
+in (the second's is the first frame's), before the other is written and ordered, and a power cut
+leaves one holding (Current) even on a disk whose write in flight fails every sector it touches; a
+frame written again over the bytes it held reads as it did on a disk that writes a sector whole.
 
 ## Invariant
 

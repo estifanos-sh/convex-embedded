@@ -225,7 +225,6 @@ impl Outbox {
         if empty && naming.is_none() {
             return Ok(self.end);
         }
-        self.opened()?;
         if self.end == 0 {
             self.start()?;
         } else if naming.is_none() {
@@ -255,11 +254,8 @@ impl Outbox {
         }
         drop(stage);
         let file = Arc::clone(&self.files[self.current]);
-        let mut writer = Writer::new(
-            file.as_ref(),
-            self.end,
-            self.sealing(Place::Calls(self.epoch)),
-        );
+        let sealing = self.sealing(Place::Calls(self.epoch));
+        let mut writer = Writer::new(file.as_ref(), self.end, sealing).marked(self.synced);
         writer.pieces.buffer = std::mem::take(&mut self.piece);
         let first = writer.end();
         let lay = probe::Phase::enter("outbox lay");

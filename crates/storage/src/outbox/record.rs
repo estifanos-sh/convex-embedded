@@ -5,6 +5,7 @@ use super::base::Based;
 use super::base::unbased;
 use super::file::AROUND;
 use super::file::HEAD;
+use super::file::MARK;
 use super::file::PIECE;
 use super::file::Reader;
 use super::file::Writer;
@@ -75,7 +76,7 @@ pub(super) enum Record<'a> {
 pub(super) fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>, StorageError> {
     let mut out: Vec<(Record<'_>, usize, usize)> = Vec::new();
     let mut unnamed: Vec<usize> = Vec::new();
-    let mut at = 0;
+    let mut at = MARK;
     while at < payload.len() {
         let Some(&[kind, a, b, c, d]) = payload.get(at..at + RECORD) else {
             return Err(unreadable("a record's head is cut short"));

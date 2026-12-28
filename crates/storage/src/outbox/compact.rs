@@ -12,11 +12,11 @@ use super::base::Based;
 use super::base::unbased;
 use super::file::HEAD;
 use super::file::Header;
+use super::file::MARK;
 use super::file::Place;
 use super::file::RESERVE;
 use super::file::Reader;
 use super::file::Seal;
-use super::file::Shut;
 use super::file::Writer;
 use super::file::zero;
 use super::frame::Called;
@@ -190,7 +190,6 @@ impl Outbox {
         if !self.compacts() {
             return Ok(false);
         }
-        self.opened()?;
         self.compaction.credit(bytes);
         self.tidy()?;
         Ok(self.compacts())
@@ -352,7 +351,8 @@ impl Outbox {
     ) -> Result<Option<(u64, u32)>, StorageError> {
         let file = Arc::clone(&self.files[1 - self.current]);
         let epoch = self.next();
-        let mut writer = Writer::new(file.as_ref(), region.at, self.sealing(Place::Calls(epoch)));
+        let sealing = self.sealing(Place::Calls(epoch));
+        let mut writer = Writer::new(file.as_ref(), region.at, sealing).marked(FRAMES as u64);
         writer.pieces.buffer = std::mem::take(&mut region.buffer);
         writer.sum = region.sum.take();
         let mut spent = 0;
@@ -377,7 +377,7 @@ impl Outbox {
         }
         let length = writer.end() - FRAMES as u64;
         let sum = writer.sum.as_ref().map_or_default(lsm::Accumulator::finish);
-        let header = Header::new(&self.cipher, self.id, epoch, (length, sum), Shut::Open);
+        let header = Header::new(&self.cipher, self.id, epoch, (length, sum));
         header.whole(file.as_ref()).map_err(io)?;
         Ok(Some((length, sum)))
     }
@@ -521,7 +521,8 @@ impl Outbox {
         let Some(frame) = reader.frame()? else {
             return Err(unreadable("a frame does not read back"));
         };
-        let laid = writer.laid(frame.payload(), &[])?;
+        let records = frame.payload().get(MARK..).unwrap_or_default();
+        let laid = writer.laid(records, &[])?;
         index.frame(laid, frame.payload())?;
         Ok(ControlFlow::Continue(laid.1))
     }
@@ -700,7 +701,6 @@ impl Outbox {
             self.index.rows.shed();
         }
         self.current = 1 - self.current;
-        self.shut = Shut::Open;
         if self.other.earlier() {
             self.other = Other::Plain;
         }

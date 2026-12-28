@@ -3,6 +3,7 @@
 use super::COPY;
 use super::FRAMES;
 use super::Outbox;
+use super::file::MARK;
 use super::file::Taken;
 use super::file::zero;
 use super::frame::Allocated;
@@ -403,8 +404,8 @@ impl Outbox {
             };
             let payload = frame.payload();
             anatomy.frames += 1;
-            anatomy.sealing += frame.length() - payload.len() as u64;
-            let mut at = 0;
+            anatomy.sealing += frame.length() - payload.len() as u64 + MARK as u64;
+            let mut at = MARK;
             while let Some(&[kind, a, b, c, d]) = payload.get(at..at + RECORD) {
                 let size = u32::from_be_bytes([a, b, c, d]) as usize;
                 let body = payload

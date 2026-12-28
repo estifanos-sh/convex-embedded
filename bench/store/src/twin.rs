@@ -3968,6 +3968,14 @@ fn followed_retired(n: u64, (pairs, named): (u64, bool)) -> Out<u64> {
 
 /// `bench-store twin growth|tails|copies|ahead|retired`: the device side of `--race oracle`'s growth sweep.
 pub fn run(args: &[String]) -> ExitCode {
+    // Before the phases below: the row hears each sync through them.
+    if args.first().map(String::as_str) == Some("kept") {
+        return if kept::run(&args[1..]) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     bench_trace::phased();
     if args.first().map(String::as_str) == Some("vectors") {
         let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
@@ -3980,13 +3988,6 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         println!("twin vectors: {count} seeds held to the reference");
         return ExitCode::SUCCESS;
-    }
-    if args.first().map(String::as_str) == Some("kept") {
-        return if kept::run() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
     }
     let mut model = match Model::open() {
         Ok(model) => model,
@@ -4008,7 +4009,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ),
         _ => {
             eprintln!(
-                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | retired | rooms | vectors [from] [count] | kept"
+                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | retired | rooms | vectors [from] [count] | kept [rows commits seed]"
             );
             return ExitCode::FAILURE;
         }

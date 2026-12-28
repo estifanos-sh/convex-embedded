@@ -1,9 +1,11 @@
 //! `bench-store twin kept`: what one commit of a local table's row and one open write to and read
 //! from the outbox's files, and what those files hold, as N rows stand, in a process that lives and
-//! in processes that end every so many commits (docs/spec/principles.yaml, Cost).
+//! in processes that end every so many commits (docs/spec/principles.yaml, Cost). `twin kept
+//! <rows> <commits a process> <seed>` runs one case.
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use lsm::counted::{Class, Tally};
 use storage::{
@@ -78,8 +80,35 @@ impl Most {
     }
 }
 
+/// The opens that ran a compaction, or those that ran none: their count and the most one did.
+#[derive(Clone, Copy, Default)]
+struct Opens {
+    count: u64,
+    written: u64,
+    read: u64,
+    /// Of the most written, the bytes the files of calls had taken since their last sync.
+    uncovered: u64,
+    /// Written past those bytes and the frame of the commit before the open
+    /// (docs/spec/storage/outbox.md, Rewritten).
+    past: u64,
+}
+
+impl Opens {
+    fn count(&mut self, step: Step, (uncovered, frame): (u64, u64)) {
+        let written = step.written.both();
+        self.count += 1;
+        if written > self.written {
+            (self.written, self.uncovered) = (written, uncovered);
+        }
+        self.read = self.read.max(step.read.both());
+        self.past = self.past.max(written.saturating_sub(uncovered + frame));
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Ran {
+    /// Without a compaction, then with one.
+    opens: [Opens; 2],
     commit: Most,
     open_written: Most,
     open_read: Most,
@@ -105,6 +134,23 @@ impl Ran {
         self.held
     }
 }
+
+/// The bytes the files of calls had taken at their last sync, and their syncs then.
+static COVERED: AtomicU64 = AtomicU64::new(0);
+static SYNCS: AtomicU64 = AtomicU64::new(0);
+
+/// A sync is counted before its phase is entered, so one of a file of calls covers every byte its
+/// files had taken by now.
+fn entered(label: &'static str) {
+    if label == "file sync" {
+        let [calls, _] = tallies();
+        if calls.syncs > SYNCS.swap(calls.syncs, Ordering::Relaxed) {
+            COVERED.store(calls.bytes, Ordering::Relaxed);
+        }
+    }
+}
+
+const fn exited() {}
 
 fn tallies() -> [Tally; 2] {
     let all = storage::FILES.read();
@@ -258,6 +304,7 @@ fn run_case(seed: u32, rows: u32, lives: Option<usize>) -> Out<Ran> {
     let mut store = opened(&db, opens)?;
     let mut ran = Ran::default();
     let start = tallies();
+    let mut frame = 0;
     for (commit, &row) in (1..).zip(&script) {
         let nth = (commit - 1) % session + 1;
         if nth == 1 && commit > 1 {
@@ -267,6 +314,7 @@ fn run_case(seed: u32, rows: u32, lives: Option<usize>) -> Out<Ran> {
                 return Err("a drop with no close wrote to the outbox".to_owned());
             }
             opens += 1;
+            let uncovered = before[0].bytes - COVERED.load(Ordering::Relaxed);
             store = opened(&db, opens)?;
             let open = Most {
                 step: since(before),
@@ -274,6 +322,8 @@ fn run_case(seed: u32, rows: u32, lives: Option<usize>) -> Out<Ran> {
                 lived: session,
                 inside: 0,
             };
+            let compacted = usize::from(open.step.emptied > 0);
+            ran.opens[compacted].count(open.step, (uncovered, frame));
             ran.open_written.keep(open, |step| step.written.both());
             ran.open_read.keep(open, |step| step.read.both());
             ran.held = ran.held.max(files());
@@ -285,6 +335,7 @@ fn run_case(seed: u32, rows: u32, lives: Option<usize>) -> Out<Ran> {
         let before = tallies();
         ran.committed += write(&store, row, commit <= rows as usize, field)?;
         let inside = since(before).written.both();
+        frame = since(before).written.calls;
         maintain(&store)?;
         ran.held = ran.held.max(files());
         fence(&store)?;
@@ -351,6 +402,19 @@ fn seeded(seed: u32, rows: u32, lives: Option<usize>) -> Out<Ran> {
             );
         }
     }
+    if lives.is_some() {
+        for (what, opens) in ["no", "a"].iter().zip(ran.opens) {
+            println!(
+                "kept: {}, seed {seed}: {} opens ran {what} compaction: most written {} ({} taken by the files of calls since their last sync), most read {}, most written past those bytes and a frame {}",
+                named(rows, lives),
+                opens.count,
+                opens.written,
+                opens.uncovered,
+                opens.read,
+                opens.past,
+            );
+        }
+    }
     println!(
         "kept: {}, seed {seed}: files hold at most {}, {:.2} written for each of {} item bytes committed",
         named(rows, lives),
@@ -409,12 +473,23 @@ fn lines(rows: u32, lives: Option<usize>, done: &[(Case, Vec<Ran>)]) -> bool {
             .find(|(case, _)| *case == (rows, lives))
             .map(|(_, ran)| ran.as_slice())
     };
-    let (Some(case), Some(living)) = (found(rows, lives), found(rows, None)) else {
+    let Some(case) = found(rows, lives) else {
         return true;
     };
-    let small = found(SMALL, lives).filter(|_| rows == LARGE);
     let name = named(rows, lives);
-    let mut green = true;
+    let past = case.iter().map(|ran| ran.opens[0].past).max();
+    let mut green = past.unwrap_or_default() == 0;
+    if lives.is_some() {
+        println!(
+            "kept: {} R2 {name}, an open with no compaction writes at most what no sync covered and a frame: {} bytes past it on the worst seed",
+            if green { "green" } else { "RED" },
+            past.unwrap_or_default(),
+        );
+    }
+    let Some(living) = found(rows, None) else {
+        return green;
+    };
+    let small = found(SMALL, lives).filter(|_| rows == LARGE);
     if lives.is_none() {
         if let Some(small) = small {
             green &= judged(
@@ -428,11 +503,6 @@ fn lines(rows: u32, lives: Option<usize>, done: &[(Case, Vec<Ran>)]) -> bool {
     green &= judged(
         &format!("R2 {name}, one commit's write over the run that lives"),
         (case, Ran::commit_written),
-        (living, Ran::commit_written),
-    );
-    green &= judged(
-        &format!("R2 {name}, one open's write over the lived run's commit"),
-        (case, Ran::open_written),
         (living, Ran::commit_written),
     );
     green &= judged(
@@ -450,12 +520,18 @@ fn lines(rows: u32, lives: Option<usize>, done: &[(Case, Vec<Ran>)]) -> bool {
     green
 }
 
-/// Answers whether every line held.
-pub(super) fn run() -> bool {
+/// Answers whether every line held. `args` names one case, or none for every case.
+pub(super) fn run(args: &[String]) -> bool {
+    lsm::counted::PHASES.get_or_init(|| (entered, exited));
+    let named_case: Vec<u32> = args.iter().filter_map(|arg| arg.parse().ok()).collect();
+    let (cases, seeds) = match named_case[..] {
+        [rows, lives, seed] => (vec![(rows, Some(lives as usize))], vec![seed]),
+        _ => (CASES.to_vec(), SEEDS.to_vec()),
+    };
     let mut done = Vec::new();
     let mut green = true;
-    for (rows, lives) in CASES {
-        let ran = SEEDS
+    for (rows, lives) in cases {
+        let ran = seeds
             .iter()
             .map(|&seed| seeded(seed, rows, lives))
             .collect::<Out<Vec<_>>>();

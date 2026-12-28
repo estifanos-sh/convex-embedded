@@ -93,7 +93,6 @@ use value::Value;
 
 use super::super::device::Publication;
 use super::{Driven, Keychain, Peer, Socket, World, object, request};
-use storage::outbox::{COPY, FRAMES};
 
 mod tape;
 
@@ -744,8 +743,8 @@ pub(super) enum Act {
         at: usize,
         read: Read,
     },
-    /// Device `at` closed, its current file of calls left as `left` says beside the header its
-    /// close shut, then launched: the open writes that file again (docs/spec/storage/outbox.md,
+    /// Device `at` closed, its current file of calls left as `left` says, then launched: the open
+    /// writes past its mark again (docs/spec/storage/outbox.md,
     /// Rewritten). Offered to tapes alone.
     Reshut {
         at: usize,
@@ -1853,12 +1852,10 @@ impl Read {
     }
 }
 
-/// What an [`Act::Reshut`] leaves of the file its close shut.
+/// What an [`Act::Reshut`] leaves of the file its close left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Reshut {
-    /// The second header copy as before the close: a process killed between the two writes.
-    Half,
     /// A nonzero byte past the frames, as rot at rest leaves one.
     Stray,
     /// Copy `copy` of its header unread by the launch.
@@ -1866,23 +1863,16 @@ pub(super) enum Reshut {
 }
 
 impl Reshut {
-    const ALL: [Self; 4] = [
-        Self::Half,
+    const ALL: [Self; 3] = [
         Self::Stray,
         Self::Unread { copy: 0 },
         Self::Unread { copy: 1 },
     ];
 
-    /// Leaves the closed store at `path` so, `before` its current file as it lay before the close.
-    fn leave(self, path: &Path, before: &[u8]) -> Result<(), String> {
+    /// Leaves the closed store at `path` so.
+    fn leave(self, path: &Path) -> Result<(), String> {
         let (file, name, mut bytes) = current(path)?;
         match self {
-            Self::Half => {
-                let open = (before.get(COPY..FRAMES))
-                    .filter(|header| header.get(10) == Some(&0))
-                    .ok_or("the second header copy was not open before the close")?;
-                bytes[COPY..FRAMES].copy_from_slice(open);
-            }
             Self::Stray => *bytes.last_mut().ok_or("an empty file of calls")? = 1,
             Self::Unread { copy } => {
                 drop(storage::outbox::unread_at_open(
@@ -8624,10 +8614,7 @@ impl Rooms {
                     None => BTreeSet::new(),
                 };
                 let reshut = match *act {
-                    Act::Reshut { left, .. } => {
-                        let db = Path::new(&self.world.peer(at)?.driven.db);
-                        Some((left, current(db)?.2))
-                    }
+                    Act::Reshut { left, .. } => Some(left),
                     _ => None,
                 };
                 // The fresh core starts replicating as a host's open starts it, whatever the
@@ -8646,8 +8633,8 @@ impl Rooms {
                             if let Some(read) = unread {
                                 Driven::unread(path, read.armed())?;
                             }
-                            if let Some((left, before)) = &reshut {
-                                left.leave(path, before)?;
+                            if let Some(left) = reshut {
+                                left.leave(path)?;
                             }
                             Ok(())
                         })?;

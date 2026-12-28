@@ -953,7 +953,7 @@ impl Driver {
         }
     }
 
-    /// docs/spec/storage/lifecycle.yaml, Shut
+    /// docs/spec/storage/outbox.md, Rewritten
     fn shut(&self) -> Result<(), StorageError> {
         let shut = self.outbox.lock().shut();
         shut.map_err(|error| self.outbox_failed(error))

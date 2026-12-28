@@ -18,6 +18,8 @@ pub(super) struct Scanned {
     pub(super) index: Index,
     pub(super) end: u64,
     pub(super) last: Option<u64>,
+    /// docs/spec/storage/outbox.md, Rewritten
+    pub(super) mark: u64,
 }
 
 impl Scanned {
@@ -63,11 +65,11 @@ pub(super) fn repaired(file: &dyn lsm::File, header: &Header) -> Result<(), Stor
 pub(super) fn written_again(
     file: &dyn lsm::File,
     header: &Header,
-    end: u64,
+    (mark, end): (u64, u64),
     holding: Held,
 ) -> Result<(), StorageError> {
     let mut buffer = vec![0; COPY];
-    let mut at = FRAMES as u64;
+    let mut at = mark;
     while at < end {
         let length = usize::try_from(end - at).map_or(COPY, |left| left.min(COPY));
         let piece = buffer.get_mut(..length).ok_or_else(oversized)?;
@@ -80,8 +82,11 @@ pub(super) fn written_again(
         at += read as u64;
     }
     let bytes = &header.bytes;
-    file.write(COPY as u64, bytes).map_err(io)?;
-    if holding == Held::First {
+    let whole = mark == FRAMES as u64;
+    if whole || holding == Held::First {
+        file.write(COPY as u64, bytes).map_err(io)?;
+    }
+    if whole && holding != Held::Second {
         file.order().map_err(io)?;
         file.write(0, bytes).map_err(io)?;
     }
@@ -107,6 +112,7 @@ pub(super) fn scan(
             .is_some_and(|sum| sum.finish() == header.sum)
     };
     let mut index = Index::scanning();
+    let mut mark = start;
     // docs/spec/storage/outbox.md, Rot
     let mut passing = None;
     let mut refused = None;
@@ -142,6 +148,7 @@ pub(super) fn scan(
             index.take_rot(at, weight);
         }
         let (at, length) = (frame.at, frame.length());
+        mark = frame.mark().unwrap_or(mark);
         if !checked {
             if at >= region {
                 if !entered(at, region, summed, &mut refused)? {
@@ -173,5 +180,10 @@ pub(super) fn scan(
     if reader.unread {
         return Ok(Scan::Unread);
     }
-    Ok(Scan::Holds(Box::new(Scanned { index, end, last })))
+    Ok(Scan::Holds(Box::new(Scanned {
+        index,
+        end,
+        last,
+        mark,
+    })))
 }

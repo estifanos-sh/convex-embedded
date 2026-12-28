@@ -34,8 +34,6 @@ pub(crate) use compact::Compaction;
 pub use file::COPY;
 use file::Piece;
 pub use file::RESERVE;
-use file::SHUT_HEADER;
-use file::Shut;
 use file::Taken;
 pub use frame::Allocated;
 pub use frame::Carried;
@@ -73,10 +71,10 @@ use std::sync::Arc;
 use std::sync::Weak;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 32;
+const VERSION: u8 = 33;
 pub(crate) const MAGIC: &[u8; 8] = b"CEOUTBOX";
 /// docs/spec/storage/outbox.md, Version
-pub const FRAMES: usize = COPY + SHUT_HEADER;
+pub const FRAMES: usize = COPY + file::SEALED_HEADER;
 
 #[cold]
 #[optimize(size)]
@@ -158,8 +156,6 @@ pub struct Outbox {
     current: usize,
     epoch: u64,
     end: u64,
-    /// docs/spec/storage/lifecycle.yaml, Shut
-    shut: Shut,
     /// docs/spec/storage/outbox.md, Reserve
     held: u64,
     index: Index,

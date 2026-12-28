@@ -24,13 +24,13 @@ pub const HEADER: usize = 36;
 /// docs/spec/storage/outbox.md, Version
 pub const SEALED_HEADER: usize = HEADER + 16 + NONCE + TAG;
 /// docs/spec/storage/outbox.md, Version
-pub(super) const SHUT_HEADER: usize = SEALED_HEADER + 8;
-/// docs/spec/storage/outbox.md, Version
 pub const COPY: usize = 16 * 1024;
 /// docs/spec/storage/outbox.md, Frame
 pub const HEAD: usize = 4 + NONCE;
 /// docs/spec/storage/outbox.md, Frame
 pub const AROUND: usize = HEAD + TAG;
+/// docs/spec/storage/outbox.md, Frame
+pub(super) const MARK: usize = 8;
 /// docs/spec/storage/maintenance.md, Growth
 pub const RESERVE: usize = 64 * 1024;
 /// docs/spec/storage/outbox.md, Append
@@ -85,13 +85,13 @@ impl<'a> Laid<'a> {
     pub(super) const fn length(&self) -> u64 {
         self.bytes.len() as u64
     }
-}
 
-/// docs/spec/storage/lifecycle.yaml, Shut
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Shut {
-    Open,
-    Closed { end: u64 },
+    /// docs/spec/storage/outbox.md, Frame
+    pub(super) fn mark(&self) -> Option<u64> {
+        self.payload()
+            .first_chunk()
+            .map(|&mark| u64::from_be_bytes(mark))
+    }
 }
 
 pub(crate) fn checksum(bytes: &[u8]) -> u32 {
@@ -113,10 +113,9 @@ pub struct Header {
     pub(super) epoch: u64,
     pub region: u64,
     pub sum: u32,
-    pub(super) shut: Shut,
     pub(super) id: [u8; 16],
     /// docs/spec/storage/outbox.md, Current
-    pub(super) bytes: [u8; SHUT_HEADER],
+    pub(super) bytes: [u8; SEALED_HEADER],
 }
 
 impl Header {
@@ -126,15 +125,10 @@ impl Header {
         id: [u8; 16],
         epoch: u64,
         (region, sum): (u64, u32),
-        shut: Shut,
     ) -> Self {
-        let mut bytes = [0u8; SHUT_HEADER];
+        let mut bytes = [0u8; SEALED_HEADER];
         bytes[..8].copy_from_slice(MAGIC);
         bytes[8] = VERSION;
-        if let Shut::Closed { end } = shut {
-            bytes[10] = 1;
-            bytes[SEALED_HEADER..].copy_from_slice(&end.to_be_bytes());
-        }
         bytes[12..20].copy_from_slice(&epoch.to_be_bytes());
         bytes[20..28].copy_from_slice(&region.to_be_bytes());
         bytes[28..32].copy_from_slice(&sum.to_be_bytes());
@@ -149,37 +143,13 @@ impl Header {
             epoch,
             region,
             sum,
-            shut,
             id,
             bytes,
         }
     }
 
     fn data(id: &[u8; 16], bytes: &[u8]) -> Data {
-        Data::new(
-            Kind::Outbox,
-            id,
-            &[&[0], &bytes[8..HEADER], &bytes[SEALED_HEADER..SHUT_HEADER]],
-        )
-    }
-
-    /// docs/spec/storage/outbox.md, Current; docs/spec/storage/lifecycle.yaml, Shut
-    pub(super) fn lay(&self, file: &dyn lsm::File) -> Result<(), lsm::Error> {
-        let bytes = &self.bytes;
-        file.write(0, bytes)?;
-        file.order()?;
-        file.write(COPY as u64, bytes)?;
-        file.order()
-    }
-
-    /// docs/spec/storage/lifecycle.yaml, Shut
-    pub(super) fn twin(&self, file: &dyn lsm::File) -> bool {
-        let bytes = &self.bytes;
-        [0, COPY as u64].iter().all(|&at| {
-            let mut head = [0; SHUT_HEADER];
-            let head = &mut head[..bytes.len()];
-            file.read(at, head).is_ok_and(|read| read == bytes.len()) && head == bytes
-        })
+        Data::new(Kind::Outbox, id, &[&[0], &bytes[8..HEADER]])
     }
 
     /// docs/spec/storage/outbox.md, Compact
@@ -196,13 +166,15 @@ impl Header {
         let mut unread = false;
         let mut other = false;
         let mut holds = None;
-        for (at, holding) in [(0, Held::First), (COPY as u64, Held::Second)] {
-            let mut head = [0; SHUT_HEADER];
+        for (at, copy) in [(0, Held::First), (COPY as u64, Held::Second)] {
+            let mut head = [0; SEALED_HEADER];
             match file.read(at, &mut head) {
                 Ok(read) => match Self::decode(&head[..read], cipher)? {
                     Decoded::Holds(header) => {
-                        if holds.is_none() {
-                            holds = Some(Headed::Holds(header, holding));
+                        if let Some((_, holding)) = &mut holds {
+                            *holding = Held::Both;
+                        } else {
+                            holds = Some((header, copy));
                         }
                     }
                     Decoded::Other => other = true,
@@ -217,8 +189,8 @@ impl Header {
             Headed::Unread
         } else if other {
             Headed::Other
-        } else if let Some(holds) = holds {
-            holds
+        } else if let Some((header, holding)) = holds {
+            Headed::Holds(header, holding)
         } else {
             Headed::Absent
         })
@@ -239,13 +211,13 @@ impl Header {
         if head[8] != VERSION {
             return Ok(Decoded::Other);
         }
-        if head[9] != 0 || head[10] > 1 || head[11] != 0 {
+        if head[9..12] != [0; 3] {
             return Err(unreadable("a header's flags are not its format's"));
         }
-        let Some(sealed) = bytes.get(..SHUT_HEADER) else {
+        let Some(sealed) = bytes.get(..SEALED_HEADER) else {
             return Ok(Decoded::Absent);
         };
-        let mut copy = [0u8; SHUT_HEADER];
+        let mut copy = [0u8; SEALED_HEADER];
         copy.copy_from_slice(sealed);
         let mut id = [0u8; 16];
         id.copy_from_slice(&sealed[HEADER..HEADER + 16]);
@@ -259,20 +231,10 @@ impl Header {
         ) {
             return Ok(Decoded::Absent);
         }
-        let shut = if head[10] == 1 {
-            let mut end = [0u8; 8];
-            end.copy_from_slice(&sealed[SEALED_HEADER..SHUT_HEADER]);
-            Shut::Closed {
-                end: u64::from_be_bytes(end),
-            }
-        } else {
-            Shut::Open
-        };
         Ok(Decoded::Holds(Self {
             epoch: long(12),
             region: long(20),
             sum: word(28),
-            shut,
             id,
             bytes: copy,
         }))
@@ -298,6 +260,7 @@ pub(super) enum Decoded {
 /// docs/spec/storage/outbox.md, Rewritten
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Held {
+    Both,
     First,
     Second,
 }
@@ -537,6 +500,8 @@ pub(super) struct Writer<'f> {
     pub(super) pieces: Pieces<'f>,
     text: Vec<u8>,
     pub(super) sealing: Seal,
+    /// docs/spec/storage/outbox.md, Frame
+    mark: Option<[u8; MARK]>,
     /// docs/spec/storage/outbox.md, Version
     pub(super) sum: Option<lsm::Accumulator>,
 }
@@ -547,8 +512,15 @@ impl<'f> Writer<'f> {
             pieces: Pieces::new(file, at),
             text: Vec::new(),
             sealing,
+            mark: None,
             sum: None,
         }
+    }
+
+    /// docs/spec/storage/outbox.md, Frame
+    pub(super) fn marked(mut self, mark: u64) -> Self {
+        self.mark = Some(mark.to_be_bytes());
+        self
     }
 
     pub(super) fn end(&self) -> u64 {
@@ -569,7 +541,7 @@ impl<'f> Writer<'f> {
         Ok(Spot {
             at,
             length,
-            from: RECORD,
+            from: MARK + RECORD,
             size,
             weight: length,
         })
@@ -583,7 +555,7 @@ impl<'f> Writer<'f> {
         Ok(Spot {
             at,
             length,
-            from: RECORD,
+            from: MARK + RECORD,
             size: body.len(),
             weight: length,
         })
@@ -599,7 +571,9 @@ impl<'f> Writer<'f> {
         splices: &[(usize, Piece<'_>)],
     ) -> Result<(u64, u64), StorageError> {
         let long: usize = splices.iter().map(|(_, piece)| piece.bytes().len()).sum();
-        let size = text.len() + long;
+        let marked = self.mark;
+        let mark = marked.as_slice().as_flattened();
+        let size = mark.len() + text.len() + long;
         let length = u32::try_from(size).map_err(|_| oversized())?;
         let at = self.end();
         let Self {
@@ -622,6 +596,7 @@ impl<'f> Writer<'f> {
         if let Some(sum) = sum.as_mut() {
             sum.feed(&head);
         }
+        pieces.seal(mark, &mut stream, cipher, sum).map_err(io)?;
         let mut from = 0;
         for (place, spliced) in splices {
             let place = *place;
@@ -744,7 +719,7 @@ impl<'a> Staged<'a> {
             pieces,
             records,
             open: None,
-            spliced: 0,
+            spliced: MARK,
         }
     }
 
