@@ -3,7 +3,7 @@
 use binding::Sourced;
 use std::collections::BTreeMap;
 
-use binding::{CoreInput, PackFile, RemoteOptions};
+use binding::PackFile;
 use storage::StorageError;
 
 /// docs/spec/runtime/kernel.yaml, Journaled, Dispatched
@@ -22,24 +22,6 @@ pub(crate) struct Install {
     pub(crate) icu: Option<String>,
     pub(crate) key: Option<String>,
     pub(crate) cache: Option<String>,
-}
-
-/// docs/spec/runtime/kernel.yaml, Journaled
-pub(crate) enum Replayed {
-    Install(Install),
-    Jobs(bool),
-    Start(RemoteOptions),
-    /// docs/spec/mutations/online.yaml, Offline
-    Stop,
-}
-
-/// docs/spec/runtime/kernel.yaml, Journaled; docs/spec/mutations/online.yaml, Offline
-#[derive(Default)]
-enum Started {
-    #[default]
-    Unset,
-    Set(RemoteOptions),
-    Stopped,
 }
 
 /// docs/spec/runtime/kernel.yaml, Journaled
@@ -72,7 +54,6 @@ pub(crate) struct Journal {
     install: Option<Install>,
     /// docs/spec/runtime/kernel.yaml, Journaled
     serving: Option<Live>,
-    jobs: Option<bool>,
     /// docs/spec/runtime/kernel.yaml, Journaled
     providers: BTreeMap<u32, bool>,
     /// docs/spec/runtime/kernel.yaml, Journaled
@@ -82,7 +63,6 @@ pub(crate) struct Journal {
     /// docs/spec/runtime/kernel.yaml, Journaled
     hidden: BTreeMap<u32, u64>,
     order: u64,
-    start: Started,
 }
 
 /// docs/spec/runtime/kernel.yaml, Journaled
@@ -91,25 +71,10 @@ pub(crate) type Replay = (
     Vec<u32>,
     Vec<(u32, Sourced, bool, u32)>,
     Vec<u32>,
-    Vec<Replayed>,
+    Option<Install>,
 );
 
 impl Journal {
-    /// docs/spec/runtime/kernel.yaml, Journaled
-    pub(crate) fn note(&mut self, input: &CoreInput<'_>) {
-        match input {
-            CoreInput::Jobs { local } => self.jobs = Some(*local),
-            CoreInput::Start { options, .. } => self.started(options),
-            CoreInput::Stop { .. } => self.stopped(),
-            _ => {}
-        }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Journaled
-    pub(crate) fn started(&mut self, options: &RemoteOptions) {
-        self.start = Started::Set(options.clone());
-    }
-
     /// docs/spec/runtime/kernel.yaml, Journaled
     pub(crate) fn installed(&mut self, install: Install) {
         self.install = Some(install);
@@ -216,13 +181,6 @@ impl Journal {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Journaled
-    pub(crate) fn stopped(&mut self) {
-        if matches!(self.start, Started::Set(_)) {
-            self.start = Started::Stopped;
-        }
-    }
-
     /// docs/spec/runtime/kernel.yaml, Journaled; docs/spec/storage/end.md, Reopen
     pub(crate) fn replay(
         &mut self,
@@ -233,43 +191,27 @@ impl Journal {
         let Self {
             install,
             serving,
-            jobs,
             providers,
             sets,
             hidden,
-            start,
             ..
         } = std::mem::take(self);
         let mut serving = serving.map(|serving| Live {
             generation: serving.generation.filter(|_| !emptied),
             ..serving
         });
-        let mut inputs = Vec::new();
-        inputs.extend(match install {
+        let install = match install {
             Some(install) if owed == Some(install.call) => {
                 self.serving = serving.take();
-                Some(Replayed::Install(install))
+                Some(install)
             }
             _ => serving
                 .filter(|serving| active.is_ok_and(|active| active == serving.generation))
-                .map(|serving| {
-                    Replayed::Install(Install {
-                        call: Asker::Replayed,
-                        ..serving.install
-                    })
+                .map(|serving| Install {
+                    call: Asker::Replayed,
+                    ..serving.install
                 }),
-        });
-        if let Some(local) = jobs {
-            inputs.push(Replayed::Jobs(local));
-        }
-        match start {
-            Started::Unset => {}
-            Started::Set(options) => inputs.push(Replayed::Start(options)),
-            Started::Stopped => {
-                self.start = Started::Stopped;
-                inputs.push(Replayed::Stop);
-            }
-        }
+        };
         let mut stamped = hidden
             .iter()
             .filter(|(_, at)| **at > 0)
@@ -285,7 +227,7 @@ impl Journal {
                 .collect(),
             sets.into_values().collect(),
             stamped.into_iter().map(|(_, provider)| provider).collect(),
-            inputs,
+            install,
         )
     }
 }

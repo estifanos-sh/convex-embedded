@@ -320,8 +320,11 @@ impl Replication {
         matches!(self.attach, Attach::Reopened | Attach::Reasked(_))
     }
 
-    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/status.yaml, States, Facts
-    pub(crate) fn follow(&mut self, ended: &Self) {
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/status.yaml, States, Facts;
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn follow(&mut self, ended: &mut Self) {
+        self.config = std::mem::take(&mut ended.config);
+        self.config.end(None);
         self.attach = Attach::Reopened;
         self.connections = ended.connections;
         self.schema.clone_from(&ended.schema);
@@ -423,14 +426,8 @@ impl Open {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Journaled; docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn stopped(&mut self) {
-        self.replication.config = Config::Stopped { terminal: None };
-    }
-
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn idle(&mut self, turn: &mut Turn<'_>) {
-        self.journal.stopped();
         self.replication.config.stop();
         self.rejudge(turn);
         self.hosted.stir();
@@ -1019,6 +1016,12 @@ impl Open {
             (Reach::Lost, true) => Reach::Missed,
             (link, _) => link,
         }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Reach
+    pub(crate) fn relinked(&mut self, life: &Life) {
+        let (_, _, link) = self.ladder(life);
+        self.relink(link);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reach; docs/spec/mutations/online.yaml, Deployment

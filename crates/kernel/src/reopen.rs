@@ -5,9 +5,9 @@ use value::Time;
 
 use crate::broken::{Asked, Broken, Budgets};
 use crate::calls::Bound;
-use crate::journal::{Asker, Replayed};
 use crate::life::{Held, Life};
 use crate::open::Open;
+use crate::outbox::Outbox;
 use crate::reconcile::{Recovered, Reopen};
 use crate::turn::Turn;
 use crate::{Core, failed, indeterminate};
@@ -37,45 +37,8 @@ impl Core {
             });
             held.deferred.retain(|(call, ..)| !rejoined.contains(call));
         }
-        // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Watches
+        fresh.follow(&mut self.open, &mut self.host.out, emptied);
         let ended = &mut *self.open;
-        std::mem::swap(&mut fresh.sealer, &mut ended.sealer);
-        fresh.sealer.unload();
-        self.host.out.refenced(fresh.store.fences());
-        fresh.peers.follow(&mut ended.peers, &mut self.host.out);
-        fresh.watches.follow(&mut ended.watches, emptied);
-        fresh.replication.follow(&ended.replication);
-        std::mem::swap(&mut fresh.client, &mut ended.client);
-        fresh
-            .store
-            .identity()
-            .follow(ended.store.identity().session());
-        fresh.fetches.next = ended.fetches.next;
-        fresh.watches.next_first = ended.watches.next_first;
-        fresh.identity.follow(&ended.identity);
-        fresh.reports.follow(&ended.reports);
-        std::mem::swap(&mut fresh.slot, &mut ended.slot);
-        std::mem::swap(&mut fresh.sealing, &mut ended.sealing);
-        std::mem::swap(&mut fresh.tabs, &mut ended.tabs);
-        // docs/spec/runtime/kernel.yaml, Lent
-        std::mem::swap(&mut fresh.files.urls, &mut ended.files.urls);
-        if !emptied {
-            fresh.calls.landings = std::mem::take(&mut ended.calls.landings);
-        }
-        fresh.hosted.carry(&mut ended.hosted);
-        fresh.calls.follow(&mut ended.calls);
-        fresh.carry.unread = ended.carry.unread.take();
-        #[cfg(feature = "counters")]
-        fresh.store.carry_fault(&ended.store);
-        fresh.carry.recovered = std::mem::take(&mut ended.carry.recovered);
-        fresh.carry.reopen = ended.carry.reopen;
-        if emptied {
-            // docs/spec/storage/outbox.md, Crossed
-            fresh.carry.reopen = Reopen::Held;
-            self.host.out.emptied();
-        }
-        #[cfg(feature = "counters")]
-        fresh.counters.follow(&mut ended.counters, emptied);
         let owed = ended.owed_install();
         #[cfg(unix)]
         if let Some(op) = ended.install.unplace().and_then(|served| served.op()) {
@@ -93,7 +56,7 @@ impl Core {
                 |step| step.migration().active(),
             ))
             .map_err(|error| error.unwrap_or(StorageError::Ended));
-            let (providers, unclaimed, sets, hidden, inputs) =
+            let (providers, unclaimed, sets, hidden, install) =
                 journal.replay(owed, emptied, active);
             open.journal = journal;
             for (provider, hosted) in providers {
@@ -111,7 +74,10 @@ impl Core {
             for provider in hidden {
                 open.show(provider, false);
             }
-            open.replayed(turn, inputs);
+            if let Some(install) = install {
+                open.reinstall(turn, install);
+            }
+            open.relinked(turn.life);
             // docs/spec/runtime/kernel.yaml, Subscribed
             for routed in turn.out.fan.reopened() {
                 open.open_watch(turn, routed);
@@ -152,6 +118,47 @@ impl Core {
 }
 
 impl Open {
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Watches
+    fn follow(&mut self, ended: &mut Self, out: &mut Outbox, emptied: bool) {
+        std::mem::swap(&mut self.sealer, &mut ended.sealer);
+        self.sealer.unload();
+        out.refenced(self.store.fences());
+        self.peers.follow(&mut ended.peers, out);
+        self.watches.follow(&mut ended.watches, emptied);
+        self.replication.follow(&mut ended.replication);
+        self.schedule.follow(&ended.schedule);
+        std::mem::swap(&mut self.client, &mut ended.client);
+        self.store
+            .identity()
+            .follow(ended.store.identity().session());
+        self.fetches.next = ended.fetches.next;
+        self.watches.next_first = ended.watches.next_first;
+        self.identity.follow(&ended.identity);
+        self.reports.follow(&ended.reports);
+        std::mem::swap(&mut self.slot, &mut ended.slot);
+        std::mem::swap(&mut self.sealing, &mut ended.sealing);
+        std::mem::swap(&mut self.tabs, &mut ended.tabs);
+        // docs/spec/runtime/kernel.yaml, Lent
+        std::mem::swap(&mut self.files.urls, &mut ended.files.urls);
+        if !emptied {
+            self.calls.landings = std::mem::take(&mut ended.calls.landings);
+        }
+        self.hosted.carry(&mut ended.hosted);
+        self.calls.follow(&mut ended.calls);
+        self.carry.unread = ended.carry.unread.take();
+        #[cfg(feature = "counters")]
+        self.store.carry_fault(&ended.store);
+        self.carry.recovered = std::mem::take(&mut ended.carry.recovered);
+        self.carry.reopen = ended.carry.reopen;
+        if emptied {
+            // docs/spec/storage/outbox.md, Crossed
+            self.carry.reopen = Reopen::Held;
+            out.emptied();
+        }
+        #[cfg(feature = "counters")]
+        self.counters.follow(&mut ended.counters, emptied);
+    }
+
     /// docs/spec/runtime/kernel.yaml, Reopened, Gated; docs/spec/sync/reset.md, Carried
     pub(crate) fn reseat(
         &mut self,
@@ -186,20 +193,5 @@ impl Open {
             (turn.store, &mut turn.budget.broken),
             turn.out,
         );
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Journaled
-    pub(crate) fn replayed(&mut self, turn: &mut Turn<'_>, inputs: Vec<Replayed>) {
-        for replayed in inputs {
-            match replayed {
-                Replayed::Install(install) => self.reinstall(turn, install),
-                Replayed::Jobs(local) => self.replayed_jobs(turn, local),
-                Replayed::Start(options) => {
-                    self.journal.started(&options);
-                    self.start(turn, Asker::Replayed, options);
-                }
-                Replayed::Stop => self.stopped(),
-            }
-        }
     }
 }

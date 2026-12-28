@@ -132,8 +132,6 @@ impl Open {
         input: CoreInput<'a>,
         frames: &mut Vec<crate::client::Arrived<'a>>,
     ) {
-        // docs/spec/runtime/kernel.yaml, Journaled
-        self.journal.note(&input);
         let closed = matches!(turn.life, Life::Closed { .. });
         match input {
             CoreInput::Frame { socket, text } => self.frame(turn, socket, text, frames),
@@ -299,18 +297,10 @@ impl Open {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Leased, Journaled
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn scheduled_jobs(&mut self, turn: &mut Turn<'_>, input: &CoreInput<'_>) {
         self.schedule.take(input);
-        let (_, _, link) = self.ladder(turn.life);
-        self.relink(link);
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Journaled
-    pub(crate) fn replayed_jobs(&mut self, turn: &mut Turn<'_>, local: bool) {
-        let input = CoreInput::Jobs { local };
-        self.journal.note(&input);
-        self.scheduled_jobs(turn, &input);
+        self.relinked(turn.life);
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot

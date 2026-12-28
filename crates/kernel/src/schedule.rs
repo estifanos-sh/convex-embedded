@@ -87,6 +87,11 @@ impl Schedule {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Reopened
+    pub(crate) const fn follow(&mut self, ended: &Self) {
+        self.local = ended.local;
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Reach
     pub(crate) fn replicates(&self) -> bool {
         self.local == Some(true)
