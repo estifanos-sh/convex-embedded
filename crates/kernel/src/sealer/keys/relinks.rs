@@ -131,7 +131,8 @@ impl Keys {
         };
         let mut successors = Vec::new();
         for (name, audience) in &*self.audiences {
-            let Some(log) = audience.ring.log.as_ref() else {
+            let (Some(log), Some(named)) = (audience.ring.log.as_ref(), audience.ring.name())
+            else {
                 continue;
             };
             if !audience.ring.split()
@@ -145,7 +146,11 @@ impl Keys {
                 .apart()
                 .filter_map(|signer| log.signs_for(&*self.holdings, signer))
                 .collect();
-            if apart.contains(&own) || log.rooted(&audience_name(name), &own).is_err() {
+            // docs/spec/sync/keys.yaml, Succeeded, Trusted
+            if apart.contains(&own)
+                || log.rooted(&audience_name(name), &own).is_err()
+                || !self.vouched(name, log, &own, &|_, row| Some(row.to_owned()))
+            {
                 continue;
             }
             let members: Vec<Grantee> = log
@@ -160,24 +165,25 @@ impl Keys {
                     Some((member.key, *public))
                 })
                 .collect();
+            let bases: BTreeMap<Digest, Vec<Digest>> = members
+                .iter()
+                .map(|(member, _)| (*member, self.basis(log, named, (&own, member))))
+                .collect();
             let length = u32::try_from(log.length())
                 .map_err(|_| seal::SealError::Malformed("a log past an ordinal"))?;
             let (successions, base) = log.succession();
             let generations = log
                 .newest()
                 .map_or_default(|newest| newest.saturating_add(1));
-            let keyed = !matches!(audience.ring.name(), Some(Name::Row { keyed: false, .. }));
-            successors.push((
-                (name.clone(), keyed),
-                members,
-                Op::Succeeds {
-                    root: *log.root(),
-                    length,
-                    tip: *log.tip(),
-                    successions: successions.saturating_add(1),
-                    generations: base.saturating_add(generations),
-                },
-            ));
+            let keyed = !matches!(named, Name::Row { keyed: false, .. });
+            let succeeds = Op::Succeeds {
+                root: *log.root(),
+                length,
+                tip: *log.tip(),
+                successions: successions.saturating_add(1),
+                generations: base.saturating_add(generations),
+            };
+            successors.push(((name.clone(), keyed), members, (succeeds, bases)));
         }
         let moved = !successors.is_empty();
         for ((name, keyed), members, succeeds) in successors {
@@ -243,7 +249,7 @@ impl Keys {
         account: Digest,
         members: &[(Digest, [u8; 32])],
         owed: Vec<Owed>,
-        succeeds: Option<Op>,
+        succeeds: Option<(Op, BTreeMap<Digest, Vec<Digest>>)>,
     ) -> Result<Option<Digest>, seal::SealError> {
         let Some((own_public, own)) = self
             .holdings
@@ -272,6 +278,8 @@ impl Keys {
         }];
         // docs/spec/sync/keys.yaml, Borne
         let heads = 1 + usize::from(succeeds.is_some());
+        let (succeeds, bases) = succeeds.unzip();
+        let bases = bases.unwrap_or_default();
         ops.extend(succeeds);
         for (root, public) in joined.iter().filter(|(root, _)| **root != own) {
             ops.push(Op::Add {
@@ -280,7 +288,7 @@ impl Keys {
                     key: *root,
                 },
                 recipient: (!keyed).then_some(*public),
-                via: Vec::new(),
+                via: bases.get(root).cloned().unwrap_or_default(),
                 public: None,
             });
         }

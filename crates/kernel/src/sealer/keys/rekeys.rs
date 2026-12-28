@@ -316,6 +316,12 @@ impl Keys {
             })
             .collect();
         let (unremoved, _) = self.rejoining(name, unremoved, &mut seated);
+        // docs/spec/sync/keys.yaml, Anchored, Trusted
+        if readd.iter().chain(&unremoved).next().is_some()
+            && !self.vouched(name, log, &own, &|_, row| Some(row.to_owned()))
+        {
+            return Ok(false);
+        }
         let rejoined: BTreeSet<Digest> = unremoved.iter().map(|member| member.key).collect();
         let mut recipients = Vec::with_capacity(audience.ring.named.len());
         for member in audience.ring.named.iter().filter(|member| {
@@ -412,7 +418,7 @@ impl Keys {
             ops.push(Op::Add {
                 member: member.clone(),
                 recipient: Some(*public),
-                via: Vec::new(),
+                via: self.basis(log, named, (&own, &member.key)),
                 public: None,
             });
         }

@@ -261,8 +261,9 @@ Generation:
     audience's
     newest `Key` wraps it at, or the audience's log holds a `Remove` past its newest `Key`, a device
     seals nothing to that audience until it is re-keyed to every member's newest verified
-    generation, and a device whose seal waits on it signs that re-key; a device looks again only at
-    the audiences that account is named in. A member whose account log stopped at an undeclared
+    generation, and a device whose seal waits on it signs that re-key, save one that would add a
+    member again without the trust to (Anchored); a device looks again only at the audiences that
+    account is named in. A member whose account log stopped at an undeclared
     suite (Split) has no newest verified generation to re-key to: this version reads none past the
     stop, and the one before it may be replaced there, so no re-key wraps that account, and no
     `Add` of it is signed, the add pending as one of a split account's is (Judged). A device's
@@ -317,7 +318,10 @@ Anchored:
     adds again, signed by the
     re-keying device and wrapped the new generation, each such member whose membership row that
     device holds (Added), so a member honestly added by a device since removed keeps the audience;
-    one whose row it holds none of stays removed. A membership row names a user and never which
+    one whose row it holds none of stays removed. Each such `Add` names the basis the log admitted
+    its account on (Succeeded), and only a device that trusts the log under a direct or via pin
+    signs a re-key holding one (Trusted): another signs none, and the audience waits for a member
+    that does. A membership row names a user and never which
     root is that user's, and a user has one root (Trusted), so a row adds again one root of its
     user and none while another root of that user stands a member the removed device did not add,
     the re-keying device's own account among them: of several roots of one user the removed device
@@ -454,14 +458,20 @@ Split:
 
 Succeeded:
   rule: >-
-    A split audience ends in a successor, never in a wait: a device of a current member, holding a
-    log split (Split), appends a new root naming the same row, then `Succeeds` naming the old root
+    A split audience ends in a successor: a device of a current member, holding a log split (Split)
+    that it trusts under a direct or via pin (Trusted), appends a new root naming the same row, then
+    `Succeeds` naming the old root
     at its kept, verified length and tip, with the successions the row passed through to the new
     root, one past the old root's, and the generations the row's roots before it held, the old
     root's ordinal of its first generation plus that log's generations, an `Add` of each account
     member at that length but those
     whose devices signed the entries the answer held in their place, and a `Key` wrapped to them, in
-    one call or, past what one holds, in pages (Paged). The old root names its successor only once
+    one call or, past what one holds, in pages (Paged). Each `Add` names as `via` the basis the old
+    log admitted its account on, so a successor vouches for no member on less than the log it
+    succeeds did; the old log's creator, admitted on none, is added on the signer's pin of it, else
+    on the signer's own basis (`lean/Embedded/RoomPin.lean`, `old_readd_escalates`). A device that
+    trusts the old log under a link pin alone, or not at all, signs no successor. The old root names
+    its successor only once
     the successor's first `Key` lands, and another successor root of the same old root is admitted
     while none is keyed: the first `Key` wins, and every unkeyed root of the row is reaped, so a
     rerooting device that stops before its `Key` leaves the row's newest keyed root admitting. An entry held in the old log's place is held against its signer only when its

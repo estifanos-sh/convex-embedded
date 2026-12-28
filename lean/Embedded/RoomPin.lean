@@ -3,8 +3,8 @@ import Embedded.Room
 /-!
 # Pins with provenance: who can bring the deployment into a room
 
-The executable model of `docs/spec/sync/keys.yaml` (Trusted, Added, Invited, Appended) as
-revision 4 states them, against an attacker stronger than O11's:
+The executable model of `docs/spec/sync/keys.yaml` (Trusted, Added, Invited, Appended, and the
+re-adds of Anchored and Succeeded) as revision 4 states them, against an attacker stronger than O11's:
 
 * the deployment holds keys of the accounts `bad` names, roots audiences under them, appends any
   entry they sign where the log admits the signer, and delivers links it writes (`phish`);
@@ -35,6 +35,12 @@ log the deployment roots is a received link naming that log (`fabricated_isolate
 residue, one room shared with whoever sent the link. A pin taken through a room never displaces
 another root; only this device's own direct act does (`room_pin_never_replaces`), and each device
 holds one direct root per user (`one_root`).
+
+An account a log admitted is added again (`readd`) only by a member that vouches in that log, on
+the basis the log admitted it on; with an empty basis and no such trust the floor fails
+(`old_readd_escalates`). Not modelled: a successor as a log of its own, whose `Add`s the deployment
+serves one prefix at a time and none of which this model can tie to the `Key` they are read with,
+and the re-add of a log's creator, whom the log admits on no basis.
 
 Accounts, log copies and invite keys are numbers; `name` is the user an account root's log names,
 which the deployment chooses for its own roots.
@@ -162,6 +168,12 @@ def leaked (s : St) (e : Nat) : Prop :=
 def heldBy (s : St) (c : Nat) : List Nat :=
   s.mints.filterMap fun m => if m.2.2 = c ∧ bad m.1 = false then some m.1 else none
 
+/-- The basis `L` admitted `x` on: its `Add`'s signer and `via`, or the invite's signer for its
+`Invited`. -/
+def Admits (L : List En) (x : Nat) (V : List Nat) : Prop :=
+  (∃ s V0, En.add s x V0 ∈ L ∧ V = s :: V0) ∨
+    ∃ e i, En.invited x e ∈ L ∧ En.invite i e ∈ L ∧ V = [i]
+
 /-- One step: an honest device's act, an insider's or the deployment's. -/
 inductive Step : St → St → Prop where
   | create (s : St) (c a : Nat) (ha : bad a = false) (hi : a ∉ s.ins) (he : s.log c = []) :
@@ -218,6 +230,11 @@ inductive Step : St → St → Prop where
       (hmem : m ∈ members (s.log c)) (ht : vouched (s.pins m) (s.log c)) (hp : p ∈ s.pins m)
       (hs : p.prov.strong = true) (hf : Fits (s.log c) p.root p.prov) :
       Step s { s with log := upd s.log c (s.log c ++ [.add m p.root p.prov.basis]) }
+  /-- A member adds again an account the log admitted, naming the basis it was admitted on. -/
+  | readd (s : St) (c m x : Nat) (V : List Nat) (hm : bad m = false) (hmi : m ∉ s.ins)
+      (hmem : m ∈ members (s.log c)) (ht : vouched (s.pins m) (s.log c))
+      (had : Admits (s.log c) x V) :
+      Step s { s with log := upd s.log c (s.log c ++ [.add m x V]) }
   /-- A device meets an added member of a log it vouches in: basis the signer and its `via`. -/
   | meetAdd (s : St) (c a s0 x : Nat) (V : List Nat) (ha : bad a = false) (hai : a ∉ s.ins)
       (ht : vouched (s.pins a) (s.log c)) (hen : En.add s0 x V ∈ s.log c) :
@@ -406,6 +423,13 @@ theorem reach_used {s : St} (h : Reach bad name s) : Used s := by
         · exact ih.entries _ en e hen hk
         · simp at hen; subst hen; simp [En.key] at hk
       · exact ih.entries c' en e hen hk
+    | readd c m x V _ _ _ _ _ =>
+      refine ⟨fun c' en e hen hk => ?_, ih.mints⟩
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih.entries _ en e hen hk
+        · simp at hen; subst hen; simp [En.key] at hk
+      · exact ih.entries c' en e hen hk
     | _ => exact ⟨ih.entries, ih.mints⟩
 
 /-- Minted keys are unique: one minter and one holder a key. -/
@@ -490,6 +514,13 @@ theorem reach_invites {s : St} (h : Reach bad name s) :
         · simp at hen
       · exact ih c' i e hen hb hi
     | addName c m p _ _ _ _ _ _ _ =>
+      intro c' i e hen hb hi
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ i e hen hb hi
+        · simp at hen
+      · exact ih c' i e hen hb hi
+    | readd c m x V _ _ _ _ _ =>
       intro c' i e hen hb hi
       rcases mem_upd hen with ⟨rfl, hen⟩ | hen
       · rcases List.mem_append.mp hen with hen | hen
@@ -630,6 +661,13 @@ theorem reach_joins {s : St} (h : Reach bad name s) :
         · exact ih _ x e hen hb
         · simp at hen
       · exact ih c' x e hen hb
+    | readd c m x0 V _ _ _ _ _ =>
+      intro c' x e hen hb
+      rcases mem_upd hen with ⟨rfl, hen⟩ | hen
+      · rcases List.mem_append.mp hen with hen | hen
+        · exact ih _ x e hen hb
+        · simp at hen
+      · exact ih c' x e hen hb
     | _ => exact ih
 
 theorem reach_ins_clean {s : St} (h : Reach bad name s) : ∀ c ∈ s.ins, bad c = false := by
@@ -715,6 +753,12 @@ theorem admit_fooled {s : St} (h : Reach bad name s) {m e h0 x c : Nat} (hm : ba
       · exact h2
     · exact absurd hh hmi
 
+theorem admits_member {L : List En} {x : Nat} {V : List Nat} (h : Admits L x V) :
+    x ∈ members L := by
+  rcases h with ⟨s, V0, hen, _⟩ | ⟨e, _, hen, _, _⟩
+  · exact mem_members.mpr ⟨_, hen, rfl⟩
+  · exact mem_members.mpr ⟨_, hen, rfl⟩
+
 theorem mem_replace {l : List Pin} {q p : Pin} (h : p ∈ replace name l q) : p = q ∨ p ∈ l := by
   rcases List.mem_cons.mp h with h | h
   · exact Or.inl h
@@ -772,6 +816,22 @@ theorem adds_keep {s t : St} (hp : PE bad s) (he : t.log = s.log) (hi : ∀ w �
   rcases hp.adds c s0 x V hen hb (fun h => hsi (hi s0 h)) hx with h1 | ⟨v, hv, ht⟩
   · exact Or.inl (hf s0 h1)
   · exact Or.inr ⟨v, hv, tainted_mono bad ht hi hf⟩
+
+/-- The basis a log admitted a deployment account on rests on something tainted, so an `Add`
+naming it adds nothing that log did not. -/
+theorem admits_tainted {s : St} (h : Reach bad name s) (hp : PE bad s) {c x : Nat}
+    {V : List Nat} (ha : Admits (s.log c) x V) (hx : bad x = true) : ∃ v ∈ V, Tainted bad s v := by
+  rcases ha with ⟨s0, V0, hen, rfl⟩ | ⟨e, i, hen, hi, rfl⟩
+  · by_cases hc : bad s0 = false ∧ s0 ∉ s.ins
+    · rcases hp.adds c s0 x V0 hen hc.1 hc.2 hx with h1 | ⟨v, hv, ht⟩
+      · exact ⟨s0, List.mem_cons_self, Or.inr (Or.inl h1)⟩
+      · exact ⟨v, List.mem_cons_of_mem _ hv, ht⟩
+    · refine ⟨s0, List.mem_cons_self, ?_⟩
+      by_cases hb0 : bad s0 = true
+      · exact Or.inr (Or.inr hb0)
+      · exact Or.inl (by simp_all)
+  · exact ⟨i, List.mem_cons_self,
+      leaked_tainted bad name h (reach_joins bad name h c x e hen hx) hi⟩
 
 theorem reach_pe {s : St} (h : Reach bad name s) : PE bad s := by
   induction h with
@@ -878,6 +938,14 @@ theorem reach_pe {s : St} (h : Reach bad name s) : PE bad s := by
           · exact Or.inr (Or.inr hb0)
           · exact Or.inl (by simp_all)
       · exact ih.pins a ha hai q hq hb
+    | readd c m x' V' _ _ _ _ had =>
+      refine ⟨pins_keep bad ih rfl hg.1 hg.2, adds_set bad ih rfl hg.1 hg.2 ?_⟩
+      intro s0 x V hen hb hsi hx
+      rcases List.mem_append.mp hen with hen | hen
+      · exact ih.adds c s0 x V hen hb hsi hx
+      · simp at hen; obtain ⟨rfl, rfl, rfl⟩ := hen
+        obtain ⟨v, hv, ht⟩ := admits_tainted bad name hr ih had hx
+        exact Or.inr ⟨v, hv, tainted_mono bad ht hg.1 hg.2⟩
     | meetJoin c a i x' e ha hai _ hj hi =>
       refine ⟨pins_upd_ok bad ih rfl hg.1 hg.2 ?_, adds_keep bad ih rfl hg.1 hg.2⟩
       intro _ _ q hq hb
@@ -1016,6 +1084,12 @@ theorem reach_floor {s : St} (h : Reach bad name s) : Floor bad s := by
         · exact ⟨v, members_snoc.mpr (Or.inl hvm), Or.inr h1⟩
         · obtain ⟨w, hw, h2⟩ := ih c _ (List.prefix_refl _) hr' v hvm h1
           exact ⟨w, members_snoc.mpr (Or.inl hw), h2⟩
+    | readd c m x V _ _ hmem _ had =>
+      refine floor_snoc bad ih rfl hg.1 hg.2 (ne_nil_of_member hmem) ?_
+      intro hr' y hy hb
+      simp [En.subject] at hy; subst hy
+      obtain ⟨w, hw, h1⟩ := ih c _ (List.prefix_refl _) hr' _ (admits_member had) hb
+      exact ⟨w, members_snoc.mpr (Or.inl hw), h1⟩
     | meetAdd c a s0 x V _ _ _ _ => exact floor_keep bad ih rfl hg.1 hg.2
     | meetJoin c a i x e _ _ _ _ _ => exact floor_keep bad ih rfl hg.1 hg.2
 
@@ -1143,6 +1217,9 @@ theorem reach_pure {s : St} (h : Reach bad name s) : Acted s ∨ Pure bad s := b
         · exact hp.pins a' ha hai q hq hst
       · rw [upd_other _ _ h'] at hq; exact hp.pins a' ha hai q hq hst
     | addName c m p hm hmi hmem hv _ _ _ =>
+      refine ⟨hp.pins, roots_snoc bad hp (ne_nil_of_member hmem) (fun _ _ _ => ?_)⟩
+      exact vouched_hr bad hp hns hv hm hmi
+    | readd c m x V hm hmi hmem hv _ =>
       refine ⟨hp.pins, roots_snoc bad hp (ne_nil_of_member hmem) (fun _ _ _ => ?_)⟩
       exact vouched_hr bad hp hns hv hm hmi
     | meetAdd c a s0 x V ha hai hv hen =>
@@ -1360,6 +1437,43 @@ theorem told_alone_admits (f : Nat → Nat → Bool)
     (complete : ∀ (honest : Nat → Nat) (u : Nat), f u (honest u) = true) (u b : Nat) :
     f u b = true :=
   complete (fun _ => b) u
+
+/-! ## The rule this replaces -/
+
+/-- Any member of a log adds again an account it holds, naming no basis. -/
+inductive Old : St → St → Prop where
+  | step {s t : St} : Step bad name s t → Old s t
+  | launder (s : St) (c m x : Nat) (hm : bad m = false) (hmi : m ∉ s.ins)
+      (hmem : m ∈ members (s.log c)) (hx : x ∈ members (s.log c)) :
+      Old s { s with log := upd s.log c (s.log c ++ [.add m x []]) }
+
+inductive OldReach : St → Prop where
+  | init : OldReach init
+  | step {s t : St} : OldReach s → Old bad name s t → OldReach t
+
+/-- Under it `insider_floor` fails: an insider brings the deployment (2) into its own room beside
+an honest member (3), that member adds it again, and another (4) who scanned the member takes it
+into a room no insider is in and none of whose members trusted one. -/
+theorem old_readd_escalates : ∃ s, OldReach (· == 2) id s ∧ ∃ c, HR (· == 2) (s.log c) ∧
+    2 ∈ members (s.log c) ∧ ∀ w ∈ members (s.log c), w ∉ s.ins ∧ w ∉ s.fooled := by
+  have h1 := OldReach.step (.init (bad := (· == 2)) (name := id))
+    (.step (.create init 0 1 (by decide) (by simp [init]) rfl))
+  have h2 := h1.step (.step (.corrupt _ 1 (by decide)))
+  have h3 := h2.step (.step (.inject _ 0 1 3 [] (Or.inr (by decide)) (by decide)))
+  have h4 := h3.step (.step (.inject _ 0 1 2 [] (Or.inr (by decide)) (by decide)))
+  have h5 := h4.step (.launder _ 0 3 2 (by decide) (by decide) (by decide) (by decide))
+  have h6 := h5.step (.step (.scan _ 4 3 3 (by decide) (by decide)
+    (Or.inl ⟨by decide, by decide, rfl⟩)))
+  have h7 := h6.step (.step (.meetAdd _ 0 4 3 2 [] (by decide) (by decide)
+    ⟨.add 3 2 [], by decide, rfl, ⟨3, .direct 3⟩, by decide, rfl, rfl, trivial⟩ (by decide)))
+  have h8 := h7.step (.step (.create _ 1 4 (by decide) (by decide) rfl))
+  have h9 := h8.step (.step (.addName _ 1 4 ⟨3, .direct 3⟩ (by decide) (by decide) (by decide)
+    ⟨.root 4, by decide, rfl, ⟨4, .direct 4⟩, by decide, rfl, rfl, trivial⟩ (by decide) rfl
+    trivial))
+  have h10 := h9.step (.step (.addName _ 1 4 ⟨2, .via [3]⟩ (by decide) (by decide) (by decide)
+    ⟨.root 4, by decide, rfl, ⟨4, .direct 4⟩, by decide, rfl, rfl, trivial⟩ (by decide) rfl
+    (show ∀ v ∈ [3], v ∈ members _ by decide)))
+  exact ⟨_, h10, 1, ⟨4, rfl, rfl⟩, by decide, by decide⟩
 
 end RoomPin
 end Embedded

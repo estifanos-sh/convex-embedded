@@ -213,6 +213,23 @@ impl Keys {
             .min_by_key(Vec::len)
     }
 
+    /// docs/spec/sync/keys.yaml, Succeeded
+    pub(super) fn basis(
+        &self,
+        log: &Log,
+        named: &Name,
+        (own, member): (&Digest, &Digest),
+    ) -> Vec<Digest> {
+        let mut via = log
+            .basis(member)
+            .map(<[Digest]>::to_vec)
+            .or_else(|| self.fitting(log, named, member))
+            .or_else(|| log.basis(own).map(<[Digest]>::to_vec))
+            .unwrap_or_default();
+        via.retain(|each| each != own);
+        via
+    }
+
     /// docs/spec/sync/keys.yaml, Drawn
     pub(super) fn apart<Named>(
         handles: &std::collections::BTreeMap<[u8; HANDLE], Named>,
