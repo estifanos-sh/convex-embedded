@@ -10,23 +10,13 @@ struct Queued {
 
 #[derive(Default)]
 pub struct Unsent {
-    links: BTreeMap<u32, BTreeMap<u32, Queued>>,
+    links: BTreeMap<u32, Queued>,
     pub moved: u64,
 }
 
 impl Unsent {
-    pub fn send(
-        &mut self,
-        endpoint: &mut Endpoint,
-        link: Link,
-        stream: u32,
-        mut bytes: Vec<u8>,
-    ) -> bool {
-        let Some(queued) = self
-            .links
-            .get_mut(&link.0)
-            .map(|streams| streams.entry(stream).or_default())
-        else {
+    pub fn send(&mut self, endpoint: &mut Endpoint, link: Link, mut bytes: Vec<u8>) -> bool {
+        let Some(queued) = self.links.get_mut(&link.0) else {
             return false;
         };
         if queued.taken < queued.bytes.len() {
@@ -39,7 +29,7 @@ impl Unsent {
             queued.bytes.append(&mut bytes);
             return false;
         }
-        let taken = endpoint.send(link, stream, &bytes);
+        let taken = endpoint.send(link, &bytes);
         if taken < bytes.len() {
             *queued = Queued { bytes, taken };
             return false;
@@ -51,18 +41,14 @@ impl Unsent {
         self.links.entry(link.0).or_default();
     }
 
-    pub fn writable(&mut self, endpoint: &mut Endpoint, link: Link, stream: u32) -> bool {
-        let Some(queued) = self
-            .links
-            .get_mut(&link.0)
-            .and_then(|streams| streams.get_mut(&stream))
-        else {
+    pub fn writable(&mut self, endpoint: &mut Endpoint, link: Link) -> bool {
+        let Some(queued) = self.links.get_mut(&link.0) else {
             return false;
         };
         if queued.taken == queued.bytes.len() {
             return false;
         }
-        queued.taken += endpoint.send(link, stream, &queued.bytes[queued.taken..]);
+        queued.taken += endpoint.send(link, &queued.bytes[queued.taken..]);
         if queued.taken < queued.bytes.len() {
             return false;
         }

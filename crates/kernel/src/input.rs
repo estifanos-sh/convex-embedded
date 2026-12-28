@@ -155,7 +155,6 @@ impl Open {
             | CoreInput::Linked { .. }
             | CoreInput::Received { .. }
             | CoreInput::Writable { .. }
-            | CoreInput::Channeled { .. }
             | CoreInput::Unlinked { .. }) => {
                 if let Some(mut trace) = turn.out.traced() {
                     trace.peer(&input);

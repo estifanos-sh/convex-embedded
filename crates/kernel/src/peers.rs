@@ -329,16 +329,7 @@ impl Peers {
                     refusal: Some("identity".to_owned()),
                 }),
             },
-            CoreInput::Received {
-                link,
-                channel,
-                bytes,
-            } => self.rooms.received(link, channel, &bytes),
-            CoreInput::Channeled {
-                link,
-                channel,
-                opened,
-            } => self.rooms.streamed(link, channel, opened),
+            CoreInput::Received { link, bytes } => self.rooms.received(link, &bytes),
             CoreInput::Unlinked { link, ended } => self.rooms.unlinked(link, &ended),
             CoreInput::Dialed { key, link } => {
                 if let Ok(key) = <[u8; 32]>::try_from(key.as_slice()) {

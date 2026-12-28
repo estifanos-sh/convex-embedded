@@ -298,28 +298,10 @@ impl Down {
 }
 
 pub enum Event {
-    Opened {
-        link: Link,
-        peer: Key,
-        dialed: bool,
-    },
-    Received {
-        link: Link,
-        stream: u32,
-        bytes: Bytes,
-    },
-    Writable {
-        link: Link,
-        stream: u32,
-    },
-    Streamed {
-        link: Link,
-        stream: u32,
-    },
-    Ended {
-        link: Link,
-        ended: Ended,
-    },
+    Opened { link: Link, peer: Key, dialed: bool },
+    Received { link: Link, bytes: Bytes },
+    Writable { link: Link },
+    Ended { link: Link, ended: Ended },
 }
 
 impl Ended {
@@ -384,7 +366,7 @@ pub struct Counts {
 }
 
 enum Role {
-    Peer(State<Streams>),
+    Peer(State<Outflow>),
     #[cfg_attr(
         not(feature = "stream"),
         expect(
@@ -397,8 +379,8 @@ enum Role {
 
 /// docs/spec/sync/peers.yaml, Connection, Room
 #[derive(Debug, PartialEq, Eq)]
-struct Streams {
-    rooms: BTreeMap<StreamId, bool>,
+struct Outflow {
+    blocked: bool,
 }
 
 struct Slot {
@@ -516,10 +498,6 @@ fn connected(conn: &Connection, full: &[u8], peer: Option<Key>) -> Connected {
     }
 }
 
-fn numbered(id: StreamId) -> u32 {
-    u32::try_from(u64::from(id)).unwrap_or(u32::MAX)
-}
-
 /// docs/spec/sync/peers.yaml, Connection
 fn transport() -> TransportConfig {
     let mut config = TransportConfig::default();
@@ -527,6 +505,8 @@ fn transport() -> TransportConfig {
     config.max_concurrent_multipath_paths(PATHS);
     config.max_remote_nat_traversal_addresses(CANDIDATES);
     config.server_handshake_migration(true);
+    config.max_concurrent_bidi_streams(VarInt::from_u32(0));
+    config.max_concurrent_uni_streams(VarInt::from_u32(1));
     config
 }
 
@@ -784,9 +764,7 @@ impl Endpoint {
             conn,
             Role::Peer(State::Handshake {
                 dialed: Some(addr.key),
-                kept: Streams {
-                    rooms: BTreeMap::new(),
-                },
+                kept: Outflow { blocked: false },
             }),
         );
         if let Some(index) = index {
@@ -848,31 +826,18 @@ impl Endpoint {
         slot.paths.len() < before && conn.initiate_nat_traversal_round(now).is_ok()
     }
 
-    pub fn send(&mut self, link: Link, stream: u32, bytes: &[u8]) -> usize {
+    pub fn send(&mut self, link: Link, bytes: &[u8]) -> usize {
         self.touch(link.0);
         let Some(Some(slot)) = self.slots.get_mut(link.0 as usize) else {
             return 0;
         };
-        let Role::Peer(state) = &mut slot.role else {
+        let Role::Peer(State::Opened { kept, .. }) = &mut slot.role else {
             return 0;
         };
-        let (State::Handshake {
-            kept: Streams { rooms },
-            ..
-        }
-        | State::Opened {
-            kept: Streams { rooms },
-            ..
-        }) = state
-        else {
-            return 0;
-        };
-        let Some((id, refused)) = rooms.iter_mut().find(|(id, _)| numbered(**id) == stream) else {
-            return 0;
-        };
-        let written = slot.conn.send_stream(*id).write(bytes).unwrap_or(0);
+        let id = StreamId::new(slot.conn.side(), Dir::Uni, 0);
+        let written = slot.conn.send_stream(id).write(bytes).unwrap_or(0);
         self.counts.copied_send += written as u64;
-        *refused |= written < bytes.len();
+        kept.blocked |= written < bytes.len();
         written
     }
 
@@ -897,24 +862,6 @@ impl Endpoint {
         for at in held {
             self.close(now, Link(at));
         }
-    }
-
-    /// docs/spec/sync/peers.yaml, Room
-    pub fn open(&mut self, link: Link) -> Option<u32> {
-        self.touch(link.0);
-        let Some(Some(slot)) = self.slots.get_mut(link.0 as usize) else {
-            return None;
-        };
-        let Role::Peer(State::Opened {
-            kept: Streams { rooms },
-            ..
-        }) = &mut slot.role
-        else {
-            return None;
-        };
-        let id = slot.conn.streams().open(Dir::Bi)?;
-        rooms.insert(id, false);
-        Some(numbered(id))
     }
 
     #[must_use]
@@ -980,9 +927,7 @@ impl Endpoint {
                         conn,
                         Role::Peer(State::Handshake {
                             dialed: None,
-                            kept: Streams {
-                                rooms: BTreeMap::new(),
-                            },
+                            kept: Outflow { blocked: false },
                         }),
                     )),
                     Err(refused) => {
@@ -1334,17 +1279,11 @@ impl Endpoint {
                     self.live(now, link, slot, peer::Event::Connected(connected));
                 }
             }
-            Quic::Stream(StreamEvent::Opened { dir: Dir::Bi }) => self.accepted(link, slot),
-            Quic::Stream(StreamEvent::Writable { id }) => {
-                if let Role::Peer(State::Handshake { kept, .. } | State::Opened { kept, .. }) =
-                    &mut slot.role
-                    && let Some(refused) = kept.rooms.get_mut(&id)
-                    && std::mem::take(refused)
+            Quic::Stream(StreamEvent::Writable { .. }) => {
+                if let Role::Peer(State::Opened { kept, .. }) = &mut slot.role
+                    && std::mem::take(&mut kept.blocked)
                 {
-                    self.events.push(Event::Writable {
-                        link,
-                        stream: numbered(id),
-                    });
+                    self.events.push(Event::Writable { link });
                 }
             }
             Quic::NatTraversal(noq_proto::n0_nat_traversal::Event::AddressAdded(_)) if dialer => {
@@ -1384,21 +1323,6 @@ impl Endpoint {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Room
-    fn accepted(&mut self, link: Link, slot: &mut Slot) {
-        let Role::Peer(State::Handshake { kept, .. } | State::Opened { kept, .. }) = &mut slot.role
-        else {
-            return;
-        };
-        while let Some(id) = slot.conn.streams().accept(Dir::Bi) {
-            kept.rooms.insert(id, false);
-            self.events.push(Event::Streamed {
-                link,
-                stream: numbered(id),
-            });
-        }
-    }
-
     fn live(&mut self, now: Instant, link: Link, slot: &mut Slot, event: peer::Event) {
         let Role::Peer(state) = &mut slot.role else {
             return;
@@ -1417,8 +1341,16 @@ impl Endpoint {
                         if self.crossed(now, peer, dialed) {
                             slot.conn.close(now, VarInt::from_u32(0), Bytes::new());
                             *state = State::Ended;
-                        } else {
+                        } else if slot.conn.streams().open(Dir::Uni).is_some() {
                             self.opened(now, link, &mut slot.conn, peer, dialed);
+                        } else {
+                            let refusal = Refusal::Contract;
+                            slot.conn
+                                .close(now, VarInt::from_u32(refusal.code()), Bytes::new());
+                            *state = State::Ended;
+                            self.counts.ended += 1;
+                            let ended = Ended::Refused(refusal);
+                            self.events.push(Event::Ended { link, ended });
                         }
                     }
                 }
@@ -1494,26 +1426,19 @@ impl Endpoint {
     }
 
     fn read(&mut self, link: Link, slot: &mut Slot) {
-        let Role::Peer(State::Opened {
-            kept: Streams { rooms },
-            ..
-        }) = &slot.role
-        else {
+        let Role::Peer(State::Opened { .. }) = &slot.role else {
             return;
         };
-        let streams: Vec<(StreamId, u32)> = rooms.keys().map(|id| (*id, numbered(*id))).collect();
-        for (id, stream) in streams {
-            let mut recv = slot.conn.recv_stream(id);
-            if let Ok(mut chunks) = recv.read(true) {
-                while let Ok(Some(chunk)) = chunks.next(usize::MAX) {
-                    self.events.push(Event::Received {
-                        link,
-                        stream,
-                        bytes: chunk.bytes,
-                    });
-                }
-                chunks.finalize().should_transmit();
+        let id = StreamId::new(!slot.conn.side(), Dir::Uni, 0);
+        let mut recv = slot.conn.recv_stream(id);
+        if let Ok(mut chunks) = recv.read(true) {
+            while let Ok(Some(chunk)) = chunks.next(usize::MAX) {
+                self.events.push(Event::Received {
+                    link,
+                    bytes: chunk.bytes,
+                });
             }
+            chunks.finalize().should_transmit();
         }
     }
 

@@ -592,9 +592,8 @@ export type CoreInput =
   | { kind: "endpoint"; open: boolean; relay?: string; failure?: HostFailure }
   | { kind: "dialed"; key: Uint8Array; link?: number }
   | { kind: "linked"; link: number; key: Uint8Array; dialed: boolean }
-  | { kind: "received"; link: number; channel: number; bytes: Uint8Array }
-  | { kind: "writable"; link: number; channel: number }
-  | { kind: "channeled"; link: number; channel?: number; opened: boolean }
+  | { kind: "received"; link: number; bytes: Uint8Array }
+  | { kind: "writable"; link: number }
   | { kind: "unlinked"; link: number; ended: string }
   | { kind: "slotted"; op: number; secret?: Uint8Array; failure?: HostFailure; marker: boolean }
   | { kind: "filled"; op: number; failure?: HostFailure }
@@ -664,8 +663,7 @@ export type CoreEffect =
   | { kind: "listen"; contract: string; schema: string; relay?: string }
   | { kind: "unlisten" }
   | { kind: "dial"; key: Uint8Array; addresses: Uint8Array; relay: boolean }
-  | { kind: "transmit"; link: number; channel: number; bytes: Uint8Array }
-  | { kind: "channel"; link: number }
+  | { kind: "transmit"; link: number; bytes: Uint8Array }
   | { kind: "unlink"; link: number; refusal?: string }
   | { kind: "advertise"; key: Uint8Array; port: number }
   | { kind: "peers"; report: PeersReport }
@@ -2230,31 +2228,19 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
     case "received":
       out.u32(42);
       out.u32(value.link);
-      out.u32(value.channel);
       out.bytes(value.bytes);
       return;
     case "writable":
       out.u32(43);
       out.u32(value.link);
-      out.u32(value.channel);
-      return;
-    case "channeled":
-      out.u32(44);
-      out.u32(value.link);
-      if (value.channel === undefined || value.channel === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.u32(value.channel);
-      }
-      out.bool(value.opened);
       return;
     case "unlinked":
-      out.u32(45);
+      out.u32(44);
       out.u32(value.link);
       out.str(value.ended);
       return;
     case "slotted":
-      out.u32(46);
+      out.u32(45);
       out.u32(value.op);
       if (value.secret === undefined || value.secret === null) out.byte(0);
       else {
@@ -2269,7 +2255,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.bool(value.marker);
       return;
     case "filled":
-      out.u32(47);
+      out.u32(46);
       out.u32(value.op);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2278,7 +2264,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "emptied":
-      out.u32(48);
+      out.u32(47);
       out.u32(value.op);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2287,7 +2273,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "marked":
-      out.u32(49);
+      out.u32(48);
       out.u32(value.op);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2296,13 +2282,13 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "observe":
-      out.u32(50);
+      out.u32(49);
       out.bool(value.peers);
       out.bool(value.keys);
       out.bool(value.spans);
       return;
     case "relay":
-      out.u32(51);
+      out.u32(50);
       if (value.down === undefined || value.down === null) out.byte(0);
       else {
         out.byte(1);
@@ -2310,12 +2296,12 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "visibility":
-      out.u32(52);
+      out.u32(51);
       out.u32(value.provider);
       out.bool(value.visible);
       return;
     case "pressed":
-      out.u32(53);
+      out.u32(52);
 
       return;
   }
@@ -2363,7 +2349,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(43)) {
+  switch (input.tag(42)) {
     case 0: {
       return { kind: "settle", call: input.u32(), answer: readCoreAnswer(input) };
     }
@@ -2529,20 +2515,17 @@ function readCoreEffect(input: Reader): CoreEffect {
       return { kind: "dial", key: input.bytes(), addresses: input.bytes(), relay: input.bool() };
     }
     case 37: {
-      return { kind: "transmit", link: input.u32(), channel: input.u32(), bytes: input.bytes() };
+      return { kind: "transmit", link: input.u32(), bytes: input.bytes() };
     }
     case 38: {
-      return { kind: "channel", link: input.u32() };
-    }
-    case 39: {
       const result: Extract<CoreEffect, { kind: "unlink" }> = { kind: "unlink", link: input.u32() };
       if (input.bool()) result.refusal = input.str();
       return result;
     }
-    case 40: {
+    case 39: {
       return { kind: "advertise", key: input.bytes(), port: input.u32() };
     }
-    case 41: {
+    case 40: {
       return { kind: "peers", report: readPeersReport(input) };
     }
     default: {

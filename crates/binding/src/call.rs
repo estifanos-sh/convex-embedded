@@ -3392,17 +3392,10 @@ pub enum CoreInput<'a> {
     },
     Received {
         link: u32,
-        channel: u32,
         bytes: Vec<u8>,
     },
     Writable {
         link: u32,
-        channel: u32,
-    },
-    Channeled {
-        link: u32,
-        channel: Option<u32>,
-        opened: bool,
     },
     Unlinked {
         link: u32,
@@ -3443,7 +3436,7 @@ pub enum CoreInput<'a> {
 
 impl<'a> CoreInput<'a> {
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(54)? {
+        Ok(match input.tag(53)? {
             0 => Self::decode_start(input)?,
             1 => Self::decode_stop(input)?,
             2 => Self::decode_flush(input)?,
@@ -3488,15 +3481,14 @@ impl<'a> CoreInput<'a> {
             41 => Self::decode_linked(input)?,
             42 => Self::decode_received(input)?,
             43 => Self::decode_writable(input)?,
-            44 => Self::decode_channeled(input)?,
-            45 => Self::decode_unlinked(input)?,
-            46 => Self::decode_slotted(input)?,
-            47 => Self::decode_filled(input)?,
-            48 => Self::decode_emptied(input)?,
-            49 => Self::decode_marked(input)?,
-            50 => Self::decode_observe(input)?,
-            51 => Self::decode_relay(input)?,
-            52 => Self::decode_visibility(input)?,
+            44 => Self::decode_unlinked(input)?,
+            45 => Self::decode_slotted(input)?,
+            46 => Self::decode_filled(input)?,
+            47 => Self::decode_emptied(input)?,
+            48 => Self::decode_marked(input)?,
+            49 => Self::decode_observe(input)?,
+            50 => Self::decode_relay(input)?,
+            51 => Self::decode_visibility(input)?,
             _ => Self::Pressed,
         })
     }
@@ -3830,26 +3822,13 @@ impl<'a> CoreInput<'a> {
     fn decode_received(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self::Received {
             link: input.u32()?,
-            channel: input.u32()?,
             bytes: input.bytes()?,
         })
     }
 
     #[inline(never)]
     fn decode_writable(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(Self::Writable {
-            link: input.u32()?,
-            channel: input.u32()?,
-        })
-    }
-
-    #[inline(never)]
-    fn decode_channeled(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(Self::Channeled {
-            link: input.u32()?,
-            channel: input.option(&mut |input| input.u32())?,
-            opened: input.bool()?,
-        })
+        Ok(Self::Writable { link: input.u32()? })
     }
 
     #[inline(never)]
@@ -4059,25 +4038,8 @@ impl<'a> CoreInput<'a> {
             },
             Self::Dialed { key, link } => CoreInput::Dialed { key, link },
             Self::Linked { link, key, dialed } => CoreInput::Linked { link, key, dialed },
-            Self::Received {
-                link,
-                channel,
-                bytes,
-            } => CoreInput::Received {
-                link,
-                channel,
-                bytes,
-            },
-            Self::Writable { link, channel } => CoreInput::Writable { link, channel },
-            Self::Channeled {
-                link,
-                channel,
-                opened,
-            } => CoreInput::Channeled {
-                link,
-                channel,
-                opened,
-            },
+            Self::Received { link, bytes } => CoreInput::Received { link, bytes },
+            Self::Writable { link } => CoreInput::Writable { link },
             Self::Unlinked { link, ended } => CoreInput::Unlinked { link, ended },
             Self::Slotted {
                 op,
@@ -4468,11 +4430,7 @@ pub enum CoreEffect {
     },
     Transmit {
         link: u32,
-        channel: u32,
         bytes: Vec<u8>,
-    },
-    Channel {
-        link: u32,
     },
     Unlink {
         link: u32,
@@ -4531,7 +4489,6 @@ impl CoreEffect {
             Self::Unlisten => out.u64(35),
             Self::Dial { .. } => self.encode_dial(out),
             Self::Transmit { .. } => self.encode_transmit(out),
-            Self::Channel { .. } => self.encode_channel(out),
             Self::Unlink { .. } => self.encode_unlink(out),
             Self::Advertise { .. } => self.encode_advertise(out),
             Self::Peers { .. } => self.encode_peers(out),
@@ -4973,27 +4930,12 @@ impl CoreEffect {
 
     #[inline(never)]
     fn encode_transmit(&self, out: &mut Writer) {
-        let Self::Transmit {
-            link,
-            channel,
-            bytes,
-        } = self
-        else {
+        let Self::Transmit { link, bytes } = self else {
             return;
         };
         out.u64(37);
         out.u32(*link);
-        out.u32(*channel);
         out.bytes(bytes);
-    }
-
-    #[inline(never)]
-    fn encode_channel(&self, out: &mut Writer) {
-        let Self::Channel { link } = self else {
-            return;
-        };
-        out.u64(38);
-        out.u32(*link);
     }
 
     #[inline(never)]
@@ -5001,7 +4943,7 @@ impl CoreEffect {
         let Self::Unlink { link, refusal } = self else {
             return;
         };
-        out.u64(39);
+        out.u64(38);
         out.u32(*link);
         out.option(refusal.as_ref(), &mut |out, v0| {
             out.str(v0);
@@ -5013,7 +4955,7 @@ impl CoreEffect {
         let Self::Advertise { key, port } = self else {
             return;
         };
-        out.u64(40);
+        out.u64(39);
         out.bytes(key);
         out.u32(*port);
     }
@@ -5023,7 +4965,7 @@ impl CoreEffect {
         let Self::Peers { report } = self else {
             return;
         };
-        out.u64(41);
+        out.u64(40);
         report.encode(out);
     }
 
@@ -5032,12 +4974,12 @@ impl CoreEffect {
         let Self::Keys { report } = self else {
             return;
         };
-        out.u64(42);
+        out.u64(41);
         report.encode(out);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(43)? {
+        Ok(match input.tag(42)? {
             0 => Self::decode_settle(input)?,
             1 => Self::decode_connect(input)?,
             2 => Self::decode_send(input)?,
@@ -5076,10 +5018,9 @@ impl CoreEffect {
             35 => Self::Unlisten,
             36 => Self::decode_dial(input)?,
             37 => Self::decode_transmit(input)?,
-            38 => Self::decode_channel(input)?,
-            39 => Self::decode_unlink(input)?,
-            40 => Self::decode_advertise(input)?,
-            41 => Self::decode_peers(input)?,
+            38 => Self::decode_unlink(input)?,
+            39 => Self::decode_advertise(input)?,
+            40 => Self::decode_peers(input)?,
             _ => Self::decode_keys(input)?,
         })
     }
@@ -5372,14 +5313,8 @@ impl CoreEffect {
     fn decode_transmit(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Transmit {
             link: input.u32()?,
-            channel: input.u32()?,
             bytes: input.bytes()?,
         })
-    }
-
-    #[inline(never)]
-    fn decode_channel(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self::Channel { link: input.u32()? })
     }
 
     #[inline(never)]
@@ -5428,7 +5363,7 @@ impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
     /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
-        Ok(match input.tag(43)? {
+        Ok(match input.tag(42)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
             1 => {
                 input.u32()?;
@@ -5548,7 +5483,7 @@ impl CoreEffect {
                 Status::skip(input)?;
                 Err(Unread::Passed)
             }
-            23 | 40 => {
+            23 | 39 => {
                 input.slice()?;
                 input.u32()?;
                 Err(Unread::Passed)
@@ -5610,15 +5545,13 @@ impl CoreEffect {
             }),
             37 => Ok(Self::Transmit {
                 link: input.u32()?,
-                channel: input.u32()?,
                 bytes: input.bytes()?,
             }),
-            38 => Ok(Self::Channel { link: input.u32()? }),
-            39 => Ok(Self::Unlink {
+            38 => Ok(Self::Unlink {
                 link: input.u32()?,
                 refusal: input.option(&mut |input| input.str())?,
             }),
-            41 => {
+            40 => {
                 PeersReport::skip(input)?;
                 Err(Unread::Passed)
             }

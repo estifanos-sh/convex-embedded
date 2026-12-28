@@ -2940,7 +2940,7 @@ impl Rooms {
         super::super::device::entropy_reset();
         remote::restated::clear();
         remote::ARGUED.with_borrow_mut(Vec::clear);
-        let (mut world, space, held) = super::space(pack, program, dir, entropy)?;
+        let (mut world, space, held) = super::space(pack, program, dir, entropy, None)?;
         let mut second = Peer::new("alice", 3, Driven::apart(pack, &dir.join("alice-second"))?);
         second.boot()?;
         world.peers.push(second);
@@ -9020,8 +9020,7 @@ impl Rooms {
                     .inbox
                     .iter()
                     .any(|input| matches!(input, CoreInput::Linked { link: unseen, .. } if *unseen == link));
-                peer.inbox
-                    .retain(|input| stream(input).is_none_or(|(on, _)| on != link));
+                peer.inbox.retain(|input| carried(input) != Some(link));
                 if !unlearned {
                     peer.inbox.push(CoreInput::Unlinked {
                         link,
@@ -9844,8 +9843,7 @@ impl Rooms {
             .inbox
             .iter()
             .any(|input| matches!(input, CoreInput::Linked { link, .. } if *link == near.1));
-        peer.inbox
-            .retain(|input| stream(input).is_none_or(|(on, _)| on != near.1));
+        peer.inbox.retain(|input| carried(input) != Some(near.1));
         if !unlearned {
             peer.inbox.push(CoreInput::Unlinked {
                 link: near.1,
@@ -14246,32 +14244,26 @@ pub(super) fn rejected(revision: &Value) -> Option<String> {
     })
 }
 
-/// The link and stream an inbox input travels on: a frame or a stream's opening its channel, a
-/// link's opening or end the link itself (`None`).
-fn stream(input: &CoreInput<'_>) -> Option<(u32, Option<u32>)> {
+/// The link an inbox input travels on.
+fn carried(input: &CoreInput<'_>) -> Option<u32> {
     match *input {
-        CoreInput::Received { link, channel, .. } => Some((link, Some(channel))),
-        CoreInput::Channeled { link, channel, .. } => Some((link, channel)),
-        CoreInput::Linked { link, .. } | CoreInput::Unlinked { link, .. } => Some((link, None)),
+        CoreInput::Received { link, .. }
+        | CoreInput::Linked { link, .. }
+        | CoreInput::Unlinked { link, .. } => Some(link),
         _ => None,
     }
 }
 
-/// The indices of the inputs in `inbox` that may arrive next: each stream's first, once its
-/// link's opening has arrived and before its link's end. An input on no link keeps its place
-/// among every other.
+/// The indices of the inputs in `inbox` that may arrive next: each link's first, a link being one
+/// stream (docs/spec/sync/peers.yaml, Room). An input on no link keeps its place among every
+/// other.
 fn heads(inbox: &[CoreInput<'static>]) -> impl Iterator<Item = usize> {
     (0..inbox.len()).filter(move |&at| {
-        let ours = inbox.get(at).and_then(stream);
+        let ours = inbox.get(at).and_then(carried);
         inbox
             .iter()
             .take(at)
-            .all(|before| match (stream(before), ours) {
-                (Some((link, channel)), Some((on, mine))) => {
-                    link != on || (channel.is_some() && mine.is_some() && channel != mine)
-                }
-                _ => false,
-            })
+            .all(|before| matches!((carried(before), ours), (Some(link), Some(on)) if link != on))
     })
 }
 

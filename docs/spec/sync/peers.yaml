@@ -140,10 +140,9 @@ Placed:
 
 Link:
   rule: >-
-    A link's `hello` is its first message each way and comes once: until the far end's `hello`
-    arrives an end takes nothing else from the link, and a second `hello`, or any other message
-    before the first, faults the link as bytes that do not decode do, letting the far end go at
-    once, so nothing is replayed or taken again on its word (Bounded). Each end sends its version
+    A session's `hello` is its first message each way and comes once: a second `hello` faults the
+    link as bytes that do not decode do, letting the far end go at once, so nothing is replayed or
+    taken again on its word (Bounded). Each end sends its version
     vector at `hello`, a turn an author (its draw, then its counter in
     the draw, Stamp), beside its keyring tips (Keyrings), and takes each author's frames over one
     link, its upstream for the author, which it chooses alone (Tree): `take` asks the far end for
@@ -1444,17 +1443,17 @@ Room:
     written after a delete it does not hold, can reach the removed member in that end's own later
     write until the delete reaches it: frames carry deletes, answers do not. Each room is its own
     session over the links of the
-    device's endpoint: the one link between two keys carries a bidirectional stream for each session
-    both ends hold, the principal's where they share one and one for each room both hold, under the
-    one gate (Gated); an end opens or accepts a room's stream only to a key the room's members name,
-    refusing any other `identity` where the core takes the link once its handshake proved the key,
-    so it names a room only to a member, who holds its log, and no exchange to find shared rooms is
-    needed. The link's dialer opens a stream for each room whose members name the far key and
-    writes the room's id on it first; the acceptor takes a stream naming a room it holds, leaves
-    one naming another unread, kept with the bytes past its name, a link's together at most a message's bound (Bounded), until its logs seat that room with
-    the far key among its members, which takes it then, or the link ends, and refuses the link
-    `limit` for a name past Convex's longest id; the rooms hold every link, so one to a key a room
-    seats only later, a principal member's among them, carries that room's stream once it does; a
+    device's endpoint: a link is one stream each way, and every record on it
+    names its scope (Scope). An end holds a scope with a link's key while it seats the scope and the
+    scope's members name the key, numbering each hold on each link, and a session is between two
+    holds: (1) coming to hold, as the link opens
+    or the room is seated or seated again, it says `hi` with its hold's number; (2) it answers each
+    far hold once with a `hi` naming it, ending what it held of another, and joins the far hold
+    whose `hi` names its own, under the one gate (Gated); (3) it says a room message only in a
+    joined session, and drops unanswered any other record for a scope it does not hold or has not
+    joined, held or not, so no exchange to find shared rooms is needed and a key no room names
+    learns nothing of one; (4) ceasing to hold, or the link's end, ends the session. A record whose
+    head is longer than the longest, a name of Convex's longest id, refuses the link `limit`; a
     link whose key a room's members name and no principal member holds is the rooms' alone, the
     principal session never taking it. A membership delete travels in its signed form: the removed
     account's root, the audience log's length when its remover's own run deleted the row, and the
@@ -2108,7 +2107,7 @@ Forked:
     cut leave the offline view once, in one commit, as a `rejected` verdict takes them back
     (Released), and never return or swap (`lean/Embedded/RoomOrder.lean`, `suffix_stays`); a frame
     of another author naming one of them places, above it; and the device is no member of the room,
-    its room streams refused with `identity` and its links in no path, so Fingers routes around it.
+    its room sessions refused with `identity` and its links in no path, so Fingers routes around it.
     Conviction holds in every scope, the account scope included (Scope): a fork of the principal's
     session convicts its device as a room's does, its unsent writes refused as a retired replica's
     and kept `rejected` once its account removes it (sync/keys.yaml, Leave). The
@@ -2506,8 +2505,8 @@ Frozen:
 Connection:
   rule: >-
     A peer link is in its handshake, holding the key it dialed (none when it accepted), whether
-    early data was sent and what its holder keeps of it (the endpoint its stream, whether that
-    stream is blocked and its room streams), until the handshake proves the far end: the endpoint
+    early data was sent and what its holder keeps of it (the endpoint whether its stream is
+    blocked), until the handshake proves the far end: the endpoint
     opens it, holding its side and the peer's key, and the scopes take it (Room); a dialer on the
     short offer is withheld, holding the key it dialed, until its handshake is confirmed and it is
     refused (Gated); a handshake that proves no key, or an acceptor's on the short offer, ends a

@@ -631,9 +631,8 @@ export const BINDING_DECLARATION = {
         // docs/spec/runtime/calls.yaml, Links
         dialed: { key: "bytes", link: "u32?" },
         linked: { link: "u32", key: "bytes", dialed: "bool" },
-        received: { link: "u32", channel: "u32", bytes: "bytes" },
-        writable: { link: "u32", channel: "u32" },
-        channeled: { link: "u32", channel: "u32?", opened: "bool" },
+        received: { link: "u32", bytes: "bytes" },
+        writable: { link: "u32" },
         unlinked: { link: "u32", ended: "str" },
         // docs/spec/runtime/calls.yaml, Slots
         slotted: { op: "u32", secret: "bytes?", failure: "HostFailure?", marker: "bool" },
@@ -745,8 +744,7 @@ export const BINDING_DECLARATION = {
         listen: { contract: "str", schema: "str", relay: "str?" },
         unlisten: {},
         dial: { key: "bytes", addresses: "bytes", relay: "bool" },
-        transmit: { link: "u32", channel: "u32", bytes: "bytes" },
-        channel: { link: "u32" },
+        transmit: { link: "u32", bytes: "bytes" },
         unlink: { link: "u32", refusal: "str?" },
         // docs/spec/runtime/calls.yaml, Listen
         advertise: { key: "bytes", port: "u32" },
@@ -783,7 +781,7 @@ export const BINDING_DECLARATION = {
       "emptied",
       "marked",
     ],
-    loop: ["listen", "unlisten", "dial", "transmit", "channel", "unlink", "browse"],
+    loop: ["listen", "unlisten", "dial", "transmit", "unlink", "browse"],
   },
   operations: {
     "identity.read": { returns: "IdentityState" },

@@ -26,18 +26,10 @@ pub enum Heard {
     },
     Received {
         link: u32,
-        stream: u32,
         bytes: bytes::Bytes,
     },
     Writable {
         link: u32,
-        stream: u32,
-    },
-    /// docs/spec/runtime/host.yaml, Station
-    Streamed {
-        link: u32,
-        stream: Option<u32>,
-        opened: bool,
     },
     Ended {
         link: u32,
@@ -138,23 +130,10 @@ impl Station {
     }
 
     /// docs/spec/runtime/host.yaml, Station
-    pub fn send(&mut self, link: u32, stream: u32, bytes: Vec<u8>) {
-        if self
-            .unsent
-            .send(self.net.endpoint(), Link(link), stream, bytes)
-        {
-            self.heard.push(Heard::Writable { link, stream });
+    pub fn send(&mut self, link: u32, bytes: Vec<u8>) {
+        if self.unsent.send(self.net.endpoint(), Link(link), bytes) {
+            self.heard.push(Heard::Writable { link });
         }
-    }
-
-    /// docs/spec/runtime/host.yaml, Station
-    pub fn stream(&mut self, link: u32) {
-        let stream = self.net.endpoint().open(Link(link));
-        self.heard.push(Heard::Streamed {
-            link,
-            stream,
-            opened: true,
-        });
     }
 
     /// docs/spec/sync/peers.yaml, Connection
@@ -229,29 +208,16 @@ impl Station {
                             dialed,
                         });
                     }
-                    Event::Received {
-                        link,
-                        stream,
-                        bytes,
-                    } => self.heard.push(Heard::Received {
+                    Event::Received { link, bytes } => self.heard.push(Heard::Received {
                         link: link.0,
-                        stream,
                         bytes,
                     }),
-                    Event::Writable { link, stream } => {
+                    Event::Writable { link } => {
                         wrote = true;
-                        if self.unsent.writable(self.net.endpoint(), link, stream) {
-                            self.heard.push(Heard::Writable {
-                                link: link.0,
-                                stream,
-                            });
+                        if self.unsent.writable(self.net.endpoint(), link) {
+                            self.heard.push(Heard::Writable { link: link.0 });
                         }
                     }
-                    Event::Streamed { link, stream } => self.heard.push(Heard::Streamed {
-                        link: link.0,
-                        stream: Some(stream),
-                        opened: false,
-                    }),
                     Event::Ended { link, ended } => {
                         self.unsent.ended(link);
                         self.heard.push(Heard::Ended {

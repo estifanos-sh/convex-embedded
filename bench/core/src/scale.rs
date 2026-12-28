@@ -28,6 +28,7 @@ const MEASURES: &[(&str, Measure)] = &[
     ("cleared", cleared::run),
     ("files", files::run),
     ("outrun", outrun::run),
+    ("streams", paired::streams::run),
 ];
 
 pub(crate) fn run(args: &[String]) -> ExitCode {

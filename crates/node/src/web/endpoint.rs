@@ -34,9 +34,7 @@ struct Exchanged {
     told: Told,
     dialed: Vec<(Key, Option<Link>)>,
     /// docs/spec/runtime/addon.yaml, Relayed
-    writable: Vec<(Link, u32)>,
-    /// docs/spec/runtime/addon.yaml, Relayed
-    streamed: Vec<(Link, Option<u32>)>,
+    writable: Vec<Link>,
 }
 
 impl Peer {
@@ -59,7 +57,7 @@ impl Peer {
         let (endpoint, socket, told) = (&mut self.endpoint, &mut self.socket, &mut exchanged.told);
         let unsent = &mut self.unsent;
         let mut input = Reader::new(request);
-        let tag = input.tag(10)?;
+        let tag = input.tag(9)?;
         let mut message = None;
         match tag {
             0 => {
@@ -74,15 +72,10 @@ impl Peer {
             }
             1 => {
                 let link = Link(input.u32()?);
-                let stream = input.u32()?;
                 let bytes = input.slice()?.to_vec();
-                if unsent.send(endpoint, link, stream, bytes) {
-                    exchanged.writable.push((link, stream));
+                if unsent.send(endpoint, link, bytes) {
+                    exchanged.writable.push(link);
                 }
-            }
-            9 => {
-                let link = Link(input.u32()?);
-                exchanged.streamed.push((link, endpoint.open(link)));
             }
             2 => endpoint.close(now, Link(input.u32()?)),
             3 => {
@@ -131,9 +124,9 @@ impl Peer {
             let mut kept = heard;
             for at in heard..events.len() {
                 let keep = match &events[at] {
-                    Event::Writable { link, stream } => {
+                    Event::Writable { link } => {
                         wrote = true;
-                        self.unsent.writable(&mut self.endpoint, *link, *stream)
+                        self.unsent.writable(&mut self.endpoint, *link)
                     }
                     Event::Opened { link, .. } => {
                         self.unsent.opened(*link);
@@ -143,7 +136,7 @@ impl Peer {
                         self.unsent.ended(*link);
                         true
                     }
-                    Event::Received { .. } | Event::Streamed { .. } => true,
+                    Event::Received { .. } => true,
                 };
                 if keep {
                     events.swap(kept, at);
@@ -167,10 +160,7 @@ impl Peer {
                 .dial
                 .as_ref()
                 .map_or_default(|dial| 4 + dial.url.len() + PROTOCOL.len())
-            + 40 * (events.len()
-                + exchanged.dialed.len()
-                + exchanged.writable.len()
-                + exchanged.streamed.len())
+            + 40 * (events.len() + exchanged.dialed.len() + exchanged.writable.len())
             + 12 * told.downs.len();
         for event in &events {
             if let Event::Received { bytes, .. } = event {
@@ -191,7 +181,6 @@ impl Peer {
             events.len()
                 + exchanged.dialed.len()
                 + exchanged.writable.len()
-                + exchanged.streamed.len()
                 + told.downs.len()
                 + usize::from(newly),
         );
@@ -207,16 +196,9 @@ impl Peer {
         if newly {
             out.byte(5);
         }
-        for (link, stream) in &exchanged.writable {
+        for link in &exchanged.writable {
             out.byte(2);
             out.u32(link.0);
-            out.u32(*stream);
-        }
-        for (link, stream) in &exchanged.streamed {
-            out.byte(7);
-            out.u32(link.0);
-            out.option(stream.as_ref(), &mut |out, stream| out.u32(*stream));
-            out.bool(true);
         }
         for event in &events {
             written(&mut out, event);
@@ -253,26 +235,14 @@ fn written(out: &mut Writer<'static>, event: &Event) {
             out.raw(&peer.0);
             out.bool(*dialed);
         }
-        Event::Received {
-            link,
-            stream,
-            bytes,
-        } => {
+        Event::Received { link, bytes } => {
             out.byte(1);
             out.u32(link.0);
-            out.u32(*stream);
             out.bytes(bytes);
         }
-        Event::Writable { link, stream } => {
+        Event::Writable { link } => {
             out.byte(2);
             out.u32(link.0);
-            out.u32(*stream);
-        }
-        Event::Streamed { link, stream } => {
-            out.byte(7);
-            out.u32(link.0);
-            out.option(Some(stream), &mut |out, stream| out.u32(*stream));
-            out.bool(false);
         }
         Event::Ended { link, ended } => {
             out.byte(3);

@@ -188,28 +188,16 @@ impl Peer {
                     _ => inputs.push(CoreInput::Dialed { key, link: None }),
                 }
             }
-            CoreEffect::Transmit {
-                link,
-                channel,
-                bytes,
-            } => {
+            CoreEffect::Transmit { link, bytes } => {
                 if let Some(station) = &mut self.station {
                     #[cfg(feature = "counters")]
                     {
                         self.peered.sent += 1;
                         self.peered.sent_bytes += bytes.len() as u64;
                     }
-                    station.send(link, channel, bytes);
+                    station.send(link, bytes);
                 }
             }
-            CoreEffect::Channel { link } => match &mut self.station {
-                Some(station) => station.stream(link),
-                None => inputs.push(CoreInput::Channeled {
-                    link,
-                    channel: None,
-                    opened: true,
-                }),
-            },
             CoreEffect::Unlink { link, refusal } => {
                 if let Some(station) = &mut self.station {
                     match refusal.as_deref().and_then(Refusal::decode) {
@@ -311,28 +299,11 @@ fn input(heard: Heard) -> CoreInput<'static> {
             key: key.0.to_vec(),
             dialed,
         },
-        Heard::Received {
+        Heard::Received { link, bytes } => CoreInput::Received {
             link,
-            stream,
-            bytes,
-        } => CoreInput::Received {
-            link,
-            channel: stream,
             bytes: bytes.to_vec(),
         },
-        Heard::Writable { link, stream } => CoreInput::Writable {
-            link,
-            channel: stream,
-        },
-        Heard::Streamed {
-            link,
-            stream,
-            opened,
-        } => CoreInput::Channeled {
-            link,
-            channel: stream,
-            opened,
-        },
+        Heard::Writable { link } => CoreInput::Writable { link },
         Heard::Ended { link, ended } => CoreInput::Unlinked {
             link,
             ended: ended.to_owned(),

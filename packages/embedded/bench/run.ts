@@ -39,6 +39,10 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                               outrun      a device's write of a held field that moved from the
                                           value it was born from, its chunks unlanded (bench-core
                                           scale outrun)
+                              streams     a write in each of 101 rooms two members share,
+                                          over the two devices' own endpoints, and a room
+                                          named by a device not in it (bench-core scale
+                                          streams)
                               unreturned  a Node device's own run of an access-checking query
                                           under a held write, with and without the row it
                                           checks (bench/unreturned.ts)
@@ -58,6 +62,7 @@ const GROUPS = [
   "cleared",
   "files",
   "outrun",
+  "streams",
   "unreturned",
   "enterprise",
 ] as const;
@@ -295,7 +300,7 @@ const unreturnedRace = async (): Promise<Ran> => {
 /** A `bench-core scale` gate over the packs `packs` places in its stores directory, which it is
  * also handed. */
 const coreRace = async (
-  harness: "relaid" | "cleared" | "files" | "outrun",
+  harness: "relaid" | "cleared" | "files" | "outrun" | "streams",
   packs: (stores: string) => Promise<string[]>,
 ): Promise<Ran> => {
   await workspace.cargo("-p", "bench-core", "--profile", "trace");
@@ -342,6 +347,11 @@ const outrunRace = (): Promise<Ran> =>
     return [await linearPack(stores), (await oracleBuild()).socket];
   });
 
+/** The `streams` gate (`bench-core scale streams`): the notes demo's pack and the deployment's
+ * socket it runs against. */
+const streamsRace = (): Promise<Ran> =>
+  coreRace("streams", async (stores) => [await notesPack(stores), (await oracleBuild()).socket]);
+
 /** `scale`'s table of gates and the failures they make, as `PREFIX.gates.txt` holds them. */
 const verdicts = (scale: Scale): string => {
   const failures = scale.failures;
@@ -362,6 +372,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("cleared")) ran.push(await clearedRace());
   if (groups.has("files")) ran.push(await filesRace());
   if (groups.has("outrun")) ran.push(await outrunRace());
+  if (groups.has("streams")) ran.push(await streamsRace());
   if (groups.has("unreturned")) ran.push(await unreturnedRace());
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {

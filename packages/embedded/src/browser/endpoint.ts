@@ -6,7 +6,7 @@ import { reply } from "../storage/call";
 import type { WasmAddon } from "./addon";
 import type { WasmInstance } from "./instance";
 import type { EndpointCounts, NativeEndpoint } from "../storage/peer";
-import type { Dialed, Gated, Observed, Room } from "../../../../docs/spec/sync/peers.yaml";
+import type { Dialed, Gated, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 import type { Relayed } from "../../../../docs/spec/runtime/browser.yaml";
 
@@ -15,11 +15,9 @@ export type Heard =
   /** {@link Relayed} */
   | { kind: "opened"; link: number; key: Uint8Array; dialed: boolean }
   /** {@link Relayed} */
-  | { kind: "received"; link: number; channel: number; bytes: Uint8Array }
+  | { kind: "received"; link: number; bytes: Uint8Array }
   /** {@link Relayed} */
-  | { kind: "writable"; link: number; channel: number }
-  /** {@link Relayed} {@link Room} */
-  | { kind: "channeled"; link: number; channel: number | undefined; opened: boolean }
+  | { kind: "writable"; link: number }
   /** {@link Relayed} {@link Gated} */
   | { kind: "ended"; link: number; ended: string }
   /** {@link Relayed} {@link Dialed} */
@@ -103,18 +101,10 @@ export class Endpoint implements NativeEndpoint {
   }
 
   /** {@link Relayed} */
-  send(link: number, channel: number, bytes: Uint8Array): void {
+  send(link: number, bytes: Uint8Array): void {
     this.orders.byte(1);
     this.orders.u32(link);
-    this.orders.u32(channel);
     this.orders.bytes(bytes);
-    this.exchange();
-  }
-
-  /** {@link Relayed} {@link Room} */
-  channel(link: number): void {
-    this.orders.byte(9);
-    this.orders.u32(link);
     this.exchange();
   }
 
@@ -264,9 +254,9 @@ export class Endpoint implements NativeEndpoint {
           dialed: input.bool(),
         };
       case 1:
-        return { kind: "received", link: input.u32(), channel: input.u32(), bytes: input.bytes() };
+        return { kind: "received", link: input.u32(), bytes: input.bytes() };
       case 2:
-        return { kind: "writable", link: input.u32(), channel: input.u32() };
+        return { kind: "writable", link: input.u32() };
       case 3:
         return { kind: "ended", link: input.u32(), ended: input.str() };
       case 4: {
@@ -277,11 +267,6 @@ export class Endpoint implements NativeEndpoint {
         return { kind: "relayed" };
       case 6:
         return { kind: "down", down: input.str() };
-      case 7: {
-        const link = input.u32();
-        const channel = input.bool() ? input.u32() : undefined;
-        return { kind: "channeled", link, channel, opened: input.bool() };
-      }
       default:
         throw new EmbeddedError("EMBEDDED_INVARIANT", "the endpoint answered an unknown event");
     }

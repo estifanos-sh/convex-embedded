@@ -283,10 +283,7 @@ export class Performer {
         this.peer.dial(effect.key, effect.addresses, effect.relay);
         return true;
       case "transmit":
-        this.peer.transmit(effect.link, effect.channel, effect.bytes);
-        return true;
-      case "channel":
-        this.peer.channel(effect.link);
+        this.peer.transmit(effect.link, effect.bytes);
         return true;
       case "unlink":
         this.peer.unlink(effect.link, effect.refusal);

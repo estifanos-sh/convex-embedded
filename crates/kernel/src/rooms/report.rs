@@ -9,7 +9,7 @@ use remote::link::fingers::Route;
 use remote::link::room::{Author, Room as Order};
 
 use super::held::Room;
-use super::links::{Channel, Link, Side};
+use super::links::{Link, Session};
 use super::{Rooms, Scope};
 
 /// docs/spec/runtime/dispatch.yaml, Reported; docs/spec/principles.yaml, Cost
@@ -99,7 +99,7 @@ impl Rooms {
             .held
             .accounts()
             .flat_map(|(_, room)| room.carriers.values())
-            .map(|carrier| carrier.link)
+            .copied()
             .collect();
         u32::try_from(links.len()).unwrap_or(u32::MAX)
     }
@@ -134,13 +134,13 @@ impl Rooms {
 
 fn lived(at: u32, link: &Link) -> PeersLink {
     let carries = link
-        .channels
+        .sessions
         .values()
-        .any(|channel| matches!(channel, Channel::Carried { .. }));
+        .any(|hold| matches!(hold.session, Session::Joined { .. }));
     PeersLink {
         link: at,
         key: link.key.to_vec(),
-        dialed: matches!(link.side, Side::Dialed(_)),
+        dialed: link.dialed,
         state: if carries { "opened" } else { "linked" }.to_owned(),
     }
 }
@@ -205,7 +205,7 @@ fn audience_part(
         .filter_map(|author| Some(((author.account, room.members.key(*author)?), *author)))
         .collect();
     let through = |handle: u32| {
-        let link = links.get(&room.carriers.get(&handle)?.link)?;
+        let link = links.get(room.carriers.get(&handle)?)?;
         room.users.get(room.holder(&link.key)?)
     };
     let me = room.stream.me();

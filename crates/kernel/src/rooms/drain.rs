@@ -8,6 +8,7 @@ use storage::StorageError;
 
 use super::devices::Refusal;
 use super::held::Room;
+use super::links::Record;
 use super::{Reach, Rooms, Scope};
 use crate::outbox::Outbox;
 use crate::sealer::Sealer;
@@ -35,6 +36,7 @@ pub(super) struct Unanswered {
 impl Room {
     pub(super) fn release(
         &mut self,
+        scope: &Scope,
         store: &storage::Step<'_>,
         outbound: &mut Outbound,
     ) -> Result<Vec<[u8; 32]>, StorageError> {
@@ -49,20 +51,18 @@ impl Room {
             match out {
                 Out::Fence => {}
                 Out::Send { link, message } => {
-                    if let Some(carrier) = self.carriers.get(&link) {
-                        outbound.push(CoreEffect::Transmit {
-                            link: carrier.link,
-                            channel: carrier.stream,
-                            bytes: self.stream.encode(&message),
-                        });
+                    if let Some(&at) = self.carriers.get(&link) {
+                        let said = self.stream.encode(&message);
+                        let head = Record::Said {
+                            scope: scope.clone(),
+                            length: said.len(),
+                        };
+                        outbound.push(head.transmit(at, &said));
                     }
                 }
                 Out::Refuse { link } | Out::Fault { link } | Out::Undecoded { link } => {
-                    if let Some(carrier) = self.carriers.get(&link) {
-                        outbound.push(CoreEffect::Unlink {
-                            link: carrier.link,
-                            refusal,
-                        });
+                    if let Some(&at) = self.carriers.get(&link) {
+                        outbound.push(CoreEffect::Unlink { link: at, refusal });
                     }
                 }
                 Out::Dial { key } => dials.push(key),
@@ -91,7 +91,7 @@ impl Rooms {
             let Some(room) = self.held.lend(&scope) else {
                 continue;
             };
-            let dials = room.release(store, &mut self.outbound)?;
+            let dials = room.release(&scope, store, &mut self.outbound)?;
             self.dials_owed |= !dials.is_empty();
             for key in dials {
                 self.devices.want(key);

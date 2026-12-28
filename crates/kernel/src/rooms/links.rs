@@ -1,42 +1,155 @@
 //! docs/spec/sync/peers.yaml, Room, Dialed, Bounded
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use binding::CoreEffect;
-use value::{Reader, Writer};
+use value::{Fault, Reader, Refusal as Unread, Writer};
 
 use super::devices::Refusal;
-use super::held::Carrier;
+use super::drain::Outbound;
+use super::held::Held;
 use super::{Rooms, Scope};
 use crate::outbox::Outbox;
 
 pub(super) struct Link {
     pub(super) key: [u8; 32],
-    pub(super) side: Side,
-    pub(super) channels: BTreeMap<u32, Channel>,
-    /// docs/spec/sync/peers.yaml, Bounded
-    parked: BTreeMap<u32, Parked>,
+    pub(super) dialed: bool,
+    /// docs/spec/sync/peers.yaml, Room
+    holds: u32,
+    pub(super) sessions: BTreeMap<Scope, Hold>,
+    inbound: Inbound,
 }
 
 /// docs/spec/sync/peers.yaml, Room
-pub(super) enum Side {
-    Dialed(VecDeque<Scope>),
-    Accepted,
+pub(super) struct Hold {
+    number: u32,
+    pub(super) session: Session,
 }
 
 /// docs/spec/sync/peers.yaml, Room
-pub(super) enum Channel {
-    Unnamed(Vec<u8>),
-    Carried { handle: u32, scope: Scope },
-}
-
-struct Parked {
-    name: String,
-    bytes: Vec<u8>,
+#[derive(Clone, Copy)]
+pub(super) enum Session {
+    Asked,
+    Told { far: u32 },
+    Joined { far: u32, handle: u32 },
 }
 
 /// docs/spec/sync/peers.yaml, Bounded
-const PARKED: usize = remote::link::BOUND + 5;
+enum Inbound {
+    Head(Vec<u8>),
+    Body {
+        to: Option<(Scope, u32)>,
+        left: usize,
+    },
+}
+
+/// docs/spec/sync/peers.yaml, Room
+pub(super) enum Record {
+    Hi {
+        scope: Scope,
+        hold: u32,
+        answers: Option<u32>,
+    },
+    Said {
+        scope: Scope,
+        length: usize,
+    },
+}
+
+/// docs/spec/sync/peers.yaml, Bounded
+const HEAD: usize = remote::link::room::NAMED + 14;
+
+impl Record {
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn transmit(&self, link: u32, said: &[u8]) -> CoreEffect {
+        let mut out = Writer::new();
+        match self {
+            Self::Hi {
+                scope,
+                hold,
+                answers,
+            } => {
+                out.u64(0);
+                scope.encode(&mut out);
+                out.u32(*hold);
+                out.option(answers.as_ref(), &mut |out, answers| out.u32(*answers));
+            }
+            Self::Said { scope, length } => {
+                out.u64(1);
+                scope.encode(&mut out);
+                out.count(*length);
+            }
+        }
+        out.raw(said);
+        CoreEffect::Transmit {
+            link,
+            bytes: out.finish(),
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, Unread> {
+        let tag = input.tag(2)?;
+        let scope = Scope::read(input)?;
+        Ok(match tag {
+            0 => Self::Hi {
+                scope,
+                hold: input.u32()?,
+                answers: input.option(&mut Reader::u32)?,
+            },
+            _ => Self::Said {
+                scope,
+                length: usize::try_from(input.u64()?).unwrap_or(usize::MAX),
+            },
+        })
+    }
+}
+
+impl Session {
+    const fn far(self) -> Option<u32> {
+        match self {
+            Self::Asked => None,
+            Self::Told { far } | Self::Joined { far, .. } => Some(far),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    fn end(self, held: &mut Held, scope: &Scope) {
+        if let Self::Joined { handle, .. } = self
+            && let Some(room) = held.lend(scope)
+        {
+            room.carriers.remove(&handle);
+            room.stream.unlinked(handle);
+        }
+    }
+}
+
+impl Link {
+    /// docs/spec/sync/peers.yaml, Room
+    fn hold(&mut self, link: u32, scope: &Scope, outbound: &mut Outbound) {
+        let Entry::Vacant(vacant) = self.sessions.entry(scope.clone()) else {
+            return;
+        };
+        self.holds = self.holds.wrapping_add(1);
+        vacant.insert(Hold {
+            number: self.holds,
+            session: Session::Asked,
+        });
+        let hi = Record::Hi {
+            scope: scope.clone(),
+            hold: self.holds,
+            answers: None,
+        };
+        outbound.push(hi.transmit(link, &[]));
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    fn leave(&mut self, scope: &Scope, held: &mut Held) {
+        if let Some(hold) = self.sessions.remove(scope) {
+            hold.session.end(held, scope);
+        }
+    }
+}
 
 impl Rooms {
     /// docs/spec/sync/peers.yaml, Room
@@ -51,218 +164,149 @@ impl Rooms {
         });
     }
 
-    fn open(&mut self, link: u32, scopes: impl IntoIterator<Item = Scope>) {
-        let Some(Link {
-            side: Side::Dialed(opening),
-            channels,
-            ..
-        }) = self.links.get_mut(&link)
-        else {
-            return;
-        };
-        let carried = channels.values().filter_map(|channel| match channel {
-            Channel::Carried { scope, .. } => Some(scope),
-            Channel::Unnamed(_) => None,
-        });
-        let busy: BTreeSet<&Scope> = opening.iter().chain(carried).collect();
-        let wanted: Vec<Scope> = scopes
-            .into_iter()
-            .filter(|scope| !busy.contains(scope))
-            .collect();
-        for scope in wanted {
-            opening.push_back(scope);
-            self.outbound.push(CoreEffect::Channel { link });
-        }
-    }
-
     /// docs/spec/sync/peers.yaml, Dialed, Room
     pub(crate) fn linked(&mut self, link: u32, key: [u8; 32], dialed: bool) {
-        let Some(scopes) = self.devices.holding(&key).cloned() else {
+        let Some(scopes) = self.devices.holding(&key) else {
             self.unlink(link, Some(Refusal::Identity));
             return;
         };
-        let side = if dialed {
-            Side::Dialed(VecDeque::new())
-        } else {
-            Side::Accepted
+        let mut at = Link {
+            key,
+            dialed,
+            holds: 0,
+            sessions: BTreeMap::new(),
+            inbound: Inbound::Head(Vec::new()),
         };
-        self.links.insert(
-            link,
-            Link {
-                key,
-                side,
-                channels: BTreeMap::new(),
-                parked: BTreeMap::new(),
-            },
-        );
+        for scope in scopes {
+            at.hold(link, scope, &mut self.outbound);
+        }
+        self.links.insert(link, at);
         self.devices.linked(&key);
-        self.open(link, scopes);
-    }
-
-    /// docs/spec/sync/peers.yaml, Room
-    pub(crate) fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) {
-        let Some(at) = self.links.get_mut(&link) else {
-            return;
-        };
-        if !opened {
-            if let Some(stream) = stream {
-                at.parked.remove(&stream);
-                at.channels.insert(stream, Channel::Unnamed(Vec::new()));
-            }
-            return;
-        }
-        let Side::Dialed(opening) = &mut at.side else {
-            return;
-        };
-        let (Some(scope), Some(stream)) = (opening.pop_front(), stream) else {
-            return;
-        };
-        let Some(room) = self.held.get(&scope) else {
-            return;
-        };
-        let mut named = Writer::new();
-        named.str(room.stream.name());
-        self.outbound.push(CoreEffect::Transmit {
-            link,
-            channel: stream,
-            bytes: named.finish(),
-        });
-        self.carry(link, stream, scope);
-    }
-
-    fn carry(&mut self, link: u32, stream: u32, scope: Scope) {
-        let (Some(room), Some(at)) = (self.held.lend(&scope), self.links.get_mut(&link)) else {
-            return;
-        };
-        let handle = self.next;
-        self.next = self.next.wrapping_add(1);
-        if matches!(scope, Scope::Account(_)) {
-            self.refusal = None;
-        }
-        room.stream.join(handle, &at.key);
-        room.carriers.insert(handle, Carrier { link, stream });
-        at.channels
-            .insert(stream, Channel::Carried { handle, scope });
-    }
-
-    /// docs/spec/sync/peers.yaml, Bounded
-    fn charge(&mut self, link: u32) {
-        let Some(at) = self.links.get_mut(&link) else {
-            return;
-        };
-        let held: usize = at
-            .parked
-            .values()
-            .map(|parked| 1 + parked.name.len() + parked.bytes.len())
-            .sum();
-        if held > PARKED {
-            at.parked.clear();
-            self.unlink(link, Some(Refusal::Limit));
-        }
     }
 
     /// docs/spec/sync/peers.yaml, Room, Bounded
-    pub(crate) fn received(&mut self, link: u32, stream: u32, bytes: &[u8]) {
-        let Some(at) = self.links.get_mut(&link) else {
-            return;
-        };
-        if let Some(parked) = at.parked.get_mut(&stream) {
-            parked.bytes.extend_from_slice(bytes);
-            self.charge(link);
-            return;
-        }
-        let naming = match at.channels.get_mut(&stream) {
-            None => return,
-            Some(Channel::Carried { handle, scope }) => {
-                if let Some(room) = self.held.lend(scope) {
-                    room.stream.append(*handle, bytes);
-                }
+    pub(crate) fn received(&mut self, link: u32, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let Some(at) = self.links.get_mut(&link) else {
                 return;
+            };
+            match &mut at.inbound {
+                Inbound::Body { to, left } => {
+                    let (body, rest) = bytes.split_at(bytes.len().min(*left));
+                    if let Some((scope, handle)) = to
+                        && let Some(room) = self.held.lend(scope)
+                    {
+                        room.stream.append(*handle, body);
+                    }
+                    *left -= body.len();
+                    if *left == 0 {
+                        at.inbound = Inbound::Head(Vec::new());
+                    }
+                    bytes = rest;
+                }
+                Inbound::Head(arrived) => {
+                    let had = arrived.len();
+                    arrived.extend_from_slice(&bytes[..bytes.len().min(HEAD - had)]);
+                    let mut reader = Reader::new(arrived);
+                    match Record::read(&mut reader) {
+                        Ok(record) => {
+                            bytes = &bytes[reader.at() - had..];
+                            arrived.clear();
+                            self.take(link, record);
+                        }
+                        Err(refusal)
+                            if refusal.fault == Fault::Truncated && arrived.len() < HEAD =>
+                        {
+                            return;
+                        }
+                        Err(_) => {
+                            self.unlink(link, Some(Refusal::Limit));
+                            return;
+                        }
+                    }
+                }
             }
-            Some(Channel::Unnamed(naming)) => naming,
-        };
-        naming.extend_from_slice(bytes);
-        let mut reader = Reader::new(naming);
-        let length = match reader.u64() {
-            Ok(length) => usize::try_from(length).unwrap_or(usize::MAX),
-            Err(refusal) if refusal.fault == value::Fault::Truncated => return,
-            Err(_) => usize::MAX,
-        };
-        // docs/spec/sync/peers.yaml, Bounded
-        if length > remote::link::room::NAMED {
-            at.channels.remove(&stream);
-            self.unlink(link, Some(Refusal::Limit));
-            return;
-        }
-        let start = reader.at();
-        let Some(name) = naming.get(start..start + length) else {
-            return;
-        };
-        let name = String::from_utf8_lossy(name).into_owned();
-        let rest = naming.get(start + length..).unwrap_or_default().to_vec();
-        let Some(scope) = self.held.named(&name).map(|(scope, _)| scope.clone()) else {
-            at.channels.remove(&stream);
-            at.parked.insert(stream, Parked { name, bytes: rest });
-            self.charge(link);
-            return;
-        };
-        self.carry(link, stream, scope);
-        if !rest.is_empty() {
-            self.received(link, stream, &rest);
         }
     }
 
-    pub(super) fn unpark(&mut self, seated: &BTreeSet<Scope>) {
-        let dialed: Vec<(u32, Vec<Scope>)> = self
-            .links
-            .iter()
-            .filter(|(_, link)| matches!(link.side, Side::Dialed(_)))
-            .filter_map(|(at, link)| {
-                let holding = self.devices.holding(&link.key)?;
-                Some((*at, seated.intersection(holding).cloned().collect()))
-            })
-            .collect();
-        for (link, scopes) in dialed {
-            self.open(link, scopes);
-        }
-        let mut ready = Vec::new();
-        for (at, link) in &self.links {
-            for (stream, parked) in &link.parked {
-                if let Some((scope, room)) = self.held.named(&parked.name)
-                    && room.holder(&link.key).is_some()
+    /// docs/spec/sync/peers.yaml, Room
+    fn take(&mut self, link: u32, record: Record) {
+        let Some(at) = self.links.get_mut(&link) else {
+            return;
+        };
+        match record {
+            Record::Said { scope, length } => {
+                let to = match at.sessions.get(&scope).map(|hold| hold.session) {
+                    Some(Session::Joined { handle, .. }) => Some((scope, handle)),
+                    Some(Session::Asked | Session::Told { .. }) | None => None,
+                };
+                at.inbound = Inbound::Body { to, left: length };
+            }
+            Record::Hi {
+                scope,
+                hold: far,
+                answers,
+            } => {
+                let Some(hold) = at.sessions.get_mut(&scope) else {
+                    return;
+                };
+                if hold.session.far() != Some(far) {
+                    hold.session.end(&mut self.held, &scope);
+                    hold.session = Session::Told { far };
+                    let hi = Record::Hi {
+                        scope: scope.clone(),
+                        hold: hold.number,
+                        answers: Some(far),
+                    };
+                    self.outbound.push(hi.transmit(link, &[]));
+                }
+                if answers == Some(hold.number)
+                    && matches!(hold.session, Session::Told { .. })
+                    && let Some(room) = self.held.lend(&scope)
                 {
-                    ready.push((*at, *stream, scope.clone()));
+                    let handle = self.next;
+                    self.next = self.next.wrapping_add(1);
+                    if matches!(scope, Scope::Account(_)) {
+                        self.refusal = None;
+                    }
+                    room.stream.join(handle, &at.key);
+                    room.carriers.insert(handle, link);
+                    hold.session = Session::Joined { far, handle };
                 }
             }
         }
-        for (link, stream, scope) in ready {
-            let parked = self
-                .links
-                .get_mut(&link)
-                .and_then(|at| at.parked.remove(&stream));
-            if let Some(parked) = parked {
-                self.carry(link, stream, scope);
-                if !parked.bytes.is_empty() {
-                    self.received(link, stream, &parked.bytes);
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn seated(&mut self, seated: &BTreeSet<Scope>) {
+        for (&link, at) in &mut self.links {
+            let holding = self.devices.holding(&at.key);
+            for scope in seated {
+                if holding.is_some_and(|holding| holding.contains(scope)) {
+                    at.hold(link, scope, &mut self.outbound);
+                } else {
+                    at.leave(scope, &mut self.held);
                 }
             }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn part(&mut self, scope: &Scope) {
+        for at in self.links.values_mut() {
+            at.leave(scope, &mut self.held);
         }
     }
 
     pub(super) fn cut(&mut self) {
         for (at, link) in &mut self.links {
-            let awaits = matches!(&link.side, Side::Dialed(opening) if !opening.is_empty());
-            if awaits || !link.channels.is_empty() || !link.parked.is_empty() {
+            if !link.sessions.is_empty() {
                 self.outbound.push(CoreEffect::Unlink {
                     link: *at,
                     refusal: None,
                 });
             }
-            link.channels.clear();
-            link.parked.clear();
-            if let Side::Dialed(opening) = &mut link.side {
-                opening.clear();
-            }
+            link.sessions.clear();
         }
     }
 
@@ -276,13 +320,8 @@ impl Rooms {
             self.devices.refuse(at.key, Refusal::Identity);
         }
         self.redial = true;
-        for channel in at.channels.into_values() {
-            if let Channel::Carried { handle, scope } = channel
-                && let Some(room) = self.held.lend(&scope)
-            {
-                room.carriers.remove(&handle);
-                room.stream.unlinked(handle);
-            }
+        for (scope, hold) in at.sessions {
+            hold.session.end(&mut self.held, &scope);
         }
     }
 

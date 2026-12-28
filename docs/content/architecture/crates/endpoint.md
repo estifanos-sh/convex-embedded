@@ -7,9 +7,9 @@ description: The iroh-compatible peer endpoint, sans-I/O, which the native loop 
 networks: n0's relays or a self-hosted `iroh-relay`. `Endpoint` is a step function over
 `noq-proto`, sans-I/O QUIC with multipath, n0's NAT traversal and address discovery, under iroh's
 TLS (raw Ed25519 public keys, `tls.rs`) with the post-quantum hybrid X25519MLKEM768 as its one key
-exchange (`GROUPS`), a peer's and a relay's alike; a link is one connection and its bidirectional streams,
-each a reliable ordered stream of bytes: the principal stream, 0, and one for each room both ends
-hold, which `open` starts and `Streamed` reports. It owns no socket, thread or timer: its host hands it datagrams,
+exchange (`GROUPS`), a peer's and a relay's alike; a link is one connection and one reliable ordered
+stream of bytes each way, which each end opens as the link does, the far end allowed no other. It
+owns no socket, thread or timer: its host hands it datagrams,
 relay bytes and the time, and performs what it owes. Peers are dialed by an explicit address (key,
 direct addresses, the relay), never through pkarr or DNS.
 

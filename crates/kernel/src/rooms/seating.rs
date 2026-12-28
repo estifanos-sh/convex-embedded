@@ -81,6 +81,7 @@ impl Rooms {
                     .any(|(key, _)| room.members.author(key).is_none());
                 self.unshown
                     .join(room.stream.seat(seat.me, &seat.members, covers)?);
+                room.release(&seat.scope, step, &mut self.outbound)?;
                 self.moved |= self.devices.seat(&seat.scope, &room.members, &seat.members);
                 room.members = std::mem::take(&mut seat.members);
             }
@@ -96,7 +97,7 @@ impl Rooms {
         }
         self.ask(&asked);
         self.house(step, &asked, principal)?;
-        self.unpark(&asked);
+        self.seated(&asked);
         if opened && covers.is_none() {
             let moved = self.down(step)?;
             self.unshown.join(moved);
@@ -111,11 +112,12 @@ impl Rooms {
         stood: (&[u8; 32], &[u8; 32]),
         covers: Option<&dyn storage::room::Covers>,
     ) -> Result<(), StorageError> {
-        let (stream, shown) = self.opened(store, seat, stood, covers)?;
+        let (stream, shown) = Self::opened(store, seat, stood, covers)?;
         self.unshown.join(shown);
         if let Some(old) = self.held.lend(&seat.scope) {
-            old.release(step, &mut self.outbound)?;
+            old.release(&seat.scope, step, &mut self.outbound)?;
         }
+        self.part(&seat.scope);
         self.untold.insert(seat.root);
         let old = self.held.get(&seat.scope);
         if let Some(old) = old
@@ -144,7 +146,6 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Room
     fn opened(
-        &self,
         store: &Arc<EmbeddedStore>,
         seat: &mut Seated,
         (key, secret): (&[u8; 32], &[u8; 32]),
@@ -164,12 +165,6 @@ impl Rooms {
         );
         let mut moved = logged(&mut stream, &seat.before, &seat.log, covers)?;
         moved.join(stream.restore(covers)?.1);
-        let carriers = self.held.get(&seat.scope).map(|room| &room.carriers);
-        for (handle, carrier) in carriers.into_iter().flatten() {
-            if let Some(link) = self.links.get(&carrier.link) {
-                stream.join(*handle, &link.key);
-            }
-        }
         stream.dial();
         Ok((stream, moved))
     }
@@ -189,11 +184,7 @@ impl Rooms {
             self.unhanded.insert(room.root);
         }
         self.moved |= self.devices.seat(scope, &room.members, &Members::default());
-        for carrier in room.carriers.into_values() {
-            if let Some(link) = self.links.get_mut(&carrier.link) {
-                link.channels.remove(&carrier.stream);
-            }
-        }
+        self.part(scope);
         Ok(())
     }
 
@@ -202,7 +193,7 @@ impl Rooms {
         let Some(room) = self.held.lend(scope) else {
             return Ok(Moved::default());
         };
-        room.release(store, &mut self.outbound)?;
+        room.release(scope, store, &mut self.outbound)?;
         if self.signer.is_none() {
             return Ok(Moved::default());
         }

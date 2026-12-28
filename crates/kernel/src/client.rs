@@ -734,7 +734,6 @@ impl Client {
             | CoreInput::Linked { .. }
             | CoreInput::Received { .. }
             | CoreInput::Writable { .. }
-            | CoreInput::Channeled { .. }
             | CoreInput::Unlinked { .. }
             | CoreInput::Slotted { .. }
             | CoreInput::Filled { .. }

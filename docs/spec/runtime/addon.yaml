@@ -66,9 +66,8 @@ Relayed:
     over the worker's WebSocket. An exchange reads the worker's orders in order, each whatever the
     socket's state, so the next starts where it ends, then drives the endpoint and writes what the
     worker performs: whether to let go of the relay's socket and where and under which subprotocol to
-    open the next, the streams that took every byte an order handed them (reported writable before
-    any event of the exchange, never after the link's end), the room streams it opened, and the
-    endpoint's events; its counts are read by a host that observes its peers (sync/peers.yaml,
+    open the next, the links whose streams took every byte an order handed them (reported writable
+    before any event of the exchange, never after the link's end), and the endpoint's events; its counts are read by a host that observes its peers (sync/peers.yaml,
     Observed). Every instant is an offset of the worker's monotonic clock at a base, and the event
     list is kept across exchanges, so an answer allocates none. Its close closes every link it holds
     and answers as an exchange does, its last: the worker hands the relay's socket the close each

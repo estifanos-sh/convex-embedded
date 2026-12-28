@@ -382,10 +382,8 @@ Links:
   rule: >-
     The endpoint's links (sync/peers.yaml, Scope): `dialed`, the dial of `key` the `dial` effect asked made
     `link`, none when it cannot be dialed; `linked`, the link's handshake completed with `key`
-    proven; `received`, bytes of its stream `channel`, in order; `writable`, that stream takes bytes
-    again; `channeled`, a room's stream `channel` on the link, `opened` when the `channel` effect
-    asked it and none when the far end opened it (sync/peers.yaml, Room), none at all when the link
-    took no more; `unlinked`, it ended, `ended` the endpoint's name for why (a refusal's its reason,
+    proven; `received`, bytes of the far end's stream, in order; `writable`, this end's takes bytes
+    again (sync/peers.yaml, Room); `unlinked`, it ended, `ended` the endpoint's name for why (a refusal's its reason,
     sync/peers.yaml, Gated).
   from: [sync/peers.Scope, sync/peers.Room, sync/peers.Gated]
 
@@ -522,8 +520,7 @@ Listen:
     schema `schema` (Gated), and `unlisten` closes it, each answered with the `endpoint` input,
     a `listen` that opened nothing answered closed with its failure;
     `dial` dials `key` at `addresses` (`found`'s encoding) and through this endpoint's relay when
-    `relay`, answered `dialed`; `transmit` writes `bytes` to the link's stream `channel`, 0 the
-    principal one; `channel` opens a room's stream on the link, answered `channeled`; `unlink`
+    `relay`, answered `dialed`; `transmit` writes `bytes` to the link's stream; `unlink`
     closes the link, with the `EMBEDDED_PEER_REFUSED` reason `refusal` as its close code when it
     names one; `shared`, where the session stands for its handles, each time it moves. `advertise`:
     Told by the native host loop, never the core, where the endpoint it opened holds no DNS-SD of

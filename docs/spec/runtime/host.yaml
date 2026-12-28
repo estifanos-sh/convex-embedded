@@ -247,7 +247,7 @@ Attached:
 Peered:
   rule: >-
     The loop performs the device's endpoint effects itself (`listen`, `unlisten`, `dial`,
-    `transmit`, `channel`, `unlink`, `browse`) on the station its poll serves, `listen` opening it
+    `transmit`, `unlink`, `browse`) on the station its poll serves, `listen` opening it
     under the device key the store's slot holds, and hands the core back what the station reports
     as inputs (runtime/calls.yaml, Endpoint, Links, Book); no platform sees them. A `listen` with
     no key held, or whose socket does not open, is handed back closed with that failure. Where the station
@@ -271,8 +271,8 @@ Station:
     browser module also runs, over the poll's sockets (Sockets) and, where this crate has the
     platform's, the local network's DNS-SD, on the thread whose poll that is, the native loop's,
     Node's and Bun's included (runtime/addon.yaml, Hosted). It reports in
-    order: browses and resolves, dials begun, links opened, bytes received, streams writable, room
-    streams opened and links ended, and the relay's handshake. A turn after the poll reads and
+    order: browses and resolves, dials begun, links opened, bytes received, links writable and
+    links ended, and the relay's handshake. A turn after the poll reads and
     writes every ready socket and drives the endpoint and DNS-SD until no event wrote anything, so
     bytes a stream took on its writable report leave in that turn and no timer carries them; the
     poll's timeout is the core's or the station's due instant, whichever is first. Where DNS-SD does

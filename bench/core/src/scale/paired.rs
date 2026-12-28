@@ -22,6 +22,7 @@ use super::driver::base64;
 use super::heavy::Socket;
 
 pub(super) mod oracle;
+pub(super) mod streams;
 
 const MEMBERS: u32 = 15;
 pub(super) const SPACE: u32 = 11;
@@ -444,6 +445,17 @@ impl Peer {
     }
 }
 
+/// The room message `bytes` carries past its record's head, none where the record is a `hi`
+/// (docs/spec/sync/peers.yaml, Room).
+fn said(bytes: &[u8]) -> Option<&[u8]> {
+    let mut record = value::Reader::new(bytes);
+    if record.u64().ok()? != 1 {
+        return None;
+    }
+    remote::link::room::Scope::read(&mut record).ok()?;
+    record.slice().ok()
+}
+
 /// The author and turn heading `bytes` when it is a room frame (docs/spec/sync/peers.yaml,
 /// Forked): the frame's signed header leads with them.
 fn framed(bytes: &[u8]) -> Option<[u8; 12]> {
@@ -601,6 +613,8 @@ struct World {
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the key records messages room streams carried,
     /// and their bytes.
     keyed: (u64, u64),
+    /// The devices' own endpoints, which carry their links in place of the world's.
+    wire: Option<streams::Wire>,
 }
 
 impl World {
@@ -636,6 +650,7 @@ impl World {
             texts: BTreeMap::new(),
             streamed: None,
             late: None,
+            wire: None,
         }
     }
 
@@ -687,7 +702,6 @@ impl World {
                             CoreEffect::Listen { .. }
                                 | CoreEffect::Unlisten
                                 | CoreEffect::Dial { .. }
-                                | CoreEffect::Channel { .. }
                                 | CoreEffect::Transmit { .. }
                                 | CoreEffect::Unlink { .. }
                                 | CoreEffect::Share { .. }
@@ -695,6 +709,14 @@ impl World {
                     })
                 });
             self.emptied(at)?;
+        }
+        for (at, input) in self.wire.iter_mut().flat_map(streams::Wire::turn) {
+            busy = true;
+            self.peers
+                .get_mut(at)
+                .ok_or("no such device")?
+                .inbox
+                .push(input);
         }
         Ok(busy || self.reconnect(resting)?)
     }
@@ -1108,6 +1130,13 @@ impl World {
             .as_mut()
             .map_or_else(Vec::new, std::mem::take)
         {
+            let effect = match &mut self.wire {
+                Some(wire) => match wire.perform(at, peer, effect, &mut inputs)? {
+                    Some(effect) => effect,
+                    None => continue,
+                },
+                None => effect,
+            };
             match effect {
                 // An open endpoint takes no second listen (crates/host/src/peer.rs, `perform`;
                 // packages/embedded/src/storage/peer.ts, `listen`).
@@ -1199,50 +1228,26 @@ impl World {
                         _ => inputs.push(CoreInput::Dialed { key, link: None }),
                     }
                 }
-                CoreEffect::Channel { link } => {
-                    let stream = self.next;
-                    self.next += 1;
-                    inputs.push(CoreInput::Channeled {
-                        link,
-                        channel: Some(stream),
-                        opened: true,
-                    });
-                    if let Some((other, theirs)) = self.links.get(&(at, link)).copied() {
-                        far.push((
-                            other,
-                            CoreInput::Channeled {
-                                link: theirs,
-                                channel: Some(stream),
-                                opened: false,
-                            },
-                        ));
-                    }
-                }
-                CoreEffect::Transmit {
-                    link,
-                    channel,
-                    bytes,
-                } => {
-                    let framed = framed(&bytes);
+                CoreEffect::Transmit { link, bytes } => {
+                    let message = said(&bytes).unwrap_or_default();
+                    let framed = framed(message);
                     let own = framed.is_some_and(|key| !peer.taken.contains(&key));
                     if peer.marked == Marked::Relaunched && own {
                         peer.uncounted += 1;
                     }
                     self.transmitted += bytes.len() as u64;
-                    let mut message = value::Reader::new(&bytes);
-                    if message.count().is_ok()
-                        && message.u64().ok() == Some(remote::link::room::KEYS)
-                    {
+                    let mut kind = value::Reader::new(message);
+                    if kind.count().is_ok() && kind.u64().ok() == Some(remote::link::room::KEYS) {
                         self.keyed.0 += 1;
                         self.keyed.1 += bytes.len() as u64;
                     }
-                    inputs.push(CoreInput::Writable { link, channel });
+                    inputs.push(CoreInput::Writable { link });
                     if let Some((other, theirs)) = self.links.get(&(at, link)).copied() {
                         *self.sent.entry((at, other)).or_default() += bytes.len() as u64;
                         if framed.is_some() {
                             *self.frames.entry((at, other)).or_default() += 1;
                         }
-                        let (wraps, marks) = wrapped(&bytes);
+                        let (wraps, marks) = wrapped(message);
                         let carried = self.wrapped.entry((at, other)).or_default();
                         *carried = (carried.0 + wraps, carried.1 + marks);
                         for (text, carried) in &mut self.texts {
@@ -1256,7 +1261,6 @@ impl World {
                             other,
                             CoreInput::Received {
                                 link: theirs,
-                                channel,
                                 bytes,
                             },
                         ));
@@ -1292,7 +1296,7 @@ impl World {
         for (other, input) in far {
             if let Some(peer) = self.peers.get_mut(other) {
                 if let CoreInput::Received { bytes, .. } = &input
-                    && let Some(key) = framed(bytes)
+                    && let Some(key) = said(bytes).and_then(framed)
                 {
                     peer.taken.insert(key);
                 }
@@ -1518,8 +1522,10 @@ fn space(
     program: &str,
     dir: &Path,
     entropy: u64,
+    wire: Option<streams::Wire>,
 ) -> Result<(World, Value, [Value; 2]), String> {
     let mut world = World::on(Socket::serving(program, "notes", entropy)?);
+    world.wire = wire;
     for (user, session) in [("alice", 1), ("bob", 2)] {
         let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?.late());
         peer.token = token(user);

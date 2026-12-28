@@ -66,7 +66,8 @@ async fn put(send: &mut iroh::endpoint::SendStream, frame: &[u8], wire: &mut Vec
     send.write_all(wire).await.expect("write");
 }
 
-/// Echoes every frame of every stream `endpoint` accepts, each a two-byte length and its bytes.
+/// Echoes every frame of the stream each connection `endpoint` accepts sends, each a two-byte
+/// length and its bytes, on a stream of its own.
 fn echo(endpoint: &Endpoint) {
     let accepting = endpoint.clone();
     tokio::spawn(async move {
@@ -75,22 +76,23 @@ fn echo(endpoint: &Endpoint) {
                 let Ok(connection) = incoming.await else {
                     return;
                 };
-                while let Ok((mut send, mut recv)) = connection.accept_bi().await {
-                    tokio::spawn(async move {
-                        let mut wire = Vec::new();
-                        let mut frame = vec![0u8; 65_535];
-                        loop {
-                            let mut len = [0u8; 2];
-                            if recv.read_exact(&mut len).await.is_err() {
-                                return;
-                            }
-                            let len = usize::from(u16::from_be_bytes(len));
-                            if recv.read_exact(&mut frame[..len]).await.is_err() {
-                                return;
-                            }
-                            put(&mut send, &frame[..len], &mut wire).await;
-                        }
-                    });
+                let (Ok(mut recv), Ok(mut send)) =
+                    (connection.accept_uni().await, connection.open_uni().await)
+                else {
+                    return;
+                };
+                let mut wire = Vec::new();
+                let mut frame = vec![0u8; 65_535];
+                loop {
+                    let mut len = [0u8; 2];
+                    if recv.read_exact(&mut len).await.is_err() {
+                        return;
+                    }
+                    let len = usize::from(u16::from_be_bytes(len));
+                    if recv.read_exact(&mut frame[..len]).await.is_err() {
+                        return;
+                    }
+                    put(&mut send, &frame[..len], &mut wire).await;
                 }
             });
         }
