@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use binding::Failure;
 use runtime::Kind;
 use rustc_hash::{FxHashMap, FxHashSet};
 use storage::push;
@@ -86,7 +87,14 @@ impl State {
         }
     }
 
-    /// docs/spec/runtime/limits/transactions.yaml, Carried
+    /// docs/spec/runtime/limits/transactions.yaml, Predicted
+    pub(crate) fn foretold(&mut self, failure: &Failure) {
+        if self.meter.foretold(&failure.message) {
+            self.exceed(&failure.message);
+        }
+    }
+
+    /// docs/spec/runtime/limits/transactions.yaml, Predicted, Carried
     pub(crate) fn exceed(&mut self, message: &str) {
         self.end(Err(Done::Failed(super::finish::exceeded(message))));
     }

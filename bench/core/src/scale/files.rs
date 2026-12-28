@@ -659,116 +659,189 @@ fn caught(driven: &mut Driven, provider: u32) -> Result<[(&'static str, Found); 
     ])
 }
 
-/// What `cards:nearly` said on a device of its own, and whether the row its first of `hows` inserts,
-/// or card 1 where it deletes, stands after.
-fn nearly(
-    pack: &str,
-    dir: &Path,
-    hows: &[&str],
-    left: Option<f64>,
-    rethrow: bool,
-) -> Result<(Result<Value, String>, bool), String> {
+/// What `cards:nearly` said on a device of its own, whether it shows the card it marks with or a
+/// `pad` row it inserted, whether card 1 stands, and how many of its calls are queued.
+type Nearly = (Result<Value, String>, bool, bool, usize);
+
+fn nearly(pack: &str, dir: &Path, hows: &[&str], left: Option<f64>) -> Result<Nearly, String> {
     let (mut driven, provider) = opened(pack, dir)?;
+    // What `spend` reads: a row near a document's bytes, and a small one.
+    if hows.contains(&"spend") {
+        for (n, bytes) in [(8, 1_000_000), (9, 2_000)] {
+            carded(&mut driven, n)?;
+            let tag = ("tag", Value::String("x".repeat(bytes)));
+            call(
+                &mut driven,
+                TAG_CARD,
+                [("n", Value::Float64(f64::from(n))), tag],
+            )?;
+        }
+    }
     let words = hows.iter().map(|&how| Value::String(how.into()));
     let mut args = vec![
         ("id", carded(&mut driven, 1)?),
         ("hows", Value::Array(words.collect())),
-        ("rethrow", Value::Boolean(rethrow)),
     ];
     args.extend(left.map(|left| ("left", Value::Float64(left))));
     let said = call(&mut driven, NEARLY, args);
-    let at = (provider, 1);
-    let there = match hows {
-        ["insert", ..] => {
-            let run = [("run", Value::String("refused".into()))];
-            watched(&mut driven, at, PADS, run)?
-                .as_array()
-                .is_some_and(|rows| !rows.is_empty())
-        }
-        ["bare"] => card(&mut driven, at, 7)?.is_some(),
-        _ => card(&mut driven, at, 1)?.is_some(),
-    };
-    Ok((said, there))
+    let stands = card(&mut driven, (provider, 1), 1)?.is_some();
+    let marked = card(&mut driven, (provider, 2), 500)?.is_some();
+    let run = [("run", Value::String("refused".into()))];
+    let padded = watched(&mut driven, (provider, 3), PADS, run)?
+        .as_array()
+        .is_some_and(|rows| !rows.is_empty());
+    Ok((said, marked || padded, stands, queued(&driven, NEARLY)?))
 }
 
-/// Writes a transaction's write limit refuses, by the store or by the forecast of the push.
-fn forecast(pack: &str, dir: &Path) -> Result<[(&'static str, Found); 3], String> {
-    let run = |name: &str, hows: &[&str], left: Option<f64>, rethrow: bool| {
-        nearly(pack, &dir.join(name), hows, left, rethrow)
-    };
-    let said = |said: &Result<Value, String>, words: &[&str]| {
-        said.as_ref().is_ok_and(|said| {
-            said.as_array().is_some_and(|said| {
-                said.len() == words.len()
-                    && said
-                        .iter()
-                        .zip(words)
-                        .all(|(said, word)| said.as_str().is_some_and(|said| said.contains(word)))
-            })
-        })
-    };
-    let thrown = |said: &Result<Value, String>| {
-        said.as_ref()
-            .is_err_and(|message| message.contains("Too many bytes written"))
-    };
-    let shown = |of: &(Result<Value, String>, bool)| -> String {
-        let answer: String = format!("{:?}", of.0).chars().take(200).collect();
-        format!("{answer} there {}", of.1)
-    };
-    let refusal = "Too many bytes written";
-    let room = run("insert-room", &["insert"], None, false)?;
-    let rethrown = run("insert-rethrown", &["insert"], Some(500.0), true)?;
-    let bare = run("insert-bare", &["bare"], Some(1000.0), false)?;
-    let inserted = run("insert", &["insert"], Some(500.0), false)?;
-    let insertion = (
-        "meter: an insert its push's forecast refuses, caught, writes nothing",
+fn described(of: &Nearly) -> String {
+    let answer: String = format!("{:?}", of.0).chars().take(200).collect();
+    format!("{answer} shows {} stands {} queued {}", of.1, of.2, of.3)
+}
+
+/// Every word said, the mutation committed and queued.
+fn committed((said, shows, _, queued): &Nearly, words: &[&str]) -> bool {
+    let said = said.as_ref().ok().and_then(Value::as_array);
+    said.is_some_and(|said| {
+        said.len() == words.len()
+            && said
+                .iter()
+                .zip(words)
+                .all(|(said, word)| said.as_str().is_some_and(|said| said.contains(word)))
+    }) && *shows
+        && *queued == 1
+}
+
+/// The mutation failed with `words`, showing nothing and queuing nothing.
+fn failed((said, shows, _, queued): &Nearly, words: &str) -> bool {
+    said.as_ref().is_err_and(|message| {
+        message.starts_with("EMBEDDED_INADMISSIBLE") && message.contains(words)
+    }) && !shows
+        && *queued == 0
+}
+
+/// What only the forecast of a push refuses: `room` commits, and each of `caught`, its refusal
+/// caught, fails its mutation.
+fn whole(
+    pack: &str,
+    dir: &Path,
+    (room, caught): (&[&str], &[&[&str]]),
+    left: Option<f64>,
+    words: &str,
+) -> Result<Found, String> {
+    let spare = nearly(pack, &dir.join("room"), room, None)?;
+    let mut pass = committed(&spare, &vec!["wrote"; room.len()]);
+    let mut found = format!("with room {}", described(&spare));
+    for (at, hows) in caught.iter().enumerate() {
+        let of = nearly(pack, &dir.join(format!("caught-{at}")), hows, left)?;
+        pass &= failed(&of, words);
+        found = format!("{found}, caught {}", described(&of));
+    }
+    Ok((pass, found))
+}
+
+/// Costs a transaction's limits refuse: what only the forecast of its push refuses, and what
+/// Convex or a handed limit refuses.
+fn forecast(pack: &str, dir: &Path) -> Result<[(&'static str, Found); 9], String> {
+    let written = "Too many bytes written";
+    let whole = |name: &str, hows, left, words| whole(pack, &dir.join(name), hows, left, words);
+    let own = nearly(pack, &dir.join("own"), &["handed", "bare"], Some(1000.0))?;
+    let after = nearly(pack, &dir.join("after"), &["bare", "delete"], Some(1000.0))?;
+    Ok([
         (
-            said(&room.0, &["wrote"])
-                && room.1
-                && thrown(&rethrown.0)
-                && !rethrown.1
-                && said(&bare.0, &[refusal])
-                && !bare.1
-                && said(&inserted.0, &[refusal])
-                && !inserted.1,
-            format!(
-                "with room {}, rethrown {}, the store's {}, caught {}",
-                shown(&room),
-                shown(&rethrown),
-                shown(&bare),
-                shown(&inserted)
+            "meter: an insert its push's forecast refuses, caught, fails the mutation whole",
+            whole(
+                "insert",
+                (&["insert"], &[&["insert"], &["nested insert"]]),
+                Some(500.0),
+                written,
+            )?,
+        ),
+        (
+            "meter: a delete its push's forecast refuses, caught, fails the mutation whole",
+            whole(
+                "delete",
+                (&["delete"], &[&["delete"], &["nested delete"]]),
+                Some(100.0),
+                written,
+            )?,
+        ),
+        (
+            "meter: a plain patch after a held write its push's forecast refuses, caught, fails \
+             the mutation whole",
+            whole(
+                "patch",
+                (
+                    &["note", "retag"],
+                    &[&["note", "retag"], &["note", "nested retag"]],
+                ),
+                Some(3000.0),
+                written,
+            )?,
+        ),
+        (
+            "meter: a schedule its push's forecast refuses, caught, fails the mutation whole",
+            whole(
+                "schedule",
+                (
+                    &["fill schedules"],
+                    &[
+                        &["fill schedules", "schedule"],
+                        &["fill schedules", "nested schedule"],
+                    ],
+                ),
+                None,
+                "Too many functions scheduled",
+            )?,
+        ),
+        (
+            "meter: a stored file its push's forecast refuses, caught, fails the mutation whole",
+            whole(
+                "store",
+                (
+                    &["store"],
+                    &[&["spend", "store"], &["spend", "nested store"]],
+                ),
+                None,
+                "Too many bytes read",
+            )?,
+        ),
+        // The nested call's write fits, and the seat of it as the call returns does not.
+        (
+            "meter: a seat its push's forecast refuses as a nested call returns, caught, fails the \
+             mutation whole",
+            whole(
+                "seat",
+                (&["nested both"], &[&["nested both"]]),
+                Some(3500.0),
+                written,
+            )?,
+        ),
+        (
+            "meter: a nested call its push's forecast refuses as it starts, caught, fails the \
+             mutation whole",
+            whole(
+                "guard",
+                (&["fill queries"], &[&["fill queries", "nested retag"]]),
+                None,
+                "Too many reads",
+            )?,
+        ),
+        // A handed limit is named in bytes, Convex's own in MiB.
+        (
+            "meter: a refusal by a handed limit or Convex's own is caught, and the mutation commits",
+            (
+                committed(&own, &["bytes)", "(limit: 16 MiB)"]),
+                described(&own),
             ),
         ),
-    );
-    let room = run("delete-room", &["delete"], None, false)?;
-    let rethrown = run("delete-rethrown", &["delete"], Some(100.0), true)?;
-    let deleted = run("delete", &["delete"], Some(100.0), false)?;
-    let deletion = (
-        "meter: a delete its push's forecast refuses, caught, deletes nothing",
         (
-            said(&room.0, &["wrote"])
-                && !room.1
-                && thrown(&rethrown.0)
-                && rethrown.1
-                && said(&deleted.0, &[refusal])
-                && deleted.1,
-            format!(
-                "with room {}, rethrown {}, caught {}",
-                shown(&room),
-                shown(&rethrown),
-                shown(&deleted)
+            "meter: a delete after a caught refused insert deletes nothing",
+            (
+                committed(&after, &[written, written]) && after.2,
+                described(&after),
             ),
         ),
-    );
-    let after = run("after", &["bare", "delete"], Some(1000.0), false)?;
-    let after_refused = (
-        "meter: a delete after a caught refused insert deletes nothing",
-        (
-            said(&after.0, &[refusal, refusal]) && after.1,
-            shown(&after),
-        ),
-    );
-    Ok([insertion, deletion, after_refused])
+    ])
 }
 
 const DELETES: [(&str, Function, Ends); 6] = [

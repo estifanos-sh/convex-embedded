@@ -439,6 +439,8 @@ impl Session<'_, '_> {
                     .and_then(|()| self.state.meter.answered(&frame.name).map_err(authored))
                     .and_then(|()| self.carried(&frame.name, call.as_ref(), undo));
                 if let Err(error) = answered {
+                    // docs/spec/runtime/limits/transactions.yaml, Predicted
+                    self.state.foretold(&error);
                     self.rolled(undo)?;
                     return Err(error);
                 }

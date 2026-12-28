@@ -86,8 +86,11 @@ Predicted:
     schedules (functions, argument bytes) and files (stored and read, a stored file's replay
     reading its upload row) plus a prediction of the replay's to
     Convex's limits, counted as Convex counts, so a write the replay would carry past one is refused `EMBEDDED_INADMISSIBLE`
-    `limitExceeded` with Convex's text on the device and lands nothing.
-  from: [Convex, principles.NoLoss]
+    `limitExceeded` with Convex's text on the device and lands nothing. What only the prediction
+    refuses, what the run used being within Convex's limit and any handed one, fails the run whole,
+    writing nothing, whatever its handler caught: the deployment's replay predicts nothing (Replay),
+    and its handler would go on where the device's did not.
+  from: [Convex, principles.Convex, principles.NoLoss]
 
 Undercounted:
   rule: >-
@@ -110,8 +113,8 @@ Carried:
     arguments pass Convex's 16 MiB of a function's arguments, leaving the run's meter as it found
     it; and as one returns carrying more, as the deployment's run carries it, its own arguments and
     each file and revision checkpoint it and its own calls made that no call which threw rolled back
-    (mutations/nested.yaml, Framed), the run fails whole, writing nothing, whatever its handler
-    caught, since the call's rollback would leave its record a smaller call than its device ran.
+    (mutations/nested.yaml, Framed), the run fails so (Predicted), since the call's rollback would
+    leave its record a smaller call than its device ran.
     What a call answers besides, what each collaborative field it wrote held before
     (mutations/nested.yaml, Seated), the device does not hold as the call answers it: the deployment's run measures it and
     refuses the record, which is archived, never lost. A nested query of an application function
@@ -148,7 +151,8 @@ Guarded:
     on a stale snapshot neither, its transaction its own; the transaction's mask is one union every
     call dispatched or answer learned adds to, read once however many calls start together) and past them the context reads of the module it reaches, as the build
     counted them, or a call's load (`callIndexRanges`) where the build counted none, else it is
-    refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, which a handler can catch, since a call
+    refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, which a handler can catch (save where a
+    device's prediction alone refuses it, Predicted), since a call
     crossing a limit as its context's reads apply can fail the transaction uncatchably; it holds
     them back from
     the room the transaction has left past what the calls it started hold that the metrics it read

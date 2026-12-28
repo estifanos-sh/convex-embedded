@@ -125,21 +125,36 @@ export const narrowed = replicated.mutation({
   },
 });
 
+const again = makeFunctionReference<
+  "mutation",
+  { id: GenericId<"cards">; hows: string[]; nested: boolean },
+  string[]
+>("cards:nearly");
+
+const tagging = makeFunctionReference<"mutation", { n: number; tag: string }>("cards:tag");
+
 /**
- * Fills the transaction until `left` bytes of its writes are left, or not at all, then writes each
- * of `hows`, answering what each said; a refusal is caught unless `rethrow`. `insert` is the run's
- * first into `pad`, so it opens that table's mint block, which only the forecast of its push
- * prices; `bare` is past `left` in the row it writes; `delete` deletes card `id`.
+ * Marks with card 500, fills the transaction until `left` bytes of its writes are left, or not at
+ * all, then does each of `hows`, answering what each said. A `nested` call marks nothing and
+ * catches nothing.
+ *
+ * `insert` is the run's first into `pad`, so it opens that table's mint block, which only the
+ * forecast of its push prices; `bare` is past `left` in the row it writes; `delete`, `note`,
+ * `retag` and `both` write card `id`; `fill schedules` schedules all the device allows and
+ * `schedule` one more; `fill queries` queries all the index ranges it allows; `spend` reads until fewer bytes are left to read than the push of a `store` reads;
+ * `handed` retags in a call handed no bytes to write; `nested X` does `X` in a call of its own.
  */
 export const nearly = replicated.mutation({
   args: {
     id: v.id("cards"),
     hows: v.array(v.string()),
     left: v.optional(v.number()),
-    rethrow: v.boolean(),
+    nested: v.optional(v.boolean()),
   },
-  handler: async (ctx, { id, hows, left, rethrow }) => {
-    const remaining = async () => (await ctx.meta.getTransactionMetrics()).bytesWritten.remaining;
+  handler: async (ctx, { id, hows, left, nested }): Promise<string[]> => {
+    if (!nested) await ctx.db.insert("cards", { n: 500 });
+    const metrics = () => ctx.meta.getTransactionMetrics();
+    const remaining = async () => (await metrics()).bytesWritten.remaining;
     if (left !== undefined) {
       let n = 1000;
       const filled = async (bytes: number) =>
@@ -152,15 +167,61 @@ export const nearly = replicated.mutation({
       const overhead = before - (await remaining()) - 1000;
       await filled((await remaining()) - left - overhead);
     }
+    const spend = async () => {
+      for (const [n, floor] of [
+        [8, 1_100_000],
+        [9, 2_500],
+        [1, 400],
+      ] as const) {
+        const card = await ctx.db
+          .query("cards")
+          .withIndex("by_n", (q) => q.eq("n", n))
+          .unique();
+        while (card !== null && (await metrics()).bytesRead.remaining > floor) {
+          await ctx.db.get(card._id);
+        }
+      }
+    };
+    const queried = async () => {
+      let n = 2000;
+      while ((await metrics()).databaseQueries.remaining > 0) {
+        await ctx.db
+          .query("cards")
+          .withIndex("by_n", (q) => q.eq("n", n++))
+          .first();
+      }
+    };
+    const schedule = () => ctx.scheduler.runAfter(0, tagging, { n: 1, tag: "x" });
+    const does = async (how: string) => {
+      if (how.startsWith("nested ")) {
+        await ctx.runMutation(again, { id, hows: [how.slice(7)], nested: true });
+      } else if (how === "handed") {
+        await ctx.runMutation(
+          again,
+          { id, hows: ["retag"], nested: true },
+          { transactionLimits: { bytesWritten: 0 } },
+        );
+      } else if (how === "insert") await ctx.db.insert("pad", { run: "refused", n: 7 });
+      else if (how === "bare") await ctx.db.insert("cards", { n: 7, tag: "y".repeat(100_000) });
+      else if (how === "delete") await ctx.db.delete(id);
+      else if (how === "note") await ctx.db.patch(id, { note: "changed" });
+      else if (how === "retag") await ctx.db.patch(id, { tag: "changed" });
+      else if (how === "both") await ctx.db.patch(id, { note: "changed", tag: "changed" });
+      else if (how === "schedule") await schedule();
+      else if (how === "fill schedules") {
+        let spare = (await metrics()).functionsScheduled.remaining;
+        while (spare-- > 0) await schedule();
+      } else if (how === "fill queries") await queried();
+      else if (how === "spend") await spend();
+      else if (how === "store") await ctx.storage.store(new Blob(["x"]));
+    };
     const said: string[] = [];
     for (const how of hows) {
       try {
-        if (how === "insert") await ctx.db.insert("pad", { run: "refused", n: 7 });
-        else if (how === "bare") await ctx.db.insert("cards", { n: 7, tag: "y".repeat(100_000) });
-        else await ctx.db.delete(id);
+        await does(how);
         said.push("wrote");
       } catch (error) {
-        if (rethrow) throw error;
+        if (nested) throw error;
         said.push(String((error as Error).message));
       }
     }

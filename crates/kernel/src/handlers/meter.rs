@@ -862,9 +862,15 @@ impl Tally {
 
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Nested
     fn left(&self, metric: Metric) -> u64 {
+        self.spare(metric).min(self.unused(metric))
+    }
+
+    /// docs/spec/runtime/limits/transactions.yaml, Predicted
+    fn unused(&self, metric: Metric) -> u64 {
         let at = metric.at();
-        self.spare(metric)
-            .min(self.handed[at].saturating_sub(self.used[at]))
+        self.limits[at]
+            .min(self.handed[at])
+            .saturating_sub(self.used[at])
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
@@ -872,7 +878,8 @@ impl Tally {
         METRICS.into_iter().try_for_each(|metric| {
             let held = cost.iter().find(|(held, _)| *held == metric);
             let added = held.map_or_default(|&(_, added)| added);
-            if added <= self.left(metric) {
+            // docs/spec/runtime/limits/transactions.yaml, Predicted
+            if added <= self.unused(metric) {
                 return Ok(());
             }
             let (at, handed) = (metric.at(), self.handed[metric.at()]);
@@ -888,13 +895,17 @@ impl Tally {
         self.charge(cost)
     }
 
-    /// docs/spec/runtime/limits/transactions.yaml, Guarded
-    fn guarded(&self, context: usize) -> Result<(), StorageError> {
+    /// docs/spec/runtime/limits/transactions.yaml, Guarded, Predicted
+    fn guarded(&mut self, context: usize, replays: bool) -> Result<(), StorageError> {
         let metric = Metric::DatabaseQueries;
-        if reserved(context) as u64 > self.spare(metric) {
-            return Err(refuse(metric, self.limits[metric.at()]));
+        let ranges = reserved(context);
+        if ranges as u64 <= self.spare(metric) {
+            return Ok(());
         }
-        Ok(())
+        if replays && ranges as u64 <= self.unused(metric) {
+            return self.predict(&[(metric, ranges)]);
+        }
+        Err(refuse(metric, self.limits[metric.at()]))
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
@@ -944,7 +955,7 @@ impl Foresees {
             return Ok(());
         }
         let load = tally.lookup(NAMED);
-        tally.guarded(tally.fields)?;
+        tally.guarded(tally.fields, true)?;
         tally.predict(&[
             (Metric::DatabaseQueries, load + rows),
             (Metric::DocumentsRead, rows),
@@ -1135,20 +1146,17 @@ impl Foresees {
 
     /// docs/spec/mutations/nested.yaml, Seated
     fn seat(&mut self, tally: &mut Tally) -> Result<(), StorageError> {
-        let seats = mem::take(&mut self.seats)
+        mem::take(&mut self.seats)
             .into_iter()
             .flat_map(|(table, rows)| {
                 rows.into_iter()
                     .map(move |(id, seat)| ((table.clone(), id), seat))
-            });
-        let mut refused = Ok(());
-        for (row, (size, deferred)) in seats {
-            if !deferred {
+            })
+            .filter(|&(_, (_, deferred))| !deferred)
+            .try_for_each(|(row, (size, _))| {
                 let reads = self.settled.insert(row, Settled::Written).is_none();
-                refused = refused.and_then(|()| tally.patch(size, reads));
-            }
-        }
-        refused
+                tally.patch(size, reads)
+            })
     }
 
     /// docs/spec/fields/log.yaml, Snapshot
@@ -1489,7 +1497,7 @@ impl Meter {
             let (rows, bytes) = if first { (0, 0) } else { (rows, bytes) };
             foresees.frame.pass = (rows + 1, bytes + entry);
             let first = usize::from(first);
-            tally.guarded(tally.fields)?;
+            tally.guarded(tally.fields, true)?;
             tally.predict(&[
                 (Metric::DocumentsWritten, first),
                 (
@@ -1575,7 +1583,7 @@ impl Meter {
                 };
             }
             let load = tally.lookup(LINEAGES);
-            tally.guarded(tally.fields)?;
+            tally.guarded(tally.fields, true)?;
             tally.predict(&[
                 (
                     Metric::DatabaseQueries,
@@ -1605,7 +1613,8 @@ impl Meter {
         budget: &[(Metric, u64)],
     ) -> Result<[u64; COUNT], StorageError> {
         if !matches!(self.mode, Mode::Plain) {
-            self.tally.guarded(context)?;
+            let replays = self.replaying();
+            self.tally.guarded(context, replays)?;
             let load = self.tally.load(name).saturating_sub(usize::from(turned));
             self.tally
                 .predict(&[(Metric::DatabaseQueries, load + context)])?;
@@ -1661,6 +1670,17 @@ impl Meter {
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) const fn replaying(&self) -> bool {
         matches!(self.mode, Mode::Pushed(_))
+    }
+
+    /// docs/spec/runtime/limits/transactions.yaml, Predicted
+    pub(crate) fn foretold(&self, refusal: &str) -> bool {
+        self.replaying()
+            && METRICS.into_iter().any(|metric| {
+                let (at, limit) = (metric.at(), self.tally.limits[metric.at()]);
+                self.tally.used[at] <= limit
+                    && self.tally.spent(at) > limit
+                    && metric.text(limit) == refusal
+            })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
@@ -1749,11 +1769,8 @@ impl Meter {
         let Mode::Page = self.mode else {
             return self.residual();
         };
-        let left = |metric: Metric| {
-            let at = metric.at();
-            let most = self.tally.limits[at].min(self.tally.handed[at]);
-            usize::try_from(most.saturating_sub(self.tally.used[at])).unwrap_or(usize::MAX)
-        };
+        let left =
+            |metric: Metric| usize::try_from(self.tally.unused(metric)).unwrap_or(usize::MAX);
         (left(Metric::DocumentsRead), left(Metric::BytesRead))
     }
 

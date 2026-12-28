@@ -101,8 +101,9 @@ Rollback:
     A nested call that throws rolls back on both sides, as Convex drops its subtransaction: the
     device rewinds to the call's mark (staged rows, edits, effects, checkpoints, seats and the log
     its meter predicted), so a catching caller goes on as if it never wrote; so does one refused as
-    it returns, but for what it carried, which fails the run whole (runtime/limits/transactions.yaml,
-    Carried). A call whose return value its validator refuses has returned, and its writes stay.
+    it returns, but for what it carried or only the push's prediction refuses, which fails the run
+    whole (runtime/limits/transactions.yaml, Carried, Predicted). A call whose return value its
+    validator refuses has returned, and its writes stay.
   from: [principles.Convex, principles.NoLoss]
 
 Random:

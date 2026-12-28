@@ -68,8 +68,10 @@ truth:
 A device holds its run of a replicated mutation to [Convex's
 limits](https://docs.convex.dev/production/state/limits) with a prediction of what the deployment's
 run will add, so a write that would cross a limit there throws `EMBEDDED_INADMISSIBLE`
-`limitExceeded` at once on the device and writes nothing; the deployment refuses only what the
-device could not see, such as rows it did not hold. A local function never reaches Convex, and no
+`limitExceeded` at once on the device, and the mutation writes nothing, whatever its handler
+catches; the deployment refuses only what the device could not see, such as rows it did not hold. A
+limit the run passes by what it used itself, or one handed to a nested call, throws as Convex's
+does, and a handler that catches it goes on. A local function never reaches Convex, and no
 Convex limit on a transaction, a result or a run's time binds it.
 
 No plain read is witnessed. For plain fields the later sync wins unless the handler reads and

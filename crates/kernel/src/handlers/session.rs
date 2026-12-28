@@ -484,7 +484,10 @@ impl<'a, 'e> Session<'a, 'e> {
                     .as_ref()
                     .map(|(handed, under)| (handed, *under)),
             }),
-            Err(failure) => Err(rejected(failure)),
+            Err(failure) => {
+                self.state.foretold(failure);
+                Err(rejected(failure))
+            }
         }
     }
 
