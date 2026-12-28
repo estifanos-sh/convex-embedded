@@ -1061,14 +1061,6 @@ fn keyrings_invited(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             token: text("link"),
         },
     );
-    keys.keyrings_anchor(
-        IDENTITY,
-        &crate::KeyringAnchor {
-            table: text(TABLE),
-            row: text(ROW),
-            past: 7,
-        },
-    );
     keys.keyrings_device(IDENTITY, &[4; 32]);
     keys.keyrings_confirmed(IDENTITY, &[7; 32]);
     keys.keyrings_attempt(

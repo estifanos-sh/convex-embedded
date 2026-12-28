@@ -396,8 +396,10 @@ impl Keys {
         let ordered =
             held || (tip == Some(prev) && answered.is_some_and(|(head, _)| head == signed));
         if !ordered {
-            let length = answered.map_or_else(|| ring.length() + 1, |(_, length)| length);
-            ring.behind = ring.behind.max(length);
+            // docs/spec/sync/keys.yaml, Ordered
+            let length = answered.map_or_default(|(_, length)| length);
+            let past = ring.length() + u64::from(tip == Some(prev));
+            ring.behind = ring.behind.max(length).max(past);
             self.reowe(owed);
             // docs/spec/sync/keys.yaml, Staged
             if let Generation::Staged(staging) = generation

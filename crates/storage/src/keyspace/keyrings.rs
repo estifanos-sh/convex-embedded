@@ -20,7 +20,6 @@ const MEMBERS: u8 = 7;
 const PROPOSED: u8 = 8;
 const JOINS: u8 = 9;
 const LINKS: u8 = 10;
-const ANCHORS: u8 = 11;
 const DEVICE: u8 = 12;
 const CONFIRMED: u8 = 13;
 const HEALS: u8 = 14;
@@ -184,14 +183,6 @@ pub struct KeyringAudience {
     pub row: String,
 }
 
-/// docs/spec/sync/keys.yaml, Anchored
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KeyringAnchor {
-    pub table: String,
-    pub row: String,
-    pub past: u64,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringMember {
     pub members: String,
@@ -248,8 +239,6 @@ pub struct KeyringsHeld {
     pub unminted: Vec<String>,
     pub links: Vec<KeyringLink>,
     pub unlinked: Vec<[u8; 32]>,
-    pub anchors: Vec<KeyringAnchor>,
-    pub anchored: Vec<KeyringAudience>,
     pub device: Option<[u8; 32]>,
     pub confirmed: Option<[u8; 32]>,
     pub attempt: Option<KeyringAttempt>,
@@ -311,8 +300,6 @@ impl KeyringsHeld {
             unminted,
             links,
             unlinked,
-            anchors,
-            anchored,
             device,
             confirmed,
             attempt,
@@ -346,8 +333,6 @@ impl KeyringsHeld {
             && unminted.is_empty()
             && links.is_empty()
             && unlinked.is_empty()
-            && anchors.is_empty()
-            && anchored.is_empty()
             && device.is_none()
             && confirmed.is_none()
             && attempt.is_none()
@@ -862,25 +847,6 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    pub(crate) fn keyrings_anchor(&mut self, principal: &str, anchor: &KeyringAnchor) {
-        let key = self
-            .keyrings(ANCHORS, principal)
-            .text(&anchor.table)
-            .text(&anchor.row)
-            .into_bytes();
-        let record = Record::with_capacity(12).int(i64::try_from(anchor.past).unwrap_or(i64::MAX));
-        self.write(key, record.into_bytes());
-    }
-
-    pub(crate) fn keyrings_unanchor(&mut self, principal: &str, anchored: &KeyringAudience) {
-        let key = self
-            .keyrings(ANCHORS, principal)
-            .text(&anchored.table)
-            .text(&anchored.row)
-            .into_bytes();
-        self.delete(key);
-    }
-
     pub(crate) fn keyrings_device(&mut self, principal: &str, device: &[u8; 32]) {
         let key = self.keyrings(DEVICE, principal).into_bytes();
         let record = Record::with_capacity(36).bytes(device);
@@ -1155,14 +1121,6 @@ impl Keys<'_> {
                 row: values.text()?,
                 root: root_of(values.bytes()?)?,
                 token: values.text()?,
-            });
-            Ok(())
-        })?;
-        self.keyrings_visit(ANCHORS, principal, &mut |mut fields, bytes| {
-            held.anchors.push(KeyringAnchor {
-                table: fields.text()?,
-                row: fields.text()?,
-                past: u64::try_from(Values::new(bytes).int()?).map_err(|_| malformed())?,
             });
             Ok(())
         })?;

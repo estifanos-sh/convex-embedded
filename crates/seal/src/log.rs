@@ -245,6 +245,8 @@ pub struct Log {
     removers: BTreeMap<[u8; 32], ([u8; 32], Digest)>,
     /// docs/spec/sync/keys.yaml, Anchored
     cleaned: BTreeMap<Digest, u64>,
+    /// docs/spec/sync/keys.yaml, Anchored
+    expelled: BTreeMap<[u8; 32], u64>,
     /// docs/spec/sync/seal.yaml, Verifier
     removals: BTreeMap<Digest, u64>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Sealer
@@ -417,6 +419,7 @@ impl Log {
             admissions: BTreeMap::new(),
             removers: BTreeMap::new(),
             cleaned: BTreeMap::new(),
+            expelled: BTreeMap::new(),
             removals: BTreeMap::new(),
             sealers: BTreeMap::new(),
             removing: BTreeSet::new(),
@@ -601,6 +604,13 @@ impl Log {
                 self.spent.insert(signer);
             }
             (Op::Remove { member }, Kind::Device)
+                if member.kind == Kind::Device && member.key != signer =>
+            {
+                let place = self.length;
+                self.remove(member)?;
+                self.expelled.insert(signer, place);
+            }
+            (Op::Remove { member }, Kind::Device)
                 if matches!(member.kind, Kind::Device | Kind::Link) =>
             {
                 self.remove(member)?;
@@ -650,6 +660,7 @@ impl Log {
         for (key, kind) in &self.members {
             if *kind == Kind::Device && key != keep {
                 close(&mut self.tenure, key, place);
+                self.expelled.insert(*keep, place);
             }
         }
         if self.members.get(keep) != Some(&Kind::Device) {
@@ -1197,20 +1208,27 @@ impl Log {
         let Some(log) = held.account(by).filter(|log| log.root == *by) else {
             return Vec::new();
         };
-        let gone = |(device, account): (&[u8; 32], &Digest)| {
-            account == by && log.anchors(held, anchor, device).is_err()
-        };
+        self.entered_by(by, &|device| log.anchors(held, anchor, device).is_err())
+            .collect()
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    fn entered_by<'a>(
+        &'a self,
+        by: &'a Digest,
+        gone: &'a dyn Fn(&[u8; 32]) -> bool,
+    ) -> impl Iterator<Item = Digest> + 'a {
+        let signed = move |device: &[u8; 32], account: &Digest| account == by && gone(device);
         self.entered
             .iter()
-            .filter(|(member, (device, account))| {
-                gone((device, account))
+            .filter(move |(member, (device, account))| {
+                signed(device, account)
                     || self
                         .admitted_invite(member)
                         .and_then(|invite| self.invites.get(invite))
-                        .is_some_and(|invite| gone((&invite.signer, &invite.by)))
+                        .is_some_and(|invite| signed(&invite.signer, &invite.by))
             })
             .map(|(member, _)| *member)
-            .collect()
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Staged
@@ -1719,8 +1737,29 @@ impl Log {
 
     /// docs/spec/sync/keys.yaml, Anchored
     #[must_use]
-    pub fn cleaned(&self, account: &Digest) -> Option<u64> {
-        self.cleaned.get(account).copied()
+    pub fn expelled(&self, device: &[u8; 32]) -> Option<u64> {
+        self.expelled.get(device).copied()
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    #[must_use]
+    pub fn owes(&self, held: &dyn Held, by: &Digest, past: u64) -> bool {
+        matches!(self.name, Name::Row { keyed: false, .. })
+            && self.member(by)
+            && self.cleaned.get(by).is_none_or(|covered| *covered <= past)
+            && (self.reached.get(by).is_none_or(|reached| *reached <= past)
+                || held.account(by).is_some_and(|log| {
+                    self.entered_by(by, &|device| log.left(device, past))
+                        .next()
+                        .is_some()
+                }))
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    fn left(&self, device: &[u8; 32], past: u64) -> bool {
+        (self.tenure.get(device))
+            .and_then(|spans| spans.last())
+            .is_some_and(|(_, until)| *until <= past)
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored

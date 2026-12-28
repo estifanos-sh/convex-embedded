@@ -335,10 +335,14 @@ Anchored:
     audience only as every verifier admits it: behind no anchor of its account the log holds, its
     own account's log holding the generation the audience's newest `Key` wraps it at, and a device
     of that generation; until a read gives it that log, it signs nothing there. A keyless audience,
-    which holds no `Key`, is re-anchored instead, by the act that removes the device: the device that
-    appends a device's `Remove` to its account's log, by `keys.remove` or by conviction (Leave), owes
-    in the same act, kept in its store until each lands, one `Anchor{}` anchored past the removal in
-    every keyless audience its account is a member of. Its cleanup covers every entry the removed
+    which holds no `Key`, is re-anchored instead, by the act that removes the device: the device
+    that appends a device's `Remove` to its account's log, by `keys.remove` or by conviction
+    (Leave), and the device a `Reset` keeps where it dismisses another, owes in the same act, kept
+    in its store until each lands, one `Anchor{}` anchored past the removal in every keyless
+    audience its account is a member of, whenever it reads that audience, but one an anchor would
+    change nothing in, holding an entry of that account anchored past the removal and none that
+    stands of a device its account log had removed by then. Its cleanup covers every entry the
+    removed
     device signed past the root, wherever the deployment ordered it, for no place in a log the
     deployment orders tells a backdated entry from an honest one: each is void for every verifier,
     and the same append adds again, signed by its own device, each member such an entry added whose
@@ -1189,8 +1193,11 @@ Paged:
     wraps past its `Key`'s call are staged ahead of it in pages of their own, and a re-key's
     `Remove`s, when they and the wraps its call carries are more than it holds, as a run ahead of
     them (Staged), and an audience's root files its root alone, then its `Add`s in pages, and
-    stages its first generation on the keyring they make, its `Key` last (Succeeded). A device sends a proposal's calls at once, those a push's root bears once the root lands
-    (Borne), and the deployment runs one client's calls in order, so a page lands before the call
+    stages its first generation on the keyring they make, its `Key` last (Succeeded). A re-anchor's
+    `Add`s past a call (Anchored) follow in further calls, each headed by an `Anchor{}`, since the
+    component answers a call headed by an `Add` of a member it still seats as already added. A
+    device sends a proposal's calls at once, those a push's root bears once the root lands (Borne),
+    and the deployment runs one client's calls in order, so a page lands before the call
     it stages; a page refused leaves its
     `Key` refused (Staged), never a generation some member lacks. The `Remove`s of a re-key join the
     log in the transaction that appends its `Key`, however many pages staged them, so no verifier

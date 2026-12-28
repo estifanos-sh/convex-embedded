@@ -767,7 +767,6 @@ impl Keys {
             Vec::new(),
             None,
         )?;
-        self.owe_anchors(&root);
         Ok(true)
     }
 }

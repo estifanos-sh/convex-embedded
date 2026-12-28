@@ -253,14 +253,6 @@ impl Generation {
             Self::Kept | Self::Staged(_) => None,
         }
     }
-
-    /// docs/spec/sync/keys.yaml, Staged
-    fn staging(&self) -> Option<&Draft> {
-        match self {
-            Self::Staged(staging) => Some(staging),
-            Self::Kept | Self::Joined(_) | Self::Fresh(_) => None,
-        }
-    }
 }
 
 /// docs/spec/sync/keys.yaml, Paged
@@ -1603,7 +1595,7 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Invited
     resumed: BTreeMap<(String, String), (String, invites::Minted)>,
     /// docs/spec/sync/keys.yaml, Anchored
-    anchors: BTreeMap<(String, String), u64>,
+    anchors: BTreeSet<(String, String)>,
     /// docs/spec/sync/keys.yaml, Invited
     joined: BTreeMap<String, String>,
     /// docs/spec/sync/keys.yaml, Slot
@@ -2004,7 +1996,7 @@ impl Keys {
             filing: BTreeMap::new(),
             shares: Vec::new(),
             resumed: BTreeMap::new(),
-            anchors: BTreeMap::new(),
+            anchors: BTreeSet::new(),
             joined: BTreeMap::new(),
             predecessors: BTreeMap::new(),
             convicted: BTreeSet::new(),
@@ -2143,7 +2135,7 @@ impl Keys {
         }
         keys.confirmed = held.confirmed;
         *keys.attempt = invites::Attempt::held(held.attempt);
-        keys.beside(held.links, held.anchors, held.device, held.predecessors);
+        keys.beside(held.links, held.device, held.predecessors);
         keys.heals(held.heals);
         keys.undeleted(held.deleted);
         let mut audiences = Vec::new();

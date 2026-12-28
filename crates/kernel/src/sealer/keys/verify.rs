@@ -407,6 +407,7 @@ impl Keys {
     /// docs/spec/sync/sealer.yaml, Holdings
     pub(super) fn verify_accounts(&mut self) {
         let empty = Holdings::default();
+        let device = self.device.key();
         for root in std::mem::take(&mut self.touched) {
             let Some(ring) = self.rings.get(&root).filter(|ring| !ring.split()) else {
                 continue;
@@ -419,6 +420,7 @@ impl Keys {
             // docs/spec/sync/keys.yaml, Trusted
             let own = (self.account.as_ref()).is_some_and(|account| account.root == *root);
             let devices = own.then(|| self.held_devices(root));
+            let expelled = (self.holdings.accounts.get(root)).and_then(|log| log.expelled(&device));
             let verified = match self.holdings.accounts.get_mut(root) {
                 Some(log) if log.length() < ring.length() => {
                     let before = log.length();
@@ -445,6 +447,11 @@ impl Keys {
             }
             self.holdings.index(root, indexed);
             self.seats_of(root);
+            // docs/spec/sync/keys.yaml, Anchored
+            if (self.holdings.accounts.get(root)).and_then(|log| log.expelled(&device)) != expelled
+            {
+                self.anchors.extend(self.audiences.keys().cloned());
+            }
             if let Some(before) = devices {
                 let changed = &before ^ &self.held_devices(root);
                 let repinned: Vec<Digest> = changed
@@ -650,6 +657,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Succeeded, Anchored
     pub(super) fn verify_audience(&mut self, name: &(String, String)) -> bool {
         self.pruning.insert(name.clone());
+        self.anchors.insert(name.clone());
         self.owed.wake_row(name);
         let awaits = self.verify_ring(name, false);
         self.verify_ring(name, true);

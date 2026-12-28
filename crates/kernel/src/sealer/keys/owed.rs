@@ -421,23 +421,12 @@ impl Keys {
         let (Some(root), Some(proposed)) = (audience.ring.root(), &audience.ring.proposed) else {
             return;
         };
-        let Sent::Out(id) = proposed.sent else {
+        let Some((append, staged)) = proposed.calls.split_last() else {
             return;
         };
-        let Some(append) = self
-            .sent_call(id)
-            .map(|append| Value::Object(append.args.clone()).encode())
-        else {
-            return;
-        };
-        let staged: Vec<Vec<u8>> = proposed
-            .generation
-            .staging()
-            .into_iter()
-            .flat_map(|staging| staging.pages.keys())
-            .filter_map(|page| self.sent_call(*page))
-            .map(|each| Value::Object(each.args.clone()).encode())
-            .collect();
+        let encode = |call: &Object| Value::Object(call.clone()).encode();
+        let append = encode(append);
+        let staged: Vec<Vec<u8>> = staged.iter().map(encode).collect();
         self.counted.rooting += 1 + u64::try_from(staged.len()).unwrap_or(u64::MAX);
         self.unkept.answered.remove(&root);
         self.unkept.proposed.insert(

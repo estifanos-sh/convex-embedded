@@ -22,8 +22,9 @@ deployment's order; no provisional generation), R8 and L12.
   no coalition of removed accounts derives a generation keyed past its removal, whatever earlier
   generations each holds, and a member the newest `Key` wraps opens every earlier one.
 * **Keyless cleanup** (`backdated_refused`, `invited_refused`, `r3_keyless_stands`).
-* **The owed `Anchor{}`** (`anchor_owed`, `early_anchor_lost`, `busy_anchor_lost`): the remover owes
-  its removal an anchor until the room's log holds one past it.
+* **The owed `Anchor{}`** (`anchor_owed`, `anchor_pays`, `busy_anchor_lost`, `unheld_room_lost`): the
+  remover owes its removals an anchor until the room's log holds one past the newest, read from the
+  two logs and kept in no row.
 * **The owed `Remove`** (`owed_survives`; review 6, F6): every holder owes it, so no remover's
   conviction strands a held delete.
 * **Scope** (review 6, N3): one log, never split, never re-adding an account, with every frame held
@@ -387,158 +388,139 @@ theorem r3_keyless_stands :
 
 /-! ## The owed `Anchor{}` -/
 
-/-- One remover and one keyless room: the account log's length, the places of the removals ordered in
-it, the length a removal was last signed at, the debt's `past`, the anchor in flight, and the longest
-anchor the room's log holds, which covers every removal placed before it. -/
+/-- One remover and one keyless room: the account log's length, the places of the removals this
+device's entries made in it, newest first, the anchor in flight, the longest anchor the room's log
+holds, which covers every removal placed before it, and the debt row only the rules replaced kept. -/
 structure Debt where
   len : Nat
   removed : List Nat
-  revoke : Option Nat
-  past : Option Nat
   flight : Option Nat
   covered : Nat
+  row : Bool
+
+/-- **The debt is read, never kept**: the newest removal is not covered. -/
+def owed (s : Debt) : Bool :=
+  match s.removed with
+  | [] => false
+  | r :: _ => decide (s.covered ≤ r)
 
 inductive Ev where
-  /-- A removal signed on the account log's tip, and the debt taken with it. -/
+  /-- The account log orders a removal of this device's: a `Remove`, or a `Reset` that keeps it. -/
   | remove
-  /-- The deployment orders it, on the tip it was signed on or never. -/
-  | ordered
   /-- Another entry takes the account log's tip. -/
   | other
-  /-- A turn of the device: an anchor is signed only where it is owed, none is in flight and the
-  account log holds the removal. -/
+  /-- A turn of the device: an anchor is signed where one is owed and none is in flight. -/
   | sign
   /-- The room's log orders the anchor in flight. -/
   | landed
   /-- The anchor in flight is refused or forgotten. -/
   | lost
-  /-- The device finds the room's log covering the removal. -/
-  | pay
 
 def debt (s : Debt) : Ev → Debt
-  | .remove => { s with revoke := some s.len, past := some s.len }
-  | .ordered =>
-      if s.revoke = some s.len then
-        { s with len := s.len + 1, removed := s.len :: s.removed, revoke := none }
-      else s
+  | .remove => { s with len := s.len + 1, removed := s.len :: s.removed }
   | .other => { s with len := s.len + 1 }
-  | .sign =>
-      match s.past, s.flight with
-      | some p, none => if p < s.len then { s with flight := some s.len } else s
-      | _, _ => s
+  | .sign => if owed s && s.flight.isNone then { s with flight := some s.len } else s
   | .landed =>
       match s.flight with
       | some a => { s with flight := none, covered := max s.covered a }
       | none => s
   | .lost => { s with flight := none }
-  | .pay =>
-      match s.past with
-      | some p => if p < s.covered then { s with past := none } else s
-      | none => s
 
-def Debt.init : Debt := ⟨0, [], none, none, none, 0⟩
+def Debt.init : Debt := ⟨0, [], none, 0, false⟩
 
 structure Sound (s : Debt) : Prop where
   covered_le : s.covered ≤ s.len
   flight_le : ∀ a, s.flight = some a → a ≤ s.len
-  revoke_le : ∀ q, s.revoke = some q → q ≤ s.len
-  past_le : ∀ p, s.past = some p → p ≤ s.len
-  tip : s.revoke = some s.len → s.past = some s.len
-  held : ∀ r ∈ s.removed, r < s.covered ∨ ∃ p, s.past = some p ∧ r ≤ p
+  below : ∀ r ∈ s.removed, r < s.len
+  newest : ∀ r rest, s.removed = r :: rest → ∀ q ∈ rest, q < r
 
 theorem debt_sound {s : Debt} (h : Sound s) (e : Ev) : Sound (debt s e) := by
-  obtain ⟨hc, hf, hr, hp, ht, hh⟩ := h
+  obtain ⟨hc, hf, hb, hn⟩ := h
   cases e with
   | remove =>
-    refine ⟨hc, hf, fun q hq => ?_, fun p hq => ?_, fun _ => rfl, fun r hm => ?_⟩
-    · simp [debt] at hq ⊢; omega
-    · simp [debt] at hq ⊢; omega
-    · rcases hh r hm with h | ⟨p, hq, hle⟩
-      · exact .inl h
-      · exact .inr ⟨s.len, rfl, Nat.le_trans hle (hp p hq)⟩
-  | ordered =>
-    simp only [debt]
-    split
-    · rename_i hq
-      refine ⟨Nat.le_succ_of_le hc, fun a ha => Nat.le_succ_of_le (hf a ha), by simp,
-        fun p hq' => Nat.le_succ_of_le (hp p hq'), by simp, fun r hm => ?_⟩
-      rcases List.mem_cons.mp hm with rfl | hm
-      · exact .inr ⟨s.len, ht hq, Nat.le_refl _⟩
-      · exact hh r hm
-    · exact ⟨hc, hf, hr, hp, ht, hh⟩
+    refine ⟨Nat.le_succ_of_le hc, fun a ha => Nat.le_succ_of_le (hf a ha), fun r hr => ?_,
+      fun r rest heq q hq => ?_⟩
+    · rcases List.mem_cons.mp hr with rfl | hr
+      · exact Nat.lt_succ_self _
+      · exact Nat.lt_succ_of_lt (hb r hr)
+    · simp only [debt, List.cons.injEq] at heq
+      obtain ⟨rfl, rfl⟩ := heq
+      exact hb q hq
   | other =>
-    refine ⟨Nat.le_succ_of_le hc, fun a ha => Nat.le_succ_of_le (hf a ha),
-      fun q hq => Nat.le_succ_of_le (hr q hq), fun p hq => Nat.le_succ_of_le (hp p hq),
-      fun hq => ?_, hh⟩
-    have := hr _ hq
-    simp [debt] at this
-    omega
+    exact ⟨Nat.le_succ_of_le hc, fun a ha => Nat.le_succ_of_le (hf a ha),
+      fun r hr => Nat.lt_succ_of_lt (hb r hr), hn⟩
   | sign =>
     simp only [debt]
     split
-    · split
-      · exact ⟨hc, fun a ha => by simp at ha; simp; omega, hr, hp, ht, hh⟩
-      · exact ⟨hc, hf, hr, hp, ht, hh⟩
-    · exact ⟨hc, hf, hr, hp, ht, hh⟩
+    · refine ⟨hc, fun a ha => ?_, hb, hn⟩
+      simp at ha
+      exact Nat.le_of_eq ha.symm
+    · exact ⟨hc, hf, hb, hn⟩
   | landed =>
     simp only [debt]
     split
     · rename_i a ha
-      refine ⟨Nat.max_le.mpr ⟨hc, hf a ha⟩, by simp, hr, hp, ht, fun r hm => ?_⟩
-      rcases hh r hm with h | h
-      · exact .inl (Nat.lt_of_lt_of_le h (Nat.le_max_left _ _))
-      · exact .inr h
-    · exact ⟨hc, hf, hr, hp, ht, hh⟩
-  | lost => exact ⟨hc, by simp [debt], hr, hp, ht, hh⟩
-  | pay =>
-    simp only [debt]
-    split
-    · rename_i p hq
-      split
-      · rename_i hlt
-        refine ⟨hc, hf, hr, by simp, fun hv => ?_, fun r hm => .inl ?_⟩
-        · have := ht hv
-          rw [hq] at this
-          simp at this
-          omega
-        · rcases hh r hm with h | ⟨p', hq', hle⟩
-          · exact h
-          · rw [hq] at hq'
-            simp at hq'
-            show r < s.covered
-            omega
-      · exact ⟨hc, hf, hr, hp, ht, hh⟩
-    · exact ⟨hc, hf, hr, hp, ht, hh⟩
+      exact ⟨Nat.max_le.mpr ⟨hc, hf a ha⟩, by simp, hb, hn⟩
+    · exact ⟨hc, hf, hb, hn⟩
+  | lost => exact ⟨hc, by simp [debt], hb, hn⟩
 
-/-- **No removal is forgotten.** Over any events, a removal ordered is covered by the room's log or
-still owed, so a device that owes nothing has every removal covered. -/
-theorem anchor_owed (es : List Ev) : Sound (es.foldl debt Debt.init) := by
+theorem debt_reached (es : List Ev) : Sound (es.foldl debt Debt.init) := by
   suffices ∀ s, Sound s → Sound (es.foldl debt s) from
-    this _ ⟨Nat.le_refl _, by simp [Debt.init], by simp [Debt.init], by simp [Debt.init],
-      by simp [Debt.init], by simp [Debt.init]⟩
+    this _ ⟨Nat.le_refl _, by simp [Debt.init], by simp [Debt.init], by simp [Debt.init]⟩
   induction es with
   | nil => exact fun _ h => h
   | cons e es ih => exact fun _ h => ih _ (debt_sound h e)
 
-/-- The rule this replaces: signed on any tip, the debt dropped by the turn that signs, or that finds
-an append in flight. -/
-def dropped (s : Debt) : Ev → Debt
-  | .sign =>
-      match s.past with
-      | some _ => { s with flight := some (s.flight.getD s.len), past := none }
-      | none => s
-  | e => debt s e
+/-- **No removal is forgotten.** A device that owes nothing has every removal covered, after any
+events, whenever it first reads the room. -/
+theorem anchor_owed (es : List Ev) (h : owed (es.foldl debt Debt.init) = false) :
+    ∀ r ∈ (es.foldl debt Debt.init).removed, r < (es.foldl debt Debt.init).covered := by
+  have hs := debt_reached es
+  generalize es.foldl debt Debt.init = s at h hs ⊢
+  intro r hr
+  cases hl : s.removed with
+  | nil => simp [hl] at hr
+  | cons q rest =>
+    simp [owed, hl] at h
+    rw [hl] at hr
+    rcases List.mem_cons.mp hr with rfl | hr
+    · exact h
+    · exact Nat.lt_trans (hs.newest q rest hl r hr) h
 
-/-- Signed before its removal was ordered, the anchor covers nothing and nothing is owed. -/
-theorem early_anchor_lost :
-    let s := [Ev.remove, .sign, .ordered, .landed].foldl dropped Debt.init
-    s.removed = [0] ∧ s.covered = 0 ∧ s.past = none := by
-  decide
+/-- **One anchor pays every removal before it**: with none in flight, a turn and the anchor's landing
+leave nothing owed. -/
+theorem anchor_pays {s : Debt} (h : Sound s) (hf : s.flight = none) :
+    owed (debt (debt s .sign) .landed) = false := by
+  cases ho : owed s with
+  | false => simp [debt, ho, hf]
+  | true =>
+    have hm : max s.covered s.len = s.len := Nat.max_eq_right h.covered_le
+    simp only [debt, ho, hf, Option.isNone_none, Bool.and_self, ite_true, hm]
+    cases hl : s.removed with
+    | nil => simp [owed]
+    | cons r rest =>
+      have := h.below r (by simp [hl])
+      simp [owed]
+      omega
+
+/-- The rules this replaces: a row taken as the removal was made, for a room `held` then, and dropped
+by the turn that signs or finds an append in flight. -/
+def rowed (held : Bool) (s : Debt) : Ev → Debt
+  | .remove => { debt s .remove with row := held }
+  | .sign =>
+      if s.row then { s with flight := some (s.flight.getD s.len), row := false } else s
+  | e => debt s e
 
 /-- A second removal while the first anchor flies is never covered. -/
 theorem busy_anchor_lost :
-    let s := [Ev.remove, .ordered, .sign, .remove, .ordered, .sign, .landed].foldl dropped Debt.init
-    s.removed = [1, 0] ∧ s.covered = 1 ∧ s.past = none := by
+    let s := [Ev.remove, .sign, .remove, .sign, .landed].foldl (rowed true) Debt.init
+    owed s = true ∧ s.row = false := by
+  decide
+
+/-- A room first read after the removal has no row. -/
+theorem unheld_room_lost :
+    let s := [Ev.remove].foldl (rowed false) Debt.init
+    owed s = true ∧ s.row = false := by
   decide
 
 /-! ## The relay's directory (L12, R1) -/

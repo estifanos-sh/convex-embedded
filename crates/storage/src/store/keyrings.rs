@@ -136,12 +136,6 @@ impl Keyrings<'_> {
                     for invite in &kept.unlinked {
                         keys.keyrings_unlink(principal, invite);
                     }
-                    for anchor in &kept.anchors {
-                        keys.keyrings_anchor(principal, anchor);
-                    }
-                    for anchored in &kept.anchored {
-                        keys.keyrings_unanchor(principal, anchored);
-                    }
                     if let Some(device) = &kept.device {
                         keys.keyrings_device(principal, device);
                     }

@@ -14,6 +14,7 @@ use super::{
     Generation, Keys, Owed, Proposed, Ring, Ringed, Wraps, encoded, fixed, keyed, kind_byte, owing,
     wrap_of,
 };
+use crate::handlers::Appended;
 
 /// docs/spec/sync/keys.yaml, Unlocked
 pub(crate) struct Status {
@@ -1068,7 +1069,14 @@ impl Keys {
                 .as_ref()
                 .map(|(at, recipients)| (*at, recipients.as_slice())),
         );
-        let appended = self.append(Some(&root), None, bytes, wraps, Vec::new());
+        // docs/spec/sync/keys.yaml, Paged
+        let (mut bytes, per) = (bytes, Appended::Page.rows());
+        let last = bytes.split_off(bytes.len().saturating_sub(1) / per * per);
+        let first = self.appended + 1;
+        for page in bytes.chunks(per) {
+            let _: u64 = self.append(Some(&root), None, page.to_vec(), Vec::new(), Vec::new());
+        }
+        let appended = self.append(Some(&root), None, last, wraps, Vec::new());
         if let Some(invite) = invite {
             let at = self.appends.partition_point(|each| each.id < appended);
             if let Some(append) = self.appends.get_mut(at).filter(|each| each.id == appended) {
@@ -1080,7 +1088,7 @@ impl Keys {
             generation,
             ..Proposed::out(appended, Vec::new(), (prev, tip), length, stored)
         };
-        self.ordering(at, root, (appended, appended), proposed);
+        self.ordering(at, root, (appended, first), proposed);
         Ok(appended)
     }
 
