@@ -1,3 +1,4 @@
+import Oracle.Cells
 import Oracle.Outcome
 import Oracle.Register
 import Oracle.Tokens
@@ -10,12 +11,14 @@ the canonical JSON lines (keys sorted) the domain's model gives for one; a port 
 lines for the same trace. The domains are `register` (`Oracle/Register.lean`) and `outcome`
 (`Oracle/Outcome.lean`). `oracle tokens serve` is the token model
 (`Oracle/Tokens.lean`), a whole-system oracle's reads streamed to it one command a line.
+`oracle cells sweep` compares a view stood cell by cell with the whole fold (`Oracle/Cells.lean`).
 -/
 
 open Lean
 
 def usage : String :=
-  "usage: oracle <register|outcome> gen <seed> <n> | oracle <register|outcome> check <trace.json>"
+  "usage: oracle <register|outcome> gen <seed> <n> | oracle <register|outcome> check <trace.json> | \
+    oracle cells sweep"
 
 def domain : String → Option ((Nat → Nat → Json) × ((Json → IO Unit) → Json → ExceptT String IO Unit))
   | "register" => some (Oracle.Register.gen, Oracle.Register.check)
@@ -25,6 +28,7 @@ def domain : String → Option ((Nat → Nat → Json) × ((Json → IO Unit) �
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["tokens", "serve"] => Oracle.Tokens.serve
+  | ["cells", "sweep"] => Oracle.Cells.sweep
   | [d, "gen", seed, n] =>
     match domain d, seed.toNat?, n.toNat? with
     | some (gen, _), some s, some k => IO.println (gen s k).compress; return 0
