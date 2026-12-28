@@ -71,6 +71,7 @@ pub(crate) mod schedule;
 mod search;
 mod snapshot;
 pub(crate) mod stage;
+pub(crate) mod system;
 mod txn;
 pub(crate) mod upload;
 mod vector;

@@ -131,8 +131,8 @@ impl Session<'_, '_> {
             .meter
             .schedule(caller, canonical(name), &job.job_id, &job.args)
             .map_err(authored)?;
-        let id = job.job_id.clone();
-        self.state.log.schedules.push(&id, job);
+        let (id, created) = (job.job_id.clone(), job.created_time);
+        self.state.log.schedules.place(&id, created, job);
         Ok(Value::String(id))
     }
 
@@ -383,7 +383,7 @@ impl Session<'_, '_> {
             frame,
         });
         let files = &mut self.state.log.files;
-        files.push(&storage_id, (metadata, bytes.clone()));
+        files.place(&storage_id, now, (metadata, bytes.clone()));
         Ok(Value::String(storage_id))
     }
 

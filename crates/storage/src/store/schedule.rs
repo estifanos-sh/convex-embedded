@@ -30,7 +30,7 @@ fn unfinished(state: &ScheduledState) -> bool {
 }
 
 impl Txn<'_> {
-    fn schedule_keys<T>(
+    pub(super) fn schedule_keys<T>(
         &self,
         work: &mut dyn FnMut(&mut Keys<'_>, &str) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {

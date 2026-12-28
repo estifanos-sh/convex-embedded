@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use storage::{Budget, ColValue, PageLimits, PlanAnswer, TableDef};
+use storage::{Budget, ColValue, PageLimits, PlanAnswer, System, TableDef};
 use value::{Tag, Value, Writer};
 
 use super::cursor::{self, Answer, Cursor, Position};
@@ -116,6 +116,7 @@ impl Session<'_, '_> {
         answer.name(&fields, &equal);
         // docs/spec/sync/pages.yaml, Stand
         let empty = match (&answer.start, &answer.end) {
+            _ if head.exhausted => Some(true),
             (Some(Cursor::End { .. }), _) => Some(true),
             (Some(Cursor::Unplaced { .. }), _)
             | (
@@ -134,7 +135,11 @@ impl Session<'_, '_> {
         let after = self.stood(&head.def, answer.start.as_ref(), &fields)?;
         let ending = answer.end.as_ref().map(|(_, end)| end);
         let end_key = self.stood(&head.def, ending, &fields)?;
-        source.paged(head, &mut self.state.reads.tracker);
+        // docs/spec/runtime/dispatch.yaml, Tracked
+        let system = System::decode(&head.def.name);
+        if let Some(system) = system {
+            self.state.reads.tracker.table(system.key());
+        }
         let pinned = answer.end.is_some();
         let limit = head.limit.unwrap_or(usize::MAX);
         let take = if pinned { limit } else { size.min(limit) };
@@ -157,7 +162,7 @@ impl Session<'_, '_> {
         if head.limit != Some(0) {
             #[cfg(feature = "counters")]
             let _read = storage::Phase::enter("page plan read");
-            let answered = self.env.store.documents().plan(&plan);
+            let answered = self.planned(&plan, self.state.log.mark());
             read = answered.map_err(|error| self.unread(&head.def, error))?;
             self.state
                 .meter
@@ -190,13 +195,15 @@ impl Session<'_, '_> {
         }
         // docs/spec/queries/pagination.yaml, Reached
         let reached = end_key.or_else(|| read.last.clone().filter(|_| !read.exhausted));
-        self.state.reads.tracker.range(ReadWindow {
-            table: selection.table.to_owned(),
-            index: selection.index_name().to_owned(),
-            fields: fields.clone(),
-            range: selection.between(after.as_ref(), reached),
-            r#match: selection.matching(),
-        });
+        if system.is_none() {
+            self.state.reads.tracker.range(ReadWindow {
+                table: selection.table.to_owned(),
+                index: selection.index_name().to_owned(),
+                fields: fields.clone(),
+                range: selection.between(after.as_ref(), reached),
+                r#match: selection.matching(),
+            });
+        }
         let kept = if read.cut { read.last } else { last_key };
         let continue_cursor = answer.continued(
             kept.filter(|_| !read.exhausted)
@@ -296,6 +303,9 @@ impl Session<'_, '_> {
         let Some(ColValue::Text(row_id)) = key.last() else {
             return Ok(key);
         };
+        if System::decode(&def.name).is_some() {
+            return Ok(key);
+        }
         let filed = match value::RowId::decode(row_id) {
             Some(row) => self.mapped(&def.name, row)?,
             None => None,

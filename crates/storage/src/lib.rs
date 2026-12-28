@@ -113,6 +113,9 @@ pub(crate) static PENDED: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 pub(crate) static KEYED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]
 pub(crate) static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// docs/spec/principles.yaml, Cost
+#[cfg(feature = "counters")]
+pub static RENDERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/search/cost.yaml, Write
 #[cfg(feature = "counters")]
 pub static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -203,6 +206,7 @@ pub use store::outbox::{
 };
 pub use store::replica::Rotated;
 pub use store::stage::FileStage;
+pub use store::system::{Placed, Staged, System, function_path};
 pub use types::Touched;
 pub use types::{Admit, Replica, ReplicaName};
 pub mod walk;

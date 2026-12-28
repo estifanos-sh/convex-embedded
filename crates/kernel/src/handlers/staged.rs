@@ -158,6 +158,7 @@ impl<T> Default for Keyed<T> {
             items: Vec::new(),
             first: FxHashMap::default(),
             firsts: Vec::new(),
+            placed: storage::Placed::default(),
         }
     }
 }
@@ -172,6 +173,22 @@ impl<T> Keyed<T> {
         self.items.push(item);
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Systems
+    pub(crate) fn place(&mut self, id: &str, created: i64, item: T) {
+        self.placed.push(id, created);
+        self.push(id, item);
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Systems
+    pub(crate) fn at(&self, at: usize, len: usize) -> Option<&T> {
+        self.items.get(at).filter(|_| at < len)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Systems
+    pub(crate) fn before(&self, id: &str, len: usize) -> Option<&T> {
+        self.at(*self.first.get(id)?, len)
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<&T> {
         self.items.get(*self.first.get(id)?)
     }
@@ -180,16 +197,13 @@ impl<T> Keyed<T> {
         self.first.contains_key(id)
     }
 
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
-        self.items.iter()
-    }
-
     pub(crate) fn len(&self) -> usize {
         self.items.len()
     }
 
     fn truncate(&mut self, len: usize) {
         self.items.truncate(len);
+        self.placed.truncate(len);
         while let Some(id) = self
             .firsts
             .pop_if(|id| self.first.get(id).is_some_and(|at| *at >= len))
@@ -201,6 +215,7 @@ impl<T> Keyed<T> {
     pub(crate) fn take(&mut self) -> Vec<T> {
         self.first.clear();
         self.firsts.clear();
+        self.placed.truncate(0);
         std::mem::take(&mut self.items)
     }
 }

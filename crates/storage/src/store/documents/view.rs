@@ -114,6 +114,16 @@ impl Documents<'_> {
         })
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Systems
+    pub fn system(
+        &self,
+        system: crate::store::system::System,
+        plan: &crate::types::Plan,
+        staged: &dyn crate::store::system::Staged,
+    ) -> Result<crate::types::PlanAnswer, StorageError> {
+        self.store.read(|txn| txn.system_read(system, plan, staged))
+    }
+
     pub fn search(
         &self,
         spec: &crate::types::SearchSpec,

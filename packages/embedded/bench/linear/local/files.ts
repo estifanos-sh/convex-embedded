@@ -1,4 +1,9 @@
-import { makeFunctionReference, signJwt, type StorageWriter } from "convex/server";
+import {
+  makeFunctionReference,
+  paginationOptsValidator,
+  signJwt,
+  type StorageWriter,
+} from "convex/server";
 import { ConvexError, v, type GenericId } from "convex/values";
 
 import { local } from "../convex/_embedded/local";
@@ -249,5 +254,153 @@ export const cardNote = local.query({
       .withIndex("by_n", (q) => q.eq("n", n))
       .first();
     return card === null ? null : { note: card.note ?? null };
+  },
+});
+
+const systemTable = v.union(v.literal("_storage"), v.literal("_scheduled_functions"));
+const order = v.union(v.literal("asc"), v.literal("desc"));
+
+/** A page of the system table `table`, by id or by creation time
+ * (docs/spec/runtime/dispatch.yaml, Systems). */
+export const systemPage = local.query({
+  args: { table: systemTable, order, byId: v.boolean(), paginationOpts: paginationOptsValidator },
+  handler: (ctx, args) => {
+    const rows = ctx.db.system.query(args.table);
+    const walked = args.byId ? rows.withIndex("by_id") : rows;
+    return walked.order(args.order).paginate(args.paginationOpts);
+  },
+});
+
+/** Every row of the system table `table`, collected. */
+export const systemRows = local.query({
+  args: { table: systemTable, order },
+  handler: (ctx, args) => ctx.db.system.query(args.table).order(args.order).collect(),
+});
+
+/** The stored files by id from `from` on, or past it where `past`: a string of any length. */
+export const systemFrom = local.query({
+  handler: (ctx, { from, past }: { from: GenericId<"_storage">; past: boolean }) =>
+    ctx.db.system
+      .query("_storage")
+      .withIndex("by_id", (q) => (past ? q.gt("_id", from) : q.gte("_id", from)))
+      .collect(),
+});
+
+/**
+ * Schedules a job and stores a file, cancels `job` and deletes `file` where given, then walks each
+ * system table in pages of one row, the files again by id, answering what it added and the rows of
+ * every page.
+ */
+export const systemStaged = local.mutation({
+  args: { job: v.optional(v.id("_scheduled_functions")), file: v.optional(v.id("_storage")) },
+  handler: async (ctx, old) => {
+    const added = await ctx.scheduler.runAfter(31_536_000_000, "local/jobs:jobNoop", {});
+    const stored = await ctx.storage.store(new Blob(["staged"]));
+    if (old.job !== undefined) await ctx.scheduler.cancel(old.job);
+    if (old.file !== undefined) await ctx.storage.delete(old.file);
+    const jobs = [];
+    const files = [];
+    let cursor: string | null = null;
+    let isDone = false;
+    while (!isDone) {
+      const page = await ctx.db.system
+        .query("_scheduled_functions")
+        .paginate({ numItems: 1, cursor });
+      jobs.push(...page.page);
+      ({ continueCursor: cursor, isDone } = page);
+    }
+    cursor = null;
+    isDone = false;
+    while (!isDone) {
+      const page = await ctx.db.system.query("_storage").paginate({ numItems: 1, cursor });
+      files.push(...page.page);
+      ({ continueCursor: cursor, isDone } = page);
+    }
+    const byId = [];
+    cursor = null;
+    isDone = false;
+    while (!isDone) {
+      const page = await ctx.db.system
+        .query("_storage")
+        .withIndex("by_id")
+        .order("desc")
+        .paginate({ numItems: 1, cursor });
+      byId.push(...page.page);
+      ({ continueCursor: cursor, isDone } = page);
+    }
+    return { added, stored, jobs, files, byId };
+  },
+});
+
+/** A year out, so a scheduled job stays pending for the whole of a gate. */
+const FAR = 31_536_000_000;
+
+/** Schedules `n` jobs, then walks them in pages of ten. */
+export const systemMany = local.mutation({
+  args: { n: v.number() },
+  handler: async (ctx, { n }): Promise<number> => {
+    for (let at = 0; at < n; at += 1) {
+      await ctx.scheduler.runAfter(FAR, "local/jobs:jobNoop", {});
+    }
+    let rows = 0;
+    let cursor: string | null = null;
+    let isDone = false;
+    while (!isDone) {
+      const page = await ctx.db.system
+        .query("_scheduled_functions")
+        .paginate({ numItems: 10, cursor });
+      rows += page.page.length;
+      ({ continueCursor: cursor, isDone } = page);
+    }
+    return rows;
+  },
+});
+
+/**
+ * Schedules a job and stores a file beside the stored `job` and `file`, then walks each system
+ * table: at the walk's first row it adds one more, and cancels the staged job or deletes both
+ * files. Answers the rows each open walk yielded, and those a query opened after it reads.
+ */
+export const systemOpen = local.mutation({
+  args: { job: v.id("_scheduled_functions"), file: v.id("_storage") },
+  handler: async (ctx, stored) => {
+    const schedule = () => ctx.scheduler.runAfter(FAR, "local/jobs:jobNoop", {});
+    const job = await schedule();
+    const file = await ctx.storage.store(new Blob(["staged"]));
+    const jobs = [];
+    for await (const row of ctx.db.system.query("_scheduled_functions")) {
+      if (jobs.push(row) === 1) {
+        await schedule();
+        await ctx.scheduler.cancel(job);
+      }
+    }
+    const files = [];
+    for await (const row of ctx.db.system.query("_storage")) {
+      if (files.push(row) === 1) {
+        await ctx.storage.store(new Blob(["added"]));
+        await ctx.storage.delete(stored.file);
+        await ctx.storage.delete(file);
+      }
+    }
+    return {
+      jobs,
+      files,
+      jobsAfter: await ctx.db.system.query("_scheduled_functions").collect(),
+      filesAfter: await ctx.db.system.query("_storage").collect(),
+    };
+  },
+});
+
+/** A system table Convex does not have: a page and a collect of it, and a read of an index. */
+export const systemUnknown = local.query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    // @ts-expect-error: a table Convex does not have.
+    const unknown = () => ctx.db.system.query("_unknown");
+    return {
+      page: await unknown().paginate(paginationOpts),
+      rows: await unknown().order("desc").collect(),
+      indexed: await unknown().withIndex("by_id").collect().then(String, String),
+    };
   },
 });

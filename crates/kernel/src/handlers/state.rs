@@ -178,6 +178,8 @@ pub(crate) struct Keyed<T> {
     pub(super) items: Vec<T>,
     pub(super) first: FxHashMap<Arc<str>, usize>,
     pub(super) firsts: Vec<Arc<str>>,
+    /// docs/spec/runtime/dispatch.yaml, Systems
+    pub(super) placed: storage::Placed,
 }
 
 #[derive(Clone, Copy)]

@@ -25,7 +25,26 @@ pub enum Bound {
     },
 }
 
+type End<'a> = Option<(&'a ColValue, bool)>;
+
 impl Bound {
+    /// docs/spec/runtime/dispatch.yaml, Ends
+    #[must_use]
+    pub fn edges(&self) -> (End<'_>, End<'_>) {
+        match self {
+            Self::Eq { value } => (Some((value, true)), Some((value, true))),
+            Self::Range {
+                lower,
+                lower_inclusive,
+                upper,
+                upper_inclusive,
+            } => (
+                lower.as_ref().map(|key| (key, *lower_inclusive)),
+                upper.as_ref().map(|key| (key, *upper_inclusive)),
+            ),
+        }
+    }
+
     #[must_use]
     pub fn holds(&self, held: &ColValue) -> bool {
         match self {

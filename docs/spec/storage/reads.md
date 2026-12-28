@@ -5,8 +5,8 @@ Store reads outside a collaborative field.
 ## System
 
 A virtual system table query (`_storage`, `_scheduled_functions`) walks `by_creation_time` or `by_id` from
-its range's near end in query order and stops at the first row past the far end, reading its rows and
-one more (`system_seek`, `system_beyond`, `crates/kernel/src/handlers/query.rs`).
+its range's near end in query order and stops at the first row past the far end, reading its records in
+doubling chunks from the rows asked (`Position::seek`, `crates/storage/src/store/system.rs`).
 
 ## Counts
 

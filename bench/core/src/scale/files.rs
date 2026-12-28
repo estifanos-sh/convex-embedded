@@ -8,13 +8,17 @@
 //! mutation's staged files and jobs (docs/spec/runtime/meta.yaml, Stale), and a page's rows count
 //! in the totals a query and its nested calls are held to
 //! (docs/spec/runtime/limits/transactions.yaml, Query). A write a transaction limit refuses lands
-//! nothing, caught or not (docs/spec/runtime/limits/transactions.yaml, Predicted). One `gate` line a
-//! case.
+//! nothing, caught or not (docs/spec/runtime/limits/transactions.yaml, Predicted). A system table is
+//! paged and collected, in a query and over a mutation's staged jobs, files, cancels and deletes; a
+//! walk left open reads what stood at its first read, a table Convex does not have reads empty, and a
+//! mutation renders each job it pages once (docs/spec/runtime/dispatch.yaml, Systems). One `gate`
+//! line a case.
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use std::cell::RefCell;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 use value::{Object, Value};
 
 use super::device::{Driven, entropy, now, request};
@@ -52,6 +56,14 @@ const CARD: Function = (CallKind::Query, "cards:one");
 const NARROWED: Function = (CallKind::Mutation, "cards:narrowed");
 const NEARLY: Function = (CallKind::Mutation, "cards:nearly");
 const PADS: Function = (CallKind::Query, "cards:pads");
+const PAGE: Function = (CallKind::Query, "local/files:systemPage");
+const ROWS: Function = (CallKind::Query, "local/files:systemRows");
+const FROM: Function = (CallKind::Query, "local/files:systemFrom");
+const STAGED: Function = (CallKind::Mutation, "local/files:systemStaged");
+const MANY: Function = (CallKind::Mutation, "local/files:systemMany");
+const OPEN: Function = (CallKind::Mutation, "local/files:systemOpen");
+const UNKNOWN: Function = (CallKind::Query, "local/files:systemUnknown");
+const SCHEDULE: Function = (CallKind::Mutation, "local/jobs:jobsSchedule");
 
 /// What a gate line found: whether it held, and what it saw.
 type Found = (bool, String);
@@ -844,6 +856,430 @@ fn forecast(pack: &str, dir: &Path) -> Result<[(&'static str, Found); 9], String
     ])
 }
 
+/// The `_id` of each of `rows`.
+fn ids(rows: &Value) -> Vec<String> {
+    let rows = rows.as_array().unwrap_or_default().iter();
+    rows.filter_map(|row| row.get("_id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether `rows` stand in creation order, the older first or, `desc`, the newer.
+fn created_order(rows: &Value, desc: bool) -> bool {
+    let key = |row: &Value| match (row.get("_creationTime"), row.get("_id")) {
+        (Some(Value::Float64(time)), Some(Value::String(id))) => Some((*time, id.clone())),
+        _ => None,
+    };
+    let keys: Vec<_> = rows
+        .as_array()
+        .unwrap_or_default()
+        .iter()
+        .map(key)
+        .collect();
+    keys.windows(2)
+        .all(|pair| pair.iter().all(Option::is_some) && (pair[0] < pair[1]) != desc)
+}
+
+/// A page of `table` as `local/files:systemPage` answers it: its rows, whether it is done and its
+/// continue cursor.
+fn page(
+    driven: &mut Driven,
+    (table, order, by_id): (&str, &str, bool),
+    (size, cursor, end): (u32, Value, Option<Value>),
+) -> Result<(Value, bool, Value), String> {
+    let mut opts = Object::from([
+        ("numItems", Value::Float64(f64::from(size))),
+        ("cursor", cursor),
+    ]);
+    if let Some(end) = end {
+        opts.insert("endCursor", end);
+    }
+    let answer = call(
+        driven,
+        PAGE,
+        [
+            ("table", Value::String(table.into())),
+            ("order", Value::String(order.into())),
+            ("byId", Value::Boolean(by_id)),
+            ("paginationOpts", Value::Object(opts)),
+        ],
+    )?;
+    let part = |name: &str| {
+        answer
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("no {name}"))
+    };
+    Ok((
+        part("page")?,
+        part("isDone")? == Value::Boolean(true),
+        part("continueCursor")?,
+    ))
+}
+
+fn collected(driven: &mut Driven, table: &str, order: &str) -> Result<Value, String> {
+    call(
+        driven,
+        ROWS,
+        [
+            ("table", Value::String(table.into())),
+            ("order", Value::String(order.into())),
+        ],
+    )
+}
+
+/// Five files stored, answering their ids.
+fn five(driven: &mut Driven) -> Result<Vec<String>, String> {
+    (0..5)
+        .map(|_| {
+            let id = local(driven, STORE)?;
+            id.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "no file id".to_owned())
+        })
+        .collect()
+}
+
+fn same(ids: &[String], held: &[String]) -> bool {
+    let sorted = |ids: &[String]| {
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids
+    };
+    sorted(ids) == sorted(held)
+}
+
+/// Five files walked in pages of two, each way, by creation time and by id.
+fn files_paged(driven: &mut Driven, files: &[String]) -> Result<Found, String> {
+    let mut found = Vec::new();
+    for (order, by_id) in [
+        ("asc", false),
+        ("desc", false),
+        ("asc", true),
+        ("desc", true),
+    ] {
+        let (mut cursor, mut sizes, mut walked) = (Value::Null, Vec::new(), Vec::new());
+        for _ in 0..files.len() {
+            let at = ("_storage", order, by_id);
+            let (rows, done, next) = page(driven, at, (2, cursor, None))?;
+            cursor = next;
+            sizes.push((ids(&rows).len(), done));
+            walked.extend(rows.as_array().unwrap_or_default().to_vec());
+            if done {
+                break;
+            }
+        }
+        let walked = Value::Array(walked);
+        let stands = if by_id {
+            let mut held = files.to_vec();
+            held.sort();
+            if order == "desc" {
+                held.reverse();
+            }
+            ids(&walked) == held
+        } else {
+            same(&ids(&walked), files)
+                && created_order(&walked, order == "desc")
+                && walked == collected(driven, "_storage", order)?
+        };
+        found.push((
+            sizes == [(2, false), (2, false), (1, true)] && stands,
+            format!("{order} by_id {by_id} {sizes:?}"),
+        ));
+    }
+    Ok((found.iter().all(|(pass, _)| *pass), format!("{found:?}")))
+}
+
+/// Each row's `_id` and the kind of its job state.
+fn states(rows: &Value) -> Vec<(String, String)> {
+    let rows = rows.as_array().unwrap_or_default().iter();
+    rows.map(|row| {
+        let text = |value: Option<&Value>| value.and_then(Value::as_str).unwrap_or("").to_owned();
+        let state = row.get("state").and_then(|state| state.get("kind"));
+        (text(row.get("_id")), text(state))
+    })
+    .collect()
+}
+
+/// A job scheduled by a call of its own.
+fn scheduled(driven: &mut Driven) -> Result<String, String> {
+    let id = call(driven, SCHEDULE, [("n", Value::Float64(1.0))])?;
+    id.as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "no job id".to_owned())
+}
+
+/// The pages a mutation walks after it scheduled a job and deleted a stored file.
+fn staged_paged(driven: &mut Driven, files: &[String], job: &str) -> Result<Found, String> {
+    let file = Value::String(files[0].clone());
+    let answer = call(driven, STAGED, [("file", file)])?;
+    let part = |name: &str| {
+        answer
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("no {name}"))
+    };
+    let added = part("added")?.as_str().unwrap_or("").to_owned();
+    let pending = |id: &str| (id.to_owned(), "pending".to_owned());
+    let (jobs, stored) = (part("jobs")?, part("files")?);
+    let mut held = files[1..].to_vec();
+    held.push(part("stored")?.as_str().unwrap_or("").to_owned());
+    let walked = ids(&stored);
+    let creation = same(&walked, &held) && created_order(&stored, false);
+    held.sort();
+    held.reverse();
+    let by_id = ids(&part("byId")?);
+    Ok((
+        states(&jobs) == [pending(job), pending(&added)] && creation && by_id == held,
+        format!(
+            "jobs {:?}, files {}, by id {}",
+            states(&jobs),
+            walked.len(),
+            by_id.len()
+        ),
+    ))
+}
+
+/// The pages a mutation walks after it canceled a pending job.
+fn canceled_paged(driven: &mut Driven, job: &str) -> Result<Found, String> {
+    let answer = call(driven, STAGED, [("job", Value::String(job.into()))])?;
+    let jobs = answer.get("jobs").cloned().ok_or("no jobs")?;
+    let held = jobs.as_array().unwrap_or_default().iter();
+    let canceled = held
+        .filter(|row| row.get("_id").and_then(Value::as_str) == Some(job))
+        .all(|row| {
+            row.get("completedTime").is_some()
+                && row
+                    .get("state")
+                    .and_then(|state| state.get("kind"))
+                    .and_then(Value::as_str)
+                    == Some("canceled")
+        });
+    let states = states(&jobs);
+    Ok((
+        canceled && states.iter().any(|(id, _)| id == job) && created_order(&jobs, false),
+        format!("jobs {states:?}"),
+    ))
+}
+
+/// A page read again up to its continue cursor, a file stored since.
+fn bounded_again(driven: &mut Driven) -> Result<Found, String> {
+    let at = ("_storage", "asc", false);
+    let (rows, _, end) = page(driven, at, (2, Value::Null, None))?;
+    local(driven, STORE)?;
+    let (again, done, _) = page(driven, at, (1, Value::Null, Some(end)))?;
+    Ok((
+        rows == again && ids(&rows).len() == 2 && !done,
+        format!(
+            "first {:?}, again {:?}, done {done}",
+            ids(&rows),
+            ids(&again)
+        ),
+    ))
+}
+
+/// Each table collected either way, and the files by id from strings shorter and longer than one.
+fn collects(driven: &mut Driven, files: &[String], jobs: usize) -> Result<Found, String> {
+    let mut pass = true;
+    for order in ["asc", "desc"] {
+        let desc = order == "desc";
+        let stored = collected(driven, "_storage", order)?;
+        let queued = collected(driven, "_scheduled_functions", order)?;
+        pass &= same(&ids(&stored), files)
+            && created_order(&stored, desc)
+            && ids(&queued).len() == jobs
+            && created_order(&queued, desc);
+    }
+    let mut held = files.to_vec();
+    held.sort();
+    let at = held[2].clone();
+    let short = at[..at.len() - 1].to_owned();
+    for (from, past) in [(short, false), (format!("{at}0"), true)] {
+        let answer = call(
+            driven,
+            FROM,
+            [
+                ("from", Value::String(from.clone())),
+                ("past", Value::Boolean(past)),
+            ],
+        )?;
+        let expected: Vec<_> = (held.iter())
+            .filter(|id| if past { **id > from } else { **id >= from })
+            .cloned()
+            .collect();
+        pass &= ids(&answer) == expected;
+    }
+    Ok((pass, format!("{} files, {jobs} jobs", files.len())))
+}
+
+/// A page of at most four files that may read two rows, and the page after it.
+fn rows_bounded(driven: &mut Driven, files: usize) -> Result<Found, String> {
+    let asked = |driven: &mut Driven, cursor: Value| {
+        let opts = Object::from([
+            ("numItems", Value::Float64(4.0)),
+            ("cursor", cursor),
+            ("maximumRowsRead", Value::Float64(2.0)),
+        ]);
+        call(
+            driven,
+            PAGE,
+            [
+                ("table", Value::String("_storage".into())),
+                ("order", Value::String("asc".into())),
+                ("byId", Value::Boolean(false)),
+                ("paginationOpts", Value::Object(opts)),
+            ],
+        )
+    };
+    let first = asked(driven, Value::Null)?;
+    let cursor = first.get("continueCursor").cloned().ok_or("no cursor")?;
+    let next = asked(driven, cursor)?;
+    let part = |of: &Value, name: &str| of.get(name).cloned().unwrap_or(Value::Null);
+    let rows: Vec<_> = [&first, &next]
+        .into_iter()
+        .flat_map(|page| ids(&part(page, "page")))
+        .collect();
+    let whole = ids(&collected(driven, "_storage", "asc")?);
+    let status = Value::String("SplitRequired".into());
+    Ok((
+        files > 4
+            && ids(&part(&first, "page")).len() == 2
+            && part(&first, "pageStatus") == status
+            && part(&first, "isDone") == Value::Boolean(false)
+            && whole.starts_with(&rows)
+            && rows.len() == 4,
+        format!(
+            "status {:?}, rows {}",
+            part(&first, "pageStatus"),
+            rows.len()
+        ),
+    ))
+}
+
+/// Walks of both system tables left open while their mutation adds, cancels and deletes rows.
+fn left_open(pack: &str, dir: &Path) -> Result<Found, String> {
+    let (mut driven, _) = opened(pack, dir)?;
+    let job = scheduled(&mut driven)?;
+    let file = local(&mut driven, STORE)?;
+    let answer = call(
+        &mut driven,
+        OPEN,
+        [("job", Value::String(job)), ("file", file)],
+    )?;
+    let part = |name: &str| {
+        answer
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("no {name}"))
+    };
+    let kinds = |rows: &Value| {
+        let states = states(rows).into_iter().map(|(_, kind)| kind);
+        states.collect::<Vec<_>>()
+    };
+    let (jobs, after) = (kinds(&part("jobs")?), kinds(&part("jobsAfter")?));
+    let files = ids(&part("files")?).len();
+    let files_after = ids(&part("filesAfter")?).len();
+    Ok((
+        jobs == ["pending", "pending"]
+            && after == ["pending", "canceled", "pending"]
+            && files == 2
+            && files_after == 1,
+        format!("jobs {jobs:?} then {after:?}, files {files} then {files_after}"),
+    ))
+}
+
+/// A table Convex does not have, read as a page, collected and by an index.
+fn unknown(driven: &mut Driven) -> Result<Found, String> {
+    let opts = Object::from([("numItems", Value::Float64(2.0)), ("cursor", Value::Null)]);
+    let answer = call(driven, UNKNOWN, [("paginationOpts", Value::Object(opts))])?;
+    let empty = Value::Array(Vec::new());
+    let page = answer.get("page").ok_or("no page")?;
+    let indexed = answer.get("indexed").and_then(Value::as_str).unwrap_or("");
+    Ok((
+        page.get("page") == Some(&empty)
+            && page.get("isDone") == Some(&Value::Boolean(true))
+            && answer.get("rows") == Some(&empty)
+            && indexed.contains("Index _unknown.by_id not found."),
+        format!("{answer:?}"),
+    ))
+}
+
+/// The rows a mutation renders as it pages the `jobs` jobs it scheduled, ten at a time.
+fn rendered(pack: &str, dir: &Path, jobs: u32) -> Result<(u64, Value), String> {
+    let (mut driven, _) = opened(pack, dir)?;
+    let before = storage::RENDERED.load(Ordering::Relaxed);
+    let rows = call(&mut driven, MANY, [("n", Value::Float64(f64::from(jobs)))])?;
+    Ok((storage::RENDERED.load(Ordering::Relaxed) - before, rows))
+}
+
+/// Whether a mutation paging its own jobs renders as much a page however many it scheduled.
+fn flat(pack: &str, dir: &Path) -> Result<Found, String> {
+    let mut pass = true;
+    let mut found = Vec::new();
+    for jobs in [100, 1_000] {
+        let (renders, rows) = rendered(pack, &dir.join(format!("flat{jobs}")), jobs)?;
+        pass &= renders == u64::from(jobs) && rows == Value::Float64(f64::from(jobs));
+        found.push(format!("{jobs} jobs: {renders} renders"));
+    }
+    Ok((pass, found.join(", ")))
+}
+
+/// The system table cases, each over a device of its own.
+fn systems(pack: &str, dir: &Path) -> Result<Vec<(&'static str, Found)>, String> {
+    let failed = |error: String| (false, error);
+    let (mut driven, _) = opened(pack, &dir.join("systems"))?;
+    let files = five(&mut driven)?;
+    let job = scheduled(&mut driven)?;
+    let collects = collects(&mut driven, &files, 1).unwrap_or_else(failed);
+    let paged = files_paged(&mut driven, &files).unwrap_or_else(failed);
+    let staged = staged_paged(&mut driven, &files, &job).unwrap_or_else(failed);
+    let pending = scheduled(&mut driven)?;
+    let canceled = canceled_paged(&mut driven, &pending).unwrap_or_else(failed);
+    let bounded = bounded_again(&mut driven).unwrap_or_else(failed);
+    let limited = rows_bounded(&mut driven, files.len()).unwrap_or_else(failed);
+    let absent = unknown(&mut driven).unwrap_or_else(failed);
+    let open = left_open(pack, &dir.join("open")).unwrap_or_else(failed);
+    let renders = flat(pack, dir).unwrap_or_else(failed);
+    Ok(vec![
+        (
+            "systems: a page of stored files answers and its cursor continues",
+            paged,
+        ),
+        (
+            "systems: a page inside a mutation shows the job it scheduled and hides the file it deleted",
+            staged,
+        ),
+        (
+            "systems: a pending job canceled in its mutation pages as canceled",
+            canceled,
+        ),
+        (
+            "systems: a page bounded by its endCursor reads the same rows again",
+            bounded,
+        ),
+        (
+            "systems: collect of each table returns its rows in order",
+            collects,
+        ),
+        (
+            "systems: a page that may read two rows is cut there and continues",
+            limited,
+        ),
+        (
+            "systems: a table Convex does not have reads empty, its index not found",
+            absent,
+        ),
+        (
+            "systems: a walk left open reads what stood at its first read",
+            open,
+        ),
+        (
+            "systems: a mutation paging its own jobs renders each once",
+            renders,
+        ),
+    ])
+}
+
 const DELETES: [(&str, Function, Ends); 6] = [
     (
         "files: an action's delete stays applied where it returns after",
@@ -917,6 +1353,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         let (mut driven, provider) = opened(pack, &Path::new(dir).join("narrowed"))?;
         found.extend(caught(&mut driven, provider)?);
         found.extend(forecast(pack, &Path::new(dir).join("forecast"))?);
+        found.extend(systems(pack, Path::new(dir))?);
         Ok::<_, String>(found)
     };
     let cases = match cases() {

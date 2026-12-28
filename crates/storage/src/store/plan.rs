@@ -1,17 +1,21 @@
 //! docs/spec/storage/layout.md, Plan
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::btree_map;
-use std::ops::Bound as Edge;
+use std::collections::{BTreeMap, btree_map};
+use std::ops::{Bound as Edge, RangeBounds as _};
+
+use value::Object;
 
 use super::documents::{TableRuntime, doc_scan, doc_scan_run};
 use super::run::{Ordered, Run, no_run};
+use super::system::{Position, Record, Staged, System, columns};
 use super::{ColValue, DEFAULT_READ_PAGE, READ_CAP, StorageError, Txn};
 use crate::data::{Data, Fields};
 use crate::keyspace::documents::Found;
 use crate::objects::Objects;
 use crate::query::Filters;
-use crate::types::{Bound, Order, Plan, PlanAnswer};
+use crate::types::{Bound, Budget, Order, OverlayRow, Plan, PlanAnswer, Walk as KeyWalk};
 
 struct Reads {
     read: Vec<String>,
@@ -179,15 +183,75 @@ fn span(
     Some((low, high))
 }
 
-struct Buffered<'r> {
+/// docs/spec/runtime/dispatch.yaml, Systems
+type Laid<'r> = (Cow<'r, str>, f64, Cow<'r, Object>);
+
+trait Overlaid {
+    fn row(&self, index: usize) -> Option<Laid<'_>>;
+    fn columns(&self, key: &Key, index: usize) -> Result<Option<Vec<ColValue>>, StorageError>;
+}
+
+struct Ran<'r> {
     run: &'r Run,
     order: &'r Ordered,
+}
+
+impl Overlaid for Ran<'_> {
+    fn row(&self, index: usize) -> Option<Laid<'_>> {
+        let (id, creation_time, data) = self.run.staged(index)?;
+        Some((Cow::Borrowed(id), creation_time, Cow::Borrowed(data)))
+    }
+
+    fn columns(&self, _: &Key, index: usize) -> Result<Option<Vec<ColValue>>, StorageError> {
+        (self.run.staged(index))
+            .map(|(id, creation_time, data)| self.order.key(id, creation_time, data))
+            .transpose()
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Systems
+struct Records<'r>(&'r dyn Staged);
+
+impl Overlaid for Records<'_> {
+    fn row(&self, index: usize) -> Option<Laid<'_>> {
+        let row = self.0.row(index)?;
+        Some((
+            Cow::Owned(row.id),
+            row.creation_time,
+            Cow::Owned(row.fields),
+        ))
+    }
+
+    fn columns(&self, key: &Key, _: usize) -> Result<Option<Vec<ColValue>>, StorageError> {
+        Ok(key
+            .iter()
+            .map(|column| ColValue::decode_key(column))
+            .collect())
+    }
+}
+
+struct Buffered<'r> {
+    over: &'r dyn Overlaid,
     rows: btree_map::Range<'r, Key, usize>,
     descending: bool,
     next: Option<(&'r Key, usize)>,
 }
 
-impl Buffered<'_> {
+impl<'r> Buffered<'r> {
+    fn new(
+        over: &'r dyn Overlaid,
+        keys: &'r BTreeMap<Key, usize>,
+        edges: (Edge<Key>, Edge<Key>),
+        direction: Order,
+    ) -> Self {
+        Self {
+            over,
+            rows: keys.range(edges),
+            descending: direction == Order::Desc,
+            next: None,
+        }
+    }
+
     fn peek(&mut self) -> Option<&[Vec<u8>]> {
         if self.next.is_none() {
             let entry = if self.descending {
@@ -207,6 +271,7 @@ impl Buffered<'_> {
 enum Place {
     Staged(usize),
     Store(usize, usize),
+    System(usize),
 }
 
 struct Walk<'p> {
@@ -214,6 +279,7 @@ struct Walk<'p> {
     staging: Option<Buffered<'p>>,
     staged: Vec<(&'p Key, usize)>,
     end: Option<Key>,
+    budget: Budget,
     probe: Key,
     filters: Filters<'p>,
     answer: PlanAnswer,
@@ -222,6 +288,7 @@ struct Walk<'p> {
     scanned: usize,
     at: Place,
     places: Vec<Place>,
+    keys: Vec<Vec<ColValue>>,
     stopped: bool,
     after: Option<Vec<ColValue>>,
     after_at: Option<usize>,
@@ -241,6 +308,7 @@ impl<'p> Walk<'p> {
             staging,
             staged: Vec::new(),
             end: plan.end.as_deref().map(encode_columns),
+            budget: plan.budget,
             probe: Key::new(),
             filters: Filters::new(&plan.filters, &plan.declared),
             answer: PlanAnswer::default(),
@@ -249,6 +317,7 @@ impl<'p> Walk<'p> {
             scanned: 0,
             at: Place::Staged(0),
             places: Vec::new(),
+            keys: Vec::new(),
             stopped: false,
             after: plan.after.clone(),
             after_at: None,
@@ -308,7 +377,7 @@ impl<'p> Walk<'p> {
         if plan.page.is_some() {
             self.places.push(self.at);
         }
-        if self.answer.read > plan.budget.rows || self.answer.bytes > plan.budget.bytes {
+        if self.answer.read > self.budget.rows || self.answer.bytes > self.budget.bytes {
             self.stopped = true;
             return Ok(Next::Stop);
         }
@@ -345,14 +414,14 @@ impl<'p> Walk<'p> {
             return Ok(Next::Go);
         };
         staging.peek();
-        let run = staging.run;
+        let over = staging.over;
         let Some((key, index)) = staging.next.take() else {
             return Ok(Next::Go);
         };
-        let Some((id, creation_time, fields)) = run.staged(index) else {
+        let Some((id, creation_time, fields)) = over.row(index) else {
             return Ok(Next::Go);
         };
-        let ids = self.measure.object(fields);
+        let ids = self.measure.object(&fields);
         let tables = self.measure.unknown(&ids);
         if !tables.is_empty() {
             self.unresolved = Unresolved::Staged(tables);
@@ -365,11 +434,11 @@ impl<'p> Walk<'p> {
         self.at = Place::Staged(self.staged.len());
         let next = self.visit(
             Some(key),
-            id,
+            &id,
             creation_time,
             fields.size() - self.measure.excess(&ids),
-            Some(fields),
-            |walk| walk.rows.staged(id, creation_time, fields),
+            Some(&fields),
+            |walk| walk.rows.staged(&id, creation_time, &fields),
         )?;
         if self.answer.read > read {
             self.staged.push((key, index));
@@ -390,6 +459,33 @@ impl<'p> Walk<'p> {
             }
         }
         Ok(Next::Go)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Systems
+    fn record(
+        &mut self,
+        columns: Vec<ColValue>,
+        key: &Key,
+        row: &OverlayRow,
+    ) -> Result<Next, StorageError> {
+        if let Next::Stop = self.staged_before(Some(key))? {
+            return Ok(Next::Stop);
+        }
+        let read = self.answer.read;
+        self.at = Place::System(self.keys.len());
+        let next = self.visit(
+            Some(key),
+            &row.id,
+            row.creation_time,
+            row.fields.size(),
+            Some(&row.fields),
+            |walk| walk.rows.staged(&row.id, row.creation_time, &row.fields),
+        )?;
+        if self.answer.read > read {
+            self.after = Some(columns.clone());
+        }
+        self.keys.push(columns);
+        Ok(next)
     }
 }
 
@@ -413,22 +509,14 @@ impl Txn<'_> {
             (Some(_), _) => return Err(no_run()),
             (None, _) => None,
         };
-        let staging = match run {
-            Some((at, run)) => match (
-                run.order(at),
-                span(bounds, plan.after.as_deref(), plan.order),
-            ) {
-                (Some(order), Some(edges)) => Some(Buffered {
-                    run,
-                    order,
-                    rows: order.rows.range(edges),
-                    descending: plan.order == Order::Desc,
-                    next: None,
-                }),
-                _ => None,
-            },
-            None => None,
-        };
+        let ran = run.and_then(|(at, run)| {
+            let order = run.order(at)?;
+            Some(Ran { run, order })
+        });
+        let staging = ran.as_ref().and_then(|ran| {
+            let edges = span(bounds, plan.after.as_deref(), plan.order)?;
+            Some(Buffered::new(ran, &ran.order.rows, edges, plan.order))
+        });
         let measure = crate::walk::Measure::new(runtime.walk.as_deref());
         let mut walk = Walk::new(plan, staging, measure);
         let mut chunk = plan.take.clamp(1, DEFAULT_READ_PAGE);
@@ -439,7 +527,7 @@ impl Txn<'_> {
             let place = kept.len();
             let reading = Scanner {
                 runtime: &runtime,
-                run: run.map(|(_, run)| run),
+                run: ran.as_ref().map(|ran| ran.run),
             };
             let (found, done) =
                 self.plan_chunk(&reading, &mut walk, (&scan, &read), chunk, place)?;
@@ -480,6 +568,72 @@ impl Txn<'_> {
             };
         }
         Self::plan_answer(walk, &kept)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Systems
+    pub(super) fn system_read(
+        &self,
+        system: System,
+        plan: &Plan,
+        staged: &dyn Staged,
+    ) -> Result<PlanAnswer, StorageError> {
+        let bounds = plan.bounds.as_deref().unwrap_or(&[]);
+        let created = plan.index.as_deref() != Some("by_id");
+        let records = Records(staged);
+        let measure = crate::walk::Measure::new(None);
+        let Some(edges) = span(bounds, plan.after.as_deref(), plan.order) else {
+            return Self::plan_answer(Walk::new(plan, None, measure), &[]);
+        };
+        let staging = staged
+            .placed()
+            .map(|placed| Buffered::new(&records, placed.keys(created), edges.clone(), plan.order));
+        let mut walk = Walk::new(plan, staging, measure);
+        walk.budget = Budget::default();
+        let (low, high) = &edges;
+        let short_of_the_end = match plan.order {
+            Order::Asc => (Edge::Unbounded, high.as_ref()),
+            Order::Desc => (low.as_ref(), Edge::Unbounded),
+        };
+        let mut from = Position::seek(bounds, plan.after.as_deref(), plan.order, created);
+        let mut chunk = plan.take.clamp(1, DEFAULT_READ_PAGE);
+        'walk: while let Some(at) = from.take() {
+            let page = KeyWalk {
+                created,
+                order: plan.order,
+                time: at.time,
+                id: at.id.as_deref(),
+                inclusive: at.inclusive,
+                limit: chunk,
+            };
+            let records = self.system_records(system, &page, staged)?;
+            from = (records.last())
+                .filter(|_| records.len() == chunk)
+                .map(|last| Position {
+                    time: last.time,
+                    id: Some(last.id.clone()),
+                    inclusive: false,
+                });
+            chunk = (chunk * 2).min(READ_CAP);
+            for Record { id, row, .. } in records {
+                let Some(row) = row else {
+                    continue;
+                };
+                let columns = columns(created, row.creation_time, &id);
+                let key = encode_columns(&columns);
+                if !short_of_the_end.contains(&&key) {
+                    break 'walk;
+                }
+                if edges.contains(&key)
+                    && let Next::Stop = walk.record(columns, &key, &row)?
+                {
+                    break 'walk;
+                }
+            }
+        }
+        while !walk.stopped && walk.ahead().is_some() {
+            walk.staged()?;
+        }
+        Self::plan_answer(walk, &[])
     }
 
     /// docs/spec/runtime/limits/documents.yaml, Measured
@@ -684,30 +838,26 @@ impl Txn<'_> {
             rows,
             scanned,
             places,
+            keys,
             stopped,
             after,
             last,
             ..
         } = walk;
-        let staged_columns = |index: usize| -> Result<Option<Vec<ColValue>>, StorageError> {
-            staging
-                .as_ref()
-                .and_then(|staging| {
-                    let (id, creation_time, data) = staging.run.staged(index)?;
-                    Some(staging.order.key(id, creation_time, data))
-                })
-                .transpose()
+        let staged_columns = |key: &Key, index: usize| {
+            (staging.as_ref()).map_or(Ok(None), |staging| staging.over.columns(key, index))
         };
         let key = |place: Place| -> Result<Option<Vec<ColValue>>, StorageError> {
             match place {
                 Place::Staged(at) => staged
                     .get(at)
-                    .map_or(Ok(None), |&(_, index)| staged_columns(index)),
+                    .map_or(Ok(None), |&(key, index)| staged_columns(key, index)),
                 Place::Store(chunk, at) => kept
                     .get(chunk)
                     .and_then(|found| Some((found, found.hits.get(at)?)))
                     .map(|(found, hit)| found.columns(hit))
                     .transpose(),
+                Place::System(at) => Ok(keys.get(at).cloned()),
             }
         };
         answer.last = last.map(key).transpose()?.flatten();
@@ -737,7 +887,7 @@ impl Txn<'_> {
             {
                 Some(after)
             }
-            (_, Some(&(_, index))) => staged_columns(index)?,
+            (_, Some(&(key, index))) => staged_columns(key, index)?,
             (after, None) => after,
         };
         answer.disclosed = filters.disclosed();
