@@ -1,5 +1,5 @@
 /-!
-# Removal: withholding, ordering, the re-key, the keyless cleanup and the relay
+# Removal: withholding, ordering, the re-key, the owed entry and the relay
 
 The executable model of `docs/spec/sync/keys.yaml` (Added, Generation, Anchored, Appended) and
 `docs/spec/sync/peers.yaml` (Room, Admitted) as revision 7 states removal (the re-key waits for
@@ -33,10 +33,12 @@ the deployment's order; no provisional generation), R8 and L12.
   `Key`, wrapped to the remaining members and naming the generation it replaces as its one `prev`;
   no coalition of removed accounts derives a generation keyed past its removal, whatever earlier
   generations each holds, and a member the newest `Key` wraps opens every earlier one.
-* **Keyless cleanup** (`backdated_refused`, `invited_refused`, `r3_keyless_stands`).
-* **The owed `Anchor{}`** (`anchor_owed`, `anchor_pays`, `busy_anchor_lost`, `unheld_room_lost`): the
-  remover owes its removals an anchor until the room's log holds one past the newest, read from the
-  two logs and kept in no row.
+* **The cleanup** is no entry and has no model here: it is an account's place moving past a
+  dismissal, and who then stands is `RoomStanding.replay` (`member_rests`, `invite_rests`).
+* **The owed entry** (`anchor_owed`, `anchor_pays`, `busy_anchor_lost`, `unheld_room_lost`): an
+  account that dismissed a device owes each room an entry anchored past the dismissal, any entry,
+  until the room's log holds one; read from the two logs (`RoomStanding.owes`, `any_entry_pays`)
+  and kept in no row.
 * **The owed `Remove`** (`owed_survives`; review 6, F6): every holder owes it, so no remover's
   conviction strands a held delete.
 * **Scope** (review 6, N3): one log, never split, never re-adding an account, with every frame held
@@ -678,73 +680,11 @@ theorem newest_opens {C : List K} {a g g' : Nat} (hw : K.wrapK a g ∈ C) (ha : 
   | refl => exact hk
   | step hp _ ih => exact ih (.chain (.known hp) hk)
 
-/-! ## The keyless cleanup (R8) -/
+/-! ## The owed entry -/
 
-/-- An entry of a keyless audience's log: its author device and what it does. -/
-inductive E where
-  | root (d : Nat)
-  | add (d x : Nat)
-  /-- Account `x`'s `Invited`, signed by its device `d` under an `Invite` device `i` signed. -/
-  | invited (d i x : Nat)
-  /-- The remover's anchor of removed device `r`, appended in the act that removes it. -/
-  | anchor (d r : Nat)
-  | key (d : Nat)
-deriving DecidableEq, Repr
-
-def E.author : E → Nat
-  | .root d | .add d _ | .invited d _ _ | .anchor d _ | .key d => d
-
-/-- The devices an entry stands on: its author, and for an `Invited` its `Invite`'s signer. -/
-def E.rests : E → List Nat
-  | .invited d i _ => [d, i]
-  | e => [e.author]
-
-/-- Revision 4: an entry stands unless an anchor in the log names a device it stands on; the cleanup
-covers every entry past the root, wherever the deployment ordered it. -/
-def stands (L : List E) (e : E) : Bool :=
-  (match e with | .root _ => true | _ => false) || !L.any (fun f => match f with
-    | .anchor _ r => e.rests.contains r | _ => false)
-
-/-- Revision 3: a removed device's entries are voided past the first `Key` after its removal. -/
-def stands3 (L : List E) (r : Nat) (i : Nat) : Bool :=
-  match L[i]? with
-  | none => false
-  | some e => e.author != r || !((L.take i).any fun f => match f with | .key _ => true | _ => false)
-
-/-- **Backdated refused** (R8). Once the remover's anchor is in a keyless audience, no entry of
-the removed device past the root stands, in any position the deployment places it: a backdated
-`Add` included. -/
-theorem backdated_refused (L : List E) (d r x : Nat) (h : E.anchor d r ∈ L) :
-    stands L (.add r x) = false := by
-  simp only [stands, E.rests, E.author, Bool.false_or, Bool.not_eq_false', List.any_eq_true]
-  exact ⟨_, h, by simp⟩
-
-/-- **No invite outlives its signer** (R8). The same anchor voids an `Invited` under an `Invite`
-the removed device signed, whoever joined, and an `Invited` the removed device itself signed. -/
-theorem invited_refused (L : List E) (d r x other : Nat) (h : E.anchor d r ∈ L) :
-    stands L (.invited other r x) = false ∧ stands L (.invited r other x) = false := by
-  constructor <;>
-  · simp only [stands, E.rests, Bool.false_or, Bool.not_eq_false', List.any_eq_true]
-    exact ⟨_, h, by simp⟩
-
-/-- **Order-free** (R8). Whether an entry stands depends on which entries the log holds, not on
-their order: a deployment that reorders or rolls back a keyless log changes no verdict on a
-prefix it serves whole. -/
-theorem stands_perm {L L' : List E} (hp : List.Perm L L') (e : E) : stands L e = stands L' e := by
-  simp only [stands, hp.any_eq]
-
-/-- **Revision 3 left it standing.** Under revision 3's rule a keyless audience holds no `Key`,
-so a thief's `Add` the deployment places after the removal stands; revision 4 refuses it. -/
-theorem r3_keyless_stands :
-    stands3 [.root 1, .anchor 1 2, .add 2 9] 2 2 = true ∧
-    stands [.root 1, .anchor 1 2, .add 2 9] (.add 2 9) = false := by
-  decide
-
-/-! ## The owed `Anchor{}` -/
-
-/-- One remover and one keyless room: the account log's length, the places of the removals this
-device's entries made in it, newest first, the anchor in flight, the longest anchor the room's log
-holds, which covers every removal placed before it, and the debt row only the rules replaced kept. -/
+/-- One account and one room: the account log's length, the places of the dismissals in it,
+newest first, the entry in flight, the account's place in the room's log, which covers every
+dismissal before it, and the debt row only the rules replaced kept. -/
 structure Debt where
   len : Nat
   removed : List Nat
@@ -759,15 +699,15 @@ def owed (s : Debt) : Bool :=
   | r :: _ => decide (s.covered ≤ r)
 
 inductive Ev where
-  /-- The account log orders a removal of this device's: a `Remove`, or a `Reset` that keeps it. -/
+  /-- The account log orders a dismissal: a `Remove`, or a `Reset` that keeps another device. -/
   | remove
   /-- Another entry takes the account log's tip. -/
   | other
-  /-- A turn of the device: an anchor is signed where one is owed and none is in flight. -/
+  /-- A turn of the device: an entry is signed where one is owed and none is in flight. -/
   | sign
-  /-- The room's log orders the anchor in flight. -/
+  /-- The room's log orders the entry in flight. -/
   | landed
-  /-- The anchor in flight is refused or forgotten. -/
+  /-- The entry in flight is refused or forgotten. -/
   | lost
 
 def debt (s : Debt) : Ev → Debt
@@ -825,7 +765,7 @@ theorem debt_reached (es : List Ev) : Sound (es.foldl debt Debt.init) := by
   | nil => exact fun _ h => h
   | cons e es ih => exact fun _ h => ih _ (debt_sound h e)
 
-/-- **No removal is forgotten.** A device that owes nothing has every removal covered, after any
+/-- **No dismissal is forgotten.** A device that owes nothing has every dismissal covered, after any
 events, whenever it first reads the room. -/
 theorem anchor_owed (es : List Ev) (h : owed (es.foldl debt Debt.init) = false) :
     ∀ r ∈ (es.foldl debt Debt.init).removed, r < (es.foldl debt Debt.init).covered := by
@@ -841,7 +781,7 @@ theorem anchor_owed (es : List Ev) (h : owed (es.foldl debt Debt.init) = false) 
     · exact h
     · exact Nat.lt_trans (hs.newest q rest hl r hr) h
 
-/-- **One anchor pays every removal before it**: with none in flight, a turn and the anchor's landing
+/-- **One entry pays every dismissal before it**: with none in flight, a turn and the entry's landing
 leave nothing owed. -/
 theorem anchor_pays {s : Debt} (h : Sound s) (hf : s.flight = none) :
     owed (debt (debt s .sign) .landed) = false := by
@@ -865,7 +805,7 @@ def rowed (held : Bool) (s : Debt) : Ev → Debt
       if s.row then { s with flight := some (s.flight.getD s.len), row := false } else s
   | e => debt s e
 
-/-- A second removal while the first anchor flies is never covered. -/
+/-- A second dismissal while the first entry flies is never covered. -/
 theorem busy_anchor_lost :
     let s := [Ev.remove, .sign, .remove, .sign, .landed].foldl (rowed true) Debt.init
     owed s = true ∧ s.row = false := by
