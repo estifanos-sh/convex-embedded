@@ -58,6 +58,24 @@ export const handed = replicated.query({
   },
 });
 
+const retention: FunctionReference<"mutation", "internal"> =
+  componentsGeneric().embedded.rev.retain;
+
+/** A revision kept of the row `id` of the device's own table `shapeLocal`, asked of the component. */
+export const local = replicated.mutation({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) => {
+    await ctx.runMutation(retention, {
+      table: "shapeLocal",
+      rowId: id,
+      value: { body: "kept" },
+      deleted: false,
+      origin: "savepoint",
+    });
+    return null;
+  },
+});
+
 /** The note written back to revision `revId`; answers the note as the restore left it. */
 export const restore = replicated.mutation({
   args: { id: v.id("notes"), revId: v.string() },

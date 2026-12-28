@@ -58,10 +58,8 @@ impl SystemTable for Files {
         if let Some((file, _)) = session.stored(local) {
             return Ok(file.row().map(OverlayRow::document));
         }
-        let file = session.env.store.files().read(local).map_err(authored)?;
-        file.as_ref()
-            .map_or(Ok(()), |file| session.readable(file))?;
-        Ok(file
+        Ok(session
+            .filed(local)?
             .as_ref()
             .and_then(storage::FileMetadata::row)
             .map(OverlayRow::document))

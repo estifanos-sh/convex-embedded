@@ -4,10 +4,11 @@ use runtime::Kind;
 use std::cell::OnceCell;
 
 use rustc_hash::FxHashMap;
-use storage::StorageError;
+use storage::{FileSeal, FileState, StorageError, TableDef, TablePlacement};
 use value::{Validator, Value};
 
 use super::meter::Bounds;
+use super::session::{Fault, unsupported};
 
 /// docs/spec/runtime/dispatch.yaml, Registered
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,13 +20,70 @@ pub(crate) enum Placement {
 }
 
 impl Placement {
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) const fn bounds(self) -> &'static Bounds {
+    /// docs/spec/runtime/dispatch.yaml, Reached
+    pub(crate) const fn rules(self) -> &'static Rules {
         match self {
-            Self::Replicated => &Bounds::CONVEX,
-            Self::Local => &Bounds::DEVICE,
+            Self::Replicated => &REPLICATED,
+            Self::Local => &LOCAL,
         }
     }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Reached
+#[derive(Clone, Copy)]
+pub(crate) enum Reach<'a> {
+    Read,
+    Write(&'a dyn Fn() -> String),
+}
+
+/// docs/spec/runtime/dispatch.yaml, Reached; docs/spec/runtime/dispatch.yaml, Metered; docs/spec/files/storage.yaml, Local; docs/spec/mutations/nested.yaml, Staged
+pub(crate) struct Rules {
+    pub(crate) bounds: &'static Bounds,
+    pub(crate) table: fn(Reach<'_>, &TableDef) -> Result<(), Fault>,
+    pub(crate) calls: Placement,
+    pub(crate) file: FileState,
+    pub(crate) foreign: fn(&str) -> String,
+    pub(crate) unscheduled: &'static str,
+}
+
+static REPLICATED: Rules = Rules {
+    bounds: &Bounds::CONVEX,
+    table: replicated_table,
+    calls: Placement::Replicated,
+    file: FileState::Own {
+        seal: FileSeal::Plain,
+    },
+    foreign: |name| value::Reach::called(&format!("local function {name}")),
+    unscheduled: "is a local function and cannot be scheduled.",
+};
+
+static LOCAL: Rules = Rules {
+    bounds: &Bounds::DEVICE,
+    table: local_table,
+    calls: Placement::Local,
+    file: FileState::Local,
+    foreign: |name| format!("Embedded local functions cannot call replicated function {name}."),
+    unscheduled: "is not a local function: a local function schedules local functions.",
+};
+
+/// docs/spec/runtime/dispatch.yaml, Reached
+fn replicated_table(_: Reach<'_>, def: &TableDef) -> Result<(), Fault> {
+    if def.placement != TablePlacement::Replicated {
+        return Err(unsupported(&value::Reach::replicated(
+            &value::Reach::table(&def.name),
+        )));
+    }
+    Ok(())
+}
+
+/// docs/spec/runtime/dispatch.yaml, Reached
+fn local_table(reach: Reach<'_>, def: &TableDef) -> Result<(), Fault> {
+    if let Reach::Write(refused) = reach
+        && def.placement == TablePlacement::Replicated
+    {
+        return Err(unsupported(&refused()));
+    }
+    Ok(())
 }
 
 /// docs/spec/runtime/dispatch.yaml, Registered

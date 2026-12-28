@@ -605,9 +605,7 @@ impl Session<'_, '_> {
                 scope: None,
             })
         } else {
-            let def = self.def(table)?;
-            self.view(&def)?;
-            def
+            self.def(table)?
         };
         let mut order = match text(source, "order") {
             Some("desc") => Order::Desc,
@@ -933,7 +931,6 @@ impl Session<'_, '_> {
     pub(super) fn count_rows(&mut self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         let def = self.def(table)?;
-        self.view(&def)?;
         self.state.reads.tracker.table(&def.name);
         // docs/spec/mutations/online.yaml, Crossed
         self.state.reads.tracker.unvouched |= def.placement == TablePlacement::Replicated;

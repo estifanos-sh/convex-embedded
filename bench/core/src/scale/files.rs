@@ -2,17 +2,17 @@
 //! device's action or mutation deletes a file, and returns or throws after: its URL asked later and
 //! the watch of its document answer `null` where the delete applied, and the file is left where it
 //! did not. A file a local function stores or is posted is the device's alone, through an emptying
-//! of the store. A replicated mutation's delete of a local table's row is refused
-//! (docs/spec/runtime/dispatch.yaml, Reached), and a component's delete past the bytes its call may
-//! read is refused (docs/spec/runtime/dispatch.yaml, Metered). A stale query reads none of its
-//! mutation's staged files and jobs (docs/spec/runtime/meta.yaml, Stale), and a page's rows count
-//! in the totals a query and its nested calls are held to
+//! of the store. A replicated mutation's delete of a local table's row is refused and so is its
+//! revision of one (docs/spec/runtime/dispatch.yaml, Reached), and a component's delete past the
+//! bytes its call may read is refused (docs/spec/runtime/dispatch.yaml, Metered). A stale query
+//! reads none of its mutation's staged files and jobs (docs/spec/runtime/meta.yaml, Stale), and a
+//! page's rows count in the totals a query and its nested calls are held to
 //! (docs/spec/runtime/limits/transactions.yaml, Query). A write a transaction limit refuses lands
-//! nothing, caught or not (docs/spec/runtime/limits/transactions.yaml, Predicted). A system table is
-//! paged and collected, in a query and over a mutation's staged jobs, files, cancels and deletes; a
-//! walk left open reads what stood at its first read, a table Convex does not have reads empty, and a
-//! mutation renders each job it pages once (docs/spec/runtime/dispatch.yaml, Systems). One `gate`
-//! line a case.
+//! nothing, caught or not (docs/spec/runtime/limits/transactions.yaml, Predicted). A system table
+//! is paged and collected, in a query and over a mutation's staged jobs, files, cancels and
+//! deletes; a walk left open reads what stood at its first read, a table Convex does not have reads
+//! empty, and a mutation renders each job it pages once (docs/spec/runtime/dispatch.yaml, Systems).
+//! One `gate` line a case.
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use std::cell::RefCell;
@@ -41,6 +41,7 @@ const ROW: Function = (CallKind::Mutation, "local/shapes:insert");
 const POINT: Function = (CallKind::Query, "local/shapes:point");
 const DROPPED: Function = (CallKind::Mutation, "mistakes:dropped");
 const JOB: Function = (CallKind::Query, "mistakes:job");
+const KEPT: Function = (CallKind::Mutation, "history:local");
 const NOTE: Function = (CallKind::Mutation, "notes:create");
 const SET: Function = (CallKind::Mutation, "notes:set");
 const SAVE: Function = (CallKind::Mutation, "history:save");
@@ -428,7 +429,8 @@ fn device_alone(driven: &mut Driven, provider: u32) -> Result<Vec<(&'static str,
 }
 
 /// A replicated mutation's delete of a local table's row, called and, on a device that does not
-/// replicate, run as a job it scheduled: what each was answered, and the row after both.
+/// replicate, run as a job it scheduled, and its revision of the row: what each was answered, and
+/// the row after all.
 fn reached(driven: &mut Driven) -> Result<Found, String> {
     // docs/spec/runtime/dispatch.yaml, Reached; docs/spec/mutations/scheduler.yaml, Unreplicated
     driven.drive(vec![CoreInput::Jobs { local: false }])?;
@@ -444,6 +446,7 @@ fn reached(driven: &mut Driven) -> Result<Found, String> {
     let row = point(driven)?;
     let id = row.get("_id").cloned().ok_or("no local row")?;
     let deleted = call(driven, DROPPED, [("id", id.clone())]);
+    let revised = call(driven, KEPT, [("id", id.clone())]);
     let job = call(
         driven,
         DROPPED,
@@ -452,13 +455,15 @@ fn reached(driven: &mut Driven) -> Result<Found, String> {
     let state = call(driven, JOB, [("id", job)])?;
     let left = point(driven)?;
     let words = "Replicated functions cannot access non-replicated table shapeLocal.";
-    let called = deleted
-        .as_ref()
-        .is_err_and(|message| message.contains(&format!("EMBEDDED_UNSUPPORTED {words}")));
+    let called = [&deleted, &revised].iter().all(|answer| {
+        answer
+            .as_ref()
+            .is_err_and(|message| message.contains(&format!("EMBEDDED_UNSUPPORTED {words}")))
+    });
     let failed = state.get("kind").and_then(Value::as_str) == Some("failed");
     Ok((
         called && failed && left == row,
-        format!("delete {deleted:?}, job {state:?}, row {left:?}"),
+        format!("delete {deleted:?}, revision {revised:?}, job {state:?}, row {left:?}"),
     ))
 }
 
@@ -1367,7 +1372,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         // A device of its own, which stops replicating.
         let (mut jobs, _) = opened(pack, &Path::new(dir).join("reach"))?;
         found.push((
-            "reach: a replicated mutation's delete of a local table's row is refused",
+            "reach: a replicated mutation's delete and revision of a local table's row are refused",
             reached(&mut jobs).unwrap_or_else(|error| (false, error)),
         ));
         // A store of its own, whose uploads are the case's alone.

@@ -24,7 +24,7 @@ impl State {
 
     /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn device(&self) -> bool {
-        self.placement == Placement::Local
+        self.rules.calls == Placement::Local
     }
 
     pub(crate) fn mutation(&self) -> Option<&Mutation> {

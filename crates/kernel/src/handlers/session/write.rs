@@ -3,16 +3,18 @@
 use std::borrow::Cow;
 use std::mem;
 
-use storage::{RunWrite, StorageError, TableDef, TablePlacement};
+use storage::{RunWrite, StorageError, TableDef};
 use value::{Reader, Tag, Value, Writer};
 
 use super::read::{Aim, Target, mismatch};
-use super::{
-    Fault, Session, authored, invalid, page_fault, system, system_only, text, unsupported,
-};
+use super::{Fault, Session, authored, invalid, page_fault, system, system_only, text};
 use crate::handlers::meter::{Meter, Metric};
-use crate::handlers::registry::Scope;
+use crate::handlers::registry::{Reach, Scope};
 use crate::handlers::state::Decision;
+
+/// docs/spec/runtime/dispatch.yaml, Reached
+#[derive(Clone, Copy)]
+struct Writable<'d>(&'d TableDef);
 
 /// docs/spec/runtime/dispatch.yaml, Port
 pub(super) enum Change<'a> {
@@ -38,8 +40,8 @@ impl Rewrite {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    fn refused(&self, def: &TableDef, table: &str, fields: &Document<'_>) -> Fault {
-        unsupported(&match self {
+    fn refused(&self, def: &TableDef, table: &str, fields: &Document<'_>) -> String {
+        match self {
             Self::Patch { .. } => {
                 let field = fields.fields.first().map_or_default(|(name, _)| *name);
                 format!(
@@ -48,7 +50,7 @@ impl Rewrite {
                 )
             }
             Self::Replace => format!("Local functions cannot replace replicated table {table}."),
-        })
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Moved
@@ -160,11 +162,13 @@ fn nonexistent(verb: &str, id: &str) -> Fault {
 
 impl Session<'_, '_> {
     /// docs/spec/runtime/dispatch.yaml, Reached
-    fn writable(&self, def: &TableDef, refused: impl FnOnce() -> Fault) -> Result<(), Fault> {
-        if self.state.device() && def.placement == TablePlacement::Replicated {
-            return Err(refused());
-        }
-        Ok(())
+    fn writable<'d>(
+        &self,
+        def: &'d TableDef,
+        refused: &dyn Fn() -> String,
+    ) -> Result<Writable<'d>, Fault> {
+        (self.state.rules.table)(Reach::Write(refused), def)?;
+        Ok(Writable(def))
     }
 
     #[inline(never)]
@@ -176,11 +180,8 @@ impl Session<'_, '_> {
         let document = self.reached(table, document)?;
         let mut fields = Document::object("insert", &document)?;
         let def = self.def(table)?;
-        self.view(&def)?;
-        self.writable(&def, || {
-            unsupported(&format!(
-                "Local functions cannot insert replicated table {table}."
-            ))
+        let to = self.writable(&def, &|| {
+            format!("Local functions cannot insert replicated table {table}.")
         })?;
         if self.env.sealer.membership(&def.name) {
             self.owing(table, "an insert into", true)?;
@@ -205,7 +206,7 @@ impl Session<'_, '_> {
             .named(&def.name)
             .map_err(authored)?;
         let mut seat = self.env.sealer.seat((&def.name, &id), &value);
-        self.stage(&def, &write, &value, false, false, &mut |meter, priced| {
+        self.stage(to, &write, &value, false, false, &mut |meter, priced| {
             meter.inserted(&def.name, &id, priced.written, named)?;
             if let Some(seat) = seat.take() {
                 meter.seated(seat);
@@ -230,7 +231,6 @@ impl Session<'_, '_> {
             return Err(system_only());
         }
         let def = self.def(&table)?;
-        self.view(&def)?;
         let local = match self.target(&table, &def, aim.row)? {
             Target::Filed(filing) => Ok(filing.into_id()),
             Target::Stray(minted) => Err(mismatch(method, &table, minted)),
@@ -258,7 +258,7 @@ impl Session<'_, '_> {
         let document = self.reached(table, value)?;
         let mut fields = Document::object(rewrite.words().0, &document)?;
         Self::own(&mut fields, id)?;
-        self.writable(def, || rewrite.refused(def, table, &fields))?;
+        let to = self.writable(def, &|| rewrite.refused(def, table, &fields))?;
         self.state.meter.point(&def.name, id).map_err(authored)?;
         self.moving(def, id, &fields, &rewrite)?;
         self.audienced(def, id, &fields, &rewrite)?;
@@ -269,7 +269,7 @@ impl Session<'_, '_> {
         let credited = self.state.meter.credit(&def.name, id);
         let value = fields.encode();
         self.stage(
-            def,
+            to,
             &write,
             &value,
             deferred,
@@ -293,10 +293,8 @@ impl Session<'_, '_> {
         table: &str,
         local: Result<String, Fault>,
     ) -> Result<(), Fault> {
-        self.writable(def, || {
-            unsupported(&format!(
-                "Local functions cannot delete replicated table {table}."
-            ))
+        let to = self.writable(def, &|| {
+            format!("Local functions cannot delete replicated table {table}.")
         })?;
         let id = local?;
         self.state.meter.point(&def.name, &id).map_err(authored)?;
@@ -310,7 +308,7 @@ impl Session<'_, '_> {
             root: self.root(),
         };
         let audience = self.env.sealer.audience(&def.name);
-        self.stage(def, &write, &[], false, false, &mut |meter, _| {
+        self.stage(to, &write, &[], false, false, &mut |meter, _| {
             meter.deleted(&def.name, &id, def.merge_fields.len(), audience)
         })
     }
@@ -481,7 +479,7 @@ impl Session<'_, '_> {
     /// docs/spec/runtime/limits/transactions.yaml, Predicted
     fn stage(
         &mut self,
-        def: &TableDef,
+        Writable(def): Writable<'_>,
         write: &RunWrite,
         value: &[u8],
         deferred: bool,

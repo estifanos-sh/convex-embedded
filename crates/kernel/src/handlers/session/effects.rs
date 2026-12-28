@@ -13,9 +13,6 @@ use crate::handlers::meter::{FILES, JOBS};
 use crate::handlers::registry::{Placement, canonical};
 use crate::sealer::Unread;
 
-/// docs/spec/mutations/nested.yaml, Staged
-const NOT_LOCAL: &str = "is not a local function: a local function schedules local functions.";
-
 /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/files/reads.yaml, Uninstalled
 #[cold]
 #[optimize(size)]
@@ -73,23 +70,24 @@ impl Session<'_, '_> {
         let registry = &self.env.registry;
         let path = canonical(name);
         let (kind, placement) = match registry.get(path) {
-            Some(function) => (function.kind, Some(function.placement)),
+            Some(function) => (function.kind, function.placement),
             None => (
                 registry
                     .hosted(path)
                     .ok_or_else(|| crate::handlers::missing(name))?,
-                None,
+                Placement::Replicated,
             ),
         };
         // docs/spec/mutations/nested.yaml, Staged
-        let from_local = self.state.device();
-        let to_local = placement == Some(Placement::Local);
-        let refusal = match (from_local, to_local, kind) {
-            (false, true, _) => "is a local function and cannot be scheduled.",
-            (true, false, _) => NOT_LOCAL,
-            (_, _, runtime::Kind::Query) => "cannot be scheduled locally.",
-            (_, _, runtime::Kind::Mutation) => return Ok(ScheduledFunctionKind::Mutation),
-            (_, _, runtime::Kind::Action) => return Ok(ScheduledFunctionKind::Action),
+        let rules = self.state.rules;
+        let refusal = if placement == rules.calls {
+            match kind {
+                runtime::Kind::Query => "cannot be scheduled locally.",
+                runtime::Kind::Mutation => return Ok(ScheduledFunctionKind::Mutation),
+                runtime::Kind::Action => return Ok(ScheduledFunctionKind::Action),
+            }
+        } else {
+            rules.unscheduled
         };
         Err(fault(
             "EMBEDDED_INVALID_ARGUMENT",
@@ -154,17 +152,15 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/files/storage.yaml, Local
-    pub(crate) fn hidden(&self, file: &FileMetadata) -> bool {
-        !self.state.device() && file.state == FileState::Local
-    }
-
-    /// docs/spec/files/storage.yaml, Local
-    pub(crate) fn readable(&self, file: &FileMetadata) -> Result<(), Fault> {
-        if self.hidden(file) {
-            Err(unshared(&file.storage_id))
-        } else {
-            Ok(())
+    pub(crate) fn filed(&self, local: &str) -> Result<Option<FileMetadata>, Fault> {
+        let file = self.env.store.files().read(local).map_err(authored)?;
+        if let Some(held) = &file
+            && held.state == FileState::Local
+            && self.state.rules.file != FileState::Local
+        {
+            return Err(unshared(&held.storage_id));
         }
+        Ok(file)
     }
 
     pub(crate) fn stored(&self, storage_id: &str) -> Option<&(FileMetadata, Vec<u8>)> {
@@ -206,10 +202,9 @@ impl Session<'_, '_> {
         if self.deleted(&local) {
             return Ok(None);
         }
-        let metadata = self.env.store.files().read(&local).map_err(authored)?;
-        match &metadata {
-            Some(file) => self.readable(file)?,
-            None => self.unfiled(&local, storage_id)?,
+        let metadata = self.filed(&local)?;
+        if metadata.is_none() {
+            self.unfiled(&local, storage_id)?;
         }
         Ok(metadata)
     }
@@ -317,14 +312,13 @@ impl Session<'_, '_> {
         let local = self.local_file(storage_id)?;
         self.state.meter.point(FILES, &local).map_err(authored)?;
         let deleted = self.deleted(&local);
-        let held = self.env.store.files().read(&local).map_err(authored)?;
+        let held = self.filed(&local)?;
         let Some(held) = held.filter(|_| !deleted) else {
             self.unfiled(&local, storage_id)?;
             return Err(unfound(storage_id));
         };
-        self.readable(&held)?;
         // docs/spec/files/storage.yaml, Local
-        if self.state.device() && held.state != FileState::Local {
+        if self.state.rules.file == FileState::Local && held.state != FileState::Local {
             return Err(undeletable(storage_id));
         }
         Ok(local)
@@ -365,13 +359,7 @@ impl Session<'_, '_> {
                 .map(str::to_owned),
             created_time: Some(now),
             updated_time: now,
-            state: if self.state.device() {
-                FileState::Local
-            } else {
-                FileState::Own {
-                    seal: storage::FileSeal::Plain,
-                }
-            },
+            state: self.state.rules.file.clone(),
         };
         let stored = self.state.log.files.len();
         let ordinal = u32::try_from(stored).unwrap_or(u32::MAX);
@@ -419,11 +407,8 @@ impl Session<'_, '_> {
             }));
         }
         let local = self.local_file(storage_id)?;
-        match self.env.store.files().read(&local).map_err(authored)? {
-            Some(metadata) if metadata.held() => {
-                self.readable(&metadata)?;
-                file_chunk(self.env.store, &metadata, index)
-            }
+        match self.filed(&local)? {
+            Some(metadata) if metadata.held() => file_chunk(self.env.store, &metadata, index),
             _ => Ok(Value::Null),
         }
     }
@@ -433,7 +418,7 @@ impl Session<'_, '_> {
     pub(super) fn upload_url(&mut self) -> Value {
         let token = self.env.urls.token(
             self.env.entropy,
-            (&self.state.caller.partition, self.state.placement),
+            (&self.state.caller.partition, self.state.rules.calls),
             self.env.now,
         );
         self.state.log.uploads += 1;

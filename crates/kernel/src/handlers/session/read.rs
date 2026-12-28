@@ -182,7 +182,6 @@ impl Session<'_, '_> {
             return Err(system_only());
         }
         let def = self.def(&table)?;
-        self.view(&def)?;
         self.state
             .meter
             .point(&def.name, aim.id)
@@ -326,9 +325,7 @@ impl Session<'_, '_> {
         let def = if system(table) {
             None
         } else {
-            let def = self.def(table)?;
-            self.view(&def)?;
-            Some(def)
+            Some(self.def(table)?)
         };
         let name = def.as_ref().map_or(table, |def| def.name.as_str());
         Ok(match value::RowId::decode(id) {

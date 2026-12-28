@@ -107,7 +107,8 @@ impl Session<'_, '_> {
                 .addressed(&expected.id, kept, moved, true, references)
                 .map_err(authored)?;
         }
-        let def = store.embedded().table(&expected.table).map_err(authored)?;
+        // docs/spec/runtime/dispatch.yaml, Reached
+        let def = self.def(&expected.table)?;
         let Value::Object(fields) = args else {
             return Ok(());
         };

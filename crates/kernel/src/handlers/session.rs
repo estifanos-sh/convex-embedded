@@ -16,7 +16,7 @@ use crate::files::Urls;
 
 use super::Done;
 use super::ids::Ids;
-use super::registry::{EMBEDDED_PREFIX, Registry, Scope, canonical};
+use super::registry::{EMBEDDED_PREFIX, Reach, Registry, Scope, canonical};
 use super::state::{Access, Call, Decision, Log, Mode, Mutation, State};
 use super::tracker::Tracker;
 
@@ -252,7 +252,7 @@ impl<'a, 'e> Session<'a, 'e> {
     /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn def(&mut self, table: &str) -> Result<Arc<TableDef>, Fault> {
         match self.env.store.embedded().table(table) {
-            Ok(def) => Ok(def),
+            Ok(def) => (self.state.rules.table)(Reach::Read, &def).map(|()| def),
             Err(_) => Err(self.deployment(&value::Reach::table(table))),
         }
     }
@@ -290,16 +290,6 @@ impl<'a, 'e> Session<'a, 'e> {
                 self.deployment("signJwt(), the deployment's key")
             }
         }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Reached
-    pub(crate) fn view(&self, def: &TableDef) -> Result<(), Fault> {
-        if !self.state.device() && def.placement != TablePlacement::Replicated {
-            return Err(unsupported(&value::Reach::replicated(
-                &value::Reach::table(&def.name),
-            )));
-        }
-        Ok(())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reached

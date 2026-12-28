@@ -103,17 +103,11 @@ impl Session<'_, '_> {
             return Err(super::wanted(name, kind, wanted));
         }
         // docs/spec/mutations/nested.yaml, Staged
-        let refused = match (self.state.placement, placement) {
-            (Placement::Local, Placement::Replicated) => {
-                format!("Embedded local functions cannot call replicated function {name}.")
-            }
-            (Placement::Replicated, Placement::Local) => {
-                value::Reach::called(&format!("local function {name}"))
-            }
-            (Placement::Local, Placement::Local)
-            | (Placement::Replicated, Placement::Replicated) => return Ok(()),
-        };
-        Err(fault("EMBEDDED_INVALID_ARGUMENT", &refused))
+        let rules = self.state.rules;
+        if placement != rules.calls {
+            return Err(fault("EMBEDDED_INVALID_ARGUMENT", &(rules.foreign)(name)));
+        }
+        Ok(())
     }
 
     #[inline(never)]

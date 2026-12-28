@@ -1009,6 +1009,7 @@ impl Handlers {
     /// docs/spec/runtime/dispatch.yaml, Run
     fn begin(&mut self, request: Request<'_>, admitted: &Admitted) -> State {
         self.next += 1;
+        let rules = admitted.placement.rules();
         let (mode, access) = match request.call {
             Call::Mutation(_) => (Mode::Mutation(Entry::Root), Access::Writer),
             Call::Query(_) => (Mode::Query { paged: false }, Access::Reader),
@@ -1019,7 +1020,7 @@ impl Handlers {
             caller: request.caller,
             request_id: Hex::encode(&self.draw::<8>()),
             call: request.call,
-            placement: admitted.placement,
+            rules,
             job: request.job,
             frames: vec![Frame {
                 name: admitted.name.clone(),
@@ -1031,7 +1032,7 @@ impl Handlers {
                 outer: None,
             }],
             log: Log::default(),
-            meter: meter::Meter::new(admitted.placement.bounds()),
+            meter: meter::Meter::new(rules.bounds),
             reads: ReadState::default(),
             kept: crate::sealer::Kept::default(),
             needs: None,

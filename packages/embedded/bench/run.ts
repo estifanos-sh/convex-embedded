@@ -32,8 +32,8 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                                           failed read over a keyring answer (bench-core scale
                                           cleared)
                               files       a device's action or mutation deletes a stored file,
-                                          returning or throwing after, and a replicated
-                                          mutation's delete of a local row and a component's
+                                          returning or throwing after, a replicated mutation's
+                                          delete and revision of a local row, and a component's
                                           delete past its read limit (bench-core scale files)
                               outrun      a device's write of a held field that moved from the
                                           value it was born from, its chunks unlanded (bench-core

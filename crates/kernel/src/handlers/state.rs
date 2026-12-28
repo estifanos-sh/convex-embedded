@@ -10,7 +10,7 @@ use value::Value;
 
 use super::meter::{COUNT, Mark, Meter};
 use super::query::Stream;
-use super::registry::{Placement, Scope};
+use super::registry::{Rules, Scope};
 use super::tracker::Tracker;
 use super::{Done, Push, Pushed};
 
@@ -27,8 +27,8 @@ pub(crate) struct State {
     pub(crate) caller: Caller,
     pub(crate) request_id: String,
     pub(crate) call: Call,
-    /// docs/spec/mutations/nested.yaml, Staged
-    pub(crate) placement: Placement,
+    /// docs/spec/runtime/dispatch.yaml, Reached
+    pub(crate) rules: &'static Rules,
     /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) job: Option<String>,
     /// docs/spec/runtime/dispatch.yaml, Run
