@@ -270,7 +270,8 @@ class Seals {
     const recipient = Seals.#PUBLIC;
     const kinds = ["device", "link", "recovery", "account", "sealer"] as const;
     const member = { kind: "device", key: a } as const;
-    const anchor = { length: 7, tip: b };
+    const anchor = { account: c, length: 7, tip: b };
+    const seen = { length: 9, tip: a };
     const ops: { [K in KeyringOp["op"]]: Extract<KeyringOp, { op: K }> } = {
       root: {
         op: "root",
@@ -278,7 +279,7 @@ class Seals {
         member,
         public: recipient,
       },
-      add: { op: "add", member, recipient: b, via: [c, a], public: recipient },
+      add: { op: "add", member, seen, via: [c, a], public: recipient },
       remove: { op: "remove", member },
       key: {
         op: "key",
@@ -294,14 +295,7 @@ class Seals {
       succeeds: { op: "succeeds", root: a, length: 1, tip: b, successions: 2, generations: 3 },
       approved: { op: "approved", member: a, proof: b, public: recipient },
       invite: { op: "invite", key: a, recipient },
-      invited: {
-        op: "invited",
-        member: a,
-        recipient: b,
-        invite: c,
-        proof: run(2, 64),
-        inviter: anchor,
-      },
+      invited: { op: "invited", invite: c, proof: run(2, 64) },
       anchor: { op: "anchor" },
       joined: { op: "joined", nonce, sealed: run(4, 112) },
     };

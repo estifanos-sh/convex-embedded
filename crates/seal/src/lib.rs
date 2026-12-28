@@ -1,5 +1,6 @@
 //! docs/spec/sync/seal.yaml, Devices, Wrapped, Enveloped, Drawn; docs/spec/fields/sealed.yaml, Frozen, Layouts; docs/spec/sync/keys.yaml, Keyring
 
+mod audience;
 mod code;
 mod entropy;
 mod envelope;
@@ -16,6 +17,7 @@ mod suite;
 mod text;
 mod wrap;
 
+pub use audience::{Audience, Moves, Now, Recipient, Refusal, Succession, committed};
 pub use code::{CODE, Code, Pin, joined, label, labelable, unjoined, unlabel};
 pub use entropy::Entropy;
 pub use envelope::{
@@ -25,7 +27,7 @@ pub use error::SealError;
 pub use file::Stream;
 pub use invite::{INVITE, Invitation, proves};
 pub use key::{Device, Holder, KEY_ID, Key};
-pub use log::{Coded, Held, Joined, Labeled, Log, Recipient, Succession, carries, committed};
+pub use log::{Chain, Coded, Held, Joined, Labeled, Log, carries, enrolled};
 use message::Message;
 pub use request::Request;
 pub use seed::{Seed, roomed_by, said_by};

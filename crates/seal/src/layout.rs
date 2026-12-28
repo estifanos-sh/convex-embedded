@@ -177,7 +177,7 @@ pub enum Op {
     },
     Add {
         member: Member,
-        recipient: Option<[u8; 32]>,
+        seen: Option<Seen>,
         via: Vec<[u8; 32]>,
         public: Option<Public>,
     },
@@ -224,11 +224,8 @@ pub enum Op {
         recipient: Public,
     },
     Invited {
-        member: [u8; 32],
-        recipient: [u8; 32],
         invite: [u8; 32],
         proof: [u8; 64],
-        inviter: Anchor,
     },
     Anchor,
     Joined {
@@ -279,7 +276,7 @@ impl Op {
     fn encode_add(&self, out: &mut Writer) {
         let Self::Add {
             member,
-            recipient,
+            seen,
             via,
             public,
         } = self
@@ -288,8 +285,8 @@ impl Op {
         };
         out.u64(1);
         member.encode(out);
-        out.option(recipient.as_ref(), &mut |out, v0| {
-            out.raw(v0);
+        out.option(seen.as_ref(), &mut |out, v0| {
+            v0.encode(out);
         });
         out.list(via, &mut |out, v0| {
             out.raw(v0);
@@ -423,22 +420,12 @@ impl Op {
 
     #[inline(never)]
     fn encode_invited(&self, out: &mut Writer) {
-        let Self::Invited {
-            member,
-            recipient,
-            invite,
-            proof,
-            inviter,
-        } = self
-        else {
+        let Self::Invited { invite, proof } = self else {
             return;
         };
         out.u64(11);
-        out.raw(member);
-        out.raw(recipient);
         out.raw(invite);
         out.raw(proof);
-        inviter.encode(out);
     }
 
     #[inline(never)]
@@ -483,7 +470,7 @@ impl Op {
     fn decode_add(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Add {
             member: Member::decode(input)?,
-            recipient: input.option(&mut |input| input.array::<32>())?,
+            seen: input.option(&mut |input| Seen::decode(input))?,
             via: input.list(&mut |input| input.array::<32>())?,
             public: input.option(&mut |input| Public::decode(input))?,
         })
@@ -570,11 +557,8 @@ impl Op {
     #[inline(never)]
     fn decode_invited(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Invited {
-            member: input.array::<32>()?,
-            recipient: input.array::<32>()?,
             invite: input.array::<32>()?,
             proof: input.array::<64>()?,
-            inviter: Anchor::decode(input)?,
         })
     }
 
@@ -589,11 +573,34 @@ impl Op {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
+    pub account: [u8; 32],
     pub length: u32,
     pub tip: [u8; 32],
 }
 
 impl Anchor {
+    pub fn encode(&self, out: &mut Writer) {
+        out.raw(&self.account);
+        out.u32(self.length);
+        out.raw(&self.tip);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            account: input.array::<32>()?,
+            length: input.u32()?,
+            tip: input.array::<32>()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    pub length: u32,
+    pub tip: [u8; 32],
+}
+
+impl Seen {
     pub fn encode(&self, out: &mut Writer) {
         out.u32(self.length);
         out.raw(&self.tip);
@@ -614,7 +621,7 @@ pub struct Body {
     pub signer: [u8; 32],
     pub anchor: Option<Anchor>,
     pub op: Op,
-    pub from: Option<Anchor>,
+    pub from: Option<Seen>,
 }
 
 impl Body {
@@ -638,7 +645,7 @@ impl Body {
             signer: input.array::<32>()?,
             anchor: input.option(&mut |input| Anchor::decode(input))?,
             op: Op::decode(input)?,
-            from: input.option(&mut |input| Anchor::decode(input))?,
+            from: input.option(&mut |input| Seen::decode(input))?,
         })
     }
 }

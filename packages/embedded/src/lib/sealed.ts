@@ -20,7 +20,7 @@ export interface Link {
 }
 export type Op =
   | { op: "root"; name: Name; member: Member; public?: Public }
-  | { op: "add"; member: Member; recipient?: Uint8Array; via: Uint8Array[]; public?: Public }
+  | { op: "add"; member: Member; seen?: Seen; via: Uint8Array[]; public?: Public }
   | { op: "remove"; member: Member }
   | { op: "key"; id: Uint8Array; recipient: Public; members: Uint8Array; prev?: Link }
   | { op: "pin"; root: Uint8Array }
@@ -37,17 +37,15 @@ export type Op =
     }
   | { op: "approved"; member: Uint8Array; proof: Uint8Array; public: Public }
   | { op: "invite"; key: Uint8Array; recipient: Public }
-  | {
-      op: "invited";
-      member: Uint8Array;
-      recipient: Uint8Array;
-      invite: Uint8Array;
-      proof: Uint8Array;
-      inviter: Anchor;
-    }
+  | { op: "invited"; invite: Uint8Array; proof: Uint8Array }
   | { op: "anchor" }
   | { op: "joined"; nonce: Uint8Array; sealed: Uint8Array };
 export interface Anchor {
+  account: Uint8Array;
+  length: number;
+  tip: Uint8Array;
+}
+export interface Seen {
   length: number;
   tip: Uint8Array;
 }
@@ -57,7 +55,7 @@ export interface Body {
   signer: Uint8Array;
   anchor?: Anchor;
   op: Op;
-  from?: Anchor;
+  from?: Seen;
 }
 export interface Entry {
   body: Body;
@@ -176,10 +174,10 @@ export function writeOp(out: Writer, value: Op): void {
     case "add":
       out.u32(1);
       writeMember(out, value.member);
-      if (value.recipient === undefined || value.recipient === null) out.byte(0);
+      if (value.seen === undefined || value.seen === null) out.byte(0);
       else {
         out.byte(1);
-        out.raw(value.recipient);
+        writeSeen(out, value.seen);
       }
       out.count(value.via.length);
       for (const v0 of value.via) {
@@ -248,11 +246,8 @@ export function writeOp(out: Writer, value: Op): void {
       return;
     case "invited":
       out.u32(11);
-      out.raw(value.member);
-      out.raw(value.recipient);
       out.raw(value.invite);
       out.raw(value.proof);
-      writeAnchor(out, value.inviter);
       return;
     case "anchor":
       out.u32(12);
@@ -278,10 +273,10 @@ export function readOp(input: Reader): Op {
     }
     case 1: {
       const $member = readMember(input);
-      const $recipient = input.bool() ? input.take(32) : undefined;
+      const $seen = input.bool() ? readSeen(input) : undefined;
       const $via = input.list(() => input.take(32));
       const result: Extract<Op, { op: "add" }> = { op: "add", member: $member, via: $via };
-      if ($recipient !== undefined) result.recipient = $recipient;
+      if ($seen !== undefined) result.seen = $seen;
       if (input.bool()) result.public = readPublic(input);
       return result;
     }
@@ -338,14 +333,7 @@ export function readOp(input: Reader): Op {
       return { op: "invite", key: input.take(32), recipient: readPublic(input) };
     }
     case 11: {
-      return {
-        op: "invited",
-        member: input.take(32),
-        recipient: input.take(32),
-        invite: input.take(32),
-        proof: input.take(64),
-        inviter: readAnchor(input),
-      };
+      return { op: "invited", invite: input.take(32), proof: input.take(64) };
     }
     case 12: {
       return { op: "anchor" };
@@ -356,10 +344,18 @@ export function readOp(input: Reader): Op {
   }
 }
 export function writeAnchor(out: Writer, value: Anchor): void {
+  out.raw(value.account);
   out.u32(value.length);
   out.raw(value.tip);
 }
 export function readAnchor(input: Reader): Anchor {
+  return { account: input.take(32), length: input.u32(), tip: input.take(32) };
+}
+export function writeSeen(out: Writer, value: Seen): void {
+  out.u32(value.length);
+  out.raw(value.tip);
+}
+export function readSeen(input: Reader): Seen {
   return { length: input.u32(), tip: input.take(32) };
 }
 export function writeBody(out: Writer, value: Body): void {
@@ -375,7 +371,7 @@ export function writeBody(out: Writer, value: Body): void {
   if (value.from === undefined || value.from === null) out.byte(0);
   else {
     out.byte(1);
-    writeAnchor(out, value.from);
+    writeSeen(out, value.from);
   }
 }
 export function readBody(input: Reader): Body {
@@ -386,7 +382,7 @@ export function readBody(input: Reader): Body {
   const $op = readOp(input);
   const result: Body = { suite: $suite, prev: $prev, signer: $signer, op: $op };
   if ($anchor !== undefined) result.anchor = $anchor;
-  if (input.bool()) result.from = readAnchor(input);
+  if (input.bool()) result.from = readSeen(input);
   return result;
 }
 export function writeEntry(out: Writer, value: Entry): void {
