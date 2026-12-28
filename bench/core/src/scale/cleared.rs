@@ -10,7 +10,8 @@
 //! The `landed` gate (docs/spec/sync/remote.yaml, Turn; docs/spec/storage/end.md, Failed): a
 //! mutation the deployment answers, under a watch it moves, ends as the control does whichever
 //! read the driver's store steps make fails once, a watch shown the same answer again showing
-//! nothing new. One `gate` line.
+//! nothing new. Its cases are a space made under the list of spaces and a page's title, a
+//! collaborative field whose push waits on its keys, edited under the page. One `gate` line.
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, KeysState, Sourced, TickEvent};
 use std::cell::RefCell;
@@ -23,6 +24,7 @@ use super::heavy::Socket;
 
 const SPACES: u32 = 1;
 const DRAFT: u32 = 2;
+const PAGE: u32 = 3;
 const TYPED: &str = "typed";
 
 /// The read to fail while no store step of the driver's is open, and which of the open phases is
@@ -261,53 +263,30 @@ fn named(answer: Option<&CoreAnswer>) -> String {
     format!("{names:?}")
 }
 
-/// How `spaces:create` under a watch of `spaces:list` ends on a signed-in device, the deployment's
-/// frames arriving one a turn as a socket delivers them, so the watch shows the write pending before
-/// it shows it answered; the `unread`th read of the driver's store steps from the first turn failing
-/// once; and whether that read never came.
-fn landed(
-    pack: &str,
-    program: &str,
-    dir: &Path,
+/// `inputs` driven to quiet on a signed-in device, the deployment's frames arriving one a turn as a
+/// socket delivers them, so `watch` shows the write pending before it shows it answered, and the
+/// `unread`th read of the driver's store steps from the first turn failing once. Answers how `call`,
+/// the mutation `path`, was answered and settled, what `watch` showed and how often it was pushed,
+/// and whether that read never came.
+fn drove(
+    (driven, socket): (&mut Driven, &mut Socket),
+    inputs: Vec<CoreInput<'static>>,
+    (call, path): (u32, &str),
+    (watch, read): (u32, fn(Option<&CoreAnswer>) -> String),
     unread: Option<u64>,
 ) -> Result<(String, bool), String> {
-    let (mut driven, mut socket, provider) = signing(pack, program, dir)?;
-    settle(&mut driven, &mut socket)?;
     socket.heard = Some(Vec::new());
-    let listed = Value::Object(Object::from([(
-        "paginationOpts",
-        Value::Object(Object::from([
-            ("numItems", Value::Float64(10.0)),
-            ("cursor", Value::Null),
-        ])),
-    )]));
-    let made = Value::Object(Object::from([
-        ("kind", Value::String("shared".into())),
-        ("name", Value::String("made".into())),
-    ]));
     let from = driven.published.as_ref().map_or(0, Vec::len);
-    let call = driven.next_call();
     STEPS.with_borrow_mut(|(held, _)| *held = unread.map(|n| (n, 1)));
     let drove = driven
-        .drive(vec![
-            CoreInput::Watch {
-                watch: SPACES,
-                provider,
-                request: request(CallKind::Query, "spaces:list", &listed),
-                hosted: true,
-            },
-            CoreInput::Call {
-                call,
-                request: request(CallKind::Mutation, "spaces:create", &made),
-            },
-        ])
-        .and_then(|()| socket.answering_late(&mut driven, &|asked| asked == "query"))
+        .drive(inputs)
+        .and_then(|()| socket.answering_late(driven, &|asked| asked == "query"))
         .and_then(|frames| {
             frames
                 .into_iter()
                 .try_for_each(|frame| driven.drive(vec![frame]))
         })
-        .and_then(|()| settle(&mut driven, &mut socket));
+        .and_then(|()| settle(driven, socket));
     let unfired = STEPS.with_borrow_mut(|(held, _)| held.take()).is_some();
     let told = drove?;
     let settled: Vec<String> = told
@@ -334,19 +313,18 @@ fn landed(
         .iter()
         .flatten()
         .skip(from)
-        .filter(|publication| publication.subscribers.contains(&SPACES))
+        .filter(|publication| publication.subscribers.contains(&watch))
         .map(|publication| publication.answer.as_ref())
         .collect();
     answers.dedup();
-    let shown: Vec<String> = answers.into_iter().map(named).collect();
+    let shown: Vec<String> = answers.into_iter().map(read).collect();
     let pushed = socket
         .heard
         .iter()
         .flatten()
         .filter(|frame| {
-            serde_json::from_str::<serde_json::Value>(frame).is_ok_and(|frame| {
-                frame["type"] == "Mutation" && frame.to_string().contains("spaces:create")
-            })
+            serde_json::from_str::<serde_json::Value>(frame)
+                .is_ok_and(|frame| frame["type"] == "Mutation" && frame.to_string().contains(path))
         })
         .count();
     Ok((
@@ -358,34 +336,180 @@ fn landed(
     ))
 }
 
-/// The `landed` gate's line: whether every failed read ends as the control does.
+/// How `spaces:create` under a watch of `spaces:list` ends.
+fn created(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    unread: Option<u64>,
+) -> Result<(String, bool), String> {
+    let (mut driven, mut socket, provider) = signing(pack, program, dir)?;
+    settle(&mut driven, &mut socket)?;
+    let listed = Value::Object(Object::from([(
+        "paginationOpts",
+        Value::Object(Object::from([
+            ("numItems", Value::Float64(10.0)),
+            ("cursor", Value::Null),
+        ])),
+    )]));
+    let made = Value::Object(Object::from([
+        ("kind", Value::String("shared".into())),
+        ("name", Value::String("made".into())),
+    ]));
+    let call = driven.next_call();
+    let inputs = vec![
+        CoreInput::Watch {
+            watch: SPACES,
+            provider,
+            request: request(CallKind::Query, "spaces:list", &listed),
+            hosted: true,
+        },
+        CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "spaces:create", &made),
+        },
+    ];
+    drove(
+        (&mut driven, &mut socket),
+        inputs,
+        (call, "spaces:create"),
+        (SPACES, named),
+        unread,
+    )
+}
+
+/// What the mutation `path` returns, once the deployment answered it.
+fn returned(
+    (driven, socket): (&mut Driven, &mut Socket),
+    path: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Mutation, path, args),
+    }])?;
+    let answer = driven.settled(call);
+    settle(driven, socket)?;
+    match answer {
+        Some(CoreAnswer::Returned { value }) => {
+            Value::decode(&value).map_err(|error| error.to_string())
+        }
+        other => Err(format!("{path}: {other:?}")),
+    }
+}
+
+/// The title a `pages:get` answer shows, or how else it answered.
+fn titled(answer: Option<&CoreAnswer>) -> String {
+    let Some(CoreAnswer::Returned { value }) = answer else {
+        return format!("{answer:?}");
+    };
+    match Value::decode(value) {
+        Ok(Value::Object(got)) => format!(
+            "{:?}",
+            got.get("page")
+                .and_then(Value::as_object)
+                .and_then(|page| page.get("title"))
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
+/// How `pages:editTitle` under a watch of the page it edits ends.
+fn retitled(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    unread: Option<u64>,
+) -> Result<(String, bool), String> {
+    let (mut driven, mut socket, provider) = signing(pack, program, dir)?;
+    settle(&mut driven, &mut socket)?;
+    let shared = Value::Object(Object::from([
+        ("kind", Value::String("shared".into())),
+        ("name", Value::String("made".into())),
+    ]));
+    let space = returned((&mut driven, &mut socket), "spaces:create", &shared)?;
+    let page = Value::Object(Object::from([
+        ("space", space.clone()),
+        ("parent", Value::Null),
+        ("after", Value::Null),
+        ("title", Value::String("a".into())),
+    ]));
+    let id = returned((&mut driven, &mut socket), "pages:create", &page)?;
+    let got = Value::Object(Object::from([("id", id.clone())]));
+    driven.drive(vec![CoreInput::Watch {
+        watch: PAGE,
+        provider,
+        request: request(CallKind::Query, "pages:get", &got),
+        hosted: true,
+    }])?;
+    settle(&mut driven, &mut socket)?;
+    let edit = Value::Object(Object::from([
+        ("space", space),
+        ("id", id),
+        ("title", Value::String("ab".into())),
+        ("base", Value::String("a".into())),
+    ]));
+    let call = driven.next_call();
+    let inputs = vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Mutation, "pages:editTitle", &edit),
+    }];
+    drove(
+        (&mut driven, &mut socket),
+        inputs,
+        (call, "pages:editTitle"),
+        (PAGE, titled),
+        unread,
+    )
+}
+
+type Case = fn(&str, &str, &Path, Option<u64>) -> Result<(String, bool), String>;
+
+/// The `landed` gate's line: whether every failed read of each case ends as its control does.
 fn swept(pack: &str, program: &str, dir: &Path) -> bool {
     storage::PHASES.get_or_init(|| (entered, left));
-    let control = landed(pack, program, &dir.join("control"), None).map(|(outcome, _)| outcome);
-    let sound = control.as_ref().is_ok_and(|outcome| {
-        outcome.starts_with("answer returned")
-            && outcome.contains(
-                "shows [\"[(\\\"made\\\", false)]\", \"[(\\\"made\\\", true)]\"], pushed 1,",
-            )
-    });
+    let cases: [(&str, Case, &str); 2] = [
+        (
+            "created",
+            created,
+            "shows [\"[(\\\"made\\\", false)]\", \"[(\\\"made\\\", true)]\"], pushed 1,",
+        ),
+        (
+            "retitled",
+            retitled,
+            "shows [\"Some(String(\\\"a\\\"))\", \"Some(String(\\\"ab\\\"))\"], pushed 1,",
+        ),
+    ];
+    let mut pass = true;
+    let mut swept = Vec::new();
     let mut differ = Vec::new();
-    let mut swept = 0;
-    for n in 0.. {
-        let at = dir.join(format!("unread-{n}"));
-        let ran = landed(pack, program, &at, Some(n));
-        #[expect(clippy::unused_result_ok, reason = "a harness's scratch store")]
-        std::fs::remove_dir_all(&at).ok();
-        let outcome = match ran {
-            Ok((_, true)) => break,
-            Ok((outcome, false)) => Ok(outcome),
-            Err(error) => Err(error),
-        };
-        swept += 1;
-        if outcome != control {
-            differ.push(format!("n={n} {outcome:?}"));
+    let mut controls = Vec::new();
+    for (name, case, soundly) in cases {
+        let control = case(pack, program, &dir.join(name), None).map(|(outcome, _)| outcome);
+        pass &= control.as_ref().is_ok_and(|outcome| {
+            outcome.starts_with("answer returned") && outcome.contains(soundly)
+        });
+        for n in 0.. {
+            let at = dir.join(format!("{name}-{n}"));
+            let ran = case(pack, program, &at, Some(n));
+            #[expect(clippy::unused_result_ok, reason = "a harness's scratch store")]
+            std::fs::remove_dir_all(&at).ok();
+            let outcome = match ran {
+                Ok((_, true)) => {
+                    swept.push(format!("{name} {n}"));
+                    break;
+                }
+                Ok((outcome, false)) => Ok(outcome),
+                Err(error) => Err(error),
+            };
+            if outcome != control {
+                differ.push(format!("{name} n={n} {outcome:?}"));
+            }
         }
+        controls.push(format!("{name} {control:?}"));
     }
-    let pass = sound && differ.is_empty();
+    pass &= differ.is_empty();
     println!(
         "gate {}",
         serde_json::json!({
@@ -393,7 +517,7 @@ fn swept(pack: &str, program: &str, dir: &Path) -> bool {
             "pass": pass,
             "swept": swept,
             "differ": differ,
-            "control": format!("{control:?}"),
+            "control": controls,
         })
     );
     pass

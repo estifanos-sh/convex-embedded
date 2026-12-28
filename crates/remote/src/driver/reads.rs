@@ -241,8 +241,13 @@ impl Seats {
     }
 
     /// docs/spec/sync/driver.yaml, Heard; docs/spec/fields/sequencer.yaml, Lag
-    pub(crate) fn turned(&mut self) -> Vec<Seat> {
-        std::mem::take(&mut self.turned)
+    pub(crate) fn turned(&self) -> &[Seat] {
+        &self.turned
+    }
+
+    /// docs/spec/sync/remote.yaml, Turn
+    pub(crate) fn land_turned(&mut self) {
+        self.turned.clear();
     }
 
     /// docs/spec/sync/pages.yaml, Abreast

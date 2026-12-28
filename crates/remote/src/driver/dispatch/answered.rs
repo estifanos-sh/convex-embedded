@@ -377,9 +377,12 @@ impl Pushes {
     ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
         let _settle = storage::Phase::enter("settle");
-        let ts = match flown.committed.get() {
-            Some(&ts) => ts,
+        let committed = match flown.committed.get() {
+            Some(&ts) => Some(ts),
             None => self.commit(session, reads, tick, (seq, flown), outcome)?,
+        };
+        let Some(ts) = committed else {
+            return Ok(());
         };
         Self::sealed(session, &flown.sealing)?;
         if flown.held.is_some() {
@@ -400,7 +403,7 @@ impl Pushes {
         tick: &mut RemoteTick,
         (seq, flown): (CommitSeq, &Flown),
         outcome: WriteOutcome,
-    ) -> RemoteResult<u64> {
+    ) -> RemoteResult<Option<u64>> {
         let mut data = None;
         let end = match &outcome {
             WriteOutcome::Applied { at, receipt } => End {
@@ -469,7 +472,7 @@ impl Pushes {
         let (verdicted, decided) = verdicts.map_or_default(Verdicts::taken);
         let Some((record, about, mut settled, written)) = settling else {
             self.unheard(session, tick, flown, Answer::Kept)?;
-            return Ok(ts);
+            return Ok(None);
         };
         if !flown.retired {
             self.answers.settled(fences, flown.counter);
@@ -487,7 +490,7 @@ impl Pushes {
             end,
             hosted_ms,
         );
-        Ok(*flown.committed.get_or_init(|| ts))
+        Ok(Some(*flown.committed.get_or_init(|| ts)))
     }
 }
 

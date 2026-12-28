@@ -380,12 +380,8 @@ impl Pushes {
     }
 
     /// docs/spec/sync/remote.yaml, Keyless
-    pub(crate) fn keyed(&mut self) -> bool {
-        let keyed = matches!(self.lane, Lane::Waits { on: On::Keyed, .. });
-        if keyed {
-            self.lane = Lane::Idle;
-        }
-        keyed
+    pub(crate) const fn keyed(&self) -> bool {
+        matches!(self.lane, Lane::Waits { on: On::Keyed, .. })
     }
 
     /// docs/spec/mutations/admission.yaml, Unbound
@@ -586,9 +582,6 @@ impl Pushes {
         let stands = session
             .store
             .step(Partition, |store| waited.stands(store, reads))?;
-        if !stands {
-            self.lane = Lane::Idle;
-        }
         Ok(!stands)
     }
 
@@ -784,7 +777,6 @@ impl Pushes {
         let Some(epoch) = session.epoch()? else {
             return Ok(());
         };
-        self.lane = Lane::Idle;
         while self.turn(signed, session, reads, tick, &epoch)? {}
         Ok(())
     }
@@ -833,15 +825,15 @@ impl Pushes {
         if head.is_none() {
             if author.sealing.is_empty() {
                 self.retry = Retry::Clear;
-                return Ok(false);
+                return Ok(self.rest());
             }
             if self.retry.waiting() {
-                return Ok(false);
+                return Ok(self.rest());
             }
         }
         session.need()?;
         if !session.open() {
-            return Ok(false);
+            return Ok(self.rest());
         }
         let fences = session
             .store
@@ -851,7 +843,7 @@ impl Pushes {
             if let Some(seq) = seq {
                 return Ok(self.wait(seq, On::Fence));
             }
-            return Ok(false);
+            return Ok(self.rest());
         }
         if let Some(head) = head {
             return self.record(signed, session, reads, tick, (epoch, author), head);
@@ -870,6 +862,12 @@ impl Pushes {
 
     fn wait(&mut self, seq: CommitSeq, on: On) -> bool {
         self.lane = Lane::Waits { seq, on };
+        false
+    }
+
+    /// docs/spec/sync/remote.yaml, Turn
+    fn rest(&mut self) -> bool {
+        self.lane = Lane::Idle;
         false
     }
 
@@ -1220,7 +1218,6 @@ impl Pushes {
             Ok(())
         })?;
         self.suspect = None;
-        self.lane = Lane::Idle;
         Ok(true)
     }
 }

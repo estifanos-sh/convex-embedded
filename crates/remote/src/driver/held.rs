@@ -885,7 +885,7 @@ impl Watch {
             names.insert(Name::decode(name)?);
         }
         for row in seats.turned() {
-            for name in self.names(&row) {
+            for name in self.names(row) {
                 // docs/spec/fields/sequencer.yaml, Lag
                 held.turned(name.owned());
                 names.insert(name);
@@ -923,6 +923,7 @@ impl Watch {
                 Ok(())
             })?;
         }
+        seats.land_turned();
         for name in plain {
             plans.push((name, held.wants(&name.text()), None));
         }
