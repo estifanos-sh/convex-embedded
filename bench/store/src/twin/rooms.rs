@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Edited, FIRST, Fold};
 use sequence::chunk::key::Inc;
-use sequence::chunk::keyed::{self, Directory, Edit, Slots};
+use sequence::chunk::keyed::{self, Directory, Edit, Slot, Slots};
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::Op;
 use sequence::chunk::rank::Rank;
@@ -19,8 +19,8 @@ use storage::held::{Dot, Field, Head, Mutation, Pair, ROOMED, Roomed};
 use storage::room::{CellKey, Departed, Effect, Frame, Room, RowKey, Snapshots, UnitKey, Write};
 use value::{Object, Value};
 
-use super::Out;
 use super::deployment::held;
+use super::{Out, at, opened};
 
 fn said(error: &sequence::Error) -> String {
     error.to_string()
@@ -964,7 +964,7 @@ pub(super) fn run() -> bool {
         ("record framed twice, standing landed", record_landed()),
     ];
     let mut green = true;
-    for (case, ran) in cases {
+    for (case, ran) in cases.into_iter().chain(fields()) {
         match ran {
             Ok(()) => println!("rooms {case}: held"),
             Err(error) => {
@@ -974,4 +974,429 @@ pub(super) fn run() -> bool {
         }
     }
     green
+}
+
+// The held fields' rebuild: what it must keep. Every expected value is the spec's or the model's,
+// `Embedded.Cells`, never what the engine answered.
+
+fn entries_of(pairs: &[(&str, Value)]) -> Value {
+    Value::Object(
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.clone()))
+            .collect::<Object>(),
+    )
+}
+
+fn ranked_at(depth: u64) -> Rank {
+    let (principal, rank) = roomed(depth, 1);
+    Rank::room(principal, rank)
+}
+
+/// `edit` at `path` as one commit, framed at `depth` where one is given.
+fn committed(
+    deployment: &mut Deployment,
+    depth: Option<u64>,
+    path: &[&str],
+    edit: Edit,
+) -> Out<()> {
+    let edited = Edited {
+        address: Vec::new(),
+        ops: vec![Op::Keyed {
+            item: None,
+            path: path.iter().map(|key| (*key).to_owned()).collect(),
+            edit,
+        }],
+    };
+    deployment.commit(depth.map(ranked_at), &[edited])
+}
+
+/// A model entry, `Under.Entry` at its path: its value (a map's head is `Null`), the depth of its
+/// floor's rank, and `strip`.
+type Modelled = (&'static [&'static str], Option<Value>, Option<u64>, bool);
+
+/// The deployment holds exactly the model's entries.
+fn holds(at: &str, deployment: &Deployment, model: &[Modelled]) -> Out<()> {
+    let mut held: Vec<Slot> = deployment
+        .slots
+        .values()
+        .flat_map(|page| page.entries.iter().cloned())
+        .collect();
+    held.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut want: Vec<Slot> = model
+        .iter()
+        .map(|(path, value, depth, strip)| {
+            let path: Vec<String> = path.iter().map(|key| (*key).to_owned()).collect();
+            Slot {
+                name: keyed::name(&path).into(),
+                value: value.clone(),
+                floor: depth.map(ranked_at),
+                strip: *strip,
+            }
+        })
+        .collect();
+    want.sort_by(|a, b| a.name.cmp(&b.name));
+    (held == want)
+        .then_some(())
+        .ok_or_else(|| format!("{at}: the model holds {want:?}, the engine {held:?}"))
+}
+
+fn reads(at: &str, member: &mut Member, want: &Value) -> Out<()> {
+    let shown = member.shows()?;
+    (shown == *want)
+        .then_some(())
+        .ok_or_else(|| format!("{at}: want {want:?}, shows {shown:?}"))
+}
+
+fn nested_map() -> Kind {
+    Kind::Map(vec![(
+        "m".to_owned(),
+        Kind::Map(vec![("k".to_owned(), Kind::Cell)]),
+    )])
+}
+
+/// `Under.kept_head`: a pending unset of `m` at rank 3 over three heads that hold one entry at `m`
+/// and differ under it. The model's entries of the three folds, and what a member whose pending
+/// record that unset is shows as each head lands.
+fn kept_head() -> Out<()> {
+    let head: Modelled = (&["m"], Some(Value::Null), None, false);
+    let one = Value::Float64(1.0);
+    let heads: [Vec<Modelled>; 3] = [
+        vec![head.clone()],
+        vec![
+            head.clone(),
+            (&["m", "k"], Some(one.clone()), Some(5), false),
+        ],
+        vec![head, (&["m", "k"], None, Some(6), true)],
+    ];
+    let views: [Vec<Modelled>; 3] = [
+        vec![(&["m"], None, Some(3), true)],
+        vec![
+            (&["m"], Some(Value::Null), Some(3), true),
+            (&["m", "k"], Some(one.clone()), Some(5), false),
+        ],
+        vec![
+            (&["m"], Some(Value::Null), Some(3), true),
+            (&["m", "k"], None, Some(6), true),
+        ],
+    ];
+    let empty = entries_of(&[]);
+    let map = entries_of(&[("m", empty.clone())]);
+    let shown = [
+        empty.clone(),
+        entries_of(&[("m", entries_of(&[("k", one.clone())]))]),
+        map.clone(),
+    ];
+    let mut a = Member::open(&nested_map(), &map, 1)?;
+    let unset = a.write(&empty)?;
+    let unset = a.frame(unset, 3)?;
+    let ops: Vec<&Op> = unset.edits.iter().flat_map(|edited| &edited.ops).collect();
+    if !matches!(
+        ops.as_slice(),
+        [Op::Keyed { path, edit: Edit::Unset, .. }] if *path == ["m"]
+    ) {
+        return Err(format!("the pending record holds {ops:?}"));
+    }
+    let mut deployment = Deployment::new(nested_map());
+    committed(&mut deployment, None, &["m"], Edit::Reach)?;
+    for (at, ((head, view), shown)) in heads.iter().zip(&views).zip(&shown).enumerate() {
+        match at {
+            1 => committed(
+                &mut deployment,
+                Some(5),
+                &["m", "k"],
+                Edit::Assign(one.clone()),
+            )?,
+            2 => committed(&mut deployment, Some(6), &["m", "k"], Edit::Unset)?,
+            _ => {}
+        }
+        holds(&format!("head {at}"), &deployment, head)?;
+        a.head(&deployment)?;
+        reads(&format!("member over head {at}"), &mut a, shown)?;
+        let mut folded = Deployment {
+            kind: deployment.kind.clone(),
+            directory: deployment.directory.clone(),
+            slots: deployment.slots.clone(),
+            next: deployment.next,
+            version: deployment.version,
+            floor: deployment.floor,
+        };
+        committed(&mut folded, Some(3), &["m"], Edit::Unset)?;
+        holds(&format!("view over head {at}"), &folded, view)?;
+    }
+    Ok(())
+}
+
+/// `Under.refused_put`: a pending put of `m.k` at rank 3, then a head that floors the key at rank 5
+/// and unsets the map, so the put is refused and reaches nothing.
+fn refused_put() -> Out<()> {
+    let one = Value::Float64(1.0);
+    let empty = entries_of(&[]);
+    let put = entries_of(&[("m", entries_of(&[("k", one.clone())]))]);
+    let landed: Vec<Modelled> = vec![(&["m", "k"], None, Some(5), false)];
+
+    let mut a = Member::open(&nested_map(), &empty, 1)?;
+    let record = a.write(&put)?;
+    a.frame(record, 3)?;
+    reads("pending", &mut a, &put)?;
+
+    let mut blank = Deployment::new(nested_map());
+    committed(&mut blank, Some(3), &["m", "k"], Edit::Assign(one.clone()))?;
+    holds(
+        "view over a blank head",
+        &blank,
+        &[
+            (&["m"], Some(Value::Null), None, false),
+            (&["m", "k"], Some(one.clone()), Some(3), false),
+        ],
+    )?;
+
+    let mut deployment = Deployment::new(nested_map());
+    committed(
+        &mut deployment,
+        Some(5),
+        &["m", "k"],
+        Edit::Assign(one.clone()),
+    )?;
+    committed(&mut deployment, None, &["m"], Edit::Unset)?;
+    holds("the landed head", &deployment, &landed)?;
+    a.head(&deployment)?;
+    reads("member over the landed head", &mut a, &empty)?;
+    committed(&mut deployment, Some(3), &["m", "k"], Edit::Assign(one))?;
+    holds("view over the landed head", &deployment, &landed)
+}
+
+/// A rich text of `text`, `marked` characters from its start under one mark.
+fn rich(text: &str, marked: u32) -> Value {
+    let mark = entries_of(&[
+        ("from", Value::Float64(0.0)),
+        ("key", Value::String("b".to_owned())),
+        ("to", Value::Float64(f64::from(marked))),
+        ("value", Value::Float64(1.0)),
+    ]);
+    entries_of(&[
+        (
+            "marks",
+            Value::Array(if marked == 0 { Vec::new() } else { vec![mark] }),
+        ),
+        ("text", Value::String(text.to_owned())),
+    ])
+}
+
+/// `Chars.departed_delete`: two characters in the head, a pending mark of both and then a pending
+/// delete of the first. The delete departs, and both characters show the mark.
+fn departed_delete() -> Out<()> {
+    let mut a = Member::open(&Kind::Rich, &rich("ab", 0), 1)?;
+    let mark = a.write(&rich("ab", 2))?;
+    let delete = a.write(&rich("b", 1))?;
+    a.field.mint(mark, 2, a.writer, Pair::default());
+    for (counter, marks) in [(mark, true), (delete, false)] {
+        let edits = a.field.rows(counter).ok_or("the record has no ops")?;
+        let ops: Vec<&Op> = edits.iter().flat_map(|edited| &edited.ops).collect();
+        let is_that = match ops.as_slice() {
+            [Op::Mark { .. }] => marks,
+            [Op::Delete { .. }] => !marks,
+            _ => false,
+        };
+        if !is_that {
+            return Err(format!("record {counter} holds {ops:?}"));
+        }
+    }
+    reads("delete pending", &mut a, &rich("b", 1))?;
+    a.field.refuse(&[delete]);
+    reads("delete departed", &mut a, &rich("ab", 2))
+}
+
+/// The three ops of `Under.nested_head_order`: an unset of `a` at rank 3, a put of `a.m.k` at rank
+/// 5 and its unset at rank 6, committed in `order`.
+fn nested_ops(order: [usize; 3]) -> Out<Deployment> {
+    let kind = Kind::Map(vec![("a".to_owned(), nested_map())]);
+    let mut deployment = Deployment::new(kind);
+    for at in order {
+        match at {
+            0 => committed(&mut deployment, Some(3), &["a"], Edit::Unset)?,
+            1 => committed(
+                &mut deployment,
+                Some(5),
+                &["a", "m", "k"],
+                Edit::Assign(Value::Float64(1.0)),
+            )?,
+            _ => committed(&mut deployment, Some(6), &["a", "m", "k"], Edit::Unset)?,
+        }
+    }
+    Ok(deployment)
+}
+
+/// `Under.nested_head_order`: the model's entries in rank order and with the unset of `a` last. The
+/// model transcribes the engine as it is, so the two differ; a mend of the strip changes these to
+/// `Under.mended`'s.
+fn nested_head_order() -> Out<()> {
+    let a: Modelled = (&["a"], Some(Value::Null), Some(3), true);
+    let key: Modelled = (&["a", "m", "k"], None, Some(6), true);
+    let map: Modelled = (&["a", "m"], Some(Value::Null), None, false);
+    holds(
+        "in rank order",
+        &nested_ops([0, 1, 2])?,
+        &[a.clone(), map, key.clone()],
+    )?;
+    holds("the unset of a last", &nested_ops([1, 2, 0])?, &[a, key])
+}
+
+/// What the member's field reads once flushed, and opened again from its closed store.
+fn reopened(member: &mut Member, kind: &Kind, label: &str) -> Out<Value> {
+    let parent = std::env::temp_dir().join("device-harness");
+    std::fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
+    let dir = parent.join(format!("twin-rooms-{}-{label}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let db = dir.join("store").to_string_lossy().into_owned();
+    let store = opened(&db, 1, 0)?;
+    let flush = member.field.flush().map_err(held)?;
+    store.held().write(at(), &flush).map_err(held)?;
+    store.close().map_err(held)?;
+    let store = opened(&db, 1, 1)?;
+    let stored = store
+        .held()
+        .read(at())
+        .map_err(held)?
+        .ok_or("no held field stored")?;
+    let read = Field::open(kind, &stored)
+        .and_then(|mut field| field.read())
+        .map_err(held)?;
+    store.close().map_err(held)?;
+    std::fs::remove_dir_all(&dir).map_err(|error| error.to_string())?;
+    Ok(read)
+}
+
+/// docs/spec/fields/conflicts.yaml, Framed: a placed record that touches a name an own record no
+/// session stamped yet touches unframed folds again with it in rank order, as a reopen folds them.
+/// A member writes `k` 2, and types into `t` where `typed`, in one write; this device writes `k` 1
+/// and then places the member's record.
+fn placed_under_own_write(typed: bool) -> Out<()> {
+    let kind = Kind::Map(vec![
+        ("k".to_owned(), Kind::Cell),
+        ("t".to_owned(), Kind::Text),
+    ]);
+    let written = |k: f64, t: &str| {
+        entries_of(&[("k", Value::Float64(k)), ("t", Value::String(t.to_owned()))])
+    };
+    let theirs = if typed { "abX" } else { "ab" };
+    let mut a = Member::open(&kind, &written(0.0, "ab"), 1)?;
+    let mut b = Member::open(&kind, &written(0.0, "ab"), 2)?;
+    let sent = b.write(&written(2.0, theirs))?;
+    let sent = b.frame(sent, 1)?;
+    a.write(&written(1.0, "ab"))?;
+    a.place(&sent)?;
+    let want = written(1.0, theirs);
+    let live = a.shows()?;
+    let label = if typed { "typed" } else { "plain" };
+    let again = reopened(&mut a, &kind, label)?;
+    (live == want && again == want)
+        .then_some(())
+        .ok_or_else(|| format!("want {want:?}, shows {live:?}, reopened {again:?}"))
+}
+
+/// The held view's work as `records` more pending records are folded or stood: the records its
+/// folds took and the allocations.
+fn counted_work(
+    member: &mut Member,
+    work: &mut dyn FnMut(&mut Member) -> Out<()>,
+) -> Out<[u64; 2]> {
+    member.shows()?;
+    let folded = member.field.containers().folds.records;
+    let heap = bench_trace::HEAP.thread().blocks;
+    work(member)?;
+    member.shows()?;
+    Ok([
+        member.field.containers().folds.records - folded,
+        bench_trace::HEAP.thread().blocks - heap,
+    ])
+}
+
+/// Two members of a list or a rich text who worked apart, `pending` records each, and one merging:
+/// each of the other's frames is placed below every pending record of the first.
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+pub(super) fn merged(kind: &Kind, pending: usize) -> Out<[u64; 2]> {
+    let listed = matches!(kind, Kind::List(_));
+    let item = |n: usize| entries_of(&[("n", Value::Float64(n as f64))]);
+    let seed = if listed {
+        Value::Array(vec![item(0)])
+    } else {
+        rich("ab", 0)
+    };
+    // The next write of a member: an item or a character appended, or for `marking` the first
+    // character's mark set to the write's number.
+    let write = |member: &mut Member, at: usize, marking: bool| -> Out<i64> {
+        let next = match member.shows()? {
+            Value::Array(mut items) => {
+                items.push(item(at));
+                Value::Array(items)
+            }
+            Value::Object(mut read) => {
+                if marking {
+                    let mark = entries_of(&[
+                        ("from", Value::Float64(0.0)),
+                        ("key", Value::String("b".to_owned())),
+                        ("to", Value::Float64(1.0)),
+                        ("value", Value::Float64(at as f64)),
+                    ]);
+                    read.insert("marks", Value::Array(vec![mark]));
+                } else {
+                    let Some(Value::String(text)) = read.get("text") else {
+                        return Err("the field reads no text".to_owned());
+                    };
+                    let text = format!("{text}c");
+                    read.insert("text", Value::String(text));
+                }
+                Value::Object(read)
+            }
+            read => return Err(format!("the field reads {read:?}")),
+        };
+        member.write(&next)
+    };
+    let mut a = Member::open(kind, &seed, 1)?;
+    let mut b = Member::open(kind, &seed, 2)?;
+    let mut theirs = Vec::with_capacity(pending);
+    for at in 1..=pending {
+        let counter = write(&mut b, at, !listed)?;
+        theirs.push(b.frame(counter, at as u64)?);
+    }
+    for at in 1..=pending {
+        let counter = write(&mut a, at, false)?;
+        a.framing(&[counter], (pending + at) as u64)?;
+    }
+    let work = counted_work(&mut a, &mut |a| {
+        theirs.iter().try_for_each(|sent| a.place(sent))
+    })?;
+    let merged = match a.shows()? {
+        Value::Array(items) => items.len() == 1 + 2 * pending,
+        read => matches!(read.get("text"), Some(Value::String(text)) if text.len() == 2 + pending),
+    };
+    merged
+        .then_some(work)
+        .ok_or_else(|| "the merge lost a write".to_owned())
+}
+
+/// `k` pending counts of one name and a landing under them. The view is the landed count and their
+/// sum (docs/spec/fields/conflicts.yaml, Keyed, Exact; `Embedded.Cells.sums`).
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+pub(super) fn counted_under(k: usize) -> Out<[u64; 2]> {
+    let mut a = Member::open(&counts(), &object(Some(0.0)), 1)?;
+    for at in 1..=k {
+        a.write(&object(Some(at as f64)))?;
+    }
+    let mut deployment = Deployment::new(counts());
+    deployment.wrote(&object(Some(10.0)))?;
+    let work = counted_work(&mut a, &mut |a| a.head(&deployment))?;
+    expect("landed under", &mut a, &object(Some((10 + k) as f64)))?;
+    Ok(work)
+}
+
+fn fields() -> [(&'static str, Out<()>); 5] {
+    [
+        ("placed under own write", placed_under_own_write(false)),
+        ("model kept_head", kept_head()),
+        ("model refused_put", refused_put()),
+        ("model departed_delete", departed_delete()),
+        ("model nested_head_order", nested_head_order()),
+    ]
 }

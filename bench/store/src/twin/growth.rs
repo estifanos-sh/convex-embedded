@@ -27,7 +27,7 @@ mod rows;
 
 use super::history::{History, Random, Step, Writers};
 use super::values::KEYS;
-use super::{Kind, Model, System};
+use super::{Kind, Model, Out, System};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Axis {
@@ -869,6 +869,7 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
             )
         );
     }
+    reds += held_work(kind, axis);
     reds += usize::from(full());
     println!(
         "growth: device {}",
@@ -1159,4 +1160,74 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
         COUNTED.join(", ")
     );
     reds == 0
+}
+
+/// A held view's work under many pending records, by the subject and axis that select it: the case
+/// at `n`, answering the records folded and the allocations, and the records each `n` is.
+type HeldRow = (
+    &'static str,
+    &'static str,
+    fn(usize) -> Out<[u64; 2]>,
+    usize,
+);
+
+const HELD_ROWS: [HeldRow; 2] = [
+    // Two members' `n` pending records each, merged: the work grows with the records, not with the
+    // records times the frames placed below them.
+    (
+        "list",
+        "merged",
+        |n| {
+            super::rooms::merged(
+                &sequence::Kind::List(Box::new(sequence::Kind::Map(Vec::new()))),
+                n,
+            )
+        },
+        2,
+    ),
+    (
+        "map",
+        "counted",
+        // `k` counts of one name and a landing under them: standing them costs at most the ops at that
+        // name (`Embedded.Cells.restand_work`).
+        super::rooms::counted_under,
+        1,
+    ),
+];
+
+/// Each [`HELD_ROWS`] row at `s` and `10s`: its work grows with its records
+/// (docs/spec/principles.yaml, Cost), and is red where a record's share grows. Answers the reds.
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+fn held_work(kind: Option<&str>, axis: Option<&str>) -> usize {
+    const S: usize = 100;
+    let mut reds = 0;
+    for (subject, name, case, records) in HELD_ROWS {
+        if kind.is_some_and(|wanted| wanted != subject) || axis.is_some_and(|wanted| wanted != name)
+        {
+            continue;
+        }
+        let (small, big) = match (case(S), case(10 * S)) {
+            (Ok(small), Ok(big)) => (small, big),
+            (Err(failure), _) | (_, Err(failure)) => {
+                reds += 1;
+                println!("growth: RED device {subject} {name}: {failure}");
+                continue;
+            }
+        };
+        let units = [(records * S) as f64, (records * 10 * S) as f64];
+        for (at, counter) in ["records folded", "allocations"].into_iter().enumerate() {
+            let [a, b] = [small, big].map(|work| work[at] as f64);
+            let red = Judged::new(&[(a, units[0])], &[(b, units[1])]).red();
+            reds += usize::from(red);
+            println!(
+                "growth: {}device {subject} {name} {counter}: {a} -> {b} over {} -> {} records ({:.2} -> {:.2} a record)",
+                if red { "RED " } else { "" },
+                units[0],
+                units[1],
+                a / units[0],
+                b / units[1],
+            );
+        }
+    }
+    reds
 }
