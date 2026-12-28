@@ -34,11 +34,15 @@ impl Random {
     }
 
     pub(super) fn next(&mut self) -> f64 {
+        f64::from(self.word()) / 4_294_967_296.0
+    }
+
+    pub(super) fn word(&mut self) -> u32 {
         self.0 = self.0.wrapping_add(0x9e37_79b9);
         let mut z = self.0;
         z = (z ^ (z >> 16)).wrapping_mul(0x85eb_ca6b);
         z = (z ^ (z >> 13)).wrapping_mul(0xc2b2_ae35);
-        f64::from(z ^ (z >> 16)) / 4_294_967_296.0
+        z ^ (z >> 16)
     }
 }
 

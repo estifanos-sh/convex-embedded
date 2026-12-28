@@ -12,7 +12,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "twin" => twin::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | rooms | vectors [from] [count]"
+                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | rooms | vectors [from] [count] | kept"
             );
             ExitCode::FAILURE
         }

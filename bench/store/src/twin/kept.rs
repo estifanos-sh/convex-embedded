@@ -1,0 +1,474 @@
+//! `bench-store twin kept`: what one commit of a local table's row and one open write to and read
+//! from the outbox's files, and what those files hold, as N rows stand, in a process that lives and
+//! in processes that end every so many commits (docs/spec/principles.yaml, Cost).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use lsm::counted::{Class, Tally};
+use storage::{
+    EmbeddedStore, RunEffects, RunFinish, RunStart, RunWrite, StoreSchema, TableDef, TablePlacement,
+};
+use value::{Object, Value};
+
+use super::history::Random;
+use super::{Out, held};
+
+const TABLE: &str = "kept";
+const FIELD: usize = 225;
+/// The times each row is written.
+const WRITES: u32 = 4;
+const SEEDS: [u32; 3] = [1, 2, 3];
+const SMALL: u32 = 10_000;
+const LARGE: u32 = 100_000;
+/// A row count and the commits a process lives.
+type Case = (u32, Option<usize>);
+
+/// The row counts, each with the commits a process lives: `None` lives through them all, and is
+/// what the others of its size are judged against. They run cheapest first, so each case is judged
+/// against runs already printed.
+const CASES: [Case; 7] = [
+    (SMALL, None),
+    (LARGE, None),
+    (SMALL, Some(100)),
+    (SMALL, Some(10)),
+    (LARGE, Some(100)),
+    (SMALL, Some(1)),
+    (LARGE, Some(10)),
+];
+
+/// The bytes the outbox's files of calls and its kept files moved.
+#[derive(Clone, Copy, Default)]
+struct Moved {
+    calls: u64,
+    kept: u64,
+}
+
+impl Moved {
+    const fn both(self) -> u64 {
+        self.calls + self.kept
+    }
+}
+
+/// What one commit or one open moved.
+#[derive(Clone, Copy, Default)]
+struct Step {
+    written: Moved,
+    read: Moved,
+    /// Files of calls it emptied: a compaction begins by emptying the other one.
+    emptied: u64,
+}
+
+/// The commit or open that moved the most, the `commit`th of the script and the `lived`th of its
+/// process.
+#[derive(Clone, Copy, Default)]
+struct Most {
+    step: Step,
+    commit: usize,
+    lived: usize,
+    /// Of a commit's written bytes, those its own `finish` wrote; the rest is maintenance.
+    inside: u64,
+}
+
+impl Most {
+    fn keep(&mut self, other: Self, of: fn(&Step) -> u64) {
+        if of(&other.step) > of(&self.step) {
+            *self = other;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Ran {
+    commit: Most,
+    open_written: Most,
+    open_read: Most,
+    held: u64,
+    written: u64,
+    committed: u64,
+}
+
+impl Ran {
+    fn commit_written(&self) -> u64 {
+        self.commit.step.written.both()
+    }
+
+    fn open_written(&self) -> u64 {
+        self.open_written.step.written.both()
+    }
+
+    fn open_read(&self) -> u64 {
+        self.open_read.step.read.both()
+    }
+
+    const fn held(&self) -> u64 {
+        self.held
+    }
+}
+
+fn tallies() -> [Tally; 2] {
+    let all = storage::FILES.read();
+    [Class::Outbox, Class::Kept].map(|class| all[class as usize])
+}
+
+fn since(before: [Tally; 2]) -> Step {
+    let [calls, kept] = tallies();
+    let [calls, kept] = [calls.since(before[0]), kept.since(before[1])];
+    Step {
+        written: Moved {
+            calls: calls.bytes,
+            kept: kept.bytes,
+        },
+        read: Moved {
+            calls: calls.fetched,
+            kept: kept.fetched,
+        },
+        emptied: calls.truncates,
+    }
+}
+
+fn schema() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![Arc::new(TableDef {
+            name: TABLE.to_owned(),
+            placement: TablePlacement::Device,
+            merge_fields: Vec::new(),
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+            vector_indexes: Vec::new(),
+            staged_vectors: Vec::new(),
+            scope: None,
+        })],
+    }
+}
+
+/// The store's `opens`th open, as a launch takes it: the engine and outbox opened, the schema
+/// prepared, and what the kernel's reconcile lands for a partition with no call.
+fn opened(db: &str, opens: u32) -> Out<EmbeddedStore> {
+    let now = value::Time::decode(1.0, 1.7e12 + f64::from(opens)).unwrap_or(value::Time::ZERO);
+    let mut entropy = [0; 32];
+    entropy[..4].copy_from_slice(&opens.to_le_bytes());
+    let store =
+        EmbeddedStore::open(db, "", "identity", entropy, bench_trace::KEY, now).map_err(held)?;
+    store.migration().prepare(&schema()).map_err(held)?;
+    let outbox = store.lifecycle().outbox();
+    outbox.carried().map_err(held)?;
+    outbox.restore_all().map_err(held)?;
+    Ok(store)
+}
+
+/// One device mutation writing `row`, answering the bytes of the row it wrote.
+fn write(store: &EmbeddedStore, row: u32, insert: bool, field: Vec<u8>) -> Out<u64> {
+    let mut fields = Object::new();
+    fields.insert("body", Value::Bytes(field));
+    let value = Value::Object(fields).encode();
+    let (table, id) = (
+        TABLE.to_owned(),
+        crate::fixture::minted(TABLE, row as usize),
+    );
+    let write = if insert {
+        RunWrite::Insert {
+            table,
+            id,
+            root: true,
+        }
+    } else {
+        RunWrite::Replace {
+            table,
+            id,
+            root: true,
+        }
+    };
+    let run = store.writes().run();
+    run.start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })
+    .map_err(held)?;
+    run.write(&write, None, &value, &mut |_| Ok(()))
+        .map_err(held)?;
+    run.finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })
+    .map_err(held)?;
+    Ok(value.len() as u64)
+}
+
+/// The steps a commit handed out, taken behind it as `Device::maintain` takes them. No idle step
+/// runs: the script's commits stand back to back.
+fn maintain(store: &EmbeddedStore) -> Out<()> {
+    let maintenance = store.lifecycle().maintenance();
+    loop {
+        let due = maintenance.due();
+        if due == 0 {
+            return Ok(());
+        }
+        maintenance.step(due).map_err(held)?;
+    }
+}
+
+/// The fence the store asks of its host, synced at once (docs/spec/storage/durability.md, Asked).
+fn fence(store: &EmbeddedStore) -> Out<()> {
+    if let Some(fence) = store.fence_hand() {
+        fence.sync();
+        store.fence_take().map_err(held)?;
+    }
+    Ok(())
+}
+
+/// Every row in a drawn order, then every row three times again, drawn.
+fn script(random: &mut Random, rows: u32) -> Vec<u32> {
+    let mut first: Vec<u32> = (0..rows).collect();
+    let mut again: Vec<u32> = (1..WRITES).flat_map(|_| 0..rows).collect();
+    for drawn in [&mut first, &mut again] {
+        for at in (1..drawn.len()).rev() {
+            drawn.swap(at, random.word() as usize % (at + 1));
+        }
+    }
+    first.append(&mut again);
+    first
+}
+
+fn run_case(seed: u32, rows: u32, lives: Option<usize>) -> Out<Ran> {
+    let dir: PathBuf = std::env::temp_dir().join("device-harness");
+    let name = format!(
+        "twin-kept-{}-{seed}-{rows}-{}",
+        std::process::id(),
+        lives.unwrap_or(0)
+    );
+    let db = crate::fixture::fresh(&dir, &name);
+    let paths = storage::outbox::names(&db);
+    let files = || {
+        paths
+            .iter()
+            .map(|path| std::fs::metadata(path).map_or(0, |file| file.len()))
+            .sum::<u64>()
+    };
+    let mut random = Random::new(seed);
+    let script = script(&mut random, rows);
+    let session = lives.unwrap_or(script.len());
+    let mut opens = 0;
+    let mut store = opened(&db, opens)?;
+    let mut ran = Ran::default();
+    let start = tallies();
+    for (commit, &row) in (1..).zip(&script) {
+        let nth = (commit - 1) % session + 1;
+        if nth == 1 && commit > 1 {
+            let before = tallies();
+            drop(store);
+            if since(before).written.both() > 0 {
+                return Err("a drop with no close wrote to the outbox".to_owned());
+            }
+            opens += 1;
+            store = opened(&db, opens)?;
+            let open = Most {
+                step: since(before),
+                commit: commit - 1,
+                lived: session,
+                inside: 0,
+            };
+            ran.open_written.keep(open, |step| step.written.both());
+            ran.open_read.keep(open, |step| step.read.both());
+            ran.held = ran.held.max(files());
+        }
+        let mut field = vec![0; FIELD];
+        for chunk in field.chunks_mut(4) {
+            chunk.copy_from_slice(&random.word().to_be_bytes()[..chunk.len()]);
+        }
+        let before = tallies();
+        ran.committed += write(&store, row, commit <= rows as usize, field)?;
+        let inside = since(before).written.both();
+        maintain(&store)?;
+        ran.held = ran.held.max(files());
+        fence(&store)?;
+        ran.commit.keep(
+            Most {
+                step: since(before),
+                commit,
+                lived: nth,
+                inside,
+            },
+            |step| step.written.both(),
+        );
+    }
+    ran.written = since(start).written.both();
+    drop(store);
+    std::fs::remove_dir_all(dir.join(&name)).map_err(|error| error.to_string())?;
+    Ok(ran)
+}
+
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+fn over(count: u64, under: u64) -> f64 {
+    count as f64 / under as f64
+}
+
+fn named(rows: u32, lives: Option<usize>) -> String {
+    lives.map_or_else(
+        || format!("n {rows}, a process that lives"),
+        |commits| format!("n {rows}, sessions of {commits}"),
+    )
+}
+
+fn seeded(seed: u32, rows: u32, lives: Option<usize>) -> Out<Ran> {
+    let ran = run_case(seed, rows, lives)?;
+    let Ran {
+        commit,
+        open_written,
+        open_read,
+        ..
+    } = ran;
+    println!(
+        "kept: {}, seed {seed}: most {} bytes written in one commit (calls {}, kept {}; {} inside finish; calls files emptied {}; commit {}, {} of its process)",
+        named(rows, lives),
+        ran.commit_written(),
+        commit.step.written.calls,
+        commit.step.written.kept,
+        commit.inside,
+        commit.step.emptied,
+        commit.commit,
+        commit.lived,
+    );
+    if lives.is_some() {
+        for (what, most, moved) in [
+            ("written", open_written, open_written.step.written),
+            ("read", open_read, open_read.step.read),
+        ] {
+            println!(
+                "kept: {}, seed {seed}: most {} bytes {what} in one open (calls {}, kept {}; calls files emptied {}; after commit {})",
+                named(rows, lives),
+                moved.both(),
+                moved.calls,
+                moved.kept,
+                most.step.emptied,
+                most.commit,
+            );
+        }
+    }
+    println!(
+        "kept: {}, seed {seed}: files hold at most {}, {:.2} written for each of {} item bytes committed",
+        named(rows, lives),
+        ran.held,
+        over(ran.written, ran.committed),
+        ran.committed,
+    );
+    Ok(ran)
+}
+
+/// Prints the median and the worst seed of each count.
+fn summed(rows: u32, lives: Option<usize>, ran: &[Ran]) {
+    for (what, of) in [
+        (
+            "most written in one commit",
+            Ran::commit_written as fn(&Ran) -> u64,
+        ),
+        ("most written in one open", Ran::open_written),
+        ("most read in one open", Ran::open_read),
+        ("most held by the files", Ran::held),
+    ] {
+        let mut counts: Vec<u64> = ran.iter().map(of).collect();
+        counts.sort_unstable();
+        println!(
+            "kept: {}: {what}: median {}, worst {}",
+            named(rows, lives),
+            counts.get(counts.len() / 2).copied().unwrap_or_default(),
+            counts.last().copied().unwrap_or_default(),
+        );
+    }
+}
+
+/// Whether on every seed `of` the case is at most twice `under` its baseline of the same seed.
+fn judged(
+    line: &str,
+    (case, of): (&[Ran], fn(&Ran) -> u64),
+    (base, under): (&[Ran], fn(&Ran) -> u64),
+) -> bool {
+    let worst = case
+        .iter()
+        .zip(base)
+        .map(|(case, base)| over(of(case), under(base)))
+        .fold(0.0, f64::max);
+    let green = worst <= 2.0;
+    println!(
+        "kept: {} {line}: {worst:.2} times on the worst seed",
+        if green { "green" } else { "RED" }
+    );
+    green
+}
+
+/// Every line that the case `(rows, lives)` completes, against the cases already run.
+fn lines(rows: u32, lives: Option<usize>, done: &[(Case, Vec<Ran>)]) -> bool {
+    let found = |rows, lives| {
+        done.iter()
+            .find(|(case, _)| *case == (rows, lives))
+            .map(|(_, ran)| ran.as_slice())
+    };
+    let (Some(case), Some(living)) = (found(rows, lives), found(rows, None)) else {
+        return true;
+    };
+    let small = found(SMALL, lives).filter(|_| rows == LARGE);
+    let name = named(rows, lives);
+    let mut green = true;
+    if lives.is_none() {
+        if let Some(small) = small {
+            green &= judged(
+                &format!("R1 {name}, one commit's write over n {SMALL}"),
+                (case, Ran::commit_written),
+                (small, Ran::commit_written),
+            );
+        }
+        return green;
+    }
+    green &= judged(
+        &format!("R2 {name}, one commit's write over the run that lives"),
+        (case, Ran::commit_written),
+        (living, Ran::commit_written),
+    );
+    green &= judged(
+        &format!("R2 {name}, one open's write over the lived run's commit"),
+        (case, Ran::open_written),
+        (living, Ran::commit_written),
+    );
+    green &= judged(
+        &format!("R3 {name}, the files held over the run that lives"),
+        (case, Ran::held),
+        (living, Ran::held),
+    );
+    if let Some(small) = small {
+        green &= judged(
+            &format!("R4 {name}, one open's read over n {SMALL}"),
+            (case, Ran::open_read),
+            (small, Ran::open_read),
+        );
+    }
+    green
+}
+
+/// Answers whether every line held.
+pub(super) fn run() -> bool {
+    let mut done = Vec::new();
+    let mut green = true;
+    for (rows, lives) in CASES {
+        let ran = SEEDS
+            .iter()
+            .map(|&seed| seeded(seed, rows, lives))
+            .collect::<Out<Vec<_>>>();
+        let ran = match ran {
+            Ok(ran) => ran,
+            Err(error) => {
+                println!("kept: RED {}: {error}", named(rows, lives));
+                return false;
+            }
+        };
+        summed(rows, lives, &ran);
+        done.push(((rows, lives), ran));
+        green &= lines(rows, lives, &done);
+    }
+    green
+}
