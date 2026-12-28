@@ -40,9 +40,7 @@ use std::sync::Arc;
 use binding::{Failure, RemoteOptions, WatchChange, WatchedDoc};
 use runtime::{Kind, Now, Run, RunId};
 use rustc_hash::FxHashMap;
-use storage::{
-    EmbeddedStore, FileState, RunFinish, RunPush, RunStart, ScheduledFunctionKind, StorageError,
-};
+use storage::{EmbeddedStore, FileState, RunFinish, RunPush, RunStart, StorageError};
 use value::{Entropy, Hex, Object, Time, Value, Wall};
 
 use crate::calls::CallId;
@@ -55,7 +53,6 @@ use self::ids::Ids;
 use self::load::{Script, definition, installed, skewed};
 use self::registry::{Declared, Function, Placement, Registry, canonical, scope_of};
 pub(crate) use self::registry::{SealedArg, Veil};
-use self::session::NOT_LOCAL;
 use self::session::unshared;
 use self::session::{Env, Fault, Requested, Session, authored, fault, text, thrown_name};
 pub(crate) use self::session::{device_url, gone};
@@ -1261,16 +1258,6 @@ enum Nested {
     Parked(Box<Parked>),
 }
 
-/// docs/spec/runtime/kernel.yaml, Awaited
-enum Performed {
-    Now(Result<Value, Rejected>),
-    Wait(Wait),
-    /// docs/spec/runtime/kernel.yaml, Awaited
-    Asleep,
-    /// docs/spec/runtime/kernel.yaml, Loaded
-    Parked(Box<Parked>),
-}
-
 impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Awaited
     fn start_action(
@@ -1285,11 +1272,7 @@ impl Handlers {
                 runner,
                 ran: Ran::failed(failure),
             }),
-            Ok((state, requests)) => {
-                let run = state.run.0;
-                self.runs.insert(run, Active { runner, state });
-                self.drive(cx, run, requests, out);
-            }
+            Ok((state, requests)) => self.act(cx, Active { runner, state }, requests, out),
         }
     }
 
@@ -1316,33 +1299,24 @@ impl Handlers {
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
-    fn drive(
+    fn act(
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
-        run: u64,
+        mut active: Active,
         requests: Vec<Requested>,
         out: &mut Advanced,
     ) {
-        let mut queue: VecDeque<Requested> = requests.into();
+        let mut queue = VecDeque::from(requests);
         loop {
-            if let Some(ending) = self
-                .runs
-                .get_mut(&run)
-                .and_then(|active| active.state.ended.take())
-            {
-                return self.settle(cx, run, ending, out);
+            if let Some(ending) = active.state.ended.take() {
+                return self.settle(cx, active, ending, out);
             }
             let Some(request) = queue.pop_front() else {
+                self.runs.insert(active.state.run.0, active);
                 return;
             };
-            match self.perform(cx, run, &request, out) {
-                Performed::Wait(wait) => out.waits.push(wait),
-                Performed::Parked(parked) => out.parked.push(*parked),
-                Performed::Asleep => {}
-                Performed::Now(answer) => match self.resume(cx, run, request.effect, &answer) {
-                    Ok(more) => queue.extend(more),
-                    Err(failure) => return self.fail(run, failure, out),
-                },
+            if let Some(answer) = self.perform(cx, &mut active, &request, out) {
+                queue.extend(self.resume(cx, &mut active.state, request.effect, &answer));
             }
         }
     }
@@ -1357,36 +1331,21 @@ impl Handlers {
         out: &mut Advanced,
     ) {
         self.sleeping.remove(run, effect);
-        match self.resume(cx, run, runtime::Effect(effect), answer) {
-            Ok(requests) => self.drive(cx, run, requests, out),
-            Err(failure) => self.fail(run, failure, out),
-        }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Awaited
-    fn fail(&mut self, run: u64, failure: Fault, out: &mut Advanced) {
-        if let Some(active) = self.runs.remove(&run) {
-            out.settled.push(Settled {
-                runner: active.runner,
-                ran: Ran {
-                    opened: active.state.kept.exposed,
-                    ..Ran::failed(failure)
-                },
-            });
-        }
+        let Some(mut active) = self.runs.remove(&run) else {
+            return;
+        };
+        let requests = self.resume(cx, &mut active.state, runtime::Effect(effect), answer);
+        self.act(cx, active, requests, out);
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
     fn settle(
-        &mut self,
+        &self,
         cx: &mut Context<'_, EmbeddedStore>,
-        run: u64,
+        Active { runner, state }: Active,
         ending: Ended,
         out: &mut Advanced,
     ) {
-        let Some(Active { runner, state }) = self.runs.remove(&run) else {
-            return;
-        };
         let name = state
             .frames
             .first()
@@ -1412,16 +1371,15 @@ impl Handlers {
     fn resume(
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
-        run: u64,
+        state: &mut State,
         effect: runtime::Effect,
         answer: &Result<Value, Rejected>,
-    ) -> Result<Vec<Requested>, Fault> {
-        let Some(mut active) = self.runs.remove(&run) else {
-            return Ok(Vec::new());
-        };
-        let requests = cx.step(|cx| self.completed(cx, &mut active.state, effect, answer));
-        self.runs.insert(run, active);
-        requests
+    ) -> Vec<Requested> {
+        cx.step(|cx| self.completed(cx, state, effect, answer))
+            .unwrap_or_else(|failure| {
+                state.ended = Some(Err(Done::Failed(failure)));
+                Vec::new()
+            })
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
@@ -1468,46 +1426,57 @@ impl Handlers {
     fn perform(
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
-        run: u64,
+        active: &mut Active,
         request: &Requested,
         out: &mut Advanced,
-    ) -> Performed {
+    ) -> Option<Result<Value, Rejected>> {
         let argument = &request.argument;
-        let effect = request.effect.0;
+        let (run, effect) = (active.state.run.0, request.effect.0);
         match request.op {
-            0 => Performed::Wait(Wait {
-                run,
-                effect,
-                request: argument.clone(),
-            }),
+            0 => {
+                out.waits.push(Wait {
+                    run,
+                    effect,
+                    request: argument.clone(),
+                });
+                None
+            }
             1 => {
                 let until = match argument.get("until") {
                     Some(Value::Float64(until)) => *until,
                     _ => 0.0,
                 };
                 if until <= cx.now.wall_ms() {
-                    return Performed::Now(Ok(Value::Null));
+                    return Some(Ok(Value::Null));
                 }
                 self.sleeping.insert(run, effect, until);
-                Performed::Asleep
+                None
             }
-            2 => match self.call_effect(cx, run, request, None, out) {
-                Nested::Answered(answer) => Performed::Now(answer),
-                Nested::Parked(parked) => Performed::Parked(parked),
+            2 => match self.call_effect(cx, active, request, None, out) {
+                Nested::Answered(answer) => Some(answer),
+                Nested::Parked(parked) => {
+                    out.parked.push(*parked);
+                    None
+                }
             },
-            op @ 3..=9 => Performed::Now(
+            op @ 3..=9 => Some(
                 cx.step(|cx| match op {
-                    3 => self.schedule_effect(cx, argument, out),
+                    3 => self.schedule_effect(cx, &mut active.state, argument, out),
                     4 => Self::cancel_effect(cx, argument, out),
                     5 => self.store_effect(cx, argument, out),
                     6 => Self::get_effect(cx, argument),
                     7 => Self::chunk_effect(cx, argument),
                     8 => vector::search(cx.store, argument),
-                    _ => self.delete_effect(cx, run, argument, out),
+                    _ => {
+                        let (_, mut env) = self.opened(cx)?;
+                        let named =
+                            Session::new(&mut env, &mut active.state).deletable(argument)?;
+                        Self::delete_effect(cx, named, out)
+                    }
                 })
                 .map_err(Rejected::from),
             ),
-            op => Performed::Now(Err(
+            op => Some(Err(
                 fault("EMBEDDED_INVARIANT", &format!("no effect {op}")).into()
             )),
         }
@@ -1517,7 +1486,7 @@ impl Handlers {
     fn call_effect(
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
-        run: u64,
+        active: &mut Active,
         request: &Requested,
         waited: Option<String>,
         out: &mut Advanced,
@@ -1525,9 +1494,6 @@ impl Handlers {
         let rejected =
             |code: &str, message: &str| Nested::Answered(Err(fault(code, message).into()));
         let argument = &request.argument;
-        let Some(active) = self.runs.get(&run) else {
-            return Nested::Answered(Ok(Value::Null));
-        };
         let held = &active.state.caller;
         if cx.standing != held.partition {
             return rejected(
@@ -1588,9 +1554,7 @@ impl Handlers {
             opened,
             ..
         } = self.sync(cx, request_of, None).into_parts();
-        if let Some(active) = self.runs.get_mut(&run) {
-            active.state.kept.exposed |= opened;
-        }
+        active.state.kept.exposed |= opened;
         out.commits.extend(commit.map(|commit| *commit));
         match (done.answer(value), unready, mutation) {
             // docs/spec/runtime/kernel.yaml, Loaded
@@ -1601,7 +1565,7 @@ impl Handlers {
                 ),
                 Some(mutation),
             ) => Nested::Parked(Box::new(Parked {
-                run,
+                run: active.state.run.0,
                 request: request.clone(),
                 loading,
                 failure,
@@ -1612,25 +1576,22 @@ impl Handlers {
             (value, ..) => Nested::Answered(
                 value
                     .map_err(Rejected::from)
-                    .and_then(|value| self.delivered(cx, run, value)),
+                    .and_then(|value| Self::delivered(cx, &mut active.state.kept, value)),
             ),
         }
     }
 
     /// docs/spec/fields/sealed.yaml, Delivered, Quoted
     fn delivered(
-        &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
-        run: u64,
+        kept: &mut crate::sealer::Kept,
         mut value: Value,
     ) -> Result<Value, Rejected> {
         if cx.sealer.sealing() {
             let opened = cx
                 .step(|cx| Ok(cx.sealer.open(cx.store, &mut value)))?
                 .map_err(|failure| Rejected::from(Box::new(failure)))?;
-            if let Some(active) = self.runs.get_mut(&run) {
-                active.state.kept.exposed |= opened;
-            }
+            kept.exposed |= opened;
         }
         Ok(value)
     }
@@ -1660,10 +1621,12 @@ impl Handlers {
             mutation,
             ..
         } = parked;
-        if !self.runs.contains_key(&run) {
+        let Some(mut active) = self.runs.remove(&run) else {
             return (out, Rerun::Ended);
-        }
-        let rerun = match self.call_effect(cx, run, &request, Some(mutation), &mut out) {
+        };
+        let nested = self.call_effect(cx, &mut active, &request, Some(mutation), &mut out);
+        self.runs.insert(run, active);
+        let rerun = match nested {
             Nested::Parked(parked) => Rerun::Parked(parked),
             Nested::Answered(answer) => {
                 let answered = match &answer {
@@ -1681,64 +1644,25 @@ impl Handlers {
         (out, rerun)
     }
 
+    /// docs/spec/mutations/nested.yaml, Staged; docs/spec/runtime/kernel.yaml, Awaited
     fn schedule_effect(
         &mut self,
         cx: &mut Context<'_>,
+        state: &mut State,
         argument: &Value,
         out: &mut Advanced,
     ) -> Result<Value, Fault> {
-        let name = text(argument, "name").ok_or_else(|| {
-            fault(
-                "EMBEDDED_UNSUPPORTED",
-                "A scheduled function is named by its path.",
-            )
-        })?;
-        let function = self.function(name);
-        if function.is_none() && !self.hosted(name) {
-            return Err(missing(name));
-        }
-        // docs/spec/mutations/nested.yaml, Staged
-        let Some(function) = function.filter(|function| function.placement == Placement::Local)
-        else {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("{name} {NOT_LOCAL}"),
-            ));
-        };
-        let kind = match function.kind {
-            Kind::Mutation => ScheduledFunctionKind::Mutation,
-            Kind::Action => ScheduledFunctionKind::Action,
-            Kind::Query => {
-                return Err(fault(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    &format!("{name} cannot be scheduled locally."),
-                ));
-            }
-        };
-        let Some(Value::Float64(ts)) = argument.get("ts") else {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                "The invoke time must be a Date or a finite timestamp",
-            ));
-        };
-        let now = cx.now.now_ms();
-        #[expect(clippy::cast_possible_truncation, reason = "a time in milliseconds")]
-        let due = (ts * 1000.0).trunc() as i64;
-        let job = storage::ScheduledJob::pending(
-            (self.ids)
-                .fresh(cx.store, "_scheduled_functions")
-                .map_err(authored)?,
-            (kind, name),
-            argument
-                .get("args")
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Object::new())),
-            (due, now),
-        );
-        cx.store.schedules().write(&job).map_err(authored)?;
-        let rows = vec![system_row("_scheduled_jobs", job.job_id.clone())];
-        out.commits.push(Commit::effect(&[], rows, true));
-        Ok(Value::String(job.job_id))
+        let (_, mut env) = self.opened(cx)?;
+        let scheduled = Session::new(&mut env, state).schedule(argument)?;
+        let jobs = state.log.schedules.take();
+        (jobs.iter())
+            .try_for_each(|job| cx.store.schedules().write(job))
+            .map_err(authored)?;
+        let rows = jobs
+            .into_iter()
+            .map(|job| system_row("_scheduled_jobs", job.job_id));
+        out.commits.push(Commit::effect(&[], rows.collect(), true));
+        Ok(scheduled)
     }
 
     fn cancel_effect(
@@ -1811,20 +1735,10 @@ impl Handlers {
 
     /// docs/spec/runtime/kernel.yaml, Awaited; docs/spec/files/storage.yaml, Delete
     fn delete_effect(
-        &mut self,
         cx: &mut Context<'_>,
-        run: u64,
-        argument: &Value,
+        storage_id: String,
         out: &mut Advanced,
     ) -> Result<Value, Fault> {
-        let Some(mut active) = self.runs.remove(&run) else {
-            return Ok(Value::Null);
-        };
-        let checked = self
-            .opened(cx)
-            .and_then(|(_, mut env)| Session::new(&mut env, &mut active.state).deletable(argument));
-        self.runs.insert(run, active);
-        let storage_id = checked?;
         cx.store.files().remove(&storage_id).map_err(authored)?;
         out.commits.push(Commit::effect(
             &["_id_mappings"],

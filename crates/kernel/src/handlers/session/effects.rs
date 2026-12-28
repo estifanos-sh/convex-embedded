@@ -14,8 +14,7 @@ use crate::handlers::registry::{Placement, canonical};
 use crate::sealer::Unread;
 
 /// docs/spec/mutations/nested.yaml, Staged
-pub(crate) const NOT_LOCAL: &str =
-    "is not a local function: a local function schedules local functions.";
+const NOT_LOCAL: &str = "is not a local function: a local function schedules local functions.";
 
 /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/files/reads.yaml, Uninstalled
 #[cold]
@@ -99,7 +98,7 @@ impl Session<'_, '_> {
     }
 
     #[inline(never)]
-    pub(super) fn schedule(&mut self, argument: &Value) -> Result<Value, Fault> {
+    pub(crate) fn schedule(&mut self, argument: &Value) -> Result<Value, Fault> {
         let name = text(argument, "name")
             .ok_or_else(|| unsupported("A scheduled function is named by its path."))?;
         let kind = self.kind_of(name)?;
