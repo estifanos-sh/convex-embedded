@@ -425,8 +425,9 @@ Awaited:
     when called, and `ctx.storage.get` answers a file's bytes and type or `null`. No call's answer
     waits for the commits of the mutations it ran, and an action the engine cannot carry on ends
     with that failure (runtime/handlers.yaml, Action). An install that replaces or drops the pack
-    ends every action under it `EMBEDDED_COMMIT_INDETERMINATE` (storage/end.md, Unknown); a
-    mutation one waited on waits on, and runs under the next pack.
+    ends every action under it `EMBEDDED_COMMIT_INDETERMINATE` (storage/end.md, Unknown). A
+    mutation the outbox holds, one an action waited on too, waits on while no pack serves, and
+    runs under the next.
   from: [runtime/handlers.Action, Loaded, storage/end.Unknown, principles.Events]
 
 Mapped:

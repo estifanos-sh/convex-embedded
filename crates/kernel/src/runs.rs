@@ -422,14 +422,6 @@ impl Open {
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
     pub(crate) fn continued(&mut self, turn: &mut Turn<'_>, ready: Ready, parked: Parked) {
-        // docs/spec/runtime/kernel.yaml, Loaded
-        if self.handlers.is_none() {
-            let until = Until::Parked(parked);
-            let made = (ready.account, ready.replicated);
-            return self
-                .calls
-                .load(ready.call, ready.request, ready.arrival, until, made);
-        }
         match self.handled_with(turn, |handlers, cx| handlers.rerun(cx, parked)) {
             Some(Rerun::Parked(parked)) => {
                 self.park(

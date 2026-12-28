@@ -24,9 +24,10 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                             failing on any red: the rows of --rows
   --rows R,...              with --race gates; default parity
                               relaid      a sealed call laid before its account is read, its pack
-                                          replaced by one that lacks the function, and an
-                                          action in flight as its pack is replaced or dropped
-                                          (bench-core scale relaid)
+                                          replaced by one that lacks the function, an action
+                                          in flight as its pack is replaced or dropped, and a
+                                          waiting mutation with no pack (bench-core scale
+                                          relaid)
                               cleared     a device's watches of the deployment's copy and of a
                                           local row, through its clear, and its keys through a
                                           failed read over a keyring answer (bench-core scale

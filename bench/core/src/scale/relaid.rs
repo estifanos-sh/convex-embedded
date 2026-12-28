@@ -2,9 +2,9 @@
 //! leaves of work the pack before it began. A device of the notes demo lays `spaces:create` before
 //! its account is read, installs a pack, and is then answered the read: the second pack lacks the
 //! function, and the control installs the first pack again (docs/spec/fields/sealed.yaml, Relaid).
-//! An action in flight ends where an install replaces or drops its pack, and the replicated
-//! mutation it waits on waits for the next one (docs/spec/runtime/kernel.yaml, Awaited). One `gate`
-//! line a case.
+//! An action in flight ends where an install replaces or drops its pack, and a replicated
+//! mutation, one it waits on or one waiting on its own, waits for the next one
+//! (docs/spec/runtime/kernel.yaml, Awaited). One `gate` line a case.
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Sourced, Stand};
 use std::path::Path;
@@ -204,6 +204,46 @@ fn refused(pack: &str, other: &str, dir: &Path) -> Result<[(bool, String); 2], S
     ])
 }
 
+/// A replicated mutation waiting on rows only the deployment can map, when an install moves the
+/// store to the pack `other` and is refused: whether it waits on, unanswered, once replication
+/// stops and judges it again with no pack.
+fn unpacked(pack: &str, other: &str, dir: &Path) -> Result<(bool, String), String> {
+    let mut driven = Driven::apart(pack, &dir.join("unpacked"))?;
+    let pay = Object::from([
+        ("owner", Value::String("alice".into())),
+        ("salary", Value::Float64(1.0)),
+    ]);
+    let mut args = Object::from([
+        (
+            "secret",
+            Value::String("j570e1r70w3ge1r70w3ge1r70w3gekrr".into()),
+        ),
+        (
+            "vault",
+            Value::String("j570j289144gj289144gj289144gjvs8".into()),
+        ),
+        ("run", Value::String("unpacked".into())),
+    ]);
+    args.insert("pay", Value::Object(pay));
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Mutation, "vaults:repay", &Value::Object(args)),
+    }])?;
+    let parked = driven.settled(call).is_none() && waiting(&driven)?;
+    let dropping = placing(other, None, &dir.join("dropping"))?;
+    if driven.install(dropping.root, None, Vec::new())?.is_none() {
+        return Err("the install was not refused".to_owned());
+    }
+    driven.replicate(false)?;
+    let answer = driven.settled(call);
+    let held = waiting(&driven)?;
+    Ok((
+        parked && answer.is_none() && held,
+        format!("parked {parked}, answered {answer:?}, held with no pack {held}"),
+    ))
+}
+
 fn gate(gate: &str, (pass, found): (bool, String)) -> bool {
     println!(
         "gate {}",
@@ -231,6 +271,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     let replaced = replaced(without, dir).unwrap_or_else(|error| (false, error));
     let [ended, held] = refused(without, whole, dir)
         .unwrap_or_else(|error| [(false, error.clone()), (false, error)]);
+    let unpacked = unpacked(without, whole, dir).unwrap_or_else(|error| (false, error));
     let pass = [
         (
             "relaid: an action in flight ends where an install replaces its pack",
@@ -243,6 +284,10 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         (
             "relaid: a mutation an action waits on waits out a dropped pack",
             held,
+        ),
+        (
+            "relaid: a waiting mutation waits out a dropped pack",
+            unpacked,
         ),
     ]
     .into_iter()

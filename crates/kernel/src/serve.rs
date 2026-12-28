@@ -53,6 +53,14 @@ impl Open {
         self.answer_waiters(turn, waiters);
         let mut served = served.into_iter();
         while let Some(mut ready) = served.next() {
+            // docs/spec/runtime/kernel.yaml, Loaded, Awaited
+            if self.handlers.is_none() && turn.out.waited(ready.call).is_some() {
+                let until = Until::parked(ready.waiter);
+                let made = (ready.account, ready.replicated);
+                self.calls
+                    .load(ready.call, ready.request, ready.arrival, until, made);
+                continue;
+            }
             // docs/spec/fields/sealed.yaml, Quoted
             if self.quotes(&ready.request) {
                 turn.out.seal(ready.call);
