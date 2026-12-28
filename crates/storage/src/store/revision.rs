@@ -7,7 +7,7 @@ use super::{
 
 use crate::data::{Fields, at_path, put_path};
 use crate::push::{Image, Push};
-use crate::types::{Bound, ColValue, REVISIONS};
+use crate::types::{ColValue, REVISIONS, Range};
 
 /// docs/spec/mutations/revisions.yaml, Own
 pub(super) const ARCHIVE: &str = "archive:";
@@ -46,12 +46,11 @@ impl crate::store::EmbeddedStore {
                 let scan = super::documents::doc_scan(
                     &runtime,
                     Some("by_revid"),
-                    &[Bound::Range {
-                        lower: Some(ColValue::Text(name.to_owned())),
-                        lower_inclusive: true,
-                        upper: Some(ColValue::Text(past.to_owned())),
-                        upper_inclusive: false,
-                    }],
+                    Range {
+                        lower: Some((ColValue::Text(name.to_owned()), true)),
+                        upper: Some((ColValue::Text(past.to_owned()), false)),
+                        ..Range::default()
+                    },
                     false,
                 )?;
                 let hits =
@@ -163,9 +162,10 @@ fn indexed(txn: &Txn<'_>, index: &str, under: &str) -> Result<Vec<value::Value>,
     let scan = super::documents::doc_scan(
         &runtime,
         Some(index),
-        &[Bound::Eq {
-            value: ColValue::Text(under.to_owned()),
-        }],
+        Range {
+            equal: vec![ColValue::Text(under.to_owned())],
+            ..Range::default()
+        },
         false,
     )?;
     let hits =
@@ -596,9 +596,10 @@ impl Txn<'_> {
         let scan = super::documents::doc_scan(
             &runtime,
             Some("by_revid"),
-            &[Bound::Eq {
-                value: ColValue::Text(rev_id.to_owned()),
-            }],
+            Range {
+                equal: vec![ColValue::Text(rev_id.to_owned())],
+                ..Range::default()
+            },
             false,
         )?;
         let hits =
@@ -734,13 +735,14 @@ impl Txn<'_> {
         let runtime = self.store().runtime(REVISIONS)?;
         let mut batch = WriteBatch::default();
         for (place, arrived) in places {
-            let equal = |text: &str| Bound::Eq {
-                value: ColValue::Text(text.to_owned()),
-            };
+            let equal = |text: &str| ColValue::Text(text.to_owned());
             let scan = super::documents::doc_scan(
                 &runtime,
                 Some("by_origin_and_place_and_createdat_and_revid"),
-                &[equal("rejected"), equal(&place)],
+                Range {
+                    equal: vec![equal("rejected"), equal(&place)],
+                    ..Range::default()
+                },
                 true,
             )?;
             let left = moved.get(&place);

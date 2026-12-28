@@ -19,7 +19,7 @@ use crate::objects::Objects;
 use crate::outbox::ItemRecord;
 use crate::surface::{Keyed, Span};
 use crate::types::REVISIONS;
-use crate::types::{Bound, Changed, CommitKept, IdMap, IdMappingContent, TablePlacement};
+use crate::types::{Changed, CommitKept, IdMap, IdMappingContent, Range, TablePlacement};
 use crate::walk::Walk;
 use std::collections::BTreeMap;
 
@@ -276,22 +276,11 @@ impl EmbeddedStore {
 pub(super) fn doc_scan(
     runtime: &TableRuntime,
     index: Option<&str>,
-    bounds: &[Bound],
+    range: Range,
     descending: bool,
 ) -> Result<Scan, StorageError> {
     let path = runtime.layout.path(&runtime.def, index)?;
-    let mut scan = Scan {
-        path,
-        equal: Vec::new(),
-        lower: None,
-        upper: None,
-        after: None,
-        until: None,
-        descending,
-        limit: usize::MAX,
-        budget: usize::MAX,
-    };
-    if index.is_none() && !bounds.is_empty() {
+    if index.is_none() && range.columns() > 0 {
         return Err(StorageError::Unsatisfiable(
             "bounds name no index".to_owned(),
         ));
@@ -305,33 +294,20 @@ pub(super) fn doc_scan(
             .find(|held| held.name == runtime.layout.indexes[at].name)
             .map_or_default(|held| held.fields.len()),
     };
-    if bounds.len() > keyed {
+    if range.columns() > keyed {
         return Err(StorageError::Unsatisfiable(
             "more bounds than indexed columns".to_owned(),
         ));
     }
-    let mut ranged = false;
-    for bound in bounds {
-        if ranged {
-            return Err(StorageError::Unsatisfiable(
-                "bound follows a range bound".to_owned(),
-            ));
-        }
-        match bound {
-            Bound::Eq { value } => scan.equal.push(value.clone()),
-            Bound::Range {
-                lower,
-                lower_inclusive,
-                upper,
-                upper_inclusive,
-            } => {
-                ranged = true;
-                scan.lower = lower.clone().map(|value| (value, *lower_inclusive));
-                scan.upper = upper.clone().map(|value| (value, *upper_inclusive));
-            }
-        }
-    }
-    Ok(scan)
+    Ok(Scan {
+        path,
+        range,
+        after: None,
+        until: None,
+        descending,
+        limit: usize::MAX,
+        budget: usize::MAX,
+    })
 }
 
 /// docs/spec/storage/layout.md, Changed
@@ -354,7 +330,7 @@ pub(super) fn doc_bounds(
         ),
     };
     let index = index.map(|index| index.name.as_str());
-    let mut scan = doc_scan(runtime, index, read.bounds, false)?;
+    let mut scan = doc_scan(runtime, index, read.range.clone(), false)?;
     scan.after = read.after.map(<[ColValue]>::to_vec);
     scan.until = read.through.map(<[ColValue]>::to_vec);
     let columns = runtime.layout.columns(scan.path);
@@ -405,10 +381,12 @@ impl Txn<'_> {
                 "scan: page size {page_size} outside 1..={READ_CAP}"
             )));
         }
+        let range = Range::decode(spec.bounds.as_deref().unwrap_or(&[]))
+            .ok_or_else(|| StorageError::Unsatisfiable("bound follows a range bound".to_owned()))?;
         let mut scan = doc_scan(
             &runtime,
             spec.index.as_deref(),
-            spec.bounds.as_deref().unwrap_or(&[]),
+            range,
             spec.order == crate::types::Order::Desc,
         )?;
         scan.after.clone_from(&spec.resume_after_key);

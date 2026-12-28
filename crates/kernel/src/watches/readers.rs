@@ -630,9 +630,10 @@ impl<'d, 'm> Held<'d, 'm> {
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     fn meets(&mut self, matcher: &'m Match) -> bool {
-        matcher.bounds.iter().enumerate().all(|(at, bound)| {
+        (0..matcher.range.columns()).all(|at| {
             let path = matcher.fields.get(at).map_or_default(String::as_str);
-            self.column(path).is_none_or(|held| bound.holds(held))
+            self.column(path)
+                .is_none_or(|held| matcher.range.holds(at, held))
         })
     }
 

@@ -8,11 +8,11 @@ use value::{DocId, QueryKey, RowId, TableId, Value};
 use crate::landing::Reply;
 use crate::page::{Answer, Dormant};
 use crate::{
-    Account, Answered, Bound, ColValue, CommitSeq, Epoch, Facts, FileBody, FileMetadata,
-    FileStoreInput, KeyringOwed, KeyringWrap, KeyringsHeld, Member, Objects, PendingDownload,
-    PendingUpload, Plan, PlanAnswer, Queued, ReadSpec, Record, Replica, Retaken, Rotated,
-    RowChangeOp, RunEffects, RunMerged, RunStart, RunStarted, ScheduledJob, SearchRanked,
-    SearchSpec, SenderState, StorageError, StoreSchema, Tally, Target, Unreleased, UploadClaim,
+    Account, Answered, ColValue, CommitSeq, Epoch, Facts, FileBody, FileMetadata, FileStoreInput,
+    KeyringOwed, KeyringWrap, KeyringsHeld, Member, Objects, PendingDownload, PendingUpload, Plan,
+    PlanAnswer, Queued, Range, ReadSpec, Record, Replica, Retaken, Rotated, RowChangeOp,
+    RunEffects, RunMerged, RunStart, RunStarted, ScheduledJob, SearchRanked, SearchSpec,
+    SenderState, StorageError, StoreSchema, Tally, Target, Unreleased, UploadClaim,
     UploadLeaseWrite, UploadReceipt, VectorHit, VectorSpec, WriteOutcome,
 };
 
@@ -79,7 +79,7 @@ pub trait Ids {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Span<'a> {
-    pub bounds: &'a [Bound],
+    pub range: &'a Range,
     pub after: Option<&'a [ColValue]>,
     pub through: Option<&'a [ColValue]>,
 }

@@ -5,7 +5,7 @@ use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 use storage::query::{Expression, FieldPath};
-use storage::{Account, Bound, ColValue, Order, Plan, System, TableDef, TablePlacement};
+use storage::{Account, ColValue, Edge, Order, Plan, Range, System, TableDef, TablePlacement};
 use value::{Limits, Object, Tag, Value, Writer};
 
 use super::convert::{at, expression};
@@ -80,8 +80,12 @@ pub(super) fn orient<T>(order: Order, (first, last): (T, T)) -> (T, T) {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Tracked, Ends
-pub(super) type Edge<'a> = Option<(&'a ColValue, bool)>;
+/// docs/spec/runtime/dispatch.yaml, Streamed
+static WHOLE: Range = Range {
+    equal: Vec::new(),
+    lower: None,
+    upper: None,
+};
 
 /// docs/spec/runtime/dispatch.yaml, Streamed
 pub(super) struct Selection<'a> {
@@ -96,8 +100,8 @@ impl<'a> Selection<'a> {
         self.index.map_or(&[], |index| &index.fields)
     }
 
-    pub(super) fn bounds(&self) -> &'a [Bound] {
-        self.index.map_or(&[], |index| &index.bounds)
+    pub(super) fn range(&self) -> &'a Range {
+        self.index.map_or(&WHOLE, |index| &index.range)
     }
 
     pub(super) fn index_name(&self) -> &'a str {
@@ -107,32 +111,21 @@ impl<'a> Selection<'a> {
     pub(super) fn matching(&self) -> Match {
         Match {
             fields: self.fields().to_vec(),
-            bounds: self.bounds().to_vec(),
+            range: self.range().clone(),
         }
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(super) fn admits(&self, document: &Object) -> bool {
-        let fields = self.fields();
-        self.bounds().iter().enumerate().all(|(index, bound)| {
+        let (fields, range) = (self.fields(), self.range());
+        (0..range.columns()).all(|column| {
             fields
-                .get(index)
-                .is_some_and(|field| bound.holds(&ColValue::of(at(document, field))))
+                .get(column)
+                .is_some_and(|field| range.holds(column, &ColValue::of(at(document, field))))
         }) && self
             .filters
             .iter()
             .all(|filter| filter.passes(document).unwrap_or(false))
-    }
-
-    /// docs/spec/sync/pages.yaml, Stand
-    pub(super) fn equal(&self) -> Vec<ColValue> {
-        self.bounds()
-            .iter()
-            .map_while(|bound| match bound {
-                Bound::Eq { value } => Some(value.clone()),
-                Bound::Range { .. } => None,
-            })
-            .collect()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Tracked
@@ -141,20 +134,16 @@ impl<'a> Selection<'a> {
         start: Option<&Vec<ColValue>>,
         stop: Option<Vec<ColValue>>,
     ) -> Interval {
-        let prefix = self.equal();
-        let range = match self.bounds().last() {
-            Some(range @ Bound::Range { .. }) => range.edges(),
-            _ => (None, None),
-        };
-        let edge = |held: Edge<'_>, outward: i8| {
-            let mut key = prefix.clone();
-            let side = held.map_or(outward, |(value, inclusive)| {
+        let range = self.range();
+        let edge = |held: &Edge, outward: i8| {
+            let mut key = range.equal.clone();
+            let side = held.as_ref().map_or(outward, |(value, inclusive)| {
                 key.push(value.clone());
-                if inclusive { outward } else { -outward }
+                if *inclusive { outward } else { -outward }
             });
             End { key, side }
         };
-        let (lower, upper) = (edge(range.0, -1), edge(range.1, 1));
+        let (lower, upper) = (edge(&range.lower, -1), edge(&range.upper, 1));
         let (side, _) = orient(self.order, (1, -1));
         let start = start.map(|key| End {
             key: key.clone(),
@@ -173,7 +162,7 @@ impl<'a> Selection<'a> {
 pub(super) struct Index {
     pub(super) name: String,
     pub(super) fields: Vec<String>,
-    pub(super) bounds: Vec<Bound>,
+    pub(super) range: Range,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Streamed
@@ -224,32 +213,26 @@ pub(super) trait Source {
         out.push_str(",\"order\":\"");
         out.push_str(orient(head.order, ("asc", "desc")).0);
         out.push_str("\",\"bounds\":[");
-        for (at, bound) in selection.bounds().iter().enumerate() {
-            if at > 0 {
+        let range = selection.range();
+        let mut comma = "";
+        for value in &range.equal {
+            out.push_str(comma);
+            comma = ",";
+            out.push_str("[\"eq\",");
+            column(value.value(), out);
+            out.push(']');
+        }
+        if range.ranged() {
+            out.push_str(comma);
+            out.push_str("[\"range\"");
+            for edge in [&range.lower, &range.upper] {
                 out.push(',');
-            }
-            match bound {
-                Bound::Eq { value } => {
-                    out.push_str("[\"eq\",");
-                    column(value.value(), out);
-                }
-                Bound::Range {
-                    lower,
-                    lower_inclusive,
-                    upper,
-                    upper_inclusive,
-                } => {
-                    out.push_str("[\"range\"");
-                    for (held, inclusive) in [(lower, lower_inclusive), (upper, upper_inclusive)] {
-                        out.push(',');
-                        column(held.as_ref().and_then(ColValue::value), out);
-                        out.push_str(match (held, inclusive) {
-                            (None, _) => ",null",
-                            (Some(_), true) => ",true",
-                            (Some(_), false) => ",false",
-                        });
-                    }
-                }
+                column(edge.as_ref().and_then(|(value, _)| value.value()), out);
+                out.push_str(match edge {
+                    None => ",null",
+                    Some((_, true)) => ",true",
+                    Some((_, false)) => ",false",
+                });
             }
             out.push(']');
         }
@@ -315,24 +298,21 @@ impl Source for Walk {
     /// docs/spec/runtime/dispatch.yaml, Tracked
     fn track(&self, head: &Head, tracker: &mut Tracker) {
         let selection = head.selection(self.index.as_ref());
-        let table = selection.table;
-        match (
-            System::decode(table),
-            selection.bounds().first(),
-            selection.fields().first(),
-        ) {
+        let (table, range) = (selection.table, selection.range());
+        let point = range.equal.first().zip(selection.fields().first());
+        match (System::decode(table), point, range.ranged()) {
             (Some(system), ..) => tracker.table(system.key()),
-            (None, Some(Bound::Eq { value }), Some(field)) => {
+            (None, Some((value, field)), _) => {
                 tracker.scan(table, selection.matching(), field, value);
             }
-            (None, Some(Bound::Range { .. }), _) => tracker.range(ReadWindow {
+            (None, None, true) => tracker.range(ReadWindow {
                 table: table.to_owned(),
                 index: selection.index_name().to_owned(),
                 fields: order_fields(selection.fields()),
                 range: selection.between(None, None),
                 r#match: selection.matching(),
             }),
-            (None, ..) => tracker.table(table),
+            (None, None, false) => tracker.table(table),
         }
     }
 
@@ -427,22 +407,16 @@ impl Source for Walk {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Streamed
-struct Range<'a> {
+struct Builder<'a> {
     index: &'a str,
     fields: &'a [String],
-}
-
-/// docs/spec/runtime/dispatch.yaml, Streamed
-struct Side<'v> {
-    value: Option<&'v Value>,
-    inclusive: bool,
 }
 
 fn quoted<'f>(fields: impl Iterator<Item = &'f str>) -> String {
     format!("{:?}", fields.collect::<Vec<_>>())
 }
 
-impl Range<'_> {
+impl Builder<'_> {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -495,11 +469,11 @@ impl Range<'_> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Streamed
-    fn bounds(&self, range: &[Value]) -> Result<Vec<Bound>, Fault> {
+    fn range(&self, calls: &[Value]) -> Result<Range, Fault> {
         let mut equal: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
         let mut ranged: Option<&str> = None;
-        let (mut lower, mut upper) = (None, None);
-        for given in range {
+        let (mut lower, mut upper): (Edge, Edge) = (None, None);
+        for given in calls {
             let field = text(given, "fieldPath").unwrap_or("");
             let value = given.get("value");
             let (side, kind, compared, inclusive) = match text(given, "type") {
@@ -518,7 +492,7 @@ impl Range<'_> {
                 }
             };
             match (
-                side.replace(Side { value, inclusive }),
+                side.replace((ColValue::of(value), inclusive)),
                 ranged.replace(field),
             ) {
                 (Some(_), _) => return Err(Self::twice(kind, field, compared, value)),
@@ -541,20 +515,14 @@ impl Range<'_> {
         if let Some((_, wrong)) = used.iter().enumerate().find(|(at, rank)| at != *rank) {
             return Err(self.unordered(&used, *wrong));
         }
-        let column = |side: &Side<'_>| ColValue::of(side.value);
-        let ranged = ranged.map(|_| Bound::Range {
-            lower_inclusive: lower.as_ref().is_some_and(|side| side.inclusive),
-            lower: lower.as_ref().map(column),
-            upper_inclusive: upper.as_ref().is_some_and(|side| side.inclusive),
-            upper: upper.as_ref().map(column),
-        });
-        Ok(ranks
-            .iter()
-            .map(|(_, value)| Bound::Eq {
-                value: ColValue::of(*value),
-            })
-            .chain(ranged)
-            .collect())
+        Ok(Range {
+            equal: ranks
+                .iter()
+                .map(|(_, value)| ColValue::of(*value))
+                .collect(),
+            lower,
+            upper,
+        })
     }
 }
 
@@ -680,16 +648,16 @@ impl Session<'_, '_> {
                 .fields
                 .clone()
         };
-        let range = source.get("range").and_then(Value::as_array).unwrap_or(&[]);
-        let bounds = Range {
+        let calls = source.get("range").and_then(Value::as_array).unwrap_or(&[]);
+        let range = Builder {
             index: text(source, "indexName").unwrap_or(""),
             fields: &fields,
         }
-        .bounds(range)?;
+        .range(calls)?;
         Ok(Index {
             name: name.to_owned(),
             fields,
-            bounds,
+            range,
         })
     }
 
@@ -863,11 +831,10 @@ impl Session<'_, '_> {
         take: usize,
     ) -> Result<Plan, Fault> {
         let staged = self.writing();
-        let bounds = selection.bounds();
         let mut plan = Plan {
             table: def.name.clone(),
             index: selection.index.map(|index| index.name.clone()),
-            bounds: (!bounds.is_empty()).then(|| bounds.to_vec()),
+            range: selection.range().clone(),
             order: selection.order,
             after,
             filters: selection.filters.to_vec(),

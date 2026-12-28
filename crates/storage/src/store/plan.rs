@@ -15,7 +15,7 @@ use crate::data::{Data, Fields};
 use crate::keyspace::documents::Found;
 use crate::objects::Objects;
 use crate::query::Filters;
-use crate::types::{Bound, Order, OverlayRow, Plan, PlanAnswer, Walk as KeyWalk};
+use crate::types::{Order, OverlayRow, Plan, PlanAnswer, Range, Walk as KeyWalk};
 
 struct Reads {
     read: Vec<String>,
@@ -106,60 +106,30 @@ impl Scanner<'_> {
 
 type Key = Vec<Vec<u8>>;
 
-fn span(
-    bounds: &[Bound],
-    after: Option<&[ColValue]>,
-    order: Order,
-) -> Option<(Edge<Key>, Edge<Key>)> {
-    let mut prefix: Key = Vec::new();
-    let (mut low, mut high) = (Edge::Unbounded, Edge::Unbounded);
-    let beyond = |prefix: &[Vec<u8>], value: &ColValue| {
-        let mut key = prefix.to_vec();
+fn span(range: &Range, after: Option<&[ColValue]>, order: Order) -> Option<(Edge<Key>, Edge<Key>)> {
+    let prefix = encode_columns(&range.equal);
+    let at = |value: &ColValue, past: bool| {
+        let mut key = prefix.clone();
         let mut column = value.encode_key();
-        column.push(0);
+        column.extend(past.then_some(0));
         key.push(column);
         key
     };
-    for bound in bounds {
-        match bound {
-            Bound::Eq { value } => prefix.push(value.encode_key()),
-            Bound::Range {
-                lower,
-                lower_inclusive,
-                upper,
-                upper_inclusive,
-            } => {
-                if let Some(lower) = lower {
-                    low = Edge::Included(if *lower_inclusive {
-                        let mut key = prefix.clone();
-                        key.push(lower.encode_key());
-                        key
-                    } else {
-                        beyond(&prefix, lower)
-                    });
-                }
-                if let Some(upper) = upper {
-                    high = Edge::Excluded(if *upper_inclusive {
-                        beyond(&prefix, upper)
-                    } else {
-                        let mut key = prefix.clone();
-                        key.push(upper.encode_key());
-                        key
-                    });
-                }
-            }
+    let mut low = match &range.lower {
+        Some((value, inclusive)) => Edge::Included(at(value, !inclusive)),
+        None => Edge::Included(prefix.clone()),
+    };
+    let mut high = match (&range.upper, prefix.split_last()) {
+        (Some((value, inclusive)), _) => Edge::Excluded(at(value, *inclusive)),
+        (None, Some((last, before))) => {
+            let mut key = before.to_vec();
+            let mut column = last.clone();
+            column.push(0);
+            key.push(column);
+            Edge::Excluded(key)
         }
-    }
-    if let (Edge::Unbounded, false) = (&low, prefix.is_empty()) {
-        low = Edge::Included(prefix.clone());
-    }
-    if let (Edge::Unbounded, Some((last, before))) = (&high, prefix.split_last()) {
-        let mut key = before.to_vec();
-        let mut column = last.clone();
-        column.push(0);
-        key.push(column);
-        high = Edge::Excluded(key);
-    }
+        (None, None) => Edge::Unbounded,
+    };
     if let Some(after) = after {
         let after = encode_columns(after);
         match order {
@@ -496,11 +466,10 @@ impl Txn<'_> {
         account: Account,
     ) -> Result<PlanAnswer, StorageError> {
         let runtime = self.store().runtime(&plan.table)?;
-        let bounds = plan.bounds.as_deref().unwrap_or(&[]);
         let mut scan = doc_scan(
             &runtime,
             plan.index.as_deref(),
-            bounds,
+            plan.range.clone(),
             plan.order == Order::Desc,
         )?;
         scan.budget = lsm::STEP;
@@ -518,7 +487,7 @@ impl Txn<'_> {
             Some(Ran { run, order })
         });
         let staging = ran.as_ref().and_then(|ran| {
-            let edges = span(bounds, plan.after.as_deref(), plan.order)?;
+            let edges = span(&plan.range, plan.after.as_deref(), plan.order)?;
             Some(Buffered::new(ran, &ran.order.rows, edges, plan.order))
         });
         let measure = crate::walk::Measure::new(runtime.walk.as_deref());
@@ -583,14 +552,13 @@ impl Txn<'_> {
         plan: &Plan,
         staged: &dyn Staged,
     ) -> Result<PlanAnswer, StorageError> {
-        let bounds = plan.bounds.as_deref().unwrap_or(&[]);
         let created = plan.index.as_deref() != Some("by_id");
         let records = Records(staged);
         let measure = crate::walk::Measure::new(None);
         // docs/spec/runtime/dispatch.yaml, Metered
         let apart = &mut Tally::new([u64::MAX; COUNT]);
         let charged = (apart, Account::Handler);
-        let Some(edges) = span(bounds, plan.after.as_deref(), plan.order) else {
+        let Some(edges) = span(&plan.range, plan.after.as_deref(), plan.order) else {
             return Self::plan_answer(Walk::new(plan, None, measure, charged), &[]);
         };
         let staging = staged
@@ -602,7 +570,7 @@ impl Txn<'_> {
             Order::Asc => (Edge::Unbounded, high.as_ref()),
             Order::Desc => (low.as_ref(), Edge::Unbounded),
         };
-        let mut from = Position::seek(bounds, plan.after.as_deref(), plan.order, created);
+        let mut from = Position::seek(&plan.range, plan.after.as_deref(), plan.order, created);
         let mut chunk = plan.take.clamp(1, DEFAULT_READ_PAGE);
         'walk: while let Some(at) = from.take() {
             let page = KeyWalk {

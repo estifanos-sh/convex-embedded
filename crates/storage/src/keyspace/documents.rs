@@ -31,7 +31,7 @@ pub(crate) type Searched<'w> = dyn FnMut(
         Option<&mut super::vector::Vectors<'_, '_>>,
     ) -> Result<(), StorageError>
     + 'w;
-use crate::types::{BoundIds, ColValue, TableDef};
+use crate::types::{BoundIds, ColValue, Range, TableDef};
 
 pub(crate) const DOCUMENTS: u8 = 0x10;
 const ROWS: u8 = 0;
@@ -208,14 +208,10 @@ pub(crate) enum Path {
     Index(usize),
 }
 
-pub(crate) type Edge = Option<(ColValue, bool)>;
-
 #[derive(Clone, Debug)]
 pub(crate) struct Scan {
     pub(crate) path: Path,
-    pub(crate) equal: Vec<ColValue>,
-    pub(crate) lower: Edge,
-    pub(crate) upper: Edge,
+    pub(crate) range: Range,
     pub(crate) after: Option<Vec<ColValue>>,
     /// docs/spec/queries/pagination.yaml, Reached
     pub(crate) until: Option<Vec<ColValue>>,
@@ -1694,22 +1690,23 @@ fn range(base: &Key, table: &str, columns: &[Column], scan: &Scan) -> (Bound<Vec
                 column(key, table, physical, value)
             })
     };
-    let equal = at(&scan.equal);
+    let equal = at(&scan.range.equal);
     let mut lower = Bound::Included(equal.as_bytes().to_vec());
     let mut upper = past(
         &equal,
-        scan.equal
+        scan.range
+            .equal
             .len()
             .checked_sub(1)
             .and_then(|last| columns.get(last)),
     );
     let edge = |value: &ColValue| {
-        let mut values = scan.equal.clone();
+        let mut values = scan.range.equal.clone();
         values.push(value.clone());
         at(&values)
     };
-    let ranged = columns.get(scan.equal.len());
-    if let Some((value, inclusive)) = &scan.lower {
+    let ranged = columns.get(scan.range.equal.len());
+    if let Some((value, inclusive)) = &scan.range.lower {
         let key = edge(value);
         lower = Bound::Included(if *inclusive {
             key.into_bytes()
@@ -1717,7 +1714,7 @@ fn range(base: &Key, table: &str, columns: &[Column], scan: &Scan) -> (Bound<Vec
             past(&key, ranged)
         });
     }
-    if let Some((value, inclusive)) = &scan.upper {
+    if let Some((value, inclusive)) = &scan.range.upper {
         let key = edge(value);
         upper = if *inclusive {
             past(&key, ranged)

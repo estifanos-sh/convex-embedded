@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use storage::{Bound, ColValue};
+use storage::{ColValue, Edge, Range};
 
 use super::meter::Interval;
 
@@ -136,46 +136,25 @@ impl ReadPoints {
 }
 
 pub(crate) fn match_order(left: &Match, right: &Match) -> Ordering {
-    left.fields.cmp(&right.fields).then_with(|| {
-        left.bounds
-            .iter()
-            .zip(&right.bounds)
-            .map(|(left, right)| bound_order(left, right))
-            .find(|order| order.is_ne())
-            .unwrap_or_else(|| left.bounds.len().cmp(&right.bounds.len()))
-    })
+    let (was, now) = (&left.range, &right.range);
+    let values = was.equal.iter().zip(&now.equal);
+    left.fields
+        .cmp(&right.fields)
+        .then_with(|| was.equal.len().cmp(&now.equal.len()))
+        .then_with(|| {
+            values
+                .map(|(was, now)| was.compare(now))
+                .find(|order| order.is_ne())
+                .unwrap_or(Ordering::Equal)
+        })
+        .then_with(|| edge_order(&was.lower, &now.lower))
+        .then_with(|| edge_order(&was.upper, &now.upper))
 }
 
-fn limit_order(left: Option<&ColValue>, right: Option<&ColValue>) -> Ordering {
+fn edge_order(left: &Edge, right: &Edge) -> Ordering {
     match (left, right) {
-        (Some(left), Some(right)) => left.compare(right),
+        (Some((left, was)), Some((right, now))) => left.compare(right).then_with(|| was.cmp(now)),
         _ => left.is_some().cmp(&right.is_some()),
-    }
-}
-
-fn bound_order(left: &Bound, right: &Bound) -> Ordering {
-    use Bound::{Eq, Range};
-    match (left, right) {
-        (Eq { value: left }, Eq { value: right }) => left.compare(right),
-        (
-            Range {
-                lower,
-                lower_inclusive,
-                upper,
-                upper_inclusive,
-            },
-            Range {
-                lower: other_lower,
-                lower_inclusive: other_lower_inclusive,
-                upper: other_upper,
-                upper_inclusive: other_upper_inclusive,
-            },
-        ) => limit_order(lower.as_ref(), other_lower.as_ref())
-            .then_with(|| lower_inclusive.cmp(other_lower_inclusive))
-            .then_with(|| limit_order(upper.as_ref(), other_upper.as_ref()))
-            .then_with(|| upper_inclusive.cmp(other_upper_inclusive)),
-        (Eq { .. }, Range { .. }) => Ordering::Less,
-        (Range { .. }, Eq { .. }) => Ordering::Greater,
     }
 }
 
@@ -192,7 +171,7 @@ pub(crate) struct ReadWindow {
 #[derive(Clone)]
 pub(crate) struct Match {
     pub(crate) fields: Vec<String>,
-    pub(crate) bounds: Vec<Bound>,
+    pub(crate) range: Range,
 }
 
 impl PartialEq for Match {
@@ -274,7 +253,10 @@ impl Tracker {
             return;
         }
         matching.fields.drain(..matching.fields.len().min(1));
-        matching.bounds.drain(..matching.bounds.len().min(1));
+        matching
+            .range
+            .equal
+            .drain(..matching.range.equal.len().min(1));
         self.points
             .entry((table.to_owned(), field.to_owned(), matching))
             .or_default()

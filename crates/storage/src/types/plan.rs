@@ -1,13 +1,13 @@
 use crate::query::Expression;
 
-use super::{Bound, ColValue, Order};
+use super::{ColValue, Order, Range};
 use crate::objects::Objects;
 
 #[derive(Debug, Clone, Default)]
 pub struct Plan {
     pub table: String,
     pub index: Option<String>,
-    pub bounds: Option<Vec<Bound>>,
+    pub range: Range,
     pub order: Order,
     pub after: Option<Vec<ColValue>>,
     pub filters: Vec<Expression>,

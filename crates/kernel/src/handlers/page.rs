@@ -111,9 +111,9 @@ impl Session<'_, '_> {
         let mut answer = Self::opened_answer(head, source, asked, &pins)?;
         let selection = head.selection(source.index());
         let fields = order_fields(selection.fields());
-        let equal = selection.equal();
+        let equal = &selection.range().equal;
         // docs/spec/runtime/dispatch.yaml, Copied
-        answer.name(&fields, &equal);
+        answer.name(&fields, equal);
         // docs/spec/sync/pages.yaml, Stand
         let empty = match (&answer.start, &answer.end) {
             _ if head.exhausted => Some(true),
@@ -223,7 +223,7 @@ impl Session<'_, '_> {
             (split, status)
         } else {
             let split = (pins.split.cursor.as_deref())
-                .and_then(|split| split_at(split, &answer.scope, &fields, &equal));
+                .and_then(|split| split_at(split, &answer.scope, &fields, equal));
             (
                 split,
                 if read.cut {

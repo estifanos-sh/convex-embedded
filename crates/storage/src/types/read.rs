@@ -25,44 +25,63 @@ pub enum Bound {
     },
 }
 
-type End<'a> = Option<(&'a ColValue, bool)>;
+/// docs/spec/runtime/dispatch.yaml, Ends
+pub type Edge = Option<(ColValue, bool)>;
 
-impl Bound {
-    /// docs/spec/runtime/dispatch.yaml, Ends
+/// docs/spec/runtime/dispatch.yaml, Streamed
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Range {
+    pub equal: Vec<ColValue>,
+    pub lower: Edge,
+    pub upper: Edge,
+}
+
+impl Range {
     #[must_use]
-    pub fn edges(&self) -> (End<'_>, End<'_>) {
-        match self {
-            Self::Eq { value } => (Some((value, true)), Some((value, true))),
-            Self::Range {
-                lower,
-                lower_inclusive,
-                upper,
-                upper_inclusive,
-            } => (
-                lower.as_ref().map(|key| (key, *lower_inclusive)),
-                upper.as_ref().map(|key| (key, *upper_inclusive)),
-            ),
+    pub fn decode(bounds: &[Bound]) -> Option<Self> {
+        let mut range = Self::default();
+        let mut bounds = bounds.iter();
+        for bound in bounds.by_ref() {
+            match bound {
+                Bound::Eq { value } => range.equal.push(value.clone()),
+                Bound::Range {
+                    lower,
+                    lower_inclusive,
+                    upper,
+                    upper_inclusive,
+                } => {
+                    range.lower = lower.clone().map(|key| (key, *lower_inclusive));
+                    range.upper = upper.clone().map(|key| (key, *upper_inclusive));
+                    break;
+                }
+            }
         }
+        bounds.next().is_none().then_some(range)
     }
 
     #[must_use]
-    pub fn holds(&self, held: &ColValue) -> bool {
-        match self {
-            Self::Eq { value } => held.compare(value) == Ordering::Equal,
-            Self::Range {
-                lower,
-                lower_inclusive,
-                upper,
-                upper_inclusive,
-            } => [
-                (lower, *lower_inclusive, Ordering::Greater),
-                (upper, *upper_inclusive, Ordering::Less),
+    pub const fn ranged(&self) -> bool {
+        self.lower.is_some() || self.upper.is_some()
+    }
+
+    #[must_use]
+    pub fn columns(&self) -> usize {
+        self.equal.len() + usize::from(self.ranged())
+    }
+
+    #[must_use]
+    pub fn holds(&self, column: usize, held: &ColValue) -> bool {
+        match self.equal.get(column) {
+            Some(value) => held.compare(value) == Ordering::Equal,
+            None => [
+                (&self.lower, Ordering::Greater),
+                (&self.upper, Ordering::Less),
             ]
             .into_iter()
-            .all(|(end, inclusive, within)| {
-                end.as_ref().is_none_or(|end| {
+            .all(|(edge, within)| {
+                edge.as_ref().is_none_or(|(end, inclusive)| {
                     let order = held.compare(end);
-                    order == within || (inclusive && order == Ordering::Equal)
+                    order == within || (*inclusive && order == Ordering::Equal)
                 })
             }),
         }

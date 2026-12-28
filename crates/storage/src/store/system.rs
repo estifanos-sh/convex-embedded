@@ -7,7 +7,7 @@ use base64::Engine as _;
 use value::{Object, Value};
 
 use super::{FileMetadata, FileState, ScheduledJob, ScheduledState, StorageError, Txn};
-use crate::types::{Bound, ColValue, Order, OverlayRow, Walk};
+use crate::types::{ColValue, Order, OverlayRow, Range, Walk};
 
 /// docs/spec/runtime/dispatch.yaml, Systems
 #[derive(Debug, Clone, Copy)]
@@ -115,7 +115,7 @@ impl Position {
         reason = "docs/spec/runtime/dispatch.yaml, Systems"
     )]
     pub(super) fn seek(
-        bounds: &[Bound],
+        range: &Range,
         after: Option<&[ColValue]>,
         order: Order,
         created: bool,
@@ -135,10 +135,14 @@ impl Position {
             _ => {}
         }
         let ascending = order == Order::Asc;
-        let Some((edge, inclusive)) = bounds.first().and_then(|bound| {
-            let (lower, upper) = bound.edges();
-            if ascending { lower } else { upper }
-        }) else {
+        let end = if ascending {
+            &range.lower
+        } else {
+            &range.upper
+        };
+        let first = (range.equal.first().map(|value| (value, true)))
+            .or_else(|| end.as_ref().map(|(value, inclusive)| (value, *inclusive)));
+        let Some((edge, inclusive)) = first else {
             return from(None, None, false);
         };
         match (created, edge) {
