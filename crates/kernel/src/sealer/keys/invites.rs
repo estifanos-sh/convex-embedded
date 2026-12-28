@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use seal::layout::{Entry, Kind, Member, Name, Op, Public, Wrap};
 use seal::{Entropy, Fingerprint, Invitation, Log};
-use storage::{KeyringAttempt, KeyringAudience, KeyringJoin, KeyringLink, KeyringMint};
+use storage::{
+    KeyringAnchor, KeyringAttempt, KeyringAudience, KeyringJoin, KeyringLink, KeyringMint,
+};
 use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Entered, Linked, Moved};
@@ -1370,6 +1372,9 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Anchored
     pub(super) fn owe_anchors(&mut self, own: &Digest) {
+        let Some(past) = self.holdings.accounts.get(own).map(Log::length) else {
+            return;
+        };
         let mut anchored = Vec::new();
         for (name, audience) in &*self.audiences {
             let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
@@ -1380,11 +1385,15 @@ impl Keys {
                 && log
                     .members()
                     .any(|member| member.kind == Kind::Account && member.key == *own);
-            if log.key().is_none() && member && self.anchors.insert(name.clone()) {
+            if log.key().is_none()
+                && member
+                && self.anchors.insert(name.clone(), past) != Some(past)
+            {
                 anchored.push(name.clone());
-                self.unkept.anchors.push(KeyringAudience {
+                self.unkept.anchors.push(KeyringAnchor {
                     table: name.0.clone(),
                     row: name.1.clone(),
+                    past,
                 });
             }
         }
@@ -1395,7 +1404,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Anchored
     fn unanchor(&mut self, name: &(String, String)) {
-        if self.anchors.remove(name) {
+        if self.anchors.remove(name).is_some() {
             self.unkept.anchored.push(KeyringAudience {
                 table: name.0.clone(),
                 row: name.1.clone(),
@@ -1411,9 +1420,11 @@ impl Keys {
         if self.stale() {
             return false;
         }
-        let names: Vec<(String, String)> = self.anchors.iter().cloned().collect();
+        let owed: Vec<((String, String), u64)> = (self.anchors.iter())
+            .map(|(name, past)| (name.clone(), *past))
+            .collect();
         let mut moved = false;
-        for name in names {
+        for (name, past) in owed {
             let Ok(anchor) = self.position(&own) else {
                 return moved;
             };
@@ -1424,8 +1435,16 @@ impl Keys {
             let (Some(log), Some(rooted)) = (&audience.ring.log, audience.ring.name()) else {
                 continue;
             };
-            if log.key().is_some() || !audience.ring.settled(log.length()) {
+            // docs/spec/sync/keys.yaml, Anchored
+            let settled = audience.ring.settled(log.length());
+            if log.key().is_some()
+                || log.cleaned(&own).is_some_and(|covered| covered > past)
+                || (settled && !log.member(&own))
+            {
                 self.unanchor(&name);
+                continue;
+            }
+            if !settled || u64::from(anchor.length) <= past {
                 continue;
             }
             // docs/spec/sync/keys.yaml, Anchored
@@ -1439,27 +1458,21 @@ impl Keys {
                     key: *key,
                 });
             let (readd, _) = self.rejoining(&name, gone.collect(), &mut seated);
-            // docs/spec/sync/keys.yaml, Trusted
-            if !readd.is_empty() && !self.vouched(&name, log, &own, &|_, row| Some(row.to_owned()))
-            {
-                continue;
-            }
-            let Ok(ops) = std::iter::once(Ok(Op::Anchor))
+            // docs/spec/sync/keys.yaml, Anchored, Trusted
+            let may_add =
+                !readd.is_empty() && self.vouched(&name, log, &own, &|_, row| Some(row.to_owned()));
+            let ops: Vec<Op> = std::iter::once(Op::Anchor)
                 .chain(
-                    readd
-                        .iter()
-                        .map(|member| self.added_again(log, rooted, &own, member)),
+                    (readd.iter().filter(|_| may_add))
+                        .filter_map(|member| self.added_again(log, rooted, &own, member).ok()),
                 )
-                .collect::<Result<Vec<_>, seal::SealError>>()
-            else {
-                continue;
-            };
+                .collect();
             let mut entries: Vec<Entry> =
                 audience.ring.entries.last().cloned().into_iter().collect();
             let Ok(bytes) = self.signed(&mut entries, Some(&anchor), ops) else {
                 continue;
             };
-            if self
+            moved |= self
                 .proposed(
                     Ringed::Audience(&name),
                     (&entries, bytes),
@@ -1468,11 +1481,7 @@ impl Keys {
                     Vec::new(),
                     None,
                 )
-                .is_ok()
-            {
-                self.unanchor(&name);
-                moved = true;
-            }
+                .is_ok();
         }
         moved
     }

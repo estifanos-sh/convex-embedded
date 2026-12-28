@@ -184,6 +184,14 @@ pub struct KeyringAudience {
     pub row: String,
 }
 
+/// docs/spec/sync/keys.yaml, Anchored
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringAnchor {
+    pub table: String,
+    pub row: String,
+    pub past: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringMember {
     pub members: String,
@@ -240,7 +248,7 @@ pub struct KeyringsHeld {
     pub unminted: Vec<String>,
     pub links: Vec<KeyringLink>,
     pub unlinked: Vec<[u8; 32]>,
-    pub anchors: Vec<KeyringAudience>,
+    pub anchors: Vec<KeyringAnchor>,
     pub anchored: Vec<KeyringAudience>,
     pub device: Option<[u8; 32]>,
     pub confirmed: Option<[u8; 32]>,
@@ -854,22 +862,23 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    pub(crate) fn keyrings_anchor(
-        &mut self,
-        principal: &str,
-        anchor: &KeyringAudience,
-        held: bool,
-    ) {
+    pub(crate) fn keyrings_anchor(&mut self, principal: &str, anchor: &KeyringAnchor) {
         let key = self
             .keyrings(ANCHORS, principal)
             .text(&anchor.table)
             .text(&anchor.row)
             .into_bytes();
-        if held {
-            self.write(key, Vec::new());
-        } else {
-            self.delete(key);
-        }
+        let record = Record::with_capacity(12).int(i64::try_from(anchor.past).unwrap_or(i64::MAX));
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_unanchor(&mut self, principal: &str, anchored: &KeyringAudience) {
+        let key = self
+            .keyrings(ANCHORS, principal)
+            .text(&anchored.table)
+            .text(&anchored.row)
+            .into_bytes();
+        self.delete(key);
     }
 
     pub(crate) fn keyrings_device(&mut self, principal: &str, device: &[u8; 32]) {
@@ -1149,10 +1158,11 @@ impl Keys<'_> {
             });
             Ok(())
         })?;
-        self.keyrings_visit(ANCHORS, principal, &mut |mut fields, _| {
-            held.anchors.push(KeyringAudience {
+        self.keyrings_visit(ANCHORS, principal, &mut |mut fields, bytes| {
+            held.anchors.push(KeyringAnchor {
                 table: fields.text()?,
                 row: fields.text()?,
+                past: u64::try_from(Values::new(bytes).int()?).map_err(|_| malformed())?,
             });
             Ok(())
         })?;

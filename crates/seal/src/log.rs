@@ -243,6 +243,8 @@ pub struct Log {
     admissions: BTreeMap<Digest, Admission>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
     removers: BTreeMap<[u8; 32], ([u8; 32], Digest)>,
+    /// docs/spec/sync/keys.yaml, Anchored
+    cleaned: BTreeMap<Digest, u64>,
     /// docs/spec/sync/seal.yaml, Verifier
     removals: BTreeMap<Digest, u64>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Sealer
@@ -414,6 +416,7 @@ impl Log {
             joining,
             admissions: BTreeMap::new(),
             removers: BTreeMap::new(),
+            cleaned: BTreeMap::new(),
             removals: BTreeMap::new(),
             sealers: BTreeMap::new(),
             removing: BTreeSet::new(),
@@ -1172,6 +1175,7 @@ impl Log {
         let Some(log) = held.account(by).filter(|log| log.root == *by) else {
             return;
         };
+        self.cleaned.insert(*by, u64::from(anchor.length));
         for member in self.voided(held, by, anchor) {
             self.members.remove(&member);
             self.entered.remove(&member);
@@ -1711,6 +1715,12 @@ impl Log {
         self.admissions
             .get(account)
             .map(|admission| (&admission.by, admission.at))
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    #[must_use]
+    pub fn cleaned(&self, account: &Digest) -> Option<u64> {
+        self.cleaned.get(account).copied()
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored

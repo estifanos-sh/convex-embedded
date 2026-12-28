@@ -1603,7 +1603,7 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Invited
     resumed: BTreeMap<(String, String), (String, invites::Minted)>,
     /// docs/spec/sync/keys.yaml, Anchored
-    anchors: BTreeSet<(String, String)>,
+    anchors: BTreeMap<(String, String), u64>,
     /// docs/spec/sync/keys.yaml, Invited
     joined: BTreeMap<String, String>,
     /// docs/spec/sync/keys.yaml, Slot
@@ -2004,7 +2004,7 @@ impl Keys {
             filing: BTreeMap::new(),
             shares: Vec::new(),
             resumed: BTreeMap::new(),
-            anchors: BTreeSet::new(),
+            anchors: BTreeMap::new(),
             joined: BTreeMap::new(),
             predecessors: BTreeMap::new(),
             convicted: BTreeSet::new(),

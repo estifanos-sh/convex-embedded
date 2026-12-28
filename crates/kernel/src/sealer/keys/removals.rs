@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use seal::Entropy;
 use seal::layout::{Kind, Name};
-use storage::{KeyringAudience, KeyringHeal, KeyringLink, KeyringPin, KeyringPredecessor};
+use storage::{
+    KeyringAnchor, KeyringAudience, KeyringHeal, KeyringLink, KeyringPin, KeyringPredecessor,
+};
 use value::Digest;
 
 use super::{Debt, Found, Keys, Owed, Unopened, owing};
@@ -213,7 +215,7 @@ impl Keys {
     pub(super) fn beside(
         &mut self,
         links: Vec<KeyringLink>,
-        anchors: Vec<KeyringAudience>,
+        anchors: Vec<KeyringAnchor>,
         device: Option<[u8; 32]>,
         predecessors: Vec<KeyringPredecessor>,
     ) {
@@ -232,7 +234,7 @@ impl Keys {
         for anchor in anchors {
             let name = (anchor.table, anchor.row);
             self.need(&name);
-            self.anchors.insert(name);
+            self.anchors.insert(name, anchor.past);
         }
         let own = self.device.key();
         for kept in predecessors {

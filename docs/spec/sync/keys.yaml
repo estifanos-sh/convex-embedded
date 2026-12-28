@@ -343,8 +343,9 @@ Anchored:
     deployment orders tells a backdated entry from an honest one: each is void for every verifier,
     and the same append adds again, signed by its own device, each member such an entry added whose
     membership row it holds, as a re-key's does (`lean/Embedded/RoomRemove.lean`, `backdated_refused`,
-    `stands_perm`; a cleanup only past the first `Key` voids nothing there, `r3_keyless_stands`). No
-    other member's append waits on it, and the audience reads "re-keyed" as "re-keyed or
+    `stands_perm`; a cleanup only past the first `Key` voids nothing there, `r3_keyless_stands`). A
+    device that may not sign such an `Add` (Trusted) signs the `Anchor{}` without it, never waiting,
+    and the member stays removed. No other member's append waits on it, and the audience reads "re-keyed" as "re-keyed or
     re-anchored" wherever this rule and Generation do.
   from: [Keyring, Generation, principles.Authorization, principles.Deterministic]
 
