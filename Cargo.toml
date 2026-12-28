@@ -319,11 +319,12 @@ inherits = "release-wasm"
 inherits = "release-native"
 
 # The bench binaries' counted rows (allocations, reads, pages, steps), which do not depend on
-# codegen units: built in parallel and incrementally, so a lane rebuilds only what it touched.
+# codegen units: built in parallel and incrementally, so a lane rebuilds only what it touched. An
+# edit compiles again each unit it falls in, whole, so the units are small.
 # Never shipped; `tools/build.ts` builds no artifact through it.
 [profile.trace]
 inherits = "release"
-codegen-units = 16
+codegen-units = 256
 incremental = true
 
 [profile.dev]
