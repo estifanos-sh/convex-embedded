@@ -191,12 +191,9 @@ impl Invite {
             .account(&self.by)
             .filter(|log| log.root == self.by)
             .ok_or_else(|| SealError::behind(self.by))?;
-        match log.anchors(inviter, &self.signer) {
+        match log.anchors(held, inviter, &self.signer) {
             Ok(()) => Ok(false),
             Err(SealError::Unadmitted(_)) => Ok(true),
-            Err(SealError::Behind(_)) if held.read(&self.by) => {
-                Err(SealError::forged("an invited entry's inviter anchor"))
-            }
             Err(error) => Err(error),
         }
     }
@@ -730,9 +727,14 @@ impl Log {
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
-    fn anchors(&self, anchor: &Anchor, device: &[u8; 32]) -> Result<(), SealError> {
+    fn anchors(
+        &self,
+        held: &dyn Held,
+        anchor: &Anchor,
+        device: &[u8; 32],
+    ) -> Result<(), SealError> {
         let length = u64::from(anchor.length);
-        if length > self.length {
+        if length > self.length && !held.read(&self.root) {
             return Err(SealError::behind(self.root));
         }
         let tip = usize::try_from(length)
@@ -1084,7 +1086,7 @@ impl Log {
         if self.members.get(&account) != Some(&Kind::Account) {
             return Err(SealError::unadmitted("an audience entry's signer"));
         }
-        log.anchors(anchor, signer)?;
+        log.anchors(held, anchor, signer)?;
         if self
             .reached
             .get(&account)
@@ -1117,7 +1119,7 @@ impl Log {
                     SealError::behind,
                 )
             })?;
-        log.anchors(anchor, signer)?;
+        log.anchors(held, anchor, signer)?;
         let held_invite = self
             .invites
             .get(invite)
@@ -1177,7 +1179,7 @@ impl Log {
         let Some(log) = held.account(by).filter(|log| log.root == *by) else {
             return;
         };
-        let gone = |device: &[u8; 32]| log.anchors(anchor, device).is_err();
+        let gone = |device: &[u8; 32]| log.anchors(held, anchor, device).is_err();
         let voided: Vec<Digest> = self
             .entered
             .iter()
@@ -2020,7 +2022,7 @@ fn anchored(
         .account(account)
         .filter(|log| log.root == *account)
         .ok_or_else(|| SealError::unadmitted("an audience entry's signer"))?;
-    log.anchors(anchor, signer)?;
+    log.anchors(held, anchor, signer)?;
     let length = u64::from(anchor.length);
     let keyed = audience
         .get(account)
