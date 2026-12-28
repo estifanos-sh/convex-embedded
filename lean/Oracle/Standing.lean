@@ -6,20 +6,18 @@ import Oracle.Draw
 # `lake exe oracle standing`: who stands in an audience, as an oracle
 
 A trace is a list of sequences, each `name`, `accounts` (each account's log, oldest first) and
-`entries` (the audience log, oldest first, every one admitted by `RoomStanding.admits`). `check`
-prints one line a sequence: after each entry, each account's standing, its place and the generation
-its recipient is read at (`docs/spec/sync/keys.yaml, Anchored, Recipient`). `bench-core standing
-oracle` prints the same lines from the Rust fold.
+`entries` (the candidates for the audience log, oldest first). The log is the candidates
+`RoomStanding.admits` takes, each after those before it; an index names an entry of the log, not a
+candidate. `check` prints one line a sequence: the verdict of every candidate, `admitted` or
+`refused`, and after each admitted one each account's standing, its place and the generation its
+recipient is read at (`docs/spec/sync/keys.yaml, Anchored, Recipient`). `bench-core standing oracle`
+prints the same lines from the Rust fold.
 
 An account log is `["seat", d]`, `["dismiss", d]`, `["reset", keep]` or `["rotate"]`. Each opens
 `seat 0`, `rotate`, `seat 0`: the root, the first generation and the recovery member a `reset` is
 signed by, which seats no device. An entry is `{account, device, len, op}`, its op `["root"]`,
 `["add", m, seen]`, `["remove", m]`, `["invite"]`, `["invited", i]`, `["key", [[m, seen], …]]` or
 `["anchor"]`.
-
-A drawn `Key` states its own signer at its anchor. `admits` takes a signer's own wrap past its
-anchor and a verifier refuses it (`keys.yaml, Anchored`: a `Key` that wraps its signer's own account
-at a generation past its anchor), which the model, holding no key, does not say.
 -/
 
 open Lean Embedded Embedded.RoomStanding
@@ -28,17 +26,19 @@ namespace Oracle.Standing
 
 def ACCOUNTS : Nat := 4
 def DEVICES : Nat := 3
-/-- The shortest length of an account log an entry names: its opening. -/
-def OPENING : Nat := 3
+/-- The shortest length of an account log an entry names: that of `base`. -/
+def BASE : Nat := 3
 /-- Candidates drawn for one entry before the sequence ends. -/
 def TRIES : Nat := 400
+/-- Refused candidates a sequence keeps before each entry of its log. -/
+def REFUSALS : Nat := 3
 
-def opening : List AOp := [.seat 0, .rotate, .seat 0]
+def base : List AOp := [.seat 0, .rotate, .seat 0]
 
-/-- An account log: its opening, then drawn changes that leave a device seated. -/
+/-- An account log: `base`, then drawn changes that leave a device seated. -/
 def account (d : Draw) : Draw × List AOp := Id.run do
   let mut d := d
-  let mut log := opening
+  let mut log := base
   let (d', second) := d.next 4
   d := d'
   if second != 0 then log := log ++ [.seat 1]
@@ -72,7 +72,7 @@ def between (d : Draw) (lo hi : Nat) : Draw × Nat :=
   (d, match side with | 0 => hi | 1 => min (lo + k) hi | _ => lo)
 
 def lengthAfter (logs : Nat → List AOp) (es : List Entry) (d : Draw) (a : Nat) : Draw × Nat :=
-  between d (max OPENING (place es a)) (logs a).length
+  between d (max BASE (place es a)) (logs a).length
 
 /-- One candidate entry after `es`, admitted or not. -/
 def candidate (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × Entry := Id.run do
@@ -104,9 +104,10 @@ def candidate (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × E
   | 8 | 11 =>
     let mut lens := #[]
     for a in List.range ACCOUNTS do
-      let (d', l) := lengthAfter logs es d a
+      let (d', l) :=
+        if a == signer then between d len (logs a).length else lengthAfter logs es d a
       d := d'
-      lens := lens.push (a, if a == signer then len else l)
+      lens := lens.push (a, l)
     let all := lens.toList
     let after := replayWith .closed (voided logs (entry (.key all) :: es)) es
     return (d, entry (.key (all.filter fun p => after.now p.1 == some .member)))
@@ -115,14 +116,18 @@ def candidate (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × E
     d := d'
     return (d, entry (.invited (invites.getD i 0)))
 
-/-- The next admitted entry, or none in `TRIES` draws. -/
-def next (logs : Nat → List AOp) (es : List Entry) (d : Draw) : Draw × Option Entry := Id.run do
+/-- The next candidates: the first refused ones drawn, then the admitted entry, none in `TRIES`
+draws. -/
+def next (logs : Nat → List AOp) (es : List Entry) (d : Draw) :
+    Draw × Array Entry × Option Entry := Id.run do
   let mut d := d
+  let mut drawn := #[]
   for _ in [0:TRIES] do
     let (d', e) := candidate logs es d
     d := d'
-    if admits .closed logs es e then return (d, some e)
-  return (d, none)
+    if admits .closed logs es e then return (d, drawn.push e, some e)
+    if drawn.size < REFUSALS then drawn := drawn.push e
+  return (d, drawn, none)
 
 def aopJson : AOp → Json
   | .seat d => Json.arr #["seat", toJson d]
@@ -152,18 +157,21 @@ def sequence (name : Nat) (d : Draw) : Draw × Json := Id.run do
     d := d'
     logs := logs ++ [log]
   let w := world logs
-  let mut es : List Entry := [⟨0, 0, OPENING, .root⟩]
+  let root : Entry := ⟨0, 0, BASE, .root⟩
+  let mut es := [root]
+  let mut entries := #[root]
   let (d', length) := d.next 12
   d := d'
   for _ in [0:length + 4] do
-    let (d', e) := next w es d
+    let (d', drawn, e) := next w es d
     d := d'
+    entries := entries ++ drawn
     match e with
     | some e => es := e :: es
     | none => break
   return (d, Json.mkObj [("name", toJson s!"s{name}"),
     ("accounts", Json.arr (logs.map fun log => Json.arr (log.map aopJson).toArray).toArray),
-    ("entries", Json.arr (es.reverse.map entryJson).toArray)])
+    ("entries", Json.arr (entries.map entryJson))])
 
 def gen (seed n : Nat) : Json := Id.run do
   let mut d : Draw := ⟨seed⟩
@@ -227,11 +235,15 @@ def check (emit : Json → IO Unit) (j : Json) : ExceptT String IO Unit := do
     let entries ← liftExcept do (← (← s.getObjVal? "entries").getArr?).toList.mapM entryOf
     let w := world logs
     let mut es : List Entry := []
+    let mut verdicts : Array Json := #[]
     let mut states := #[]
     for e in entries do
-      unless admits .closed w es e do throw s!"entry {es.length} is not admitted"
-      es := e :: es
-      states := states.push (stateJson w es)
-    emit (Json.mkObj [("name", name), ("states", Json.arr states)])
+      if admits .closed w es e then
+        es := e :: es
+        verdicts := verdicts.push "admitted"
+        states := states.push (stateJson w es)
+      else verdicts := verdicts.push "refused"
+    emit (Json.mkObj [("name", name), ("states", Json.arr states),
+      ("verdicts", Json.arr verdicts)])
 
 end Oracle.Standing

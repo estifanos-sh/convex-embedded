@@ -35,12 +35,27 @@ recipient at. An account's *place* is the greatest length of its log the audienc
 * **One key under two accounts** (`shadow_*`): what each reader answers when an account lists
   another's device.
 
-Not proved, explored (`explore` at the end, bounds and counts stated there): that the incremental `Tree` fold
-equals `replay` on every admitted log; that a drop is never undone by the log moving; that an
-entry counts when it is admitted. Not modelled: tips (an anchor is an account and a length, so a
+Corrected after the first landing of 4a (`keys-4a/KeyGap.lean`, probe w13, the node count):
+
+* **An admitted entry counts** (`admitted_counts`, `admitted_unvoided`, `own_place`,
+  `dismissed_owes`): an entry names its signer's account once, by its anchor, so its own lengths
+  never move its signer's place over a dismissal. `admitsLoose`, the rule as first landed,
+  admits a dismissed device's `Key` that pays its account's debt (`key_gap`).
+* **One door** (`held_cannot_tell`, `back_door_undoes`, `door_opens`, `named_opens_nothing`): a
+  dropped account's row is owed the `Add` any row is owed, under that `Add`'s bar. A pin is an
+  entry and counts while its signer is not dismissed. Trust is read as the device holds the
+  logs, which only drops (`held_only_drops`, `as_held_stands`, `via_as_held`).
+* **A path a standing** (`push_once`, `chain_grows`, `paths_answer`): a standing rests on the
+  devices its admission came through, each once, so the fold's size follows who stands.
+
+Not proved, explored (`explore` at the end, bounds and counts stated there): that the `Tree` and
+the `Path` folds equal `replay` on every admitted log; that nobody becomes a member, gone or a
+live invite but by its own entry. Not modelled: tips (an anchor is an account and a length, so a
 forged tip under a held length is outside it), sealers, the `Key`'s cryptography
-(`RoomRemove.removed_excluded`), trust and pins beyond the owed `Add`'s two bits (`RoomPin`), a
-split account log.
+(`RoomRemove.removed_excluded`) and an audience's own generations, so that a re-key is owed when
+a member's generation moves is not said here; trust and pins beyond `door`'s bar (`RoomPin`); a
+split account log; a device that leaves by its own signature, which this model dismisses as any
+other removal does.
 
 Accounts, devices and invites are numbers. A log is a list, newest entry first.
 -/
@@ -250,10 +265,17 @@ def replayWith (rule : Rule) (v : Entry → Bool) : List Entry → St
 def replay (rule : Rule) (logs : Nat → List AOp) (es : List Entry) : St :=
   replayWith rule (voided logs es) es
 
-/-- Whether an entry is admitted after `es`: signed by a device of the named account at its
-anchor, the anchor not behind that account's place, and suited to who stands once the lengths it
-names have moved the places. A `Key` wraps exactly the members that stand then. -/
-def admits (rule : Rule) (logs : Nat → List AOp) (es : List Entry) (e : Entry) : Bool :=
+/-- **An entry names its signer's account once**, by its anchor: a `Key` wraps its signer's own
+account at the length it is anchored at, and nowhere else. -/
+def Entry.once (e : Entry) : Bool :=
+  e.lengths.all fun p => p.1 != e.account || p.2 == e.len
+
+/-- 4a as it first landed: an entry is admitted when signed by a device of the named account at
+its anchor, the anchor not behind that account's place, and suited to who stands once the lengths
+it names have moved the places. A `Key` wraps exactly the members that stand then. It never asks
+whether the entry itself still counts once its own lengths have moved its signer's place
+(`key_gap`). -/
+def admitsLoose (rule : Rule) (logs : Nat → List AOp) (es : List Entry) (e : Entry) : Bool :=
   let st := replayWith rule (voided logs (e :: es)) es
   let signs := st.now e.account == some .member
   seated (logs e.account) e.len e.device && decide (place es e.account ≤ e.len) &&
@@ -268,13 +290,18 @@ def admits (rule : Rule) (logs : Nat → List AOp) (es : List Entry) (e : Entry)
         && (spans es).all (fun p => st.now p.1 != some .member || seen.any (·.1 == p.1))
   | .anchor => signs
 
+/-- Whether an entry is admitted after `es`: it names its signer's account once, and is suited
+as `admitsLoose` states. -/
+def admits (rule : Rule) (logs : Nat → List AOp) (es : List Entry) (e : Entry) : Bool :=
+  e.once && admitsLoose rule logs es e
+
 /-- **Judged at its place**: an admitted entry's signer was a device of the named account at its
 anchor, and the anchor is not behind the account's place. -/
 theorem judged_at_place {rule : Rule} {logs : Nat → List AOp} {es : List Entry} {e : Entry}
     (h : admits rule logs es e = true) :
     seated (logs e.account) e.len e.device = true ∧ place es e.account ≤ e.len := by
-  simp only [admits, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact h.1
+  simp only [admits, admitsLoose, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.2.1
 
 /-- **A dismissed device signs nothing**: once the place is past a length at which the device is
 not seated at any later length, no entry of it is admitted. -/
@@ -287,6 +314,64 @@ theorem dismissed_signs_nothing {rule : Rule} {logs : Nat → List AOp} {es : Li
     have := judged_at_place hadm
     rw [h _ this.2] at this
     exact absurd this.1 (by simp)
+
+/-! ## An admitted entry counts
+
+What `admitsLoose` lacked. A dismissed device anchors before its removal and names its own
+account past it: the entry's own lengths move the place over the dismissal, the entry is void
+the moment it is ordered, and it was admitted (`key_gap`). With its signer's account named once,
+the place after an entry is its anchor, so nothing is dismissed between the two. -/
+
+theorem maxOf_le_of {a n : Nat} {ps : List (Nat × Nat)} (h : ∀ p ∈ ps, p.1 = a → p.2 ≤ n) :
+    maxOf a ps ≤ n := by
+  induction ps with
+  | nil => exact Nat.zero_le _
+  | cons p ps ih =>
+    have ih := ih fun q hq => h q (List.mem_cons_of_mem _ hq)
+    simp only [maxOf]
+    split
+    · rename_i heq; exact Nat.max_le.mpr ⟨h p List.mem_cons_self heq, ih⟩
+    · exact ih
+
+/-- **After an admitted entry its signer's account stands at the anchor.** -/
+theorem own_place {rule : Rule} {logs : Nat → List AOp} {es : List Entry} {e : Entry}
+    (h : admits rule logs es e = true) : place (e :: es) e.account = e.len := by
+  have hj := judged_at_place h
+  simp only [admits, Bool.and_eq_true] at h
+  have honce := h.1
+  simp only [Entry.once, List.all_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at honce
+  apply Nat.le_antisymm
+  · simp only [place, spans, maxOf_append]
+    refine Nat.max_le.mpr ⟨maxOf_le_of ?_, hj.2⟩
+    intro p hp ha
+    rcases honce p hp with hne | heq
+    · exact absurd ha hne
+    · exact Nat.le_of_eq heq
+  · exact len_le_place e es
+
+theorem dismissedIn_empty (log : List AOp) (n d : Nat) : dismissedIn log n n d = false := by
+  have : (log.take n).drop n = [] := List.drop_eq_nil_of_le (List.length_take_le n log)
+  simp [dismissedIn, this]
+
+/-- **No admitted entry is void where it stands.** -/
+theorem admitted_unvoided {rule : Rule} {logs : Nat → List AOp} {es : List Entry} {e : Entry}
+    (h : admits rule logs es e = true) : voided logs (e :: es) e = false := by
+  simp only [voided, own_place h, dismissedIn_empty]
+
+theorem closed_not_direct : (Rule.closed == Rule.direct) = false := by decide
+
+/-- **An admitted entry counts**: once its own lengths have moved the places, its signer's device
+is not dismissed and its signer's account stands, or it is the root, or a join of a live invite.
+So what pays a debt, moves a place or makes a generation rests on no dismissed device. -/
+theorem admitted_counts {logs : Nat → List AOp} {es : List Entry} {e : Entry}
+    (h : admits .closed logs es e = true) :
+    counts .closed (voided logs (e :: es)) (replayWith .closed (voided logs (e :: es)) es) e
+      = true := by
+  have hv := admitted_unvoided h
+  simp only [admits, admitsLoose, Bool.and_eq_true] at h
+  obtain ⟨-, -, hm⟩ := h
+  cases hop : e.op <;> simp only [hop, Bool.and_eq_true] at hm <;>
+    simp [counts, hop, hv, hm, closed_not_direct]
 
 /-! ## Standing rests on standing -/
 
@@ -431,7 +516,7 @@ theorem admits_trunc {rule : Rule} {logs : Nat → List AOp} {held : Nat → Nat
     admits rule (trunc logs held) es e = admits rule logs es e := by
   have hp := place_le_held h
   have hlen : e.len ≤ held e.account := Nat.le_trans (len_le_place e es) (hp e.account)
-  simp only [admits, voided_trunc hp]
+  simp only [admits, admitsLoose, voided_trunc hp]
   simp only [trunc, seated_take _ hlen]
 
 /-- **`Behind` never splits.** A verifier holding less of the account logs waits, or answers
@@ -746,6 +831,144 @@ theorem tree_drops_the_bypass :
     let es := [past, ⟨1, 0, 1, .remove 1⟩, ⟨1, 0, 1, .add 2 1⟩, addG, root]
     (tree es).now world es 2 = some .dropped := by decide
 
+/-! ## The fold whose size follows who stands
+
+`Tree` keeps a node an entry, and a standing its chain of entries to the root, so two members
+who add each other back grow it by a node an entry (`chain_grows`). What a standing needs of its
+chain is less: the devices its admission came through, each with the anchor of its first
+signature on the way. An account's anchors never move back, so a device's later signature on a
+path it is already on dies exactly when its first does, and adds nothing. A `Path` holds each
+device once, the fold of paths is a function of the audience log alone, and the account logs are
+read only to ask whether a path is dead. -/
+
+/-- The devices an admission came through: account, device, the anchor of its first signature. -/
+abbrev Path := List (Nat × Nat × Nat)
+
+def Path.on (p : Path) (a d : Nat) : Bool := p.any fun q => q.1 == a && q.2.1 == d
+
+def Path.push (p : Path) (a d len : Nat) : Path := if p.on a d then p else (a, d, len) :: p
+
+/-- **Dead**: a device on the path is dismissed between its anchor and its account's place. -/
+def Path.dead (logs : Nat → List AOp) (es : List Entry) (p : Path) : Bool :=
+  p.any fun q => dismissedIn (logs q.1) q.2.2 (place es q.1) q.2.1
+
+/-- **A path holds a device once**, so it is no longer than the devices that ever signed. -/
+theorem push_once {p : Path} (h : (p.map fun q => (q.1, q.2.1)).Nodup) (a d len : Nat) :
+    ((p.push a d len).map fun q => (q.1, q.2.1)).Nodup := by
+  unfold Path.push
+  split
+  · exact h
+  · rename_i hon
+    simp only [List.map_cons, List.nodup_cons]
+    refine ⟨?_, h⟩
+    intro hmem
+    apply hon
+    obtain ⟨q, hq, heq⟩ := List.mem_map.mp hmem
+    simp only [Prod.mk.injEq] at heq
+    simp only [Path.on, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
+    exact ⟨q, hq, heq.1, heq.2⟩
+
+structure Stand where
+  /-- Each account spoken of: whether the last word admitted it, and what that word rests on. -/
+  said : List (Nat × Bool × Path)
+  /-- Invites minted, unspent and before no `Remove`. -/
+  open_ : List (Nat × Path)
+deriving DecidableEq, Repr
+
+def Stand.of (s : Stand) (a : Nat) : Option (Bool × Path) := (s.said.find? (·.1 == a)).map (·.2)
+
+def Stand.set (s : Stand) (m : Nat) (v : Bool × Path) : List (Nat × Bool × Path) :=
+  (m, v) :: s.said.filter (·.1 != m)
+
+def stand : List Entry → Stand
+  | [] => ⟨[], []⟩
+  | e :: es =>
+    let s := stand es
+    let via : Path := match s.of e.account with
+      | some v => v.2.push e.account e.device e.len
+      | none => [(e.account, e.device, e.len)]
+    match e.op with
+    | .root => ⟨s.set e.account (true, []), s.open_⟩
+    | .add m _ => ⟨s.set m (true, via), s.open_⟩
+    | .remove m => ⟨s.set m (false, via), []⟩
+    | .invite => ⟨s.said, (es.length, via) :: s.open_⟩
+    | .invited i =>
+      match s.open_.find? (·.1 == i) with
+      | some v => ⟨s.set e.account (true, v.2), s.open_.filter (·.1 != i)⟩
+      | none => s
+    | .key _ | .anchor => s
+
+def Stand.now (logs : Nat → List AOp) (es : List Entry) (s : Stand) (m : Nat) : Option Now :=
+  (s.of m).map fun v => if v.2.dead logs es then .dropped else if v.1 then .member else .gone
+
+def Stand.live (logs : Nat → List AOp) (es : List Entry) (s : Stand) (i : Nat) : Bool :=
+  match s.open_.find? (·.1 == i) with
+  | some v => !v.2.dead logs es
+  | none => false
+
+/-- The distinct paths a fold keeps: its nodes, were each path shared with its tails. -/
+def Stand.paths (s : Stand) : List Path :=
+  ((s.said.map (·.2.2)) ++ s.open_.map (·.2)).eraseDups
+
+/-- Ann and B remove and add each other back, three times over. -/
+def backAndForth : List Entry :=
+  [⟨0, 0, 2, .add 5 1⟩, ⟨0, 0, 2, .remove 5⟩, ⟨5, 0, 1, .add 0 2⟩, ⟨5, 0, 1, .remove 0⟩,
+   ⟨0, 0, 2, .add 5 1⟩, ⟨0, 0, 2, .remove 5⟩, ⟨5, 0, 1, .add 0 2⟩, ⟨5, 0, 1, .remove 0⟩,
+   ⟨0, 0, 2, .add 5 1⟩, root]
+
+/-- **A node an entry grows with the log**; a path does not: two members, two devices, and no
+path longer than two however long they go on. -/
+theorem chain_grows :
+    (tree backAndForth).nodes.length = 10 ∧
+    (tree (backAndForth.drop 4)).nodes.length = 6 ∧
+    (stand backAndForth).paths.length = 1 ∧
+    (stand (backAndForth.drop 4)).paths.length = 1 ∧
+    (stand backAndForth).said.all (fun v => v.2.2.length ≤ 2) = true := by decide
+
+/-- The form with one record an account, whose size is the accounts: each account's newest
+admission, and by whom. -/
+def newest : List Entry → List (Nat × Nat × Nat × Nat)
+  | [] => []
+  | e :: es =>
+    match e.op with
+    | .add m _ => (m, e.account, e.device, e.len) :: (newest es).filter (·.1 != m)
+    | _ => newest es
+
+/-- Dead by that form: the admitting device is dismissed, or its account's newest admission is
+dead. -/
+def newestDead (logs : Nat → List AOp) (es : List Entry) (rs : List (Nat × Nat × Nat × Nat)) :
+    Nat → Nat → Bool
+  | 0, _ => false
+  | fuel + 1, m =>
+    match rs.find? (·.1 == m) with
+    | none => false
+    | some r =>
+      dismissedIn (logs r.2.1) r.2.2.2 (place es r.2.1) r.2.2.1 || newestDead logs es rs fuel r.2.1
+
+/-- D2 adds G, G adds H, G leaves and H adds G back, then the cleanup. -/
+def revouched : List Entry :=
+  [past, ⟨2, 0, 1, .add 1 1⟩, ⟨1, 0, 1, .remove 1⟩, ⟨1, 0, 1, .add 2 1⟩, addG, root]
+
+/-- **Why a standing keeps its path**: with one record an account, two guests who vouch for each
+other again shed the dismissed device they came through, and both stay. A standing must hold the
+devices it came through as they were when it was admitted; what it need not hold is a device
+twice. -/
+theorem newest_admission_launders :
+    newestDead world revouched (newest revouched) 8 1 = false ∧
+    newestDead world revouched (newest revouched) 8 2 = false ∧
+    status .closed revouched 1 = some .dropped ∧ status .closed revouched 2 = some .dropped ∧
+    (stand revouched).now world revouched 1 = some .dropped ∧
+    (stand revouched).now world revouched 2 = some .dropped := by decide
+
+/-- The paths answer w12 as `replay` does, the bypass among them. -/
+theorem paths_answer :
+    (stand [past, ⟨1, 0, 1, .add 2 1⟩, addG, root]).now world
+      [past, ⟨1, 0, 1, .add 2 1⟩, addG, root] 2 = some .dropped ∧
+    (stand [past, ⟨1, 0, 1, .remove 1⟩, ⟨1, 0, 1, .add 2 1⟩, addG, root]).now world
+      [past, ⟨1, 0, 1, .remove 1⟩, ⟨1, 0, 1, .add 2 1⟩, addG, root] 2 = some .dropped ∧
+    (stand [past, ⟨5, 0, 1, .add 2 1⟩, ⟨0, 0, 2, .add 5 1⟩, addG, root]).now world
+      [past, ⟨5, 0, 1, .add 2 1⟩, ⟨0, 0, 2, .add 5 1⟩, addG, root] 2 = some .member := by decide
+
 /-! ## Re-admission: the owed `Add` -/
 
 /-- What one device holds of one dropped account: its membership row, and a pin of its root. -/
@@ -857,17 +1080,234 @@ theorem stolen_pin_readds :
     (seat ⟨.dropped, true, pinStands (world 0) 4 1 2⟩ .turn).status = .dropped ∧
     pinStands (world 0) 4 0 2 = true := by decide
 
+/-! ## One door
+
+What 4a first landed read "the root it pins" as the stored pin of a user, which may be the
+directory's first answer, so a dropped account came back on a held row and the deployment's word
+(probe w13: on `main` T stays out, on the branch one append names T again). An ordinary `Add`
+asks more. There is one door: a dropped account is no member, and its row is owed the `Add` any
+row is owed, under that `Add`'s bar. -/
+
+/-- Where a device's belief that a root is a user's comes from. -/
+inductive Pin where
+  /-- The directory's first answer, kept: it says which root, and vouches for nothing. -/
+  | named
+  /-- A scan a device of the account signed into its log at index `at_`. -/
+  | scanned (device at_ : Nat)
+  /-- Met in another room, through a pinned member's entry that counts or does not. -/
+  | via (counts : Bool)
+deriving DecidableEq, Repr
+
+/-- **A pin is an entry**: a scan counts while the device that signed it is not dismissed. -/
+def Pin.counts (log : List AOp) : Pin → Bool
+  | .named => false
+  | .scanned d i => !dismissedIn log i log.length d
+  | .via c => c
+
+/-- What a device holds of one account in one room. -/
+structure Holds where
+  status : Option Now
+  row : Bool
+  pins : List Pin
+deriving DecidableEq, Repr
+
+/-- **The door**: the bar of every `Add` a device signs, of a dropped account as of a new one. -/
+def door (log : List AOp) (h : Holds) : Bool :=
+  h.status != some .member && h.status != some .gone && h.row && h.pins.any (Pin.counts log)
+
+/-- 4a as first landed: a dropped account's held row and stored pin sufficed. -/
+def backDoor (h : Holds) : Bool := h.status == some .dropped && h.row && !h.pins.isEmpty
+
+/-- Probe w1's fay, whom the replaced phone added, and probe w13's T, whom the stolen phone
+added, as the kept device holds them: dropped, the row held, the directory's answer. -/
+def fay : Holds := ⟨some .dropped, true, [.named]⟩
+def tia : Holds := ⟨some .dropped, true, [.named]⟩
+
+/-- **Nothing the device holds tells them apart**: no rule over it returns fay and keeps T out.
+Nor does a scan by the removed phone, which a thief's hand writes as the owner's did. -/
+theorem held_cannot_tell (f : Holds → Bool) : ¬(f fay = true ∧ f tia = false) := by
+  intro h
+  have : fay = tia := rfl
+  rw [this] at h
+  rw [h.1] at h
+  exact Bool.noConfusion h.2
+
+/-- **The cleanup undone** (w13 on the branch), and shut. -/
+theorem back_door_undoes : backDoor tia = true ∧ door (world 0) tia = false := by decide
+
+/-- Who opens the door: a scan by a device the account still holds (w4), or a member met through
+a counting entry (w5). Who does not: the directory, a scan the dismissed device signed (w13), a
+via whose entry is void, a row that is not held (w8), an account removed by choice (w2, w3). -/
+theorem door_opens :
+    door (world 0) ⟨some .dropped, true, [.named, .scanned 0 3]⟩ = true ∧
+    door (world 0) ⟨some .dropped, true, [.via true]⟩ = true ∧
+    door (world 0) ⟨some .dropped, true, [.named, .scanned 1 1]⟩ = false ∧
+    door (world 0) ⟨some .dropped, true, [.via false]⟩ = false ∧
+    door (world 0) ⟨some .dropped, false, [.scanned 0 3]⟩ = false ∧
+    door (world 0) ⟨some .gone, true, [.scanned 0 3]⟩ = false := by decide
+
+theorem door_needs_a_pin {log : List AOp} {h : Holds} (hd : door log h = true) :
+    ∃ p ∈ h.pins, p.counts log = true := by
+  simp only [door, Bool.and_eq_true, List.any_eq_true] at hd
+  exact hd.2
+
+/-- **The directory opens nothing**, whatever else is held. -/
+theorem named_opens_nothing {log : List AOp} {h : Holds} (hp : ∀ p ∈ h.pins, p = .named) :
+    door log h = false := by
+  cases hd : door log h with
+  | false => rfl
+  | true =>
+    obtain ⟨p, hmem, hc⟩ := door_needs_a_pin hd
+    rw [hp p hmem] at hc
+    exact absurd hc (by simp [Pin.counts])
+
+/-- **Trust is read as held.** A room's log is judged at its places, so that two verifiers
+agree; what a device trusts it judges with everything it holds, its own account's log to its
+tip first of all. -/
+def asHeld (logs : Nat → List AOp) (held : Nat → Nat) (es : List Entry) : St :=
+  replayWith .closed
+    (fun e => dismissedIn (logs e.account) e.len (max (place es e.account) (held e.account)) e.device)
+    es
+
+/-- Another room D2 added T to, its cleanup not yet ordered: at its place T stands, and a `via`
+read there would open the door of the room just cleaned. Read as Ann's device holds her log, T
+does not stand, and the member her kept device added does. -/
+theorem via_as_held :
+    status .closed [⟨0, 1, 2, .add 3 1⟩, ⟨0, 0, 2, .add 5 1⟩, root] 3 = some .member ∧
+    (asHeld world (fun _ => 4) [⟨0, 1, 2, .add 3 1⟩, ⟨0, 0, 2, .add 5 1⟩, root]).now 3
+      = some .dropped ∧
+    (asHeld world (fun _ => 4) [⟨0, 1, 2, .add 3 1⟩, ⟨0, 0, 2, .add 5 1⟩, root]).now 5
+      = some .member := by decide
+
+theorem set_mono {s s' : St} (h : ∀ m, s'.now m = some .member → s.now m = some .member)
+    (a : Nat) {n n' : Now} (hn : n' = .member → n = .member) (m : Nat) :
+    (s'.set a n').now m = some .member → (s.set a n).now m = some .member := by
+  simp only [set_now]
+  split
+  · intro h'
+    simp only [Option.some.injEq] at h'
+    simp [hn h']
+  · exact h m
+
+theorem pick_mono {c c' : Bool} (hc : c' = true → c = true) :
+    (if c' then Now.member else Now.dropped) = .member →
+      (if c then Now.member else Now.dropped) = .member := by
+  cases c' <;> cases c <;> simp_all
+
+theorem pick_gone (c c' : Bool) :
+    (if c' then Now.gone else Now.dropped) = .member →
+      (if c then Now.gone else Now.dropped) = .member := by
+  cases c' <;> simp
+
+/-- **Reading as held only drops**: with more entries void, whoever stands stood, and whatever
+invite is live was live. So a device that trusts as it holds trusts nobody the log does not
+name. -/
+theorem held_only_drops (v v' : Entry → Bool) (hv : ∀ e, v e = true → v' e = true)
+    (es : List Entry) :
+    (∀ m, (replayWith .closed v' es).now m = some .member →
+      (replayWith .closed v es).now m = some .member) ∧
+    (∀ i, (replayWith .closed v' es).live i = true → (replayWith .closed v es).live i = true) := by
+  induction es with
+  | nil => exact ⟨fun _ h => by simp [replayWith] at h, fun _ h => by simp [replayWith] at h⟩
+  | cons e es ih =>
+    obtain ⟨ihm, ihl⟩ := ih
+    have hc : counts .closed v' (replayWith .closed v' es) e = true →
+        counts .closed v (replayWith .closed v es) e = true := by
+      unfold counts
+      cases hop : e.op <;> simp only [closed_not_direct, Bool.false_or, Bool.and_eq_true,
+        Bool.not_eq_true', beq_iff_eq] <;> first
+        | exact fun _ => trivial
+        | exact fun h => ihl _ h
+        | exact fun h => ⟨by
+            cases hve : v e with
+            | false => rfl
+            | true => rw [hv e hve] at h; exact absurd h.1 (by simp), ihm _ h.2⟩
+    constructor
+    · intro m
+      simp only [replayWith, apply]
+      cases hop : e.op with
+      | root => exact set_mono ihm _ (fun h => h) m
+      | add x seen => exact set_mono ihm _ (pick_mono hc) m
+      | remove x => exact set_mono ihm _ (pick_gone _ _) m
+      | invite => exact ihm m
+      | invited j => exact set_mono ihm _ (pick_mono hc) m
+      | key seen => exact ihm m
+      | anchor => exact ihm m
+    · intro i
+      simp only [replayWith, apply]
+      cases hop : e.op with
+      | root => exact ihl i
+      | add x seen => exact ihl i
+      | remove x => exact id
+      | invite =>
+        show (if i = es.length then _ else _) = true → (if i = es.length then _ else _) = true
+        split
+        · exact hc
+        · exact ihl i
+      | invited j =>
+        intro h
+        simp only [Bool.and_eq_true] at h ⊢
+        exact ⟨h.1, ihl i h.2⟩
+      | key seen => exact ihl i
+      | anchor => exact ihl i
+
+theorem mem_drop_take {x : AOp} : ∀ {l : List AOp} {a k : Nat},
+    x ∈ (l.take a).drop k → x ∈ l.drop k
+  | [], _, _, h => by simp at h
+  | _ :: _, 0, _, h => by simp at h
+  | _ :: _, _ + 1, 0, h => by
+    simp only [List.drop_zero] at h ⊢
+    exact List.mem_of_mem_take h
+  | _ :: l, a + 1, k + 1, h => by
+    simp only [List.take_succ_cons, List.drop_succ_cons] at h ⊢
+    exact mem_drop_take h
+
+/-- So whoever stands as a device holds the logs stands in the log at its places. -/
+theorem as_held_stands {logs : Nat → List AOp} {held : Nat → Nat} {es : List Entry} {m : Nat}
+    (h : (asHeld logs held es).now m = some .member) :
+    (replay .closed logs es).now m = some .member := by
+  refine (held_only_drops (voided logs es) _ ?_ es).1 m h
+  intro e he
+  simp only [voided, dismissedIn, List.any_eq_true] at he ⊢
+  obtain ⟨op, hmem, hd⟩ := he
+  refine ⟨op, ?_, hd⟩
+  have hle : place es e.account ≤ max (place es e.account) (held e.account) := Nat.le_max_left _ _
+  rw [← take_take_le (logs e.account) hle] at hmem
+  exact mem_drop_take hmem
+
 /-! ## The owed entry -/
 
+def AOp.severs : AOp → Bool
+  | .dismiss _ | .reset _ => true
+  | _ => false
+
+def dismissalFrom : List AOp → Nat → Nat
+  | [], _ => 0
+  | op :: rest, i => max (if op.severs then i + 1 else 0) (dismissalFrom rest (i + 1))
+
 /-- One past the newest entry of an account's log that dismisses a device; 0 when none does. -/
-def dismissal (log : List AOp) : Nat :=
-  match (List.range log.length).reverse.find? fun i =>
-      match log[i]? with
-      | some (.dismiss _) | some (.reset _) => true
-      | _ => false
-    with
-  | some i => i + 1
-  | none => 0
+def dismissal (log : List AOp) : Nat := dismissalFrom log 0
+
+theorem lt_dismissalFrom {log : List AOp} {i j : Nat} {op : AOp} (hj : log[j]? = some op)
+    (hd : op.severs = true) : i + j + 1 ≤ dismissalFrom log i := by
+  induction log generalizing i j with
+  | nil => simp at hj
+  | cons x rest ih =>
+    simp only [dismissalFrom]
+    cases j with
+    | zero =>
+      simp only [List.getElem?_cons_zero, Option.some.injEq] at hj
+      subst hj
+      simp only [hd, ↓reduceIte]
+      exact Nat.le_max_left _ _
+    | succ j =>
+      simp only [List.getElem?_cons_succ] at hj
+      have := ih (i := i + 1) hj
+      exact Nat.le_trans (by omega) (Nat.le_trans this (Nat.le_max_right _ _))
+
+theorem dismisses_severs {op : AOp} {d : Nat} (h : op.dismisses d = true) :
+    op.severs = true := by
+  cases op <;> simp_all [AOp.dismisses, AOp.severs]
 
 /-- **Read, never kept**: an account owes an audience an entry while its place there is short of
 its newest dismissal. -/
@@ -886,6 +1326,49 @@ theorem owes_until_past :
     owes world [addG, root] 0 = true ∧ owes world [past, addG, root] 0 = false ∧
     owes world [⟨5, 0, 1, .key [(0, 4), (5, 1)]⟩, ⟨0, 0, 2, .add 5 1⟩, root] 0 = false := by
   decide
+
+/-- **A dismissed device pays nothing**: an admitted entry of a device that its account dismisses
+at or past the entry's anchor leaves that account owing. With `admitted_counts`, whatever ends
+the debt rests on no dismissed device. -/
+theorem dismissed_owes {rule : Rule} {logs : Nat → List AOp} {es : List Entry} {e : Entry}
+    (h : admits rule logs es e = true) {j : Nat} {op : AOp} (hj : e.len ≤ j)
+    (hop : (logs e.account)[j]? = some op) (hd : op.dismisses e.device = true) :
+    owes logs (e :: es) e.account = true := by
+  have := lt_dismissalFrom (i := 0) hop (dismisses_severs hd)
+  simp only [owes, decide_eq_true_eq, own_place h, dismissal]
+  omega
+
+/-- **The gap** (`keys-4a/KeyGap.lean`): D2, dismissed at 3, anchors at 2 and wraps its own account
+at 4. As first landed the model admits it, reads Ann's recipient at the generation D2 never held,
+and leaves nothing owed, so Ann's devices would seal under a key D2 chose. The second `Key` names
+Ann past the dismissal and short of the rotation, which a comparison of generations lets by. -/
+theorem key_gap :
+    admitsLoose .closed world [root] ⟨0, 1, 2, .key [(0, 4)]⟩ = true ∧
+    owes world [⟨0, 1, 2, .key [(0, 4)]⟩, root] 0 = false ∧
+    recipient world [⟨0, 1, 2, .key [(0, 4)]⟩, root] 0 = some 1 ∧
+    admitsLoose .closed world [root] ⟨0, 1, 2, .key [(0, 3)]⟩ = true ∧
+    gen (world 0) 3 = gen (world 0) 2 ∧
+    owes world [⟨0, 1, 2, .key [(0, 3)]⟩, root] 0 = false := by decide
+
+theorem key_gap_closed :
+    admits .closed world [root] ⟨0, 1, 2, .key [(0, 4)]⟩ = false ∧
+    admits .closed world [root] ⟨0, 1, 2, .key [(0, 3)]⟩ = false ∧
+    admits .closed world [root] ⟨0, 1, 2, .key [(0, 2)]⟩ = true ∧
+    owes world [⟨0, 1, 2, .key [(0, 2)]⟩, root] 0 = true ∧
+    admits .closed world [root] ⟨0, 0, 4, .key [(0, 4)]⟩ = true := by decide
+
+/-- What a dismissed device still signs: anything, anchored before its removal, while its
+account's place is short of it. Each such entry is admitted by every verifier, as two verifiers
+must agree, and is void at the first entry that names the log past the removal: its `Add` drops,
+its `Remove` drops (the member is owed its way back, never gone by a void hand), its `Invite`
+admits nobody, and the account owes until an entry that counts is ordered. -/
+theorem before_the_place_moves :
+    admits .closed world [root] ⟨0, 1, 2, .add 5 1⟩ = true ∧
+    status .closed [past, ⟨0, 1, 2, .add 5 1⟩, root] 5 = some .dropped ∧
+    status .closed [past, ⟨0, 1, 2, .remove 5⟩, ⟨0, 0, 2, .add 5 1⟩, root] 5 = some .dropped ∧
+    admits .closed world [past, ⟨0, 1, 2, .invite⟩, root] ⟨4, 0, 1, .invited 1⟩ = false ∧
+    owes world [⟨0, 1, 2, .invite⟩, ⟨0, 1, 2, .add 5 1⟩, root] 0 = true ∧
+    admits .closed world [past, root] ⟨0, 1, 2, .anchor⟩ = false := by decide
 
 /-! ## Succession -/
 
@@ -999,49 +1482,70 @@ theorem shadow_claims :
 /-! ## Explored, not proved
 
 Every log the fold admits from the root, to the depth given, over Ann's two devices at the
-lengths 2 and 4 (before and past D2's dismissal), three more accounts of one device each, and the
-ops `Add` (of each account), `Remove` (of each), `Invite`, `Invited` (under every earlier index)
-and the bare anchor. No `Key`, no sealer, one dismissal. On each admitted extension it counts
-where:
+lengths 2, 3 and 4 (before D2's dismissal, past it, and past the rotation), three more accounts of
+one device each, and the ops `Add` (of each account), `Remove` (of each), `Invite`, `Invited`
+(under every earlier index), the bare anchor, and a `Key` that wraps whoever stands after it,
+naming Ann at 2, 3 or 4. No sealer, one dismissal. On each admitted extension it counts where:
 
-1. `tree`, the incremental shape, and `replay` differ on an account's standing or an invite;
-2. an account becomes a member by an entry that does not admit it;
-3. an account becomes `gone` by an entry that is not its `Remove`;
-4. an invite becomes live by an entry that is not its `Invite`;
-5. the admitted entry does not count.
+1. `tree`, a node an entry, and `replay` differ on an account's standing or an invite;
+2. `stand`, a path a standing, and `replay` differ on either;
+3. an account becomes a member by an entry that does not admit it;
+4. an account becomes `gone` by an entry that is not its `Remove`;
+5. an invite becomes live by an entry that is not its `Invite`;
+6. the admitted entry does not count (proved 0 of `admits`: `admitted_counts`);
+7. the entry's device is dismissed at or past its anchor and its account owes nothing after it
+   (proved 0 of `admits`: `dismissed_owes`);
+8. a path holds a device twice.
 
-Compiled and run from `[root]`, admitted logs under `Rule.closed` and under `Rule.direct`: depth 3,
-5,076 and 5,067; depth 4, 93,819 and 93,636; depth 5, 1,813,578 and 1,812,258. Every counter was 0
-at each. -/
+`loose` explores `admitsLoose`, where 6 and 7 are the gap.
 
-def signers : List (Nat × Nat × Nat) := [(0, 0, 2), (0, 0, 4), (0, 1, 2), (1, 0, 1), (2, 0, 1), (3, 0, 1)]
+Compiled and run from `[root]`. Under `admits`, `Rule.closed`: depth 3, 12,904 logs; depth 4,
+289,924; depth 5, 6,775,108; every counter 0 at each. Under `Rule.direct`: depth 3, 12,898; depth
+4, 290,188; every counter 0. Under `admitsLoose`: depth 3, 17,162 logs, 398 at counters 6 and 7;
+depth 4, 384,608 logs, 7,142 at each; the others 0. The exploration that first passed this model
+drew no `Key`, and so never met the gap. -/
+
+def signers : List (Nat × Nat × Nat) :=
+  [(0, 0, 2), (0, 0, 3), (0, 0, 4), (0, 1, 2), (1, 0, 1), (2, 0, 1), (3, 0, 1)]
 
 def opsAt (n : Nat) : List Op :=
   [.add 1 1, .add 2 1, .add 3 1, .add 0 4, .remove 0, .remove 1, .remove 2, .remove 3, .invite,
     .anchor] ++ (List.range n).map .invited
 
-def nexts (rule : Rule) (es : List Entry) : List Entry :=
-  (signers.flatMap fun s => (opsAt es.length).map fun op => ⟨s.1, s.2.1, s.2.2, op⟩).filter
-    (admits rule world es)
+/-- The `Key`s a signer may try: whoever stands once it has named Ann at 2, 3 or 4. -/
+def keysAt (rule : Rule) (es : List Entry) (s : Nat × Nat × Nat) : List Op :=
+  ([2, 3, 4].map fun l =>
+    let all := (List.range 4).map fun a => (a, if a == 0 then l else 1)
+    let after := replayWith rule (voided world (⟨s.1, s.2.1, s.2.2, .key all⟩ :: es)) es
+    Op.key (all.filter fun p => after.now p.1 == some .member)).eraseDups
+
+def nexts (rule : Rule) (loose : Bool) (es : List Entry) : List Entry :=
+  (signers.flatMap fun s =>
+    (opsAt es.length ++ keysAt rule es s).map fun op => ⟨s.1, s.2.1, s.2.2, op⟩).filter
+    (if loose then admitsLoose rule world es else admits rule world es)
 
 structure Found where
   logs : Nat
   tree : Nat
+  path : Nat
   member : Nat
   gone : Nat
   live : Nat
   counts : Nat
+  pays : Nat
+  twice : Nat
 deriving Repr
 
 def Found.add (a b : Found) : Found :=
-  ⟨a.logs + b.logs, a.tree + b.tree, a.member + b.member, a.gone + b.gone, a.live + b.live,
-    a.counts + b.counts⟩
+  ⟨a.logs + b.logs, a.tree + b.tree, a.path + b.path, a.member + b.member, a.gone + b.gone,
+    a.live + b.live, a.counts + b.counts, a.pays + b.pays, a.twice + b.twice⟩
 
 def checked (rule : Rule) (es : List Entry) (e : Entry) : Found :=
   let es' := e :: es
   let was := replay rule world es
   let is := replay rule world es'
   let t := tree es'
+  let s := stand es'
   let accounts := List.range 4
   let invites := List.range es'.length
   let bit := fun (b : Bool) => if b then 1 else 0
@@ -1049,22 +1553,31 @@ def checked (rule : Rule) (es : List Entry) (e : Entry) : Found :=
     | .add x _ => x == m
     | .invited _ => e.account == m
     | _ => false
+  let nodup := fun (p : Path) => (p.map fun q => (q.1, q.2.1)).eraseDups.length == p.length
   { logs := 1
     tree := bit (rule == .closed &&
       (accounts.any (fun m => t.now world es' m != is.now m) ||
         invites.any (fun i => t.live world es' i != is.live i)))
+    path := bit (rule == .closed &&
+      (accounts.any (fun m => s.now world es' m != is.now m) ||
+        invites.any (fun i => s.live world es' i != is.live i)))
     member := bit (accounts.any fun m =>
       is.now m == some .member && was.now m != some .member && !admitsOf m)
     gone := bit (accounts.any fun m =>
       is.now m == some .gone && was.now m != some .gone && e.op != .remove m)
     live := bit (invites.any fun i => is.live i && !was.live i && !(e.op == .invite && i == es.length))
-    counts := bit (!counts rule (voided world es') (replayWith rule (voided world es') es) e) }
+    counts := bit (!counts rule (voided world es') (replayWith rule (voided world es') es) e)
+    pays := bit (dismissedIn (world e.account) e.len (world e.account).length e.device &&
+      !owes world es' e.account)
+    twice := bit ((s.said.any fun v => !nodup v.2.2) || s.open_.any fun v => !nodup v.2) }
 
-def explore (rule : Rule) : Nat → List Entry → Found
-  | 0, _ => ⟨0, 0, 0, 0, 0, 0⟩
+def zero : Found := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0⟩
+
+def explore (rule : Rule) (loose : Bool) : Nat → List Entry → Found
+  | 0, _ => zero
   | depth + 1, es =>
-    (nexts rule es).foldl (fun found e => (found.add (checked rule es e)).add (explore rule depth (e :: es)))
-      ⟨0, 0, 0, 0, 0, 0⟩
+    (nexts rule loose es).foldl
+      (fun found e => (found.add (checked rule es e)).add (explore rule loose depth (e :: es))) zero
 
 end RoomStanding
 end Embedded

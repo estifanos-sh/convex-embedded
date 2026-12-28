@@ -75,47 +75,46 @@ Hosted:
 Trusted:
   rule: >-
     A device pins an account root with the act that gave it, kept beside the pin in its store:
-    direct, its own act (its own account, a fingerprint it scanned or typed and holds as a `Pin`, or
-    the `Invited` of an invite its own account minted); link, an invite text it unlocks, naming the
-    inviter's root, which counts in the one audience whose log holds that `Invite` as its own entry,
-    signed by a device of that root, and nowhere else: a keyed audience counts it for the account it
-    admitted by its `Invited` of that `Invite` alone, until a `Remove` of that account, so an `Add`
-    in its place counts no link; a keyless audience, whose admissions name no invite, for an account
-    that inviter admitted there; a re-appended `Invite` (Reappended) counts nowhere, and a successor
-    whose `Succeeds` the log this device holds and verified witnessed (Succeeded) carries that log's
-    link pins of an account until a `Remove` of that account in it, so a log the deployment serves
-    in its place for the same row holds no `Invite` it counts in. Once the audience's verified log
-    admits its account while that `Invite` is live, by its own `Invited` of it or by an entry before
-    the one that voided it (Invited), the unlocking device makes the pin durable as its own
-    account's `Joined{nonce, sealed}`: the audience's root, the `Invite` entry's digest and the
-    inviter's root, sealed AES-256-GCM-SIV under the account's generation newest at its place, its
-    16-byte tag last, the additional data its label `convex-embedded/seal/joined\0`, the account's
-    root, that generation's id and the signer, refused before the log's first `Key` and after a
-    `Reset` before the `Key` that follows it, as a `Labeled` is (Labeled), so the account log any
-    signed-in user reads names no audience (Appended). A device of the account whose store was
-    emptied, or another device of it, opens the same link pins from the log once its generations
-    open, at its load and as the log grows, and nothing the deployment writes gives one: a `Joined`
-    grants nothing alone, a link pin of its `Invite` counted only as above, never a direct pin. The
-    device owes its `Joined` from that admission until its account log orders it, a later void of
-    the invite included, and owes none for a join refused or voided before it; one the log refuses
-    on a tip stays unsigned until the tip moves, its typed refusal answering a `keys.unlock` that
-    waits on it (Unlock; principles.Events); a join ends dropping its link pin unless its audience
-    admits the account under that join's own `Invite` as above, which keeps it until its `Joined` is
-    ordered. A device holds its link pins by audience root and invite, so a trust check reads one
-    audience's pins at a logarithmic cost however many audiences the device joined
-    (principles.Cost); or via, from an `Add{member, via}` signed by a device of a root it pins, in
-    an audience it trusts or a log that audience's successor succeeded, so a via pin carries over to
-    the successor, its basis that `via` with the signer's account added and its own taken away, or
-    from an `Invited`, its basis the inviter's account. An audience gives a via pin only while its
-    current log names this device's account and the pinned one members. A log it succeeded vouches
-    for an account only until a log after it takes that account out, by a `Remove` or by leaving it
-    out at its rooting though it was a member at the length its `Succeeds` states, so a later `Add`
-    counts by the log that holds it alone and an audience rooted again vouches as one never rooted
-    again (`lean/Embedded/Shared.lean`, `removal_ends`, `readded_rerooted`, `left_out`). A direct
-    pin fits every audience, and a via pin one whose log names every account of its basis a current
-    member. It trusts an audience once its verified log holds an entry other than an `Invited`
-    signed by a device of a root it pins under a pin that fits it or a link pin of it, the log being
-    a hash chain whose one honest entry covers every entry before it, its root among them: a log the
+    direct, its own act; link, an invite text it unlocks, naming the inviter's root, which counts in
+    the one audience whose log holds that `Invite` as its own entry, signed by a device of that
+    root, and nowhere else: a keyed audience counts it for the account it admitted by its `Invited`
+    of that `Invite` alone, until a `Remove` of that account, so an `Add` in its place counts no
+    link; a keyless audience, whose admissions name no invite, for an account that inviter admitted
+    there; a re-appended `Invite` (Reappended) counts nowhere, and a successor whose `Succeeds` the
+    log this device holds and verified witnessed (Succeeded) carries that log's link pins of an
+    account until a `Remove` of that account in it, so a log the deployment serves in its place for
+    the same row holds no `Invite` it counts in. Once the audience's verified log admits its account
+    while that `Invite` is live, by its own `Invited` of it or by an entry before the one that
+    voided it (Invited), the unlocking device makes the pin durable as its own account's
+    `Joined{nonce, sealed}`: the audience's root, the `Invite` entry's digest and the inviter's
+    root, sealed AES-256-GCM-SIV under the account's generation newest at its place, its 16-byte tag
+    last, the additional data its label `convex-embedded/seal/joined\0`, the account's root, that
+    generation's id and the signer, refused before the log's first `Key` and after a `Reset` before
+    the `Key` that follows it, as a `Labeled` is (Labeled), so the account log any signed-in user
+    reads names no audience (Appended). A device of the account whose store was emptied, or another
+    device of it, opens the same link pins from the log once its generations open, at its load and
+    as the log grows, and nothing the deployment writes gives one: a `Joined` grants nothing alone,
+    a link pin of its `Invite` counted only as above, never a direct pin. The device owes its
+    `Joined` from that admission until its account log orders it, a later void of the invite
+    included, and owes none for a join refused or voided before it; one the log refuses on a tip
+    stays unsigned until the tip moves, its typed refusal answering a `keys.unlock` that waits on it
+    (Unlock; principles.Events); a join ends dropping its link pin unless its audience admits the
+    account under that join's own `Invite` as above, which keeps it until its `Joined` is ordered. A
+    device holds its link pins by audience root and invite, so a trust check reads one audience's
+    pins at a logarithmic cost however many audiences the device joined (principles.Cost); or via,
+    from an `Add{member, via}` signed by a device of a root it pins, in an audience it trusts or a
+    log that audience's successor succeeded, so a via pin carries over to the successor, its basis
+    that `via` with the signer's account added and its own taken away, or from an `Invited`, its
+    basis the inviter's account. An audience gives a via pin only while its current log names this
+    device's account and the pinned one members. A log it succeeded vouches for an account only
+    until a log after it takes that account out, by a `Remove` or by leaving it out at its rooting
+    though it was a member at the length its `Succeeds` states, so a later `Add` counts by the log
+    that holds it alone and an audience rooted again vouches as one never rooted again
+    (`lean/Embedded/Shared.lean`, `removal_ends`, `readded_rerooted`, `left_out`). A direct pin fits
+    every audience, and a via pin one whose log names every account of its basis a current member.
+    It trusts an audience once its verified log holds an entry other than an `Invited` signed by a
+    device of a root it pins under a pin that fits it or a link pin of it, the log being a hash
+    chain whose one honest entry covers every entry before it, its root among them: a log the
     deployment roots holds none, and is trusted only by a device holding a link the deployment
     phished to it naming that very log, which trusts that one room and vouches in it for nobody. It
     seals to an audience it trusts; it adds to, removes from, invites to and takes a via pin from
@@ -125,19 +124,20 @@ Trusted:
     direct or via pin fitting whoever admitted it, is refused `EMBEDDED_UNHELD` as it commits,
     writing nothing, unless it deletes the audience row too (Gone), after waiting while that account
     is still looked up, or the keyring is still unread (refused so where the deployment is out of
-    reach), so a device that joined by a link removes a member once it has verified in person the
-    member who invited it: a fingerprint it scans or types pins that account directly. A user has
-    one current root, a start-over's naming the root it replaced (Appended), and a device holds one
-    root of a user, named by its root's signed entry: a direct pin wins over every other, the newest
-    direct act replacing an older one; a via pin is used only where it fits, and where two fitting
-    via pins of one user name different roots the add stays pending (Unverified); a link pin counts
-    in its own audience alone. A text naming another root of a user this device pins is refused
-    `EMBEDDED_INVALID_ARGUMENT`, so a root is replaced only by this device's own scan or the
-    `Invited` of its own invite, as a user who started over (Unlock) is met again, never by anything
-    a room or the deployment carries (`lean/Embedded/RoomPin.lean`, `one_root`,
-    `room_pin_never_replaces`); a direct pin is an account's `Pin`, or a member's live join of an
-    invite a device of that account signed, read from the logs, so a join that dies pins nobody
-    (Anchored). The directory's answer for a user names where to read that user's log and pins
+    reach). A user has one current root, a start-over's naming the root it replaced (Appended), and
+    a device holds one root of a user, named by its root's signed entry: a direct pin wins over
+    every other, the newest direct act replacing an older one; a via pin is used only where it fits,
+    and where two fitting via pins of one user name different roots the add stays pending
+    (Unverified); a link pin counts in its own audience alone. A text naming another root of a user
+    this device pins is refused `EMBEDDED_INVALID_ARGUMENT`, so a root is replaced only by this
+    device's own scan or the `Invited` of its own invite, as a user who started over (Unlock) is met
+    again, never by anything a room or the deployment carries (`lean/Embedded/RoomPin.lean`,
+    `one_root`, `room_pin_never_replaces`); a direct pin is the device's own account, a `Pin` in its
+    log (a fingerprint scanned or typed) while its signer is not dismissed, or a member's live join
+    of an invite that account signed (`lean/Embedded/RoomStanding.lean`, `door_opens`); a device
+    judges a join or a via with each account log as far as it holds it, past the audience's place,
+    so one that dies there pins nobody (`held_only_drops`, `as_held_stands`, `via_as_held`;
+    Anchored). The directory's answer for a user names where to read that user's log and pins
     nothing. So in every copy of an audience's log the deployment can serve, and every prefix of
     one, rollback and equivocation included, that an honest account roots, each account the
     deployment holds the key of has beside it a member that is an insider, a colluding account or
@@ -272,31 +272,29 @@ Anchored:
     (`lean/Embedded/RoomStanding.lean`, `recipient_agrees`). An account's entries carry neither, and
     an entry breaking either is refused. A verifier that has not read a named log to a named length
     waits for that read, a seal to the audience waiting online and refused `EMBEDDED_UNHELD` offline
-    (fields/sealed.yaml, Unkeyed), and neither refuses nor admits on a length it has not read, nor
-    asks the deployment's answer for one, so two verifiers agree or the one that holds less waits
-    (`judge_agrees`, `status_agrees`); a wait on a split account log ends `EMBEDDED_UNHELD`
-    (Judged), the audience held split by no one, and a digest its log does not hold at that length
-    is refused. An account's place in an audience is the greatest length of its log the audience's
-    log names, and only moves forward (`place_mono`). An entry is admitted when its signer is a
-    device of the named account at the anchor, the anchor is not behind that place, and the account
-    is a member once the entry's own lengths have moved the places (`judged_at_place`,
-    `dismissed_signs_nothing`); a `Key` that wraps its signer's own account at a generation of that
-    account past its anchor is refused, so a device removed before that generation keys nothing. An
-    entry that admits, removes or invites is dead when its signer's device is dismissed, by a
-    `Remove` or a `Reset` that kept another device, between the anchor and that account's place, or
-    when the entry its signer's account stood on is dead; a join stands on its invite and is never
-    dead by its own signer, and the root never. The entry that last speaks of an account sets it: an
-    admission to member, a `Remove` to gone, either of them dead to dropped, so nobody stands on a
-    dismissed device's signature at any depth (`member_rests`, `invite_rests`,
-    `account_closure_bypassed`), and no device chooses or signs a cleanup (`fold_tells`). A device
-    reads what it owes from the logs and keeps none of it: an account whose place is short of its
-    newest dismissal owes each audience one entry naming its log past that, a `Key` where keyed,
-    else the bare `Anchor{}`, which another member's `Key` pays too (`any_entry_pays`); and a
-    member's device that trusts the log under a direct or via pin (Trusted) and holds a dropped
-    account's membership row, not pending delete, its pin of that user naming that root, owes an
-    `Add` of it (`dropped_returns`, `added_once`). A `Remove` of a dropped account makes it gone,
-    and a gone account is owed nothing (`chosen_stays`). A device signs on an audience only what
-    every verifier admits.
+    (fields/sealed.yaml, Unkeyed), neither refusing nor admitting on it nor asking the deployment
+    for it, so two verifiers agree or one waits (`judge_agrees`, `status_agrees`); a wait on a split
+    account log ends `EMBEDDED_UNHELD` (Judged), the audience held split by no one, and a digest its
+    log does not hold at that length is refused. An account's place in an audience is the greatest
+    length of its log the audience's log names, and only moves forward (`place_mono`). An entry
+    names its signer's account once, by its anchor, a `Key` wrapping it there alone, so an admitted
+    entry counts (`own_place`, `admitted_unvoided`, `admitted_counts`, `dismissed_owes`). It is
+    admitted when its signer is a device of the named account at the anchor, the anchor is not
+    behind that place, and the account is a member once the entry's lengths have moved the places
+    (`judged_at_place`). An entry that admits, removes or invites is dead when its signer's device
+    is dismissed, by a `Remove` or a `Reset` that kept another device, between the anchor and that
+    account's place, or when the entry its signer's account stood on is dead; a join stands on its
+    invite, never dead by its own signer, and the root never. The entry that last speaks of an
+    account sets it: an admission to member, a `Remove` to gone, either of them dead to dropped, so
+    nobody stands on a dismissed device's signature (`member_rests`, `push_once`), and no device
+    signs a cleanup (`fold_tells`). An account whose place is short of its newest dismissal owes
+    each audience one entry naming its log past that, a `Key` where keyed, else the bare `Anchor{}`,
+    which another member's `Key` pays too (`any_entry_pays`). A dropped account is no member: a
+    member's device that trusts the log under a direct or via pin (Trusted) and holds its row, not
+    pending delete, its pin of that user naming it, owes it the `Add` any row is owed, under that
+    `Add`'s bar, unverified without it (Added, Unverified; `door_opens`, `named_opens_nothing`,
+    `added_once`). A `Remove` of a dropped account makes it gone, owed nothing (`chosen_stays`). A
+    device signs on an audience only what every verifier admits.
   from: [Keyring, Generation, principles.Reach, principles.Deterministic]
 
 Recipient:
