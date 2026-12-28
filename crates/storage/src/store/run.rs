@@ -99,7 +99,7 @@ impl Touches {
         cleared: &[Arc<str>],
     ) {
         let earlier: Vec<Arc<str>> = self
-            .ordered(|_, touch| touch.listed.filter(|_| self.extent == Extent::Whole))
+            .ordered(|_, touch| touch.listed)
             .into_iter()
             .map(Arc::clone)
             .collect();

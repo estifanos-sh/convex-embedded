@@ -4,6 +4,7 @@
 //! order, in each arrival order (docs/spec/sync/peers.yaml, Stands).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Edited, FIRST, Fold};
@@ -17,10 +18,16 @@ use sequence::room::{Author, Era, Header, Marks, Reference, Scope};
 use sequence::{Kind, Writer};
 use storage::held::{Dot, Field, Head, Mutation, Pair, ROOMED, Roomed};
 use storage::room::{CellKey, Departed, Effect, Frame, Room, RowKey, Snapshots, UnitKey, Write};
+use storage::{
+    EmbeddedStore, Handed, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StoreSchema,
+    TableDef, TablePlacement, Writes,
+};
 use value::{Object, Value};
 
 use super::deployment::held;
 use super::{Out, at, opened};
+
+const ROWS: &str = "rows";
 
 fn said(error: &sequence::Error) -> String {
     error.to_string()
@@ -937,6 +944,124 @@ fn record_landed() -> Out<()> {
         .ok_or_else(|| format!("sum {sum} over the landed record, want 1"))
 }
 
+fn named(fields: &[(&str, &str)]) -> Object {
+    fields
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), Value::String((*text).to_owned())))
+        .collect()
+}
+
+/// The write set one replicated run of `writes` projects to its session.
+fn mutated(store: &EmbeddedStore, mutation: &str, writes: &[(RunWrite, Value)]) -> Out<Writes> {
+    let run = store.writes().run();
+    run.start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: mutation.to_owned(),
+            function: "rows:write".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+            handed: Handed::Unnamed,
+            declared: Vec::new(),
+            parked: false,
+        }),
+    })
+    .map_err(held)?;
+    writes
+        .iter()
+        .try_for_each(|(write, value)| {
+            run.write(write, Some("room"), &value.encode(), &mut |_| Ok(()))
+        })
+        .map_err(held)?;
+    let mut stated = Writes::default();
+    let finish = RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    };
+    run.projected(
+        finish,
+        Some((
+            &mut |_, _, written| {
+                stated = written;
+                Ok(())
+            },
+            &|_, _| true,
+        )),
+    )
+    .map_err(held)?;
+    Ok(stated)
+}
+
+fn patch(unset: &[&str], set: &[(&str, &str)]) -> (RunWrite, Value) {
+    let write = RunWrite::Patch {
+        table: ROWS.to_owned(),
+        id: crate::fixture::minted(ROWS, 0),
+        unset: unset.iter().map(|name| (*name).to_owned()).collect(),
+        root: true,
+    };
+    (write, Value::Object(named(set)))
+}
+
+fn replace(fields: &[(&str, &str)]) -> (RunWrite, Value) {
+    let write = RunWrite::Replace {
+        table: ROWS.to_owned(),
+        id: crate::fixture::minted(ROWS, 0),
+        root: true,
+    };
+    (write, Value::Object(named(fields)))
+}
+
+/// A member holds a row `{x, y}` and applies what the frame of one replicated mutation of `writes`
+/// states: it then holds `want` (docs/spec/sync/peers.yaml, Effects).
+fn member_holds(label: &str, writes: &[(RunWrite, Value)], want: &[(&str, &str)]) -> Out<()> {
+    let schema = StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![Arc::new(TableDef {
+            name: ROWS.to_owned(),
+            placement: TablePlacement::Replicated,
+            merge_fields: Vec::new(),
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+            vector_indexes: Vec::new(),
+            staged_vectors: Vec::new(),
+            scope: None,
+        })],
+    };
+    let parent = std::env::temp_dir().join("device-harness");
+    let store = super::open_with(&parent, &format!("twin-rooms-{label}"), &schema).map_err(held)?;
+    let insert = RunWrite::Insert {
+        table: ROWS.to_owned(),
+        id: crate::fixture::minted(ROWS, 0),
+        root: true,
+    };
+    let seed = named(&[("x", "a"), ("y", "b")]);
+    mutated(&store, "1", &[(insert, Value::Object(seed.clone()))])?;
+    let stated = mutated(&store, "2", writes)?;
+    store.close().map_err(held)?;
+    let [row] = &stated.0[..] else {
+        return Err(format!("the mutation states {:?}", stated.0));
+    };
+    let Value::Object(set) = &row.set else {
+        return Err("a patched row sets no object".to_owned());
+    };
+    let shown: Object = seed
+        .entries()
+        .filter(|(name, _)| !row.unset.iter().any(|unset| *unset == ***name))
+        .chain(set.entries().filter(|(name, _)| !name.starts_with('_')))
+        .map(|(name, value)| (Arc::clone(name), value.clone()))
+        .collect();
+    let want = named(want);
+    (shown == want)
+        .then_some(())
+        .ok_or_else(|| format!("the member holds {shown:?}, want {want:?}"))
+}
+
 pub(super) fn run() -> bool {
     let cases = [
         (
@@ -958,6 +1083,42 @@ pub(super) fn run() -> bool {
         ("above own rank", above_own_rank()),
         ("landed floor", landed_floor()),
         ("replaced, authored beside", replaced_beside()),
+        (
+            "patched away, replaced",
+            member_holds(
+                "away",
+                &[patch(&["x"], &[]), replace(&[("y", "c")])],
+                &[("y", "c")],
+            ),
+        ),
+        (
+            "replaced, patched",
+            member_holds(
+                "after",
+                &[replace(&[("y", "c")]), patch(&["y"], &[("x", "d")])],
+                &[("x", "d")],
+            ),
+        ),
+        (
+            "patched away, written again by the replace",
+            member_holds(
+                "again",
+                &[patch(&["x"], &[]), replace(&[("x", "e"), ("y", "c")])],
+                &[("x", "e"), ("y", "c")],
+            ),
+        ),
+        (
+            "patched twice, replaced",
+            member_holds(
+                "twice",
+                &[
+                    patch(&["x"], &[]),
+                    patch(&[], &[("z", "f")]),
+                    replace(&[("y", "c")]),
+                ],
+                &[("y", "c")],
+            ),
+        ),
         ("record framed twice", record_twice()),
         ("record framed twice, standing removed", record_removed()),
         ("record framed twice, standing cut", record_cut()),
