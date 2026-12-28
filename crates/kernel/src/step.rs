@@ -6,11 +6,11 @@ use binding::{CoreEffect, CoreInput, Reply};
 use value::Time;
 
 use crate::broken::Refusal;
-use crate::client::{Client, ClientState};
+use crate::client::{Arrived, Client, ClientState};
 use crate::handlers::Handlers;
 use crate::life::{Life, Stop};
 use crate::open::Open;
-use crate::turn::{Decided, Effects, Turn};
+use crate::turn::{Broke, Decided, Effects, Turn};
 use crate::{Core, IDLE, Step, failed, indeterminate, scheduled};
 
 impl Core {
@@ -49,46 +49,41 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Turn
     pub fn step(&mut self, now: Time, out: &mut Effects<'_>) -> Step {
         let frames = std::mem::take(&mut out.frames);
-        self.lend(now, Open::prepare);
-        #[cfg(feature = "counters")]
-        self.open.counters.panicked();
-        let step =
-            if self.open.store.lifecycle().gated() || matches!(self.life, Life::Closed { .. }) {
-                self.lend(now, |open, turn| {
-                    if !turn.broke() {
-                        open.keep(turn, frames);
-                    }
-                });
-                IDLE
-            } else {
-                self.lend(now, |open, turn| {
-                    if !turn.broke() {
-                        open.supervise(turn);
-                    }
-                    if !turn.broke() {
-                        open.send_hosted(turn);
-                    }
-                    if !turn.broke() {
-                        if open.reconciling(turn.life) || open.copying(turn.life) {
-                            open.keep(turn, frames);
-                        } else if matches!(open.client, ClientState::Active(_)) {
-                            open.online(turn, frames);
-                        } else {
-                            open.offline(turn, frames);
-                        }
-                    }
-                    if !turn.broke() {
-                        open.woken(turn);
-                    }
-                });
-                self.conclude(now)
-            };
+        let step = self.stages(now, frames).unwrap_or(IDLE);
         // docs/spec/runtime/kernel.yaml, Owes
         if self.lend(now, Open::notice) {
             Step::Busy
         } else {
             step
         }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Turn, Broken
+    fn stages(&mut self, now: Time, frames: Vec<Arrived<'_>>) -> Result<Step, Broke> {
+        let prepared = self.lend(now, Open::prepare);
+        #[cfg(feature = "counters")]
+        self.open.counters.panicked();
+        prepared?;
+        if self.open.store.lifecycle().gated() || matches!(self.life, Life::Closed { .. }) {
+            return self.lend(now, |open, turn| {
+                turn.sound()?;
+                open.keep(turn, frames);
+                Ok(IDLE)
+            });
+        }
+        self.lend(now, |open, turn| {
+            open.staged(turn, &[Open::supervise, Open::send_hosted])?;
+            turn.sound()?;
+            if open.reconciling(turn.life) || open.copying(turn.life) {
+                open.keep(turn, frames);
+            } else if matches!(open.client, ClientState::Active(_)) {
+                open.online(turn, frames);
+            } else {
+                open.offline(turn, frames);
+            }
+            open.staged(turn, &[Open::woken])
+        })?;
+        self.conclude(now)
     }
 
     /// docs/spec/runtime/kernel.yaml, Turn, Slotted, Owes, Broken
@@ -191,36 +186,30 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Turn, Leased, Freed, Reopened; docs/spec/files/upload.yaml, Answer
-    pub(crate) fn conclude(&mut self, now: Time) -> Step {
+    pub(crate) fn conclude(&mut self, now: Time) -> Result<Step, Broke> {
         let clearing = self.lend(now, |open, turn| {
-            if !turn.broke() && !open.copying(turn.life) {
+            turn.sound()?;
+            if !open.copying(turn.life) {
                 open.decide(turn, |slots| &mut slots.admit, Open::admit);
             }
-            if !turn.broke() {
-                open.settled_turn(turn);
-            }
+            open.staged(turn, &[Open::settled_turn])?;
             let clearing = open.asks.clearing();
-            if !turn.broke() {
-                open.serve(turn);
-            }
+            open.staged(turn, &[Open::serve])?;
             if turn.life.is_open() && !open.reconciling(turn.life) && !open.copying(turn.life) {
                 // docs/spec/sync/sealer.yaml, Needed
-                if !turn.broke() {
-                    open.stand_keys(turn);
-                }
-                if !turn.broke() {
-                    open.expire_jobs(turn);
-                }
-                if !turn.broke() {
-                    open.run_job(turn);
-                }
-                if !turn.broke() {
-                    open.run_watches(turn);
-                }
+                open.staged(
+                    turn,
+                    &[
+                        Open::stand_keys,
+                        Open::expire_jobs,
+                        Open::run_job,
+                        Open::run_watches,
+                    ],
+                )?;
             }
+            turn.sound()?;
             // docs/spec/runtime/kernel.yaml, Freed, Reopened; docs/spec/files/upload.yaml, Answer
-            if !turn.broke()
-                && open.calls.quiet()
+            if open.calls.quiet()
                 && (open.hosted.quiet() || turn.life.carrying())
                 && !open.handlers.as_ref().is_some_and(Handlers::running)
                 && matches!(&open.client, ClientState::Idle(operations)
@@ -229,19 +218,18 @@ impl Core {
             {
                 turn.fence();
             }
-            clearing
-        });
-        let step = if self.lend(now, |_, turn| turn.broke()) {
-            IDLE
-        } else {
-            self.owed(now)
-        };
+            Ok(clearing)
+        })?;
+        self.lend(now, |_, turn| turn.sound())?;
+        let step = self.owed(now);
         // docs/spec/runtime/kernel.yaml, Owes
-        if clearing && !self.open.asks.clearing() && self.life.is_open() {
-            Step::Busy
-        } else {
-            step
-        }
+        Ok(
+            if clearing && !self.open.asks.clearing() && self.life.is_open() {
+                Step::Busy
+            } else {
+                step
+            },
+        )
     }
 
     /// docs/spec/runtime/kernel.yaml, Owes, Woken
@@ -335,63 +323,55 @@ impl Core {
 impl Open {
     /// docs/spec/runtime/kernel.yaml, Turn; docs/spec/storage/migration.md, Units; docs/spec/sync/auth/partitions.yaml, Clear
     #[inline(never)]
-    pub(crate) fn prepare(&mut self, turn: &mut Turn<'_>) {
+    pub(crate) fn prepare(&mut self, turn: &mut Turn<'_>) -> Result<(), Broke> {
         // docs/spec/storage/migration.md, Units
         if self.copying(turn.life) {
-            return;
+            return Ok(());
         }
-        if !turn.broke() {
-            let moved = self.peers.drive(
-                turn.store,
-                self.client.active().and_then(Client::paged),
-                &mut turn.budget.broken,
-            );
-            self.rendered(turn, moved);
-            self.sealer.note(turn.store, &mut turn.budget.broken);
-        }
-        if !turn.broke() {
-            self.decide(turn, |slots| &mut slots.admit, Self::admit);
-        }
-        if !turn.broke() {
-            self.reconcile(turn);
-        }
+        self.staged(
+            turn,
+            &[
+                |open, turn| {
+                    let moved = open.peers.drive(
+                        turn.store,
+                        open.client.active().and_then(Client::paged),
+                        &mut turn.budget.broken,
+                    );
+                    open.rendered(turn, moved);
+                    open.sealer.note(turn.store, &mut turn.budget.broken);
+                },
+                |open, turn| {
+                    open.decide(turn, |slots| &mut slots.admit, Self::admit);
+                },
+                Self::reconcile,
+            ],
+        )?;
         // docs/spec/sync/auth/partitions.yaml, Clear
         if self.reconciling(turn.life) || self.asks.clearing() {
-            return;
+            return Ok(());
         }
-        if !turn.broke() {
-            self.stand_keys(turn);
-        }
-        if !turn.broke() {
-            self.hold(turn);
-        }
-        if !turn.broke() {
-            self.serve_calls(turn);
-        }
-        if !turn.broke() {
-            self.run_watches(turn);
-        }
-        if !turn.broke() {
-            self.wake_actions(turn);
-        }
-        if !turn.broke() {
-            self.stand_keys(turn);
-        }
-        if !turn.broke()
-            && matches!(
-                self.decide(
-                    turn,
-                    |slots| &mut slots.keep,
-                    |open, _, step| open.sealer.keep(step)
-                ),
-                Decided::Landed(true)
-            )
-        {
-            self.unseal(turn);
-        }
-        if !turn.broke() {
-            self.linked_keys(turn);
-        }
+        self.staged(
+            turn,
+            &[
+                Self::stand_keys,
+                Self::hold,
+                Self::serve_calls,
+                Self::run_watches,
+                Self::wake_actions,
+                Self::stand_keys,
+                |open, turn| {
+                    let kept = open.decide(
+                        turn,
+                        |slots| &mut slots.keep,
+                        |open, _, step| open.sealer.keep(step),
+                    );
+                    if matches!(kept, Decided::Landed(true)) {
+                        open.unseal(turn);
+                    }
+                },
+                Self::linked_keys,
+            ],
+        )
     }
 
     /// docs/spec/storage/durability.md, Asked, Sent

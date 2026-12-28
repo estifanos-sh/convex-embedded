@@ -33,6 +33,12 @@ pub struct Effects<'a> {
 }
 
 /// docs/spec/runtime/kernel.yaml, Broken
+pub(crate) struct Broke;
+
+/// docs/spec/runtime/kernel.yaml, Turn
+pub(crate) type Work = fn(&mut Open, &mut Turn<'_>);
+
+/// docs/spec/runtime/kernel.yaml, Broken
 pub(crate) enum Decided<T> {
     Landed(T),
     Owed,
@@ -113,6 +119,11 @@ impl Turn<'_> {
         self.budget.broken.broke() && !self.spared()
     }
 
+    /// docs/spec/runtime/kernel.yaml, Broken
+    pub(crate) fn sound(&self) -> Result<(), Broke> {
+        if self.broke() { Err(Broke) } else { Ok(()) }
+    }
+
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/close.md, Steps
     pub(crate) fn spared(&self) -> bool {
         self.life.ending()
@@ -121,6 +132,15 @@ impl Turn<'_> {
 }
 
 impl Open {
+    /// docs/spec/runtime/kernel.yaml, Turn, Broken
+    pub(crate) fn staged(&mut self, turn: &mut Turn<'_>, stages: &[Work]) -> Result<(), Broke> {
+        stages.iter().try_for_each(|stage| {
+            turn.sound()?;
+            stage(self, turn);
+            Ok(())
+        })
+    }
+
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fn settle(&mut self, turn: &mut Turn<'_>, call: CallId, answer: CoreAnswer) {
         turn.out.settle(
