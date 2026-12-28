@@ -16,7 +16,6 @@ pub struct Plan {
     pub take: usize,
     pub page: Option<PageLimits>,
     pub end: Option<Vec<ColValue>>,
-    pub budget: Budget,
     pub hosted: usize,
 }
 
@@ -27,26 +26,10 @@ pub struct PageLimits {
     pub pinned: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Budget {
-    pub rows: usize,
-    pub bytes: usize,
-}
-
-impl Default for Budget {
-    fn default() -> Self {
-        Self {
-            rows: usize::MAX,
-            bytes: usize::MAX,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct PlanAnswer {
     pub rows: Objects,
     pub read: usize,
-    pub bytes: usize,
     pub scanned: usize,
     pub after: Option<Vec<ColValue>>,
     pub exhausted: bool,

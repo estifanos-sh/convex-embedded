@@ -504,7 +504,7 @@ impl Session<'_, '_> {
                     admitting = true;
                     // docs/spec/fields/log.yaml, Snapshot
                     if reads && priced.read > 0 {
-                        meter.rows(&def.name, 1, priced.read)?;
+                        meter.read(priced.read)?;
                     } else if mem::take(&mut credited) {
                         meter.debit();
                     }

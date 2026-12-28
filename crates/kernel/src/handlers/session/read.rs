@@ -292,39 +292,31 @@ impl Session<'_, '_> {
         }
         self.state.reads.tracker.doc(&def.name, id);
         let store = self.env.store;
-        let stored =
-            crate::handlers::ids::at(store, &def.name, id, |doc| store.documents().row(doc))
-                .map_err(|error| self.unread(def, error))?;
+        let hosted = self.hosted(def)?;
+        let tally = self.state.meter.tally();
+        let stored = crate::handlers::ids::at(store, &def.name, id, |doc| {
+            store.documents().get(doc, hosted, tally)
+        })
+        .map_err(|error| self.unread(def, error))?;
         self.state.reads.tracker.read_point(stored.is_some(), id);
-        let Some((row, fields)) = stored else {
+        let Some(row) = stored else {
             // docs/spec/mutations/online.yaml, Crossed
             self.state.reads.tracker.unvouched |= replicated;
             self.missed(&def.name, id)?;
             return Ok(None);
         };
-        let size = storage::DocumentSize::sized(fields, self.hosted(def)?);
-        self.state.meter.read(&def.name, size).map_err(authored)?;
         Ok(Some(row))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Handed
     pub(super) fn written(&mut self, def: &TableDef, id: &str) -> Result<Option<Vec<u8>>, Fault> {
-        let Some(read) = self
-            .env
-            .store
-            .writes()
-            .run()
-            .read(&def.name, id)
-            .map_err(authored)?
-        else {
+        let run = self.env.store.writes().run();
+        let read = run.get(&def.name, id, self.state.meter.tally());
+        let Some(row) = read.map_err(authored)? else {
             self.missed(&def.name, id)?;
             return Ok(None);
         };
-        self.state
-            .meter
-            .rows(&def.name, 1, read.size)
-            .map_err(authored)?;
-        Ok(Some(read.row))
+        Ok(Some(row))
     }
 
     #[inline(never)]

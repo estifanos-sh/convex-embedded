@@ -3,9 +3,9 @@ use value::{DocId, TableId};
 use crate::objects::Objects;
 use crate::store::documents::doc_bounds;
 use crate::store::receivers::scoped;
-use crate::store::{Page, ReadSpec, StorageError};
+use crate::store::{Account, Page, ReadSpec, StorageError, Tally};
 use crate::surface::{Keyed, Span};
-use crate::types::ColValue;
+use crate::types::{ColValue, DocumentSize};
 
 scoped! { Documents }
 
@@ -66,6 +66,20 @@ impl Documents<'_> {
         })
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    pub fn get(
+        &self,
+        doc: DocId,
+        hosted: usize,
+        tally: &mut Tally,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let Some((row, fields)) = self.row(doc)? else {
+            return Ok(None);
+        };
+        tally.read(Account::Handler, 1, DocumentSize::sized(fields, hosted))?;
+        Ok(Some(row))
+    }
+
     pub fn image(&self, doc: DocId) -> Result<Option<value::Value>, StorageError> {
         self.store.snapshot(|txn| {
             txn.doc_names(doc)
@@ -103,12 +117,15 @@ impl Documents<'_> {
         self.store.read(|txn| txn.read_page(spec))
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub fn plan(
         &self,
         plan: &crate::types::Plan,
+        tally: &mut Tally,
+        account: Account,
     ) -> Result<crate::types::PlanAnswer, StorageError> {
         self.store.read(|txn| {
-            let mut answer = txn.plan_read(plan)?;
+            let mut answer = txn.plan_read(plan, tally, account)?;
             answer.unnamed = txn.unnamed();
             Ok(answer)
         })

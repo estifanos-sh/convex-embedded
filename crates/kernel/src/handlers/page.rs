@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use storage::{Budget, ColValue, PageLimits, PlanAnswer, System, TableDef};
+use storage::{Account, ColValue, PageLimits, PlanAnswer, System, TableDef};
 use value::{Tag, Value, Writer};
 
 use super::cursor::{self, Answer, Cursor, Position};
@@ -145,8 +145,6 @@ impl Session<'_, '_> {
         let take = if pinned { limit } else { size.min(limit) };
         let proves = self.meet(&head.def, pinned && head.limit.is_none())?;
         let mut plan = self.plan_of(&head.def, &selection, after.clone(), take)?;
-        let (rows, bytes) = self.state.meter.paged_residual();
-        plan.budget = Budget { rows, bytes };
         plan.page = Some(PageLimits {
             rows: rows_read,
             bytes: bytes_read,
@@ -162,12 +160,8 @@ impl Session<'_, '_> {
         if head.limit != Some(0) {
             #[cfg(feature = "counters")]
             let _read = storage::Phase::enter("page plan read");
-            let answered = self.planned(&plan, self.state.log.mark());
+            let answered = self.planned(&plan, self.state.log.mark(), Account::Page);
             read = answered.map_err(|error| self.unread(&head.def, error))?;
-            self.state
-                .meter
-                .paged(&head.def.name, read.read, read.bytes)
-                .map_err(authored)?;
             self.disclosed(&head.def, &read.disclosed, &mut read.unnamed);
             last_key = read
                 .rows

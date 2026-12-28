@@ -5,7 +5,7 @@ use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 use storage::query::{Expression, FieldPath};
-use storage::{Bound, Budget, ColValue, Order, Plan, System, TableDef, TablePlacement};
+use storage::{Account, Bound, ColValue, Order, Plan, System, TableDef, TablePlacement};
 use value::{Limits, Object, Tag, Value, Writer};
 
 use super::convert::{at, expression};
@@ -350,15 +350,10 @@ impl Source for Walk {
         let seen = *self.seen.get_or_insert_with(|| session.state.log.mark());
         #[cfg(feature = "counters")]
         let read_phase = storage::Phase::enter("page plan read");
-        let read = session.planned(&plan, seen);
+        let read = session.planned(&plan, seen, Account::Handler);
         #[cfg(feature = "counters")]
         drop(read_phase);
         let mut answer = read.map_err(|error| session.unread(&head.def, error))?;
-        session
-            .state
-            .meter
-            .rows(&head.def.name, answer.read, answer.bytes)
-            .map_err(authored)?;
         session.disclosed(&head.def, &answer.disclosed, &mut answer.unnamed);
         let rows = session.read_rows(&head.def, answer.rows)?;
         head.emitted += rows.len();
@@ -870,7 +865,6 @@ impl Session<'_, '_> {
         take: usize,
     ) -> Result<Plan, Fault> {
         let staged = self.writing();
-        let (rows, bytes) = self.state.meter.residual();
         let bounds = selection.bounds();
         let mut plan = Plan {
             table: def.name.clone(),
@@ -888,7 +882,6 @@ impl Session<'_, '_> {
             take,
             page: None,
             end: None,
-            budget: Budget { rows, bytes },
             hosted: Limits::SHORTEST_ID,
         };
         // docs/spec/runtime/dispatch.yaml, Systems

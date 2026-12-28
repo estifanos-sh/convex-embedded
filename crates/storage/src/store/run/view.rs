@@ -1,5 +1,5 @@
-use crate::store::StorageError;
 use crate::store::receivers::scoped;
+use crate::store::{Account, StorageError, Tally};
 use crate::types::{Admit, RunFinish, RunFinished, RunRow, RunStart, RunStarted, RunWrite};
 
 scoped! {
@@ -22,6 +22,20 @@ impl Run<'_> {
 
     pub fn read(&self, table: &str, id: &str) -> Result<Option<RunRow>, StorageError> {
         self.store.read(|txn| txn.run_read(table, id))
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Metered
+    pub fn get(
+        &self,
+        table: &str,
+        id: &str,
+        tally: &mut Tally,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let Some(read) = self.read(table, id)? else {
+            return Ok(None);
+        };
+        tally.read(Account::Handler, 1, read.size)?;
+        Ok(Some(read.row))
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Predicted

@@ -42,9 +42,11 @@ const POINT: Function = (CallKind::Query, "local/shapes:point");
 const DROPPED: Function = (CallKind::Mutation, "mistakes:dropped");
 const JOB: Function = (CallKind::Query, "mistakes:job");
 const NOTE: Function = (CallKind::Mutation, "notes:create");
+const SET: Function = (CallKind::Mutation, "notes:set");
 const SAVE: Function = (CallKind::Mutation, "history:save");
 const REMOVE: Function = (CallKind::Mutation, "history:remove");
 const REVISIONS: Function = (CallKind::Query, "history:list");
+const PAGED_REVISIONS: Function = (CallKind::Query, "history:handed");
 const RESTAGE: Function = (CallKind::Mutation, "attachments:restaged");
 const BULK: Function = (CallKind::Mutation, "reads:bulk");
 const BUMP: Function = (CallKind::Mutation, "reads:bump");
@@ -457,6 +459,30 @@ fn reached(driven: &mut Driven) -> Result<Found, String> {
     Ok((
         called && failed && left == row,
         format!("delete {deleted:?}, job {state:?}, row {left:?}"),
+    ))
+}
+
+/// A component's page of three revisions, handed the bytes it reads and one byte fewer, which its
+/// third row passes.
+fn listed(driven: &mut Driven, provider: u32) -> Result<Found, String> {
+    // docs/spec/runtime/dispatch.yaml, Metered
+    let id = call(driven, NOTE, [])?;
+    for plain in ["a", "b", "c"] {
+        let plain = Value::String(plain.repeat(1_000));
+        call(driven, SET, [("id", id.clone()), ("plain", plain)])?;
+        call(driven, SAVE, [("id", id.clone())])?;
+    }
+    let mut handed = |watch: u32, short: f64| {
+        let args = [("id", id.clone()), ("short", Value::Float64(short))];
+        watched(driven, (provider, watch), PAGED_REVISIONS, args)
+    };
+    let (fits, past) = (handed(20, 0.0), handed(21, 1.0));
+    let refused = past
+        .as_ref()
+        .is_err_and(|message| message.contains("Too many bytes read"));
+    Ok((
+        fits == Ok(Value::Float64(3.0)) && refused,
+        format!("handed all {fits:?}, one fewer {past:?}"),
     ))
 }
 
@@ -1333,6 +1359,10 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         found.push((
             "meter: a component's delete past the bytes it may read is refused, not dropped",
             narrowed(&mut driven, (provider, 7)).unwrap_or_else(|error| (false, error)),
+        ));
+        found.push((
+            "meter: a component's page past the bytes its call may read is refused, not cut short",
+            listed(&mut driven, provider).unwrap_or_else(|error| (false, error)),
         ));
         // A device of its own, which stops replicating.
         let (mut jobs, _) = opened(pack, &Path::new(dir).join("reach"))?;

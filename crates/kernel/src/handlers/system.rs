@@ -1,6 +1,6 @@
 //! docs/spec/runtime/dispatch.yaml, Systems
 
-use storage::{OverlayRow, Placed, Plan, PlanAnswer, Staged, StorageError, System};
+use storage::{Account, OverlayRow, Placed, Plan, PlanAnswer, Staged, StorageError, System};
 use value::{Object, Tag, Value};
 
 use super::session::{Fault, Session, authored, invalid, system};
@@ -175,10 +175,15 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Systems; docs/spec/runtime/meta.yaml, Stale
-    pub(super) fn planned(&self, plan: &Plan, seen: LogMark) -> Result<PlanAnswer, StorageError> {
+    pub(super) fn planned(
+        &mut self,
+        plan: &Plan,
+        seen: LogMark,
+        account: Account,
+    ) -> Result<PlanAnswer, StorageError> {
         let documents = self.env.store.documents();
         let Some(system) = System::decode(&plan.table) else {
-            return documents.plan(plan);
+            return documents.plan(plan, self.state.meter.tally(), account);
         };
         let staged = Stood {
             log: self.log(),

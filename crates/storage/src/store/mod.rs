@@ -72,6 +72,8 @@ mod search;
 mod snapshot;
 pub(crate) mod stage;
 pub(crate) mod system;
+mod tally;
+pub use tally::{Account, COUNT, Cost, METRICS, Metric, Tally};
 mod txn;
 pub(crate) mod upload;
 mod vector;

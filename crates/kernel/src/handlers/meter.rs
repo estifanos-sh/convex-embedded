@@ -8,11 +8,13 @@ use std::sync::Arc;
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use storage::push::{Call, Checkpoint, File};
-use storage::{ColValue, RunMerged, StorageError};
+use storage::{Account, ColValue, RunMerged, StorageError, Tally};
 use value::{Large, Limits, Minted, Value};
 
 use super::finish::bounded;
-use super::session::{Fault, system};
+use super::session::Fault;
+
+pub(crate) use storage::{COUNT, METRICS, Metric};
 
 /// docs/spec/runtime/meta.yaml, Nested
 pub(crate) const JOBS: &str = "_scheduled_functions";
@@ -30,186 +32,6 @@ const COMPONENT: &str = "_component/";
 const LINEAGES: &str = "_component/embedded/fields:lineages";
 /// docs/spec/runtime/dispatch.yaml, Foreseen
 const NAMED: &str = "_component/embedded/fields:named";
-
-/// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/files/storage.yaml, Counted
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Metric {
-    DocumentsRead,
-    BytesRead,
-    DatabaseQueries,
-    DocumentsWritten,
-    BytesWritten,
-    FunctionsScheduled,
-    ScheduledFunctionArgsBytes,
-    FilesWritten,
-    FileWriteBytes,
-    FilesRead,
-    FileReadBytes,
-}
-
-/// docs/spec/runtime/dispatch.yaml, Metered
-pub(crate) const COUNT: usize = 11;
-
-pub(crate) const METRICS: [Metric; COUNT] = [
-    Metric::DocumentsRead,
-    Metric::BytesRead,
-    Metric::DatabaseQueries,
-    Metric::DocumentsWritten,
-    Metric::BytesWritten,
-    Metric::FunctionsScheduled,
-    Metric::ScheduledFunctionArgsBytes,
-    Metric::FilesWritten,
-    Metric::FileWriteBytes,
-    Metric::FilesRead,
-    Metric::FileReadBytes,
-];
-
-const HELP: &str = ". Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.";
-
-/// docs/spec/runtime/dispatch.yaml, Metered
-const TABLE: [(&str, usize, &str, &str, &str); COUNT] = [
-    (
-        "documentsRead",
-        Limits::DOCUMENTS_READ,
-        "Too many documents read in a single function execution",
-        "",
-        HELP,
-    ),
-    (
-        "bytesRead",
-        Limits::BYTES_READ,
-        "Too many bytes read in a single function execution",
-        " bytes",
-        HELP,
-    ),
-    (
-        "databaseQueries",
-        Limits::INDEX_RANGES,
-        "Too many reads in a single function execution",
-        "",
-        HELP,
-    ),
-    (
-        "documentsWritten",
-        Limits::DOCUMENTS_WRITTEN,
-        "Too many writes in a single function execution",
-        "",
-        "",
-    ),
-    (
-        "bytesWritten",
-        Limits::BYTES_WRITTEN,
-        "Too many bytes written in a single function execution",
-        "",
-        "",
-    ),
-    (
-        "functionsScheduled",
-        Limits::FUNCTIONS_SCHEDULED,
-        "Too many functions scheduled by this mutation",
-        "",
-        "",
-    ),
-    (
-        "scheduledFunctionArgsBytes",
-        Limits::SCHEDULED_ARGUMENT_BYTES,
-        "Too large total size of the arguments of scheduled functions from this mutation",
-        " bytes",
-        "",
-    ),
-    (
-        "filesWritten",
-        Limits::FILES_WRITTEN,
-        "Too many files stored by this mutation",
-        "",
-        "",
-    ),
-    (
-        "fileWriteBytes",
-        Limits::FILE_WRITE_BYTES,
-        "Too large total size of the files stored by this mutation",
-        " bytes",
-        "",
-    ),
-    (
-        "filesRead",
-        Limits::FILES_READ,
-        "Too many files read by this mutation",
-        "",
-        "",
-    ),
-    (
-        "fileReadBytes",
-        Limits::FILE_READ_BYTES,
-        "Too large total size of the files read by this mutation",
-        " bytes",
-        "",
-    ),
-];
-
-impl Metric {
-    const fn at(self) -> usize {
-        self as usize
-    }
-
-    const fn limit(self) -> u64 {
-        TABLE[self.at()].1 as u64
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) const fn name(self) -> &'static str {
-        TABLE[self.at()].0
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) fn named(message: &str) -> Option<Self> {
-        METRICS
-            .into_iter()
-            .find(|metric| message.contains(&metric.text(metric.limit())))
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    fn text(self, limit: u64) -> String {
-        let (_, _, said, unit, help) = TABLE[self.at()];
-        let shown = if self == Self::BytesWritten {
-            bytes(limit)
-        } else {
-            limit.to_string()
-        };
-        format!("{said} (limit: {shown}{unit}){help}")
-    }
-}
-
-/// docs/spec/runtime/dispatch.yaml, Metered
-fn bytes(count: u64) -> String {
-    const UNITS: [(u64, &str); 6] = [
-        (1 << 30, "GiB"),
-        (1_000_000_000, "GB"),
-        (1 << 20, "MiB"),
-        (1_000_000, "MB"),
-        (1 << 10, "KiB"),
-        (1_000, "KB"),
-    ];
-    let whole = |&(unit, name): &(u64, &str)| {
-        (count >= unit && (count * 10).is_multiple_of(unit)).then(|| {
-            let tenths = count * 10 / unit % 10;
-            if count.is_multiple_of(unit) {
-                format!("{} {name}", count / unit)
-            } else {
-                format!("{}.{tenths} {name}", count / unit)
-            }
-        })
-    };
-    let shown = UNITS.iter().filter(|_| count > 0).find_map(whole);
-    shown.unwrap_or_else(|| format!("{count} bytes"))
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn refuse(metric: Metric, limit: u64) -> StorageError {
-    StorageError::Exceeded(metric.text(limit))
-}
 
 /// docs/spec/runtime/dispatch.yaml, Metered
 #[cold]
@@ -728,22 +550,6 @@ struct Foresees {
     callers: Vec<Frame>,
 }
 
-/// docs/spec/runtime/dispatch.yaml, Metered
-fn add(totals: &mut [u64; COUNT], cost: &[(Metric, usize)]) {
-    for &(metric, added) in cost {
-        let total = &mut totals[metric.at()];
-        *total = total.saturating_add(added as u64);
-    }
-}
-
-/// docs/spec/runtime/dispatch.yaml, Foreseen
-fn take(totals: &mut [u64; COUNT], cost: &[(Metric, usize)]) {
-    for &(metric, taken) in cost {
-        let total = &mut totals[metric.at()];
-        *total = total.saturating_sub(taken as u64);
-    }
-}
-
 /// docs/spec/runtime/limits/transactions.yaml, Guarded
 const fn reserved(context: usize) -> usize {
     if context == 0 {
@@ -793,71 +599,35 @@ impl Bounds {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Metered
-struct Tally {
-    /// docs/spec/runtime/meta.yaml, Nested
-    used: [u64; COUNT],
-    handed: [u64; COUNT],
-    limits: [u64; COUNT],
+struct Metered {
+    counts: Tally,
     bounds: &'static Bounds,
-    /// docs/spec/runtime/dispatch.yaml, Foreseen
-    predicted: [u64; COUNT],
-    /// docs/spec/runtime/limits/transactions.yaml, Query
-    paged: [u64; COUNT],
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     loaded: FxHashSet<String>,
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
     fields: usize,
 }
 
-impl Tally {
+impl Metered {
     fn new(bounds: &'static Bounds) -> Self {
         Self {
-            used: [0; COUNT],
-            handed: [u64::MAX; COUNT],
-            limits: METRICS.map(bounds.metric),
+            counts: Tally::new(METRICS.map(bounds.metric)),
             bounds,
-            predicted: [0; COUNT],
-            paged: [0; COUNT],
             loaded: FxHashSet::default(),
             fields: 0,
         }
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Nested
-    fn charge(&mut self, cost: &[(Metric, usize)]) -> Result<(), StorageError> {
-        add(&mut self.used, cost);
-        self.check(cost, &self.handed)
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     fn predict(&mut self, cost: &[(Metric, usize)]) -> Result<(), StorageError> {
-        add(&mut self.predicted, cost);
-        self.check(cost, &[u64::MAX; COUNT])
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    fn check(&self, cost: &[(Metric, usize)], handed: &[u64; COUNT]) -> Result<(), StorageError> {
-        for &(metric, _) in cost {
-            let (at, used) = (metric.at(), self.used[metric.at()]);
-            if used > handed[at] {
-                return Err(refuse(metric, handed[at]));
-            }
-            if self.spent(at) > self.limits[at] {
-                return Err(refuse(metric, self.limits[at]));
-            }
-        }
-        Ok(())
-    }
-
-    /// docs/spec/runtime/limits/transactions.yaml, Query
-    fn spent(&self, at: usize) -> u64 {
-        self.used[at].saturating_add(self.predicted[at].saturating_sub(self.paged[at]))
+        Tally::add(&mut self.counts.foreseen, cost);
+        self.counts.check(cost, &[u64::MAX; COUNT])
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     fn spare(&self, metric: Metric) -> u64 {
         let at = metric.at();
-        self.limits[at].saturating_sub(self.spent(at))
+        self.counts.limits[at].saturating_sub(self.counts.spent(at))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Nested
@@ -868,9 +638,9 @@ impl Tally {
     /// docs/spec/runtime/limits/transactions.yaml, Predicted
     fn unused(&self, metric: Metric) -> u64 {
         let at = metric.at();
-        self.limits[at]
-            .min(self.handed[at])
-            .saturating_sub(self.used[at])
+        self.counts.limits[at]
+            .min(self.counts.handed[at])
+            .saturating_sub(self.counts.used[at])
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
@@ -882,17 +652,21 @@ impl Tally {
             if added <= self.unused(metric) {
                 return Ok(());
             }
-            let (at, handed) = (metric.at(), self.handed[metric.at()]);
-            let over_handed = self.used[at].saturating_add(added) > handed;
-            let limit = if over_handed { handed } else { self.limits[at] };
-            Err(refuse(metric, limit))
+            let (at, handed) = (metric.at(), self.counts.handed[metric.at()]);
+            let over_handed = self.counts.used[at].saturating_add(added) > handed;
+            let limit = if over_handed {
+                handed
+            } else {
+                self.counts.limits[at]
+            };
+            Err(metric.refused(limit))
         })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     fn spend(&mut self, cost: &[(Metric, usize); 2]) -> Result<(), StorageError> {
         self.reserve(&cost.map(|(metric, added)| (metric, added as u64)))?;
-        self.charge(cost)
+        self.counts.charge(cost)
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Guarded, Predicted
@@ -905,7 +679,7 @@ impl Tally {
         if replays && ranges as u64 <= self.unused(metric) {
             return self.predict(&[(metric, ranges)]);
         }
-        Err(refuse(metric, self.limits[metric.at()]))
+        Err(metric.refused(self.counts.limits[metric.at()]))
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
@@ -942,7 +716,7 @@ impl Tally {
 
 impl Foresees {
     /// docs/spec/fields/lineage.yaml, Shared
-    fn bind(&mut self, tally: &mut Tally, texts: &[&str]) -> Result<(), StorageError> {
+    fn bind(&mut self, tally: &mut Metered, texts: &[&str]) -> Result<(), StorageError> {
         let tables = texts.iter().filter_map(|&text| {
             let Some(value::RowId::Minted { table, .. }) = value::RowId::decode(text) else {
                 return None;
@@ -966,7 +740,7 @@ impl Foresees {
     /// docs/spec/fields/lineage.yaml, Filed; docs/spec/sync/push.yaml, Answered
     fn inserted(
         &mut self,
-        tally: &mut Tally,
+        tally: &mut Metered,
         (table, id): (&str, &str),
         size: usize,
         named: bool,
@@ -1029,7 +803,7 @@ impl Foresees {
     }
 
     /// docs/spec/fields/log.yaml, Hold
-    fn fence(&mut self, tally: &mut Tally, table: &str, id: &str) -> Result<(), StorageError> {
+    fn fence(&mut self, tally: &mut Metered, table: &str, id: &str) -> Result<(), StorageError> {
         let row = (table.to_owned(), id.to_owned());
         if self.born.contains_key(&row) || !self.fenced.insert(row) {
             return Ok(());
@@ -1043,7 +817,7 @@ impl Foresees {
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     fn merged(
         &mut self,
-        tally: &mut Tally,
+        tally: &mut Metered,
         (table, id): (&str, &str),
         size: usize,
         merged: &[RunMerged],
@@ -1100,7 +874,7 @@ impl Foresees {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
-    fn placed(&mut self, tally: &mut Tally, containers: usize) -> Result<(), StorageError> {
+    fn placed(&mut self, tally: &mut Metered, containers: usize) -> Result<(), StorageError> {
         self.placed += 1;
         let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
         let first = usize::from(self.placed == 1);
@@ -1128,7 +902,7 @@ impl Foresees {
     }
 
     /// docs/spec/fields/log.yaml, Hold; docs/spec/runtime/dispatch.yaml, Foreseen
-    fn mixed(&mut self, tally: &mut Tally) -> Result<(), StorageError> {
+    fn mixed(&mut self, tally: &mut Metered) -> Result<(), StorageError> {
         if self.mixed {
             return Ok(());
         }
@@ -1145,7 +919,7 @@ impl Foresees {
     }
 
     /// docs/spec/mutations/nested.yaml, Seated
-    fn seat(&mut self, tally: &mut Tally) -> Result<(), StorageError> {
+    fn seat(&mut self, tally: &mut Metered) -> Result<(), StorageError> {
         mem::take(&mut self.seats)
             .into_iter()
             .flat_map(|(table, rows)| {
@@ -1160,7 +934,7 @@ impl Foresees {
     }
 
     /// docs/spec/fields/log.yaml, Snapshot
-    fn undo(&mut self, tally: &mut Tally, credit: Credit) {
+    fn undo(&mut self, tally: &mut Metered, credit: Credit) {
         let hold = credit.hold.and_then(|(at, settles)| {
             let hold = self.holds.get_mut(at)?;
             hold.settles = Some(settles);
@@ -1168,7 +942,7 @@ impl Foresees {
         });
         if let Some((at, read)) = hold {
             self.settled.insert(credit.row, Settled::Held(at));
-            add(&mut tally.predicted, &row_read(read));
+            Tally::add(&mut tally.counts.foreseen, &row_read(read));
         } else {
             self.settled.remove(&credit.row);
         }
@@ -1189,7 +963,7 @@ impl Foresees {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
-    fn rewind(&mut self, tally: &mut Tally, depth: Depth) {
+    fn rewind(&mut self, tally: &mut Metered, depth: Depth) {
         // docs/spec/fields/lineage.yaml, Filed
         let opened = self.opened.split_off(depth.opened.min(self.opened.len()));
         for opened in opened.into_iter().rev() {
@@ -1197,7 +971,7 @@ impl Foresees {
                 Some(tail) => self.tails.insert(opened.key, tail),
                 None => self.tails.remove(&opened.key),
             };
-            take(&mut tally.predicted, &opened.cost);
+            Tally::take(&mut tally.counts.foreseen, &opened.cost);
         }
         if self.callers.len() < depth.callers {
             for row in self.births.split_off(depth.births.min(self.births.len())) {
@@ -1216,8 +990,8 @@ impl Foresees {
         let holds = self.holds.split_off(depth.holds.min(self.holds.len()));
         for hold in holds {
             // docs/spec/runtime/dispatch.yaml, Foreseen
-            take(&mut tally.predicted, &hold.cost());
-            add(&mut tally.predicted, &row_read(hold.row()));
+            Tally::take(&mut tally.counts.foreseen, &hold.cost());
+            Tally::add(&mut tally.counts.foreseen, &row_read(hold.row()));
             if hold.settles.is_some() {
                 self.settled.remove(&hold.row);
             }
@@ -1280,7 +1054,7 @@ fn texts(value: &Value) -> Vec<&str> {
 }
 
 pub(crate) struct Meter {
-    tally: Tally,
+    tally: Metered,
     mode: Mode,
     points: Named<hashbrown::HashSet<String, FxBuildHasher>>,
     spans: Walked,
@@ -1294,7 +1068,7 @@ impl Meter {
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn new(bounds: &'static Bounds) -> Self {
         Self {
-            tally: Tally::new(bounds),
+            tally: Metered::new(bounds),
             mode: Mode::Plain,
             points: Named::default(),
             spans: Walked::default(),
@@ -1306,8 +1080,8 @@ impl Meter {
 
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
     pub(crate) fn pages(&mut self) {
-        add(
-            &mut self.tally.predicted,
+        Tally::add(
+            &mut self.tally.counts.paged,
             &[
                 (Metric::DocumentsRead, Limits::PAGE_DOCUMENTS_READ),
                 (Metric::BytesRead, Limits::PAGE_BYTES_READ),
@@ -1333,8 +1107,8 @@ impl Meter {
         let file_documents = Limits::REPLAY_DOCUMENTS_READ + Limits::SETTLE_DOCUMENTS_READ + 1;
         let file_bytes =
             Limits::REPLAY_BYTES_READ + Limits::SETTLE_BYTES_READ + Limits::DOCUMENT_BYTES;
-        add(
-            &mut self.tally.predicted,
+        Tally::add(
+            &mut self.tally.counts.foreseen,
             &[
                 (
                     Metric::DocumentsRead,
@@ -1390,7 +1164,7 @@ impl Meter {
     fn foreseen<T>(
         &mut self,
         otherwise: T,
-        forecast: impl FnOnce(&mut Foresees, &mut Tally) -> T,
+        forecast: impl FnOnce(&mut Foresees, &mut Metered) -> T,
     ) -> T {
         match &mut self.mode {
             Mode::Pushed(foresees) => forecast(foresees, &mut self.tally),
@@ -1528,7 +1302,7 @@ impl Meter {
                     let Some((read, settles)) = taken else {
                         return false;
                     };
-                    take(&mut tally.predicted, &row_read(read));
+                    Tally::take(&mut tally.counts.foreseen, &row_read(read));
                     Some((at, settles))
                 }
             };
@@ -1643,7 +1417,7 @@ impl Meter {
 
     /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen; docs/spec/runtime/meta.yaml, Nested
     pub(crate) fn close(&mut self, name: &str, handed: [u64; COUNT]) {
-        self.tally.handed = handed;
+        self.tally.counts.handed = handed;
         self.foreseen((), |foresees, _| {
             if !name.starts_with(COMPONENT)
                 && let Some(caller) = foresees.callers.pop()
@@ -1676,9 +1450,9 @@ impl Meter {
     pub(crate) fn foretold(&self, refusal: &str) -> bool {
         self.replaying()
             && METRICS.into_iter().any(|metric| {
-                let (at, limit) = (metric.at(), self.tally.limits[metric.at()]);
-                self.tally.used[at] <= limit
-                    && self.tally.spent(at) > limit
+                let (at, limit) = (metric.at(), self.tally.counts.limits[metric.at()]);
+                self.tally.counts.used[at] <= limit
+                    && self.tally.counts.spent(at) > limit
                     && metric.text(limit) == refusal
             })
     }
@@ -1690,7 +1464,7 @@ impl Meter {
 
     pub(crate) fn mark(&mut self) -> Mark {
         Mark {
-            used: self.tally.used,
+            used: self.tally.counts.used,
             replay: self.foreseen(Depth::default(), |foresees, _| foresees.depth()),
         }
     }
@@ -1698,7 +1472,7 @@ impl Meter {
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) fn rewind(&mut self, mark: Mark) {
         let written = Metric::DocumentsWritten.at()..Metric::FilesRead.at();
-        self.tally.used[written.clone()].copy_from_slice(&mark.used[written]);
+        self.tally.counts.used[written.clone()].copy_from_slice(&mark.used[written]);
         self.foreseen((), |foresees, tally| foresees.rewind(tally, mark.replay));
     }
 
@@ -1707,71 +1481,25 @@ impl Meter {
         self.tally.reserve(cost)
     }
 
-    fn remaining(&self, metric: Metric) -> usize {
-        usize::try_from(self.tally.left(metric)).unwrap_or(usize::MAX)
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) fn residual(&self) -> (usize, usize) {
-        (
-            self.remaining(Metric::DocumentsRead),
-            self.remaining(Metric::BytesRead),
-        )
-    }
-
     /// docs/spec/runtime/meta.yaml, Nested
     fn within(&mut self, budget: &[(Metric, u64)]) -> [u64; COUNT] {
-        let held = self.tally.handed;
+        let counts = &mut self.tally.counts;
+        let held = counts.handed;
         for &(metric, amount) in budget {
-            let narrowed = self.tally.used[metric.at()].saturating_add(amount);
-            self.tally.handed[metric.at()] = narrowed.min(held[metric.at()]);
+            let narrowed = counts.used[metric.at()].saturating_add(amount);
+            counts.handed[metric.at()] = narrowed.min(held[metric.at()]);
         }
         held
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) fn read(&mut self, table: &str, size: usize) -> Result<(), StorageError> {
-        self.rows(table, 1, size)
+    pub(crate) fn tally(&mut self) -> &mut Tally {
+        &mut self.tally.counts
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) fn rows(
-        &mut self,
-        table: &str,
-        rows: usize,
-        size: usize,
-    ) -> Result<(), StorageError> {
-        if system(table) {
-            return Ok(());
-        }
-        self.tally
-            .charge(&[(Metric::DocumentsRead, rows), (Metric::BytesRead, size)])
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
-    pub(crate) fn paged(
-        &mut self,
-        table: &str,
-        rows: usize,
-        size: usize,
-    ) -> Result<(), StorageError> {
-        if matches!(self.mode, Mode::Page) && !system(table) {
-            add(
-                &mut self.tally.paged,
-                &[(Metric::DocumentsRead, rows), (Metric::BytesRead, size)],
-            );
-        }
-        self.rows(table, rows, size)
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
-    pub(crate) fn paged_residual(&self) -> (usize, usize) {
-        let Mode::Page = self.mode else {
-            return self.residual();
-        };
-        let left =
-            |metric: Metric| usize::try_from(self.tally.unused(metric)).unwrap_or(usize::MAX);
-        (left(Metric::DocumentsRead), left(Metric::BytesRead))
+    pub(crate) fn read(&mut self, size: usize) -> Result<(), StorageError> {
+        self.tally.counts.read(Account::Handler, 1, size)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
@@ -1785,7 +1513,7 @@ impl Meter {
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn point(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
         let new = usize::from(self.scans(table, id));
-        self.tally.charge(&[(Metric::DatabaseQueries, new)])
+        self.tally.counts.charge(&[(Metric::DatabaseQueries, new)])
     }
 
     /// docs/spec/runtime/meta.yaml, Nested
@@ -1798,6 +1526,7 @@ impl Meter {
         self.scans(MODULES, module(caller));
         let new = self.scans(MODULES, module(name));
         self.tally
+            .counts
             .charge(&[(Metric::DatabaseQueries, usize::from(new))])?;
         Ok(new)
     }
@@ -1824,7 +1553,7 @@ impl Meter {
     /// docs/spec/runtime/meta.yaml, Load
     pub(crate) fn apart(&mut self, name: &str, load: usize) -> Result<(), StorageError> {
         self.scans(MODULES, module(name));
-        self.tally.charge(&[(Metric::DatabaseQueries, load)])
+        self.tally.counts.charge(&[(Metric::DatabaseQueries, load)])
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt
@@ -1861,9 +1590,9 @@ impl Meter {
         interval: &Interval,
     ) -> Result<(), StorageError> {
         let merged = joined(self.spans.spans(table, index), interval);
-        let used = &mut self.tally.used[Metric::DatabaseQueries.at()];
+        let used = &mut self.tally.counts.used[Metric::DatabaseQueries.at()];
         *used = used.saturating_sub(merged as u64);
-        self.tally.charge(&[(Metric::DatabaseQueries, 1)])
+        self.tally.counts.charge(&[(Metric::DatabaseQueries, 1)])
     }
 
     /// docs/spec/queries/watches.yaml, Rebuilt
@@ -1893,6 +1622,7 @@ impl Meter {
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn write(&mut self, size: usize) -> Result<(), StorageError> {
         self.tally
+            .counts
             .charge(&[(Metric::DocumentsWritten, 1), (Metric::BytesWritten, size)])
     }
 
@@ -1943,13 +1673,14 @@ impl Meter {
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Uncharged, Load
     pub(crate) fn stale(&self) -> Self {
         let mut meter = Self::new(self.tally.bounds);
-        meter.tally.limits = self.tally.limits;
-        meter.tally.handed = self.tally.handed;
-        meter.tally.handed[Metric::DatabaseQueries.at()] = u64::MAX;
+        let (held, counts) = (&self.tally.counts, &mut meter.tally.counts);
+        counts.limits = held.limits;
+        counts.handed = held.handed;
+        counts.handed[Metric::DatabaseQueries.at()] = u64::MAX;
         let scheduled = Metric::FunctionsScheduled.at()..Metric::FilesWritten.at();
-        meter.tally.used[scheduled.clone()].copy_from_slice(&self.tally.used[scheduled]);
+        counts.used[scheduled.clone()].copy_from_slice(&held.used[scheduled]);
         let files = Metric::FilesRead.at()..COUNT;
-        meter.tally.used[files.clone()].copy_from_slice(&self.tally.used[files]);
+        counts.used[files.clone()].copy_from_slice(&held.used[files]);
         meter
     }
 
@@ -1957,14 +1688,15 @@ impl Meter {
     pub(crate) fn metrics(&self) -> Value {
         let mut out = value::Object::new();
         for metric in METRICS {
-            let limit = self.tally.limits[metric.at()].min(self.tally.handed[metric.at()]);
+            let counts = &self.tally.counts;
+            let limit = counts.limits[metric.at()].min(counts.handed[metric.at()]);
             let left = if limit == u64::MAX {
                 f64::INFINITY
             } else {
                 self.tally.left(metric) as f64
             };
             let mut pair = value::Object::new();
-            pair.insert("used", Value::Float64(self.tally.used[metric.at()] as f64));
+            pair.insert("used", Value::Float64(counts.used[metric.at()] as f64));
             pair.insert("remaining", Value::Float64(left));
             out.insert(metric.name(), Value::Object(pair));
         }

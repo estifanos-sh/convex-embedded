@@ -8,12 +8,12 @@ use value::{DocId, QueryKey, RowId, TableId, Value};
 use crate::landing::Reply;
 use crate::page::{Answer, Dormant};
 use crate::{
-    Answered, Bound, ColValue, CommitSeq, Epoch, Facts, FileBody, FileMetadata, FileStoreInput,
-    KeyringOwed, KeyringWrap, KeyringsHeld, Member, Objects, PendingDownload, PendingUpload, Plan,
-    PlanAnswer, Queued, ReadSpec, Record, Replica, Retaken, Rotated, RowChangeOp, RunEffects,
-    RunMerged, RunStart, RunStarted, ScheduledJob, SearchRanked, SearchSpec, SenderState,
-    StorageError, StoreSchema, Target, Unreleased, UploadClaim, UploadLeaseWrite, UploadReceipt,
-    VectorHit, VectorSpec, WriteOutcome,
+    Account, Answered, Bound, ColValue, CommitSeq, Epoch, Facts, FileBody, FileMetadata,
+    FileStoreInput, KeyringOwed, KeyringWrap, KeyringsHeld, Member, Objects, PendingDownload,
+    PendingUpload, Plan, PlanAnswer, Queued, ReadSpec, Record, Replica, Retaken, Rotated,
+    RowChangeOp, RunEffects, RunMerged, RunStart, RunStarted, ScheduledJob, SearchRanked,
+    SearchSpec, SenderState, StorageError, StoreSchema, Tally, Target, Unreleased, UploadClaim,
+    UploadLeaseWrite, UploadReceipt, VectorHit, VectorSpec, WriteOutcome,
 };
 
 pub type R<T> = Result<T, StorageError>;
@@ -90,7 +90,7 @@ pub trait Documents {
     fn count(&self, table: TableId) -> R<i64>;
     fn page(&self, spec: &ReadSpec) -> R<(Objects, Option<Vec<ColValue>>)>;
     fn bounds(&self, table: TableId, order: Keyed, span: &Span<'_>) -> R<(Vec<u8>, Vec<u8>)>;
-    fn plan(&self, plan: &Plan) -> R<PlanAnswer>;
+    fn plan(&self, plan: &Plan, tally: &mut Tally, account: Account) -> R<PlanAnswer>;
     fn search(&self, spec: &SearchSpec, rows: usize) -> R<SearchRanked>;
     fn vector(&self, spec: &VectorSpec) -> R<Vec<VectorHit>>;
     fn built(

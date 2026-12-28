@@ -5,6 +5,7 @@ import { replicated, revisions } from "./_embedded/history";
 
 const history = revisions("notes");
 const removal: FunctionReference<"mutation", "internal"> = componentsGeneric().embedded.rev.remove;
+const listing: FunctionReference<"query", "internal"> = componentsGeneric().embedded.rev.list;
 
 /**
  * A note's text, its list's items, each with the `_id` the engine gave it, and its plain text: a
@@ -34,6 +35,26 @@ export const remove = replicated.mutation({
       { transactionLimits: { bytesRead } },
     );
     return null;
+  },
+});
+
+/**
+ * How many revisions of the note a page answers whose call is handed `short` bytes fewer than an
+ * unlimited page of them read.
+ */
+export const handed = replicated.query({
+  args: { id: v.id("notes"), short: v.number() },
+  handler: async (ctx, { id, short }): Promise<number> => {
+    const args = {
+      where: { table: "notes", rowId: id },
+      paginationOpts: { numItems: 8, cursor: null },
+    };
+    const read = async () => (await ctx.meta.getTransactionMetrics()).bytesRead.used;
+    const before = await read();
+    await ctx.runQuery(listing, args);
+    const bytesRead = (await read()) - before - short;
+    const listed = await ctx.runQuery(listing, args, { transactionLimits: { bytesRead } });
+    return listed.page.length;
   },
 });
 

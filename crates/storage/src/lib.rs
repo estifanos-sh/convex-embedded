@@ -207,6 +207,7 @@ pub use store::outbox::{
 pub use store::replica::Rotated;
 pub use store::stage::FileStage;
 pub use store::system::{Placed, Staged, System, function_path};
+pub use store::{Account, COUNT, Cost, METRICS, Metric, Tally};
 pub use types::Touched;
 pub use types::{Admit, Replica, ReplicaName};
 pub mod walk;
@@ -218,7 +219,7 @@ pub use store::{
 pub use store::{CALLED, REVISIONS, devices_own};
 pub use types::push;
 pub use types::{
-    Answered, AuthoritativeApplyResult, AuthoritativeRow, Borne, Bound, Budget, Changed, ColValue,
+    Answered, AuthoritativeApplyResult, AuthoritativeRow, Borne, Bound, Changed, ColValue,
     CommitOptions, CommitResult, CommitSeq, Committed, DeleteIn, Digest, DocWrite, DocumentSize,
     Facts, Failure, FieldWrite, FileMetadata, FileSeal, FileState, FileStoreInput, Fingerprint,
     Forwarded, Handed, HeldRow, HostedFile, IdMap, IdMappingContent, IndexDef, JobCompletion,

@@ -152,11 +152,7 @@ impl Source for Search {
                 .meter
                 .point(&head.def.name, id)
                 .map_err(authored)?;
-            session
-                .state
-                .meter
-                .read(&head.def.name, size)
-                .map_err(authored)?;
+            session.state.meter.read(size).map_err(authored)?;
             session.state.reads.tracker.doc(&head.def.name, id);
             let passes = head
                 .filters

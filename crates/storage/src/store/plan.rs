@@ -10,12 +10,12 @@ use value::Object;
 use super::documents::{TableRuntime, doc_scan, doc_scan_run};
 use super::run::{Ordered, Run, no_run};
 use super::system::{Position, Record, Staged, System, columns};
-use super::{ColValue, DEFAULT_READ_PAGE, READ_CAP, StorageError, Txn};
+use super::{Account, COUNT, ColValue, DEFAULT_READ_PAGE, READ_CAP, StorageError, Tally, Txn};
 use crate::data::{Data, Fields};
 use crate::keyspace::documents::Found;
 use crate::objects::Objects;
 use crate::query::Filters;
-use crate::types::{Bound, Budget, Order, OverlayRow, Plan, PlanAnswer, Walk as KeyWalk};
+use crate::types::{Bound, Order, OverlayRow, Plan, PlanAnswer, Walk as KeyWalk};
 
 struct Reads {
     read: Vec<String>,
@@ -279,7 +279,8 @@ struct Walk<'p> {
     staging: Option<Buffered<'p>>,
     staged: Vec<(&'p Key, usize)>,
     end: Option<Key>,
-    budget: Budget,
+    tally: &'p mut Tally,
+    account: Account,
     probe: Key,
     filters: Filters<'p>,
     answer: PlanAnswer,
@@ -302,13 +303,15 @@ impl<'p> Walk<'p> {
         plan: &'p Plan,
         staging: Option<Buffered<'p>>,
         measure: crate::walk::Measure<'p>,
+        (tally, account): (&'p mut Tally, Account),
     ) -> Self {
         Self {
             plan,
             staging,
             staged: Vec::new(),
             end: plan.end.as_deref().map(encode_columns),
-            budget: plan.budget,
+            tally,
+            account,
             probe: Key::new(),
             filters: Filters::new(&plan.filters, &plan.declared),
             answer: PlanAnswer::default(),
@@ -369,18 +372,14 @@ impl<'p> Walk<'p> {
             self.stopped = true;
             return Ok(Next::Stop);
         }
-        let size = crate::DocumentSize::sized(size, 0);
+        let size = crate::DocumentSize::sized(size, 0) + plan.hosted;
         self.answer.read += 1;
-        self.answer.bytes += size + plan.hosted;
-        self.scanned += size + plan.hosted;
+        self.scanned += size;
         self.last = Some(self.at);
         if plan.page.is_some() {
             self.places.push(self.at);
         }
-        if self.answer.read > self.budget.rows || self.answer.bytes > self.budget.bytes {
-            self.stopped = true;
-            return Ok(Next::Stop);
-        }
+        self.tally.read(self.account, 1, size)?;
         if let Some(fields) = fields
             && !self
                 .filters
@@ -490,7 +489,12 @@ impl<'p> Walk<'p> {
 }
 
 impl Txn<'_> {
-    pub(super) fn plan_read(&self, plan: &Plan) -> Result<PlanAnswer, StorageError> {
+    pub(super) fn plan_read(
+        &self,
+        plan: &Plan,
+        tally: &mut Tally,
+        account: Account,
+    ) -> Result<PlanAnswer, StorageError> {
         let runtime = self.store().runtime(&plan.table)?;
         let bounds = plan.bounds.as_deref().unwrap_or(&[]);
         let mut scan = doc_scan(
@@ -518,7 +522,7 @@ impl Txn<'_> {
             Some(Buffered::new(ran, &ran.order.rows, edges, plan.order))
         });
         let measure = crate::walk::Measure::new(runtime.walk.as_deref());
-        let mut walk = Walk::new(plan, staging, measure);
+        let mut walk = Walk::new(plan, staging, measure, (tally, account));
         let mut chunk = plan.take.clamp(1, DEFAULT_READ_PAGE);
         let mut kept: Vec<Found> = Vec::new();
         let read: Vec<&str> = reads.read.iter().map(String::as_str).collect();
@@ -567,6 +571,8 @@ impl Txn<'_> {
                 (chunk * 2).min(READ_CAP)
             };
         }
+        // docs/spec/runtime/dispatch.yaml, Metered
+        walk.tally.read(walk.account, 0, 0)?;
         Self::plan_answer(walk, &kept)
     }
 
@@ -581,14 +587,16 @@ impl Txn<'_> {
         let created = plan.index.as_deref() != Some("by_id");
         let records = Records(staged);
         let measure = crate::walk::Measure::new(None);
+        // docs/spec/runtime/dispatch.yaml, Metered
+        let apart = &mut Tally::new([u64::MAX; COUNT]);
+        let charged = (apart, Account::Handler);
         let Some(edges) = span(bounds, plan.after.as_deref(), plan.order) else {
-            return Self::plan_answer(Walk::new(plan, None, measure), &[]);
+            return Self::plan_answer(Walk::new(plan, None, measure, charged), &[]);
         };
         let staging = staged
             .placed()
             .map(|placed| Buffered::new(&records, placed.keys(created), edges.clone(), plan.order));
-        let mut walk = Walk::new(plan, staging, measure);
-        walk.budget = Budget::default();
+        let mut walk = Walk::new(plan, staging, measure, charged);
         let (low, high) = &edges;
         let short_of_the_end = match plan.order {
             Order::Asc => (Edge::Unbounded, high.as_ref()),
