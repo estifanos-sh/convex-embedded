@@ -1,6 +1,6 @@
 //! docs/spec/sync/remote.yaml, Batched
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use sequence::Writer;
 use storage::{Locus, handles};
@@ -83,8 +83,7 @@ impl Shown {
 /// docs/spec/sync/peers.yaml, Waited
 #[derive(Default)]
 pub(in crate::driver) struct Unanswered {
-    ahead: Vec<Shown>,
-    passed: Vec<Shown>,
+    rows: VecDeque<Shown>,
 }
 
 impl Unanswered {
@@ -92,7 +91,7 @@ impl Unanswered {
         store: &storage::Step<'_>,
         shown: Vec<(String, String)>,
     ) -> RemoteResult<Self> {
-        let mut ahead = Vec::with_capacity(shown.len());
+        let mut rows = VecDeque::with_capacity(shown.len());
         for (table, id) in shown {
             let pages = match store.ids().within(&table, &id)? {
                 Some(doc) => store.held().disclosers(doc)?,
@@ -100,17 +99,14 @@ impl Unanswered {
             };
             #[cfg(feature = "counters")]
             crate::HOLDERS.fetch_add(pages.len() as u64, std::sync::atomic::Ordering::Relaxed);
-            ahead.push(Shown {
+            rows.push_front(Shown {
                 table,
                 id,
                 pages,
                 asleep: Vec::new(),
             });
         }
-        Ok(Self {
-            ahead,
-            passed: Vec::new(),
-        })
+        Ok(Self { rows })
     }
 
     pub(super) fn stands(
@@ -118,21 +114,19 @@ impl Unanswered {
         store: &storage::Step<'_>,
         reads: &Reads,
     ) -> RemoteResult<bool> {
-        let mut passed = Vec::new();
-        for _ in 0..2 {
-            while let Some(mut row) = self.ahead.pop() {
-                if row.owed(reads) && store.rooms().foreign(&row.table, &row.id)? {
-                    self.ahead.push(row);
-                    self.passed.append(&mut passed);
-                    return Ok(true);
-                }
-                if !row.pages.is_empty() {
-                    passed.push(row);
-                }
+        for _ in 0..self.rows.len() {
+            let Some(row) = self.rows.front_mut() else {
+                break;
+            };
+            if row.owed(reads) && store.rooms().foreign(&row.table, &row.id)? {
+                return Ok(true);
             }
-            std::mem::swap(&mut self.ahead, &mut self.passed);
+            if let Some(row) = self.rows.pop_front()
+                && !row.pages.is_empty()
+            {
+                self.rows.push_back(row);
+            }
         }
-        self.passed = passed;
         Ok(false)
     }
 }

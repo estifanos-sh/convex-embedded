@@ -115,6 +115,7 @@ struct Placed {
 }
 
 /// docs/spec/sync/pages.yaml, Abreast
+#[derive(Clone)]
 pub(crate) struct Brought {
     pub(crate) table: Box<str>,
     pub(crate) row: Box<str>,
@@ -532,7 +533,7 @@ impl Watch {
         if paged.brought.is_empty() {
             return Ok(());
         }
-        let brought = std::mem::take(&mut paged.brought);
+        let brought = paged.brought.clone();
         session.store.step(Partition, |store| {
             let ids = store.ids();
             let mut places = Vec::with_capacity(brought.len());
@@ -564,7 +565,9 @@ impl Watch {
             turn.sort_by_key(|(name, _)| *name);
             paged.texts.extend(turn);
             Ok(())
-        })
+        })?;
+        paged.brought.clear();
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Transited

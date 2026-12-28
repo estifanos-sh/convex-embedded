@@ -1,5 +1,7 @@
 //! docs/spec/sync/push.yaml, Answered, Refused, Resent
 
+use std::rc::Rc;
+
 use crate::store::Access::Partition;
 use storage::surface::{Changed as _, ChangedRow as _};
 
@@ -66,33 +68,21 @@ impl Pushes {
     ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
         let _dispatch = storage::Phase::enter("dispatch");
-        let (call, flown, (result, at)) = match std::mem::take(&mut self.lane) {
-            Lane::Sent {
-                request,
-                call,
-                mut flown,
-            } => {
-                let Some(reply) = flown.reply.take() else {
-                    self.lane = Lane::Sent {
-                        request,
-                        call,
-                        flown,
-                    };
-                    return Ok(());
-                };
-                (call, flown, reply)
-            }
-            lane => {
-                self.lane = lane;
-                return Ok(());
-            }
+        let Lane::Sent { call, flown, .. } = &self.lane else {
+            return Ok(());
         };
+        let (call, flown) = (*call, Rc::clone(flown));
+        let Some((result, at)) = flown.reply.get() else {
+            return Ok(());
+        };
+        let reply = (result, *at);
         let hosted_ms = session.clock.monotonic_ms().saturating_sub(flown.sent_at);
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
-        match call {
-            Call::Write(seq) => self.wrote(session, reads, tick, (seq, &flown), (result, at)),
-            Call::Ask(why) => self.inquired(session, reads, tick, (why, &flown), (result, at)),
-        }
+        self.lane = match call {
+            Call::Write(seq) => self.wrote(session, reads, tick, (seq, &flown), reply),
+            Call::Ask(why) => self.inquired(session, reads, tick, (why, &flown), reply),
+        }?;
+        Ok(())
     }
 
     /// docs/spec/sync/push.yaml, Answered
@@ -102,8 +92,8 @@ impl Pushes {
         reads: &Reads,
         tick: &mut RemoteTick,
         (seq, flown): (CommitSeq, &Flown),
-        (result, at): (FunctionResult, Option<Timestamp>),
-    ) -> RemoteResult<()> {
+        (result, at): (&FunctionResult, Option<Timestamp>),
+    ) -> RemoteResult<Lane> {
         self.retry = Retry::Clear;
         match result {
             FunctionResult::Value(value) => {
@@ -112,7 +102,7 @@ impl Pushes {
                     seat,
                     landed,
                     ..
-                } = Wrote::decode(&value)?;
+                } = Wrote::decode(value)?;
                 let at = at.ok_or_else(|| {
                     RemoteError::protocol("a write's answer names no commit timestamp")
                 })?;
@@ -120,13 +110,17 @@ impl Pushes {
                 self.seat = seat.or_else(|| self.seat.take());
                 let outcome = flown.applied(at, receipt);
                 let landed = flown.localized(landed);
-                self.settled(session, reads, tick, (seq, flown), outcome, &landed)
+                self.settled(session, reads, tick, (seq, flown), outcome, &landed)?;
+                Ok(Lane::Idle)
             }
             FunctionResult::ConvexError(thrown) if thrown.data.get("kind").is_some() => {
                 let thrown = Thrown::decode(&thrown.data)?;
                 self.thrown(session, reads, tick, (seq, flown), thrown)
             }
-            failed => self.untyped(session, tick, (seq, flown), &failed),
+            failed => {
+                self.untyped(session, tick, (seq, flown), failed)?;
+                Ok(Lane::Idle)
+            }
         }
     }
 
@@ -138,20 +132,25 @@ impl Pushes {
         tick: &mut RemoteTick,
         (seq, flown): (CommitSeq, &Flown),
         thrown: Thrown,
-    ) -> RemoteResult<()> {
-        match thrown {
+    ) -> RemoteResult<Lane> {
+        let next = match thrown {
             Thrown::Refused { failure } => {
                 self.unheard(session, tick, flown, Answer::Kept)?;
                 self.refuse(session, seq, failure)?;
+                Lane::Idle
             }
             Thrown::Spent {
                 answer,
                 ready_through,
-            } => self.spent(session, reads, tick, (seq, flown), (answer, ready_through))?,
+            } => {
+                self.spent(session, reads, tick, (seq, flown), (answer, ready_through))?;
+                Lane::Idle
+            }
             Thrown::Filed => {
                 self.unheard(session, tick, flown, Answer::Kept)?;
                 self.suspect = None;
                 self.reasked = Some(flown.counter);
+                Lane::Idle
             }
             Thrown::Clock { clock } => {
                 let counter = flown.counter;
@@ -159,34 +158,36 @@ impl Pushes {
                     Ok(store.held().reclock(counter, clock)?)
                 })?;
                 self.not_run(session, tick, flown)?;
+                Lane::Idle
             }
             Thrown::Reseal { reseal } => {
                 let on = On::Reseal {
                     mutation: front_mutation(session)?,
                     named: reseal,
                 };
-                self.stand_down(session, tick, flown, (seq, on))?;
+                self.stand_down(session, tick, flown, (seq, on))?
             }
             Thrown::Rekey { removals } if removals.is_empty() => {
                 self.unheard(session, tick, flown, Answer::Rekeyed)?;
+                Lane::Idle
             }
             // docs/spec/sync/keys.yaml, Told
             Thrown::Rekey { removals } => {
                 let mutation = front_mutation(session)?;
                 let on = On::Told { mutation, removals };
-                self.stand_down(session, tick, flown, (seq, on))?;
+                self.stand_down(session, tick, flown, (seq, on))?
             }
             Thrown::Moved => {
                 self.unheard(session, tick, flown, Answer::Kept)?;
                 self.suspect = None;
-                self.lane = Lane::Stopped(Stop::Moved);
+                Lane::Stopped(Stop::Moved)
             }
             Thrown::Unbound => {
                 self.unheard(session, tick, flown, Answer::Kept)?;
-                self.unbound(flown);
+                self.unbound(flown)
             }
-        }
-        Ok(())
+        };
+        Ok(next)
     }
 
     /// docs/spec/sync/link.yaml, Called
@@ -196,11 +197,10 @@ impl Pushes {
         tick: &mut RemoteTick,
         flown: &Flown,
         (seq, on): (CommitSeq, On),
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<Lane> {
         self.not_run(session, tick, flown)?;
         self.suspect = None;
-        self.lane = Lane::Waits { seq, on };
-        Ok(())
+        Ok(Lane::Waits { seq, on })
     }
 
     /// docs/spec/sync/link.yaml, Called
@@ -216,11 +216,12 @@ impl Pushes {
     }
 
     /// docs/spec/mutations/admission.yaml, Unbound
-    fn unbound(&mut self, flown: &Flown) {
+    fn unbound(&mut self, flown: &Flown) -> Lane {
         if flown.seated {
             self.seat = None;
+            Lane::Idle
         } else {
-            self.lane = Lane::Stopped(Stop::Unbound);
+            Lane::Stopped(Stop::Unbound)
         }
     }
 
@@ -307,42 +308,42 @@ impl Pushes {
         reads: &Reads,
         tick: &mut RemoteTick,
         (why, flown): (Why, &Flown),
-        (result, at): (FunctionResult, Option<Timestamp>),
-    ) -> RemoteResult<()> {
+        (result, at): (&FunctionResult, Option<Timestamp>),
+    ) -> RemoteResult<Lane> {
         let value = match result {
             FunctionResult::Value(value) => value,
             failed => {
                 return match why {
                     // docs/spec/sync/push.yaml, Untyped
                     Why::Seal => {
-                        let error = function_result_error(protocol::ASK, &failed);
+                        let error = function_result_error(protocol::ASK, failed);
                         tick.push_error(crate::tick::bounded_cause(&error.to_string()));
                         self.retry = Retry::Backoff;
-                        Ok(())
+                        Ok(Lane::Idle)
                     }
                     // docs/spec/sync/push.yaml, Resent
                     Why::File(seq) if self.suspect == Some(seq) => {
                         self.unheard(session, tick, flown, Answer::Kept)?;
-                        Err(fatal(&failed))
+                        Err(fatal(failed))
                     }
                     Why::File(seq) | Why::Receipt(seq) => {
-                        self.untyped(session, tick, (seq, flown), &failed)
+                        self.untyped(session, tick, (seq, flown), failed)?;
+                        Ok(Lane::Idle)
                     }
                 };
             }
         };
         self.retry = Retry::Clear;
         self.committed_at = at.or(self.committed_at);
-        let asked = Asked::decode(&value)?;
+        let asked = Asked::decode(value)?;
         if asked.unbound {
             self.unheard(session, tick, flown, Answer::Kept)?;
-            self.unbound(flown);
-            return Ok(());
+            return Ok(self.unbound(flown));
         }
         Self::sealed(session, &flown.sealing)?;
         self.seat = asked.seat.or_else(|| self.seat.take());
         let (Why::File(seq) | Why::Receipt(seq)) = why else {
-            return Ok(());
+            return Ok(Lane::Idle);
         };
         let Some((answer, ready_through)) = asked.answers.into_iter().next() else {
             return Err(RemoteError::protocol("an ask answers none of its counters"));
@@ -356,7 +357,7 @@ impl Pushes {
             let landed = flown.localized(asked.landed);
             self.ran(session, tick, true, self.ts(), Vec::new(), &landed)?;
         }
-        Ok(())
+        Ok(Lane::Idle)
     }
 
     fn ts(&self) -> u64 {
@@ -376,6 +377,30 @@ impl Pushes {
     ) -> RemoteResult<()> {
         #[cfg(feature = "counters")]
         let _settle = storage::Phase::enter("settle");
+        let ts = match flown.committed.get() {
+            Some(&ts) => ts,
+            None => self.commit(session, reads, tick, (seq, flown), outcome)?,
+        };
+        Self::sealed(session, &flown.sealing)?;
+        if flown.held.is_some() {
+            self.ran(session, tick, true, ts, Vec::new(), landed)?;
+        } else {
+            told(tick, self.held_heard(session)?);
+        }
+        #[cfg(feature = "counters")]
+        crate::keyless(false);
+        Ok(())
+    }
+
+    /// docs/spec/mutations/settlement.yaml, Atomic; docs/spec/sync/link.yaml, Ticked
+    fn commit(
+        &mut self,
+        session: &mut Session,
+        reads: &Reads,
+        tick: &mut RemoteTick,
+        (seq, flown): (CommitSeq, &Flown),
+        outcome: WriteOutcome,
+    ) -> RemoteResult<u64> {
         let mut data = None;
         let end = match &outcome {
             WriteOutcome::Applied { at, receipt } => End {
@@ -443,7 +468,8 @@ impl Pushes {
         })?;
         let (verdicted, decided) = verdicts.map_or_default(Verdicts::taken);
         let Some((record, about, mut settled, written)) = settling else {
-            return self.unheard(session, tick, flown, Answer::Kept);
+            self.unheard(session, tick, flown, Answer::Kept)?;
+            return Ok(ts);
         };
         if !flown.retired {
             self.answers.settled(fences, flown.counter);
@@ -460,16 +486,8 @@ impl Pushes {
             (seq, *record, about, settled),
             end,
             hosted_ms,
-        )?;
-        Self::sealed(session, &flown.sealing)?;
-        if flown.held.is_some() {
-            self.ran(session, tick, true, ts, Vec::new(), landed)?;
-        } else {
-            told(tick, self.held_heard(session)?);
-        }
-        #[cfg(feature = "counters")]
-        crate::keyless(false);
-        Ok(())
+        );
+        Ok(*flown.committed.get_or_init(|| ts))
     }
 }
 
@@ -491,16 +509,7 @@ fn report(
     (seq, record, about, settled): (CommitSeq, Record, About, storage::Settled),
     end: End,
     hosted_ms: u64,
-) -> RemoteResult<()> {
-    let landed = session.store.step(Partition, |store| {
-        let writes = store.writes();
-        Ok(settled
-            .released
-            .rows
-            .iter()
-            .map(|&doc| writes.names(doc))
-            .collect::<Result<Vec<_>, _>>()?)
-    })?;
+) {
     // docs/spec/queries/watches.yaml, Stood
     if !settled.released.writes.is_empty() {
         session
@@ -515,7 +524,8 @@ fn report(
         tick.committed(commit);
     }
     tick.events.extend(
-        landed
+        settled
+            .landed
             .into_iter()
             .map(|(table, document_id)| TickEvent::Landed(storage::RowKey { table, document_id })),
     );
@@ -573,7 +583,6 @@ fn report(
         framed: about.framed,
         rooms: settled.framed,
     });
-    Ok(())
 }
 
 /// docs/spec/errors/redaction.yaml, Redacted

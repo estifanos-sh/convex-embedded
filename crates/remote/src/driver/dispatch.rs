@@ -5,7 +5,9 @@ mod ids;
 mod waits;
 
 use crate::store::Access::Partition;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 
 use storage::{CommitSeq, Facts, Failure, Record, Rejection, Unreleased, WriteOutcome, stored};
 use value::{Limits, Version};
@@ -46,7 +48,7 @@ pub(super) enum Lane {
     Sent {
         request: SessionRequestSeqNumber,
         call: Call,
-        flown: Box<Flown>,
+        flown: Rc<Flown>,
     },
     Stopped(Stop),
 }
@@ -98,7 +100,9 @@ pub(super) struct Flown {
     held: Option<usize>,
     /// docs/spec/sync/reclaim.yaml, Sealed
     sealing: Vec<storage::Replica>,
-    reply: Option<(FunctionResult, Option<Timestamp>)>,
+    reply: OnceCell<(FunctionResult, Option<Timestamp>)>,
+    /// docs/spec/mutations/settlement.yaml, Atomic
+    committed: OnceCell<u64>,
     /// docs/spec/sync/push.yaml, Sent
     spelled: Vec<(String, String)>,
 }
@@ -183,11 +187,11 @@ impl Synced {
     /// docs/spec/storage/durability.md, Asked, Sent
     fn ask(&mut self, session: &Session) -> RemoteResult<()> {
         self.asked = Some(session.store.step(Partition, |store| {
-            let sends = store.identity().arm()?;
             let through = store
                 .writes()
                 .last()?
                 .map_or_default(CommitSeq::cast_signed);
+            let sends = store.identity().arm()?;
             Ok(Awaited {
                 fence: store.lifecycle().fence_after()?,
                 through,
@@ -398,10 +402,8 @@ impl Pushes {
 
     /// docs/spec/sync/remote.yaml, Settled
     pub(crate) fn answered(&mut self, result: FunctionResult, at: Option<Timestamp>) {
-        if let Lane::Sent { flown, .. } = &mut self.lane
-            && flown.reply.is_none()
-        {
-            flown.reply = Some((result, at));
+        if let Lane::Sent { flown, .. } = &self.lane {
+            flown.reply.get_or_init(|| (result, at));
         }
     }
 
@@ -414,7 +416,7 @@ impl Pushes {
         self.severed(session);
         // docs/spec/sync/auth/switch.yaml, Paused
         if let Some((request, flown)) = self.alone()
-            && flown.reply.is_none()
+            && flown.reply.get().is_none()
             && session.base.withheld(request)
         {
             let suspect = self.suspect;
@@ -436,15 +438,17 @@ impl Pushes {
             request,
             call,
             flown,
-        } = &mut self.lane
+        } = &self.lane
             && call.seq().is_some()
-            && flown.reply.is_none()
+            && flown.reply.get().is_none()
             && session.base.carried(*request)
         {
             session.base.forget(*request);
             session.ops.answered(*request);
             let message = format!("the deployment closed the socket with 1011: {reason}");
-            flown.reply = Some((FunctionResult::ErrorMessage(message), None));
+            flown
+                .reply
+                .get_or_init(|| (FunctionResult::ErrorMessage(message), None));
         }
     }
 
@@ -481,20 +485,19 @@ impl Pushes {
         session: &mut Session,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
-        self.suspect = None;
-        match std::mem::take(&mut self.lane) {
-            Lane::Sent { request, flown, .. } => {
-                self.unheard(session, tick, &flown, Answer::Kept)?;
-                session.ops.answered(request);
-                session.ops.unhold_push();
-                if session.base.handed(request) {
-                    self.dropped.push(request);
-                } else {
-                    session.base.forget(request);
-                }
+        if let Lane::Sent { request, flown, .. } = &self.lane {
+            let (request, flown) = (*request, Rc::clone(flown));
+            self.unheard(session, tick, &flown, Answer::Kept)?;
+            session.ops.answered(request);
+            session.ops.unhold_push();
+            if session.base.handed(request) {
+                self.dropped.push(request);
+            } else {
+                session.base.forget(request);
             }
-            lane => self.lane = lane,
+            self.lane = Lane::Idle;
         }
+        self.suspect = None;
         Ok(())
     }
 
@@ -1052,7 +1055,8 @@ impl Pushes {
             counter,
             held,
             sealing,
-            reply: None,
+            reply: OnceCell::new(),
+            committed: OnceCell::new(),
             spelled,
         };
         if args.len() > Limits::FUNCTION_ARGUMENT_BYTES {
@@ -1135,7 +1139,8 @@ impl Pushes {
             counter: envelope.map_or_default(|envelope| envelope.counter),
             held,
             sealing,
-            reply: None,
+            reply: OnceCell::new(),
+            committed: OnceCell::new(),
             spelled,
         };
         if !flown.sealing.is_empty() {
@@ -1169,7 +1174,7 @@ impl Pushes {
         self.lane = Lane::Sent {
             request,
             call,
-            flown: Box::new(flown),
+            flown: Rc::new(flown),
         };
         Ok(())
     }

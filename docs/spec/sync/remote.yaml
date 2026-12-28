@@ -11,9 +11,17 @@ Turn:
     order, and answers the turn's pull calls with what remains pending. What a turn did reaches
     the host as one tick, observed whenever it moved anything, its pending count alone included,
     and handed over before the credit for the next frame, so the host never takes a frame ahead of
-    what the one before it did.
+    what the one before it did. An input, an answer or a mark leaves its holder when the store step
+    over it returns.
   from:
-    [sync/driver.Inputs, sync/driver.Ends, sync/frames.Credit, principles.Events, principles.Cost]
+    [
+      sync/driver.Inputs,
+      sync/driver.Ends,
+      sync/frames.Credit,
+      principles.Events,
+      principles.Cost,
+      principles.NoLoss,
+    ]
 
 Ended:
   rule: >-
@@ -410,8 +418,7 @@ Keyrings:
     subscription of several reads whose run fails whole leaves each of its reads to a subscription
     of its own at the next turn, so a read is refused only for its own run; a read's
     answer is handed to the core only when it differs from the one
-    last handed. Each answer and each signed
-    append's answer is kept until the core takes them, and a refusal carries the code its
+    last handed. A refusal carries the code its
     `ConvexError` data names, so the keys answer it typed. When a socket some answer was taken over
     closes, or the session's identity is replaced or the session ends after one, the driver keeps
     a restart after every answer it kept and subscribes each of its subscriptions afresh, so the core

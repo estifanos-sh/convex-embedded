@@ -14,6 +14,7 @@ use crate::codec::Object;
 use crate::config::RemoteFunction;
 use crate::error::Said;
 use crate::held::Page;
+use crate::queue::Queue;
 use crate::reads::decode;
 use crate::sync::{ConvexError, FunctionResult, QueryId, Read, SyncClient, Value};
 use crate::{RemoteError, RemoteResult};
@@ -373,12 +374,11 @@ impl Seats {
 }
 
 /// docs/spec/sync/pages.yaml, Watch
-#[derive(Default)]
 pub(crate) struct Reads {
     queries: BTreeMap<QueryKey, Query>,
     by_wire: BTreeMap<QueryId, QueryKey>,
     /// docs/spec/sync/pages.yaml, Restated
-    held: Vec<(QueryId, Read)>,
+    held: Queue<(QueryId, Read)>,
     /// docs/spec/sync/driver.yaml, Heard
     pub(crate) seats: Seats,
 }
@@ -447,6 +447,9 @@ impl Subscription {
         }
     }
 }
+
+/// docs/spec/sync/pages.yaml, Order
+type Behind = (QueryKey, Vec<(String, String)>);
 
 /// docs/spec/sync/peers.yaml, Scope
 pub(crate) type Scoper<'a> = &'a dyn Fn(QueryKey) -> RemoteResult<Vec<(String, String)>>;
@@ -595,6 +598,17 @@ impl Query {
     }
 }
 
+impl Default for Reads {
+    fn default() -> Self {
+        Self {
+            queries: BTreeMap::new(),
+            by_wire: BTreeMap::new(),
+            held: Queue::new(),
+            seats: Seats::default(),
+        }
+    }
+}
+
 impl Reads {
     /// docs/spec/sync/replication.yaml, Answers; docs/spec/mutations/online.yaml, Retired
     fn ends(&self, answers: &BTreeMap<QueryKey, &Read>) -> RemoteResult<()> {
@@ -656,11 +670,11 @@ impl Reads {
         &mut self,
         client: &mut SyncClient,
         scoped: Scoper<'_>,
-        pages: BTreeMap<QueryKey, Request>,
+        pages: &BTreeMap<QueryKey, Request>,
     ) -> RemoteResult<()> {
         let pages: Vec<_> = pages
-            .into_iter()
-            .map(|(query, request)| (query, Arc::new(request)))
+            .iter()
+            .map(|(&query, request)| (query, Arc::new(request.clone())))
             .collect();
         self.rouse(client, scoped, &pages)
     }
@@ -712,6 +726,7 @@ impl Reads {
         {
             return Ok(());
         }
+        let behind = self.behind(scoped, &[query])?;
         let Some(held) = self.queries.remove(&query) else {
             return Ok(());
         };
@@ -720,7 +735,7 @@ impl Reads {
             client.unwatch(wire);
         }
         self.seats.unseat(query);
-        self.follow(client, (scoped, &|_| None), &[query])
+        self.follow(client, behind, &|_| None)
     }
 
     /// docs/spec/sync/pages.yaml, Restated
@@ -737,10 +752,11 @@ impl Reads {
         let Some(wire) = held.state.wire() else {
             return Ok(());
         };
+        let scope = scoped(query)?;
         self.by_wire.remove(&wire);
         client.unwatch(wire);
         held.switch = Switch::Owed;
-        let wire = asked(client, &held.request, (named.as_deref(), &scoped(query)?))?;
+        let wire = asked(client, &held.request, (named.as_deref(), &scope))?;
         held.state = Subscription::Restated { wire, named };
         held.subscribed = crate::Subscribed::open();
         self.seats.unanswered.insert(query);
@@ -770,29 +786,33 @@ impl Reads {
         Ok(())
     }
 
+    /// docs/spec/sync/pages.yaml, Restated
+    fn asked(&self, query: QueryKey) -> Option<(Option<&Named>, Option<Arc<Named>>)> {
+        let held = self.queries.get(&query)?;
+        (!matches!(held.state, Subscription::Behind { .. }))
+            .then(|| (held.state.named(), self.seats.named(query)))
+    }
+
     /// docs/spec/sync/pages.yaml, Abreast, Restated
     pub(crate) fn rename(
         &mut self,
         client: &mut SyncClient,
         scoped: Scoper<'_>,
     ) -> RemoteResult<()> {
-        for query in std::mem::take(&mut self.seats.renamed) {
-            let unlanded = self.seats.unlanded.remove(&query);
-            let Some(held) = self.queries.get(&query) else {
-                continue;
-            };
-            if matches!(held.state, Subscription::Behind { .. }) {
-                continue;
+        while let Some(&query) = self.seats.renamed.first() {
+            if let Some((asked, now)) = self.asked(query) {
+                let unlanded = self.seats.unlanded.contains(&query);
+                let served = match (asked, now.as_deref()) {
+                    (Some(asked), Some(now)) => asked == now || !unlanded && asked.serves(now),
+                    (None, None) => true,
+                    (Some(_), None) | (None, Some(_)) => false,
+                };
+                if !served {
+                    self.restate(client, scoped, query, now)?;
+                }
             }
-            let now = self.seats.named(query);
-            let served = match (held.state.named(), now.as_deref()) {
-                (Some(asked), Some(now)) => asked == now || !unlanded && asked.serves(now),
-                (None, None) => true,
-                (Some(_), None) | (None, Some(_)) => false,
-            };
-            if !served {
-                self.restate(client, scoped, query, now)?;
-            }
+            self.seats.unlanded.remove(&query);
+            self.seats.renamed.remove(&query);
         }
         Ok(())
     }
@@ -804,13 +824,10 @@ impl Reads {
         scoped: Scoper<'_>,
     ) -> RemoteResult<()> {
         while let Some(&query) = self.seats.outweighed.first() {
-            if let Some(held) = self.queries.get(&query)
-                && !matches!(held.state, Subscription::Behind { .. })
+            if let Some((asked, now)) = self.asked(query)
+                && asked != now.as_deref()
             {
-                let now = self.seats.named(query);
-                if held.state.named() != now.as_deref() {
-                    self.restate(client, scoped, query, now)?;
-                }
+                self.restate(client, scoped, query, now)?;
             }
             self.seats.outweighed.remove(&query);
         }
@@ -830,7 +847,7 @@ impl Reads {
         if read.is_empty() && self.held.is_empty() && !store.writes().releasable(through)? {
             return Ok(None);
         }
-        self.held.extend(read);
+        self.held.push(read);
         let waiting = self.queries.values().any(|held| match &held.state {
             Subscription::Restated { wire, .. } => !self.held.iter().any(|(at, _)| at == wire),
             Subscription::Behind { .. }
@@ -840,9 +857,8 @@ impl Reads {
         if waiting {
             return Ok(None);
         }
-        let held = std::mem::take(&mut self.held);
         let mut answers: BTreeMap<QueryKey, &Read> = BTreeMap::new();
-        for (wire, read) in &held {
+        for (wire, read) in self.held.iter() {
             if let Some(&query) = self.by_wire.get(wire) {
                 answers.insert(query, read);
             }
@@ -860,7 +876,6 @@ impl Reads {
                     Subscription::Restated { wire, named } => Subscription::Open { wire, named },
                     behind @ Subscription::Behind { .. } => behind,
                 };
-                self.seats.unanswered.remove(query);
                 held.journal(client);
             }
         }
@@ -887,10 +902,12 @@ impl Reads {
                 answer,
             });
         }
+        let answered: Vec<QueryKey> = replies.iter().map(|reply| reply.query).collect();
+        let behind = self.behind(&|query| named(store, query), &answered)?;
         let live = |query: QueryKey| self.live(client, query);
         let refused = |query: QueryKey| self.refused(client, query);
         let switches = |query: QueryKey| self.switched(query) != Some(true);
-        let mut landed = store.pages().land(
+        let landed = store.pages().land(
             &replies,
             &Answered {
                 through,
@@ -900,12 +917,12 @@ impl Reads {
             },
             now,
         )?;
-        let answered: Vec<QueryKey> = replies.iter().map(|reply| reply.query).collect();
         drop(replies);
         for query in &answered {
             if let Some(held) = self.queries.get_mut(query) {
                 held.switch = Switch::Landed;
             }
+            self.seats.unanswered.remove(query);
         }
         for carried in &landed.carried {
             let rows = carried
@@ -915,7 +932,6 @@ impl Reads {
                 .collect();
             self.seats.seat(carried.query, rows);
         }
-        let scoped = |query| named(store, query);
         let ends = |query: QueryKey| {
             landed
                 .answers
@@ -923,8 +939,8 @@ impl Reads {
                 .find(|answer| answer.query == query)
                 .and_then(|answer| sealed(answer))
         };
-        self.follow(client, (&scoped, &ends), &answered)?;
-        self.uncover(client, &scoped, std::mem::take(&mut landed.released.hidden))?;
+        self.follow(client, behind, &ends)?;
+        self.held.land(self.held.iter().len());
         Ok(Some((landed, brought)))
     }
 
@@ -948,15 +964,9 @@ impl Reads {
             .collect()
     }
 
-    /// docs/spec/sync/pages.yaml, Order
-    fn follow(
-        &mut self,
-        client: &mut SyncClient,
-        (scoped, ends): (Scoper<'_>, &dyn Fn(QueryKey) -> Option<String>),
-        answered: &[QueryKey],
-    ) -> RemoteResult<()> {
-        let behind: Vec<QueryKey> = self
-            .queries
+    /// docs/spec/sync/pages.yaml, Order; docs/spec/sync/peers.yaml, Scope
+    fn behind(&self, scoped: Scoper<'_>, answered: &[QueryKey]) -> RemoteResult<Vec<Behind>> {
+        self.queries
             .iter()
             .filter_map(|(query, held)| match &held.state {
                 Subscription::Behind { after } if answered.contains(after) => Some(*query),
@@ -965,8 +975,18 @@ impl Reads {
                 | Subscription::Open { .. }
                 | Subscription::Restated { .. } => None,
             })
-            .collect();
-        for query in behind {
+            .map(|query| Ok((query, scoped(query)?)))
+            .collect()
+    }
+
+    /// docs/spec/sync/pages.yaml, Order
+    fn follow(
+        &mut self,
+        client: &mut SyncClient,
+        behind: Vec<Behind>,
+        ends: &dyn Fn(QueryKey) -> Option<String>,
+    ) -> RemoteResult<()> {
+        for (query, scope) in behind {
             let Some(held) = self.queries.get_mut(&query) else {
                 continue;
             };
@@ -985,7 +1005,7 @@ impl Reads {
                 }
                 held.request = Arc::new(request);
             }
-            let wire = asked(client, &held.request, (None, &scoped(query)?))?;
+            let wire = asked(client, &held.request, (None, &scope))?;
             held.state = Subscription::Asked { wire, named: None };
             held.subscribed = crate::Subscribed::open();
             self.by_wire.insert(wire, query);
@@ -995,7 +1015,7 @@ impl Reads {
 
     /// docs/spec/sync/pages.yaml, Watch; docs/spec/mutations/online.yaml, Woken
     pub(crate) fn restarted(&mut self) {
-        self.held.clear();
+        self.held.land(self.held.iter().len());
         self.seats.unanswered.extend(self.queries.keys().copied());
         for held in self.queries.values_mut() {
             held.switch = Switch::Owed;

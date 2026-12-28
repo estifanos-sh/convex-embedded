@@ -173,6 +173,8 @@ impl Driver {
             paged.take(&std::mem::take(&mut landed.carried))?;
             paged.brought.extend(brought);
             paged.moved.extend(std::mem::take(&mut landed.named));
+            // docs/spec/sync/pages.yaml, Hidden
+            self.pushes.hidden.append(&mut landed.released.hidden);
             // docs/spec/sync/peers.yaml, Switched
             tick.events.extend(
                 std::mem::take(&mut landed.switched)

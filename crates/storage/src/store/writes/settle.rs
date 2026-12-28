@@ -128,6 +128,7 @@ impl Writes<'_, '_> {
                 RowChangeOp::Delete
             };
             moved.insert(doc, op);
+            settled.landed.push((table, id));
         }
         self.reshow(&applied, now_ms, &mut moved)?;
         let shown = self.txn.shown(moved)?;

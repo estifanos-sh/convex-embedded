@@ -13,6 +13,7 @@ mod json;
 pub mod link;
 mod protocol;
 pub mod push;
+mod queue;
 mod reads;
 mod release;
 #[cfg(feature = "counters")]

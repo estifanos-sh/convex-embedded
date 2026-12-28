@@ -70,6 +70,8 @@ impl Store {
             self.fenced()?;
         }
         self.jobs.set(self.jobs.get() + 1);
+        #[cfg(feature = "counters")]
+        let _step = storage::Phase::enter("driver step");
         self.held.step(&mut |store| {
             work(store);
             Ok(())
