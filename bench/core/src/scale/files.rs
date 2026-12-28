@@ -7,7 +7,9 @@
 //! read is refused (docs/spec/runtime/dispatch.yaml, Metered). A stale query reads none of its
 //! mutation's staged files and jobs (docs/spec/runtime/meta.yaml, Stale), and a page's rows count
 //! in the totals a query and its nested calls are held to
-//! (docs/spec/runtime/limits/transactions.yaml, Query). One `gate` line a case.
+//! (docs/spec/runtime/limits/transactions.yaml, Query). A write a transaction limit refuses lands
+//! nothing, caught or not (docs/spec/runtime/limits/transactions.yaml, Predicted). One `gate` line a
+//! case.
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use std::cell::RefCell;
@@ -44,6 +46,12 @@ const BULK: Function = (CallKind::Mutation, "reads:bulk");
 const BUMP: Function = (CallKind::Mutation, "reads:bump");
 const TOTALS: Function = (CallKind::Query, "reads:totals");
 const HANDED: Function = (CallKind::Query, "reads:handed");
+const SEED_CARD: Function = (CallKind::Mutation, "cards:seed");
+const TAG_CARD: Function = (CallKind::Mutation, "cards:tag");
+const CARD: Function = (CallKind::Query, "cards:one");
+const NARROWED: Function = (CallKind::Mutation, "cards:narrowed");
+const NEARLY: Function = (CallKind::Mutation, "cards:nearly");
+const PADS: Function = (CallKind::Query, "cards:pads");
 
 /// What a gate line found: whether it held, and what it saw.
 type Found = (bool, String);
@@ -123,6 +131,16 @@ fn watched(
         hosted: false,
     }])?;
     shown(driven, watch)
+}
+
+/// How many calls of `of` the outbox holds.
+fn queued(driven: &Driven, of: Function) -> Result<usize, String> {
+    let mut queued = 0;
+    driven
+        .core
+        .outbox_calls(&mut |call| queued += usize::from(call.path == of.1))
+        .map_err(|error| error.to_string())?;
+    Ok(queued)
 }
 
 /// What the core last published to `watch`.
@@ -566,6 +584,193 @@ fn paged(driven: &mut Driven, provider: u32) -> Result<[(&'static str, Found); 3
     ])
 }
 
+/// Card `n` of `driven`, `kept` its note and its tag; answers its id.
+fn carded(driven: &mut Driven, n: u32) -> Result<Value, String> {
+    let n = || ("n", Value::Float64(f64::from(n)));
+    let kept = || Value::String("kept".into());
+    let id = call(driven, SEED_CARD, [n(), ("note", kept())])?;
+    call(driven, TAG_CARD, [n(), ("tag", kept())])?;
+    Ok(id)
+}
+
+/// A card's note and tag, `None` where no card is shown.
+type Card = Option<(Option<String>, Option<String>)>;
+
+fn card(driven: &mut Driven, at: (u32, u32), n: u32) -> Result<Card, String> {
+    let n = [("n", Value::Float64(f64::from(n)))];
+    let shown = watched(driven, at, CARD, n)?;
+    let field = |name| shown.get(name).and_then(Value::as_str).map(str::to_owned);
+    Ok((shown != Value::Null).then(|| (field("note"), field("tag"))))
+}
+
+/// Five cards of one device, each written by a nested call that catches its refusal, four of the
+/// calls handed `documentsRead` 0.
+fn caught(driven: &mut Driven, provider: u32) -> Result<[(&'static str, Found); 2], String> {
+    let mut run = |n: u32, how: &str, documents: Option<f64>, retag: bool| {
+        let mut args = vec![
+            ("id", carded(driven, n)?),
+            ("how", Value::String(how.into())),
+            ("retag", Value::Boolean(retag)),
+        ];
+        args.extend(documents.map(|documents| ("documentsRead", Value::Float64(documents))));
+        let before = queued(driven, NARROWED)?;
+        let said = call(driven, NARROWED, args);
+        let sent = queued(driven, NARROWED)? - before;
+        Ok::<_, String>((said, card(driven, (provider, n), n)?, sent))
+    };
+    let refused = |said: &Result<Value, String>| {
+        said.as_ref().is_ok_and(|said| {
+            said.as_str()
+                .is_some_and(|said| said.contains("Too many documents read"))
+        })
+    };
+    let wrote = Ok(Value::String("wrote".into()));
+    let held =
+        |note: Option<&str>, tag: &str| Some((note.map(str::to_owned), Some(tag.to_owned())));
+    let kept = held(Some("kept"), "kept");
+    let free = run(1, "clear", None, false)?;
+    let plain = run(2, "retag", Some(0.0), false)?;
+    let deleted = run(3, "delete", Some(0.0), false)?;
+    let cleared = run(4, "clear", Some(0.0), false)?;
+    let patched = run(5, "clear", Some(0.0), true)?;
+    Ok([
+        (
+            "meter: a clear of a collaborative field refused under the documents its call may read \
+             writes nothing",
+            (
+                free.0 == wrote
+                    && free.1 == held(None, "kept")
+                    && [&plain, &deleted, &cleared]
+                        .iter()
+                        .all(|run| refused(&run.0) && run.1 == kept),
+                format!(
+                    "unlimited {free:?}, a plain patch {plain:?}, a delete {deleted:?}, \
+                     the clear {cleared:?}"
+                ),
+            ),
+        ),
+        (
+            "meter: a patch after a caught refused patch of the same row applies",
+            (
+                refused(&patched.0) && patched.1 == held(Some("kept"), "changed") && patched.2 == 1,
+                format!("{patched:?}"),
+            ),
+        ),
+    ])
+}
+
+/// What `cards:nearly` said on a device of its own, and whether the row its first of `hows` inserts,
+/// or card 1 where it deletes, stands after.
+fn nearly(
+    pack: &str,
+    dir: &Path,
+    hows: &[&str],
+    left: Option<f64>,
+    rethrow: bool,
+) -> Result<(Result<Value, String>, bool), String> {
+    let (mut driven, provider) = opened(pack, dir)?;
+    let words = hows.iter().map(|&how| Value::String(how.into()));
+    let mut args = vec![
+        ("id", carded(&mut driven, 1)?),
+        ("hows", Value::Array(words.collect())),
+        ("rethrow", Value::Boolean(rethrow)),
+    ];
+    args.extend(left.map(|left| ("left", Value::Float64(left))));
+    let said = call(&mut driven, NEARLY, args);
+    let at = (provider, 1);
+    let there = match hows {
+        ["insert", ..] => {
+            let run = [("run", Value::String("refused".into()))];
+            watched(&mut driven, at, PADS, run)?
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+        }
+        ["bare"] => card(&mut driven, at, 7)?.is_some(),
+        _ => card(&mut driven, at, 1)?.is_some(),
+    };
+    Ok((said, there))
+}
+
+/// Writes a transaction's write limit refuses, by the store or by the forecast of the push.
+fn forecast(pack: &str, dir: &Path) -> Result<[(&'static str, Found); 3], String> {
+    let run = |name: &str, hows: &[&str], left: Option<f64>, rethrow: bool| {
+        nearly(pack, &dir.join(name), hows, left, rethrow)
+    };
+    let said = |said: &Result<Value, String>, words: &[&str]| {
+        said.as_ref().is_ok_and(|said| {
+            said.as_array().is_some_and(|said| {
+                said.len() == words.len()
+                    && said
+                        .iter()
+                        .zip(words)
+                        .all(|(said, word)| said.as_str().is_some_and(|said| said.contains(word)))
+            })
+        })
+    };
+    let thrown = |said: &Result<Value, String>| {
+        said.as_ref()
+            .is_err_and(|message| message.contains("Too many bytes written"))
+    };
+    let shown = |of: &(Result<Value, String>, bool)| -> String {
+        let answer: String = format!("{:?}", of.0).chars().take(200).collect();
+        format!("{answer} there {}", of.1)
+    };
+    let refusal = "Too many bytes written";
+    let room = run("insert-room", &["insert"], None, false)?;
+    let rethrown = run("insert-rethrown", &["insert"], Some(500.0), true)?;
+    let bare = run("insert-bare", &["bare"], Some(1000.0), false)?;
+    let inserted = run("insert", &["insert"], Some(500.0), false)?;
+    let insertion = (
+        "meter: an insert its push's forecast refuses, caught, writes nothing",
+        (
+            said(&room.0, &["wrote"])
+                && room.1
+                && thrown(&rethrown.0)
+                && !rethrown.1
+                && said(&bare.0, &[refusal])
+                && !bare.1
+                && said(&inserted.0, &[refusal])
+                && !inserted.1,
+            format!(
+                "with room {}, rethrown {}, the store's {}, caught {}",
+                shown(&room),
+                shown(&rethrown),
+                shown(&bare),
+                shown(&inserted)
+            ),
+        ),
+    );
+    let room = run("delete-room", &["delete"], None, false)?;
+    let rethrown = run("delete-rethrown", &["delete"], Some(100.0), true)?;
+    let deleted = run("delete", &["delete"], Some(100.0), false)?;
+    let deletion = (
+        "meter: a delete its push's forecast refuses, caught, deletes nothing",
+        (
+            said(&room.0, &["wrote"])
+                && !room.1
+                && thrown(&rethrown.0)
+                && rethrown.1
+                && said(&deleted.0, &[refusal])
+                && deleted.1,
+            format!(
+                "with room {}, rethrown {}, caught {}",
+                shown(&room),
+                shown(&rethrown),
+                shown(&deleted)
+            ),
+        ),
+    );
+    let after = run("after", &["bare", "delete"], Some(1000.0), false)?;
+    let after_refused = (
+        "meter: a delete after a caught refused insert deletes nothing",
+        (
+            said(&after.0, &[refusal, refusal]) && after.1,
+            shown(&after),
+        ),
+    );
+    Ok([insertion, deletion, after_refused])
+}
+
 const DELETES: [(&str, Function, Ends); 6] = [
     (
         "files: an action's delete stays applied where it returns after",
@@ -636,6 +841,9 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         ));
         let (mut driven, provider) = opened(pack, &Path::new(dir).join("totals"))?;
         found.extend(paged(&mut driven, provider)?);
+        let (mut driven, provider) = opened(pack, &Path::new(dir).join("narrowed"))?;
+        found.extend(caught(&mut driven, provider)?);
+        found.extend(forecast(pack, &Path::new(dir).join("forecast"))?);
         Ok::<_, String>(found)
     };
     let cases = match cases() {

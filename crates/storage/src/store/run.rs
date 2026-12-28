@@ -22,8 +22,8 @@ use crate::query::FieldPath;
 use crate::types::EMBEDDED;
 use crate::types::Shown;
 use crate::types::{
-    CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunEffects, RunFinish, RunFinished,
-    RunMerged, RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
+    Admit, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunEffects, RunFinish,
+    RunFinished, RunMerged, RunPriced, RunPushed, RunRow, RunStart, RunStarted, RunWrite,
 };
 
 /// docs/spec/sync/peers.yaml, Effects
@@ -176,7 +176,8 @@ struct Target<'a> {
     root: bool,
     runtime: &'a TableRuntime,
     hosted: usize,
-    room: RunRoom<'a>,
+    /// docs/spec/fields/lineage.yaml, Counted
+    audience: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -949,7 +950,7 @@ impl Txn<'_> {
         let (ids, numbered) = crate::walk::Measure::new(target.runtime.walk.as_deref()).plain(
             fields,
             &target.runtime.merged,
-            target.room.audience,
+            target.audience,
         );
         let mut named: Vec<(&str, Option<u32>, usize)> = Vec::new();
         for same in ids.chunk_by(|a, b| a.table == b.table) {
@@ -1066,9 +1067,10 @@ impl Txn<'_> {
     pub(super) fn run_write(
         &self,
         write: &RunWrite,
-        room: RunRoom<'_>,
+        audience: Option<&str>,
         value: &[u8],
-    ) -> Result<RunWritten, StorageError> {
+        admit: &mut Admit<'_>,
+    ) -> Result<(), StorageError> {
         let (RunWrite::Insert { table, id, root }
         | RunWrite::Patch {
             table, id, root, ..
@@ -1089,29 +1091,29 @@ impl Txn<'_> {
             id,
             root: *root,
             runtime: &runtime,
-            room,
+            audience,
         };
-        let written = match write {
+        match write {
             RunWrite::Insert { .. } => {
                 let fields = decode(value, &mut self.store().names.lock())?;
-                self.run_insert(run, &target, fields)
+                self.run_insert(run, &target, fields, admit)
             }
             RunWrite::Patch { unset, .. } => {
                 let fields = decode(value, &mut self.store().names.lock())?;
-                self.run_patch(run, &target, unset, fields)
+                self.run_patch(run, &target, unset, fields, admit)
             }
             RunWrite::Replace { .. } => {
                 let fields = decode(value, &mut self.store().names.lock())?;
-                self.run_replace(run, &target, fields)
+                self.run_replace(run, &target, fields, admit)
             }
-            RunWrite::Delete { .. } => self.run_delete(run, &target),
+            RunWrite::Delete { .. } => self.run_delete(run, &target, admit),
         }?;
         if !run.orders.is_empty()
             && let Some(index) = run.place(table, id)
         {
             run.reorder(index);
         }
-        Ok(written)
+        Ok(())
     }
 
     #[inline(never)]
@@ -1120,7 +1122,8 @@ impl Txn<'_> {
         run: &mut Run,
         target: &Target<'_>,
         mut fields: Object,
-    ) -> Result<RunWritten, StorageError> {
+        admit: &mut Admit<'_>,
+    ) -> Result<(), StorageError> {
         let def = &target.runtime.def;
         let clock = self.store().clock.lock().next();
         let creation_time = run.creation(clock);
@@ -1132,14 +1135,12 @@ impl Txn<'_> {
         let (fields, size) = stage_check(target.runtime, fields, &self.owned(), &|fields| {
             self.sized(target, fields)
         })?;
-        if size > target.room.written {
-            return Ok(RunWritten {
-                read: 0,
-                written: size,
-                merged,
-                presence: false,
-            });
-        }
+        admit(&RunPriced {
+            read: 0,
+            written: size,
+            merged,
+            presence: false,
+        })?;
         let before = run
             .touched(target.table, target.id)
             .map_or_default(contribution);
@@ -1169,12 +1170,7 @@ impl Txn<'_> {
                 updated_time: time,
             });
         }
-        Ok(RunWritten {
-            read: 0,
-            written: size,
-            merged,
-            presence: false,
-        })
+        Ok(())
     }
 
     #[inline(never)]
@@ -1184,7 +1180,8 @@ impl Txn<'_> {
         target: &Target<'_>,
         unset: &[String],
         mut partial: Object,
-    ) -> Result<RunWritten, StorageError> {
+        admit: &mut Admit<'_>,
+    ) -> Result<(), StorageError> {
         let (table, id) = (target.table, target.id);
         let unset = &*unreserved(target.runtime.def.placement, unset);
         let Some((current, creation_time, stored_doc)) =
@@ -1258,15 +1255,12 @@ impl Txn<'_> {
         })?;
         // docs/spec/runtime/limits/transactions.yaml, Replay
         let read = if collaborative && !presence { 0 } else { read };
-        let answer = RunWritten {
+        admit(&RunPriced {
             read,
             written: size,
             merged: set,
             presence,
-        };
-        if read > target.room.read || size > target.room.written {
-            return Ok(answer);
-        }
+        })?;
         let data_only =
             stored_doc.filter(|_| before.is_some_and(|before| before.kept(def, &merged)));
         let index = run.touch(
@@ -1283,7 +1277,7 @@ impl Txn<'_> {
             }),
         );
         run.masked(index, mask);
-        Ok(answer)
+        Ok(())
     }
 
     /// docs/spec/fields/log.yaml, Removed
@@ -1293,7 +1287,8 @@ impl Txn<'_> {
         run: &mut Run,
         target: &Target<'_>,
         mut replaced: Object,
-    ) -> Result<RunWritten, StorageError> {
+        admit: &mut Admit<'_>,
+    ) -> Result<(), StorageError> {
         let (table, id, def) = (target.table, target.id, &target.runtime.def);
         let Some((current, creation_time, _)) = self.run_current(run, target.runtime, id)? else {
             return Err(refused(format!("Replace on nonexistent document ID {id}")));
@@ -1336,15 +1331,12 @@ impl Txn<'_> {
         let (replaced, size) = stage_check(target.runtime, replaced, &self.owned(), &|fields| {
             self.sized(target, fields)
         })?;
-        let answer = RunWritten {
+        admit(&RunPriced {
             read,
             written: size,
             merged,
             presence: false,
-        };
-        if read > target.room.read || size > target.room.written {
-            return Ok(answer);
-        }
+        })?;
         let index = run.touch(
             table,
             id,
@@ -1359,30 +1351,32 @@ impl Txn<'_> {
             }),
         );
         run.masked(index, set);
-        Ok(answer)
+        Ok(())
     }
 
     #[inline(never)]
-    fn run_delete(&self, run: &mut Run, target: &Target<'_>) -> Result<RunWritten, StorageError> {
+    fn run_delete(
+        &self,
+        run: &mut Run,
+        target: &Target<'_>,
+        admit: &mut Admit<'_>,
+    ) -> Result<(), StorageError> {
         let (table, id) = (target.table, target.id);
         let Some((current, creation_time, _)) = self.run_current(run, target.runtime, id)? else {
             return Err(refused(format!("Delete on nonexistent document ID {id}")));
         };
         let read = self.measured(target, &current)?;
-        let answer = RunWritten {
-            read,
-            written: 0,
-            merged: Vec::new(),
-            presence: false,
-        };
-        if read > target.room.read {
-            return Ok(answer);
-        }
         let held = if run.device {
             None
         } else {
             self.id_read(table, id)?
         };
+        admit(&RunPriced {
+            read,
+            written: 0,
+            merged: Vec::new(),
+            presence: false,
+        })?;
         let before = run.touched(table, id).map_or_default(contribution);
         let index = run.touch(table, id, target.root, Change::Deleted);
         let after = contribution(&run.rows[index]);
@@ -1404,7 +1398,7 @@ impl Txn<'_> {
                 updated_time: crate::clock::millis(now),
             });
         }
-        Ok(answer)
+        Ok(())
     }
 
     pub(super) fn run_finish(

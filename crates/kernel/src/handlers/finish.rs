@@ -4,8 +4,8 @@ use binding::{Failure, WatchChange, WatchedDoc};
 use rustc_hash::FxHashMap;
 use storage::surface::{Changed as _, ChangedRow as _, System};
 use storage::{
-    JobCompletion, MutationStatus, RunEffects, RunFinish, RunPushed, RunRoom, RunWrite,
-    SealedImage, StorageError,
+    JobCompletion, MutationStatus, RunEffects, RunFinish, RunPushed, RunWrite, SealedImage,
+    StorageError,
 };
 use value::{Digest, Large, Limits, Object, Value};
 
@@ -680,14 +680,10 @@ impl Handlers {
                     unset: Vec::new(),
                     root,
                 },
-                RunRoom {
-                    read: usize::MAX,
-                    written: usize::MAX,
-                    audience: cx.sealer.audienced(table),
-                },
+                cx.sealer.audienced(table),
                 &Value::Object(fields).encode(),
+                &mut |_| Ok(()),
             )
-            .map(drop)
             .map_err(stored)
     }
 

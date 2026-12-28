@@ -6,8 +6,8 @@ use std::path::Path;
 use storage::landing::{ReadAnswer, Reply, RowAt};
 use storage::page::Request;
 use storage::{
-    Answered, EmbeddedStore, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite,
-    StorageError, StoreSchema, TableDef, TablePlacement, VectorIndexDef, VectorSpec,
+    Answered, EmbeddedStore, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError,
+    StoreSchema, TableDef, TablePlacement, VectorIndexDef, VectorSpec,
 };
 use value::{Object, QueryKey, Time, Value, Version};
 
@@ -18,11 +18,6 @@ const INDEX: &str = "by_embedding";
 const fn dimensions(seed: u32) -> usize {
     if seed % 4 == 0 { 260 } else { 4 }
 }
-const ROOM: RunRoom = RunRoom {
-    read: usize::MAX,
-    written: usize::MAX,
-    audience: None,
-};
 /// docs/spec/storage/layout.md, Tagged
 const NAN: u32 = 0x7fc0_0000;
 
@@ -235,7 +230,10 @@ fn run(
             parked: false,
         }),
     })?;
-    store.writes().run().write(write, ROOM, row)?;
+    store
+        .writes()
+        .run()
+        .write(write, None, row, &mut |_| Ok(()))?;
     store.writes().run().finish(RunFinish::Returned {
         result: None,
         commit_ts: false,

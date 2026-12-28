@@ -1,4 +1,5 @@
-import { v } from "convex/values";
+import { makeFunctionReference } from "convex/server";
+import { type GenericId, v } from "convex/values";
 
 import { e } from "@estifanos-sh/convex-embedded/values";
 
@@ -84,6 +85,97 @@ export const collated = replicated.query({
     const written = cards.map(({ n }) => (n * 1000.5).toLocaleString(locale));
     return written.sort(new Intl.Collator(locale, { numeric: true }).compare);
   },
+});
+
+const changing = makeFunctionReference<"mutation", { id: GenericId<"cards">; how: string }, string>(
+  "cards:change",
+);
+
+/** Card `id`'s note cleared, its tag changed or the card deleted, its refusal caught and answered. */
+export const change = replicated.mutation({
+  args: { id: v.id("cards"), how: v.string() },
+  handler: async (ctx, { id, how }) => {
+    try {
+      if (how === "clear") await ctx.db.patch(id, { note: undefined });
+      else if (how === "retag") await ctx.db.patch(id, { tag: "changed" });
+      else await ctx.db.delete(id);
+      return "wrote";
+    } catch (error) {
+      return String((error as Error).message);
+    }
+  },
+});
+
+/** `change` in a nested call handed `documentsRead`, then the card's tag changed when `retag`. */
+export const narrowed = replicated.mutation({
+  args: {
+    id: v.id("cards"),
+    how: v.string(),
+    documentsRead: v.optional(v.number()),
+    retag: v.boolean(),
+  },
+  handler: async (ctx, { id, how, documentsRead, retag }): Promise<string> => {
+    const said = await ctx.runMutation(
+      changing,
+      { id, how },
+      documentsRead === undefined ? {} : { transactionLimits: { documentsRead } },
+    );
+    if (retag) await ctx.db.patch(id, { tag: "changed" });
+    return said;
+  },
+});
+
+/**
+ * Fills the transaction until `left` bytes of its writes are left, or not at all, then writes each
+ * of `hows`, answering what each said; a refusal is caught unless `rethrow`. `insert` is the run's
+ * first into `pad`, so it opens that table's mint block, which only the forecast of its push
+ * prices; `bare` is past `left` in the row it writes; `delete` deletes card `id`.
+ */
+export const nearly = replicated.mutation({
+  args: {
+    id: v.id("cards"),
+    hows: v.array(v.string()),
+    left: v.optional(v.number()),
+    rethrow: v.boolean(),
+  },
+  handler: async (ctx, { id, hows, left, rethrow }) => {
+    const remaining = async () => (await ctx.meta.getTransactionMetrics()).bytesWritten.remaining;
+    if (left !== undefined) {
+      let n = 1000;
+      const filled = async (bytes: number) =>
+        await ctx.db.insert("cards", { n: n++, tag: "x".repeat(bytes) });
+      while ((await remaining()) > 1_100_000) await filled(1_000_000);
+      await filled((await remaining()) - 300_000);
+      // The last row lands on `left`: one of its size before it measures a row's overhead.
+      const before = await remaining();
+      await filled(1000);
+      const overhead = before - (await remaining()) - 1000;
+      await filled((await remaining()) - left - overhead);
+    }
+    const said: string[] = [];
+    for (const how of hows) {
+      try {
+        if (how === "insert") await ctx.db.insert("pad", { run: "refused", n: 7 });
+        else if (how === "bare") await ctx.db.insert("cards", { n: 7, tag: "y".repeat(100_000) });
+        else await ctx.db.delete(id);
+        said.push("wrote");
+      } catch (error) {
+        if (rethrow) throw error;
+        said.push(String((error as Error).message));
+      }
+    }
+    return said;
+  },
+});
+
+/** `run`'s `pad` rows. */
+export const pads = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("pad")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect(),
 });
 
 export const experimental_reuseContext = true;

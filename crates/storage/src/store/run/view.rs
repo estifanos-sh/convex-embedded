@@ -1,8 +1,6 @@
 use crate::store::StorageError;
 use crate::store::receivers::scoped;
-use crate::types::{
-    RunFinish, RunFinished, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
-};
+use crate::types::{Admit, RunFinish, RunFinished, RunRow, RunStart, RunStarted, RunWrite};
 
 scoped! {
     Run
@@ -26,13 +24,16 @@ impl Run<'_> {
         self.store.read(|txn| txn.run_read(table, id))
     }
 
+    /// docs/spec/runtime/limits/transactions.yaml, Predicted
     pub fn write(
         &self,
         write: &RunWrite,
-        room: RunRoom<'_>,
+        audience: Option<&str>,
         value: &[u8],
-    ) -> Result<RunWritten, StorageError> {
-        self.store.read(|txn| txn.run_write(write, room, value))
+        admit: &mut Admit<'_>,
+    ) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.run_write(write, audience, value, admit))
     }
 
     pub fn overlay(&self, table: &str) -> Result<crate::types::Overlay, StorageError> {

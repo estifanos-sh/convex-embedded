@@ -28,12 +28,6 @@ const EDITED: usize = 10;
 /// The subject the rows axis names where the other axes name a kind.
 pub(super) const STORE: &str = "store";
 
-const ROOM: storage::RunRoom = storage::RunRoom {
-    read: usize::MAX,
-    written: usize::MAX,
-    audience: None,
-};
-
 const NOTES: &str = "notes";
 
 fn note(at: usize) -> String {
@@ -55,8 +49,9 @@ fn mutate(store: &EmbeddedStore, mutation: &str, n: usize) -> Result<(), Storage
                 id: note(at),
                 root: true,
             },
-            ROOM,
+            None,
             &Value::Object(row).encode(),
+            &mut |_| Ok(()),
         )?;
     }
     finish(store)
@@ -235,8 +230,9 @@ fn inserting(store: &EmbeddedStore, n: usize) -> Result<(), StorageError> {
                 id: note(at),
                 root: true,
             },
-            ROOM,
+            None,
             &Value::Object(row).encode(),
+            &mut |_| Ok(()),
         )?;
     }
     finish(store)
@@ -263,8 +259,9 @@ fn editing(store: &EmbeddedStore, n: usize) -> Result<(), StorageError> {
                 unset: Vec::new(),
                 root: true,
             },
-            ROOM,
+            None,
             &Value::Object(row).encode(),
+            &mut |_| Ok(()),
         )?;
     }
     finish(store)
@@ -278,7 +275,7 @@ fn one(store: &EmbeddedStore, mutation: &str, write: &RunWrite) -> Result<(), St
     store
         .writes()
         .run()
-        .write(write, ROOM, &Value::Object(row).encode())?;
+        .write(write, None, &Value::Object(row).encode(), &mut |_| Ok(()))?;
     finish(store)
 }
 

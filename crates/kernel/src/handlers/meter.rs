@@ -489,13 +489,6 @@ impl Walked {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Metered
-#[derive(Clone, Copy)]
-pub(crate) struct Room {
-    pub(crate) read: usize,
-    pub(crate) written: usize,
-}
-
 /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
@@ -1696,15 +1689,6 @@ impl Meter {
 
     fn remaining(&self, metric: Metric) -> usize {
         usize::try_from(self.tally.left(metric)).unwrap_or(usize::MAX)
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    pub(crate) fn room(&self) -> Room {
-        let left = |metric| self.remaining(metric).min(u32::MAX as usize);
-        Room {
-            read: left(Metric::BytesRead),
-            written: left(Metric::BytesWritten),
-        }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered

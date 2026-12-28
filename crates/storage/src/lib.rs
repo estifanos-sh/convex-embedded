@@ -204,7 +204,7 @@ pub use store::outbox::{
 pub use store::replica::Rotated;
 pub use store::stage::FileStage;
 pub use types::Touched;
-pub use types::{Replica, ReplicaName};
+pub use types::{Admit, Replica, ReplicaName};
 pub mod walk;
 pub use store::{
     Archived, Builds, Built, EmbeddedStore, FieldAt, HeldPlace, Holds, LeftHeld, MaintenanceStep,
@@ -224,11 +224,11 @@ pub use types::{
     Queued, QueuedPush, ReadSpec, Receipt, Record, Refusal, Rejection, Released, Reminted,
     RemoteFile, RemoteIdMap, RemoteMember, RemotePrint, RemoteRevisionMap, RemoteRowTarget,
     RemoteScheduleMap, RemoteSettlementOutcome, RetainedRevision, RowChangeOp, RowKey, RunCall,
-    RunEffects, RunFinish, RunFinished, RunMerged, RunPush, RunPushed, RunRoom, RunRow, RunStart,
-    RunStarted, RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, SealedImage, SearchHit, SearchRanked, SearchRow, SearchSpec,
-    ServedFile, Settled, StoreContract, StoreSchema, TableDef, TablePlacement, Unreleased,
-    Unreturned, UploadClaim, UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, VectorHit,
+    RunEffects, RunFinish, RunFinished, RunMerged, RunPriced, RunPush, RunPushed, RunRow, RunStart,
+    RunStarted, RunWrite, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob,
+    ScheduledState, SealedImage, SearchHit, SearchRanked, SearchRow, SearchSpec, ServedFile,
+    Settled, StoreContract, StoreSchema, TableDef, TablePlacement, Unreleased, Unreturned,
+    UploadClaim, UploadClaims, UploadLeaseWrite, UploadPlace, UploadReceipt, VectorHit,
     VectorIndexDef, VectorSpec, Walk, WriteBatch, WriteOutcome, Writes,
 };
 pub use types::{landing, page};

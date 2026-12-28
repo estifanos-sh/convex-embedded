@@ -1,6 +1,7 @@
 //! docs/spec/runtime/dispatch.yaml, Port, Metered
 
 use std::borrow::Cow;
+use std::mem;
 
 use storage::{RunWrite, StorageError, TableDef, TablePlacement};
 use value::{Reader, Tag, Value, Writer};
@@ -9,7 +10,7 @@ use super::read::{Aim, Target, mismatch};
 use super::{
     Fault, Session, authored, invalid, page_fault, system, system_only, text, unsupported,
 };
-use crate::handlers::meter::Metric;
+use crate::handlers::meter::{Meter, Metric};
 use crate::handlers::registry::Scope;
 use crate::handlers::state::Decision;
 
@@ -197,24 +198,20 @@ impl Session<'_, '_> {
             root: self.root(),
         };
         let value = fields.encode();
-        let written = self.stage(&def, &write, &value, false, false)?;
         let named = self
             .env
             .store
             .embedded()
             .named(&def.name)
             .map_err(authored)?;
-        let seat = self.env.sealer.seat((&def.name, &id), &value);
-        let meter = &mut self.state.meter;
-        meter
-            .inserted(&def.name, &id, written.written, named)
-            .map_err(authored)?;
-        if let Some(seat) = seat {
-            meter.seated(seat);
-        }
-        meter
-            .merged(&def.name, &id, written.written, &written.merged, false)
-            .map_err(authored)?;
+        let mut seat = self.env.sealer.seat((&def.name, &id), &value);
+        self.stage(&def, &write, &value, false, false, &mut |meter, priced| {
+            meter.inserted(&def.name, &id, priced.written, named)?;
+            if let Some(seat) = seat.take() {
+                meter.seated(seat);
+            }
+            meter.merged(&def.name, &id, priced.written, &priced.merged, false)
+        })?;
         Ok(Value::String(id))
     }
 
@@ -270,18 +267,24 @@ impl Session<'_, '_> {
         let (write, deferred) = rewrite.write(def, id, root, &fields);
         // docs/spec/fields/log.yaml, Snapshot
         let credited = self.state.meter.credit(&def.name, id);
-        let written = self.stage(def, &write, &fields.encode(), deferred, credited)?;
-        self.state
-            .meter
-            .rewritten(
-                &def.name,
-                id,
-                written.written,
-                &written.merged,
-                deferred && !written.presence,
-                !def.merge_fields.is_empty(),
-            )
-            .map_err(authored)
+        let value = fields.encode();
+        self.stage(
+            def,
+            &write,
+            &value,
+            deferred,
+            credited,
+            &mut |meter, priced| {
+                meter.rewritten(
+                    &def.name,
+                    id,
+                    priced.written,
+                    &priced.merged,
+                    deferred && !priced.presence,
+                    !def.merge_fields.is_empty(),
+                )
+            },
+        )
     }
 
     fn delete(
@@ -306,12 +309,10 @@ impl Session<'_, '_> {
             id: id.clone(),
             root: self.root(),
         };
-        self.stage(def, &write, &[], false, false)?;
         let audience = self.env.sealer.audience(&def.name);
-        self.state
-            .meter
-            .deleted(&def.name, &id, def.merge_fields.len(), audience)
-            .map_err(authored)
+        self.stage(def, &write, &[], false, false, &mut |meter, _| {
+            meter.deleted(&def.name, &id, def.merge_fields.len(), audience)
+        })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reached
@@ -476,63 +477,52 @@ impl Session<'_, '_> {
         )))
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Port, Metered
-    fn charged(
-        &mut self,
-        def: &TableDef,
-        write: &RunWrite,
-        value: &[u8],
-        deferred: bool,
-    ) -> Result<storage::RunWritten, Fault> {
-        let reads = !matches!(write, RunWrite::Insert { .. });
-        let cost = [(Metric::DocumentsWritten, 1), (Metric::DocumentsRead, 1)];
-        let reserved = 1 + usize::from(reads && !deferred);
-        self.state
-            .meter
-            .reserve(&cost[..reserved])
-            .map_err(authored)?;
-        let room = self.state.meter.room();
-        let written = self
-            .env
-            .store
-            .writes()
-            .run()
-            .write(
-                write,
-                storage::RunRoom {
-                    read: room.read,
-                    written: room.written,
-                    audience: self.env.sealer.audienced(&def.name),
-                },
-                value,
-            )
-            .map_err(|failed| self.unwritten(write, failed))?;
-        // docs/spec/fields/log.yaml, Snapshot
-        if reads && written.read > 0 {
-            self.state
-                .meter
-                .rows(&def.name, 1, written.read)
-                .map_err(authored)?;
-        }
-        Ok(written)
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Port, Metered
+    /// docs/spec/runtime/dispatch.yaml, Port, Metered, Foreseen;
+    /// docs/spec/runtime/limits/transactions.yaml, Predicted
     fn stage(
         &mut self,
         def: &TableDef,
         write: &RunWrite,
         value: &[u8],
         deferred: bool,
-        credited: bool,
-    ) -> Result<storage::RunWritten, Fault> {
-        let written = self.charged(def, write, value, deferred);
+        mut credited: bool,
+        forecast: &mut dyn FnMut(&mut Meter, &storage::RunPriced) -> Result<(), StorageError>,
+    ) -> Result<(), Fault> {
+        let reads = !matches!(write, RunWrite::Insert { .. });
+        let cost = [(Metric::DocumentsWritten, 1), (Metric::DocumentsRead, 1)];
+        let reserved = 1 + usize::from(reads && !deferred);
+        let reserved = self.state.meter.reserve(&cost[..reserved]);
+        let staged = reserved.map_err(authored).and_then(|()| {
+            let store = self.env.store;
+            let meter = &mut self.state.meter;
+            let audience = self.env.sealer.audienced(&def.name);
+            let mut admitting = false;
+            let staged = store
+                .writes()
+                .run()
+                .write(write, audience, value, &mut |priced| {
+                    admitting = true;
+                    // docs/spec/fields/log.yaml, Snapshot
+                    if reads && priced.read > 0 {
+                        meter.rows(&def.name, 1, priced.read)?;
+                    } else if mem::take(&mut credited) {
+                        meter.debit();
+                    }
+                    meter.write(priced.written)?;
+                    forecast(meter, priced)
+                });
+            staged.map_err(|failed| {
+                if admitting {
+                    authored(failed)
+                } else {
+                    self.unwritten(write, failed)
+                }
+            })
+        });
         // docs/spec/fields/log.yaml, Snapshot
-        if credited && !written.as_ref().is_ok_and(|written| written.read > 0) {
+        if credited && staged.is_err() {
             self.state.meter.debit();
         }
-        let written = written?;
-        self.state.meter.write(written.written).map_err(authored)?;
-        Ok(written)
+        staged
     }
 }

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::{JobCompletion, MutationRecord, ScheduledJob};
+use crate::StorageError;
 
 #[derive(Debug, Clone)]
 pub struct RunStart {
@@ -88,16 +89,11 @@ pub enum RunWrite {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct RunRoom<'a> {
-    pub read: usize,
-    pub written: usize,
-    /// docs/spec/fields/lineage.yaml, Counted
-    pub audience: Option<&'a str>,
-}
+/// docs/spec/runtime/limits/transactions.yaml, Predicted
+pub type Admit<'a> = dyn FnMut(&RunPriced) -> Result<(), StorageError> + 'a;
 
 #[derive(Debug, Clone)]
-pub struct RunWritten {
+pub struct RunPriced {
     pub read: usize,
     pub written: usize,
     pub merged: Vec<RunMerged>,

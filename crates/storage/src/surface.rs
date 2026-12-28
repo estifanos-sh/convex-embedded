@@ -133,7 +133,7 @@ pub enum RunOp {
 }
 
 #[derive(Clone, Debug)]
-pub struct RunWritten {
+pub struct RunPriced {
     pub read: usize,
     pub written: usize,
     pub merged: Vec<RunMerged>,
@@ -172,7 +172,13 @@ pub trait Writes {
 
     fn start(&self, start: RunStart) -> R<RunStarted>;
     fn read(&self, doc: DocId) -> R<Option<crate::RunRow>>;
-    fn write(&self, write: &RunWrite, room: crate::RunRoom<'_>, value: &[u8]) -> R<RunWritten>;
+    fn write(
+        &self,
+        write: &RunWrite,
+        audience: Option<&str>,
+        value: &[u8],
+        admit: &mut dyn FnMut(&RunPriced) -> R<()>,
+    ) -> R<()>;
     fn overlay(&self, table: TableId) -> R<crate::Overlay>;
     fn touched(&self, table: TableId) -> R<Vec<crate::Touched>>;
     fn delta(&self, table: TableId) -> R<i64>;
