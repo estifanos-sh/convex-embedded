@@ -10,7 +10,7 @@ use super::draft::Draft;
 use super::message::{Message, header_bytes, undecoded};
 use super::types::Principal;
 use super::verdicts::Rejection;
-use super::{Author, Carried, Moved, Stream, Unit};
+use super::{Author, Carried, FrameId, Moved, Stream, Unit};
 
 impl Stream {
     #[must_use]
@@ -79,8 +79,7 @@ impl Stream {
     pub fn carried(&self, principal: Principal) -> Result<Option<Carried>, StorageError> {
         self.store.rooms().event(|event| {
             event.order((self.order, &self.name), |order| {
-                let (header, signature) =
-                    order.room.principal(&principal.writer, principal.counter)?;
+                let (header, signature) = order.room.principal(principal.record())?;
                 Some((header_bytes(header), *signature))
             })
         })
@@ -190,15 +189,16 @@ impl Draft<'_> {
 
     /// docs/spec/storage/durability.md, Marker
     pub(super) fn keep(&mut self, frame: &Frame) {
-        self.kept.insert((frame.header.author, frame.header.turn));
+        self.kept
+            .insert(FrameId::new(frame.header.author, frame.header.turn));
     }
 
     /// docs/spec/sync/peers.yaml, Forked
     fn prune(&mut self, order: &mut Order<'_, '_>) {
-        for (author, turn, left) in order.room.prune(&mut |_, _| {}) {
-            self.kept.insert((author, turn));
+        for (id, left) in order.room.prune(&mut &order.facts, &mut |_, _| {}) {
+            self.kept.insert(id);
             if left == Pruned::Gone {
-                self.retire(order, (author, turn));
+                self.retire(order, id);
             }
         }
     }
@@ -253,7 +253,7 @@ impl Draft<'_> {
                     order.room.me(),
                 );
             }
-            let keys: Vec<(Author, u32)> = verdicts.iter().map(|(key, _)| *key).collect();
+            let keys: Vec<FrameId> = verdicts.iter().map(|(key, _)| *key).collect();
             for (key, units) in verdicts {
                 self.delta.told.insert(key, Rejection::new(units));
             }

@@ -12,7 +12,7 @@ impl Rooms {
     pub(super) fn ask(&mut self, scopes: &BTreeSet<Scope>) {
         let me = self.signer.as_ref().map(|signer| *signer.me());
         for scope in scopes {
-            let (Scope::Audience { .. }, Some(room)) = (scope, self.held.quiet(scope)) else {
+            let (Scope::Audience(_), Some(room)) = (scope, self.held.quiet(scope)) else {
                 continue;
             };
             let own = me.and_then(|me| room.holder(&me));

@@ -2,10 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use sequence::room::{Author, Header};
+use sequence::room::{Author, FrameId, Header};
 
 use super::frame::{Frame, Held};
-use super::key::FrameId;
 use super::state::Room;
 
 impl Room {

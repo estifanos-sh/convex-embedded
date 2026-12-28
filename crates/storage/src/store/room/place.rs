@@ -2,11 +2,11 @@
 
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
-use sequence::room::{Author, Marks, Rank, Reference};
+use sequence::room::{Author, FrameId, Marks, Rank, Reference};
 
 use super::cell::{Cell, Landed};
 use super::frame::{Held, Snapshots, Stage};
-use super::key::{CellKey, Effect, FrameId, Op, UnitKey, Write};
+use super::key::{CellKey, Effect, Op, UnitKey, Write};
 use super::render::{Change, note};
 use super::state::Room;
 use super::work::{FLOORED, PLACED, UNPLACED, count};
@@ -331,12 +331,43 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Departed
+    /// docs/spec/sync/peers.yaml, Stands
+    pub(super) fn counts(&self, id: FrameId) -> bool {
+        !self.gone(id.author)
+            && !self.cut(id.author, id.turn)
+            && self.frames.get(&id).is_some_and(|held| !held.stage.ahead())
+    }
+
+    /// docs/spec/sync/peers.yaml, Stands
+    pub(super) fn stand(&mut self, id: FrameId, landings: &mut dyn Snapshots) {
+        let Some(record) = self.frames.get(&id).and_then(|held| held.header.record()) else {
+            return;
+        };
+        let stands = self.naming(record).find(|id| self.counts(*id));
+        let outranked = self
+            .naming(record)
+            .find(|id| Some(*id) != stands && self.staged(*id).is_some_and(Stage::placed));
+        if let Some(id) = outranked {
+            self.stage(id, Stage::Shadowed);
+            self.unplace(id);
+            // docs/spec/sync/peers.yaml, Stands
+            self.unsettled.insert(id);
+        }
+        if let Some(id) = stands.filter(|id| self.staged(*id) == Some(Stage::Shadowed)) {
+            self.stage(id, Stage::Placed { settled: 0 });
+            self.place(id, landings);
+        }
+    }
+
+    pub(super) fn staged(&self, id: FrameId) -> Option<Stage> {
+        self.frames.get(&id).map(|held| held.stage)
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed, Stands
     #[must_use]
     pub fn live(&self, author: Author, turn: u32) -> bool {
-        self.frames
-            .get(&FrameId::new(author, turn))
-            .is_some_and(|held| held.stage.bodied())
+        self.staged(FrameId::new(author, turn))
+            .is_some_and(|stage| stage.bodied() && stage != Stage::Shadowed)
             && !self.gone(author)
             && !self.cut(author, turn)
     }

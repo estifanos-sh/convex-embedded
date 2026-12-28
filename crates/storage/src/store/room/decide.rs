@@ -3,10 +3,10 @@
 use std::collections::BTreeSet;
 use std::ops::Bound::{Excluded, Unbounded};
 
-use sequence::room::{Author, Marks, Reference};
+use sequence::room::{Author, FrameId, Marks, Record, Reference};
 
 use super::frame::{Motion, Principal, Stage};
-use super::key::{CellKey, FrameId, RowKey, UnitKey};
+use super::key::{CellKey, RowKey, UnitKey};
 use super::records::Answer;
 use super::state::Room;
 use super::work::{UNPLACED, count};
@@ -42,21 +42,23 @@ impl Room {
             .any(|(_, _, turn, op)| self.motion(me, *turn, *op) == Motion::Depart)
     }
 
-    /// docs/spec/sync/peers.yaml, Own
-    pub fn answered(&mut self, writer: &[u8; 17], counter: u64) {
-        if let Some(id) = self.principals.get(&(*writer, counter)).copied()
+    /// docs/spec/sync/peers.yaml, Own, Stands
+    pub fn answered(&mut self, record: Record) {
+        let owed = self.naming(record).find(|id| {
+            let held = self.frames.get(id);
+            held.is_some_and(|held| held.principal != Principal::Named)
+        });
+        if let Some(id) = owed
             && let Some(held) = self.frames.get_mut(&id)
         {
-            if held.principal != Principal::Unnamed {
-                held.principal = Principal::Named;
-            }
+            held.principal = Principal::Named;
             self.unsettled.insert(id);
         }
     }
 
     /// docs/spec/sync/peers.yaml, Unproved, Unsigned, Unmade
-    pub fn unsign(&mut self, key: (Author, u32), units: Vec<u32>) {
-        if let Some(held) = self.frames.get_mut(&FrameId::new(key.0, key.1)) {
+    pub fn unsign(&mut self, key: FrameId, units: Vec<u32>) {
+        if let Some(held) = self.frames.get_mut(&key) {
             let taken = units.iter().copied().collect();
             held.principal = Principal::Unsigned(units);
             self.withdraw(key, &taken);
@@ -78,11 +80,11 @@ impl Room {
 
     /// docs/spec/sync/peers.yaml, Unsigned
     #[must_use]
-    pub fn unsigned(&self) -> Vec<((Author, u32), Vec<u32>)> {
+    pub fn unsigned(&self) -> Vec<(FrameId, Vec<u32>)> {
         self.frames
             .range(FrameId::first(self.me)..=FrameId::last(self.me))
             .filter_map(|(id, held)| match &held.principal {
-                Principal::Unsigned(units) => Some(((id.author, id.turn), units.clone())),
+                Principal::Unsigned(units) => Some((*id, units.clone())),
                 Principal::Unnamed | Principal::Named | Principal::Owed => None,
             })
             .collect()
@@ -210,8 +212,8 @@ impl Room {
 
     /// docs/spec/sync/peers.yaml, Union
     #[must_use]
-    pub fn adds(&self, key: (Author, u32), units: &[u32], told: Option<&BTreeSet<u32>>) -> bool {
-        let Some(held) = self.frames.get(&FrameId::new(key.0, key.1)) else {
+    pub fn adds(&self, key: FrameId, units: &[u32], told: Option<&BTreeSet<u32>>) -> bool {
+        let Some(held) = self.frames.get(&key) else {
             return false;
         };
         if held.writes.is_empty() {
@@ -229,8 +231,7 @@ impl Room {
     }
 
     /// docs/spec/sync/peers.yaml, Withdrawn
-    pub fn withdraw(&mut self, key: (Author, u32), units: &BTreeSet<u32>) {
-        let id = FrameId::new(key.0, key.1);
+    pub fn withdraw(&mut self, id: FrameId, units: &BTreeSet<u32>) {
         let Some(held) = self.frames.get_mut(&id) else {
             return;
         };
@@ -245,8 +246,11 @@ impl Room {
             .enumerate()
             .filter(|(_, write)| withdrawn.contains(write.unit()))
             .filter_map(|(op, write)| Some((write.unit(), u32::try_from(op).ok()?)))
-            .filter(|(unit, op)| self.index.contains(&((*unit).clone(), key.0, key.1, *op)))
-            .map(|(_, op)| (key.0, key.1, op))
+            .filter(|(unit, op)| {
+                self.index
+                    .contains(&((*unit).clone(), id.author, id.turn, *op))
+            })
+            .map(|(_, op)| (id.author, id.turn, op))
             .collect();
         self.settle(decided);
         self.unsettled.insert(id);

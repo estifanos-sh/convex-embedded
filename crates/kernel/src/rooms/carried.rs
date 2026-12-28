@@ -58,7 +58,7 @@ impl Rooms {
                             if let Some((mutation, rejected)) = settlement {
                                 order.room.claims_mut().settle(mutation, rejected);
                                 if units.is_empty() {
-                                    order.room.answered(&principal.writer, principal.counter);
+                                    order.room.answered(principal.record());
                                     return;
                                 }
                             }

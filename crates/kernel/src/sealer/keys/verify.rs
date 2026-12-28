@@ -267,9 +267,8 @@ impl Keys {
         let read = log.length() >= held.ring.length().max(held.ring.behind);
         let deleted = self.own_deletes(name, &members);
         Some(Seated {
-            scope: crate::rooms::Scope::Audience {
-                audience: name.clone(),
-            },
+            scope: room::Scope::Audience(name.1.clone()),
+            table: Some(name.0.clone()),
             root,
             me,
             members,

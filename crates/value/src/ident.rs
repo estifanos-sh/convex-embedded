@@ -73,13 +73,6 @@ impl RingId {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Room
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum Scope {
-    Account(RingId),
-    Audience(DocId),
-}
-
 /// docs/spec/sync/pages.yaml, Watch
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Version(i64);

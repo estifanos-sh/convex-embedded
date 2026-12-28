@@ -6,7 +6,7 @@ use storage::room::{signed_decode, signed_encode};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Writer};
 
 use super::types::{Deletion, author_decode, author_encode};
-use super::{Author, Named, Proof, Verdict};
+use super::{Author, FrameId, Named, Proof, Verdict};
 use crate::link::fingers::Head;
 use crate::link::wire::{self, Records, Tip};
 
@@ -71,7 +71,7 @@ pub enum Message {
     /// docs/spec/sync/peers.yaml, Room, Keyrings
     Keys { records: Vec<Records> },
     /// docs/spec/sync/peers.yaml, Sent
-    Undecided { records: Vec<(Author, u32)> },
+    Undecided { records: Vec<FrameId> },
     /// docs/spec/sync/peers.yaml, Verdict, Signed
     Rejected {
         author: Author,
@@ -219,9 +219,9 @@ impl Message {
             Self::Undecided { records } => {
                 out.u64(UNDECIDED);
                 out.count(records.len());
-                for (author, turn) in records {
-                    author_encode(out, *author);
-                    out.u32(*turn);
+                for record in records {
+                    author_encode(out, record.author);
+                    out.u32(record.turn);
                 }
             }
             Self::Rejected {
@@ -301,7 +301,8 @@ impl Message {
                 records: input.list(&mut |input| wire::decode_keys(input))?,
             },
             UNDECIDED => Self::Undecided {
-                records: input.list(&mut |input| Ok((author_decode(input)?, input.u32()?)))?,
+                records: input
+                    .list(&mut |input| Ok(FrameId::new(author_decode(input)?, input.u32()?)))?,
             },
             REJECTED => Self::Rejected {
                 author: author_decode(&mut input)?,

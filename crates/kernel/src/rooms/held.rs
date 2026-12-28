@@ -12,6 +12,8 @@ use crate::stamped::Stamps;
 
 pub(super) struct Room {
     pub(super) root: Digest,
+    /// docs/spec/sync/peers.yaml, Observed
+    pub(super) table: Option<String>,
     pub(super) members: Members,
     /// docs/spec/sync/peers.yaml, Observed
     pub(super) users: BTreeMap<Digest, String>,
@@ -33,12 +35,14 @@ pub(super) struct Carrier {
 impl Room {
     pub(super) const fn new(
         root: Digest,
+        table: Option<String>,
         members: Members,
         users: BTreeMap<Digest, String>,
         stream: Stream,
     ) -> Self {
         Self {
             root,
+            table,
             members,
             users,
             stream,
@@ -238,7 +242,7 @@ impl Held {
     pub(super) fn accounts(&self) -> impl Iterator<Item = (&Scope, &Room)> {
         self.rooms
             .iter()
-            .take_while(|(scope, _)| matches!(scope, Scope::Account { .. }))
+            .take_while(|(scope, _)| matches!(scope, Scope::Account(_)))
     }
 
     /// docs/spec/sync/peers.yaml, Room

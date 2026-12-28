@@ -1,8 +1,7 @@
 //! docs/spec/sync/peers.yaml, Room
 
-use sequence::room::Author;
+use sequence::room::{Author, FrameId};
 
-use super::key::FrameId;
 use super::state::Room;
 
 /// docs/spec/sync/peers.yaml, Room

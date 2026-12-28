@@ -3228,12 +3228,12 @@ impl Sealer {
             for name in names {
                 let mut seat = keys.seated(device, &name);
                 if let Some(held) = &mut seat
-                    && let crate::rooms::Scope::Audience { audience } = &mut held.scope
+                    && let remote::link::room::Scope::Audience(row) = &mut held.scope
                 {
-                    if let Some(row) = room(step, &audience.0, &audience.1)? {
-                        audience.1 = row;
-                        held.tables = self.tables(&audience.0);
-                        held.rule = self.ours(audience);
+                    if let Some(hosted) = room(step, &name.0, &name.1)? {
+                        row.clone_from(&hosted);
+                        held.tables = self.tables(&name.0);
+                        held.rule = self.ours(&(name.0.clone(), hosted));
                     } else {
                         // docs/spec/storage/ids.md, Decoded
                         unnamed.insert(name.clone());

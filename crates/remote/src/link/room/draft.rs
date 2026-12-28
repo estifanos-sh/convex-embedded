@@ -9,7 +9,7 @@ use super::changes::Changes;
 use super::members::Members;
 use super::peer::{Ahead, Greeted, Heads, Peer};
 use super::verdicts::Rejection;
-use super::{Author, Message, Out, Records, Route, Stream, Told};
+use super::{Author, FrameId, Message, Out, Records, Route, Stream, Told};
 use crate::link::fingers::Head;
 use crate::link::wire::Replica;
 
@@ -78,7 +78,7 @@ pub struct Delta {
     links: BTreeMap<u32, Touched>,
     pub(super) unhand: Vec<u32>,
     pub(super) routes: Changes<u64, Route>,
-    pub(super) told: Changes<(Author, u32), Rejection>,
+    pub(super) told: Changes<FrameId, Rejection>,
     pub(super) carried: Vec<(Replica, Push)>,
     pub(super) asked: Vec<Told>,
     pub(super) brought: Vec<(u32, Records)>,
@@ -107,7 +107,7 @@ pub struct Draft<'a> {
     /// docs/spec/sync/peers.yaml, Room
     pub(super) withheld: &'a BTreeSet<u32>,
     pub(super) delta: Delta,
-    pub(super) kept: BTreeSet<(Author, u32)>,
+    pub(super) kept: BTreeSet<FrameId>,
     /// docs/spec/storage/ids.md, First
     pub(super) renamed: storage::Paired,
     /// docs/spec/sync/peers.yaml, Answered

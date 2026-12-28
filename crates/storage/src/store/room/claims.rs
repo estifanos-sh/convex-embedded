@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::key::{CellKey, FrameId};
+use sequence::room::FrameId;
+
+use super::key::CellKey;
 
 pub(super) type Foreign = (FrameId, CellKey);
 

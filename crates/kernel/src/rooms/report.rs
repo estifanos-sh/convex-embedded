@@ -7,7 +7,6 @@ use binding::{
 };
 use remote::link::fingers::Route;
 use remote::link::room::{Author, Room as Order};
-use value::Hex;
 
 use super::held::Room;
 use super::links::{Channel, Link, Side};
@@ -17,12 +16,12 @@ use super::{Rooms, Scope};
 #[derive(Default)]
 pub(super) struct Observation {
     seen: u64,
-    left: BTreeSet<Scope>,
+    left: BTreeMap<Scope, PeersScope>,
 }
 
 impl Observation {
-    pub(super) fn leave(&mut self, scope: Scope) {
-        self.left.insert(scope);
+    pub(super) fn leave(&mut self, scope: Scope, named: PeersScope) {
+        self.left.insert(scope, named);
     }
 }
 
@@ -44,7 +43,7 @@ impl Rooms {
         let (seen, rooms) = self.held.moved(self.observation.seen);
         let parts: Vec<(Scope, PeersPart)> = rooms
             .filter_map(|(scope, room)| {
-                let part = part(&self.links, scope, room);
+                let part = part(&self.links, room);
                 (room.reported.as_ref() != Some(&part)).then(|| (scope.clone(), part))
             })
             .collect();
@@ -57,13 +56,13 @@ impl Rooms {
             }
         }
         let left = std::mem::take(&mut self.observation.left)
-            .iter()
-            .filter(|scope| {
+            .into_iter()
+            .filter(|(scope, _)| {
                 self.held
                     .get(scope)
                     .is_none_or(|room| room.reported.is_none())
             })
-            .map(named)
+            .map(|(_, named)| named)
             .collect();
         (moved, left)
     }
@@ -147,27 +146,30 @@ fn lived(at: u32, link: &Link) -> PeersLink {
 }
 
 /// docs/spec/sync/peers.yaml, Observed
-fn part(links: &BTreeMap<u32, Link>, scope: &Scope, room: &Room) -> PeersPart {
+fn part(links: &BTreeMap<u32, Link>, room: &Room) -> PeersPart {
     let name = room.stream.name();
     let routes = room.stream.routes();
-    let (reported, removals) = match scope {
-        Scope::Audience { audience } => (
-            Some(audience_part(links, &audience.1, room, &routes)),
+    let (reported, removals) = match &room.table {
+        Some(table) => (
+            Some(audience_part(links, name, room, &routes)),
             room.stream
                 .removals()
                 .into_iter()
                 .map(|(account, holders)| PeersRemoval {
-                    table: audience.0.clone(),
-                    row: audience.1.clone(),
+                    table: table.clone(),
+                    row: name.to_owned(),
                     account,
                     holders,
                 })
                 .collect(),
         ),
-        Scope::Account { .. } => (None, Vec::new()),
+        None => (None, Vec::new()),
     };
     PeersPart {
-        scope: named(scope),
+        scope: PeersScope {
+            table: room.table.clone(),
+            row: name.to_owned(),
+        },
         routes: routes
             .into_iter()
             .map(|(author, route)| PeersRoute {
@@ -258,23 +260,9 @@ fn audience_part(
     }
 }
 
-/// docs/spec/sync/peers.yaml, Observed
-fn named(scope: &Scope) -> PeersScope {
-    match scope {
-        Scope::Account { root } => PeersScope {
-            table: None,
-            row: Hex::encode(root),
-        },
-        Scope::Audience { audience } => PeersScope {
-            table: Some(audience.0.clone()),
-            row: audience.1.clone(),
-        },
-    }
-}
-
 /// docs/spec/sync/keys.yaml, Leave; docs/spec/sync/peers.yaml, Scope
 fn convicted(scope: &Scope, room: &Room) -> BTreeSet<[u8; 32]> {
-    let account = matches!(scope, Scope::Account { .. });
+    let account = matches!(scope, Scope::Account(_));
     room.stream
         .room(|order| {
             let me = order.me();

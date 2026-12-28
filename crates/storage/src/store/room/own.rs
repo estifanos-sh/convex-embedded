@@ -20,7 +20,7 @@ pub type Audience<'a> = dyn Fn(&str, &str) -> bool + 'a;
 pub type Projector<'a> = dyn FnMut(&Event<'_, '_>, &str, Writes) -> Result<(), StorageError> + 'a;
 
 /// docs/spec/sync/peers.yaml, Ranked
-pub type Record<'a> = (&'a Push, &'a Writes, &'a [Framed]);
+pub type Projection<'a> = (&'a Push, &'a Writes, &'a [Framed]);
 
 /// docs/spec/sync/peers.yaml, Projected
 pub type Ours<'a> = dyn Fn(&str, &str, Option<&Value>) -> Result<bool, StorageError> + 'a;
@@ -106,7 +106,7 @@ impl Insert {
 impl Named {
     /// docs/spec/sync/peers.yaml, Projected, Effects
     pub fn project(
-        (push, written, held): Record<'_>,
+        (push, written, held): Projection<'_>,
         ours: &Ours<'_>,
     ) -> Result<Vec<Self>, StorageError> {
         let mut writes = Vec::new();

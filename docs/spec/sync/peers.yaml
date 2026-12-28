@@ -2622,6 +2622,24 @@ Due:
     it touches.
   from: [Room, Seat, principles.Cost, principles.Explicit, storage/end.Failed]
 
+Stands:
+  rule: >-
+    A record stands once in a scope. A frame's header names its record, `(writer, counter)`, and two
+    authors can frame one, as two accounts listing one device key do. Of the frames an end holds
+    naming one record that no removal or proof took and that wait on no log entry, the least
+    `(room author, room turn)` alone places, whichever arrived first; the others are held,
+    relayed and place nothing, and the least of them places in the event that takes the standing
+    frame out (`lean/Embedded/RoomOrder.lean`, `once_agree`, `stands_once`, `stander_removed`,
+    `stander_cut`). A standing frame decided by its cells' landing stays held as its signed header
+    while another of its record is held placing nothing, so that one adds nothing over the landed
+    value (`stander_decided`); one that arrives after the end let the standing frame go, or beside a
+    landing that decided it and not the lesser, adds until its own author's marks pass it
+    (`greater_decided_adds`).
+  from: [Frame, Checked, principles.NoLoss, principles.Deterministic]
+  lean:
+    - Embedded.RoomOrder.once_agree
+    - Embedded.RoomOrder.stands_once
+
 Frame:
   rule: >-
     Where a held room frame stands: its signed header alone, its body awaited, or anchored past the
@@ -2629,7 +2647,8 @@ Frame:
     how many of its writes are decided, each by a landing's marks or, of its own frame whose push
     the deployment answered, by the release of the row it wrote (sync/pages.yaml, Applied), the one
     event a row the answer withholds ever has (mutations/settlement.yaml, Written), whichever comes
-    first, never by the answer alone, all of them settling it; cut, its body held
+    first, never by the answer alone, all of them settling it; shadowed, its body held and placing
+    nothing while a lesser frame of its record stands (Stands); cut, its body held
     past its author's cut, its writes let go; or kept, decided and let go to its header, a body
     never taken again. A landing past its anchor places a body that waited and returns any other
     frame to its header.
@@ -2640,13 +2659,34 @@ Frame:
       HeaderAhead: {}
       BodyAhead: {}
       Placed: { holds: { settled: u32 } }
+      Shadowed: {}
       Cut: {}
       Kept: {}
-    inputs: { Ahead: {}, Body: {}, Landed: {}, Settled: {}, Released: {}, Cut: {}, Decided: {} }
+    inputs:
+      {
+        Ahead: {},
+        Body: {},
+        Landed: {},
+        Settled: {},
+        Released: {},
+        Outranked: {},
+        Stood: {},
+        Cut: {},
+        Decided: {},
+      }
     transitions:
       Header: { Ahead: HeaderAhead, Body: [Placed, Cut], Landed: Header, Cut: Cut, Decided: Kept }
       HeaderAhead: { Body: [BodyAhead, Cut], Landed: Header, Cut: Cut }
       BodyAhead: { Landed: Placed, Cut: Cut }
-      Placed: { Settled: Placed, Released: Placed, Landed: Header, Cut: Cut, Decided: Kept }
+      Placed:
+        {
+          Settled: Placed,
+          Released: Placed,
+          Outranked: Shadowed,
+          Landed: Header,
+          Cut: Cut,
+          Decided: Kept,
+        }
+      Shadowed: { Stood: Placed, Landed: Header, Cut: Cut, Decided: Kept }
       Cut: { Landed: Header, Decided: Kept }
       Kept: { Landed: Header }

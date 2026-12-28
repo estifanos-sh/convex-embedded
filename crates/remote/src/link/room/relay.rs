@@ -7,7 +7,7 @@ use super::draft::Draft;
 use super::message::{Message, body, header_bytes};
 use super::peer::Greeted;
 use super::types::{Claim, Principal};
-use super::{Author, Header, Motion, Named, Out, digest};
+use super::{Author, FrameId, Header, Motion, Named, Out, digest};
 use crate::link::fingers::Head;
 
 impl Draft<'_> {
@@ -88,7 +88,7 @@ impl Draft<'_> {
                 self.send(
                     link,
                     Message::Undecided {
-                        records: vec![(author, turn)],
+                        records: vec![FrameId::new(author, turn)],
                     },
                 );
             }
@@ -102,7 +102,9 @@ impl Draft<'_> {
         self.held_by(link, header.author, header.turn);
         self.verdicted(order, header.author, header.turn);
         if taken == Taken::Placed
-            && self.told(&(header.author, header.turn)).is_none()
+            && self
+                .told(&FrameId::new(header.author, header.turn))
+                .is_none()
             && order.room.live(header.author, header.turn)
         {
             self.ask(order, Some(link), header.author, header.turn);
@@ -111,7 +113,7 @@ impl Draft<'_> {
             Taken::Placed | Taken::Waits => self.keep(frame),
             Taken::Held | Taken::Headed | Taken::Split => return taken,
             Taken::Convicted => {
-                self.kept.insert((header.author, header.turn));
+                self.kept.insert(FrameId::new(header.author, header.turn));
                 return taken;
             }
         }
@@ -151,7 +153,7 @@ impl Draft<'_> {
         let taken = order.room.take_header(header, signature, lying);
         self.verdicted(order, header.author, header.turn);
         if matches!(taken, Taken::Headed | Taken::Convicted) {
-            self.kept.insert((header.author, header.turn));
+            self.kept.insert(FrameId::new(header.author, header.turn));
         }
         if taken != Taken::Headed || !order.room.relays(header) {
             return;

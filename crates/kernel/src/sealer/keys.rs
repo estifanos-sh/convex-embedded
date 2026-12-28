@@ -1365,7 +1365,9 @@ fn settled(owed: &Owed) -> Settled {
 
 /// docs/spec/sync/peers.yaml, Room, Scope
 pub(crate) struct Seated {
-    pub(crate) scope: crate::rooms::Scope,
+    pub(crate) scope: room::Scope,
+    /// docs/spec/sync/peers.yaml, Observed
+    pub(crate) table: Option<String>,
     pub(crate) root: Digest,
     pub(crate) me: room::Author,
     pub(crate) members: room::Members,

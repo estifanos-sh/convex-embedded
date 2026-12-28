@@ -257,12 +257,10 @@ impl Rooms {
             claiming.extend(
                 linked
                     .map(|(scope, _)| scope.clone())
-                    .filter(|scope| matches!(scope, Scope::Audience { .. })),
+                    .filter(|scope| matches!(scope, Scope::Audience(_))),
             );
-            let mut rooms: BTreeSet<String> = claiming
-                .iter()
-                .map(|scope| remote::link::room::named(&scope.ordered()))
-                .collect();
+            let mut rooms: BTreeSet<String> =
+                claiming.iter().map(remote::link::room::named).collect();
             rooms.extend(rowing);
             if rooms.is_empty() {
                 continue;
@@ -338,9 +336,7 @@ impl Rooms {
             .collect();
         for (owner, id) in std::iter::once((table, row)).chain(named) {
             let hosted = crate::sealer::hosted_in(resolve, owner, id)?;
-            scopes.extend(hosted.map(|hosted| Scope::Audience {
-                audience: (owner.to_owned(), hosted),
-            }));
+            scopes.extend(hosted.map(Scope::Audience));
         }
         let mut claiming = BTreeSet::new();
         for scope in scopes {
@@ -362,7 +358,7 @@ impl Rooms {
         let rooms: Vec<String> = self
             .held
             .iter()
-            .map(|(scope, _)| remote::link::room::named(&scope.ordered()))
+            .map(|(scope, _)| remote::link::room::named(scope))
             .collect();
         self.event(store, None, |event, streams, _| {
             // docs/spec/sync/peers.yaml, Replaced, Departed
@@ -371,7 +367,7 @@ impl Rooms {
             for (scope, stream) in streams.iter_mut() {
                 let own = unswitched
                     .rooms
-                    .remove(&remote::link::room::named(&scope.ordered()))
+                    .remove(&remote::link::room::named(scope))
                     .unwrap_or_default();
                 let rows: BTreeSet<(String, String)> = own.into_iter().collect();
                 if !rows.is_empty() {

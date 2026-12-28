@@ -2,13 +2,12 @@
 
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
-use sequence::room::{self, Author, Era, Header};
+use sequence::room::{self, Author, Era, FrameId, Header};
 
 use crate::keyspace::key::Fields;
 
 use super::fork::Proof;
 use super::frame::{Frame, Held, Snapshots, Stage};
-use super::key::FrameId;
 use super::log::Log;
 use super::state::Room;
 use super::work::{LOOKED, SCANNED, TAKEN, count};
@@ -139,12 +138,8 @@ impl Room {
             return Taken::Convicted;
         }
         if entry.is_none() {
-            let ahead = match self.frames.get(&id).map(|held| held.stage) {
-                Some(Stage::Placed { .. }) => Stage::BodyAhead,
-                Some(Stage::Header) => Stage::HeaderAhead,
-                Some(Stage::HeaderAhead | Stage::BodyAhead | Stage::Cut | Stage::Kept) | None => {
-                    return if bodied { Taken::Waits } else { Taken::Headed };
-                }
+            let Some(ahead) = self.staged(id).and_then(Stage::awaiting) else {
+                return if bodied { Taken::Waits } else { Taken::Headed };
             };
             self.stage(id, ahead);
             return if bodied { Taken::Waits } else { Taken::Headed };
@@ -220,11 +215,8 @@ impl Room {
         if let Some((before, _)) = self.frames.range(FrameId::first(id.author)..id).next_back() {
             self.unsettled.insert(*before);
         }
-        if self.principal_of(header.author) {
-            self.principals
-                .entry((header.writer, header.counter))
-                .or_insert(id);
-        }
+        self.records
+            .extend(header.record().map(|record| (record, id)));
         // docs/spec/sync/peers.yaml, Forked
         let cut = self.cut(header.author, header.turn);
         let stage = match (bodied, cut) {
@@ -304,6 +296,8 @@ impl Room {
         count(SCANNED, ready.len());
         for (_, _, author, turn) in ready {
             let id = FrameId::new(author, turn);
+            // docs/spec/sync/peers.yaml, Stands
+            self.unsettled.insert(id);
             let Some(held) = self.frames.get(&id) else {
                 continue;
             };
@@ -316,6 +310,7 @@ impl Room {
                     Stage::Header
                     | Stage::HeaderAhead
                     | Stage::Placed { .. }
+                    | Stage::Shadowed
                     | Stage::Cut
                     | Stage::Kept => Stage::Header,
                 },

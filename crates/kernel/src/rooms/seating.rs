@@ -131,7 +131,13 @@ impl Rooms {
         );
         self.held.insert(
             seat.scope.clone(),
-            Room::new(seat.root, seat.members.clone(), seat.users.clone(), stream),
+            Room::new(
+                seat.root,
+                seat.table.clone(),
+                seat.members.clone(),
+                seat.users.clone(),
+                stream,
+            ),
         );
         Ok(())
     }
@@ -145,7 +151,7 @@ impl Rooms {
         covers: Option<&dyn storage::room::Covers>,
     ) -> Result<(Stream, Moved), StorageError> {
         let mut stream = Stream::new(
-            (Arc::clone(store), seat.scope.ordered()),
+            (Arc::clone(store), seat.scope.clone()),
             seat.root,
             *key,
             seat.me,
@@ -176,8 +182,8 @@ impl Rooms {
         let Some(room) = self.held.remove(scope) else {
             return Ok(());
         };
-        if room.reported.is_some() {
-            self.observation.leave(scope.clone());
+        if let Some(part) = room.reported {
+            self.observation.leave(scope.clone(), part.scope);
         }
         if room.asked.is_some() {
             self.unhanded.insert(room.root);
@@ -225,8 +231,8 @@ impl Rooms {
         self.cut();
         for (scope, room) in self.held.drain() {
             self.convicts.forget(&scope);
-            if room.reported.is_some() {
-                self.observation.leave(scope);
+            if let Some(part) = room.reported {
+                self.observation.leave(scope, part.scope);
             }
             if room.asked.is_some() {
                 self.unhanded.insert(room.root);

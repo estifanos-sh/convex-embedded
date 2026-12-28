@@ -462,11 +462,9 @@ fn spoken() -> Vec<crate::room::Named> {
 
 fn landed() -> Vec<u8> {
     let mut marks = sequence::room::Marks::default();
-    marks.take(&sequence::room::Scope::Account { root: [1; 32] }, AUTHOR, 3);
+    marks.take(&sequence::room::Scope::Account([1; 32]), AUTHOR, 3);
     marks.take(
-        &sequence::room::Scope::Audience {
-            audience: "spaces:1".to_owned(),
-        },
+        &sequence::room::Scope::Audience("spaces:1".to_owned()),
         AUTHOR,
         4,
     );

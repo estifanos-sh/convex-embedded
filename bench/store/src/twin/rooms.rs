@@ -1,6 +1,7 @@
 //! `bench-store twin rooms`: a room row's count beside an unset of its name, on two members' held
 //! fields and a deployment folding what they push, in each commit order and read at every step
-//! (docs/spec/fields/conflicts.yaml, Framed).
+//! (docs/spec/fields/conflicts.yaml, Framed); and one record framed by two authors, in a room's
+//! order, in each arrival order (docs/spec/sync/peers.yaml, Stands).
 
 use std::collections::BTreeMap;
 
@@ -12,8 +13,10 @@ use sequence::chunk::map::Maps;
 use sequence::chunk::op::Op;
 use sequence::chunk::rank::Rank;
 use sequence::chunk::router::Router;
+use sequence::room::{Author, Era, Header, Marks, Reference, Scope};
 use sequence::{Kind, Writer};
 use storage::held::{Dot, Field, Head, Mutation, Pair, ROOMED, Roomed};
+use storage::room::{CellKey, Departed, Effect, Frame, Room, RowKey, Snapshots, UnitKey, Write};
 use value::{Object, Value};
 
 use super::Out;
@@ -743,6 +746,197 @@ fn replaced_beside() -> Out<()> {
     Ok(())
 }
 
+/// The authors whose frames name one record, the lesser first, and the reading member.
+const LESSER: Author = Author {
+    account: 1,
+    device: 1,
+};
+const GREATER: Author = Author {
+    account: 2,
+    device: 1,
+};
+const READER: Author = Author {
+    account: 3,
+    device: 1,
+};
+
+const RECORD: (u8, u64) = (3, 7);
+
+fn cell(field: u32) -> CellKey {
+    CellKey {
+        unit: UnitKey {
+            table: 1,
+            row: RowKey::new(b"row"),
+            field: None,
+        },
+        field,
+    }
+}
+
+/// A frame of `record` adding `amount` to one cell and resetting another, its digest `mark`.
+fn framed(author: Author, turn: u32, (writer, counter): (u8, u64), amount: i64, mark: u8) -> Frame {
+    Frame {
+        header: Header {
+            author,
+            turn,
+            anchor: 0,
+            log: [0; 32],
+            era: Era::default(),
+            body: [0; 32],
+            writer: [writer; 17],
+            commit: [0; 32],
+            counter,
+            chain: [0; 32],
+            whole: true,
+            deletes: Vec::new(),
+            references: Vec::new(),
+            digest: [mark; 32],
+        },
+        signature: [0; 64],
+        writes: vec![
+            Write {
+                cell: cell(1),
+                effect: Effect::Sum(amount),
+            },
+            Write {
+                cell: cell(2),
+                effect: Effect::Reset,
+            },
+        ],
+        motions: Vec::new(),
+        values: vec![None, None],
+    }
+}
+
+struct Landed(Marks);
+
+impl Snapshots for Landed {
+    fn rowed(&mut self, _: &CellKey) -> bool {
+        false
+    }
+
+    fn marks(&mut self, _: &UnitKey) -> Option<Marks> {
+        Some(self.0.clone())
+    }
+
+    fn source(&mut self, _: &CellKey) -> Option<(Reference, u32)> {
+        None
+    }
+}
+
+enum Arrival<'a> {
+    Frame(&'a Frame),
+    Removed(Author),
+}
+
+fn scope() -> Scope {
+    Scope::Audience("row".to_owned())
+}
+
+/// A frame taken, then what a room's event does after it.
+fn arrive(room: &mut Room, landing: &mut Landed, frame: &Frame) {
+    room.take(frame, landing, false);
+    room.prune(landing, &mut |_, _| {});
+}
+
+/// Every order of `arrivals`, each followed by what a room's event does after it, ends showing
+/// `sum` at the added cell and `standing` at the reset one; `seen` holds the sum after each step
+/// of an order that placed a frame of the record.
+fn every_order(
+    arrivals: &[Arrival<'_>],
+    marks: &Marks,
+    (sum, standing): (i64, Option<Author>),
+    seen: &[i64],
+) -> Out<()> {
+    let count = arrivals.len();
+    for order in 0..(1..=count).product() {
+        let mut left: Vec<usize> = (0..count).collect();
+        let mut rest = order;
+        let mut room = Room::new(READER, scope());
+        let mut landing = Landed(marks.clone());
+        let mut steps = Vec::new();
+        let mut shown = Vec::new();
+        while !left.is_empty() {
+            let at = left.remove(rest % left.len());
+            rest /= left.len() + 1;
+            steps.push(at);
+            match &arrivals[at] {
+                Arrival::Frame(frame) => arrive(&mut room, &mut landing, frame),
+                Arrival::Removed(author) => {
+                    room.remove(Departed::Device(*author));
+                    room.prune(&mut landing, &mut |_, _| {});
+                }
+            }
+            shown.push(room.render(&cell(1)).sum);
+        }
+        let rendered = (room.render(&cell(1)).sum, room.render(&cell(2)).standing);
+        let want = (sum, standing.map(|author| (author, 0, 1)));
+        if rendered != want || shown.iter().any(|shown| !seen.contains(shown)) {
+            return Err(format!(
+                "order {steps:?}: (sum, standing) {rendered:?}, after each step {shown:?}, want {want:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn record_twice() -> Out<()> {
+    every_order(
+        &[
+            Arrival::Frame(&framed(LESSER, 0, RECORD, 5, 1)),
+            Arrival::Frame(&framed(GREATER, 0, RECORD, 5, 2)),
+        ],
+        &Marks::default(),
+        (5, Some(LESSER)),
+        &[5],
+    )
+}
+
+fn record_removed() -> Out<()> {
+    every_order(
+        &[
+            Arrival::Frame(&framed(LESSER, 0, RECORD, 5, 1)),
+            Arrival::Frame(&framed(GREATER, 0, RECORD, 5, 2)),
+            Arrival::Removed(LESSER),
+        ],
+        &Marks::default(),
+        (5, Some(GREATER)),
+        &[0, 5],
+    )
+}
+
+fn record_cut() -> Out<()> {
+    every_order(
+        &[
+            Arrival::Frame(&framed(LESSER, 0, RECORD, 5, 1)),
+            Arrival::Frame(&framed(GREATER, 0, RECORD, 5, 2)),
+            Arrival::Frame(&framed(LESSER, 0, (3, 8), 0, 4)),
+        ],
+        &Marks::default(),
+        (5, Some(GREATER)),
+        &[0, 5],
+    )
+}
+
+/// The landing that took the lesser frame's record keeps the greater one out, the lesser frame
+/// held for it once it is no longer its author's last.
+fn record_landed() -> Out<()> {
+    let first = framed(LESSER, 0, RECORD, 5, 1);
+    let mut next = framed(LESSER, 1, (3, 8), 1, 4);
+    next.header.chain = first.header.chained();
+    let mut marks = Marks::default();
+    marks.take(&scope(), LESSER, 0);
+    let mut room = Room::new(READER, scope());
+    let mut landing = Landed(marks);
+    arrive(&mut room, &mut landing, &first);
+    arrive(&mut room, &mut landing, &framed(GREATER, 0, RECORD, 5, 2));
+    arrive(&mut room, &mut landing, &next);
+    let sum = room.render(&cell(1)).sum;
+    (sum == 1)
+        .then_some(())
+        .ok_or_else(|| format!("sum {sum} over the landed record, want 1"))
+}
+
 pub(super) fn run() -> bool {
     let cases = [
         (
@@ -764,6 +958,10 @@ pub(super) fn run() -> bool {
         ("above own rank", above_own_rank()),
         ("landed floor", landed_floor()),
         ("replaced, authored beside", replaced_beside()),
+        ("record framed twice", record_twice()),
+        ("record framed twice, standing removed", record_removed()),
+        ("record framed twice, standing cut", record_cut()),
+        ("record framed twice, standing landed", record_landed()),
     ];
     let mut green = true;
     for (case, ran) in cases {

@@ -48,6 +48,8 @@ convictions are keyed `(scope, author)` (`Frame.who`), and a rank leads with its
   `grounded_reorders`).
 * **Whole records** (`record_whole`, `record_floor`).
 * **No wait** (`arrival_places`, `placed_stays`).
+* **A record stands once** (`once_agree`, `stands_once`, `once_unrecorded`, `today_runs_twice`,
+  `record_once`, `stander_removed`, `stander_cut`, `stander_decided`, `greater_decided_adds`).
 * **The probes** of the core-verdict and review 3 probe files, re-run; those of
   reviews 4 to 6 are restated in the rooms 7 probe, and review 4's P2 and P4 are here
   (`p2_unconvicted`, `p4_history_free`, `p4_per_cell`).
@@ -655,6 +657,151 @@ theorem agree_hold (k : Known V) (A C : List (Frame V)) (h : ∀ f, f ∈ A ↔ 
   intro f
   rw [mA, mC]
   simp [h f]
+
+/-! ## A record stands once (docs/spec/sync/peers.yaml, Stands)
+
+A frame's header names its record, `(writer, counter)`, and two authors can frame one: two accounts
+may list one device key, under which both write as one writer. `rec` is that name, `none` where a
+frame names no record. `placed` alone folds both. The rule: of the held frames of one scope naming
+one record that no removal or proof took, the least `(author, turn)` stands, decided or not, and the
+others place nothing while it is held. -/
+
+def before (g f : Frame V) : Bool :=
+  decide (g.author < f.author ∨ (g.author = f.author ∧ g.turn < f.turn))
+
+def shadowed (rec : Frame V → Option Nat) (k : Known V) (S : List (Frame V)) (f : Frame V) : Bool :=
+  (rec f).isSome && S.any fun g =>
+    rec g == rec f && g.scope == f.scope && before g f && !k.removed g.who && !cut S g.who g.turn
+
+def placedOnce (rec : Frame V → Option Nat) (k : Known V) (S : List (Frame V)) (c : Nat) :
+    List (Frame V) :=
+  (placed k S c).filter fun f => !shadowed rec k S f
+
+def groundOnce (rec : Frame V → Option Nat) (k : Known V) (S : List (Frame V)) (c : Nat) : Cell V :=
+  if (placedOnce rec k S c).any (fun f => f.whole && (f.at c).any W.isReset) then
+    { k.cell c with floor := none }
+  else k.cell c
+
+/-- The offline view of a cell with each record folded once. -/
+def viewOnce (rec : Frame V → Option Nat) (k : Known V) (S : List (Frame V)) (c : Nat) : Cell V :=
+  (wsort (writesAt k c (placedOnce rec k S c))).foldl step (groundOnce rec k S c)
+
+theorem shadowed_same {S T : List (Frame V)} (h : Same S T) (rec : Frame V → Option Nat)
+    (k : Known V) (f : Frame V) : shadowed rec k S f = shadowed rec k T f := by
+  unfold shadowed
+  simp only [cut_same h, any_same h]
+
+theorem flatMap_filter_sublist {α β : Type} (p : α → Bool) (g : α → List β) :
+    ∀ l : List α, ((l.filter p).flatMap g).Sublist (l.flatMap g)
+  | [] => by simp
+  | a :: l => by
+    simp only [List.filter_cons]
+    split
+    · simp only [List.flatMap_cons]
+      exact (List.Sublist.refl _).append (flatMap_filter_sublist p g l)
+    · rw [List.flatMap_cons]
+      exact (flatMap_filter_sublist p g l).trans (List.sublist_append_right _ _)
+
+/-- **Once, order free.** Two ends holding the same frames render one value, in any arrival order,
+whichever of two frames of one record came first. -/
+theorem once_agree (rec : Frame V → Option Nat) (k : Known V) (S T : List (Frame V))
+    (hs : S.Nodup) (ht : T.Nodup) (h : Same S T) (c : Nat) :
+    viewOnce rec k S c = viewOnce rec k T c := by
+  have hfun : (fun f : Frame V => !shadowed rec k S f) = fun f => !shadowed rec k T f := by
+    funext f; rw [shadowed_same h]
+  have hp : (placedOnce rec k S c).Perm (placedOnce rec k T c) := by
+    unfold placedOnce; rw [hfun]; exact (placed_perm hs ht h k c).filter _
+  have hg : groundOnce rec k S c = groundOnce rec k T c := by
+    unfold groundOnce; rw [hp.any_eq]
+  have hd : Distinct (writesAt k c (placedOnce rec k S c)) :=
+    (placed_distinct hs c).sublist (flatMap_filter_sublist _ _ _)
+  unfold viewOnce writesAt at *
+  rw [hg, wsort_perm (hp.flatMap_right (Frame.live k c)) hd]
+
+/-- **A record stands once.** Of the frames a cell places, no two of one scope name one record. -/
+theorem stands_once (rec : Frame V → Option Nat) (k : Known V) (S : List (Frame V)) (c : Nat)
+    (x y : Frame V) (hx : x ∈ placedOnce rec k S c) (hy : y ∈ placedOnce rec k S c)
+    (hs : x.scope = y.scope) (hr : rec x = rec y) (hn : (rec x).isSome = true) : x = y := by
+  apply Classical.byContradiction
+  intro hne
+  have hx' := List.mem_filter.1 hx
+  have hy' := List.mem_filter.1 hy
+  have shadows : ∀ g f : Frame V, g ∈ placed k S c → g.scope = f.scope → rec g = rec f →
+      (rec f).isSome = true → before g f = true → shadowed rec k S f = true := by
+    intro g f hg hsc hrec hsome hb
+    have ok := placed_ok hg
+    have hrm : k.removed g.who = false := by
+      have := ok.2.1
+      simp only [Known.decides, Bool.or_eq_false_iff] at this
+      exact this.2
+    simp only [shadowed, hsome, Bool.true_and, List.any_eq_true]
+    exact ⟨g, ok.1, by simp [hrec, hsc, hb, hrm, ok.2.2]⟩
+  have hturn := placed_turns hx'.1 (placed_ok hy'.1).1 hne
+  have order : before x y = true ∨ before y x = true := by
+    simp only [before, decide_eq_true_eq]
+    by_cases ha : x.author = y.author
+    · have : x.turn ≠ y.turn := fun ht => hturn ⟨by simp [Frame.who, hs, ha], ht⟩
+      omega
+    · omega
+  rcases order with h | h
+  · have := shadows x y hx'.1 hs hr (hr ▸ hn) h
+    simp [this] at hy'
+  · have := shadows y x hy'.1 hs.symm hr.symm hn h
+    simp [this] at hx'
+
+/-- **No record, no change.** Frames naming no record fold as before, so every law above holds. -/
+theorem once_unrecorded (rec : Frame V → Option Nat) (k : Known V) (S : List (Frame V)) (c : Nat)
+    (h : ∀ f ∈ S, rec f = none) : viewOnce rec k S c = view k S c := by
+  have : placedOnce rec k S c = placed k S c := by
+    unfold placedOnce
+    rw [List.filter_eq_self]
+    intro f hf
+    simp [shadowed, h f (placed_ok hf).1]
+  unfold viewOnce view groundOnce ground
+  rw [this]
+
+/-- One record, `+5`, framed by authors 4 and 7, and a later record of author 4. -/
+def on4 : Frame Nat := ⟨r0, 4, 0, 601, 0, [], [(0, .sum 5)], true⟩
+def on7 : Frame Nat := ⟨r0, 7, 0, 602, 0, [], [(0, .sum 5)], true⟩
+def on4' : Frame Nat := ⟨r0, 4, 0, 603, 0, [], [(0, .sum 1)], true⟩
+def onRec (f : Frame Nat) : Option Nat := if f.id == 601 || f.id == 602 then some 1 else none
+def onZero : Known Nat := Known.one ⟨fun _ => ⟨.count 0, none⟩, fun _ => 0⟩
+
+/-- **The rule without records runs it twice.** -/
+theorem today_runs_twice : (view onZero [on4, on7] 0).content = .count 10 := by decide
+
+theorem record_once :
+    (viewOnce onRec onZero [on4, on7] 0).content = .count 5 ∧
+      viewOnce onRec onZero [on4, on7] 0 = viewOnce onRec onZero [on7, on4] 0 ∧
+      placedOnce onRec onZero [on7, on4] 0 = [on4] := by
+  decide
+
+/-- The standing frame's author removed: the other stands. -/
+theorem stander_removed :
+    let k : Known Nat := { onZero with removed := fun a => a == on4.who }
+    (viewOnce onRec k [on4, on7] 0).content = .count 5 ∧
+      placedOnce onRec k [on7, on4] 0 = [on7] := by
+  decide
+
+/-- The standing frame's chain cut by a fork at its turn: the other stands. -/
+theorem stander_cut :
+    (viewOnce onRec onZero [on4, on7, on4'] 0).content = .count 5 ∧
+      placedOnce onRec onZero [on4', on7, on4] 0 = [on7] := by
+  decide
+
+/-- The deployment took the standing frame's push: the cell lands its value, and the other stays
+out. -/
+theorem stander_decided :
+    let k : Known Nat := Known.one ⟨fun _ => ⟨.count 5, none⟩, fun a => if a == on4.who then 1 else 0⟩
+    (viewOnce onRec k [on4, on7] 0).content = .count 5 := by
+  decide
+
+/-- The residual: had it taken the greater frame's push, the lesser adds over the landed value
+until its own author's mark passes it, as it did before. -/
+theorem greater_decided_adds :
+    let k : Known Nat := Known.one ⟨fun _ => ⟨.count 5, none⟩, fun a => if a == on7.who then 1 else 0⟩
+    (viewOnce onRec k [on4, on7] 0).content = .count 10 := by
+  decide
 
 /-! ## The residual: different answers -/
 

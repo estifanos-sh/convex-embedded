@@ -3,13 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sequence::room::{Author, Era, Header, Marks, Reference, Scope};
+use sequence::room::{Author, Era, FrameId, Header, Marks, Record, Reference, Scope};
 
 use super::cell::Cell;
 use super::claims::Claims;
 use super::fork::Conviction;
 use super::frame::{Cited, Composed, Frame, Held, Hold, Sign, Snapshots};
-use super::key::{CellKey, FrameId, Op, RowKey, UnitKey};
+use super::key::{CellKey, Op, RowKey, UnitKey};
 use super::log::Log;
 use super::members::Departed;
 use super::render::Change;
@@ -35,8 +35,8 @@ pub struct Room {
     pub(super) log: Log,
     pub(super) frames: BTreeMap<FrameId, Held>,
     pub(super) cited: BTreeMap<[u8; 32], Cited>,
-    /// docs/spec/sync/peers.yaml, Carried
-    pub(super) principals: BTreeMap<([u8; 17], u64), FrameId>,
+    /// docs/spec/sync/peers.yaml, Stands, Carried
+    pub(super) records: BTreeSet<(Record, FrameId)>,
     pub(super) ahead: BTreeSet<(u32, u32, Author, u32)>,
     pub(super) refused: Vec<FrameId>,
     pub(super) unsettled: BTreeSet<FrameId>,
@@ -72,7 +72,7 @@ impl Room {
             log: Log::Fresh { successions: 0 },
             frames: BTreeMap::new(),
             cited: BTreeMap::new(),
-            principals: BTreeMap::new(),
+            records: BTreeSet::new(),
             ahead: BTreeSet::new(),
             refused: Vec::new(),
             unsettled: BTreeSet::new(),
@@ -119,16 +119,6 @@ impl Room {
             digest: [0; 32],
             fenced: 0,
         };
-        self.principals.clear();
-        for (id, held) in &self.frames {
-            if matches!(self.scope, Scope::Account { .. })
-                || held.header.author.account == author.account
-            {
-                self.principals
-                    .entry((held.header.writer, held.header.counter))
-                    .or_insert(*id);
-            }
-        }
     }
 
     /// docs/spec/sync/peers.yaml, Forked
@@ -296,17 +286,25 @@ impl Room {
         Some((id, self.frames.get(&id)?))
     }
 
-    /// docs/spec/sync/peers.yaml, Carried, Scope
+    /// docs/spec/sync/peers.yaml, Stands
+    pub(super) fn naming(&self, record: Record) -> impl Iterator<Item = FrameId> + '_ {
+        self.records
+            .range((record, FrameId::default())..)
+            .take_while(move |(named, _)| *named == record)
+            .map(|(_, id)| *id)
+    }
+
+    /// docs/spec/sync/peers.yaml, Carried, Scope, Stands
     #[must_use]
-    pub fn principal(&self, writer: &[u8; 17], counter: u64) -> Option<(&Header, &[u8; 64])> {
-        self.principals
-            .get(&(*writer, counter))
+    pub fn principal(&self, record: Record) -> Option<(&Header, &[u8; 64])> {
+        self.naming(record)
+            .filter(|id| self.principal_of(id.author))
+            .min_by_key(|id| (id.author != self.me, !self.counts(*id)))
             .and_then(|id| self.header(id.author, id.turn))
-            .filter(|(header, _)| self.principal_of(header.author))
     }
 
     /// docs/spec/sync/peers.yaml, Scope, Carried
-    pub(super) fn principal_of(&self, author: Author) -> bool {
-        matches!(self.scope, Scope::Account { .. }) || author.account == self.me.account
+    fn principal_of(&self, author: Author) -> bool {
+        matches!(self.scope, Scope::Account(_)) || author.account == self.me.account
     }
 }

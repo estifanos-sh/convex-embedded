@@ -3,11 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sequence::room::{Author, Header};
+use sequence::room::{Author, FrameId, Header};
 use value::Writer;
 
 use super::frame::Frame;
-use super::key::{CellKey, FrameId, UnitKey, Write};
+use super::key::{CellKey, UnitKey, Write};
 use super::named::Named;
 use super::own::{Claimed, Pushed};
 use super::records::{
@@ -50,10 +50,10 @@ impl Order<'_, '_> {
 
     /// docs/spec/storage/durability.md, Marker
     #[must_use]
-    pub fn kept(&self, key: (Author, u32), verdicts: Vec<Verdict>) -> Kept {
+    pub fn kept(&self, key: FrameId, verdicts: Vec<Verdict>) -> Kept {
         let frame = self
             .room
-            .held(key.0, key.1)
+            .held(key.author, key.turn)
             .map(|(header, signature, writes)| {
                 framed(
                     header,
@@ -62,11 +62,11 @@ impl Order<'_, '_> {
                 )
             });
         Kept {
-            author: key.0.packed(),
-            turn: key.1,
+            author: key.author.packed(),
+            turn: key.turn,
             frame,
             verdicts,
-            answer: self.room.awaits(key.0, key.1),
+            answer: self.room.awaits(key.author, key.turn),
         }
     }
 
@@ -115,7 +115,7 @@ impl Order<'_, '_> {
             }
         }
         for kept in &stored.frames {
-            let key = (Author::unpacked(kept.author), kept.turn);
+            let key = FrameId::new(Author::unpacked(kept.author), kept.turn);
             if let Some(frame) = &kept.frame {
                 let (header, signature, writes) = body_decode(frame, &name).map_err(unread)?;
                 match writes {
@@ -143,7 +143,7 @@ impl Order<'_, '_> {
             }
             match &kept.answer {
                 Answer::Heard => {}
-                Answer::Owed => self.room.owe(key.0, key.1),
+                Answer::Owed => self.room.owe(key.author, key.turn),
                 Answer::Unsigned(units) => self.room.unsign(key, units.clone()),
             }
             if !kept.verdicts.is_empty() {

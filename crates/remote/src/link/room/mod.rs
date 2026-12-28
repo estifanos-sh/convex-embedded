@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sequence::room::Header;
-pub use sequence::room::{Author, Era, Marks, Reference, Scope};
-pub use storage::room::{Named, Place, Proof, Record, Room, Tables, Unit, Verdict};
+pub use sequence::room::{Author, Era, FrameId, Marks, Record, Reference, Scope};
+pub use storage::room::{Named, Place, Projection, Proof, Room, Tables, Unit, Verdict};
 use storage::{EmbeddedStore, StorageError};
 use value::Value;
 
@@ -59,8 +59,8 @@ pub const NAMED: usize = 64;
 #[must_use]
 pub fn named(scope: &Scope) -> String {
     match scope {
-        Scope::Account { root } => value::Hex::encode(root),
-        Scope::Audience { audience } => audience.clone(),
+        Scope::Account(root) => value::Hex::encode(root),
+        Scope::Audience(audience) => audience.clone(),
     }
 }
 
@@ -169,7 +169,7 @@ pub struct Stream {
     /// docs/spec/sync/peers.yaml, Observed
     routes: BTreeMap<u64, Route>,
     /// docs/spec/sync/peers.yaml, Kept
-    told: BTreeMap<(Author, u32), Rejection>,
+    told: BTreeMap<FrameId, Rejection>,
     custody: Custody,
     /// docs/spec/sync/peers.yaml, Room
     tips: Vec<Tip>,

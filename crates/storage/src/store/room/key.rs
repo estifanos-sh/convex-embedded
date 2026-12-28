@@ -1,4 +1,4 @@
-//! docs/spec/sync/peers.yaml, Projected, Departed, Ranked, Frame
+//! docs/spec/sync/peers.yaml, Projected, Departed, Ranked
 
 use sequence::room::Author;
 
@@ -96,27 +96,6 @@ impl Write {
     #[must_use]
     pub const fn unit(&self) -> &UnitKey {
         &self.cell.unit
-    }
-}
-
-/// docs/spec/sync/peers.yaml, Frame
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct FrameId {
-    pub(super) author: Author,
-    pub(super) turn: u32,
-}
-
-impl FrameId {
-    pub(super) const fn new(author: Author, turn: u32) -> Self {
-        Self { author, turn }
-    }
-
-    pub(super) const fn first(author: Author) -> Self {
-        Self::new(author, 0)
-    }
-
-    pub(super) const fn last(author: Author) -> Self {
-        Self::new(author, u32::MAX)
     }
 }
 

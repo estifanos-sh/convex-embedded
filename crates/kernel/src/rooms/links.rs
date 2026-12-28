@@ -136,7 +136,7 @@ impl Rooms {
         };
         let handle = self.next;
         self.next = self.next.wrapping_add(1);
-        if matches!(scope, Scope::Account { .. }) {
+        if matches!(scope, Scope::Account(_)) {
             self.refusal = None;
         }
         room.stream.join(handle, &at.key);

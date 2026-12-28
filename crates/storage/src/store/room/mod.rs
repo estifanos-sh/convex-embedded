@@ -33,7 +33,7 @@ pub use self::key::{CellKey, Effect, RowKey, UnitKey, Write};
 pub use self::landing::{LandedUnits, Unit, UnitLanded};
 pub use self::members::Departed;
 pub use self::named::{Keyed, Named};
-pub use self::own::{Audience, Claimed, Ours, Projector, Pushed, Record, Wrote};
+pub use self::own::{Audience, Claimed, Ours, Projection, Projector, Pushed, Wrote};
 pub use self::prune::Pruned;
 pub(crate) use self::records::listed;
 pub use self::records::{

@@ -2,10 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use sequence::room::{self, Author, Header};
+use sequence::room::{self, Author, FrameId, Header};
 
 use super::frame::Stage;
-use super::key::FrameId;
 use super::state::Room;
 use super::work::{CONVICTED, REPORTED, count};
 
@@ -18,7 +17,7 @@ pub struct Proof {
 
 impl Proof {
     #[must_use]
-    pub fn cut(&self) -> Option<(Author, u32)> {
+    pub fn cut(&self) -> Option<FrameId> {
         let (first, second) = (&self.first.0, &self.second.0);
         let forked = first.author == second.author
             && if first.turn == second.turn {
@@ -26,7 +25,7 @@ impl Proof {
             } else {
                 first.turn.checked_add(1) == Some(second.turn) && second.chain != first.chained()
             };
-        forked.then_some((first.author, first.turn))
+        forked.then_some(FrameId::new(first.author, first.turn))
     }
 }
 
@@ -54,7 +53,7 @@ impl Room {
 
     /// docs/spec/sync/peers.yaml, Forked
     pub fn prove(&mut self, proof: Proof) -> bool {
-        let Some((author, cut)) = proof.cut() else {
+        let Some(FrameId { author, turn: cut }) = proof.cut() else {
             return false;
         };
         match self.cuts.get(&author) {
@@ -176,7 +175,9 @@ impl Room {
             };
             held.empty();
             match held.stage {
-                Stage::BodyAhead | Stage::Placed { .. } => self.stage(id, Stage::Cut),
+                Stage::BodyAhead | Stage::Placed { .. } | Stage::Shadowed => {
+                    self.stage(id, Stage::Cut);
+                }
                 Stage::HeaderAhead => self.stage(id, Stage::Header),
                 Stage::Header | Stage::Cut | Stage::Kept => {}
             }

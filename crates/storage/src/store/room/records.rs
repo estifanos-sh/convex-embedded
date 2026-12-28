@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use sequence::room::{Author, Header};
+use sequence::room::{Author, FrameId, Header};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Writer};
 
 use super::fork::Proof;
@@ -180,7 +180,7 @@ pub fn signed_decode(input: &mut Reader<'_>, room: &str) -> Result<(Header, [u8;
 }
 
 /// docs/spec/storage/durability.md, Savepoint
-pub type Restored = (BTreeSet<Author>, Vec<((Author, u32), BTreeSet<u32>)>);
+pub type Restored = (BTreeSet<Author>, Vec<(FrameId, BTreeSet<u32>)>);
 
 /// docs/spec/storage/durability.md, Marker
 type Body = (Header, [u8; 64], Option<Vec<Named>>);

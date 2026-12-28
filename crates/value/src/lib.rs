@@ -50,7 +50,7 @@ pub use encoded::Encoded;
 pub use entries::Entries;
 pub use entropy::Entropy;
 pub use hosted::{Hosted, Undecoded};
-pub use ident::{DocId, MutationId, QueryKey, RingId, RowKey, Scope, TableId, Version};
+pub use ident::{DocId, MutationId, QueryKey, RingId, RowKey, TableId, Version};
 pub use large::Large;
 pub use lax::Lax;
 pub use limits::{Clocks, Limits};

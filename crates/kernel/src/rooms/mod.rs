@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use remote::link::room::Moved;
+use remote::link::room::{Moved, Scope};
 use storage::{EmbeddedStore, Owed, StorageError};
 use value::Digest;
 
@@ -26,24 +26,6 @@ pub(crate) use self::seating::{Place, Seats};
 
 /// docs/spec/sync/peers.yaml, Room
 type Audience = (String, String);
-
-/// docs/spec/sync/peers.yaml, Scope
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Scope {
-    Account { root: Digest },
-    Audience { audience: Audience },
-}
-
-impl Scope {
-    fn ordered(&self) -> remote::link::room::Scope {
-        match self {
-            Self::Account { root } => remote::link::room::Scope::Account { root: *root },
-            Self::Audience { audience } => remote::link::room::Scope::Audience {
-                audience: audience.1.clone(),
-            },
-        }
-    }
-}
 
 /// docs/spec/sync/peers.yaml, Dialed
 #[derive(Clone, Copy)]

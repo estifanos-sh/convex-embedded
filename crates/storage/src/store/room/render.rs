@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{self, Excluded, Unbounded};
 
-use sequence::room::Author;
+use sequence::room::{Author, FrameId};
 
 use super::cell::{Cell, saturate};
 use super::key::{CellKey, Op, RowKey, UnitKey};
@@ -177,11 +177,11 @@ impl Room {
     }
 
     /// docs/spec/sync/peers.yaml, Overlaid
-    pub fn shown(&self) -> impl Iterator<Item = (Author, u32)> + '_ {
+    pub fn shown(&self) -> impl Iterator<Item = FrameId> + '_ {
         self.frames
             .iter()
             .filter(|(_, held)| held.standing > 0)
-            .map(|(id, _)| (id.author, id.turn))
+            .map(|(id, _)| *id)
     }
 
     /// docs/spec/sync/peers.yaml, Floored

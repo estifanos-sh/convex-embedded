@@ -7,7 +7,7 @@ use storage::room::{Keep, Order};
 use super::draft::Draft;
 use super::message::Message;
 use super::peer::Greeted;
-use super::{Author, Header, Out, Proof};
+use super::{Author, FrameId, Header, Out, Proof};
 
 impl Draft<'_> {
     pub(super) fn message(&mut self, order: &mut Order<'_, '_>, link: u32, message: Message) {
@@ -44,12 +44,12 @@ impl Draft<'_> {
                 author,
                 turn,
                 verdict,
-            } => self.heard(order, link, (author, turn), verdict),
+            } => self.heard(order, link, FrameId::new(author, turn), verdict),
             Message::Holds {
                 author,
                 turn,
                 units,
-            } => self.told_by(order, link, (author, turn), &units),
+            } => self.told_by(order, link, FrameId::new(author, turn), &units),
             Message::Lane { up } => self.laned(link, up),
             Message::Carried { replica, push } => self.delta.carried.push((replica, *push)),
         }
@@ -94,11 +94,7 @@ impl Draft<'_> {
             self.send(link, Message::Delete { deletion });
         }
         let me = order.room.me();
-        let shown: Vec<(Author, u32)> = order
-            .room
-            .shown()
-            .filter(|(author, _)| *author != me)
-            .collect();
+        let shown: Vec<FrameId> = order.room.shown().filter(|id| id.author != me).collect();
         for page in shown.chunks(value::Limits::ARRAY_ITEMS) {
             self.send(
                 link,
@@ -198,7 +194,7 @@ impl Draft<'_> {
         let Some(proof) = order.room.proof(author) else {
             return;
         };
-        let Some((_, cut)) = proof.cut() else {
+        let Some(FrameId { turn: cut, .. }) = proof.cut() else {
             return;
         };
         if self.proved(link, author).is_some_and(|sent| sent <= cut) {
@@ -236,9 +232,10 @@ impl Draft<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Sent
-    fn undecided(&mut self, order: &Order<'_, '_>, link: u32, mut records: Vec<(Author, u32)>) {
+    fn undecided(&mut self, order: &Order<'_, '_>, link: u32, mut records: Vec<FrameId>) {
         records.truncate(value::Limits::ARRAY_ITEMS);
-        for (author, turn) in records {
+        for record in records {
+            let FrameId { author, turn } = record;
             self.held_by(link, author, turn);
             self.verdict(order, link, author, turn);
         }

@@ -1,6 +1,6 @@
 //! docs/spec/sync/peers.yaml, Ranked, Headed, Eras, Marked, Checked
 
-use value::{Domain, Hasher, Reader, Refusal, Writer};
+use value::{Digest, Domain, Hasher, Reader, Refusal, Writer};
 
 /// docs/spec/sync/peers.yaml, Ranked
 pub const BOUND: u64 = 1 << 62;
@@ -96,6 +96,37 @@ pub struct Rank {
     pub op: u32,
 }
 
+/// docs/spec/sync/peers.yaml, Frame
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FrameId {
+    pub author: Author,
+    pub turn: u32,
+}
+
+impl FrameId {
+    #[must_use]
+    pub const fn new(author: Author, turn: u32) -> Self {
+        Self { author, turn }
+    }
+
+    #[must_use]
+    pub const fn first(author: Author) -> Self {
+        Self::new(author, 0)
+    }
+
+    #[must_use]
+    pub const fn last(author: Author) -> Self {
+        Self::new(author, u32::MAX)
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Stands
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Record {
+    pub writer: crate::Writer,
+    pub counter: u64,
+}
+
 /// docs/spec/sync/peers.yaml, Headed
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
@@ -143,6 +174,15 @@ impl Header {
         let mut hasher = Hasher::new(Domain::ROOM_CHAIN);
         hasher.bytes(&self.chain).bytes(&self.digest);
         hasher.finish()
+    }
+
+    /// docs/spec/sync/peers.yaml, Stands
+    #[must_use]
+    pub fn record(&self) -> Option<Record> {
+        (self.writer != [0; 17] || self.counter != 0).then_some(Record {
+            writer: crate::Writer(self.writer),
+            counter: self.counter,
+        })
     }
 
     #[must_use]
@@ -262,18 +302,18 @@ impl Header {
 /// docs/spec/sync/peers.yaml, Room
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Scope {
-    Account { root: [u8; 32] },
-    Audience { audience: String },
+    Account(Digest),
+    Audience(String),
 }
 
 impl Scope {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Account { root } => {
+            Self::Account(root) => {
                 out.u64(0);
                 out.raw(root);
             }
-            Self::Audience { audience } => {
+            Self::Audience(audience) => {
                 out.u64(1);
                 out.str(audience);
             }
@@ -282,12 +322,8 @@ impl Scope {
 
     pub fn read(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
-            0 => Self::Account {
-                root: input.array()?,
-            },
-            _ => Self::Audience {
-                audience: input.str()?,
-            },
+            0 => Self::Account(input.array()?),
+            _ => Self::Audience(input.str()?),
         })
     }
 }

@@ -27,7 +27,8 @@ impl Approval {
             return Self::Awaited;
         };
         Self::Approved(Box::new(Seated {
-            scope: Scope::Account { root },
+            scope: Scope::Account(root),
+            table: None,
             root,
             me,
             members,

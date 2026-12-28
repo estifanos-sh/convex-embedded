@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use storage::Writes;
 use storage::push::{HeldRow, Image, Push};
-use storage::room::{Copied, Effect, Event, Framed as Cut, Order, Record, Wrote};
+use storage::room::{Copied, Effect, Event, Framed as Cut, Order, Projection, Wrote};
 use value::Value;
 
 use super::draft::{Delta, Draft};
@@ -291,7 +291,7 @@ impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Projected
     pub(super) fn projected(
         order: &Order<'_, '_>,
-        (push, written, held): Record<'_>,
+        (push, written, held): Projection<'_>,
         ours: &storage::room::Ours<'_>,
     ) -> Result<Vec<Named>, storage::StorageError> {
         let named = Named::project((push, written, held), ours)?;

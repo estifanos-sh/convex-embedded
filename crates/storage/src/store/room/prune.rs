@@ -3,10 +3,9 @@
 use std::collections::BTreeSet;
 use std::ops::Bound::{Excluded, Included};
 
-use sequence::room::{Author, Header};
+use sequence::room::{FrameId, Header};
 
-use super::frame::{Held, Principal, Stage};
-use super::key::FrameId;
+use super::frame::{Held, Principal, Snapshots, Stage};
 use super::state::Room;
 
 /// docs/spec/sync/peers.yaml, Forked
@@ -41,9 +40,11 @@ impl Room {
             cited.frame = None;
             self.unnamed(&digest, true);
         }
-        let principal = (held.header.writer, held.header.counter);
-        if self.principals.get(&principal) == Some(&id) {
-            self.principals.remove(&principal);
+        if let Some(record) = held.header.record() {
+            self.records.remove(&(record, id));
+            // docs/spec/sync/peers.yaml, Stands
+            let least = self.naming(record).next();
+            self.unsettled.extend(least);
         }
         for reference in &held.header.references {
             if let Some(cited) = self.cited.get_mut(&reference.digest) {
@@ -95,14 +96,30 @@ impl Room {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Forked, Room
-    pub fn prune(&mut self, judge: &mut dyn FnMut(&Header, bool)) -> Vec<(Author, u32, Pruned)> {
+    /// docs/spec/sync/peers.yaml, Stands
+    fn shadows(&self, id: FrameId) -> bool {
+        self.frames
+            .get(&id)
+            .and_then(|held| held.header.record())
+            .is_some_and(|record| {
+                self.naming(record)
+                    .any(|other| other != id && self.staged(other) == Some(Stage::Shadowed))
+            })
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked, Room, Stands
+    pub fn prune(
+        &mut self,
+        landings: &mut dyn Snapshots,
+        judge: &mut dyn FnMut(&Header, bool),
+    ) -> Vec<(FrameId, Pruned)> {
         self.refuse();
-        let mut pruned: Vec<(Author, u32, Pruned)> = std::mem::take(&mut self.refused)
+        let mut pruned: Vec<(FrameId, Pruned)> = std::mem::take(&mut self.refused)
             .into_iter()
-            .map(|id| (id.author, id.turn, Pruned::Gone))
+            .map(|id| (id, Pruned::Gone))
             .collect();
         while let Some(id) = self.unsettled.pop_first() {
+            self.stand(id, landings);
             let Some(held) = self.frames.get(&id) else {
                 continue;
             };
@@ -124,7 +141,7 @@ impl Room {
                 .iter()
                 .map(|reference| reference.digest)
                 .collect();
-            if !removed && (self.last(id) || self.named(&held.header.digest)) {
+            if !removed && (self.last(id) || self.named(&held.header.digest) || self.shadows(id)) {
                 if !bodied {
                     continue;
                 }
@@ -134,10 +151,10 @@ impl Room {
                     held.motions = Vec::new();
                     held.withdrawn = held.withdrawn.take().map(|_| BTreeSet::new());
                 }
-                pruned.push((id.author, id.turn, Pruned::Header));
+                pruned.push((id, Pruned::Header));
             } else {
                 self.forget(id);
-                pruned.push((id.author, id.turn, Pruned::Gone));
+                pruned.push((id, Pruned::Gone));
             }
             for digest in named {
                 if let Some(named) = self.cited.get(&digest).and_then(|cited| cited.frame) {

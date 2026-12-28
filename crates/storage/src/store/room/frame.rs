@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use sequence::room::{Author, Header, Marks, Rank, Reference};
+use sequence::room::{Author, FrameId, Header, Marks, Rank, Reference};
 
-use super::key::{CellKey, Effect, FrameId, UnitKey, Write};
+use super::key::{CellKey, Effect, UnitKey, Write};
 
 /// docs/spec/sync/peers.yaml, Departed
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,14 +44,34 @@ pub(super) enum Stage {
     Header,
     HeaderAhead,
     BodyAhead,
-    Placed { settled: u32 },
+    Placed {
+        settled: u32,
+    },
+    /// docs/spec/sync/peers.yaml, Stands
+    Shadowed,
     Cut,
     Kept,
 }
 
 impl Stage {
     pub(super) const fn bodied(self) -> bool {
-        matches!(self, Self::BodyAhead | Self::Placed { .. } | Self::Cut)
+        matches!(
+            self,
+            Self::BodyAhead | Self::Placed { .. } | Self::Shadowed | Self::Cut
+        )
+    }
+
+    pub(super) const fn placed(self) -> bool {
+        matches!(self, Self::Placed { .. })
+    }
+
+    /// docs/spec/sync/peers.yaml, Frame
+    pub(super) const fn awaiting(self) -> Option<Self> {
+        match self {
+            Self::Placed { .. } => Some(Self::BodyAhead),
+            Self::Header => Some(Self::HeaderAhead),
+            Self::HeaderAhead | Self::BodyAhead | Self::Shadowed | Self::Cut | Self::Kept => None,
+        }
     }
 
     pub(super) const fn ahead(self) -> bool {
@@ -61,7 +81,12 @@ impl Stage {
     pub(super) const fn settled(self) -> u32 {
         match self {
             Self::Placed { settled } => settled,
-            Self::Header | Self::HeaderAhead | Self::BodyAhead | Self::Cut | Self::Kept => 0,
+            Self::Header
+            | Self::HeaderAhead
+            | Self::BodyAhead
+            | Self::Shadowed
+            | Self::Cut
+            | Self::Kept => 0,
         }
     }
 }
@@ -78,11 +103,7 @@ pub(super) enum Principal {
 
 impl Principal {
     pub(super) fn of(header: &Header) -> Self {
-        if header.writer == [0; 17] && header.counter == 0 {
-            Self::Unnamed
-        } else {
-            Self::Named
-        }
+        header.record().map_or(Self::Unnamed, |_| Self::Named)
     }
 }
 

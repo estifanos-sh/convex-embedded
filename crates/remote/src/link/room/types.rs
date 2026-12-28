@@ -3,7 +3,7 @@
 use sequence::room::Header;
 use value::{Digest, Domain, Hasher, Reader, Refusal, Writer};
 
-use super::{Author, Place, Verdict, digest};
+use super::{Author, Place, Record, Verdict, digest};
 use crate::link::Key;
 
 /// docs/spec/sync/peers.yaml, Verdict
@@ -28,6 +28,15 @@ impl Principal {
             writer: replica.writer().0,
             commit: sequence::Writer::commit(&value::Hex::encode(&replica.id)),
             counter,
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Stands
+    #[must_use]
+    pub const fn record(&self) -> Record {
+        Record {
+            writer: sequence::Writer(self.writer),
+            counter: self.counter,
         }
     }
 
