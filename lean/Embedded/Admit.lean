@@ -114,7 +114,8 @@ deriving DecidableEq, Repr
 
 /-- What the run left of a field whose ops were dropped: `render(S + ops)` is `render(S)`, so a
 handler that wrote nothing apart from it kept what it read, and one that wrote anything else is
-corrected. -/
+corrected. The argument it was handed, written back, is `kept` too
+(`docs/spec/fields/log.yaml, Outrun`). -/
 def Wrote.unkeyed : Wrote → Wrote
   | .none => .kept
   | .respelled => .other

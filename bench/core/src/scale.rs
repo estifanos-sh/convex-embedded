@@ -1,6 +1,7 @@
 //! The core's harness over an application's pack: `bench-core scale oracle`, the room world
 //! `packages/embedded/bench/run.ts --race oracle` drives, and `scale relaid`, `scale cleared` and
-//! `scale files`, the gates its `--race gates --rows relaid,cleared,files` runs.
+//! `scale files` and `scale outrun`, the gates its `--race gates --rows relaid,cleared,files,outrun`
+//! runs.
 
 mod cleared;
 mod device;
@@ -8,6 +9,7 @@ pub(crate) mod edited;
 mod files;
 mod heavy;
 mod keysload;
+mod outrun;
 mod paired;
 mod relaid;
 mod wire;
@@ -25,6 +27,7 @@ const MEASURES: &[(&str, Measure)] = &[
     ("relaid", relaid::run),
     ("cleared", cleared::run),
     ("files", files::run),
+    ("outrun", outrun::run),
 ];
 
 pub(crate) fn run(args: &[String]) -> ExitCode {

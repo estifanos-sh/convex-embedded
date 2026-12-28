@@ -35,6 +35,9 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
                                           returning or throwing after, and a replicated
                                           mutation's delete of a local row and a component's
                                           delete past its read limit (bench-core scale files)
+                              outrun      a device's write of a held field that moved from the
+                                          value it was born from, its chunks unlanded (bench-core
+                                          scale outrun)
                               unreturned  a Node device's own run of an access-checking query
                                           under a held write, with and without the row it
                                           checks (bench/unreturned.ts)
@@ -48,7 +51,15 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --axes A,...              with --rows enterprise: pages, blocks, history, spaces, devices, web
   --out PREFIX              report prefix (default target/bench/<race>)`;
 
-const GROUPS = ["parity", "relaid", "cleared", "files", "unreturned", "enterprise"] as const;
+const GROUPS = [
+  "parity",
+  "relaid",
+  "cleared",
+  "files",
+  "outrun",
+  "unreturned",
+  "enterprise",
+] as const;
 type Group = (typeof GROUPS)[number];
 const DEFAULT: readonly Group[] = ["parity"];
 
@@ -283,7 +294,7 @@ const unreturnedRace = async (): Promise<Ran> => {
 /** A `bench-core scale` gate over the packs `packs` places in its stores directory, which it is
  * also handed. */
 const coreRace = async (
-  harness: "relaid" | "cleared" | "files",
+  harness: "relaid" | "cleared" | "files" | "outrun",
   packs: (stores: string) => Promise<string[]>,
 ): Promise<Ran> => {
   await workspace.cargo("-p", "bench-core", "--profile", "trace");
@@ -321,6 +332,15 @@ const filesRace = (): Promise<Ran> =>
     return [await linearPack(stores)];
   });
 
+/** The `outrun` gate (`bench-core scale outrun`): the bench application's pack, built as
+ * {@link filesRace} builds it, and its deployment's socket. */
+const outrunRace = (): Promise<Ran> =>
+  coreRace("outrun", async (stores) => {
+    await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
+    await deviceArtifacts();
+    return [await linearPack(stores), (await oracleBuild()).socket];
+  });
+
 /** `scale`'s table of gates and the failures they make, as `PREFIX.gates.txt` holds them. */
 const verdicts = (scale: Scale): string => {
   const failures = scale.failures;
@@ -340,6 +360,7 @@ const gatesRace = async (prefix: string, groups: ReadonlySet<Group>): Promise<vo
   if (groups.has("relaid")) ran.push(await relaidRace());
   if (groups.has("cleared")) ran.push(await clearedRace());
   if (groups.has("files")) ran.push(await filesRace());
+  if (groups.has("outrun")) ran.push(await outrunRace());
   if (groups.has("unreturned")) ran.push(await unreturnedRace());
   if (groups.has("enterprise")) ran.push(enterpriseRace(prefix));
   if (ran.length > 0) {

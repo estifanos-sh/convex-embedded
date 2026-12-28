@@ -361,16 +361,19 @@ export class FieldWrite {
     const wanted = written.kind === "removed" ? empty : written.value;
     const fresh = new Unminted(kind, before.value);
     const unminted = fresh.written(wanted) ?? wanted;
+    const returned =
+      argument !== undefined && (equalValues(wanted, argument) || equalValues(unminted, argument));
+    /** docs/spec/fields/log.yaml, Outrun */
+    if (moved && (returned || equalValues(wanted, before.value)))
+      return { ...beside(retracted, wanted, before.value), stands: wanted };
     const sent =
-      (emptied === true && equalValues(wanted, empty)) ||
-      (argument !== undefined &&
-        (equalValues(wanted, argument) || equalValues(unminted, argument))) ||
-      (named.restored === true && (await this.#faithful(named, kind, edits, wanted)));
+      !moved &&
+      (returned ||
+        (emptied === true && equalValues(wanted, empty)) ||
+        (named.restored === true && (await this.#faithful(named, kind, edits, wanted))));
     /** docs/spec/fields/log.yaml, Faithful */
     const handed = argument ?? (sent && named.restored !== true ? wanted : undefined);
     let proven = true;
-    /** docs/spec/fields/log.yaml, Unlanded */
-    if (moved && sent) return { ...beside(retracted, wanted, before.value), stands: wanted };
     let merged = before.value;
     let standing = before.value;
     const verdict = await head.verdict(at, moved ? [] : edits, async (expected) => {

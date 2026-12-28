@@ -454,7 +454,8 @@ Removed:
     and a refused removal restores the one it took. A call that moves only the key (a removal of the
     empty value, or a write of it where the view shows none) is a record of no ops. A device's
     record that wrote the kind's empty value, a removal among them, goes marked so (`emptied`), and
-    its replay judges the handler by it (Prepared): a removal authoring what a write of the empty
+    its replay judges the handler by it where its ops are not dropped (Prepared, Outrun): a removal
+    authoring what a write of the empty
     value authors, a handler that removed the field or wrote that value ran the record's write as
     authored, `render(S + ops)`, the key as the handler left it, so what a write beside it left
     stands, as it does on the device, whichever of the two the device's run and the deployment's
@@ -724,9 +725,12 @@ Outrun:
     whatever the row holds (fields/merge.yaml, Head): its ops, keyed on a seed the field is not on,
     are dropped, never applied to a value they were not keyed on, so `render(S + ops)` is
     `render(S)`; a handler that leaves the field, or writes it as it read it, writes nothing of it
-    and is retracted (Prepared), one that writes another value is answered `replaced` by the
-    correction to what it wrote (fields/merge.yaml, Turn), and its other writes land as Convex lands
-    them.
+    and is retracted (Prepared), as is one that writes back the argument it was handed, which only
+    the dropped ops could merge (fields/conflicts.yaml, Framed) and a revision keeps
+    (mutations/revisions.yaml, Displaced); one that writes another value, the empty value its
+    device wrote (Removed) or a restore's (mutations/revisions.yaml, Patch) among them, is answered
+    `replaced` by the correction to what it wrote (fields/merge.yaml, Turn), and its other writes
+    land as Convex lands them.
   from: [Digested, Prepared, fields/merge.Head, fields/merge.Turn]
 
 Resolved:
