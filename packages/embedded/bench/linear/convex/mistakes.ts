@@ -1,5 +1,5 @@
-import { makeFunctionReference } from "convex/server";
-import { v } from "convex/values";
+import { componentsGeneric, type FunctionReference, makeFunctionReference } from "convex/server";
+import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/mistakes";
 import { both, call, given, large as past, make, noted } from "./mistaken";
@@ -66,6 +66,39 @@ export const dropped = replicated.mutation({
 export const job = replicated.query({
   args: { id: v.id("_scheduled_functions") },
   handler: async (ctx, { id }) => (await ctx.db.system.get(id))?.state ?? null,
+});
+
+const retention: FunctionReference<"mutation", "internal"> =
+  componentsGeneric().embedded.rev.retain;
+
+/** Throws where `fails`. */
+export const failed = replicated.internalMutation({
+  args: { fails: v.boolean() },
+  handler: async (_, { fails }) => {
+    if (fails) throw new ConvexError("failed");
+    return null;
+  },
+});
+
+/** What `db.system` collects of the component's revisions table, which the application does not have. */
+export const componentRead = replicated.query({
+  args: {},
+  handler: async (ctx) => await call(call(ctx, "db.system.query", "__e_revisions"), "collect"),
+});
+
+/** A revision asked to be kept of a row of the component's revisions table. */
+export const componentKept = replicated.mutation({
+  args: {},
+  handler: async (ctx) => {
+    await ctx.runMutation(retention, {
+      table: "__e_revisions",
+      rowId: "row",
+      value: { body: "kept" },
+      deleted: false,
+      origin: "savepoint",
+    });
+    return null;
+  },
 });
 
 export const experimental_reuseContext = true;

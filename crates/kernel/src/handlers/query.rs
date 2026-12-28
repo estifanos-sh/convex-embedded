@@ -12,7 +12,7 @@ use super::convert::{at, expression};
 use super::meter::{End, Interval, Proves};
 use super::page::measured;
 use super::search::Search;
-use super::session::{Fault, Session, authored, count, invalid, page_fault, system, text};
+use super::session::{Fault, Session, authored, count, invalid, page_fault, text};
 use super::state::{Buffer, LogMark};
 use super::tracker::{Match, ReadWindow, Tracker};
 
@@ -557,7 +557,7 @@ impl Session<'_, '_> {
             Some("Search") => (dotted.0, Some(dotted.1), true),
             _ => return Err(invalid("a query's source has no known type")),
         };
-        let system = system(table);
+        let system = self.system(table);
         // docs/spec/runtime/dispatch.yaml, Systems
         let absent = system && System::decode(table).is_none();
         let def = if system {
@@ -702,7 +702,7 @@ impl Session<'_, '_> {
         // docs/spec/queries/watches.yaml, Unreturned
         if argument.get("unique").and_then(Value::as_bool) == Some(true)
             && !self.writing()
-            && !system(&stream.head.def.name)
+            && !self.system(&stream.head.def.name)
             && stream.head.def.placement == TablePlacement::Replicated
         {
             self.state.reads.tracker.unmatched |= !self.matched(&stream)?;

@@ -3,7 +3,7 @@
 use storage::{Account, OverlayRow, Placed, Plan, PlanAnswer, Staged, StorageError, System};
 use value::{Object, Tag, Value};
 
-use super::session::{Fault, Session, authored, invalid, system};
+use super::session::{Fault, Session, authored, invalid};
 use super::state::{Log, LogMark};
 
 /// docs/spec/runtime/dispatch.yaml, Systems
@@ -118,7 +118,7 @@ impl Session<'_, '_> {
         let _phase = storage::Phase::enter("system get");
         let named_id = value::RowId::decode(id);
         let named = table.or_else(|| named_id.and_then(value::RowId::table));
-        if named.is_some_and(|table| !system(table)) {
+        if named.is_some_and(|table| !self.system(table)) {
             return Err(invalid("User tables cannot be accessed with db.system."));
         }
         let (both, one);

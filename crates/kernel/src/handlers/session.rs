@@ -175,11 +175,6 @@ fn system_only() -> Fault {
     invalid("System tables can only be accessed with db.system.")
 }
 
-/// docs/spec/runtime/dispatch.yaml, Reached
-pub(crate) fn system(table: &str) -> bool {
-    table.starts_with('_') && !table.starts_with(EMBEDDED_PREFIX)
-}
-
 pub(crate) fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
     value.get(name).and_then(Value::as_str)
 }
@@ -250,10 +245,20 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reached
+    pub(super) fn system(&self, table: &str) -> bool {
+        let component = table.starts_with(EMBEDDED_PREFIX)
+            && (self.state.frames.get(self.frame))
+                .is_some_and(|frame| frame.scope == Scope::Embedded);
+        table.starts_with('_') && !component
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn def(&mut self, table: &str) -> Result<Arc<TableDef>, Fault> {
         match self.env.store.embedded().table(table) {
-            Ok(def) => (self.state.rules.table)(Reach::Read, &def).map(|()| def),
-            Err(_) => Err(self.deployment(&value::Reach::table(table))),
+            Ok(def) if !self.system(table) => {
+                (self.state.rules.table)(Reach::Read, &def).map(|()| def)
+            }
+            _ => Err(self.deployment(&value::Reach::table(table))),
         }
     }
 

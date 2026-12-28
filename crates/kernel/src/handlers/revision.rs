@@ -8,7 +8,7 @@ use storage::walk::Walk;
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::meter::Reference;
-use super::session::{Fault, Session, authored, fault, invalid, system, text, unsupported};
+use super::session::{Fault, Session, authored, fault, invalid, text, unsupported};
 
 pub(super) const CREATE: &str = "_component/embedded/rev:create";
 pub(super) const RETAIN: &str = "_component/embedded/rev:retain";
@@ -86,7 +86,7 @@ impl Session<'_, '_> {
         };
         let expected = Row::of(args);
         let store = self.env.store;
-        if store.embedded().table(&expected.table).is_err() || system(&expected.table) {
+        if store.embedded().table(&expected.table).is_err() || self.system(&expected.table) {
             return Err(unsupported(&value::Reach::replicated(
                 &value::Reach::revisions(&expected.table),
             )));

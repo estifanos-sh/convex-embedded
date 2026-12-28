@@ -67,6 +67,10 @@ const MANY: Function = (CallKind::Mutation, "local/files:systemMany");
 const OPEN: Function = (CallKind::Mutation, "local/files:systemOpen");
 const UNKNOWN: Function = (CallKind::Query, "local/files:systemUnknown");
 const SCHEDULE: Function = (CallKind::Mutation, "local/jobs:jobsSchedule");
+const COMPONENT_READ: Function = (CallKind::Query, "mistakes:componentRead");
+const COMPONENT_KEPT: Function = (CallKind::Mutation, "mistakes:componentKept");
+const HANDED_NONE: Function = (CallKind::Query, "reads:handedNone");
+const CHARGED: Function = (CallKind::Mutation, "reads:charged");
 
 /// What a gate line found: whether it held, and what it saw.
 type Found = (bool, String);
@@ -465,6 +469,53 @@ fn reached(driven: &mut Driven) -> Result<Found, String> {
         called && failed && left == row,
         format!("delete {deleted:?}, revision {revised:?}, job {state:?}, row {left:?}"),
     ))
+}
+
+/// The component's revisions table, holding a savepoint's row, asked for by the application.
+fn component(driven: &mut Driven, on: (u32, u32)) -> Result<Found, String> {
+    // docs/spec/runtime/dispatch.yaml, Reached
+    let id = call(driven, NOTE, [])?;
+    call(driven, SAVE, [("id", id)])?;
+    let read = watched(driven, on, COMPONENT_READ, []);
+    let kept = call(driven, COMPONENT_KEPT, []);
+    let words = "EMBEDDED_UNSUPPORTED Replicated functions cannot access revisions for \
+                 non-replicated table __e_revisions.";
+    let refused = kept.as_ref().is_err_and(|message| message.contains(words));
+    Ok((
+        read == Ok(Value::Array(Vec::new())) && refused,
+        format!("read {read:?}, kept {kept:?}"),
+    ))
+}
+
+/// A query handed no document to read catches its refused walk, then walks an empty range.
+fn walked_past(driven: &mut Driven, on: (u32, u32)) -> Result<Found, String> {
+    // docs/spec/runtime/dispatch.yaml, Metered
+    let run = || ("run", Value::String("emptied".into()));
+    let number = |number: u32| Value::Float64(f64::from(number));
+    call(
+        driven,
+        BULK,
+        [run(), ("from", number(0)), ("count", number(1))],
+    )?;
+    let said = watched(driven, on, HANDED_NONE, [run()]);
+    let pass = said.as_ref().is_ok_and(|said| {
+        said.as_array().is_some_and(|said| {
+            said.len() == 2
+                && said[0]
+                    .as_str()
+                    .is_some_and(|refused| refused.contains("Too many documents read"))
+                && said[1] == number(0)
+        })
+    });
+    Ok((pass, format!("{said:?}")))
+}
+
+/// A nested mutation that throws keeps what loading its module cost.
+fn charged(driven: &mut Driven) -> Found {
+    // docs/spec/runtime/meta.yaml, Nested
+    let said = call(driven, CHARGED, []);
+    let pass = said == Ok(Value::Array(vec![Value::Float64(1.0), Value::Float64(0.0)]));
+    (pass, format!("{said:?}"))
 }
 
 /// A component's page of three revisions, handed the bytes it reads and one byte fewer, which its
@@ -1368,6 +1419,19 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         found.push((
             "meter: a component's page past the bytes its call may read is refused, not cut short",
             listed(&mut driven, provider).unwrap_or_else(|error| (false, error)),
+        ));
+        let (mut own, provider) = opened(pack, &Path::new(dir).join("kinds"))?;
+        found.push((
+            "reach: an application reads nothing of the component's table and keeps no revision of it",
+            component(&mut own, (provider, 1)).unwrap_or_else(|error| (false, error)),
+        ));
+        found.push((
+            "meter: an empty walk after a caught refused read answers",
+            walked_past(&mut own, (provider, 2)).unwrap_or_else(|error| (false, error)),
+        ));
+        found.push((
+            "meter: a nested mutation that throws keeps its module's charge",
+            charged(&mut own),
         ));
         // A device of its own, which stops replicating.
         let (mut jobs, _) = opened(pack, &Path::new(dir).join("reach"))?;

@@ -540,8 +540,6 @@ impl Txn<'_> {
                 (chunk * 2).min(READ_CAP)
             };
         }
-        // docs/spec/runtime/dispatch.yaml, Metered
-        walk.tally.read(walk.account, 0, 0)?;
         Self::plan_answer(walk, &kept)
     }
 

@@ -22,11 +22,12 @@ Reached:
     commits nothing and is the deployment's to decide whatever its handler does with the refusal
     (mutations/replay.yaml, Deployment), a local function's or a query's reach is refused as the
     deployment refuses it), and a table the function's placement may not reach is refused in the
-    same words on the device and on the deployment. Only Convex's system tables are `db.system`'s; the embedded component's tables are held under the
-    prefix `__e_` in the application's layout and addressed by a component function under their own
-    names. A table's hosted id length, which a document is measured with as Convex counts it (its
-    `_id` the hosted id), is read once a run, for only a page or a settlement, which never lands
-    inside a run, changes it.
+    same words on the device and on the deployment. Only Convex's system tables are `db.system`'s;
+    the embedded component's tables are held under the prefix `__e_` in the application's layout and
+    addressed by a component function under their own names, and to any other function a prefixed
+    name is a `_` table Convex does not show. A table's hosted id length, which a document is
+    measured with as Convex counts it (its `_id` the hosted id), is read once a run, for only a page
+    or a settlement, which never lands inside a run, changes it.
   from: [Port, principles.Convex, principles.Authorization]
 
 Located:

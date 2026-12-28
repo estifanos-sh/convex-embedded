@@ -926,3 +926,46 @@ export const saved = replicated.query({
 });
 
 export const experimental_reuseContext = true;
+
+const walkedPastRef = makeFunctionReference<"query", { run: string }, [string, number]>(
+  "reads:walkedPast",
+);
+
+/** The run's rows collected and the refusal caught, then a walk that yields no row. */
+export const walkedPast = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }): Promise<[string, number]> => {
+    const walk = (of: string) =>
+      ctx.db
+        .query("reads")
+        .withIndex("by_run", (q) => q.eq("run", of))
+        .collect();
+    const refused = await walk(run).then(
+      () => "read",
+      (error: unknown) => String(error),
+    );
+    return [refused, (await walk(`${run}/none`)).length];
+  },
+});
+
+/** {@link walkedPast} in a call handed no document to read. */
+export const handedNone = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }): Promise<[string, number]> =>
+    await ctx.runQuery(walkedPastRef, { run }, { transactionLimits: { documentsRead: 0 } }),
+});
+
+const failing = makeFunctionReference<"mutation", { fails: boolean }, null>("mistakes:failed");
+
+/** The database queries a nested call that threw spent, then what a second call of its module did. */
+export const charged = replicated.mutation({
+  args: {},
+  handler: async (ctx) => {
+    const used = async () => (await ctx.meta.getTransactionMetrics()).databaseQueries.used;
+    const before = await used();
+    await ctx.runMutation(failing, { fails: true }).catch(() => null);
+    const thrown = (await used()) - before;
+    await ctx.runMutation(failing, { fails: false });
+    return [thrown, (await used()) - before - thrown];
+  },
+});

@@ -7,7 +7,7 @@ use storage::{RunWrite, StorageError, TableDef};
 use value::{Reader, Tag, Value, Writer};
 
 use super::read::{Aim, Target, mismatch};
-use super::{Fault, Session, authored, invalid, page_fault, system, system_only, text};
+use super::{Fault, Session, authored, invalid, page_fault, system_only, text};
 use crate::handlers::meter::{Meter, Metric};
 use crate::handlers::registry::{Reach, Scope};
 use crate::handlers::state::Decision;
@@ -174,7 +174,7 @@ impl Session<'_, '_> {
     #[inline(never)]
     pub(super) fn insert(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
-        if system(table) {
+        if self.system(table) {
             return Err(invalid("System tables (prefixed with `_`) are read-only."));
         }
         let document = self.reached(table, document)?;
@@ -227,7 +227,7 @@ impl Session<'_, '_> {
         let Some(table) = self.tabled(&aim)? else {
             return Err(self.deployment(&format!("non-replicated row {}", aim.id)));
         };
-        if matches!(change, Change::Rewrite(_, Rewrite::Patch { .. })) && system(&table) {
+        if matches!(change, Change::Rewrite(_, Rewrite::Patch { .. })) && self.system(&table) {
             return Err(system_only());
         }
         let def = self.def(&table)?;

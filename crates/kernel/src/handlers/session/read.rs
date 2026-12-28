@@ -7,8 +7,7 @@ use storage::{Built, Locus, MergeFieldDef, RunWrite, StorageError, TableDef, Tab
 use value::{Object, Reader, Tag, Value, Writer};
 
 use super::{
-    Fault, Replied, Session, authored, given, invalid, page_fault, strings, system, system_only,
-    text,
+    Fault, Replied, Session, authored, given, invalid, page_fault, strings, system_only, text,
 };
 use crate::handlers::state::{Buffer, Decision};
 
@@ -178,7 +177,7 @@ impl Session<'_, '_> {
             }
             return Ok(null());
         };
-        if system(&table) {
+        if self.system(&table) {
             return Err(system_only());
         }
         let def = self.def(&table)?;
@@ -322,7 +321,7 @@ impl Session<'_, '_> {
     pub(super) fn normalize(&mut self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         let id = text(argument, "id").unwrap_or("");
-        let def = if system(table) {
+        let def = if self.system(table) {
             None
         } else {
             Some(self.def(table)?)
