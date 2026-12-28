@@ -192,7 +192,7 @@ impl Engine {
     /// docs/spec/storage/lsm.yaml, Opened
     pub fn delete(io: &dyn Io, name: &str) -> Result<(), Error> {
         io.delete(&format!("{name}.manifest"))?;
-        Self::collect(io, name, &[])
+        Self::collect(io, &Self::unkept(io, name, &[])?)
     }
 
     /// docs/spec/storage/lsm.yaml, Opened
@@ -200,17 +200,21 @@ impl Engine {
         io.has(&format!("{name}.manifest"))
     }
 
-    fn collect(io: &dyn Io, name: &str, kept: &[u64]) -> Result<(), Error> {
+    fn unkept(io: &dyn Io, name: &str, kept: &[u64]) -> Result<Vec<String>, Error> {
         let segments = format!("{name}.segment.");
+        let mut files = io.names()?;
+        files.retain(|file| {
+            file.strip_prefix(&segments)
+                .is_some_and(|id| !id.parse().is_ok_and(|id| kept.contains(&id)))
+        });
+        Ok(files)
+    }
+
+    fn collect(io: &dyn Io, files: &[String]) -> Result<(), Error> {
         let mut collected = Ok(());
-        for file in io.names()? {
-            let unnamed = file
-                .strip_prefix(&segments)
-                .is_some_and(|id| !id.parse().is_ok_and(|id| kept.contains(&id)));
-            if unnamed {
-                let deleted = io.delete(&file);
-                collected = collected.and(deleted);
-            }
+        for file in files {
+            let deleted = io.delete(file);
+            collected = collected.and(deleted);
         }
         collected
     }
@@ -229,7 +233,11 @@ impl Engine {
         let mut cipher = Cipher::new(key);
         // docs/spec/storage/lsm.yaml, Opened
         let mut manifest = Slots::newest(io, name, &cipher)?;
-        Self::collect(io, name, &manifest.segments).ok();
+        let unkept = Self::unkept(io, name, &manifest.segments)?;
+        if !unkept.is_empty() {
+            Slots::open(io, name)?.order()?;
+        }
+        Self::collect(io, &unkept).ok();
         let slots = Slots::open(io, name)?;
         let fresh = manifest.version == 0;
         if fresh {

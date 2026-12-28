@@ -527,7 +527,9 @@ Bounded:
 Opened:
   rule: >-
     An open reads the newest manifest, deletes every segment or log it does not name before opening
-    or creating any file (in a fixed pool they would otherwise hold slots for good), and replays its
+    or creating any file but the manifest's (in a fixed pool they would otherwise hold slots for
+    good), ordering that file before the first delete, so no cut keeps a delete and loses the slot
+    the open read (storage/durability.md, Order), and replays its
     logs (storage/end.md, Torn), a store whose first manifest the open published replaying nothing;
     a manifest the key does not open refuses it before any other file is read. A sort of a replayed
     frame that fails answers `Indeterminate`, never `Corrupt` (storage/segments.md, Sorted). A
@@ -540,5 +542,6 @@ Opened:
       storage/end.Torn,
       storage/segments.Sorted,
       storage/cipher.Foreign,
+      storage/durability.Order,
       storage/durability.Ownership,
     ]

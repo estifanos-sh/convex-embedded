@@ -91,6 +91,11 @@ impl Slots {
             });
         }
         self.file.write((manifest.version % 2) * SLOT, &bytes)?;
+        self.order()
+    }
+
+    /// docs/spec/storage/lsm.yaml, Opened
+    pub(crate) fn order(&self) -> Result<(), Error> {
         self.file.order().map_err(|_| Error::Indeterminate)
     }
 }
