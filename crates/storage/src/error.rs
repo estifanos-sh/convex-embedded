@@ -7,6 +7,9 @@ use thiserror::Error;
 pub enum StorageError {
     Engine(lsm::Error),
 
+    /// docs/spec/storage/outbox.md, Left
+    ReadFailed(lsm::Error),
+
     CommitIndeterminate(#[source] Box<Self>),
 
     /// docs/spec/storage/end.md, Sync
@@ -85,7 +88,7 @@ impl fmt::Display for StorageError {
     )]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Engine(error) => write!(f, "engine: {error}"),
+            Self::Engine(error) | Self::ReadFailed(error) => write!(f, "engine: {error}"),
             Self::CommitIndeterminate(error) => write!(
                 f,
                 "commit outcome is indeterminate; reopen before resolving its outcome: {error}"
@@ -168,7 +171,7 @@ impl StorageError {
     pub const fn rereads(&self) -> bool {
         matches!(
             self,
-            Self::Engine(lsm::Error::Io { .. } | lsm::Error::Full { .. })
+            Self::Engine(lsm::Error::Io { .. } | lsm::Error::Full { .. }) | Self::ReadFailed(_)
         )
     }
 
@@ -290,6 +293,7 @@ impl StorageError {
             | Self::Exceeded(_)
             | Self::Desync { .. } => true,
             Self::Engine(_)
+            | Self::ReadFailed(_)
             | Self::Decode { .. }
             | Self::CommitIndeterminate(_)
             | Self::Ended

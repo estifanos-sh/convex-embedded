@@ -236,7 +236,7 @@ struct Journal(Arc<Guarded<Outbox>>);
 #[inline(never)]
 fn journal(error: StorageError) -> lsm::Error {
     match error {
-        StorageError::Engine(error) => error,
+        StorageError::Engine(error) | StorageError::ReadFailed(error) => error,
         other => lsm::Error::Io {
             file: "outbox".to_owned(),
             detail: other.to_string(),
@@ -793,16 +793,6 @@ impl Driver {
         drop(outbox);
         self.fences.fetch_max(number, Ordering::AcqRel);
         Ok(owes)
-    }
-
-    /// docs/spec/storage/outbox.md, Key
-    pub(crate) fn outbox_trust(&self) -> Result<(), StorageError> {
-        self.outbox.lock().upgrade()?;
-        if !self.outbox.lock().rejoining() {
-            return Ok(());
-        }
-        self.outbox.lock().rejoin()?;
-        self.fence(false)
     }
 
     pub(crate) fn live(&self) -> Result<(), StorageError> {

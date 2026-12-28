@@ -18,7 +18,6 @@ mod probe;
 mod probe;
 mod read;
 mod record;
-mod rejoin;
 mod rename;
 mod scan;
 mod sync;
@@ -66,7 +65,6 @@ pub use probe::*;
 pub use record::Kept;
 pub use record::Receipt;
 pub use record::Run;
-use rejoin::Rejoin;
 pub(crate) use sync::HandedBack;
 
 use crate::error::StorageError;
@@ -75,7 +73,7 @@ use std::sync::Arc;
 use std::sync::Weak;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 31;
+const VERSION: u8 = 32;
 pub(crate) const MAGIC: &[u8; 8] = b"CEOUTBOX";
 /// docs/spec/storage/outbox.md, Version
 pub const FRAMES: usize = COPY + SHUT_HEADER;
@@ -109,7 +107,7 @@ pub fn io(error: lsm::Error) -> StorageError {
     })
 }
 
-/// docs/spec/storage/outbox.md, Batch
+/// docs/spec/storage/outbox.md, Left
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -118,29 +116,6 @@ fn unreplayed() -> StorageError {
         file: "outbox".to_owned(),
         detail: "a read of a file of calls fails where batches the store replays may lie"
             .to_owned(),
-    })
-}
-
-/// docs/spec/storage/outbox.md, Left
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unrenewed() -> StorageError {
-    StorageError::Engine(lsm::Error::Io {
-        file: "outbox".to_owned(),
-        detail: "a read of each file of calls fails, or of one beside a file of another format"
-            .to_owned(),
-    })
-}
-
-/// docs/spec/storage/outbox.md, Left, Restored
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn uncompacted() -> StorageError {
-    StorageError::Engine(lsm::Error::Io {
-        file: "outbox".to_owned(),
-        detail: "a file of calls a read of which fails is left, so nothing compacts".to_owned(),
     })
 }
 
@@ -171,20 +146,6 @@ fn lost() -> StorageError {
 #[inline(never)]
 fn indeterminate() -> StorageError {
     StorageError::CommitIndeterminate(Box::new(StorageError::Engine(lsm::Error::Indeterminate)))
-}
-
-/// docs/spec/storage/outbox.md, Key
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn aborted(error: StorageError) -> StorageError {
-    if error.code() == "EMBEDDED_STORAGE" {
-        return error;
-    }
-    StorageError::Engine(lsm::Error::Io {
-        file: "outbox".to_owned(),
-        detail: format!("its open's rewrite failed: {error}"),
-    })
 }
 
 /// docs/spec/storage/outbox.md, Files
@@ -226,9 +187,8 @@ pub struct Outbox {
     still: Weak<Still>,
     /// docs/spec/storage/outbox.md, Batch
     carry: Carry,
-    /// docs/spec/storage/outbox.md, Key; docs/spec/storage/outbox.md, Left
+    /// docs/spec/storage/outbox.md, Key
     other: Other,
-    renew: Renew,
     /// docs/spec/storage/outbox.md, Compact
     floor: u64,
     /// docs/spec/storage/outbox.md, Version
@@ -276,18 +236,6 @@ pub struct Pinned(#[expect(dead_code, reason = "held for its count")] Arc<Still>
 
 /// docs/spec/storage/outbox.md, Restored
 struct Still;
-
-/// docs/spec/storage/outbox.md, Left
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Renew {
-    Nothing,
-    /// docs/spec/storage/outbox.md, Left
-    Mark,
-    /// docs/spec/storage/outbox.md, Left
-    Relay,
-    /// docs/spec/storage/outbox.md, Left
-    Record,
-}
 
 /// docs/spec/storage/outbox.md, Batch; docs/spec/storage/outbox.md, Withdrawn
 enum Carry {
@@ -362,8 +310,8 @@ enum Behind {
 }
 
 impl Behind {
-    const fn opened(epoch: Option<u64>, unread: bool) -> Self {
-        if epoch.is_some() || unread {
+    const fn opened(epoch: Option<u64>) -> Self {
+        if epoch.is_some() {
             Self::Unread
         } else {
             Self::Gone
@@ -428,21 +376,13 @@ impl Looked {
     }
 }
 
-/// docs/spec/storage/outbox.md, Key; docs/spec/storage/outbox.md, Left
+/// docs/spec/storage/outbox.md, Key
 enum Other {
     Plain,
     Earlier,
-    Left {
-        ahead: bool,
-        rejoin: Option<Box<Rejoin>>,
-    },
 }
 
 impl Other {
-    const fn left(&self) -> bool {
-        matches!(self, Self::Left { .. })
-    }
-
     const fn earlier(&self) -> bool {
         matches!(self, Self::Earlier)
     }

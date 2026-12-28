@@ -113,8 +113,6 @@ pub struct Header {
     pub(super) epoch: u64,
     pub region: u64,
     pub sum: u32,
-    /// docs/spec/storage/outbox.md, Left
-    pub(super) left: bool,
     pub(super) shut: Shut,
     pub(super) id: [u8; 16],
     /// docs/spec/storage/outbox.md, Current
@@ -128,13 +126,11 @@ impl Header {
         id: [u8; 16],
         epoch: u64,
         (region, sum): (u64, u32),
-        left: bool,
         shut: Shut,
     ) -> Self {
         let mut bytes = [0u8; SHUT_HEADER];
         bytes[..8].copy_from_slice(MAGIC);
         bytes[8] = VERSION;
-        bytes[9] = u8::from(left);
         if let Shut::Closed { end } = shut {
             bytes[10] = 1;
             bytes[SEALED_HEADER..].copy_from_slice(&end.to_be_bytes());
@@ -153,7 +149,6 @@ impl Header {
             epoch,
             region,
             sum,
-            left,
             shut,
             id,
             bytes,
@@ -166,12 +161,6 @@ impl Header {
             id,
             &[&[0], &bytes[8..HEADER], &bytes[SEALED_HEADER..SHUT_HEADER]],
         )
-    }
-
-    pub(super) fn write(&self, file: &dyn lsm::File) -> Result<(), lsm::Error> {
-        let bytes = &self.bytes;
-        file.write(0, bytes)?;
-        file.write(COPY as u64, bytes)
     }
 
     /// docs/spec/storage/outbox.md, Current; docs/spec/storage/lifecycle.yaml, Shut
@@ -223,12 +212,13 @@ impl Header {
             }
         }
         // docs/spec/storage/outbox.md, Version
-        Ok(if other {
+        // docs/spec/storage/outbox.md, Left
+        Ok(if unread && holds.is_none() {
+            Headed::Unread
+        } else if other {
             Headed::Other
         } else if let Some(holds) = holds {
             holds
-        } else if unread {
-            Headed::Unread
         } else {
             Headed::Absent
         })
@@ -249,7 +239,7 @@ impl Header {
         if head[8] != VERSION {
             return Ok(Decoded::Other);
         }
-        if head[9] > 1 || head[10] > 1 || head[11] != 0 {
+        if head[9] != 0 || head[10] > 1 || head[11] != 0 {
             return Err(unreadable("a header's flags are not its format's"));
         }
         let Some(sealed) = bytes.get(..SHUT_HEADER) else {
@@ -282,7 +272,6 @@ impl Header {
             epoch: long(12),
             region: long(20),
             sum: word(28),
-            left: head[9] == 1,
             shut,
             id,
             bytes: copy,
@@ -323,7 +312,6 @@ pub struct Reader {
     opened: u64,
     /// docs/spec/storage/outbox.md, Current
     pub(super) scanning: bool,
-    narrow: bool,
     pub(super) unread: bool,
     /// docs/spec/storage/outbox.md, Version
     pub(super) sum: Option<lsm::Accumulator>,
@@ -341,7 +329,6 @@ impl Reader {
             limit,
             opened: 0,
             scanning: false,
-            narrow: false,
             unread: false,
             sum: None,
             summing: 0,
@@ -378,26 +365,13 @@ impl Reader {
         self.start = 0;
         let left = usize::try_from(self.limit - at).unwrap_or(usize::MAX);
         let held = self.buffer.len();
-        let window = if self.narrow { need } else { need.max(PIECE) };
-        self.buffer.resize(window.min(left), 0);
+        self.buffer.resize(need.max(PIECE).min(left), 0);
         let read = match self.file.read(at + held as u64, &mut self.buffer[held..]) {
             Ok(read) => read,
-            Err(error) if !self.scanning => return Err(io(error)),
-            Err(_) if self.narrow => {
+            Err(error) if !self.scanning => return Err(StorageError::ReadFailed(error)),
+            Err(_) => {
                 self.unread = true;
                 0
-            }
-            Err(_) => {
-                self.narrow = true;
-                if let Ok(read) = self
-                    .file
-                    .read(at + held as u64, &mut self.buffer[held..need])
-                {
-                    read
-                } else {
-                    self.unread = true;
-                    0
-                }
             }
         };
         self.buffer.truncate(held + read);

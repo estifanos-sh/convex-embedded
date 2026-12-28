@@ -10,10 +10,8 @@ use super::Other;
 use super::Outbox;
 use super::Probe;
 use super::Reach;
-use super::Renew;
 use super::Shelf;
 use super::Stash;
-use super::aborted;
 use super::compact::Compaction;
 use super::compact::Pace;
 use super::compact::Reread;
@@ -25,22 +23,20 @@ use super::file::Place;
 use super::file::RESERVE;
 use super::file::Reader;
 use super::file::SHUT_HEADER;
-use super::file::Seal;
 use super::file::Shut;
 use super::indeterminate;
 use super::index::Index;
 use super::io;
+use super::probe;
 use super::reformatted;
-use super::rejoin::Rejoin;
 use super::scan::Scan;
 use super::scan::repaired;
 use super::scan::scan;
 use super::scan::written_again;
 use super::unreadable;
-use super::unrenewed;
+use super::unreplayed;
 use crate::error::StorageError;
 use lsm::Cipher;
-use rustc_hash::FxHashSet;
 use std::sync::Arc;
 use std::sync::Weak;
 
@@ -48,21 +44,19 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Key
     pub fn open(files: [Arc<dyn lsm::File>; 4], cipher: Arc<Cipher>) -> Result<Self, StorageError> {
         let [first, second, kept, other] = files;
-        let files = [first, second];
+        let files = probe::opening([first, second], &cipher);
         let shelves = [kept, other];
         let mut headers = Vec::with_capacity(2);
-        let mut unread = [false; 2];
         let mut other = false;
         for (index, file) in files.iter().enumerate() {
             match Header::read(file.as_ref(), &cipher)? {
                 Headed::Holds(header, holding) => headers.push((index, header, holding)),
-                Headed::Unread => unread[index] = true,
+                Headed::Unread => return Err(unreplayed()),
                 Headed::Other => other = true,
                 Headed::Absent => {}
             }
         }
-        headers
-            .sort_unstable_by_key(|(_, header, _)| std::cmp::Reverse((header.left, header.epoch)));
+        headers.sort_unstable_by_key(|(_, header, _)| std::cmp::Reverse(header.epoch));
         let mut epochs = [None; 2];
         for (index, header, _) in &headers {
             epochs[*index] = Some(header.epoch);
@@ -73,25 +67,17 @@ impl Outbox {
         ];
         let floor = epochs[0].max(epochs[1]).unwrap_or(0);
         let mut outbox = Self::new(files, shelves, cipher, filled, floor);
-        let mut headers: Vec<Option<(usize, Header, Held)>> =
-            headers.into_iter().map(Some).collect();
-        for slot in 0..headers.len() {
-            let Some((index, header, holding)) = headers[slot].take() else {
-                continue;
-            };
+        for (index, header, holding) in headers {
             let size = outbox.files[index].size().map_err(io)?;
             outbox.id = header.id;
             let form = outbox.sealing(Place::Calls(header.epoch));
-            let scanned = match scan(&outbox.files[index], form, &header, size, header.left)? {
+            let scanned = match scan(&outbox.files[index], form, &header, size)? {
                 Scan::Holds(scanned) => *scanned,
-                Scan::Unread => {
-                    unread[index] = true;
-                    continue;
-                }
+                Scan::Unread => return Err(unreplayed()),
                 Scan::Damaged => continue,
             };
             let other = 1 - index;
-            outbox.behind = Behind::opened(epochs[other], unread[other]);
+            outbox.behind = Behind::opened(epochs[other]);
             outbox.current = index;
             outbox.epoch = header.epoch;
             outbox.region = (header.region, header.sum);
@@ -100,53 +86,20 @@ impl Outbox {
             outbox.held = size;
             outbox.index = scanned.index;
             outbox.index.rows.hold();
-            let left = header.left || unread[other];
-            if scanned.unread {
-                if left {
-                    return Err(unrenewed());
-                }
-                outbox.renew = Renew::Relay;
-                // docs/spec/storage/outbox.md, Order
-                outbox.durability = Durability::Unsynced {
-                    epoch: outbox.epoch,
-                };
-            } else {
-                outbox.reopen(&header, holding, scanned.last, size)?;
-                if !header.left && left {
-                    outbox.renew = Renew::Mark;
-                }
-            }
+            outbox.reopen(&header, holding, scanned.last, size)?;
             for (file, shelf) in outbox.retire.iter_mut().enumerate() {
                 if !outbox.index.kept.names(file) {
                     *shelf = Shelf::Retired;
                 }
             }
-            let read = headers
-                .iter_mut()
-                .find_map(|slot| slot.take_if(|(index, _, _)| *index == other))
-                .map(|(_, header, _)| header);
-            let found = epochs[other];
-            outbox.other =
-                outbox.beside(&header, left, (unread[other], found), read, scanned.known)?;
+            outbox.other = outbox.beside(&header, epochs[other])?;
             return Ok(outbox);
-        }
-        if unread[0] && unread[1] || other && unread.contains(&true) {
-            return Err(unrenewed());
         }
         if other {
             return Err(outbox.reformat()?);
         }
         outbox.id = outbox.cipher.id();
-        if unread.contains(&true) {
-            outbox.other = Other::Left {
-                ahead: false,
-                rejoin: None,
-            };
-            outbox.renew = Renew::Record;
-        }
-        outbox.current = usize::from(unread[0]);
-        let other = 1 - outbox.current;
-        outbox.behind = Behind::opened(epochs[other], unread[other]);
+        outbox.behind = Behind::opened(epochs[1]);
         Ok(outbox)
     }
 
@@ -158,28 +111,11 @@ impl Outbox {
         Ok(reformatted())
     }
 
-    /// docs/spec/storage/outbox.md, Key; docs/spec/storage/outbox.md, Left
-    fn beside(
-        &self,
-        header: &Header,
-        left: bool,
-        (unread, found): (bool, Option<u64>),
-        read: Option<Header>,
-        known: FxHashSet<String>,
-    ) -> Result<Other, StorageError> {
-        let other = 1 - self.current;
-        if left {
-            let ahead = unread && !header.left && found.is_none_or(|epoch| epoch > header.epoch);
-            let rejoin = if header.left && !unread {
-                self.reread(other, read, known)?.map(Box::new)
-            } else {
-                None
-            };
-            return Ok(Other::Left { ahead, rejoin });
-        }
+    /// docs/spec/storage/outbox.md, Key
+    fn beside(&self, header: &Header, found: Option<u64>) -> Result<Other, StorageError> {
         let earlier = match found {
             Some(epoch) => epoch > header.epoch,
-            None => self.files[other].size().map_err(io)? > 0,
+            None => self.files[1 - self.current].size().map_err(io)? > 0,
         };
         Ok(if earlier {
             Other::Earlier
@@ -220,7 +156,6 @@ impl Outbox {
             still: Weak::new(),
             carry: Carry::Idle,
             other: Other::Plain,
-            renew: Renew::Nothing,
             floor,
             region: (0, lsm::Accumulator::new().finish()),
             packer: lsm::Packer::default(),
@@ -234,95 +169,12 @@ impl Outbox {
         }
     }
 
-    /// docs/spec/storage/outbox.md, Left
-    fn reread(
-        &self,
-        file: usize,
-        header: Option<Header>,
-        known: FxHashSet<String>,
-    ) -> Result<Option<Rejoin>, StorageError> {
-        let mut rejoin = Rejoin {
-            file,
-            form: self.sealing(Place::Calls(self.epoch)),
-            index: Index::scanning(),
-            known,
-        };
-        let Some(header) = header else {
-            return Ok(Some(rejoin));
-        };
-        let size = self.files[file].size().map_err(io)?;
-        rejoin.form = Seal {
-            cipher: Arc::clone(&self.cipher),
-            id: header.id,
-            place: Place::Calls(header.epoch),
-        };
-        match scan(&self.files[file], rejoin.form.clone(), &header, size, false)? {
-            Scan::Holds(scanned) if !scanned.unread => {
-                rejoin.index = scanned.index;
-            }
-            Scan::Holds(_) | Scan::Unread => return Ok(None),
-            Scan::Damaged => {}
-        }
-        Ok(Some(rejoin))
-    }
-
-    /// docs/spec/storage/outbox.md, Left
-    pub fn upgrade(&mut self) -> Result<bool, StorageError> {
-        if self.renew == Renew::Mark {
-            self.mark(true).map_err(aborted)?;
-        }
-        if self.renew != Renew::Relay {
-            self.renew = Renew::Nothing;
-            return Ok(false);
-        }
-        self.rewrite().map_err(aborted)?;
-        Ok(true)
-    }
-
-    /// docs/spec/storage/outbox.md, Left
-    fn rewrite(&mut self) -> Result<(), StorageError> {
-        self.other = Other::Left {
-            ahead: false,
-            rejoin: None,
-        };
-        self.sync()?;
-        self.compact()?;
-        self.renew = Renew::Nothing;
-        self.sync()
-    }
-
-    /// docs/spec/storage/outbox.md, Left
-    pub(super) fn mark(&mut self, left: bool) -> Result<(), StorageError> {
-        let header = Header::new(
-            &self.cipher,
-            self.id,
-            self.epoch,
-            self.region,
-            left,
-            Shut::Open,
-        );
-        let file = self.files[self.current].as_ref();
-        header.write(file).and_then(|()| file.sync()).map_err(io)?;
-        self.shut = Shut::Open;
-        if !left {
-            self.other = Other::Plain;
-        }
-        Ok(())
-    }
-
     /// docs/spec/storage/lifecycle.yaml, Shut
     pub(super) fn opened(&mut self) -> Result<(), StorageError> {
         if self.shut == Shut::Open {
             return Ok(());
         }
-        let header = Header::new(
-            &self.cipher,
-            self.id,
-            self.epoch,
-            self.region,
-            self.other.left(),
-            Shut::Open,
-        );
+        let header = Header::new(&self.cipher, self.id, self.epoch, self.region, Shut::Open);
         header
             .lay(self.files[self.current].as_ref())
             .map_err(|_| indeterminate())?;
@@ -339,14 +191,7 @@ impl Outbox {
         let file = self.files[self.current].as_ref();
         let end = file.size().map_err(|_| indeterminate())?;
         let shut = Shut::Closed { end };
-        let header = Header::new(
-            &self.cipher,
-            self.id,
-            self.epoch,
-            self.region,
-            self.other.left(),
-            shut,
-        );
+        let header = Header::new(&self.cipher, self.id, self.epoch, self.region, shut);
         header
             .lay(file)
             .and_then(|()| file.sync())
@@ -446,7 +291,7 @@ impl Outbox {
                 index.take_rot(at, reader.at() - at);
                 continue;
             };
-            index.frame((frame.at, frame.length()), frame.payload(), &mut |_| {})?;
+            index.frame((frame.at, frame.length()), frame.payload())?;
         }
         Ok(())
     }
@@ -489,14 +334,7 @@ impl Outbox {
     pub(super) fn start(&mut self) -> Result<(), StorageError> {
         self.epoch = self.next();
         self.region = (0, lsm::Accumulator::new().finish());
-        let header = Header::new(
-            &self.cipher,
-            self.id,
-            self.epoch,
-            self.region,
-            self.other.left(),
-            Shut::Open,
-        );
+        let header = Header::new(&self.cipher, self.id, self.epoch, self.region, Shut::Open);
         let mut bytes = vec![0; FRAMES + 2 * RESERVE];
         bytes[..SHUT_HEADER].copy_from_slice(&header.bytes);
         bytes[COPY..FRAMES].copy_from_slice(&header.bytes);

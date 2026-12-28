@@ -1,5 +1,6 @@
 //! docs/spec/storage/outbox.md, Live; docs/spec/storage/end.md, Sync
 
+use super::COPY;
 use super::FRAMES;
 use super::Outbox;
 use super::file::Taken;
@@ -22,6 +23,10 @@ use crate::push::Image;
 use crate::types::Claim;
 use crate::types::Seals;
 use std::borrow::Cow;
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use value::Value;
 
 pub use super::file::AROUND;
@@ -58,6 +63,109 @@ pub enum Fault {
     Uncut(Tear),
     /// docs/spec/storage/outbox.md, Withdrawn
     Unstaged,
+}
+
+/// docs/spec/storage/outbox.md, Left
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    Header { file: usize, copy: usize },
+    Headers { file: usize },
+    Region,
+    Frames,
+    Compaction,
+}
+
+thread_local! {
+    static OPENING: std::cell::RefCell<Option<(Unread, Arc<AtomicBool>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// docs/spec/storage/outbox.md, Left
+#[must_use]
+pub fn unread_at_open(read: Unread) -> Arc<AtomicBool> {
+    let met = Arc::new(AtomicBool::new(false));
+    OPENING.replace(Some((read, Arc::clone(&met))));
+    met
+}
+
+pub(super) fn opening(
+    mut files: [Arc<dyn lsm::File>; 2],
+    cipher: &lsm::Cipher,
+) -> [Arc<dyn lsm::File>; 2] {
+    let Some((read, met)) = OPENING.take() else {
+        return files;
+    };
+    let current = || {
+        (0..files.len())
+            .filter_map(|file| {
+                let header = Header::read(files[file].as_ref(), cipher).ok()?.header()?;
+                Some((header.epoch, file, header.region))
+            })
+            .max()
+    };
+    let first = |byte: u64| byte..byte + 1;
+    let at = match read {
+        Unread::Header { file, copy } => Some((file, first((copy * COPY) as u64))),
+        Unread::Headers { file } => Some((file, 0..COPY as u64 + 1)),
+        Unread::Region => current().map(|(_, file, _)| (file, first(FRAMES as u64))),
+        Unread::Frames => current().map(|(_, file, region)| (file, first(FRAMES as u64 + region))),
+        Unread::Compaction => {
+            OPENING.set(Some((read, met)));
+            return files;
+        }
+    };
+    if let Some((file, bytes)) = at {
+        files[file] = Arc::new(Unreadable {
+            file: Arc::clone(&files[file]),
+            bytes,
+            met,
+        });
+    }
+    files
+}
+
+/// docs/spec/storage/outbox.md, Left
+struct Unreadable {
+    file: Arc<dyn lsm::File>,
+    bytes: Range<u64>,
+    met: Arc<AtomicBool>,
+}
+
+impl lsm::File for Unreadable {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
+        if at < self.bytes.end && self.bytes.start < at + buffer.len() as u64 {
+            self.met.store(true, Ordering::Relaxed);
+            return Err(lsm::Error::Io {
+                file: "outbox".to_owned(),
+                detail: "the probe's read fails".to_owned(),
+            });
+        }
+        self.file.read(at, buffer)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), lsm::Error> {
+        self.file.write(at, bytes)
+    }
+
+    fn sync(&self) -> Result<(), lsm::Error> {
+        self.file.sync()
+    }
+
+    fn order(&self) -> Result<(), lsm::Error> {
+        self.file.order()
+    }
+
+    fn start(&self, at: u64, len: u64) -> Result<(), lsm::Error> {
+        self.file.start(at, len)
+    }
+
+    fn size(&self) -> Result<u64, lsm::Error> {
+        self.file.size()
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
+        self.file.truncate(size)
+    }
 }
 
 /// docs/spec/storage/outbox.md, Withdrawn, Rot
@@ -103,6 +211,24 @@ pub(super) fn grown(buffer: &mut Vec<u8>, by: usize) {
 }
 
 impl Probe {
+    /// docs/spec/storage/outbox.md, Left
+    pub(super) fn replaying(file: &mut Arc<dyn lsm::File>) -> bool {
+        match OPENING.take() {
+            Some((Unread::Compaction, met)) => {
+                *file = Arc::new(Unreadable {
+                    file: Arc::clone(file),
+                    bytes: 0..u64::MAX,
+                    met,
+                });
+                true
+            }
+            armed => {
+                OPENING.set(armed);
+                false
+            }
+        }
+    }
+
     /// docs/spec/storage/outbox.md, Base
     pub(super) fn naming() {
         NAMING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

@@ -10,20 +10,14 @@ use super::file::Seal;
 use super::index::Index;
 use super::io;
 use super::oversized;
-use super::record::Plain;
-use super::record::Record;
 use super::unreadable;
 use crate::error::StorageError;
-use rustc_hash::FxHashSet;
 use std::sync::Arc;
 
 pub(super) struct Scanned {
     pub(super) index: Index,
     pub(super) end: u64,
     pub(super) last: Option<u64>,
-    /// docs/spec/storage/outbox.md, Left
-    pub(super) unread: bool,
-    pub(super) known: FxHashSet<String>,
 }
 
 impl Scanned {
@@ -56,18 +50,6 @@ fn entered(
         return Ok(false);
     }
     refused.take().map_or(Ok(true), Err)
-}
-
-fn know(known: &mut FxHashSet<String>, record: &Record<'_>) {
-    match record {
-        Record::Coded { id, .. } => {
-            known.insert(id.clone());
-        }
-        Record::Plain(Plain::Settled(ids)) => {
-            known.extend(ids.iter().cloned());
-        }
-        _ => {}
-    }
 }
 
 /// docs/spec/storage/outbox.md, Rewritten
@@ -111,7 +93,6 @@ pub(super) fn scan(
     form: Seal,
     header: &Header,
     size: u64,
-    knowing: bool,
 ) -> Result<Scan, StorageError> {
     let start = FRAMES as u64;
     let region = start.saturating_add(header.region);
@@ -126,7 +107,6 @@ pub(super) fn scan(
             .is_some_and(|sum| sum.finish() == header.sum)
     };
     let mut index = Index::scanning();
-    let mut known = FxHashSet::default();
     // docs/spec/storage/outbox.md, Rot
     let mut passing = None;
     let mut refused = None;
@@ -151,7 +131,7 @@ pub(super) fn scan(
             }
             if !checked {
                 if !entered(at, region, summed, &mut refused)? {
-                    return Ok(Scan::Damaged);
+                    return Ok(damaged(&reader));
                 }
                 checked = true;
             }
@@ -173,11 +153,7 @@ pub(super) fn scan(
             }
         }
         if refused.is_none() {
-            let taken = index.frame((at, length), frame.payload(), &mut |record| {
-                if knowing {
-                    know(&mut known, record);
-                }
-            });
+            let taken = index.frame((at, length), frame.payload());
             if let Err(error) = taken {
                 if checked {
                     return Err(error);
@@ -193,17 +169,9 @@ pub(super) fn scan(
     if let Some(error) = refused {
         return Err(error);
     }
-    let unread = reader.unread;
     let last = reader.last_nonzero()?;
-    Ok(Scan::Holds(Box::new(Scanned {
-        index,
-        end,
-        last: if reader.unread {
-            size.checked_sub(1)
-        } else {
-            last
-        },
-        unread,
-        known,
-    })))
+    if reader.unread {
+        return Ok(Scan::Unread);
+    }
+    Ok(Scan::Holds(Box::new(Scanned { index, end, last })))
 }

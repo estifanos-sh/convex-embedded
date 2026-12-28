@@ -2,7 +2,7 @@
 
 use super::Looked;
 use super::Outbox;
-use super::Renew;
+use super::Probe;
 use super::compact::Compaction;
 use super::frame::Carried;
 use super::index::Rows;
@@ -13,17 +13,16 @@ use crate::error::StorageError;
 impl Outbox {
     /// docs/spec/storage/outbox.md, Compact
     pub(super) fn settled(&mut self) -> Result<(), StorageError> {
-        if self.renew != Renew::Nothing
-            || self.other.left()
-            || self.naming.is_some()
-            || self.end == 0
-            || !self.compacting()
-        {
+        let due = Probe::replaying(&mut self.files[self.current]) || self.compacting();
+        if self.naming.is_some() || self.end == 0 || !due {
             return Ok(());
         }
         let synced = if self.unkept() { self.sync() } else { Ok(()) };
         match synced.and_then(|()| self.compact()) {
-            Err(error @ StorageError::CommitIndeterminate(_)) => Err(error),
+            // docs/spec/storage/outbox.md, Left
+            Err(error @ (StorageError::ReadFailed(_) | StorageError::CommitIndeterminate(_))) => {
+                Err(error)
+            }
             Ok(()) | Err(_) => Ok(()),
         }
     }

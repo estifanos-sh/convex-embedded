@@ -239,7 +239,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Compact
     fn emptying(&self, file: usize) -> bool {
-        self.retire[file] == Shelf::Retired && !self.other.left() && !self.behind.names(file)
+        self.retire[file] == Shelf::Retired && !self.behind.names(file)
     }
 
     pub(super) fn retiring(&self) -> bool {

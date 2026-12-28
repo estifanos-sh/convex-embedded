@@ -79,7 +79,7 @@ this rule leaves the candidate, and an upgrade after one resumes the stale copy.
 
 Any failure keeps the active generation and gives up the candidate (Abandoned) before the install is
 answered, a give-up the store fails owed as any step is (runtime/kernel.yaml, Broken); a cutover whose compaction
-fails, or that finds a file of calls left, is `EMBEDDED_STORAGE` (storage/outbox.md, Restored); a
+fails is `EMBEDDED_STORAGE` (storage/outbox.md, Restored); a
 row the target schema refuses is `EMBEDDED_DEFINITION`, naming generation, table, row and remedy: as Convex refuses a
 schema push its documents do not match, no retry of the same definition clears it.
 

@@ -207,8 +207,6 @@ impl EmbeddedStore {
     }
 
     fn admitted(&self, selector_key: &str) -> Result<(), StorageError> {
-        // docs/spec/storage/outbox.md, Batch
-        self.driver.outbox_trust()?;
         self.lock().validate_layout()?;
         let bootstrapped = self.layout()? == Layout::Bootstrapped;
         if bootstrapped

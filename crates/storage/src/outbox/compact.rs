@@ -8,6 +8,8 @@ use super::Looked;
 use super::Other;
 use super::Outbox;
 use super::Shelf;
+use super::base::Based;
+use super::base::unbased;
 use super::file::HEAD;
 use super::file::Header;
 use super::file::Place;
@@ -40,7 +42,7 @@ use super::record::Spot;
 use super::record::extend;
 use super::record::sorted;
 use super::record::unpacked;
-use super::uncompacted;
+use super::rename::renamed;
 use super::unreadable;
 use crate::error::StorageError;
 use lsm::TAG;
@@ -48,6 +50,8 @@ use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use value::Object;
+use value::Value;
 
 /// docs/spec/storage/outbox.md, Compact
 #[derive(Default)]
@@ -148,7 +152,7 @@ enum Next {
 impl Outbox {
     /// docs/spec/storage/outbox.md, Compact
     pub(crate) fn tidy(&mut self) -> Result<(), StorageError> {
-        if self.end == 0 || self.other.left() {
+        if self.end == 0 {
             return Ok(());
         }
         match std::mem::take(&mut self.compaction) {
@@ -172,7 +176,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/maintenance.md, Called
     pub(crate) fn compacts(&self) -> bool {
-        if self.end == 0 || self.other.left() || self.naming.is_some() || self.draining() {
+        if self.end == 0 || self.naming.is_some() || self.draining() {
             return false;
         }
         match &self.compaction {
@@ -206,9 +210,6 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Compact
     /// docs/spec/storage/outbox.md, Restored
     pub fn compact_held(&mut self) -> Result<(), StorageError> {
-        if self.other.left() {
-            return Err(uncompacted());
-        }
         if self.index.live() == 0 {
             return Ok(());
         }
@@ -376,14 +377,7 @@ impl Outbox {
         }
         let length = writer.end() - FRAMES as u64;
         let sum = writer.sum.as_ref().map_or_default(lsm::Accumulator::finish);
-        let header = Header::new(
-            &self.cipher,
-            self.id,
-            epoch,
-            (length, sum),
-            self.other.left(),
-            Shut::Open,
-        );
+        let header = Header::new(&self.cipher, self.id, epoch, (length, sum), Shut::Open);
         header.whole(file.as_ref()).map_err(io)?;
         Ok(Some((length, sum)))
     }
@@ -528,7 +522,7 @@ impl Outbox {
             return Err(unreadable("a frame does not read back"));
         };
         let laid = writer.laid(frame.payload(), &[])?;
-        index.frame(laid, frame.payload(), &mut |_| {})?;
+        index.frame(laid, frame.payload())?;
         Ok(ControlFlow::Continue(laid.1))
     }
 
@@ -739,6 +733,15 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Compact
+    pub(super) const fn next(&self) -> u64 {
+        if self.epoch > self.floor {
+            self.epoch + 1
+        } else {
+            self.floor + 1
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
     pub(super) fn abandon(&mut self) {
         match std::mem::take(&mut self.compaction) {
             Compaction::Region(region) if region.rekept => self.forget(&region),
@@ -784,6 +787,48 @@ impl Outbox {
         bytes.truncate(from + spot.size);
         bytes.drain(..from);
         Ok(bytes)
+    }
+
+    /// docs/spec/storage/outbox.md, Base
+    fn based_body(
+        source: &(Arc<dyn lsm::File>, Seal),
+        rows: &Rows,
+        base: usize,
+        bound: &FxHashMap<String, FxHashMap<String, String>>,
+    ) -> Result<(Row, Vec<u8>), StorageError> {
+        let stood = rows.stood.get(base).ok_or_else(unbased)?;
+        let mut body = Self::read_at(source, stood.spot)?;
+        let bound = bound.get(&stood.row.0);
+        let unnamed = Based::head(&body)?.0.is_none();
+        if unnamed || bound.is_some() {
+            let mut based = Based::decode(&body, &stood.row.0)?;
+            if bound.is_some_and(|bound| renamed(&mut based.value, bound)) || unnamed {
+                body = based.body();
+            }
+        }
+        Ok((stood.row.clone(), body))
+    }
+
+    /// docs/spec/storage/outbox.md, Base
+    pub(super) fn stood_whole(
+        source: &(Arc<dyn lsm::File>, Seal),
+        rows: &Rows,
+        call: &Call,
+        nth: usize,
+    ) -> Result<Option<Object>, StorageError> {
+        let Some(stood) = call
+            .stands
+            .get(nth)
+            .copied()
+            .flatten()
+            .and_then(|base| rows.stood.get(base))
+        else {
+            return Ok(None);
+        };
+        match Based::decode(&Self::read_at(source, stood.spot)?, &stood.row.0)?.value {
+            Value::Object(fields) => Ok(Some(fields)),
+            _ => Err(unbased()),
+        }
     }
 
     /// docs/spec/storage/outbox.md, Coded

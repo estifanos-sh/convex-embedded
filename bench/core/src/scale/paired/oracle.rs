@@ -735,6 +735,14 @@ pub(super) enum Act {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         block: Option<usize>,
     },
+    /// Device `at` closed, then launched while `read` of a file of calls fails: that open refuses
+    /// `EMBEDDED_STORAGE`, but where one copy of a header is unread and the other holds, and the
+    /// launch after it holds every call and kept item the device held
+    /// (docs/spec/storage/outbox.md, Left). Offered to tapes alone.
+    Unread {
+        at: usize,
+        read: Read,
+    },
 }
 
 impl Act {
@@ -831,6 +839,7 @@ impl Act {
             Self::Cell { .. } => 81,
             Self::Pry { .. } => 90,
             Self::Uncut { .. } => 82,
+            Self::Unread { .. } => 92,
             Self::Resign { .. } => 83,
             Self::Reissue { .. } => 84,
             Self::Slow { .. } => 85,
@@ -1792,6 +1801,46 @@ impl Forge {
     )]
     const fn plain(&self) -> bool {
         matches!(self, Self::Held)
+    }
+}
+
+/// The read of a file of calls an [`Act::Unread`] fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Read {
+    /// Copy `copy` of the header of file `file`.
+    Header { file: usize, copy: usize },
+    /// Both copies of the header of file `file`.
+    Headers { file: usize },
+    /// The current file's region.
+    Region,
+    /// The current file's frames past its region.
+    Frames,
+    /// The current file, once the open compacts in its replay, which the probe makes it do.
+    Compaction,
+}
+
+impl Read {
+    const ALL: [Self; 9] = [
+        Self::Header { file: 0, copy: 0 },
+        Self::Header { file: 0, copy: 1 },
+        Self::Header { file: 1, copy: 0 },
+        Self::Header { file: 1, copy: 1 },
+        Self::Headers { file: 0 },
+        Self::Headers { file: 1 },
+        Self::Region,
+        Self::Frames,
+        Self::Compaction,
+    ];
+
+    const fn armed(self) -> storage::outbox::Unread {
+        match self {
+            Self::Header { file, copy } => storage::outbox::Unread::Header { file, copy },
+            Self::Headers { file } => storage::outbox::Unread::Headers { file },
+            Self::Region => storage::outbox::Unread::Region,
+            Self::Frames => storage::outbox::Unread::Frames,
+            Self::Compaction => storage::outbox::Unread::Compaction,
+        }
     }
 }
 
@@ -6257,6 +6306,20 @@ impl Rooms {
             .as_ref()
     }
 
+    /// The calls device `at`'s outbox holds.
+    fn laid(&self, at: usize) -> Result<BTreeSet<String>, String> {
+        let mut ids = BTreeSet::new();
+        self.world
+            .peer(at)?
+            .driven
+            .core
+            .outbox_calls(&mut |call| {
+                ids.insert(call.id);
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(ids)
+    }
+
     /// [`Act::Uncut`]'s keystroke into `block`: a whole frame's success never reaches device `at`
     /// while its view shows the text before it, loading allowed (docs/spec/storage/end.md, Watches; docs/spec/queries/watches.yaml,
     /// Landed).
@@ -6529,7 +6592,7 @@ impl Rooms {
             Act::Reconnect { at } => Some((at, "reconnect")),
             Act::Stall { at } => Some((at, "stall")),
             Act::Reauth { at, .. } => Some((at, "reauth")),
-            Act::Relaunch { at } => Some((at, "relaunch")),
+            Act::Relaunch { at } | Act::Unread { at, .. } => Some((at, "relaunch")),
             Act::Unslot { at } => Some((at, "unslotted")),
             Act::Empty { at } => Some((at, "emptied")),
             Act::Corrupt { at } | Act::Rot { at, .. } => Some((at, "corrupt")),
@@ -8369,7 +8432,8 @@ impl Rooms {
             | Act::Crash { at }
             | Act::Empty { at }
             | Act::Backup { at }
-            | Act::Rewind { at, .. } => {
+            | Act::Rewind { at, .. }
+            | Act::Unread { at, .. } => {
                 // A rewind's quiet starts a stopped host first, so the writes it made land.
                 if let Act::Rewind { late, .. } = *act {
                     self.act(&Act::Quiet)?;
@@ -8466,6 +8530,14 @@ impl Rooms {
                 let rewound = matches!(act, Act::Rewind { .. });
                 let rolled = self.world.peer(at)?.rolled;
                 self.emptied(at)?;
+                let unread = match *act {
+                    Act::Unread { read, .. } => Some(read),
+                    _ => None,
+                };
+                let held = match unread {
+                    Some(_) => self.laid(at)?,
+                    None => BTreeSet::new(),
+                };
                 // The fresh core starts replicating as a host's open starts it, whatever the
                 // network; the network reaches it as its own input.
                 self.world.relaunched(at, online, &mut |mut driven| {
@@ -8479,11 +8551,23 @@ impl Rooms {
                             if backed || rewound {
                                 backup(path, rewound)?;
                             }
+                            if let Some(read) = unread {
+                                Driven::unread(path, read.armed())?;
+                            }
                             Ok(())
                         })?;
                         Ok(driven)
                     }
                 })?;
+                let lost: Vec<String> = held.difference(&self.laid(at)?).cloned().collect();
+                if unread.is_some() && !lost.is_empty() {
+                    self.failed.push((
+                        "unread",
+                        format!(
+                            "device {at}'s open after a refused one lost calls {lost:?} (docs/spec/storage/outbox.md, Left)"
+                        ),
+                    ));
+                }
                 // The fresh core has reported no admission yet.
                 if let Admission::Unadmitted(stands, _) = self.admissions[at] {
                     self.admissions[at] = Admission::Unadmitted(stands, 0);
@@ -10448,6 +10532,7 @@ impl Rooms {
                 0,
             ));
         }
+        choices.extend(Read::ALL.map(|read| (Act::Unread { at, read }, 0)));
         choices.push((Act::Expire { at }, 1));
         choices.push((
             Act::Signout {

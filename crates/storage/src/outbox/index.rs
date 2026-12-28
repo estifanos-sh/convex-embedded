@@ -216,13 +216,11 @@ impl Index {
         &mut self,
         (at, length): (u64, u64),
         payload: &[u8],
-        each: &mut dyn FnMut(&Record<'_>),
     ) -> Result<(), StorageError> {
         let records = records(payload)?;
         let whole = records.len() == 1;
         let mut weights = 0;
         for (record, from, size) in records {
-            each(&record);
             let weight = if whole {
                 length
             } else {

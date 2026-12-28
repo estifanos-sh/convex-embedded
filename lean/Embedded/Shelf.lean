@@ -29,15 +29,12 @@ other file of calls, so the file of calls it left behind still names the kept fi
 The schema is set by the setup's commit after an emptying and changed in place by a cutover
 (`Step.declare`), each once a compaction moved every record, which owes a restore wherever it takes
 a row an earlier schema refused; a row it refuses is kept and unwritten. The file of calls beside
-the current one is one value (`Other`), so no state holds three: none, the one a compaction left
-behind (`older`), or that one or the newer one left; `prior` is every other header a header a power
-cut can leave may have beside it. An open falls back to the older one when the newer region does
-not hold (`Step.abandon`), and reads it while the newer file is left (`Step.fallback`), every
-header staying where it lies and the store's open refusing until the rejoin, after which the older
-one is the one a compaction left behind again (`Step.rejoin`). An open that cannot read the older
-one leaves it (`Step.leave`), the store serving from the current file, until it reads whole and is
-emptied (`Step.join`). No kept file a file of calls names is emptied, so each of them is claimed
-(`St.claimed`), and no step touches a slot a file of calls on disk names (`spares`).
+the current one is one value (`Other`), so no state holds three: none, or the one a compaction
+left behind (`older`); `prior` is every other header a header a power cut can leave may have beside
+it. An open falls back to the older one when the newer region does not hold (`Step.abandon`); one
+that meets a read that fails refuses, which is no step (`docs/spec/storage/outbox.md, Left`). No
+kept file a file of calls names is emptied, so each of them is claimed (`St.claimed`), and no step
+touches a slot a file of calls on disk names (`spares`).
 
 The theorems are the asks. No row is lost or resurrected at any crash point: every header a
 power cut can leave reads, from its kept runs and its records, exactly the rows its commits
@@ -53,8 +50,7 @@ what an unread store or a schema that refuses a row cannot write back (`rekeep_l
 never repeats until rot strikes again or an open falls back (`rekeep_once`). A restore writes each declared row as its
 commits left it (`restore_holds`), and never one deleted since the store owed it
 (`skipped_gone`). An emptying is done again until its setup's commit, whatever cut falls between
-(`empties_again`, `empty_back`). While a file of calls is left nothing reads a kept run or
-changes a kept file (`left_reads`). Each copy costs what the moves since the last laid
+(`empties_again`, `empty_back`). Each copy costs what the moves since the last laid
 (`copy_cost`).
 -/
 
@@ -788,55 +784,25 @@ end Point
 its partition's runs whose bytes a kept file still holds. -/
 def Index.due (i : Index) : Bool := decide (i.laid < i.moves) || !i.clears.isEmpty
 
-/-- The file of calls beside the current one (`docs/spec/storage/outbox.md, Current, Left`): none,
-emptied or abandoned; the one a compaction left behind, which a fallback can read (`older`); that
-one left, a read of it failing, while the store serves from the current one (`earlier`); or the
-one of the later epoch left, a read of it failing, the current header being the one a compaction
-left behind, while the store's open refuses (`later`). There are two files of calls, so one value
-holds the other. -/
+/-- The file of calls beside the current one (`docs/spec/storage/outbox.md, Current`): none,
+emptied or abandoned, or the one a compaction left behind, which a fallback can read (`older`). -/
 inductive Other where
   | none
   | older (o : Point)
-  | earlier (o : Point)
-  | later (a : Point)
 
 namespace Other
 
 /-- The header a fallback can read. -/
 def olders : Other → List Point
   | older o => [o]
-  | _ => []
-
-/-- The header of the file left, which its rejoin reads again. -/
-def lefts : Other → List Point
-  | earlier o => [o]
-  | later a => [a]
-  | _ => []
+  | none => []
 
 def map (f : Point → Point) : Other → Other
   | none => none
   | older o => older (f o)
-  | earlier o => earlier (f o)
-  | later a => later (f a)
-
-def isLeft : Other → Bool
-  | earlier _ => true
-  | later _ => true
-  | _ => false
-
-/-- Whether the store serves: no file of calls of the later epoch is left. -/
-def serves : Other → Bool
-  | later _ => false
-  | _ => true
-
-theorem lefts_nil {o : Other} (l : o.isLeft = false) : o.lefts = [] := by
-  cases o <;> simp_all [isLeft, lefts]
 
 @[simp] theorem olders_map (f : Point → Point) (o : Other) :
     (o.map f).olders = o.olders.map f := by cases o <;> rfl
-
-@[simp] theorem lefts_map (f : Point → Point) (o : Other) :
-    (o.map f).lefts = o.lefts.map f := by cases o <;> rfl
 
 end Other
 
@@ -859,12 +825,12 @@ def points (s : St) : List Point := s.head :: s.back
 current header or one a power cut can leave. -/
 def olders (s : St) : List Point := s.other.olders ++ s.prior
 
-/-- The headers the claims hold of: every one a power cut can leave, every one a fallback can
-read, and the left one, which its rejoin reads again. -/
-def claimed (s : St) : List Point := s.points ++ s.olders ++ s.other.lefts
+/-- The headers the claims hold of: every one a power cut can leave and every one a fallback can
+read. -/
+def claimed (s : St) : List Point := s.points ++ s.olders
 
 /-- The headers of the files of calls on disk: the current one and the one beside it. -/
-def files (s : St) : List Point := s.head :: (s.other.olders ++ s.other.lefts)
+def files (s : St) : List Point := s.head :: s.other.olders
 
 def put (s : St) (x : Item) : St := { s with head := s.head.put x, back := s.head :: s.back }
 
@@ -912,17 +878,16 @@ behind, still naming the kept file copied from. -/
 def copy (s : St) : St :=
   { s.shift.compact with back := s.head :: s.back, other := .older s.head, prior := s.olders }
 
-/-- Whether a fence empties the kept file the current header does not name: no file of calls
-is left and the one a compaction left behind names it neither. -/
+/-- Whether a fence empties the kept file the current header does not name: the file of calls a
+compaction left behind names it neither. -/
 def wipes (s : St) : Bool :=
   match s.other with
   | .none => true
   | .older o => decide (o.index.file = s.head.index.file)
-  | _ => false
 
 /-- A fence or a barrier: the current file ordered, so a power cut keeps the newest header and
-the file of calls beside it, and the kept file neither names emptied unless a file of calls is
-left (`docs/spec/storage/outbox.md, Compact`). -/
+the file of calls beside it, and the kept file neither names emptied
+(`docs/spec/storage/outbox.md, Compact`). -/
 def fence (s : St) : St :=
   { s with
     disk := if s.wipes then s.disk.wipe (!s.head.index.file) else s.disk
@@ -931,9 +896,9 @@ def fence (s : St) : St :=
     gate := .One }
 
 /-- A reopen reading header `q`: after a power cut the one it kept, after a crash the newest the
-page cache holds, beside the file of calls `o` a fallback may read, or the file left, which stays
-left. Until its first fence a later power cut may still fall back to any header that was a point,
-so every one stays one, and both kept files are named. -/
+page cache holds, beside the file of calls `o` a fallback may read. Until its first fence a later
+power cut may still fall back to any header that was a point, so every one stays one, and both kept
+files are named. -/
 def cut (s : St) (q : Point) (o : Other) : St :=
   { s with head := q, back := s.points, other := o, prior := s.olders, gate := .Both }
 
@@ -970,95 +935,65 @@ def empty (s : St) (decl : Key → Bool) : St :=
 def declare (s : St) (decl : Key → Bool) (owe : Nat → Bool) : St :=
   { s with head := s.head.declare decl owe, back := s.head :: s.back }
 
-/-- A read of the current file of calls failing at an open: the file a compaction left behind is
-read instead, the current one left whole, and the store's open refuses
-(`docs/spec/storage/outbox.md, Batch, Left`). Every header stays where it lies. -/
-def fallback (s : St) (o : Point) : St :=
-  { s with head := o, other := .later s.head, gate := .Both }
-
 /-- The current file's region not holding at an open: the file a compaction left behind is the
 current one, and the newer abandoned (`docs/spec/storage/outbox.md, Current`). -/
 def abandon (s : St) (o : Point) : St :=
   { s with head := o, back := [], other := .none, prior := [], gate := .Both }
 
-/-- The left file of the later epoch reading again: its header is the current one once more,
-and the file a fallback read is the one a compaction left behind again. -/
-def rejoin (s : St) (a : Point) : St :=
-  { s with head := a, other := .older s.head, gate := .Both }
-
-/-- A read of the file of calls a compaction left behind failing at an open: it is left whole,
-named left by the current header, and the store serves from the current file. -/
-def leave (s : St) (o : Point) : St :=
-  { s with other := .earlier o }
-
-/-- The left file of the earlier epoch reading again: the live calls it holds that the current
-file lacks are appended to it, no item among them, and it is emptied, so the current header
-stands and no fallback reads it again. -/
-def join (s : St) : St :=
-  { s with other := .none }
-
 end St
 
 /-- The steps of a store's life. Each write a compaction or a copy lays before its header is a
 step of its own (`append`, `wipe`), so a power cut after any of them is a `cut` of a reachable
-state. Nothing reads or rewrites a kept run while a file of calls is left, and nothing empties
-or overwrites a kept file a file of calls a fallback reads names. -/
+state. Nothing empties or overwrites a kept file a file of calls a fallback reads names. -/
 inductive Step : St → St → Prop where
-  | put {s : St} {x : Item} : s.other.serves = true → s.head.readable = true →
+  | put {s : St} {x : Item} : s.head.readable = true →
       x.key?.isSome → s.head.Valid s.head.decl x → Step s (s.put x)
-  | clear {s : St} (p : Nat) : s.other.serves = true → s.head.readable = true →
-      Step s (s.clear p)
+  | clear {s : St} (p : Nat) : s.head.readable = true → Step s (s.clear p)
   | append {s : St} (f : Bool) (xs : List Item) : Step s { s with disk := s.disk.writes f xs }
-  | wipe {s : St} {g : Bool} : s.other.isLeft = false → g ≠ s.head.index.file →
+  | wipe {s : St} {g : Bool} : g ≠ s.head.index.file →
       s.gate = .One → (∀ o ∈ s.olders, o.index.file ≠ g) → Step s { s with disk := s.disk.wipe g }
-  | compact {s : St} : s.other.isLeft = false → s.back = [] → Copied.Step s.gate .Move s.gate →
+  | compact {s : St} : s.back = [] → Copied.Step s.gate .Move s.gate →
       Step s s.compact
   /-- A compaction that copies, once a sync made the current file the one a power cut keeps,
   into the kept file no file of calls a fallback reads names. -/
-  | copy {s : St} : s.other.isLeft = false → s.back = [] →
+  | copy {s : St} : s.back = [] →
       (∀ o ∈ s.olders, o.index.file = s.head.index.file) →
       Copied.Step s.gate .Copy .Both → Step s s.copy
   | fence {s : St} : Copied.Step s.gate .Fence .One → Step s s.fence
-  /-- A reopen: the file left stays left, else the file a fallback may read is any older one. -/
-  | cut {s : St} {q : Point} {o : Other} : s.other.serves = true → q ∈ s.points →
-      (s.other.isLeft = true ∧ o = s.other ∨
-        s.other.isLeft = false ∧ (o = .none ∨ ∃ p ∈ s.olders, o = .older p)) →
-      Copied.Step s.gate .Cut .Both → Step s (s.cut q o)
-  | restore {s : St} {k : Key} : s.other.isLeft = false → s.head.readable = true →
+  /-- A reopen: the file a fallback may read is any older one. -/
+  | cut {s : St} {q : Point} {o : Other} : q ∈ s.points →
+      (o = .none ∨ ∃ p ∈ s.olders, o = .older p) → Copied.Step s.gate .Cut .Both →
+      Step s (s.cut q o)
+  | restore {s : St} {k : Key} : s.head.readable = true →
       s.head.decl k = true → s.head.owes k.part = true → s.head.store k = none →
       s.head.passed k = false → Step s (s.restore k)
-  | restored {s : St} {p : Nat} : s.other.isLeft = false → s.head.readable = true →
+  | restored {s : St} {p : Nat} : s.head.readable = true →
       s.head.owes p = true →
       (∀ k : Key, k.part = p → s.head.decl k = true → s.head.store k ≠ none ∨
         s.head.passed k = true ∨ look (s.disk.named s.head.index) k = none) →
       Step s (s.restored p)
   /-- An emptying of a store this build reads (`docs/spec/sync/reset.md, Epoch`): only once no
   header a power cut can leave passed rot, so every re-keep landed first, and behind a fence. -/
-  | drop {s : St} : s.other.isLeft = false → s.back = [] → (∀ q ∈ s.points, q.rotted = false) →
+  | drop {s : St} : s.back = [] → (∀ q ∈ s.points, q.rotted = false) →
       s.head.readable = true → Step s s.unread
   /-- The setup's commit, once the compaction of the emptying open moved every record. -/
-  | empty {s : St} (decl : Key → Bool) : s.other.isLeft = false →
+  | empty {s : St} (decl : Key → Bool) :
       (∀ q ∈ s.points, q.readable = false) → s.head.calls = [] → s.head.rotted = false →
       Step s (s.empty decl)
   /-- A cutover's commit, once the compaction before it moved every record and dropped every
   rotted frame (`docs/spec/storage/outbox.md, Restored`), owing a restore in every partition that
   may hold a row it takes and the schema before refused. -/
-  | declare {s : St} (decl : Key → Bool) (owe : Nat → Bool) : s.other.isLeft = false →
+  | declare {s : St} (decl : Key → Bool) (owe : Nat → Bool) :
       s.head.readable = true → s.head.calls = [] → s.head.rotted = false →
       (∀ k : Key, decl k = true → s.head.decl k = false → owe k.part = true) →
       Step s (s.declare decl owe)
-  /-- A fallback, at an open, which wrote nothing since the last fence. -/
-  | fallback {s : St} {o : Point} : s.other = .older o → s.back = [] → Step s (s.fallback o)
   | abandon {s : St} {o : Point} : s.other = .older o → Step s (s.abandon o)
-  | rejoin {s : St} {a : Point} : s.other = .later a → Step s (s.rejoin a)
-  | leave {s : St} {o : Point} : s.other = .older o → Step s (s.leave o)
-  | join {s : St} {o : Point} : s.other = .earlier o → Step s s.join
 
 /-- What an open finds and no step chose: rot, a frame of the current file of calls passed by
 its length, its records lost, the store whole; or a store this build cannot read (another
 layout's, or bytes a checksum refuses), emptied. -/
 inductive Fault : St → St → Prop where
-  | rot {s : St} (pre mid post : List Item) : s.other.isLeft = false →
+  | rot {s : St} (pre mid post : List Item) :
       s.head.calls = pre ++ mid ++ post →
       Fault s { s with head := { s.head with
         calls := pre ++ post, rot := .passed (s.head.torn ++ mid) } }
@@ -1569,17 +1504,14 @@ theorem mem_points {s : St} {q : Point} : q ∈ s.points ↔ q = s.head ∨ q �
   simp [St.points]
 
 theorem mem_claimed {s : St} {q : Point} :
-    q ∈ s.claimed ↔ q ∈ s.points ∨ q ∈ s.olders ∨ q ∈ s.other.lefts := by
+    q ∈ s.claimed ↔ q ∈ s.points ∨ q ∈ s.olders := by
   simp [claimed]
 
 theorem points_claimed {s : St} {q : Point} (m : q ∈ s.points) : q ∈ s.claimed :=
   mem_claimed.mpr (Or.inl m)
 
 theorem olders_claimed {s : St} {q : Point} (m : q ∈ s.olders) : q ∈ s.claimed :=
-  mem_claimed.mpr (Or.inr (Or.inl m))
-
-theorem left_claimed {s : St} {q : Point} (m : q ∈ s.other.lefts) : q ∈ s.claimed :=
-  mem_claimed.mpr (Or.inr (Or.inr m))
+  mem_claimed.mpr (Or.inr m)
 
 theorem head_claimed (s : St) : s.head ∈ s.claimed := points_claimed (by simp [points])
 
@@ -1617,13 +1549,12 @@ theorem Inv.push {s : St} (h : Inv s) {q : Point}
     (g : q.Good q.decl s.disk) (file : s.gate = .One → q.index.file = s.head.index.file) :
     Inv { s with head := q, back := s.head :: s.back } where
   good p m := by
-    rcases St.mem_claimed.mp m with m | m | m
+    rcases St.mem_claimed.mp m with m | m
     · change p ∈ q :: s.points at m
       rcases List.mem_cons.mp m with e | e
       · subst e; exact g
       · exact h.good p (St.points_claimed e)
     · exact h.good p (St.olders_claimed m)
-    · exact h.good p (St.left_claimed m)
   gate g' p m := by
     simp only [List.mem_cons] at m
     rcases m with e | e
@@ -1706,7 +1637,7 @@ theorem compact_inv {s : St} (h : Inv s) (b : s.back = []) :
     uncleared := by simp [St.compact, Point.torn] }
   exact {
     good := fun p m => by
-      rcases St.mem_claimed.mp m with m | m | m
+      rcases St.mem_claimed.mp m with m | m
       · change p ∈ s.compact.head :: s.head :: s.back at m
         simp only [b, List.mem_cons, List.not_mem_nil, or_false] at m
         rcases m with e | e
@@ -1716,24 +1647,21 @@ theorem compact_inv {s : St} (h : Inv s) (b : s.back = []) :
         rcases List.mem_cons.mp m with e | m
         · subst e; exact gq
         · exact hd.good p (St.olders_claimed m)
-      · change p ∈ Other.lefts (.older s.head) at m
-        simp [Other.lefts] at m
     gate := fun _ p m => by
       simp only [b, List.mem_cons, List.not_mem_nil, or_false] at m
       subst m; rfl }
 
-theorem shift_inv {s : St} (h : Inv s) (l : s.other.isLeft = false) (b : s.back = [])
+theorem shift_inv {s : St} (h : Inv s) (b : s.back = [])
     (o : ∀ p ∈ s.olders, p.index.file = s.head.index.file) : Inv s.shift := by
   let g := !s.head.index.file
   have ne : s.head.index.file ≠ g := by simp [g]
   have other : ∀ q ∈ s.claimed, q.index.file ≠ g := by
     intro q m
-    rcases St.mem_claimed.mp m with m | m | m
+    rcases St.mem_claimed.mp m with m | m
     · rcases St.mem_points.mp m with e | e
       · subst e; exact ne
       · rw [b] at e; cases e
     · rw [o q m]; exact ne
-    · rw [Other.lefts_nil l] at m; simp at m
   let xs := copied (s.disk.named s.head.index)
   have h1 : Inv { s with disk := s.disk.wipe g } :=
     h.disk (fun q m => ⟨(Disk.wipe_named (other q m)).1,
@@ -1770,12 +1698,10 @@ theorem shift_inv {s : St} (h : Inv s) (l : s.other.isLeft = false) (b : s.back 
     uncleared := gh.uncleared }
   exact {
     good := fun p m => by
-      rcases St.mem_claimed.mp m with m | m | m
+      rcases St.mem_claimed.mp m with m | m
       · change p ∈ [_] at m
         rw [List.mem_singleton] at m; subst m; exact gq
       · exact h2.good p (St.olders_claimed m)
-      · change p ∈ s.other.lefts at m
-        rw [Other.lefts_nil l] at m; simp at m
     gate := fun e => by cases e }
 
 /-- The kept file a copy writes, and every write a compaction lays past it, leave each slot an
@@ -1790,9 +1716,9 @@ theorem other_keep {d : Disk} {i : Index} {g : Bool} (ne : i.file ≠ g) (b : d.
   have x2 := Disk.writes_named x1.2 g ys
   exact ⟨x2.1.trans (x1.1.trans w.1), x2.2⟩
 
-theorem copy_inv {s : St} (h : Inv s) (l : s.other.isLeft = false) (b : s.back = [])
+theorem copy_inv {s : St} (h : Inv s) (b : s.back = [])
     (o : ∀ p ∈ s.olders, p.index.file = s.head.index.file) : Inv s.copy := by
-  have hs := shift_inv h l b o
+  have hs := shift_inv h b o
   have hc := compact_inv hs rfl
   let g := !s.head.index.file
   have ne : ∀ f : Bool, f = s.head.index.file → f ≠ g := by
@@ -1806,7 +1732,7 @@ theorem copy_inv {s : St} (h : Inv s) (l : s.other.isLeft = false) (b : s.back =
     exact (h.good q m).disk k.1 k.2
   exact {
     good := fun p m => by
-      rcases St.mem_claimed.mp m with m | m | m
+      rcases St.mem_claimed.mp m with m | m
       · change p ∈ s.shift.compact.head :: s.head :: s.back at m
         simp only [b, List.mem_cons, List.not_mem_nil, or_false] at m
         rcases m with e | e
@@ -1816,12 +1742,7 @@ theorem copy_inv {s : St} (h : Inv s) (l : s.other.isLeft = false) (b : s.back =
         rcases List.mem_cons.mp m with e | m
         · subst e; exact keep _ s.head_claimed rfl
         · exact keep _ (St.olders_claimed m) (o p m)
-      · change p ∈ Other.lefts (.older s.head) at m
-        simp [Other.lefts] at m
     gate := fun e => by cases e }
-
-theorem St.wipes_left {s : St} (w : s.wipes = true) : s.other.isLeft = false := by
-  unfold St.wipes at w; split at w <;> simp_all [Other.isLeft]
 
 theorem St.wipes_older {s : St} (w : s.wipes = true) {o : Point} (e : s.other = .older o) :
     o.index.file = s.head.index.file := by
@@ -1834,17 +1755,15 @@ theorem fence_inv {s : St} (h : Inv s) : Inv s.fence := by
     rw [this]
     exact {
       good := fun q m => by
-        rcases St.mem_claimed.mp m with m | m | m
+        rcases St.mem_claimed.mp m with m | m
         · change q ∈ [s.head] at m
           simp only [List.mem_singleton] at m
           subst m; exact h.head
         · change q ∈ s.other.olders ++ [] at m
           rw [List.append_nil] at m
           exact h.good q (St.olders_claimed (List.mem_append_left _ m))
-        · exact h.good q (St.left_claimed m)
       gate := fun _ q m => by simp at m }
-  · have l := St.wipes_left w
-    have : s.fence = { s with
+  · have : s.fence = { s with
         disk := s.disk.wipe (!s.head.index.file)
         back := []
         prior := []
@@ -1859,13 +1778,11 @@ theorem fence_inv {s : St} (h : Inv s) : Inv s.fence := by
     exact {
       good := fun q m => by
         have e : q = s.head ∨ s.other = .older q := by
-          rcases St.mem_claimed.mp m with m | m | m
+          rcases St.mem_claimed.mp m with m | m
           · change q ∈ [s.head] at m
             exact Or.inl (List.mem_singleton.mp m)
           · change q ∈ s.other.olders ++ [] at m
             right; cases o : s.other <;> simp_all [Other.olders]
-          · change q ∈ s.other.lefts at m
-            rw [Other.lefts_nil l] at m; simp at m
         have mq : q ∈ s.claimed := by
           rcases e with e | e
           · subst e; exact s.head_claimed
@@ -1875,34 +1792,26 @@ theorem fence_inv {s : St} (h : Inv s) : Inv s.fence := by
       gate := fun _ q m => by simp at m }
 
 /-- The headers a reopen choosing `o` claims: every one claimed before. -/
-theorem cut_claimed {s : St} {o : Other}
-    (mo : s.other.isLeft = true ∧ o = s.other ∨
-      s.other.isLeft = false ∧ (o = .none ∨ ∃ p ∈ s.olders, o = .older p)) :
-    ∀ p ∈ o.olders ++ o.lefts, p ∈ s.claimed := by
+theorem cut_claimed {s : St} {o : Other} (mo : o = .none ∨ ∃ p ∈ s.olders, o = .older p) :
+    ∀ p ∈ o.olders, p ∈ s.claimed := by
   intro p e
-  rcases mo with ⟨_, mo⟩ | ⟨_, mo | ⟨p', mp', mo⟩⟩
-  · subst mo
-    rcases List.mem_append.mp e with e | e
-    · exact St.olders_claimed (List.mem_append_left _ e)
-    · exact St.left_claimed e
-  · subst mo; simp [Other.olders, Other.lefts] at e
-  · subst mo; simp [Other.olders, Other.lefts] at e; subst e; exact St.olders_claimed mp'
+  rcases mo with mo | ⟨p', mp', mo⟩
+  · subst mo; simp [Other.olders] at e
+  · subst mo; simp [Other.olders] at e; subst e; exact St.olders_claimed mp'
 
 theorem cut_inv {s : St} {q : Point} {o : Other} (h : Inv s)
-    (m : q ∈ s.points) (mo : s.other.isLeft = true ∧ o = s.other ∨
-      s.other.isLeft = false ∧ (o = .none ∨ ∃ p ∈ s.olders, o = .older p)) :
+    (m : q ∈ s.points) (mo : o = .none ∨ ∃ p ∈ s.olders, o = .older p) :
     Inv (s.cut q o) where
   good p mp := by
-    rcases St.mem_claimed.mp mp with e | e | e
+    rcases St.mem_claimed.mp mp with e | e
     · change p ∈ q :: s.points at e
       rcases List.mem_cons.mp e with e | e
       · subst e; exact h.good _ (St.points_claimed m)
       · exact h.good _ (St.points_claimed e)
     · change p ∈ o.olders ++ s.olders at e
       rcases List.mem_append.mp e with e | e
-      · exact h.good _ (cut_claimed mo p (List.mem_append_left _ e))
+      · exact h.good _ (cut_claimed mo p e)
       · exact h.good _ (St.olders_claimed e)
-    · exact h.good _ (cut_claimed mo p (List.mem_append_right _ e))
   gate e := by simp [St.cut] at e
 
 namespace Point
@@ -2111,69 +2020,16 @@ theorem declare_inv {s : St} {decl : Key → Bool} {owe : Nat → Bool} (h : Inv
     Inv (s.declare decl owe) :=
   Inv.push h (h.head.declare rd calls r adm) (fun _ => rfl)
 
-theorem fallback_inv {s : St} {o : Point} (h : Inv s) (e : s.other = .older o)
-    (b : s.back = []) : Inv (s.fallback o) where
-  good q m := by
-    rcases St.mem_claimed.mp m with m | m | m
-    · change q ∈ o :: s.back at m
-      rw [b, List.mem_singleton] at m; subst m
-      exact h.good _ (St.olders_claimed (by simp [St.olders, e, Other.olders]))
-    · change q ∈ ([] : List Point) ++ s.prior at m
-      exact h.good _ (St.olders_claimed (List.mem_append_right _ (by simpa using m)))
-    · change q ∈ [s.head] at m
-      rw [List.mem_singleton] at m; subst m; exact h.head
-  gate e := by simp [St.fallback] at e
-
 theorem abandon_inv {s : St} {o : Point} (h : Inv s) (e : s.other = .older o) :
     Inv (s.abandon o) where
   good q m := by
-    rcases St.mem_claimed.mp m with m | m | m
+    rcases St.mem_claimed.mp m with m | m
     · change q ∈ [o] at m
       rw [List.mem_singleton] at m; subst m
       exact h.good _ (St.olders_claimed (by simp [St.olders, e, Other.olders]))
     · change q ∈ ([] : List Point) ++ [] at m
       simp at m
-    · change q ∈ ([] : List Point) at m
-      simp at m
   gate e := by simp [St.abandon] at e
-
-theorem rejoin_inv {s : St} {a : Point} (h : Inv s) (l : s.other = .later a) :
-    Inv (s.rejoin a) where
-  good q m := by
-    rcases St.mem_claimed.mp m with m | m | m
-    · change q ∈ a :: s.back at m
-      rcases List.mem_cons.mp m with m | m
-      · subst m; exact h.good _ (St.left_claimed (by simp [l, Other.lefts]))
-      · exact h.good _ (St.points_claimed (List.mem_cons_of_mem _ m))
-    · change q ∈ [s.head] ++ s.prior at m
-      rcases List.mem_append.mp m with m | m
-      · rw [List.mem_singleton] at m; subst m; exact h.head
-      · exact h.good _ (St.olders_claimed (List.mem_append_right _ m))
-    · change q ∈ ([] : List Point) at m
-      simp at m
-  gate e := by simp [St.rejoin] at e
-
-theorem leave_inv {s : St} {o : Point} (h : Inv s) (e : s.other = .older o) :
-    Inv (s.leave o) where
-  good q m := by
-    rcases St.mem_claimed.mp m with m | m | m
-    · exact h.good _ (St.points_claimed m)
-    · change q ∈ ([] : List Point) ++ s.prior at m
-      exact h.good _ (St.olders_claimed (List.mem_append_right _ (by simpa using m)))
-    · change q ∈ [o] at m
-      rw [List.mem_singleton] at m; subst m
-      exact h.good _ (St.olders_claimed (by simp [St.olders, e, Other.olders]))
-  gate := h.gate
-
-theorem join_inv {s : St} (h : Inv s) : Inv s.join where
-  good q m := by
-    rcases St.mem_claimed.mp m with m | m | m
-    · exact h.good _ (St.points_claimed m)
-    · change q ∈ ([] : List Point) ++ s.prior at m
-      exact h.good _ (St.olders_claimed (List.mem_append_right _ (by simpa using m)))
-    · change q ∈ ([] : List Point) at m
-      simp at m
-  gate := h.gate
 
 theorem rot_inv {s : St} (h : Inv s) {pre mid post : List Item}
     (c : s.head.calls = pre ++ mid ++ post) :
@@ -2206,12 +2062,11 @@ theorem rot_inv {s : St} (h : Inv s) {pre mid post : List Item}
     uncleared := fun x mx => g.uncleared x (sub x (by simpa [Point.torn] using mx)) }
   exact {
     good := fun q m => by
-      rcases St.mem_claimed.mp m with m | m | m
+      rcases St.mem_claimed.mp m with m | m
       · rcases List.mem_cons.mp m with e | e
         · subst e; exact g'
         · exact h.good q (St.points_claimed (List.mem_cons_of_mem _ e))
       · exact h.good q (St.olders_claimed m)
-      · exact h.good q (St.left_claimed m)
     gate := fun one q m => h.gate one q m }
 
 theorem put_inv {s : St} {x : Item} (h : Inv s)
@@ -2230,43 +2085,38 @@ theorem copy_one {a b : Copied.State} (g : Copied.Step a .Copy b) : a = .One := 
 
 theorem step_inv {s t : St} (h : Inv s) (step : Step s t) : Inv t := by
   cases step with
-  | put _ r c v => exact put_inv h r c v
-  | clear p _ r => exact clear_inv h r p
+  | put r c v => exact put_inv h r c v
+  | clear p r => exact clear_inv h r p
   | append f xs => exact h.disk (writes_keep h f xs)
-  | wipe l ne one o =>
+  | wipe ne one o =>
     rename_i g
     refine h.disk (fun q m => ?_)
     have f : q.index.file ≠ g := by
-      rcases St.mem_claimed.mp m with m | m | m
+      rcases St.mem_claimed.mp m with m | m
       · rcases St.mem_points.mp m with e | e
         · subst e; exact Ne.symm ne
         · rw [h.gate one q e]; exact Ne.symm ne
       · exact o q m
-      · rw [Other.lefts_nil l] at m; simp at m
     exact ⟨(Disk.wipe_named f).1, (Disk.wipe_named f).2.mpr ((h.good q m).below)⟩
-  | compact _ b _ => exact compact_inv h b
-  | copy l b o _ => exact copy_inv h l b o
+  | compact b _ => exact compact_inv h b
+  | copy b o _ => exact copy_inv h b o
   | fence _ => exact fence_inv h
-  | cut _ m mo _ => exact cut_inv h m mo
-  | restore _ rd dk o st ps => exact restore_inv h rd dk o st ps
-  | restored _ rd _ done => exact restored_inv h rd done
-  | drop _ _ _ _ => exact unread_inv h
-  | empty _ _ _ calls r => exact empty_inv h calls r
-  | declare _ _ _ rd calls r adm => exact declare_inv h rd calls r adm
-  | fallback e b => exact fallback_inv h e b
+  | cut m mo _ => exact cut_inv h m mo
+  | restore rd dk o st ps => exact restore_inv h rd dk o st ps
+  | restored rd _ done => exact restored_inv h rd done
+  | drop _ _ _ => exact unread_inv h
+  | empty _ _ calls r => exact empty_inv h calls r
+  | declare _ _ rd calls r adm => exact declare_inv h rd calls r adm
   | abandon e => exact abandon_inv h e
-  | rejoin l => exact rejoin_inv h l
-  | leave e => exact leave_inv h e
-  | join _ => exact join_inv h
 
 theorem fault_inv {s t : St} (h : Inv s) (f : Fault s t) : Inv t := by
   cases f with
-  | rot pre mid post _ c => exact rot_inv h c
+  | rot pre mid post c => exact rot_inv h c
   | unread => exact unread_inv h
 
 theorem init_inv (decl : Key → Bool) : Inv (init decl) where
   good q m := by
-    simp [St.claimed, init, St.points, St.olders, Other.olders, Other.lefts] at m
+    simp [St.claimed, init, St.points, St.olders, Other.olders] at m
     subst m
     exact {
       below := by simp [Disk.Below]
@@ -2290,7 +2140,7 @@ theorem reach_inv {s : St} (h : Reach s) : Inv s := by
 /-! ## The asks -/
 
 /-- No row is lost or resurrected at any crash point: every header a power cut can leave, every
-header a fallback can read and the left one read, from their kept runs and their records,
+header a fallback can read, from their kept runs and their records,
 exactly the rows their commits wrote, wherever no item rot took stands unwritten over them. -/
 theorem truth {s : St} (h : Reach s) {q : Point} (m : q ∈ s.claimed) {k : Key}
     (w : q.Whole k) : look (q.view s.disk) k = look q.all k :=
@@ -2365,13 +2215,12 @@ theorem rekeep_loses {s : St} (h : Reach s) {k : Key} (m : s.compact.head.lost k
       · have := ((g.unmanaged rd k um).1 dk).1 x (List.mem_append_right _ hx)
         rw [a] at this; cases this
 
-/-- Rot is the only way to a header that re-keeps: no step but a fallback of either kind, which
-reads the file of calls a compaction left behind with whatever rot it held, leads from headers
-without rot to one with it. -/
-theorem clean_step {s t : St} (st : Step s t) (nf : ∀ a, t.other = .later a → s.other = .later a)
-    (na : ∀ o, t ≠ s.abandon o)
-    (c : ∀ q ∈ s.points, q.rotted = false) (lf : ∀ a, s.other = .later a → a.rotted = false) :
-    (∀ q ∈ t.points, q.rotted = false) ∧ (∀ a, t.other = .later a → a.rotted = false) := by
+/-- Rot is the only way to a header that re-keeps: no step but `abandon`, which reads the file of
+calls a compaction left behind with whatever rot it held, leads from headers without rot to one
+with it. -/
+theorem clean_step {s t : St} (st : Step s t)
+    (na : ∀ o, t ≠ s.abandon o) (c : ∀ q ∈ s.points, q.rotted = false) :
+    ∀ q ∈ t.points, q.rotted = false := by
   have hd : s.head.rotted = false := c _ (by simp [St.points])
   have pushed : ∀ q : Point, q.rotted = false →
       ∀ p ∈ q :: s.points, p.rotted = false := by
@@ -2380,51 +2229,36 @@ theorem clean_step {s t : St} (st : Step s t) (nf : ∀ a, t.other = .later a �
     · subst m; exact e
     · exact c p m
   cases st with
-  | put => exact ⟨pushed _ (by simpa [St.put] using hd), lf⟩
-  | clear p =>
-    exact ⟨pushed _ ((Point.put_rotted _ (.cleared p)).trans hd), lf⟩
-  | append => exact ⟨c, lf⟩
-  | wipe => exact ⟨c, lf⟩
-  | compact => exact ⟨pushed _ rfl, fun a e => lf a (nf a e)⟩
-  | copy => exact ⟨pushed _ rfl, fun a e => lf a (nf a e)⟩
-  | fence => exact ⟨fun p m => by simp [St.fence, St.points] at m; subst m; exact hd, lf⟩
-  | cut _ m _ _ =>
-    refine ⟨fun p m' => ?_, fun a e => lf a (nf a e)⟩
+  | put => exact pushed _ (by simpa [St.put] using hd)
+  | clear p => exact pushed _ ((Point.put_rotted _ (.cleared p)).trans hd)
+  | append => exact c
+  | wipe => exact c
+  | compact => exact pushed _ rfl
+  | copy => exact pushed _ rfl
+  | fence => exact fun p m => by simp [St.fence, St.points] at m; subst m; exact hd
+  | cut m _ _ =>
+    intro p m'
     simp only [St.cut, St.points, List.mem_cons] at m'
     rcases m' with e | e | e
     · subst e; exact c _ m
     · subst e; exact hd
     · exact c p (by simp [St.points, e])
-  | restore => exact ⟨pushed _ hd, lf⟩
-  | restored => exact ⟨pushed _ hd, lf⟩
+  | restore => exact pushed _ hd
+  | restored => exact pushed _ hd
   | drop =>
-    refine ⟨fun p m => ?_, fun a e => ?_⟩
-    · simp only [St.unread, St.points, List.mem_cons, List.mem_map] at m
-      rcases m with e | ⟨p', m', e⟩
-      · subst e; exact hd
-      · subst e; exact c p' (by simp [St.points, m'])
-    · simp only [St.unread] at e
-      cases e' : s.other with
-      | later a' => rw [e'] at e; simp [Other.map] at e; subst e; exact lf a' e'
-      | _ => rw [e'] at e; simp [Other.map] at e
-  | empty => exact ⟨pushed _ hd, lf⟩
-  | declare => exact ⟨pushed _ hd, lf⟩
-  | fallback l _ => exact absurd (nf _ rfl) (by simp [l])
+    intro p m
+    simp only [St.unread, St.points, List.mem_cons, List.mem_map] at m
+    rcases m with e | ⟨p', m', e⟩
+    · subst e; exact hd
+    · subst e; exact c p' (by simp [St.points, m'])
+  | empty => exact pushed _ hd
+  | declare => exact pushed _ hd
   | abandon => exact absurd rfl (na _)
-  | rejoin l =>
-    refine ⟨fun p m => ?_, fun _ e => by simp [St.rejoin] at e⟩
-    simp only [St.rejoin, St.points, List.mem_cons] at m
-    rcases m with m | m
-    · subst m; exact lf _ l
-    · exact c p (List.mem_cons_of_mem _ m)
-  | leave => exact ⟨c, fun _ e => by simp [St.leave] at e⟩
-  | join => exact ⟨c, fun _ e => by simp [St.join] at e⟩
 
-/-- Steps alone, no fault and no fallback between them. -/
+/-- Steps alone, no fault and no `abandon` between them. -/
 inductive Calm : St → St → Prop where
   | refl (s : St) : Calm s s
-  | step {s t u : St} : Step s t → (∀ a, t.other = .later a → s.other = .later a) →
-      (∀ o, t ≠ s.abandon o) → Calm t u → Calm s u
+  | step {s t u : St} : Step s t → (∀ o, t ≠ s.abandon o) → Calm t u → Calm s u
 
 /-- The re-keep never repeats: once the fence after the compaction that re-kept lands, no header
 a power cut can leave holds rot, through every step after it until rot strikes again or an open
@@ -2432,17 +2266,13 @@ falls back to the file the compaction left behind, whose open re-keeps again. -/
 theorem rekeep_once (s : St) {t : St} (st : Calm s.compact.fence t) :
     ∀ q ∈ t.points, q.rotted = false := by
   suffices ∀ {u t : St}, Calm u t → (∀ q ∈ u.points, q.rotted = false) →
-      (∀ a, u.other = .later a → a.rotted = false) → ∀ q ∈ t.points, q.rotted = false by
-    refine this st (fun q m => ?_) (fun a e => ?_)
-    · simp [St.fence, St.points] at m; subst m; rfl
-    · simp [St.fence, St.compact] at e
+      ∀ q ∈ t.points, q.rotted = false by
+    refine this st (fun q m => ?_)
+    simp [St.fence, St.points] at m; subst m; rfl
   intro u t c
   induction c with
-  | refl => exact fun c _ => c
-  | step st nf na _ ih =>
-    intro c lf
-    have ⟨c', lf'⟩ := clean_step st nf na c lf
-    exact ih c' lf'
+  | refl => exact fun c => c
+  | step st na _ ih => exact fun c => ih (clean_step st na c)
 
 theorem lay_sub {keep : Item → Bool} {x : Item} : ∀ {xs : List Item}, x ∈ lay keep xs → x ∈ xs
   | [], m => by simp [lay] at m
@@ -2621,19 +2451,16 @@ theorem clears_stay {s : St} {p : Nat} (m : p ∈ s.head.index.clears) :
   | nil => rw [e] at this; cases this
   | cons => rfl
 
-/-- The store is unread in every header an open can read: those a power cut can leave, those a
-fallback can read and the one left. -/
+/-- The store is unread in every header an open can read: those a power cut can leave and those a
+fallback can read. -/
 def Unread (s : St) : Prop :=
-  (∀ q ∈ s.points, q.readable = false) ∧ (∀ o ∈ s.olders, o.readable = false) ∧
-    (∀ a ∈ s.other.lefts, a.readable = false)
+  (∀ q ∈ s.points, q.readable = false) ∧ (∀ o ∈ s.olders, o.readable = false)
 
 theorem unread_all (s : St) : Unread s.unread := by
-  refine ⟨fun q m => ?_, fun o m => ?_, fun a m => ?_⟩
+  refine ⟨fun q m => ?_, fun o m => ?_⟩
   · simp only [St.unread, St.points, List.mem_cons, List.mem_map] at m
     rcases m with e | ⟨_, _, e⟩ <;> subst e <;> rfl
   · simp only [St.unread, St.olders, Other.olders_map, List.map_append.symm, List.mem_map] at m
-    obtain ⟨_, _, e⟩ := m; subst e; rfl
-  · simp only [St.unread, Other.lefts_map, List.mem_map] at m
     obtain ⟨_, _, e⟩ := m; subst e; rfl
 
 /-- An emptying is done again until its setup's commit: once the store is unread, no step but
@@ -2642,12 +2469,11 @@ the compaction of its open too, leaves only headers whose store is unread, so th
 empties it again. -/
 theorem empties_again {s t : St} (u : Unread s) (st : Step s t) :
     Unread t ∨ ∃ decl, t = s.empty decl := by
-  have ⟨c, ol, lf⟩ := u
+  have ⟨c, ol⟩ := u
   have all : ∀ q ∈ s.claimed, q.readable = false := fun q m => by
-    rcases St.mem_claimed.mp m with m | m | m
+    rcases St.mem_claimed.mp m with m | m
     · exact c q m
     · exact ol q m
-    · exact lf q m
   have hd : s.head.readable = false := c _ (by simp [St.points])
   have pushed : ∀ q : Point, q.readable = false → ∀ p ∈ q :: s.points, p.readable = false := by
     intro q e p m
@@ -2662,21 +2488,20 @@ theorem empties_again {s t : St} (u : Unread s) (st : Step s t) :
     ol o (List.mem_append_right _ (by simpa using m))
   have none : ∀ o ∈ ([] : List Point), o.readable = false := fun _ m => by simp at m
   cases st with
-  | put _ r _ _ => rw [hd] at r; cases r
-  | clear _ _ r => rw [hd] at r; cases r
+  | put r _ _ => rw [hd] at r; cases r
+  | clear _ r => rw [hd] at r; cases r
   | append => exact Or.inl u
   | wipe => exact Or.inl u
-  | compact => exact Or.inl ⟨pushed _ hd, olds, none⟩
-  | copy => exact Or.inl ⟨pushed _ hd, olds, none⟩
+  | compact => exact Or.inl ⟨pushed _ hd, olds⟩
+  | copy => exact Or.inl ⟨pushed _ hd, olds⟩
   | fence =>
     refine Or.inl ⟨fun p m => by simp [St.fence, St.points] at m; subst m; exact hd,
-      fun o m => ol o ?_, lf⟩
+      fun o m => ol o ?_⟩
     change o ∈ s.other.olders ++ [] at m
     rw [List.append_nil] at m
     exact List.mem_append_left _ m
-  | @cut _ o _ m mo _ =>
-    refine Or.inl ⟨fun p m' => ?_, fun o' m' => ?_,
-      fun a m' => all a (cut_claimed mo a (List.mem_append_right _ m'))⟩
+  | @cut _ o m mo _ =>
+    refine Or.inl ⟨fun p m' => ?_, fun o' m' => ?_⟩
     · simp only [St.cut, St.points, List.mem_cons] at m'
       rcases m' with e | e | e
       · subst e; exact c _ m
@@ -2684,66 +2509,30 @@ theorem empties_again {s t : St} (u : Unread s) (st : Step s t) :
       · exact c p (by simp [St.points, e])
     · change o' ∈ o.olders ++ s.olders at m'
       rcases List.mem_append.mp m' with e | e
-      · exact all o' (cut_claimed mo o' (List.mem_append_left _ e))
+      · exact all o' (cut_claimed mo o' e)
       · exact ol o' e
-  | restore _ r => rw [hd] at r; cases r
-  | restored _ r => rw [hd] at r; cases r
-  | drop _ _ _ r => rw [hd] at r; cases r
+  | restore r => rw [hd] at r; cases r
+  | restored r => rw [hd] at r; cases r
+  | drop _ _ r => rw [hd] at r; cases r
   | empty decl => exact Or.inr ⟨decl, rfl⟩
-  | declare _ _ _ r => rw [hd] at r; cases r
-  | fallback o _ =>
-    refine Or.inl ⟨fun p m => ?_, prior, fun a m => ?_⟩
-    · change p ∈ _ :: s.back at m
-      rcases List.mem_cons.mp m with m | m
-      · subst m; exact ol _ (by simp [St.olders, o, Other.olders])
-      · exact c p (List.mem_cons_of_mem _ m)
-    · change a ∈ [s.head] at m
-      rw [List.mem_singleton] at m; subst m; exact hd
+  | declare _ _ r => rw [hd] at r; cases r
   | abandon o =>
-    refine Or.inl ⟨fun p m => ?_, fun _ m => by simp [St.abandon, St.olders, Other.olders] at m,
-      none⟩
+    refine Or.inl ⟨fun p m => ?_, fun _ m => by simp [St.abandon, St.olders, Other.olders] at m⟩
     change p ∈ [_] at m
     rw [List.mem_singleton] at m; subst m; exact ol _ (by simp [St.olders, o, Other.olders])
-  | rejoin l =>
-    refine Or.inl ⟨fun p m => ?_, fun o m => ?_, none⟩
-    rotate_left
-    · change o ∈ [s.head] ++ s.prior at m
-      rcases List.mem_append.mp m with e | e
-      · rw [List.mem_singleton] at e; subst e; exact hd
-      · exact ol o (List.mem_append_right _ e)
-    change p ∈ _ :: s.back at m
-    rcases List.mem_cons.mp m with m | m
-    · subst m; exact lf _ (by simp [l, Other.lefts])
-    · exact c p (List.mem_cons_of_mem _ m)
-  | leave o =>
-    refine Or.inl ⟨c, prior, fun a m => ?_⟩
-    change a ∈ [_] at m
-    rw [List.mem_singleton] at m; subst m; exact ol _ (by simp [St.olders, o, Other.olders])
-  | join => exact Or.inl ⟨c, prior, none⟩
-
 /-- After the setup's commit, every header a power cut can leave but its own holds the store
 unread: a cut back past the commit empties it again. -/
 theorem empty_back {s : St} {decl : Key → Bool} (u : Unread s) :
     ∀ q ∈ (s.empty decl).back, q.readable = false :=
   fun q m => u.1 q (by simpa [St.empty, St.points] using m)
 
-/-- While a file of calls is left, no step reads a kept run or the store's rows for one, and none
-changes a kept file but by staging writes no header names: a restore, its end, a compaction, a
-copy, an emptying, its setup and a schema change each wait for the rejoin, and a fence empties no
-kept file. While the file of the later epoch is left the store's open refuses, so no commit lands
-either; while the file a compaction left behind is left the store serves from the current file,
-whose commits append their records as ever. The header a fallback reads is the one a compaction
-left behind, whose kept runs no fence has emptied (`truth`), and each rejoin reads the left header
-again, or keeps the current one, every claim of which holds, over the same kept files. -/
 theorem St.files_claimed {s : St} {q : Point} (m : q ∈ s.files) : q ∈ s.claimed := by
   rcases List.mem_cons.mp m with e | m
   · subst e; exact s.head_claimed
-  · rcases List.mem_append.mp m with m | m
-    · exact St.olders_claimed (List.mem_append_left _ m)
-    · exact St.left_claimed m
+  · exact St.olders_claimed (List.mem_append_left _ m)
 
 /-- No step empties or writes over a slot of a kept file that a file of calls on disk names, the
-current one or the one beside it, whether a fallback reads it or it is left: a fence empties
+current one or the one beside it: a fence empties
 only the kept file neither names, a copy writes only the one neither names, and every other write
 lands past the slots they name (`docs/spec/storage/outbox.md, Compact`). -/
 theorem spares {s t : St} (h : Reach s) (st : Step s t) :
@@ -2751,23 +2540,19 @@ theorem spares {s t : St} (h : Reach s) (st : Step s t) :
   intro q m
   have b := ((reach_inv h).good q (St.files_claimed m)).below
   have side : ∀ {g : Bool}, g ≠ s.head.index.file →
-      (∀ o ∈ s.other.olders, o.index.file ≠ g) → s.other.lefts = [] → q.index.file ≠ g := by
-    intro g ne o l
+      (∀ o ∈ s.other.olders, o.index.file ≠ g) → q.index.file ≠ g := by
+    intro g ne o
     rcases List.mem_cons.mp m with e | m
     · subst e; exact Ne.symm ne
-    · rcases List.mem_append.mp m with m | m
-      · exact o q m
-      · rw [l] at m; cases m
+    · exact o q m
   cases st with
   | append f xs => exact (Disk.writes_named b f xs).1
-  | wipe l ne _ o =>
-    exact (Disk.wipe_named (side ne (fun p m => o p (List.mem_append_left _ m))
-      (Other.lefts_nil l))).1
+  | wipe ne _ o =>
+    exact (Disk.wipe_named (side ne (fun p m => o p (List.mem_append_left _ m)))).1
   | compact => exact (Disk.writes_named b _ _).1
-  | copy l _ o _ =>
+  | copy _ o _ =>
     have ne : (!s.head.index.file) ≠ s.head.index.file := by cases s.head.index.file <;> simp
     have f := side ne (fun p m' => by rw [o p (List.mem_append_left _ m')]; exact Ne.symm ne)
-      (Other.lefts_nil l)
     exact (other_keep f b _ _).1
   | fence =>
     cases w : s.wipes
@@ -2776,37 +2561,8 @@ theorem spares {s t : St} (h : Reach s) (st : Step s t) :
       have f := side ne (fun p m' => by
           cases e : s.other <;> rw [e] at m' <;> simp [Other.olders] at m'
           subst m'; rw [St.wipes_older w e]; exact Ne.symm ne)
-        (Other.lefts_nil (St.wipes_left w))
       simp only [St.fence, w, ite_true]
       exact (Disk.wipe_named f).1
-  | put | clear | cut | restore | restored | drop | empty | declare | fallback | abandon | rejoin
-  | leave | join => rfl
-
-theorem left_reads {s t : St} (l : s.other.isLeft = true) (st : Step s t) :
-    t.disk = s.disk ∨ ∃ f xs, t.disk = s.disk.writes f xs := by
-  have n : ∀ {P : Prop}, s.other.isLeft = false → P := fun e => by simp [e] at l
-  have o : ∀ {P : Prop} {o : Point}, s.other = .older o → P := fun e => by
-    simp [e, Other.isLeft] at l
-  cases st with
-  | put | clear => exact Or.inl rfl
-  | append f xs => exact Or.inr ⟨f, xs, rfl⟩
-  | wipe l' => exact n l'
-  | compact l' => exact n l'
-  | copy l' => exact n l'
-  | fence =>
-    have w : s.wipes = false := by
-      unfold St.wipes; split <;> simp_all [Other.isLeft]
-    exact Or.inl (by simp [St.fence, w])
-  | cut => exact Or.inl rfl
-  | restore l' => exact n l'
-  | restored l' => exact n l'
-  | drop l' => exact n l'
-  | empty _ l' => exact n l'
-  | declare _ _ l' => exact n l'
-  | fallback e => exact o e
-  | abandon e => exact o e
-  | rejoin => exact Or.inl rfl
-  | leave e => exact o e
-  | join => exact Or.inl rfl
+  | put | clear | cut | restore | restored | drop | empty | declare | abandon => rfl
 
 end Embedded.Shelf

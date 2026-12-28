@@ -1,6 +1,7 @@
 #![expect(clippy::unused_self, reason = "docs/engineering/shape.yaml, Types")]
 
 use super::file::Taken;
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Probe {}
@@ -30,7 +31,18 @@ impl Drop for Phase {
 
 pub(super) const fn grown(_: &mut Vec<u8>, _: usize) {}
 
+pub(super) const fn opening(
+    files: [Arc<dyn lsm::File>; 2],
+    _: &lsm::Cipher,
+) -> [Arc<dyn lsm::File>; 2] {
+    files
+}
+
 impl Probe {
+    pub(super) const fn replaying(_: &mut Arc<dyn lsm::File>) -> bool {
+        false
+    }
+
     pub(super) const fn naming() {}
 
     pub(super) const fn sought(&self) {}

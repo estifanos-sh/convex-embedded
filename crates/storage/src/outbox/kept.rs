@@ -369,8 +369,7 @@ impl Outbox {
     pub(super) fn reclaim(&mut self, kept: Kept) -> (Kept, Option<usize>) {
         let live: u64 = kept.runs.iter().map(|run| run.length).sum();
         let from = kept.file;
-        if self.other.left()
-            || self.still()
+        if self.still()
             || self.copied.names(1 - from)
             || self.behind.names(1 - from)
             || self.filled[from].saturating_sub(live) < live.max(RESERVE as u64)

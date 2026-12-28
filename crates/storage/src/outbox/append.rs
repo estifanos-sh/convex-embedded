@@ -3,10 +3,8 @@
 use super::Carry;
 use super::Durability;
 use super::Handoff;
-use super::Other;
 use super::Outbox;
 use super::Probe;
-use super::Renew;
 use super::Shelf;
 use super::base::UNNAMED;
 use super::file::Batched;
@@ -42,7 +40,6 @@ use super::record::records;
 use super::record::settled_write;
 use super::record::unpacked;
 use super::unreadable;
-use super::unreplayed;
 use crate::error::StorageError;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -172,9 +169,6 @@ impl Outbox {
         from: u64,
         apply: &mut dyn FnMut(u64, u64, &[u8]),
     ) -> Result<(), StorageError> {
-        if self.renew == Renew::Relay || matches!(self.other, Other::Left { ahead: true, .. }) {
-            return Err(unreplayed());
-        }
         self.index.retire(*store, from);
         if self.index.lost(store) {
             return Err(lost());

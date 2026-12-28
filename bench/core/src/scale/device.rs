@@ -418,6 +418,76 @@ impl Driven {
         drawn.started(placed.root, Vec::new())
     }
 
+    /// The store at `path` opened while `read` of its outbox fails (docs/spec/storage/outbox.md,
+    /// Left). Where one copy of a header is unread and the other holds, it opens, and writes the
+    /// unread copy of its current file again, which holds other bytes until then. Every other
+    /// refuses `EMBEDDED_STORAGE`, and writes no byte of the outbox unless the read fails as it
+    /// compacts.
+    pub(super) fn unread(path: &Path, read: storage::outbox::Unread) -> Result<(), String> {
+        use storage::outbox::{COPY, FRAMES, Unread};
+        let db = path.to_str().ok_or("a store path that is no text")?;
+        let names = storage::outbox::names(db);
+        let files = || {
+            names
+                .iter()
+                .map(|file| std::fs::read(file).map_err(|error| error.to_string()))
+                .collect::<Result<Vec<_>, String>>()
+        };
+        let header = |file: &[u8], copy: usize| {
+            file.get(copy * COPY..)
+                .and_then(|at| at.get(..FRAMES - COPY))
+                .filter(|header| header.starts_with(b"CEOUTBOX"))
+                .map(<[u8]>::to_vec)
+        };
+        let mut before = files()?;
+        let twin = match read {
+            Unread::Header { file, copy } => header(&before[file], 1 - copy).map(|held| {
+                let epoch = |header: &[u8]| header.get(12..20).map(<[u8]>::to_vec);
+                let other = header(&before[1 - file], 0).and_then(|header| epoch(&header));
+                (file, copy, held.clone(), epoch(&held) > other)
+            }),
+            _ => None,
+        };
+        if let Some((file, copy, _, true)) = twin {
+            before[file][copy * COPY..][..FRAMES - COPY].fill(0xA5);
+            std::fs::write(&names[file], &before[file]).map_err(|error| error.to_string())?;
+        }
+        let met = storage::outbox::unread_at_open(read);
+        let opened =
+            storage::EmbeddedStore::open(db, "", SIGNED_OUT, entropy(), crate::KEY, now(1))
+                .map(drop);
+        if !met.load(Ordering::Relaxed) {
+            return Err(format!("an open read nothing of {read:?}"));
+        }
+        let after = files()?;
+        let written: Vec<usize> = (before.iter().zip(&after).enumerate())
+            .filter(|(_, (before, after))| before != after)
+            .map(|(file, _)| file)
+            .collect();
+        match (opened, twin) {
+            (Ok(()), Some((file, copy, held, current))) => {
+                if current && header(&after[file], copy) != Some(held) {
+                    return Err(format!(
+                        "an open with {read:?} unread left the copy unwritten"
+                    ));
+                }
+                Ok(())
+            }
+            (Err(error), None)
+                if error.code() == "EMBEDDED_STORAGE"
+                    && (read == Unread::Compaction || written.is_empty()) =>
+            {
+                Ok(())
+            }
+            (Err(error), _) => Err(format!(
+                "an open with {read:?} unread answered {error} and wrote outbox files {written:?}"
+            )),
+            (Ok(()), None) => Err(format!(
+                "an open with {read:?} unread did not refuse and wrote outbox files {written:?}"
+            )),
+        }
+    }
+
     /// The host this core ran on, the core dropped as a host's process ends.
     pub(super) fn ended(self) -> Host {
         self.host
