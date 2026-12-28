@@ -296,12 +296,8 @@ impl Deployment {
             .keyed(self.directory.clone(), &self.kind);
         fold.ranked(rank);
         for edited in edits {
-            if let Some(refused) = fold
-                .record(&edited.ops, &[0])
-                .map_err(|error| said(&error))?
-            {
-                return Err(said(&refused));
-            }
+            fold.record(&edited.ops, &[0])
+                .map_err(|error| said(&error))?;
         }
         self.version += 1;
         let folded = fold

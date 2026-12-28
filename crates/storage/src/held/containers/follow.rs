@@ -226,7 +226,7 @@ fn wrote(
         &mut |fold| {
             for (landed, _) in records {
                 for edited in &landed.edits {
-                    applied &= matches!(fold.record(&edited.ops, &[landed.index]), Ok(None));
+                    applied &= fold.record(&edited.ops, &[landed.index]).is_ok();
                 }
             }
             Ok(())

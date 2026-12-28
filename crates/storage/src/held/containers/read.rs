@@ -252,19 +252,13 @@ impl Containers {
                 records.push(record);
             }
         }
-        if !records.is_empty()
-            && self
-                .fold_into(
-                    &base.before,
-                    &Layer::new(),
-                    &mut base.over,
-                    &records,
-                    &mut Traces::default(),
-                )?
-                .is_some()
-        {
-            return Ok(false);
-        }
+        self.fold_into(
+            &base.before,
+            &Layer::new(),
+            &mut base.over,
+            &records,
+            &mut Traces::default(),
+        )?;
         base.folded = records.len() as u64;
         *last = top;
         Ok(true)

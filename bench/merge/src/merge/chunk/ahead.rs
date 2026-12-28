@@ -221,9 +221,7 @@ impl Field {
         fold.following();
         for (at, (names, ops)) in records.iter().enumerate() {
             fold.ranked(self.ranks.get(at).copied().flatten());
-            if let Some(refused) = fold.record(ops, names).map_err(fault)? {
-                return Err(refused.to_string());
-            }
+            fold.record(ops, names).map_err(fault)?;
             self.whole
                 .push(fold.applied().is_some_and(|applied| applied.whole));
             self.floored

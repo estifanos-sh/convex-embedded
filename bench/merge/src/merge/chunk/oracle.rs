@@ -478,9 +478,7 @@ impl Container {
         let mut fold = Fold::new(Content::Keyed, Router::default(), &maps, &mut self.store)
             .keyed(self.directory.clone(), &self.kind);
         fold.ranked(rank);
-        if let Some(refused) = fold.record(ops, &[0]).map_err(fault)? {
-            return Err(fault(refused));
-        }
+        fold.record(ops, &[0]).map_err(fault)?;
         let folded = fold
             .finish(&BOUND, &mut self.next, self.version)
             .map_err(fault)?;

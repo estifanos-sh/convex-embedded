@@ -1,12 +1,12 @@
 //! Trees over the chunk core: a deployment folding rows of tree ops into a
 //! router of key chunks under an id index whose entries hold each node's parent, and devices that author every change as a whole-tree write diffed against their view:
 //! the same fold, run over the head they last received and their own pending records, so a device
-//! mirrors every revert and flip. Every node's value carries a unique identity. The oracle applies
+//! mirrors every revert. Every node's value carries a unique identity. The oracle applies
 //! each record in commit order by the rules alone, over plain maps: the last committed move
 //! stands, a move under the node's own subtree is no work, a drop takes the subtree out of the
 //! store, an op on a retracted node is no work, and no record is undone for its depth
 //! (docs/spec/runtime/limits/fields.yaml, Depth). At every fold: each standing node once, none lost or extra, its parent, key and
-//! value as the oracle's, and the fold's flips the oracle's.
+//! value as the oracle's.
 //!
 
 use std::collections::{HashMap, HashSet};
@@ -200,9 +200,9 @@ impl Tree {
         })
     }
 
-    /// One fold over records in commit order, each by its writer of index `own`: whether each
-    /// was flipped. `bound` none folds as a device's view does, re-keying nothing.
-    fn fold(&mut self, records: &[(u32, &[Op])], bound: Option<Bound>) -> Out<Vec<bool>> {
+    /// One fold over records in commit order, each by its writer of index `own`. `bound` none
+    /// folds as a device's view does, re-keying nothing.
+    fn fold(&mut self, records: &[(u32, &[Op])], bound: Option<Bound>) -> Out<()> {
         let mut fold = Fold::new(
             Content::Tree,
             self.router.clone(),
@@ -210,10 +210,9 @@ impl Tree {
             &mut self.store,
         )
         .indexed(self.index.clone());
-        let mut flipped = Vec::with_capacity(records.len());
         for (own, ops) in records {
             self.ops += ops.len();
-            flipped.push(fold.record(ops, &[*own]).map_err(fault)?.is_some());
+            fold.record(ops, &[*own]).map_err(fault)?;
         }
         let bound = bound.unwrap_or(Bound {
             bytes: NONE,
@@ -244,7 +243,7 @@ impl Tree {
         self.index = folded.index;
         self.router = folded.router;
         self.version += 1;
-        Ok(flipped)
+        Ok(())
     }
 
     fn chunks(&self) -> Vec<&Chunk> {
@@ -360,7 +359,6 @@ pub(super) struct Faults {
     misparented: usize,
     misplaced: usize,
     wrong: usize,
-    flips: usize,
 }
 
 impl Faults {
@@ -371,10 +369,9 @@ impl Faults {
         self.misparented += other.misparented;
         self.misplaced += other.misplaced;
         self.wrong += other.wrong;
-        self.flips += other.flips;
     }
 
-    fn kinds(&self) -> [bool; 7] {
+    fn kinds(&self) -> [bool; 6] {
         [
             self.dup > 0,
             self.lost > 0,
@@ -382,7 +379,6 @@ impl Faults {
             self.misparented > 0,
             self.misplaced > 0,
             self.wrong > 0,
-            self.flips > 0,
         ]
     }
 }
@@ -467,12 +463,12 @@ impl Oracle {
         false
     }
 
-    /// One record in commit order: whether it was undone, which no record is.
-    fn record(&mut self, ops: &[Op], own: u32) -> Out<bool> {
+    /// One record in commit order.
+    fn record(&mut self, ops: &[Op], own: u32) -> Out<()> {
         for op in ops {
             self.apply(op, own)?;
         }
-        Ok(false)
+        Ok(())
     }
 
     fn apply(&mut self, op: &Op, own: u32) -> Out<()> {
@@ -644,7 +640,6 @@ pub(super) struct World {
     next_identity: u64,
     quiet: bool,
     applied: usize,
-    flipped: usize,
     /// Nests, hangs, drops and sets folded.
     kinds: [usize; 4],
     writes: usize,
@@ -672,7 +667,6 @@ impl World {
             next_identity,
             quiet: false,
             applied: 0,
-            flipped: 0,
             kinds: [0; 4],
             writes: 0,
             refused: 0,
@@ -686,7 +680,6 @@ impl World {
             .iter()
             .map(|rec| self.writers.admit(rec.writer))
             .collect();
-        let mut expected = Vec::with_capacity(rows.len());
         for (rec, own) in rows.iter().zip(&owns) {
             let bytes = Row {
                 ops: rec.ops.clone(),
@@ -715,7 +708,7 @@ impl World {
                     *count += 1;
                 }
             }
-            expected.push(self.oracle.record(&rec.ops, *own)?);
+            self.oracle.record(&rec.ops, *own)?;
         }
         let records: Vec<(u32, &[Op])> = owns
             .iter()
@@ -723,20 +716,14 @@ impl World {
             .zip(rows.iter().map(|rec| rec.ops.as_slice()))
             .collect();
         let bound = self.tree.bound;
-        let flipped = self.tree.fold(&records, Some(bound))?;
-        let mut faults = Faults::default();
-        for (fold, oracle) in flipped.iter().zip(&expected) {
-            faults.flips += usize::from(fold != oracle);
-            self.flipped += usize::from(*fold);
-        }
+        self.tree.fold(&records, Some(bound))?;
         for rec in rows {
             self.folded.insert(rec.id);
             self.applied += 1;
         }
         if !self.quiet {
-            faults.add(&self.oracle.check(&self.tree)?);
+            self.at_folds.add(&self.oracle.check(&self.tree)?);
         }
-        self.at_folds.add(&faults);
         Ok(())
     }
 }
@@ -1243,14 +1230,14 @@ pub(super) fn cleared(d: usize) -> Out<serde_json::Value> {
     }))
 }
 
-/// One line a config: its failures by kind, what it folded, reverted, flipped, re-keyed and
+/// One line a config: its failures by kind, what it folded, reverted, re-keyed and
 /// split, and a digest of every seed's final chunks, router and index.
 pub(super) fn search(o: &Config, seeds: u32) -> Out<serde_json::Value> {
     let (mut failures, mut threw) = (0, 0);
     let mut first: Option<String> = None;
-    let mut kinds = [0usize; 8];
+    let mut kinds = [0usize; 7];
     let (mut rekeys, mut splits, mut applied, mut absent) = (0, 0, 0, 0);
-    let (mut writes, mut refused, mut flipped, mut cycles) = (0, 0, 0, 0);
+    let (mut writes, mut refused, mut cycles) = (0, 0, 0);
     let mut ops = [0usize; 4];
     let (mut chunk_bytes, mut index_bytes) = (0, 0);
     let mut hash: u32 = 0x811c_9dc5;
@@ -1272,7 +1259,6 @@ pub(super) fn search(o: &Config, seeds: u32) -> Out<serde_json::Value> {
         absent += world.oracle.absent;
         writes += world.writes;
         refused += world.refused;
-        flipped += world.flipped;
         cycles += world.tree.cycles;
         for (sum, n) in ops.iter_mut().zip(world.kinds) {
             *sum += n;
@@ -1283,7 +1269,7 @@ pub(super) fn search(o: &Config, seeds: u32) -> Out<serde_json::Value> {
         let (c, i) = world.tree.digest(&mut hash)?;
         chunk_bytes += c;
         index_bytes += i;
-        let mut bad = [false; 8];
+        let mut bad = [false; 7];
         bad[0] = !ran.converged;
         for (slot, kind) in bad.iter_mut().skip(1).zip(ran.faults.kinds()) {
             *slot = kind;
@@ -1303,14 +1289,13 @@ pub(super) fn search(o: &Config, seeds: u32) -> Out<serde_json::Value> {
         "failures": failures,
         "kinds": {
             "converged": kinds[0], "dup": kinds[1], "lost": kinds[2], "extra": kinds[3],
-            "misparented": kinds[4], "misplaced": kinds[5], "wrong": kinds[6], "flips": kinds[7],
+            "misparented": kinds[4], "misplaced": kinds[5], "wrong": kinds[6],
         },
         "threw": threw,
         "first": first,
         "writes": writes,
         "refusedOnAuthoring": refused,
         "appliedRecords": applied,
-        "flippedRecords": flipped,
         "movesReverted": cycles,
         "ops": { "nest": ops[0], "hang": ops[1], "drop": ops[2], "set": ops[3] },
         "opsOnRetracted": absent,

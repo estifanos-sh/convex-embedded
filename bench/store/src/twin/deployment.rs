@@ -1075,7 +1075,6 @@ fn admitted(
     }
     fold.ranked(rank);
     fold.record(ops, &[writer])
-        .map(drop)
         .map_err(|e| format!("EMBEDDED_INVARIANT: the fold refused #{writer}.{counter}: {e}"))
 }
 

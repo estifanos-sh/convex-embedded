@@ -36,7 +36,7 @@ impl Containers {
         over: &mut Layer,
         records: &[&Draft],
         traced: &mut Traces,
-    ) -> Result<Option<StorageError>, StorageError> {
+    ) -> Result<(), StorageError> {
         self.fold_cut(before, ground, over, records, traced, Cut::View)
     }
 
@@ -53,12 +53,11 @@ impl Containers {
         records: &[&Draft],
         traced: &mut Traces,
         cut: Cut<'_>,
-    ) -> Result<Option<StorageError>, StorageError> {
+    ) -> Result<(), StorageError> {
         let (mut next, headed) = match cut {
             Cut::View => (None, false),
             Cut::Head(next) => (next, true),
         };
-        let mut refusal = None;
         let mut order = std::mem::take(&mut traced.order);
         order.clear();
         for (each, record) in records.iter().enumerate() {
@@ -131,12 +130,9 @@ impl Containers {
                 fold.ranked(record.framing());
                 #[cfg(feature = "counters")]
                 let recording = crate::Phase::enter("fold: record");
-                let refused = fold.record(ops, &[self.names_of(record)]).map_err(engine)?;
+                fold.record(ops, &[self.names_of(record)]).map_err(engine)?;
                 #[cfg(feature = "counters")]
                 drop(recording);
-                if let Some(refused) = refused {
-                    refusal.get_or_insert_with(|| engine(refused));
-                }
                 traced.add(record.dot(), at, &mut fold);
             }
             traced.names = fold.take_names();
@@ -164,7 +160,7 @@ impl Containers {
             traced.scratch = written(docs, folded, at, &mut traced.written);
         }
         traced.order = order;
-        Ok(refusal)
+        Ok(())
     }
 
     /// docs/spec/fields/log.yaml, Viewed

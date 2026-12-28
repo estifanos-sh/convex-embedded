@@ -162,7 +162,7 @@ impl Fold<'_> {
             .current_into(&span, u32::MAX, &mut self.translated, out)
     }
 
-    pub fn record(&mut self, ops: &[Op], names: &[u32]) -> Result<Option<Error>, Error> {
+    pub fn record(&mut self, ops: &[Op], names: &[u32]) -> Result<(), Error> {
         self.owned.clear();
         if let Some(applied) = &mut self.applied {
             applied.ops.clear();
@@ -173,8 +173,7 @@ impl Fold<'_> {
         self.every(&mut ops.iter().enumerate(), &mut |fold, (at, op)| {
             fold.op = u32::try_from(at).unwrap_or(u32::MAX);
             fold.step(op, names)
-        })?;
-        Ok(None)
+        })
     }
 
     /// docs/spec/principles.yaml, Cost

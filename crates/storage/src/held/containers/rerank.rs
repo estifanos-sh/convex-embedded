@@ -180,7 +180,7 @@ impl Containers {
                 &[record],
                 &mut traced,
             ),
-            None => Ok(None),
+            None => Ok(()),
         };
         self.view = view;
         self.refold.mark(folded.is_err() || traced.blocked > 0);

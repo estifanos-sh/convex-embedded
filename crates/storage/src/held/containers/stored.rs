@@ -188,16 +188,14 @@ impl Containers {
         let mut over = Layer::new();
         let cut = next.is_some();
         self.hold_edits(record)?;
-        if let Some(refused) = self.fold_cut(
+        self.fold_cut(
             &Layer::new(),
             &Layer::new(),
             &mut over,
             &[record],
             &mut Traces::default(),
             Cut::Head(next),
-        )? {
-            return Err(refused);
-        }
+        )?;
         for (at, folded) in over {
             if folded.chunks.is_empty()
                 && folded.ids.is_empty()
@@ -328,10 +326,7 @@ impl Containers {
                 chunks.retain(|inc, _| router.holds(*inc));
             }
         }
-        if let Some(refused) = folded? {
-            self.refold.mark(true);
-            return Err(refused);
-        }
+        folded?;
         for (at, doc) in traced.written.drain(..) {
             match doc {
                 Read::Chunk(inc) => self.unsaved_docs.insert((at, Doc::Chunk, inc)),

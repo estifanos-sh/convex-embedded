@@ -1,7 +1,6 @@
 //! docs/spec/fields/base.yaml, Device
 
 use crate::error::StorageError;
-use crate::held::fine::Lookup;
 use crate::held::flush::{Doc, relaid};
 use crate::held::record::{Mutation, Pair, Phase, Version};
 use crate::held::view::lost;
@@ -54,15 +53,12 @@ impl Containers {
     ) -> Result<i64, StorageError> {
         self.counter += 1;
         let counter = self.counter;
-        if let Some(refused) = self.lay(Draft::new(counter, mutation, client, 0, edits))? {
-            self.counter -= 1;
-            return Err(refused);
-        }
+        self.lay(Draft::new(counter, mutation, client, 0, edits))?;
         Ok(self.counter)
     }
 
     /// docs/spec/fields/log.yaml, Reseeded
-    fn lay(&mut self, mut record: Draft) -> Result<Option<StorageError>, StorageError> {
+    fn lay(&mut self, mut record: Draft) -> Result<(), StorageError> {
         self.sequence += 1;
         record.sequence = self.sequence;
         self.spell_unindexed(&mut record.edits);
@@ -80,17 +76,7 @@ impl Containers {
         );
         self.view = view;
         self.refold.mark(folded.is_err());
-        if let Some(refused) = folded? {
-            self.sequence -= 1;
-            self.dirty.extend(
-                traced
-                    .docs
-                    .into_iter()
-                    .filter(|(_, _, doc)| Lookup::decode(doc).is_none())
-                    .map(|(_, at, doc)| (at, doc)),
-            );
-            return Ok(Some(refused));
-        }
+        folded?;
         let dot = record.dot();
         self.ranks.insert((self.rank(&record), dot));
         self.folds.records += 1;
@@ -98,7 +84,7 @@ impl Containers {
         self.records.place(record);
         self.note(&traced);
         self.recycle(traced);
-        Ok(None)
+        Ok(())
     }
 
     /// docs/spec/mutations/admission.yaml, Reminted
@@ -381,17 +367,9 @@ impl Containers {
         self.unsaved_landings.extend(behind.into_keys());
         #[cfg(feature = "counters")]
         let _laying = crate::Phase::enter("reseed: lay");
-        let mut broke: Option<StorageError> = None;
         for (at, edits) in rewritten {
             let record = taken.get(at).ok_or_else(|| lost("record"))?;
-            let refusal = match &broke {
-                Some(first) => Some(again(first)),
-                None => self.lay(unminted(record.keyed(edits)))?,
-            };
-            if let Some(refusal) = refusal {
-                broke.get_or_insert_with(|| again(&refusal));
-                refused.push((at, refusal));
-            }
+            self.lay(unminted(record.keyed(edits)))?;
         }
         if let (Some(low), Some(top)) = (taken.first(), taken.last()) {
             let resolved = self.records.settle(low.counter, top.counter);
@@ -695,13 +673,13 @@ impl Containers {
         let mut traced = Traces::default();
         let mut shown = Vec::with_capacity(records.len());
         for record in records {
-            folded(self.fold_into(
+            self.fold_into(
                 &Layer::new(),
                 &Layer::new(),
                 &mut over,
                 &[*record],
                 &mut traced,
-            ))?;
+            )?;
             shown
                 .push(fold::render(&self.kind, &self.shown(&over)).map_err(crate::fields::engine)?);
         }
@@ -994,13 +972,6 @@ pub struct Unkeyed {
     pub mutation: Mutation,
     pub shown: Value,
     pub refusal: StorageError,
-}
-
-fn folded(fold: Result<Option<StorageError>, StorageError>) -> Result<(), StorageError> {
-    match fold {
-        Ok(None) => Ok(()),
-        Ok(Some(refusal)) | Err(refusal) => Err(refusal),
-    }
 }
 
 #[cold]

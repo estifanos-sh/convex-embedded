@@ -999,9 +999,7 @@ impl Loaded<'_> {
             return Ok(());
         }
         for row in &rows {
-            self.run(address, &mut |fold| {
-                fold.record(&row.ops, &[index])?.map_or(Ok(()), Err)
-            })?;
+            self.run(address, &mut |fold| fold.record(&row.ops, &[index]))?;
         }
         self.finish_container(address, birth.version, 0)?;
         // docs/spec/fields/conflicts.yaml, Retracted
@@ -1570,10 +1568,8 @@ impl<'a> Fold<'a> {
             }
             let ran = self.loaded.run(&change.address, &mut |fold| {
                 fold.ranked(rank);
-                match fold.record(ops, &names)? {
-                    None => fold.applied().cloned().ok_or_else(unheld),
-                    Some(error) => Err(error),
-                }
+                fold.record(ops, &names)?;
+                fold.applied().cloned().ok_or_else(unheld)
             });
             let Some(ran) = self.open.lacking.past(ran)? else {
                 continue;
