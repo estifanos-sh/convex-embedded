@@ -28,9 +28,8 @@ rank order `(stamp, author, counter)`; its view is kept step by step:
 over the head, for every kind. Which
 own records a landing takes is `Waited`: an own record goes only once no placed record it saw and
 still holds `rests` with it (Register's `rests` over a tree's entries, each record's read and
-written over the state the records it ranks above leave, a list item's change writing its entry,
-and `krests` over a keyed container's sums, which `waited_sound`, `waited_sound_moves` and
-`waited_keyed` prove enough over one op each).
+written over the state the records it ranks above leave, a list item's change writing its entry, which
+`waited_sound` and `waited_sound_moves` prove enough over one op each).
 
 A room's record ranks by its frame's room rank (`Rec.room`, `room_below`), so every field of a
 room row, its text, its marks and its items' nested containers alike, folds by the room's order
@@ -310,44 +309,12 @@ def hap (s : HState) (r : Rec HOp) : HState :=
   (trees.zipIdx.foldl (fun t (o, i) => fstep (r.keyed.who i) t o) s.1, run [r.keyed] s.2.1,
     chars.foldl xstep s.2.2)
 
-/-- Whether a keyed op resets the name `n`. -/
-def resets : Op Nat → Name → Bool
-  | .put m _, n => m == n
-  | .take m, n => m == n
-  | .strip k keep, n => k.isPrefixOf n && !keep.contains n
-  | .sum _ _, _ => false
-
-/-- Waited over a keyed container (Register's R2): an own sum waits on a placed record that
-resets its name. -/
-def krests (o p : List (Op Nat)) : Bool :=
-  o.any fun | .sum n _ => p.any (resets · n) | _ => false
-
-/-- Waited over a session field: its tree ops by `Embedded.rests`, its keyed ops by `krests`; a
-text's never wait. -/
+/-- Waited over a session field: its tree ops by `Embedded.rests`; its keyed ops and a text's
+never wait, each keyed reset standing or skipped by its rank and each count by the floor it
+states (`Stood.stood_comm`). -/
 def hrests (s : HState) (o : List HOp) (u : HState) (p : List HOp) : Bool :=
   let trees (l : List HOp) := l.filterMap fun | .inl x => some x | .inr _ => none
-  let keys (l : List HOp) := l.filterMap fun | .inr (.inl x) => some x | _ => none
-  rests s.1.1 (trees o) u.1.1 (trees p) || krests (keys o) (keys p)
-
-/-- Every keyed op at one name. -/
-def kops : List (Op Nat) := [.put [] (.val 1), .put [] (.count 3), .take [], .sum [] 2, .sum [] 5]
-
-/-- **The keyed wait is sound over one op each.** An own op ranked above a placed one folds alike
-in both commit orders under the floors unless `krests` waits: a sum committed before the reset
-under it is lost, the one case the rule holds in order. -/
-theorem waited_keyed : ∀ a ∈ kops, ∀ b ∈ kops,
-    krests [a] [b] = false →
-      (run [⟨1, some 0, 2, 1, 1, 0, [a]⟩, ⟨0, some 0, 1, 0, 1, 0, [b]⟩] State.empty []).content =
-        (run [⟨0, some 0, 1, 0, 1, 0, [b]⟩, ⟨1, some 0, 2, 1, 1, 0, [a]⟩] State.empty []).content := by
-  decide
-
-/-- The case it waits on: the own sum committed first is reset away. -/
-example : krests [.sum [] 2] [.put [] (.count 3)] = true ∧
-    (run [⟨1, some 0, 2, 1, 1, 0, [.sum [] 2]⟩, ⟨0, some 0, 1, 0, 1, 0, [.put [] (.count 3)]⟩]
-      State.empty []).content = (.count 3 : Content Nat) ∧
-    (run [⟨0, some 0, 1, 0, 1, 0, [.put [] (.count 3)]⟩, ⟨1, some 0, 2, 1, 1, 0, [.sum [] 2]⟩]
-      State.empty []).content = (.count 5 : Content Nat) := by
-  decide
+  rests s.1.1 (trees o) u.1.1 (trees p)
 
 /-- A placed put under which an own write hangs a node makes the write wait; one that only shares
 a parent read does not (Register's two Waited examples, over a member's field). -/

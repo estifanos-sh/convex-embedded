@@ -5,7 +5,7 @@ use crate::held::record::Dot;
 use crate::held::view::lost;
 use rustc_hash::FxHashSet;
 use sequence::chunk::fold::Content;
-use sequence::chunk::keyed::{self, Slot};
+use sequence::chunk::keyed::{self, Edit, Slot};
 use sequence::chunk::op::Op;
 use sequence::chunk::rank::Rank as Framed;
 use std::ops::Bound;
@@ -205,7 +205,7 @@ impl Containers {
             let Some(record) = self.pending(dot) else {
                 return Ok(true);
             };
-            let summed = self.summed(record, None, now)?;
+            let summed = self.summed(record, now)?;
             self.folds.summed += u64::from(summed);
             return Ok(summed);
         };
@@ -216,7 +216,7 @@ impl Containers {
         let Some(record) = self.pending(dot) else {
             return Ok(true);
         };
-        if self.summed(record, Some(was), now)? {
+        if self.summed(record, now)? {
             self.folds.summed += 1;
             return Ok(true);
         }
@@ -406,12 +406,7 @@ impl Containers {
     }
 
     /// docs/spec/fields/held.yaml, Reranked
-    fn summed(
-        &self,
-        record: &Draft,
-        was: Option<Framed>,
-        now: Framed,
-    ) -> Result<bool, StorageError> {
+    fn summed(&self, record: &Draft, now: Framed) -> Result<bool, StorageError> {
         for edited in &record.edits {
             let Some(at) = self.slot(&edited.address) else {
                 return Ok(false);
@@ -425,24 +420,21 @@ impl Containers {
                 let Op::Keyed {
                     item: None,
                     path,
-                    edit,
+                    edit: edit @ Edit::Over(_, stated),
                 } = op
                 else {
                     return Ok(false);
                 };
-                let heads = keyed::names(kind, path, edit).map_err(crate::fields::engine)?;
-                let reached = keyed::reaches(kind, path, edit).map_err(crate::fields::engine)?;
-                let (Some(heads), Some((name, Some(_)))) = (heads, reached) else {
+                let names = keyed::names(kind, path, edit).map_err(crate::fields::engine)?;
+                let Some([name]) = names.as_deref() else {
                     return Ok(false);
                 };
-                if heads.len() != 1 || !self.fine.sums(at, &name) {
+                if !self.fine.sums(at, name) {
                     return Ok(false);
                 }
-                let place = u32::try_from(place).unwrap_or(u32::MAX);
-                let floor = self.slot_at(at, &name).and_then(|slot| slot.floor);
-                if was.is_none_or(|was| was.at(place).admits(floor.as_ref()))
-                    != now.at(place).admits(floor.as_ref())
-                {
+                let rank = now.at(u32::try_from(place).unwrap_or(u32::MAX));
+                let floor = self.slot_at(at, name).and_then(|slot| slot.floor);
+                if rank.standing(stated.as_ref()) != rank.standing(floor.as_ref()) {
                     return Ok(false);
                 }
             }
@@ -450,25 +442,20 @@ impl Containers {
         Ok(true)
     }
 
-    fn head_slot(&self, at: usize, name: &[u8]) -> Option<&Slot> {
+    pub(super) fn head_slot(&self, at: usize, name: &[u8]) -> Option<&Slot> {
         let head = self.containers.get(&at).map(|held| &held.head)?;
         let number = head.directory.find(name).ok()?;
         head.slots.get(&number)?.slot(name)
     }
 
-    fn slot_at(&self, at: usize, name: &[u8]) -> Option<&Slot> {
-        let (view, head) = (
-            self.view.get(&at)?,
-            self.containers.get(&at).map(|held| &held.head)?,
-        );
-        let directory = if view.directory.shelves().is_empty() {
-            &head.directory
-        } else {
-            &view.directory
-        };
+    pub(super) fn slot_at(&self, at: usize, name: &[u8]) -> Option<&Slot> {
+        let head = &self.containers.get(&at)?.head;
+        let view = self.view.get(&at);
+        let directory = view
+            .filter(|view| !view.directory.shelves().is_empty())
+            .map_or(&head.directory, |view| &view.directory);
         let number = directory.find(name).ok()?;
-        view.slots
-            .get(&number)
+        view.and_then(|view| view.slots.get(&number))
             .or_else(|| head.slots.get(&number))?
             .slot(name)
     }

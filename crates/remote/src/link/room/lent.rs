@@ -98,6 +98,20 @@ impl Draft<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Lent
+    pub(super) fn read_in<T>(
+        &mut self,
+        event: &Event<'_, '_>,
+        work: impl FnOnce(&mut Order<'_, '_>) -> T,
+    ) -> Result<(T, Moved), StorageError> {
+        let mut moved = Moved::default();
+        if !event.seated(self.stream.order) {
+            moved = self.seated(event)?.1;
+        }
+        let done = event.order((self.stream.order, &self.stream.name), work)?;
+        Ok((done, moved))
+    }
+
+    /// docs/spec/sync/peers.yaml, Lent
     fn lend_as<T>(
         &mut self,
         event: &Event<'_, '_>,

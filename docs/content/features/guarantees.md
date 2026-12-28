@@ -284,24 +284,28 @@ reads; before 1.0 a change to one rotates like any contract (`docs/spec/fields/s
 
 Legend: **Y** = guaranteed. **U** = unsupported; the claim is not made. **—** = does not apply.
 
-| Event                                                    | count | set | object | list | text | rich | tree |
-| -------------------------------------------------------- | ----- | --- | ------ | ---- | ---- | ---- | ---- |
-| clean close and reopen keeps accepted bytes              | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
-| OPFS reopen keeps field bytes                            | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
-| process kill with a pending, settled or archived record  | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
-| offline edit, later join: merged or archived, never lost | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
-| an edit on a base others have since passed still merges  | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
-| a record of several fields settles once for all of them  | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
-| a hosted write is placed as a device's merged record is  | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
-| every replica converges on the deployment's value        | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
-| a record past a bound lands nothing                      | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
-| a count sums every difference exactly, in any order      | Y     | —   | —      | —    | —    | —    | —    |
-| a key or member renders the last write placed on it      | —     | Y   | Y      | —    | —    | —    | —    |
-| a deleted character, item or node never renders again    | —     | —   | —      | Y    | Y    | Y    | Y    |
-| a deleted character, item or node still anchors          | —     | —   | —      | Y    | Y    | Y    | Y    |
-| concurrent moves of one item: the last committed stands  | —     | —   | —      | Y    | —    | —    | Y    |
-| a tree move that closes a cycle goes back                | —     | —   | —      | —    | —    | —    | Y    |
-| replica counter and clock across restart                 | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
+| Event                                                                                | count | set | object | list | text | rich | tree |
+| ------------------------------------------------------------------------------------ | ----- | --- | ------ | ---- | ---- | ---- | ---- |
+| clean close and reopen keeps accepted bytes                                          | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
+| OPFS reopen keeps field bytes                                                        | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
+| process kill with a pending, settled or archived record                              | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
+| offline edit, later join: merged or archived, never lost                             | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
+| an edit on a base others have since passed still merges                              | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
+| a record of several fields settles once for all of them                              | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
+| a hosted write is placed as a device's merged record is                              | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
+| every replica converges on the deployment's value                                    | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
+| a record past a bound lands nothing                                                  | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
+| a count sums every difference made over the reset that stands, exactly, in any order | Y     | —   | —      | —    | —    | —    | —    |
+| a key or member renders the last write placed on it                                  | —     | Y   | Y      | —    | —    | —    | —    |
+| a deleted character, item or node never renders again                                | —     | —   | —      | Y    | Y    | Y    | Y    |
+| a deleted character, item or node still anchors                                      | —     | —   | —      | Y    | Y    | Y    | Y    |
+| concurrent moves of one item: the last committed stands                              | —     | —   | —      | Y    | —    | —    | Y    |
+| a tree move that closes a cycle goes back                                            | —     | —   | —      | —    | —    | —    | Y    |
+| replica counter and clock across restart                                             | Y     | Y   | Y      | Y    | Y    | Y    | Y    |
+
+A count has one limit: between devices in a room, an increment made without having seen an unset of
+that count, or of a map above it, is erased by that unset, whichever of the two the deployment
+commits first.
 
 A record commits in the same store transaction as its rows and outbox call, so every crash law of
 the store ("Acknowledged writes are durable", below) holds for it as for a row, natively and on

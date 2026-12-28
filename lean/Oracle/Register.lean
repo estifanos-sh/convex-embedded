@@ -33,7 +33,7 @@ is dropped, and a strip of `[…, "#", item]` drops the item's `alive` field onl
 open Lean Embedded
 
 def Embedded.Op.name : Op Json → Embedded.Name
-  | .put n _ | .take n | .strip n _ | .sum n _ => n
+  | .put n _ | .take n | .strip n _ | .sum n _ _ => n
 
 namespace Oracle.Register
 
@@ -76,7 +76,7 @@ def parseOp (t : Table) (j : Json) : Except String (Table × Op Json) := do
   match kind with
   | "put" => return (t, .put n (content (a.getD 2 Json.null)))
   | "take" => return (t, .take n)
-  | "sum" => return (t, .sum n (← (a.getD 2 Json.null).getInt?))
+  | "sum" => return (t, .sum n (← (a.getD 2 Json.null).getInt?) none)
   | "strip" =>
     let mut t := t
     let mut keep := #[]
@@ -89,6 +89,24 @@ def parseOp (t : Table) (j : Json) : Except String (Table × Op Json) := do
 
 def index (xs : List String) : Array String :=
   (xs.eraseDups.mergeSort (fun a b => decide (a ≤ b))).toArray
+
+/-- The floor a framed count states: the greatest framed reset of its principal at its name among
+`seen`, the records of its causal past and its own earlier ops
+(`docs/spec/fields/conflicts.yaml, Framed`). -/
+def floorSeen (seen : List (Record Json)) (p : Nat) (n : Embedded.Name) : Option (Nat × Rank) :=
+  (seen.flatMap (·.at n)).foldl (fun f e => match e.who, e.act with
+    | .framed q k, .reset _ =>
+      if q == p && f.all (fun (_, g) => decide (g < k)) then some (q, k) else f
+    | _, _ => f) none
+
+/-- A framed record's counts, each stating the floor its author's view held. -/
+def stated (past : List (Record Json)) (r : Record Json) : Record Json :=
+  match r.principal with
+  | none => r
+  | some p =>
+    { r with ops := r.ops.zipIdx.map fun (o, i) => match o with
+      | .sum n d _ => .sum n d (floorSeen (past ++ [{ r with ops := r.ops.take i }]) p n)
+      | o => o }
 
 def parseInput (seq : Json) : Except String Input := do
   let rs ← (← seq.getObjVal? "records").getArr?
@@ -123,7 +141,11 @@ def parseInput (seq : Json) : Except String Input := do
       id, principal := p, L := ← (← r.getObjVal? "L").getNat?,
       writer := (ws.findIdx? (· == w)).getD 0, frame := ← (← r.getObjVal? "frame").getNat?,
       chain, ops := ops.toList }
-  return { table := t, records := records.toList, before, writers := ws, principals := ps }
+  let parsed := records.toList
+  let framed := parsed.map fun r =>
+    let past := (before.get? r.id).getD []
+    stated (parsed.filter (past.contains ·.id)) r
+  return { table := t, records := framed, before, writers := ws, principals := ps }
 
 /-! ## Items (peers.yaml Ahead), executable only -/
 
@@ -224,23 +246,6 @@ def stateJson (inp : Input) (all : List Embedded.Name) (rs : List (Record Json))
         | _, some i => toJson i
       some (key, Json.mkObj [("value", contentJson c), ("by", src), ("floor", floor)])
 
-def resetsAt (o : Op Json) (n : Embedded.Name) : Bool :=
-  match o.at n with
-  | some (.reset _) => true
-  | _ => false
-
-def sumsAt (r : Record Json) : List Embedded.Name :=
-  r.ops.filterMap fun | .sum n _ => some n | _ => none
-
-/-- The narrow wait as a precondition on the commit order: a record's sum never commits before a
-reset, at its name, of a record in its causal past. -/
-def waited (inp : Input) : List (Record Json) → Bool
-  | [] => true
-  | b :: rest =>
-    let past := (inp.before.get? b.id).getD []
-    (rest.all fun a => !(past.contains a.id &&
-      (sumsAt b).any fun n => a.ops.any fun o => resetsAt o n)) && waited inp rest
-
 /-- R3 as a check on the input: every framed record outstamps the framed records in its causal
 past. -/
 def absorbed (inp : Input) : Bool :=
@@ -262,8 +267,7 @@ def runSeq (seq : Json) : Except String Json := do
     orders := orders.push <| Json.mkObj [
       ("commit", toJson ids),
       ("deployment", stateJson inp all rs),
-      ("rank", stateJson inp all (rs.mergeSort rankLe)),
-      ("waited", toJson (waited inp rs))]
+      ("rank", stateJson inp all (rs.mergeSort rankLe))]
   let mut devices := #[]
   match seq.getObjVal? "devices" with
   | .ok (.obj kvs) =>
@@ -308,7 +312,7 @@ def nested : List Json := [
     record 3 (some "P") 5 "WB" 1 [Json.arr #["strip", named ["F", "k"], Json.arr #[]]]],
   sequence "nested-sum" [
     record 1 (some "P") 7 "WA" 1 [Json.arr #["strip", named ["F", "k", "a"], Json.arr #[]]],
-    record 2 (some "P") 8 "WA" 2 [Json.arr #["sum", named ["F", "k", "a", "c"], toJson 1]],
+    record 2 (some "P") 8 "WA" 2 [Json.arr #["sum", named ["F", "k", "a", "c"], toJson 1]] [1],
     record 3 (some "P") 5 "WB" 1 [Json.arr #["strip", named ["F", "k"], Json.arr #[]]]],
   sequence "nested-below" [
     record 1 (some "P") 3 "WA" 1 [Json.arr #["strip", named ["F", "k", "a"], Json.arr #[]]],
@@ -321,7 +325,8 @@ def nested : List Json := [
     record 3 (some "P") 6 "WB" 1 [Json.arr #["strip", named ["F", "k", "a"], Json.arr #[]],
       Json.arr #["sum", named ["F", "k", "a", "b", "c"], toJson 2]],
     record 4 (some "P") 4 "WC" 1 [Json.arr #["strip", named ["F", "k"], Json.arr #[]]],
-    record 5 (some "P") 10 "WA" 2 [Json.arr #["sum", named ["F", "k", "a", "b", "c"], toJson 1]]]]
+    record 5 (some "P") 10 "WA" 2 [Json.arr #["sum", named ["F", "k", "a", "b", "c"], toJson 1]]
+      [1, 3]]]
 
 def WRITERS : Array String := #["WA", "WB", "WC"]
 

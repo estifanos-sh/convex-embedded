@@ -1,0 +1,760 @@
+//! `bench-store twin rooms`: a room row's count beside an unset of its name, on two members' held
+//! fields and a deployment folding what they push, in each commit order and read at every step
+//! (docs/spec/fields/conflicts.yaml, Framed).
+
+use std::collections::BTreeMap;
+
+use sequence::chunk::codec::Chunk;
+use sequence::chunk::fold::{Bound, Chunks, Content, Edited, FIRST, Fold};
+use sequence::chunk::key::Inc;
+use sequence::chunk::keyed::{self, Directory, Edit, Slots};
+use sequence::chunk::map::Maps;
+use sequence::chunk::op::Op;
+use sequence::chunk::rank::Rank;
+use sequence::chunk::router::Router;
+use sequence::{Kind, Writer};
+use storage::held::{Dot, Field, Head, Mutation, Pair, ROOMED, Roomed};
+use value::{Object, Value};
+
+use super::Out;
+use super::deployment::held;
+
+fn said(error: &sequence::Error) -> String {
+    error.to_string()
+}
+
+fn roomed(depth: u64, account: u32) -> Roomed {
+    let rank = sequence::room::Rank {
+        era: sequence::room::Era {
+            successions: 0,
+            removals: 0,
+        },
+        depth,
+        author: sequence::room::Author { account, device: 1 },
+        turn: 1,
+        op: 0,
+    };
+    (Rank::roomed("twin room"), rank)
+}
+
+/// A record as its author framed it: the frame's rows and the ops its push carries.
+struct Sent {
+    writer: Writer,
+    account: u32,
+    counter: i64,
+    depth: u64,
+    rows: Vec<u8>,
+    edits: Vec<Edited>,
+}
+
+struct Member {
+    field: Field,
+    writer: Writer,
+    account: u32,
+    placed: BTreeMap<(u32, i64), Dot>,
+}
+
+impl Member {
+    fn open(kind: &Kind, seed: &Value, account: u32) -> Out<Self> {
+        let writer = Writer::replica(&format!("twin room member {account}"));
+        let mut field = Field::seed(kind, Some(seed)).map_err(held)?;
+        field.write_as(writer).map_err(held)?;
+        Ok(Self {
+            field,
+            writer,
+            account,
+            placed: BTreeMap::new(),
+        })
+    }
+
+    fn write(&mut self, written: &Value) -> Out<i64> {
+        let version = self.field.sequence();
+        self.field
+            .write(
+                written,
+                (version, false),
+                (0, Mutation::default()),
+                &mut || Ok(true),
+            )
+            .map_err(held)?
+            .ok_or_else(|| "a write made no record".to_owned())
+    }
+
+    /// The record's room frame, ranked and then cut, as a commit's projection does.
+    fn frame(&mut self, counter: i64, depth: u64) -> Out<Sent> {
+        self.framing(&[counter], depth)?;
+        self.cut(counter, depth)
+    }
+
+    /// Records one commit frames: ranked together, then cut.
+    fn framing(&mut self, counters: &[i64], depth: u64) -> Out<()> {
+        self.field
+            .index(ROOMED, self.writer, self.account)
+            .map_err(held)?;
+        self.field
+            .room_ranked(counters, roomed(depth, self.account))
+            .map_err(held)
+    }
+
+    /// The record's frame and push as its field holds it now, which a re-key writes again.
+    fn cut(&mut self, counter: i64, depth: u64) -> Out<Sent> {
+        let rows = self
+            .field
+            .framed(counter)
+            .map_err(held)?
+            .ok_or("the record frames no rows")?;
+        self.field.mint(counter, 1, self.writer, Pair::default());
+        let edits = self.field.rows(counter).ok_or("the record has no ops")?;
+        Ok(Sent {
+            writer: self.writer,
+            account: self.account,
+            counter,
+            depth,
+            rows,
+            edits,
+        })
+    }
+
+    fn place(&mut self, sent: &Sent) -> Out<()> {
+        let dot = self
+            .field
+            .place_room(
+                sent.writer,
+                sent.counter,
+                roomed(sent.depth, sent.account),
+                (&sent.rows, None),
+            )
+            .map_err(held)?
+            .ok_or("the frame was not placed")?;
+        self.placed.insert((sent.account, sent.counter), dot);
+        Ok(())
+    }
+
+    /// The deployment's head lands, and the record it holds leaves pending.
+    fn land(&mut self, deployment: &Deployment, sent: &Sent) -> Out<()> {
+        self.head(deployment)?;
+        let dot = self
+            .placed
+            .remove(&(sent.account, sent.counter))
+            .unwrap_or_else(|| Dot::own(sent.counter));
+        self.field.containers_mut().forget(dot);
+        Ok(())
+    }
+
+    /// The deployment's head lands, holding no record pending here.
+    fn head(&mut self, deployment: &Deployment) -> Out<()> {
+        self.field
+            .containers_mut()
+            .jump(vec![(Vec::new(), deployment.head())], None, true)
+            .map_err(held)
+    }
+
+    /// The head an outside write laid lands, and every unsent record is keyed again
+    /// (docs/spec/fields/log.yaml, Reseeded).
+    fn reseed(&mut self, deployment: &Deployment) -> Out<()> {
+        let containers = self.field.containers_mut();
+        containers.floored(deployment.floor).map_err(held)?;
+        let unkeyed = containers
+            .reseed(
+                vec![(Vec::new(), deployment.head())],
+                None,
+                (true, None, true),
+            )
+            .map_err(held)?;
+        unkeyed
+            .is_empty()
+            .then_some(())
+            .ok_or_else(|| format!("unkeyed {unkeyed:?}"))
+    }
+
+    fn shows(&mut self) -> Out<Value> {
+        self.field.read().map_err(held)
+    }
+}
+
+/// A keyed container as the deployment holds it, one commit a pushed record.
+struct Deployment {
+    kind: Kind,
+    directory: Directory,
+    slots: BTreeMap<Inc, Slots>,
+    next: Inc,
+    version: u32,
+    floor: Inc,
+}
+
+struct Stored<'a>(&'a BTreeMap<Inc, Slots>);
+
+impl Chunks for Stored<'_> {
+    fn read(&mut self, inc: Inc) -> Result<Chunk, sequence::Error> {
+        Err(sequence::Error::missing(format!("chunk {inc}")))
+    }
+
+    fn slots(&mut self, number: Inc) -> Result<Slots, sequence::Error> {
+        Ok(self
+            .0
+            .get(&number)
+            .cloned()
+            .unwrap_or_else(|| Slots::new(number, Vec::new())))
+    }
+}
+
+impl Deployment {
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            directory: Directory::empty(FIRST),
+            slots: BTreeMap::new(),
+            next: FIRST,
+            version: 0,
+            floor: 0,
+        }
+    }
+
+    fn head(&self) -> Head {
+        Head {
+            router: Router::default(),
+            chunks: Vec::new(),
+            ids: Vec::new(),
+            slots: self.slots.values().cloned().collect(),
+            index: sequence::chunk::items::Index::default(),
+            directory: self.directory.clone(),
+            maps: Vec::new(),
+            valued: sequence::chunk::values::Valued::default(),
+            values: Vec::new(),
+        }
+    }
+
+    fn shows(&self) -> Out<Value> {
+        let pages: Vec<&Slots> = self.slots.values().collect();
+        keyed::render(&self.kind, &pages).map_err(|error| said(&error))
+    }
+
+    /// An unranked write of the whole container: a plain mutation's, or the deployment's own.
+    fn wrote(&mut self, written: &Value) -> Out<()> {
+        let pages: Vec<&Slots> = self.slots.values().collect();
+        let ops = keyed::diff(&self.kind, &pages, written).map_err(|error| said(&error))?;
+        let edited = Edited {
+            address: Vec::new(),
+            ops,
+        };
+        self.commit(None, &[edited])
+    }
+
+    /// A write outside the replicated functions: the row's value laid as a first state past the
+    /// control, holding no floor (docs/spec/fields/log.yaml, Reseeded).
+    fn outside(&mut self, written: &Value) -> Out<()> {
+        self.floor = self.next;
+        self.next += 1;
+        self.directory = Directory::empty(self.next);
+        self.slots.clear();
+        self.wrote(written)
+    }
+
+    /// The push whose handler wrote `ran` of the state its ops admit unranked: the record's ops
+    /// and the correction from that state, ranked as the record
+    /// (docs/spec/fields/log.yaml, Prepared).
+    fn corrected(&mut self, sent: &Sent, ran: &dyn Fn(&Object) -> Object) -> Out<()> {
+        let mut admitted = Self {
+            kind: self.kind.clone(),
+            directory: self.directory.clone(),
+            slots: self.slots.clone(),
+            next: self.next,
+            version: self.version,
+            floor: self.floor,
+        };
+        admitted.commit(None, &sent.edits)?;
+        let Value::Object(rendered) = admitted.shows()? else {
+            return Err("the container renders no object".to_owned());
+        };
+        let written = ran(&rendered);
+        let pages: Vec<&Slots> = admitted.slots.values().collect();
+        let correction = keyed::diff(&admitted.kind, &pages, &Value::Object(written))
+            .map_err(|error| said(&error))?;
+        let mut edits = sent.edits.clone();
+        match edits.first_mut() {
+            Some(edited) => edited.ops.extend(correction),
+            None => return Err("a record with no edits".to_owned()),
+        }
+        let (principal, rank) = roomed(sent.depth, sent.account);
+        self.commit(Some(Rank::room(principal, rank)), &edits)
+    }
+
+    fn commit(&mut self, rank: Option<Rank>, edits: &[Edited]) -> Out<()> {
+        let maps = Maps::default();
+        let mut stored = Stored(&self.slots);
+        let mut fold = Fold::new(Content::Keyed, Router::default(), &maps, &mut stored)
+            .keyed(self.directory.clone(), &self.kind);
+        fold.ranked(rank);
+        for edited in edits {
+            if let Some(refused) = fold
+                .record(&edited.ops, &[0])
+                .map_err(|error| said(&error))?
+            {
+                return Err(said(&refused));
+            }
+        }
+        self.version += 1;
+        let folded = fold
+            .finish(&Bound::PAGE, &mut self.next, self.version)
+            .map_err(|error| said(&error))?;
+        self.directory = folded.directory;
+        for page in folded.slots {
+            self.slots.insert(page.number, page);
+        }
+        Ok(())
+    }
+
+    fn pushed(&mut self, sent: &Sent) -> Out<()> {
+        let (principal, rank) = roomed(sent.depth, sent.account);
+        self.commit(Some(Rank::room(principal, rank)), &sent.edits)
+    }
+}
+
+fn object(n: Option<f64>) -> Value {
+    Value::Object(
+        n.map(|n| ("n".to_owned(), Value::Float64(n)))
+            .into_iter()
+            .collect::<Object>(),
+    )
+}
+
+fn expect(at: &str, member: &mut Member, want: &Value) -> Out<()> {
+    let shown = member.shows()?;
+    (shown == *want)
+        .then_some(())
+        .ok_or_else(|| format!("{at}: member {} shows {shown:?}", member.account))
+}
+
+/// A unsets `n`, B writes 5 to it, having placed A's unset when `seen`: each member shows `want`
+/// with both pending and after each commit, in both commit orders.
+fn two_members(seen: bool, depths: (u64, u64), want: &Value) -> Out<()> {
+    let kind = Kind::Map(vec![("n".to_owned(), Kind::Count)]);
+    let zero = object(Some(0.0));
+    for reversed in [false, true] {
+        let mut a = Member::open(&kind, &zero, 1)?;
+        let mut b = Member::open(&kind, &zero, 2)?;
+        let mut deployment = Deployment::new(kind.clone());
+        let unset = a.write(&object(None))?;
+        let unset = a.frame(unset, depths.0)?;
+        if seen {
+            b.place(&unset)?;
+        }
+        let count = b.write(&object(Some(5.0)))?;
+        let count = b.frame(count, depths.1)?;
+        if !seen {
+            b.place(&unset)?;
+        }
+        a.place(&count)?;
+        let mut order = [&unset, &count];
+        if reversed {
+            order.reverse();
+        }
+        for member in [&mut a, &mut b] {
+            expect("both pending", member, want)?;
+        }
+        for (at, sent) in order.into_iter().enumerate() {
+            deployment.pushed(sent)?;
+            for member in [&mut a, &mut b] {
+                member.land(&deployment, sent)?;
+                // The head alone, holding the first commit, is the other member's pending fold.
+                expect(&format!("commit {at} reversed {reversed}"), member, want)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// B's count over A's unset lands on A, which never placed it, before A's unset does: the head's
+/// floor is A's own unset's, stated by the count.
+fn landed_over() -> Out<()> {
+    let kind = Kind::Map(vec![("n".to_owned(), Kind::Count)]);
+    let zero = object(Some(0.0));
+    let want = object(Some(5.0));
+    let mut a = Member::open(&kind, &zero, 1)?;
+    let mut b = Member::open(&kind, &zero, 2)?;
+    let mut deployment = Deployment::new(kind);
+    let unset = a.write(&object(None))?;
+    let unset = a.frame(unset, 1)?;
+    b.place(&unset)?;
+    let count = b.write(&want)?;
+    let count = b.frame(count, 2)?;
+    deployment.pushed(&count)?;
+    a.land(&deployment, &count)?;
+    expect("the count landed", &mut a, &want)?;
+    deployment.pushed(&unset)?;
+    a.land(&deployment, &unset)?;
+    expect("both landed", &mut a, &want)
+}
+
+/// One member unsets `n` and then writes `then`, both written before either is framed.
+fn burst(then: f64) -> Out<()> {
+    let kind = Kind::Map(vec![("n".to_owned(), Kind::Count)]);
+    let zero = object(Some(0.0));
+    let want = object(Some(then));
+    for reversed in [false, true] {
+        let mut a = Member::open(&kind, &zero, 1)?;
+        let mut b = Member::open(&kind, &zero, 2)?;
+        let mut deployment = Deployment::new(kind.clone());
+        let unset = a.write(&object(None))?;
+        let count = a.write(&want)?;
+        let unset = a.frame(unset, 1)?;
+        let count = a.frame(count, 2)?;
+        expect("burst framed", &mut a, &want)?;
+        b.place(&count)?;
+        b.place(&unset)?;
+        expect("burst placed", &mut b, &want)?;
+        let mut order = [&unset, &count];
+        if reversed {
+            order.reverse();
+        }
+        for sent in order {
+            deployment.pushed(sent)?;
+            for member in [&mut a, &mut b] {
+                member.land(&deployment, sent)?;
+            }
+        }
+        for member in [&mut a, &mut b] {
+            expect(&format!("burst landed reversed {reversed}"), member, &want)?;
+        }
+    }
+    Ok(())
+}
+
+fn counted(member: &mut Member) -> Out<Option<Value>> {
+    match member.shows()? {
+        Value::Array(items) => match items.first() {
+            Some(Value::Object(item)) => Ok(item.get("n").cloned()),
+            _ => Err("the field reads no item".to_owned()),
+        },
+        read => Err(format!("the field reads {read:?}")),
+    }
+}
+
+/// The burst over a count a list's item holds.
+fn item() -> Out<()> {
+    let kind = Kind::List(Box::new(Kind::Map(vec![("n".to_owned(), Kind::Count)])));
+    let seed = Value::Array(vec![object(Some(1.0))]);
+    let mut a = Member::open(&kind, &seed, 1)?;
+    let mut b = Member::open(&kind, &seed, 2)?;
+    let recounted = |member: &mut Member, n: Option<f64>| -> Out<i64> {
+        let Value::Array(mut items) = member.shows()? else {
+            return Err("the field reads no list".to_owned());
+        };
+        let Some(Value::Object(item)) = items.first_mut() else {
+            return Err("the field reads no item".to_owned());
+        };
+        match n {
+            Some(n) => drop(item.insert("n", Value::Float64(n))),
+            None => drop(item.remove("n")),
+        }
+        member.write(&Value::Array(items))
+    };
+    let unset = recounted(&mut a, None)?;
+    let count = recounted(&mut a, Some(5.0))?;
+    let unset = a.frame(unset, 1)?;
+    let count = a.frame(count, 2)?;
+    b.place(&count)?;
+    b.place(&unset)?;
+    for member in [&mut a, &mut b] {
+        let shown = counted(member)?;
+        if shown != Some(Value::Float64(5.0)) {
+            return Err(format!("member {} counts {shown:?}", member.account));
+        }
+    }
+    Ok(())
+}
+
+fn counts() -> Kind {
+    Kind::Map(vec![
+        ("m".to_owned(), Kind::Count),
+        ("n".to_owned(), Kind::Count),
+    ])
+}
+
+fn both(n: f64, m: f64) -> Value {
+    Value::Object(
+        [("m", m), ("n", n)]
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), Value::Float64(value)))
+            .collect::<Object>(),
+    )
+}
+
+/// A room's two members of a count, holding `n` at 0, and the deployment they push to.
+fn members() -> Out<(Member, Member, Deployment)> {
+    let zero = object(Some(0.0));
+    Ok((
+        Member::open(&counts(), &zero, 1)?,
+        Member::open(&counts(), &zero, 2)?,
+        Deployment::new(counts()),
+    ))
+}
+
+/// A unsets `n` and commits it, and B, holding it, counts 5 over it.
+fn counted_over() -> Out<(Member, Member, Deployment, Sent)> {
+    let (mut a, mut b, mut deployment) = members()?;
+    let unset = a.write(&object(None))?;
+    let unset = a.frame(unset, 1)?;
+    b.place(&unset)?;
+    deployment.pushed(&unset)?;
+    a.land(&deployment, &unset)?;
+    b.land(&deployment, &unset)?;
+    let count = b.write(&object(Some(5.0)))?;
+    let count = b.frame(count, 2)?;
+    Ok((a, b, deployment, count))
+}
+
+/// The deployment corrects a count made over A's unset, or the unset itself, to 3.
+fn correction(of_unset: bool) -> Out<()> {
+    let want = object(Some(3.0));
+    let ran = |_: &Object| match object(Some(3.0)) {
+        Value::Object(object) => object,
+        _ => Object::new(),
+    };
+    let (mut a, mut b, mut deployment) = members()?;
+    let unset = a.write(&object(None))?;
+    let unset = a.frame(unset, 1)?;
+    b.place(&unset)?;
+    if of_unset {
+        deployment.corrected(&unset, &ran)?;
+        a.land(&deployment, &unset)?;
+    } else {
+        let count = b.write(&object(Some(5.0)))?;
+        let count = b.frame(count, 2)?;
+        deployment.pushed(&unset)?;
+        a.land(&deployment, &unset)?;
+        deployment.corrected(&count, &ran)?;
+        a.land(&deployment, &count)?;
+    }
+    expect("corrected", &mut a, &want)
+}
+
+/// An outside write of 7 while B's count over the landed unset is pending: it counts onto 7.
+fn reseeded() -> Out<()> {
+    let (_, mut b, mut deployment, count) = counted_over()?;
+    deployment.outside(&object(Some(7.0)))?;
+    b.reseed(&deployment)?;
+    let want = object(Some(12.0));
+    expect("keyed again", &mut b, &want)?;
+    let count = b.cut(count.counter, count.depth)?;
+    deployment.pushed(&count)?;
+    b.land(&deployment, &count)?;
+    expect("landed", &mut b, &want)
+}
+
+/// The same with B's unset pending under its count: the unset is applied again over 7.
+fn reseeded_own_unset() -> Out<()> {
+    let want = object(Some(5.0));
+    for reversed in [false, true] {
+        let (_, mut b, mut deployment) = members()?;
+        let unset = b.write(&object(None))?;
+        let unset = b.frame(unset, 1)?;
+        let count = b.write(&want)?;
+        let count = b.frame(count, 2)?;
+        deployment.outside(&object(Some(7.0)))?;
+        b.reseed(&deployment)?;
+        expect("keyed again", &mut b, &want)?;
+        let mut order = [
+            b.cut(unset.counter, unset.depth)?,
+            b.cut(count.counter, count.depth)?,
+        ];
+        if reversed {
+            order.reverse();
+        }
+        for sent in &order {
+            deployment.pushed(sent)?;
+            b.land(&deployment, sent)?;
+        }
+        expect(&format!("landed reversed {reversed}"), &mut b, &want)?;
+    }
+    Ok(())
+}
+
+/// A co-member holding B's placed count across the outside write.
+fn reseeded_placed() -> Out<()> {
+    let (mut a, mut b, mut deployment, count) = counted_over()?;
+    a.place(&count)?;
+    expect("placed", &mut a, &object(Some(5.0)))?;
+    deployment.outside(&object(Some(7.0)))?;
+    a.reseed(&deployment)?;
+    expect("the outside write landed", &mut a, &object(Some(7.0)))?;
+    b.reseed(&deployment)?;
+    let count = b.cut(count.counter, count.depth)?;
+    deployment.pushed(&count)?;
+    a.land(&deployment, &count)?;
+    b.land(&deployment, &count)?;
+    for member in [&mut a, &mut b] {
+        expect("the count landed", member, &object(Some(12.0)))?;
+    }
+    Ok(())
+}
+
+/// A landing that re-seeds nothing, while a placed count's unset is still pending, keeps it.
+fn placed_landing() -> Out<()> {
+    let (mut a, mut b, mut deployment) = members()?;
+    let unset = a.write(&object(None))?;
+    let unset = a.frame(unset, 1)?;
+    let count = a.write(&object(Some(5.0)))?;
+    let count = a.frame(count, 2)?;
+    b.place(&unset)?;
+    b.place(&count)?;
+    deployment.wrote(&both(0.0, 1.0))?;
+    b.head(&deployment)?;
+    expect("another write landed", &mut b, &both(5.0, 1.0))
+}
+
+/// An own unset and an own count one commit frames.
+fn tie() -> Out<()> {
+    let want = object(Some(5.0));
+    for reversed in [false, true] {
+        let (mut a, mut b, mut deployment) = members()?;
+        let unset = a.write(&object(None))?;
+        let count = a.write(&want)?;
+        a.framing(&[unset, count], 1)?;
+        let unset = a.cut(unset, 1)?;
+        let count = a.cut(count, 1)?;
+        expect("framed", &mut a, &want)?;
+        b.place(&unset)?;
+        b.place(&count)?;
+        expect("placed", &mut b, &want)?;
+        let mut order = [&unset, &count];
+        if reversed {
+            order.reverse();
+        }
+        for sent in order {
+            deployment.pushed(sent)?;
+            for member in [&mut a, &mut b] {
+                member.land(&deployment, sent)?;
+            }
+        }
+        for member in [&mut a, &mut b] {
+            expect(&format!("landed reversed {reversed}"), member, &want)?;
+        }
+    }
+    Ok(())
+}
+
+/// The same over an unset of the map above the count.
+fn tie_over_map() -> Out<()> {
+    let kind = Kind::Map(vec![("o".to_owned(), counts())]);
+    let wrap = |n| {
+        let inner = std::iter::once(("o".to_owned(), object(Some(n))));
+        Value::Object(inner.collect::<Object>())
+    };
+    let mut a = Member::open(&kind, &wrap(0.0), 1)?;
+    let unset = a.write(&Value::Object(Object::new()))?;
+    let count = a.write(&wrap(5.0))?;
+    a.framing(&[unset, count], 1)?;
+    expect("framed", &mut a, &wrap(5.0))
+}
+
+/// A count stating a floor above its own rank is no work.
+fn above_own_rank() -> Out<()> {
+    let rank = |depth| {
+        let (principal, rank) = roomed(depth, 1);
+        Rank::room(principal, rank)
+    };
+    let mut deployment = Deployment::new(counts());
+    let edited = Edited {
+        address: Vec::new(),
+        ops: vec![Op::Keyed {
+            item: None,
+            path: vec!["n".to_owned()],
+            edit: Edit::Over(5, Some(rank(9))),
+        }],
+    };
+    deployment.commit(Some(rank(1)), &[edited])?;
+    let shown = deployment.shows()?;
+    (shown == object(None))
+        .then_some(())
+        .ok_or_else(|| format!("the deployment shows {shown:?}"))
+}
+
+/// The floor a count's start laid at the deployment, stated and added to by the next count.
+fn landed_floor() -> Out<()> {
+    let (mut a, mut b, mut deployment) = members()?;
+    let mut c = Member::open(&counts(), &object(Some(0.0)), 3)?;
+    let unset = a.write(&object(None))?;
+    let unset = a.frame(unset, 1)?;
+    b.place(&unset)?;
+    let count = b.write(&object(Some(5.0)))?;
+    let count = b.frame(count, 2)?;
+    deployment.pushed(&count)?;
+    c.head(&deployment)?;
+    let more = c.write(&object(Some(6.0)))?;
+    let more = c.frame(more, 3)?;
+    let want = object(Some(6.0));
+    expect("pending", &mut c, &want)?;
+    deployment.pushed(&more)?;
+    deployment.pushed(&unset)?;
+    c.land(&deployment, &more)?;
+    expect("landed", &mut c, &want)
+}
+
+/// B's count of 5, its author not shown A's unset, is replaced by a run that keeps it and writes
+/// another name: the unset erases it in both commit orders.
+fn replaced_beside() -> Out<()> {
+    let beside = |rendered: &Object| {
+        let mut ran = rendered.clone();
+        ran.insert("m", Value::Float64(1.0));
+        ran
+    };
+    for unset_first in [true, false] {
+        let (mut a, mut b, mut deployment) = members()?;
+        let unset = a.write(&object(None))?;
+        let unset = a.frame(unset, 1)?;
+        let count = b.write(&object(Some(5.0)))?;
+        let count = b.frame(count, 9)?;
+        if unset_first {
+            deployment.pushed(&unset)?;
+            deployment.corrected(&count, &beside)?;
+        } else {
+            deployment.corrected(&count, &beside)?;
+            deployment.pushed(&unset)?;
+        }
+        let shown = deployment.shows()?;
+        let want = Value::Object(
+            std::iter::once(("m".to_owned(), Value::Float64(1.0))).collect::<Object>(),
+        );
+        if shown != want {
+            return Err(format!("unset first {unset_first}: {shown:?}"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn run() -> bool {
+    let cases = [
+        (
+            "unseen, count above",
+            two_members(false, (1, 9), &object(None)),
+        ),
+        ("seen", two_members(true, (1, 2), &object(Some(5.0)))),
+        ("seen, landed over", landed_over()),
+        ("burst", burst(5.0)),
+        ("burst to 0", burst(0.0)),
+        ("item burst", item()),
+        ("count corrected", correction(false)),
+        ("unset corrected", correction(true)),
+        ("reseeded", reseeded()),
+        ("reseeded, own unset", reseeded_own_unset()),
+        ("reseeded, placed", reseeded_placed()),
+        ("placed, another lands", placed_landing()),
+        ("tie", tie()),
+        ("tie, over a map", tie_over_map()),
+        ("above own rank", above_own_rank()),
+        ("landed floor", landed_floor()),
+        ("replaced, authored beside", replaced_beside()),
+    ];
+    let mut green = true;
+    for (case, ran) in cases {
+        match ran {
+            Ok(()) => println!("rooms {case}: held"),
+            Err(error) => {
+                println!("rooms {case}: RED {error}");
+                green = false;
+            }
+        }
+    }
+    green
+}

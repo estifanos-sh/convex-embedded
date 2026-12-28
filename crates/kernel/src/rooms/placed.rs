@@ -105,73 +105,52 @@ impl Rooms {
                 .get(at)
                 .map_or(Ok(false), |rule| rule(&resolve, table, row, value))
         };
-        let held = event.held(&push.held)?;
-        let record = (push, written, held.as_slice());
         let mut pushed = Vec::new();
         let mut ranked = Vec::new();
         let whole = whole(push, removed);
         let (mut moved, landings) = frames(
             event,
             &streams,
-            record,
+            (push, written),
             (&ours, &|table, row| event.moved(table, row)),
-            &mut |_, stream, order, named| {
-                if order.room.silenced() {
-                    return None;
-                }
-                let writes: BTreeSet<(&str, &str, &str)> = named
-                    .iter()
-                    .map(|write| {
-                        (
-                            write.table.as_str(),
-                            write.row.as_str(),
-                            write.field.as_str(),
-                        )
-                    })
-                    .collect();
-                let roomed: Vec<storage::push::HeldRow> = push
-                    .held
-                    .iter()
-                    .filter(|row| {
-                        writes.contains(&(
-                            row.table.as_str(),
-                            row.row_id.as_str(),
-                            row.name.as_str(),
-                        ))
-                    })
-                    .cloned()
-                    .collect();
-                let claims = stream
-                    .claiming(order, named, &push.mutation_id)
-                    .into_iter()
-                    .map(|claim| storage::room::Claimed {
-                        writer: claim.principal.writer,
-                        commit: claim.principal.commit,
-                        counter: claim.principal.counter,
-                        header: claim.header,
-                        signature: claim.signature,
-                        cells: claim.cells,
-                    })
-                    .collect();
-                let frame = stream.framing(order, (named, whole), principal, &mut |digest| {
-                    seed.roomed(digest)
-                })?;
-                if !roomed.is_empty() {
-                    ranked.push((roomed, stream.name().to_owned(), frame.header.rank(0)));
-                }
-                let mut header = Writer::new();
-                frame.header.encode(&mut header);
-                pushed.push(storage::room::Pushed {
-                    room: stream.name().to_owned(),
-                    header: header.finish(),
-                    signature: frame.signature,
-                    claims,
-                });
-                Some(frame.header.digest)
-            },
+            (
+                &mut |room, held, rank| {
+                    ranked.push(event.ranked(held, room, rank)?);
+                    event.held(&push.held)
+                },
+                &mut |_, stream, order, named| {
+                    if order.room.silenced() {
+                        return None;
+                    }
+                    let claims = stream
+                        .claiming(order, named, &push.mutation_id)
+                        .into_iter()
+                        .map(|claim| storage::room::Claimed {
+                            writer: claim.principal.writer,
+                            commit: claim.principal.commit,
+                            counter: claim.principal.counter,
+                            header: claim.header,
+                            signature: claim.signature,
+                            cells: claim.cells,
+                        })
+                        .collect();
+                    let frame =
+                        stream.framing(order, (named, whole), principal, &mut |digest| {
+                            seed.roomed(digest)
+                        })?;
+                    let mut header = Writer::new();
+                    frame.header.encode(&mut header);
+                    pushed.push(storage::room::Pushed {
+                        room: stream.name().to_owned(),
+                        header: header.finish(),
+                        signature: frame.signature,
+                        claims,
+                    });
+                    Some(frame.header.digest)
+                },
+            ),
         )?;
-        for (held, room, rank) in &ranked {
-            let ranked = event.ranked(held, room, *rank)?;
+        for ranked in ranked {
             moved.rows.extend(ranked.rows().map(|row| {
                 let (table, id) = row.name();
                 (table.to_owned(), id.to_owned())

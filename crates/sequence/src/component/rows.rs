@@ -118,7 +118,7 @@ fn claimed(rows: &[Edited], own: u32) -> Result<(Vec<Claim<'_>>, Vec<Difference<
                 let at: Vec<String> = address.iter().chain(&item).chain(path).cloned().collect();
                 let key = at.last().cloned().unwrap_or_default();
                 match edit {
-                    Edit::Count(by) => moved.push(Difference {
+                    Edit::Count(by) | Edit::Over(by, _) if *by != 0 => moved.push(Difference {
                         put: item.and_then(|item| puts.get(&item).copied()),
                         by: *by,
                         at,
@@ -127,7 +127,8 @@ fn claimed(rows: &[Edited], own: u32) -> Result<(Vec<Claim<'_>>, Vec<Difference<
                     Edit::Add(value) => claims.push(Claim::Element(key, value)),
                     Edit::Remove(value) => claims.push(Claim::Gone(at, Some(value))),
                     Edit::Unset => claims.push(Claim::Gone(at, None)),
-                    Edit::Reach => {}
+                    // docs/spec/fields/log.yaml, Faithful
+                    Edit::Count(_) | Edit::Over(..) | Edit::Reach => {}
                 }
             }
             Op::Mark { value: None, .. }
@@ -150,7 +151,9 @@ fn commutes(kind: &Kind, op: &Op) -> bool {
         | Op::Put { .. }
         | Op::Drop { .. }
         | Op::Nest { .. } => true,
-        Op::Keyed { edit, .. } => matches!((kind, edit), (Kind::Count, Edit::Count(_))),
+        Op::Keyed { edit, .. } => {
+            matches!((kind, edit), (Kind::Count, Edit::Count(_) | Edit::Over(..)))
+        }
         Op::Mark { .. } | Op::Move { .. } | Op::Set { .. } | Op::Hang { .. } | Op::Ahead(_) => {
             false
         }

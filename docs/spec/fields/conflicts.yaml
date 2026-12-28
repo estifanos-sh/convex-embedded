@@ -7,43 +7,54 @@ Keyed:
     A cell, map key or set member renders the last write placed on it (`Assign`, `Unset`, `Add`,
     `Remove`, `Cell`, `Clear`), whoever wrote it, last by its push's stamp, then writer, counter and
     op index, as the last commit wins in Convex, but where a room row's writes stand in the room's
-    order (Framed); unset and cleared render absent. A count sums its
-    differences, alike in any order while each sum is an integer within 2^53.
+    order (Framed); unset and cleared render absent. A count sums its differences since the reset
+    that stands at its name, a framed one only where it was made over that reset (Framed), alike in
+    any order while each sum is an integer within 2^53.
   from: [principles.Convex, principles.Deterministic]
 
 Framed:
   rule: >-
-    A room row's writes stand in the room's order, whatever order they commit in: a held field's
-    record a room frame carried is ranked under the room's principal by its frame's room rank
-    `(era, depth, room author, room turn)` and its op index (sync/peers.Ranked), and its push states
-    it. A held field's log row keeps the partition key of the principal whose device logged it
-    (sync/auth/partitions.yaml, Partition), which ranks its framed records. A move to a fresh writer
-    and counter (sync/reclaim.Rotate) moves no rank, so every end
-    orders the two alike. A framed put, remove, unset or clear stands only past the floor its name
-    holds, the rank of the last framed reset applied there, or of an unset at a name above it; a
-    framed count difference sums only past that floor too, and leaves it. A framed reset sets the
-    floor where none stands or over its own principal's; every other write applies in commit order,
-    as in Convex, and leaves the floor standing, so an op its room superseded never returns over a
-    write committed between them (`lean/Embedded/RoomOrder.lean`, `held_agree`). A run's write still
-    stands: where a push's fold leaves a register other than its run wrote it, the deployment writes
-    it again as its own, unframed, never merged content (text, counts, set, list, tree membership),
-    so one patch's plain and held writes agree (`lean/Embedded/Register.lean`, `together`). What it
-    writes over is kept in a revision of its own (mutations/revisions.yaml, Displaced) where the
-    writer's view did not hold it, and a record the field moved from under that only wrote its
-    argument back (fields/log.yaml, Outrun) is not written again. A reset that clears a name keeps
-    the name's floor with it, and an unset keeps the head of a map one later write of the room left
-    a key under. A room row's cell keeps beside it the room reference of the record whose write it
-    holds, which the fold carries and never compares, and an answer brings it with the cell
-    (sync/peers.yaml, Sourced): the fold is unchanged.
-    A jump that landed a framed reset of a name ranked above a pending record leaves the head's
-    floor there, which the record's op no longer passes, so its fold over the head leaves it, unless
-    the floor is its own, the jump having landed it. A placed record folds over the view as it
-    arrives, its framed ops meeting the floors the view holds as the deployment's fold meets them,
-    so the order frames arrive in changes no framed write's outcome; one that crosses a pending
-    record ranked above it, or touches a name an own record no session stamped yet touches unframed,
-    folds again with it from the head in rank order, as a reopen folds them, save at a name every
-    pending record only adds to: sums move no floor and commute, so its sums there stand on top as
-    they would at its rank (`lean/Embedded/Rerank.lean`, `rerank_sums`).
+    A room row's resets stand in the room's order, and its counts on the reset their author saw,
+    whatever order they commit in: a held field's record a room frame carried is ranked under the
+    room's principal by its frame's room rank `(era, depth, room author, room turn)` and its op
+    index (sync/peers.Ranked), and its push states it. A held field's log row keeps the partition
+    key of the principal whose device logged it (sync/auth/partitions.yaml, Partition), which ranks
+    its framed records. A move to a fresh writer and counter (sync/reclaim.Rotate) moves no rank, so
+    every end orders the two alike. A framed put, remove, unset or clear stands only past the floor
+    its name holds, the rank of the last framed reset applied there, or of an unset at a name above
+    it; a framed count difference states the floor its author's view held at its name when its frame
+    ranked it, none where none stood, and sums only onto that floor: stating the name's floor it
+    adds; stating one ranked above the name's it sets that floor and starts the sum again, as the
+    unset it stood on leaves the name, which is then no work when it commits; stating one ranked
+    below, or one ranked above its own rank, it is no work, wherever the room ranks it
+    (`lean/Embedded/Stood.lean`, `stood_comm`, `stood_causal`, `stood_limit`). Every other count
+    difference, a correction's and the deployment's own among them, sums in commit order and leaves
+    the floor, in a ranked record too, and a record keyed again states its floors again on the view
+    it is keyed on (fields/log.yaml, Reseeded). A framed reset, or a framed count stating a floor
+    above it, sets the floor where none stands or over its own principal's; every other write
+    applies in commit order, as in Convex, and leaves the floor standing, so an op its room
+    superseded never returns over a write committed between them (`lean/Embedded/RoomOrder.lean`,
+    `held_agree`). A run's write still stands: where a push's fold leaves a register other than its
+    run wrote it, or a count its run moved from the render its correction was diffed from other than
+    the run wrote it, the deployment writes it again as its own, unframed, never other merged
+    content (text, set, list, tree membership), so one patch's plain and held writes agree
+    (`lean/Embedded/Register.lean`, `together`). What it writes over is kept in a revision of its
+    own (mutations/revisions.yaml, Displaced) where the writer's view did not hold it, and a record
+    the field moved from under that only wrote its argument back (fields/log.yaml, Outrun) is not
+    written again. A reset that clears a name keeps the name's floor with it, and an unset keeps the
+    head of a map one later write of the room left a key under. A room row's cell keeps beside it
+    the room reference of the record whose write it holds, which the fold carries and never
+    compares, and an answer brings it with the cell (sync/peers.yaml, Sourced): the fold is
+    unchanged. A jump that landed a framed reset of a name ranked above a pending record leaves the
+    head's floor there, which the record's op no longer passes, so its fold over the head leaves it,
+    unless the floor is its own, the jump having landed it. A placed record folds over the view as
+    it arrives, its framed ops meeting the floors the view holds as the deployment's fold meets
+    them, so the order frames arrive in changes no framed write's outcome; one that crosses a
+    pending record ranked above it, or touches a name an own record no session stamped yet touches
+    unframed, folds again with it from the head in rank order, as a reopen folds them, save at a
+    name every pending record only adds to, each stating the floor the view holds there: such sums
+    move no floor and commute, so its sums there stand as they stood (`lean/Embedded/Stood.lean`,
+    `stood_rank_free`).
   from: [Keyed, sync/reclaim.Rotate, principles.NoLoss, principles.Convex]
 
 Exact:

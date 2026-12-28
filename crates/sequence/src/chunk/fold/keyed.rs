@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use value::Value;
@@ -52,7 +53,7 @@ impl Fold<'_> {
             None => None,
         };
         if judged.admitted {
-            self.act(plan, rank, &mut docs)?;
+            self.act(plan, rank, judged.over, &mut docs)?;
         } else {
             self.blocked += 1;
         }
@@ -66,7 +67,13 @@ impl Fold<'_> {
         Ok(())
     }
 
-    fn act(&mut self, plan: Plan<'_>, rank: Option<Rank>, docs: &mut Touched) -> Result<(), Error> {
+    fn act(
+        &mut self,
+        plan: Plan<'_>,
+        rank: Option<Rank>,
+        over: Option<Rank>,
+        docs: &mut Touched,
+    ) -> Result<(), Error> {
         for (name, head) in plan.heads {
             self.trace_name(&name, Touch::Read);
             let number = self.directory.find(&name)?;
@@ -84,17 +91,11 @@ impl Fold<'_> {
                     self.restocked.insert(number);
                 }
             }
-            Act::Sum(name, difference) => {
+            Act::Sum(name, difference) | Act::Over(name, difference, _) => {
                 self.trace_name(&name, Touch::Sum);
                 let number = self.directory.find(&name)?;
                 let slots = self.load_slots(number, docs)?;
-                let held = match slots.get(&name) {
-                    None => 0,
-                    Some(Value::Int64(held)) => *held,
-                    Some(_) => return Err(unsummed()),
-                };
-                let sum = held.checked_add(difference).ok_or_else(unsummed)?;
-                if slots.sum(name, sum) {
+                if summed(slots, name, difference, over)? {
                     self.restocked.insert(number);
                 }
             }
@@ -244,6 +245,8 @@ pub(super) struct Judged {
     admitted: bool,
     pub(super) floored: bool,
     pub(super) whole: bool,
+    /// docs/spec/fields/conflicts.yaml, Framed
+    over: Option<Rank>,
 }
 
 type Floor = (Option<Rank>, bool);
@@ -260,37 +263,75 @@ impl Judged {
             admitted: false,
             floored: true,
             whole: false,
+            over: None,
         };
         const FREE: Judged = Judged {
             admitted: true,
             floored: false,
             whole: true,
+            over: None,
         };
-        let Some(rank) = rank else {
+        // docs/spec/fields/conflicts.yaml, Framed
+        let Some(rank) = rank.filter(|_| !matches!(plan.act, Act::Sum(..))) else {
             return Ok(FREE);
         };
+        let over = matches!(plan.act, Act::Over(..));
+        let mut above = None;
         for (name, _) in &plan.heads {
-            if let Some((floor, true)) = floors(name)?
-                && !rank.admits(floor.as_ref())
-            {
-                return Ok(REFUSED);
+            if let Some((floor, true)) = floors(name)? {
+                if !over && !rank.admits(floor.as_ref()) {
+                    return Ok(REFUSED);
+                }
+                above = above.max(rank.standing(floor.as_ref()));
             }
         }
         let Some(name) = plan.act.name() else {
             return Ok(FREE);
         };
         let floor = floors(name)?.and_then(|(floor, _)| floor);
+        // docs/spec/fields/conflicts.yaml, Framed
+        if let Act::Over(.., stated) = plan.act {
+            if !rank.covers(stated.as_ref()) {
+                return Ok(REFUSED);
+            }
+            let standing = above.max(rank.standing(floor.as_ref()));
+            return Ok(match rank.standing(stated.as_ref()).cmp(&standing) {
+                Ordering::Less => REFUSED,
+                Ordering::Greater if rank.moves(floor.as_ref()) => Self {
+                    floored: true,
+                    over: stated,
+                    ..FREE
+                },
+                Ordering::Greater | Ordering::Equal => FREE,
+            });
+        }
         if !rank.admits(floor.as_ref()) {
             return Ok(REFUSED);
         }
         let moves = rank.moves(floor.as_ref());
         let strips = matches!(plan.act, Act::Strip(_));
         Ok(Self {
-            admitted: true,
-            floored: strips || (moves && !matches!(plan.act, Act::Sum(..))),
+            floored: strips || moves,
             whole: !strips || moves,
+            ..FREE
         })
     }
+}
+
+/// docs/spec/fields/conflicts.yaml, Framed, Exact
+fn summed(
+    slots: &mut Slots,
+    name: Arc<[u8]>,
+    difference: i64,
+    over: Option<Rank>,
+) -> Result<bool, Error> {
+    let held = match slots.get(&name).filter(|_| over.is_none()) {
+        None => 0,
+        Some(Value::Int64(held)) => *held,
+        Some(_) => return Err(unsummed()),
+    };
+    let sum = held.checked_add(difference).ok_or_else(unsummed)?;
+    Ok(slots.put(name, Value::Int64(sum), over))
 }
 
 /// docs/spec/fields/log.yaml, Keeps
@@ -326,14 +367,8 @@ pub(super) fn apply(
         Act::Put(name, value) => {
             slots.put(name, value.clone(), rank);
         }
-        Act::Sum(name, difference) => {
-            let held = match slots.get(&name) {
-                None => 0,
-                Some(Value::Int64(held)) => *held,
-                Some(_) => return Err(unsummed()),
-            };
-            let sum = held.checked_add(difference).ok_or_else(unsummed)?;
-            slots.sum(name, sum);
+        Act::Sum(name, difference) | Act::Over(name, difference, _) => {
+            summed(slots, name, difference, judged.over)?;
         }
         Act::Take(name) => {
             slots.take(&name, rank);

@@ -26,10 +26,13 @@ const EXACT: u64 = 1 << 53;
 pub enum Edit {
     Assign(Value),
     Unset,
+    /// docs/spec/fields/conflicts.yaml, Keyed
     Count(i64),
     Add(Value),
     Remove(Value),
     Reach,
+    /// docs/spec/fields/conflicts.yaml, Framed
+    Over(i64, Option<Rank>),
 }
 
 impl Edit {
@@ -53,25 +56,34 @@ impl Edit {
                 member.write(out);
             }
             Self::Reach => out.u32(5),
+            Self::Over(difference, floor) => {
+                out.u32(6);
+                out.i64(*difference);
+                out.option(floor.as_ref(), &mut |out, floor| floor.write(out));
+            }
         }
     }
 
     pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match reader.tag(6)? {
+        Ok(match reader.tag(7)? {
             0 => Self::Assign(Value::read(reader)?),
             1 => Self::Unset,
-            2 => {
-                let at = reader.at();
-                let difference = reader.i64()?;
-                if difference.unsigned_abs() >= EXACT {
-                    return Err(reader.refusal_at(at, "a count's difference within 2^53 - 1"));
-                }
-                Self::Count(difference)
-            }
+            2 => Self::Count(Self::difference(reader)?),
             3 => Self::Add(Value::read(reader)?),
             4 => Self::Remove(Value::read(reader)?),
-            _ => Self::Reach,
+            5 => Self::Reach,
+            _ => Self::Over(Self::difference(reader)?, reader.option(&mut Rank::read)?),
         })
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Exact
+    fn difference(reader: &mut Reader<'_>) -> Result<i64, Refusal> {
+        let at = reader.at();
+        let difference = reader.i64()?;
+        if difference.unsigned_abs() >= EXACT {
+            return Err(reader.refusal_at(at, "a count's difference within 2^53 - 1"));
+        }
+        Ok(difference)
     }
 }
 
@@ -216,23 +228,6 @@ impl Slots {
             }
             Err(at) => {
                 self.entries.insert(at, Slot::plain(name, head.clone()));
-                true
-            }
-        }
-    }
-
-    pub fn sum(&mut self, name: Arc<[u8]>, sum: i64) -> bool {
-        match self.search(&name) {
-            Ok(at) => {
-                self.entries.update(at, |slot| {
-                    let same = slot.value == Some(Value::Int64(sum));
-                    slot.value = Some(Value::Int64(sum));
-                    !same
-                }) == Some(true)
-            }
-            Err(at) => {
-                self.entries
-                    .insert(at, Slot::plain(name, Value::Int64(sum)));
                 true
             }
         }
@@ -543,6 +538,7 @@ impl Plan<'_> {
 pub(super) enum Act<'a, N = Arc<[u8]>> {
     Put(N, &'a Value),
     Sum(N, i64),
+    Over(N, i64, Option<Rank>),
     Take(N),
     Strip(N),
     None,
@@ -551,9 +547,11 @@ pub(super) enum Act<'a, N = Arc<[u8]>> {
 impl<N> Act<'_, N> {
     pub(super) const fn name(&self) -> Option<&N> {
         match self {
-            Self::Put(name, _) | Self::Sum(name, _) | Self::Take(name) | Self::Strip(name) => {
-                Some(name)
-            }
+            Self::Put(name, _)
+            | Self::Sum(name, _)
+            | Self::Over(name, ..)
+            | Self::Take(name)
+            | Self::Strip(name) => Some(name),
             Self::None => None,
         }
     }
@@ -576,6 +574,7 @@ pub(super) fn plan<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<P
     let act = match spots.act {
         Act::Put(member, value) => Act::Put(named(path, member), value),
         Act::Sum(member, difference) => Act::Sum(named(path, member), difference),
+        Act::Over(member, difference, floor) => Act::Over(named(path, member), difference, floor),
         Act::Take(member) => Act::Take(named(path, member)),
         Act::Strip(member) => Act::Strip(named(path, member)),
         Act::None => Act::None,
@@ -604,7 +603,9 @@ fn spots<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<Spots<'a>, 
         (None | Some(Kind::Cell), Edit::Assign(value)) => (false, Act::Put(None, value)),
         (_, Edit::Unset) if !path.is_empty() => (false, Act::Strip(None)),
         (Some(Kind::Count), Edit::Count(difference)) => (false, Act::Sum(None, *difference)),
-        (Some(Kind::Count), Edit::Reach) if !path.is_empty() => (false, Act::Sum(None, 0)),
+        (Some(Kind::Count), Edit::Over(difference, floor)) => {
+            (false, Act::Over(None, *difference, *floor))
+        }
         (Some(Kind::Set), Edit::Add(value)) => (!path.is_empty(), Act::Put(Some(value), &HEAD)),
         (Some(Kind::Set), Edit::Remove(value)) => (!path.is_empty(), Act::Take(Some(value))),
         (Some(Kind::Map(_) | Kind::Set), Edit::Reach) if !path.is_empty() => (true, Act::None),
@@ -618,7 +619,9 @@ pub type Reached = (Arc<[u8]>, Option<i64>);
 pub fn reaches(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Reached>, Error> {
     Ok(match plan(kind, path, edit)?.act {
         Act::Put(name, _) => Some((name, None)),
-        Act::Sum(name, difference) => Some((name, Some(difference))),
+        Act::Sum(name, difference) | Act::Over(name, difference, _) => {
+            Some((name, Some(difference)))
+        }
         Act::Take(_) | Act::Strip(_) | Act::None => None,
     })
 }
@@ -629,7 +632,7 @@ pub fn resets(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Reset>
     Ok(match plan(kind, path, edit)?.act {
         Act::Put(name, _) | Act::Take(name) => Some((name, false)),
         Act::Strip(prefix) => Some((prefix, true)),
-        Act::Sum(..) | Act::None => None,
+        Act::Sum(..) | Act::Over(..) | Act::None => None,
     })
 }
 
@@ -648,7 +651,7 @@ pub fn resets_one(kind: &Kind, path: &[String], edit: &Edit) -> Result<bool, Err
             }
             matches!(at, None | Some(Kind::Cell | Kind::Count))
         }
-        Act::Strip(Some(_)) | Act::Sum(..) | Act::None => false,
+        Act::Strip(Some(_)) | Act::Sum(..) | Act::Over(..) | Act::None => false,
     })
 }
 
@@ -656,7 +659,9 @@ pub fn names(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<Arc
     let plan = plan(kind, path, edit)?;
     let mut out: Vec<Arc<[u8]>> = plan.heads.into_iter().map(|(name, _)| name).collect();
     match plan.act {
-        Act::Put(name, _) | Act::Sum(name, _) | Act::Take(name) => out.push(name),
+        Act::Put(name, _) | Act::Sum(name, _) | Act::Over(name, ..) | Act::Take(name) => {
+            out.push(name);
+        }
         Act::Strip(_) => return Ok(None),
         Act::None => {}
     }
@@ -686,7 +691,9 @@ pub fn touches(
             return Ok(true);
         }
     }
-    let (Act::Put(member, _) | Act::Sum(member, _) | Act::Take(member)) = spots.act else {
+    let (Act::Put(member, _) | Act::Sum(member, _) | Act::Over(member, ..) | Act::Take(member)) =
+        spots.act
+    else {
         return Ok(false);
     };
     spell(path, member, spelling);
@@ -1057,7 +1064,8 @@ impl<'a> Walk<'a> {
                 "a count changes by an integer: the written value less the base",
             ));
         }
-        if difference != 0.0 {
+        // docs/spec/fields/conflicts.yaml, Framed
+        if difference != 0.0 || (base.is_none() && !self.path.is_empty()) {
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "an integer below 2^53, checked above"

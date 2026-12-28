@@ -5,15 +5,25 @@ use crate::held::record::{Dot, Mutation, Place};
 use crate::held::session;
 use crate::held::view::{inc_of, lost};
 use sequence::chunk::fold::{Content, Doc as Read};
+use sequence::chunk::items::ItemId;
 use sequence::chunk::key::Tie;
-use sequence::chunk::keyed;
+use sequence::chunk::keyed::{self, Edit, Slots};
 use sequence::chunk::op::Op;
 use sequence::chunk::text::Span;
 use sequence::{Kind, Writer};
 use std::rc::Rc;
+use std::sync::Arc;
 
-use super::{Containers, Draft, Landed, Layer, Rank};
+use super::{Containers, Draft, Edited, Landed, Layer, Rank};
 use std::ops::Bound;
+
+/// docs/spec/fields/conflicts.yaml, Framed
+type Unset = (
+    usize,
+    Option<ItemId>,
+    Arc<[u8]>,
+    sequence::chunk::rank::Rank,
+);
 
 impl Containers {
     /// docs/spec/sync/peers.yaml, Left; docs/spec/fields/base.yaml, Device
@@ -97,17 +107,24 @@ impl Containers {
     }
 
     /// docs/spec/fields/log.yaml, Reseeded
-    pub(super) fn unrouted(&mut self) -> Result<(), StorageError> {
+    pub(super) fn unrouted(&mut self, reseeded: bool) -> Result<(), StorageError> {
         let mut gone = Vec::new();
         for (dot, record) in &self.foreign {
             if record.room().is_none() {
                 continue;
             }
+            let spelled = [self.names_of(record)];
             'edits: for edited in &record.edits {
                 let Some(at) = self.slot_in(record, edited) else {
                     continue;
                 };
                 let head = &self.at(at)?.head;
+                for op in edited.ops.iter().filter(|_| reseeded) {
+                    if self.unheld(at, &spelled, op)? {
+                        gone.push(*dot);
+                        break 'edits;
+                    }
+                }
                 for span in edited.ops.iter().flat_map(keys) {
                     let inc = inc_of(&span.run)?;
                     if inc <= self.floor || (!head.router.holds(inc) && !head.maps.holds(inc)) {
@@ -130,6 +147,7 @@ impl Containers {
         room: super::Roomed,
     ) -> Result<(), StorageError> {
         let bursts = self.bursts(counters)?;
+        self.state_floors(counters, room)?;
         let (framed, resolved) = self.records.frame(counters, room);
         self.relent(resolved, true);
         if bursts && self.quiet() && !self.refold.stale() {
@@ -148,6 +166,194 @@ impl Containers {
             return Ok(());
         }
         self.fresh()
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed
+    fn state_floors(
+        &mut self,
+        counters: &[i64],
+        (principal, rank): super::Roomed,
+    ) -> Result<(), StorageError> {
+        let mut taking: Vec<i64> = counters
+            .iter()
+            .copied()
+            .filter(|counter| {
+                self.records
+                    .get(counter)
+                    .is_some_and(|record| record.room().is_none())
+            })
+            .collect();
+        let counted = |counter| self.records.get(counter).is_some_and(Draft::counts);
+        if !taking.iter().any(counted) {
+            return Ok(());
+        }
+        taking.sort_unstable();
+        self.fresh()?;
+        let framed = sequence::chunk::rank::Rank::room(principal, rank);
+        let mut unsets = Vec::new();
+        for counter in taking {
+            let Some(record) = self.records.get(&counter) else {
+                continue;
+            };
+            let edits = self.stated(record, framed, &mut unsets)?;
+            if let Some(record) = self.records.get_mut(counter) {
+                record.edits = edits;
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Reseeded; docs/spec/fields/conflicts.yaml, Framed
+    pub(super) fn restate(&mut self, record: &mut Draft) -> Result<(), StorageError> {
+        let Some((principal, rank)) = record.room().filter(|_| record.counts()) else {
+            return Ok(());
+        };
+        let framed = sequence::chunk::rank::Rank::room(principal, rank);
+        record.edits = self.stated(record, framed, &mut Vec::new())?;
+        Ok(())
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed
+    fn stated(
+        &self,
+        record: &Draft,
+        framed: sequence::chunk::rank::Rank,
+        unsets: &mut Vec<Unset>,
+    ) -> Result<Vec<Edited>, StorageError> {
+        let spelled = [self.names_of(record)];
+        let mut edits = record.edits.clone();
+        for edited in &mut edits {
+            let at = self
+                .slot_in(record, edited)
+                .ok_or_else(|| lost("container"))?;
+            for (place, op) in edited.ops.iter_mut().enumerate() {
+                let Op::Keyed { item, path, edit } = op else {
+                    continue;
+                };
+                let item = item
+                    .map(|id| id.resolved(&spelled))
+                    .transpose()
+                    .map_err(crate::fields::engine)?;
+                let kind = self.kind_of(at, item)?;
+                let rank = framed.at(u32::try_from(place).unwrap_or(u32::MAX));
+                let by = match edit {
+                    Edit::Count(by) | Edit::Over(by, _) => *by,
+                    Edit::Unset => {
+                        if let Some((name, true)) =
+                            keyed::resets(kind, path, edit).map_err(crate::fields::engine)?
+                        {
+                            unsets.push((at, item, name, rank));
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let Some(names) = keyed::names(kind, path, edit).map_err(crate::fields::engine)?
+                else {
+                    continue;
+                };
+                let unset = unsets
+                    .iter()
+                    .filter(|(under, id, name, _)| {
+                        (*under, *id) == (at, item) && names.contains(name)
+                    })
+                    .map(|(.., floor)| *floor);
+                let floor = self
+                    .floors(at, item, &names, true)?
+                    .chain(unset)
+                    .filter(|floor| floor.principal == rank.principal && rank.covers(Some(floor)))
+                    .max_by_key(|floor| rank.standing(Some(floor)));
+                *edit = Edit::Over(by, floor);
+            }
+        }
+        Ok(edits)
+    }
+
+    /// docs/spec/fields/log.yaml, Reseeded
+    fn unheld(&self, at: usize, spelled: &[u32], op: &Op) -> Result<bool, StorageError> {
+        let Op::Keyed {
+            item,
+            path,
+            edit: edit @ Edit::Over(_, Some(stated)),
+        } = op
+        else {
+            return Ok(false);
+        };
+        let item = item
+            .map(|id| id.resolved(spelled))
+            .transpose()
+            .map_err(crate::fields::engine)?;
+        let Some(names) =
+            keyed::names(self.kind_of(at, item)?, path, edit).map_err(crate::fields::engine)?
+        else {
+            return Ok(false);
+        };
+        Ok(!self
+            .floors(at, item, &names, false)?
+            .any(|floor| floor == *stated))
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    fn kind_of(&self, at: usize, item: Option<ItemId>) -> Result<&Kind, StorageError> {
+        match (item, &self.at(at)?.kind) {
+            (None, kind) => Ok(kind),
+            (Some(_), Kind::List(inner) | Kind::Tree(inner)) => Ok(inner),
+            (Some(_), _) => Err(lost("container")),
+        }
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed
+    fn floors<'a>(
+        &'a self,
+        at: usize,
+        item: Option<ItemId>,
+        names: &'a [Arc<[u8]>],
+        viewed: bool,
+    ) -> Result<impl Iterator<Item = sequence::chunk::rank::Rank> + 'a, StorageError> {
+        let keyed = item.map(|id| self.item_slots(at, id, viewed)).transpose()?;
+        Ok(names.iter().enumerate().filter_map(move |(depth, name)| {
+            let slot = match keyed {
+                Some(slots) => slots.and_then(|slots| slots.slot(name)),
+                None if viewed => self.slot_at(at, name),
+                None => self.head_slot(at, name),
+            };
+            slot.filter(|slot| slot.strip || depth + 1 == names.len())?
+                .floor
+        }))
+    }
+
+    /// docs/spec/fields/merge.yaml, Holds
+    fn item_slots(
+        &self,
+        at: usize,
+        id: ItemId,
+        viewed: bool,
+    ) -> Result<Option<&Slots>, StorageError> {
+        let head = &self.at(at)?.head;
+        let view = self.view.get(&at).filter(|_| viewed);
+        let index = view
+            .filter(|view| !view.index.shelves().is_empty())
+            .map_or(&head.index, |view| &view.index);
+        let number = index.find(&id).map_err(crate::fields::engine)?;
+        let Some(placed) = view
+            .and_then(|view| view.ids.get(&number))
+            .or_else(|| head.ids.get(&number))
+            .and_then(|ids| ids.get(&id))
+        else {
+            return Ok(None);
+        };
+        let key = super::standing_key(&head.maps, placed)?;
+        let inc = inc_of(&key.run)?;
+        let router = view
+            .filter(|view| !view.router.entries().is_empty())
+            .map_or(&head.router, |view| &view.router);
+        let Some(chunk) = view
+            .and_then(|view| view.chunks.get(&inc))
+            .or_else(|| head.chunks.get(&inc))
+        else {
+            return Ok(None);
+        };
+        Ok(super::item_at(chunk, router, &key)?.and_then(|item| item.keyed.as_deref()))
     }
 
     /// docs/spec/sync/peers.yaml, Folded
@@ -505,11 +711,17 @@ impl Containers {
                     }
                     continue;
                 }
-                let summed =
-                    match keyed::reaches(kind, path, edit).map_err(crate::fields::engine)? {
-                        Some((name, Some(_))) if self.fine.sums(at, &name) => Some(name),
-                        _ => None,
-                    };
+                // docs/spec/sync/peers.yaml, Placed
+                let summed = match keyed::reaches(kind, path, edit)
+                    .map_err(crate::fields::engine)?
+                {
+                    Some((name, Some(_)))
+                        if !matches!(edit, Edit::Over(_, Some(_))) && self.fine.sums(at, &name) =>
+                    {
+                        Some(name)
+                    }
+                    _ => None,
+                };
                 let crossing = &mut |name: &[u8]| {
                     summed.as_deref() != Some(name)
                         && self
@@ -539,15 +751,13 @@ impl Containers {
         spelling: &mut Vec<u8>,
     ) -> Result<bool, StorageError> {
         let under = &mut |name: &[u8]| name.starts_with(prefix);
-        for other in self
+        for record in self
             .fine
             .touchers_above(at, rank)
             .filter(|other| *other != dot)
+            .filter_map(|other| self.pending(other))
+            .filter(|record| record.framing().is_none())
         {
-            let Some(record) = self.pending(other) else {
-                continue;
-            };
-            let unframed = record.framing().is_none();
             for edited in &record.edits {
                 if self.slot(&edited.address) != Some(at) {
                     continue;
@@ -561,13 +771,8 @@ impl Containers {
                     else {
                         continue;
                     };
-                    let sums = matches!(
-                        keyed::reaches(kind, path, edit).map_err(crate::fields::engine)?,
-                        Some((_, Some(_)))
-                    );
-                    if (unframed || sums)
-                        && keyed::touches(kind, path, edit, spelling, under)
-                            .map_err(crate::fields::engine)?
+                    if keyed::touches(kind, path, edit, spelling, under)
+                        .map_err(crate::fields::engine)?
                     {
                         return Ok(true);
                     }

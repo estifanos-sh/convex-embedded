@@ -3,7 +3,8 @@
 //! chunk core's keyed containers in each commit order, in rank order over it, and in each
 //! device's arrival order, one line a sequence holding what the oracle's holds of those folds
 //! (docs/spec/fields/conflicts.yaml, Framed). `plain` folds every record unframed, so no rank is
-//! ever compared: it must differ from the oracle.
+//! ever compared: it must differ from the oracle. A framed count states the floor of the greatest
+//! reset at or above its name among the records of its causal past and its own earlier ops.
 //!
 //! The model's names are flat: `[field, s…]` names a register of `field`'s container, a strip of
 //! `[field, k…]` resets every name `k` opens, and a name may hold a value while longer ones extend
@@ -47,7 +48,58 @@ struct Record {
     rank: Option<Rank>,
     stamp: u64,
     chain: u64,
+    before: Vec<u64>,
     ops: Vec<(String, Op)>,
+}
+
+impl Record {
+    /// The resets among the first `end` ops, each its field, its path and the rank it floors at.
+    fn resets(&self, end: usize) -> impl Iterator<Item = (&str, &[String], Rank)> {
+        self.rank.into_iter().flat_map(move |rank| {
+            self.ops
+                .iter()
+                .take(end)
+                .enumerate()
+                .filter_map(move |(at, (field, op))| {
+                    let Op::Keyed {
+                        path,
+                        edit: Edit::Assign(_) | Edit::Unset,
+                        ..
+                    } = op
+                    else {
+                        return None;
+                    };
+                    // A fold numbers a record's ops within their field.
+                    let index = self.ops.iter().take(at).filter(|(f, _)| f == field).count();
+                    let index = u32::try_from(index).unwrap_or(u32::MAX);
+                    Some((field.as_str(), path.as_slice(), rank.at(index)))
+                })
+        })
+    }
+
+    /// The ops, each framed count stating its floor among `records`.
+    fn stated(&self, records: &[Self]) -> Vec<(String, Op)> {
+        let mut ops = self.ops.clone();
+        let Some(rank) = self.rank else {
+            return ops;
+        };
+        for (at, (field, op)) in ops.iter_mut().enumerate() {
+            if let Op::Keyed { path, edit, .. } = op
+                && let Edit::Count(by) = *edit
+            {
+                let floor = records
+                    .iter()
+                    .filter(|record| self.before.contains(&record.id))
+                    .flat_map(|record| record.resets(record.ops.len()))
+                    .chain(self.resets(at))
+                    .filter(|(reset, prefix, _)| *reset == field && path.starts_with(prefix))
+                    .map(|(.., floor)| floor)
+                    .max_by_key(|floor| rank.standing(Some(floor)));
+                *edit = Edit::Over(by, floor);
+            }
+        }
+        ops
+    }
 }
 
 /// A fixture sequence's names: each field's flat names, the maps among them and the counts.
@@ -136,6 +188,17 @@ fn int(record: &Json, key: &str) -> Out<u64> {
         .get(key)
         .and_then(Json::as_u64)
         .ok_or_else(|| format!("a record without {key}"))
+}
+
+/// Every framed count's floor, stated from the records as decoded.
+fn state(records: &mut [Record]) {
+    let stated: Vec<_> = records
+        .iter()
+        .map(|record| record.stated(records))
+        .collect();
+    for (record, ops) in records.iter_mut().zip(stated) {
+        record.ops = ops;
+    }
 }
 
 struct Sequence {
@@ -258,9 +321,11 @@ impl Sequence {
                 rank,
                 stamp,
                 chain,
+                before: ids(record.get("before").ok_or("a record without before")?)?,
                 ops,
             });
         }
+        state(&mut records);
         let orders = input
             .get("orders")
             .and_then(Json::as_array)

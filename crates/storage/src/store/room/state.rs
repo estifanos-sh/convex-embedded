@@ -194,6 +194,26 @@ impl Room {
     }
 
     /// docs/spec/sync/peers.yaml, Headed
+    fn references(&self, era: Era) -> Vec<Reference> {
+        let mut references: Vec<Reference> = self.own.prev.into_iter().collect();
+        references.extend(self.tops.get(&era).and_then(|tops| tops.other(self.me)));
+        references
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked
+    #[must_use]
+    pub fn next(&self) -> sequence::room::Rank {
+        let (_, era) = self.head();
+        sequence::room::Rank {
+            era,
+            depth: era.depth(&self.references(era)),
+            author: self.me,
+            turn: self.own.turn,
+            op: 0,
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Headed
     pub fn compose(
         &mut self,
         (writes, motions, values): Composed,
@@ -203,8 +223,7 @@ impl Room {
         (sign, landings): (&mut Sign<'_>, &mut dyn Snapshots),
     ) -> Frame {
         let (log, era) = self.head();
-        let mut references: Vec<Reference> = self.own.prev.into_iter().collect();
-        references.extend(self.tops.get(&era).and_then(|tops| tops.other(self.me)));
+        let references = self.references(era);
         let mut header = Header {
             author: self.me,
             turn: self.own.turn,

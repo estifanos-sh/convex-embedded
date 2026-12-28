@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use storage::push::{Image, Push};
-use storage::room::{Copied, Effect, Event, Order, Record, Wrote};
+use storage::Writes;
+use storage::push::{HeldRow, Image, Push};
+use storage::room::{Copied, Effect, Event, Framed as Cut, Order, Record, Wrote};
 use value::Value;
 
 use super::draft::{Delta, Draft};
@@ -24,13 +25,17 @@ pub type Stood<'a> = dyn Fn(&str, &str) -> Option<&'a Value> + 'a;
 pub type Framer<'a> =
     dyn FnMut(usize, &mut Draft<'_>, &mut Order<'_, '_>, &[Named]) -> Option<[u8; 32]> + 'a;
 
+/// docs/spec/fields/conflicts.yaml, Framed
+pub type Ranker<'a> = dyn FnMut(&str, &[HeldRow], sequence::room::Rank) -> Result<Vec<Cut>, storage::StorageError>
+    + 'a;
+
 /// docs/spec/sync/peers.yaml, Projected, Departed
 pub fn frames(
     event: &Event<'_, '_>,
     streams: &[&Stream],
-    (push, written, held): Record<'_>,
+    (push, written): (&Push, &Writes),
     (ours, stood): (&Ours<'_>, &Stood<'_>),
-    frame: &mut Framer<'_>,
+    (rank, frame): (&mut Ranker<'_>, &mut Framer<'_>),
 ) -> Result<(Moved, Vec<Delta>), storage::StorageError> {
     let mut shown = Moved::default();
     let homes = if streams.is_empty() {
@@ -41,26 +46,66 @@ pub fn frames(
     let mut streams: Vec<_> = streams.iter().map(|stream| stream.reading()).collect();
     for (at, stream) in streams.iter_mut().enumerate() {
         let ours = |table: &str, row: &str, value: Option<&Value>| ours(at, table, row, value);
-        let ((), moved) = stream.lend_in(event, |stream, order| {
-            let home = |table: &str, row: &str| -> Result<bool, storage::StorageError> {
-                Ok(match homes.get(&(table, row)) {
-                    Some(Home::Copy(copy)) => {
-                        !order.departed(table, row) && ours(table, row, Some(copy))?
+        let home = |order: &Order<'_, '_>,
+                    table: &str,
+                    row: &str|
+         -> Result<bool, storage::StorageError> {
+            Ok(match homes.get(&(table, row)) {
+                Some(Home::Copy(copy)) => {
+                    !order.departed(table, row) && ours(table, row, Some(copy))?
+                }
+                Some(Home::Insert) => order.inserts(table, row),
+                None => true,
+            })
+        };
+        let projected = |order: &Order<'_, '_>, held: &[Cut]| {
+            Draft::projected(order, (push, written, held), &|table, row, value| {
+                Ok(ours(table, row, value)? && home(order, table, row)?)
+            })
+        };
+        let held = if push.held.is_empty() {
+            Vec::new()
+        } else {
+            let (claimed, moved) = stream.read_in(event, |order| {
+                if order.room.silenced() {
+                    return None;
+                }
+                let named = match projected(order, &[]) {
+                    Ok(named) => named,
+                    Err(error) => {
+                        order.facts.fail(error);
+                        return None;
                     }
-                    Some(Home::Insert) => order.inserts(table, row),
-                    None => true,
-                })
+                };
+                let writes: BTreeSet<(&str, &str, &str)> = named
+                    .iter()
+                    .map(|write| (&*write.table, &*write.row, &*write.field))
+                    .collect();
+                let claimed: Vec<HeldRow> = (push.held.iter())
+                    .filter(|held| {
+                        let row = order.facts.filed(&held.table, &held.row_id);
+                        writes.contains(&(&*held.table, &*row, &*held.name))
+                    })
+                    .cloned()
+                    .collect();
+                Some((claimed, order.room.next()))
+            })?;
+            shown.join(moved);
+            match claimed {
+                Some((claimed, next)) if !claimed.is_empty() => {
+                    rank(stream.stream.name(), &claimed, next)?
+                }
+                _ => Vec::new(),
+            }
+        };
+        let ((), moved) = stream.lend_in(event, |stream, order| {
+            let left = |table: &str, row: &str| {
+                Ok(homes.contains_key(&(table, row)) && home(order, table, row)?)
             };
-            let left =
-                |table: &str, row: &str| Ok(homes.contains_key(&(table, row)) && home(table, row)?);
             let named = stream
                 .departing_rows(order, push, (&ours, &left))
                 .and_then(|mut named| {
-                    named.extend(Draft::projected(
-                        order,
-                        (push, written, held),
-                        &|table, row, value| Ok(ours(table, row, value)? && home(table, row)?),
-                    )?);
+                    named.extend(projected(order, &held)?);
                     Ok(named)
                 });
             match named {

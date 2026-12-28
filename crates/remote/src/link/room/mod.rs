@@ -38,7 +38,7 @@ pub use self::draft::{Delta, Draft};
 pub use self::input::Packet;
 pub use self::landed::{landed, units};
 pub use self::message::{FRAME, KEYS, Message, TIPS, Told, body};
-pub use self::project::{Claims, Framer, Ours, Stood, concerned, frames};
+pub use self::project::{Claims, Framer, Ours, Ranker, Stood, concerned, frames};
 pub use self::types::{Claim, Deletion, Device, Member, Motion, Principal, statement};
 pub use storage::room::digest;
 

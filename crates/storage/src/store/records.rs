@@ -2293,6 +2293,11 @@ fn chunk_ops() -> Vec<sequence::chunk::op::Op> {
         },
         Op::Keyed {
             item: None,
+            path: vec!["n".to_owned()],
+            edit: sequence::chunk::keyed::Edit::Over(2, Some(ranked())),
+        },
+        Op::Keyed {
+            item: None,
             path: vec!["tags".to_owned()],
             edit: sequence::chunk::keyed::Edit::Add(value()),
         },

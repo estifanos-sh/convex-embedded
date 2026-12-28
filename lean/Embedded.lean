@@ -52,6 +52,7 @@ import Embedded.Returned
 import Embedded.Snapshot
 import Embedded.Room
 import Embedded.RoomOrder
+import Embedded.Stood
 import Embedded.RoomSwitch
 import Embedded.RoomPin
 import Embedded.RoomHome

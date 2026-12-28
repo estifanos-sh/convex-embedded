@@ -111,15 +111,16 @@ Placed:
     room row's writes place from room frames, a record's parts whose bodies this end holds together
     by its id, a part held as a header alone holding none back (Projected), and rank by Ranked
     instead, online and offline, this end's own and its principal's included, a room frame waiting
-    on no frame before it on the row (Checked). The one order a fold keeps is a framed reset's after
-    an unframed sum of the same key (a count's): the deployment's commit order decides it, and its
-    answer lands it. Each placed record is kept with the field's saved state, and a reopen folds it
-    again. A follow of a held field names the writers whose placed records the member holds there,
-    read from those records, and its answer says how far the deployment folded each of those
-    writers alone, so an answer costs the writers the member holds, never every writer of the
-    field: the member forgets each placed record of a writer at or below its fold, holds the writer
-    fed only while it holds a record of it, and a placed record arriving or leaving asks the
-    follow again in that turn whenever it changes those writers.
+    on no frame before it on the row (Checked). The one order a fold keeps is a framed reset's, or a
+    framed count's stating a floor above the name's, after an unframed sum of the same key (a
+    count's): the deployment's commit order decides it, and its answer lands it. Each placed record
+    is kept with the field's saved state, and a reopen folds it again. A follow of a held field
+    names the writers whose placed records the member holds there, read from those records, and its
+    answer says how far the deployment folded each of those writers alone, so an answer costs the
+    writers the member holds, never every writer of the field: the member forgets each placed record
+    of a writer at or below its fold, holds the writer fed only while it holds a record of it, and a
+    placed record arriving or leaving asks the follow again in that turn whenever it changes those
+    writers.
   from:
     [
       Effects,
@@ -1105,38 +1106,36 @@ Return:
 Waited:
   rule: >-
     An own held record waits on a held record another member's frame placed, placed before it and
-    not yet admitted, that it stands on: one whose reset (a put, a remove or an unset at the name or
-    above it) its count difference sums the name of, or one whose fold and its own read one item's
-    index entry, a list's or a tree's, that either fold wrote (the item put, moved, changed or
-    removed, where the op does work there; every node read on the walk from the item, or from the
-    parent it goes under, to the root). It is pushed after that record is admitted or refused, its
-    wait ending on that record's status (Status), and never restates the reset: so what it stands
-    on commits first, the deployment's fold counts each difference once over the reset, and every
-    item an op names stands there as its author saw it, none put under a parent the deployment holds
-    no entry of and lost, none dropped before its put and kept. Every other held record places and
-    pushes with no wait, each keyed reset standing or skipped by its rank (fields/conflicts.yaml,
-    Framed), and two ops that only read one entry, or touch apart ones, fold alike in either order.
-    Each record waits only on what its author saw, so no two wait on each other. In a room a record
-    waits too on each row its run read (a `get`, a query's row or a row it wrote over) while another
-    principal's plain cell (a field's value, an insert or a delete) showed there (Overlaid), so the
-    deployment, which folds two principals in commit order (fields/conflicts.yaml, Framed), commits
-    what the write read before the write. No member
-    pushes another principal's record (Carried), so online the wait stands, row by row, only while
-    such a cell shows there and a page of this end holding the row has still to answer, or be refused,
-    on this connection: the rows are kept with the record and the wait derived from those two, so it
+    not yet admitted, that it stands on: one whose fold and its own read one item's index entry, a
+    list's or a tree's, that either fold wrote (the item put, moved, changed or removed, where the
+    op does work there; every node read on the walk from the item, or from the parent it goes under,
+    to the root). It is pushed after that record is admitted or refused, its wait ending on that
+    record's status (Status): so what it stands on commits first, and every item an op names stands
+    there as its author saw it, none put under a parent the deployment holds no entry of and lost,
+    none dropped before its put and kept. Every other held record places and pushes with no wait,
+    each keyed reset standing or skipped by its rank and each count by the floor it states
+    (fields/conflicts.yaml, Framed), and two ops that only read one entry, or touch apart ones, fold
+    alike in either order. Each record waits only on what its author saw, so no two wait on each
+    other. In a room a record waits too on each row its run read (a `get`, a query's row or a row it
+    wrote over) while another principal's plain cell (a field's value, an insert or a delete) showed
+    there (Overlaid), so the deployment, which folds two principals in commit order
+    (fields/conflicts.yaml, Framed), commits what the write read before the write. No member pushes
+    another principal's record (Carried), so online the wait stands, row by row, only while such a
+    cell shows there and a page of this end holding the row has still to answer, or be refused, on
+    this connection: the rows are kept with the record and the wait derived from those two, so it
     ends at that page's answer, returning the row or not, or at that page let go, at the admission,
     refusal or conviction (Checked) of the last such cell and at the author's removal from the room
     (Room), each in the step that brings it (`lean/Embedded/RoomSwitch.lean`, `wait_owed`,
     `wait_ends`, `drop_ends`, `proof_ends`). A row that no page holds delays no record, even while a
     cell shows there, whatever the record's other rows do (`local_ends`), and a row that showed no
-    such cell as the run read it starts no wait when one comes (`place_keeps`). On a row kept with the
-    record, another such cell placed after the last one went starts the wait again, until the last
-    page holding the row that has still to answer does so or is let go. The record then goes as it
-    stands and the author's commits after it, last as Convex's commit order has it. What a wait needs
-    is an answer this end's own connection is owed, never a co-member's word, so no member holds back
-    another's records while that end is online, a member away a week holds back the records that read
-    its writes only while this end is offline too, and later own records wait behind the first that
-    waits, in counter order, no longer.
+    such cell as the run read it starts no wait when one comes (`place_keeps`). On a row kept with
+    the record, another such cell placed after the last one went starts the wait again, until the
+    last page holding the row that has still to answer does so or is let go. The record then goes as
+    it stands and the author's commits after it, last as Convex's commit order has it. What a wait
+    needs is an answer this end's own connection is owed, never a co-member's word, so no member
+    holds back another's records while that end is online, a member away a week holds back the
+    records that read its writes only while this end is offline too, and later own records wait
+    behind the first that waits, in counter order, no longer.
   from:
     [
       fields/conflicts.Framed,

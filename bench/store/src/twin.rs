@@ -1,6 +1,6 @@
 //! `bench-store twin growth [kind] [axis]` and `twin tails [kind] [rounds]`: the growth sweep's and
 //! the tail gate's device side (`twin/growth.rs`); `twin copies`, two copies of one store
-//! (`copies`). A history (`twin/history.rs`) the sweep builds
+//! (`copies`); `twin rooms`, two members' counts beside unsets in a room (`twin/rooms.rs`). A history (`twin/history.rs`) the sweep builds
 //! runs against the device's real held state: each device a held field of `crates/storage`
 //! (`storage::held::Field`: seeded from the row, written whole, keyed, landed, re-keyed) stored in
 //! its own store under `$TMPDIR/device-harness/twin/` after every step, and the replication
@@ -15,6 +15,7 @@ mod deployment;
 mod growth;
 mod history;
 mod model;
+mod rooms;
 mod values;
 mod vectors;
 
@@ -1022,8 +1023,8 @@ impl<'a> System<'a> {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: the device's newest record framed and ranked by its room
-    /// frame, one turn and one depth past its last, as a send burst's `held_framed` and
-    /// `held_room_ranked` frame and rank its records.
+    /// frame, one turn and one depth past its last, as a commit's `held_room_ranked` and
+    /// `held_framed` rank and frame its records.
     fn ranked(&mut self, d: usize) -> Result<(), Failure> {
         let step = self.step;
         let device = self.device(d)?;
@@ -1046,10 +1047,10 @@ impl<'a> System<'a> {
             };
             let principal = sequence::chunk::rank::Rank::roomed(NAME);
             let field = device.field()?;
-            field.framed(counter).map_err(held)?;
             field
                 .room_ranked(&[counter], (principal, rank))
                 .map_err(held)?;
+            field.framed(counter).map_err(held)?;
             if let Some(kept) = device.records.last_mut() {
                 kept.rank = Some(sequence::chunk::rank::Rank::room(principal, rank));
             }
@@ -3990,6 +3991,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("growth") => growth::sweep(&mut model, kind, args.get(2).map(String::as_str)),
         Some("copies") => copies(&mut model),
         Some("retired") => retired(),
+        Some("rooms") => rooms::run(),
         Some("tails") => growth::tails(
             &mut model,
             kind,
@@ -3997,7 +3999,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ),
         _ => {
             eprintln!(
-                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | retired | vectors [from] [count]"
+                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | retired | rooms | vectors [from] [count]"
             );
             return ExitCode::FAILURE;
         }

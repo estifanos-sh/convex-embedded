@@ -117,16 +117,24 @@ pub struct Header {
     pub digest: [u8; 32],
 }
 
-impl Header {
+impl Era {
+    /// docs/spec/sync/peers.yaml, Ranked
     #[must_use]
-    pub fn depth(&self) -> u64 {
-        self.references
+    pub fn depth(self, references: &[Reference]) -> u64 {
+        references
             .iter()
-            .filter(|reference| reference.era == self.era)
+            .filter(|reference| reference.era == self)
             .map(|reference| reference.depth)
             .max()
             .unwrap_or(0)
             .saturating_add(1)
+    }
+}
+
+impl Header {
+    #[must_use]
+    pub fn depth(&self) -> u64 {
+        self.era.depth(&self.references)
     }
 
     /// docs/spec/sync/peers.yaml, Forked

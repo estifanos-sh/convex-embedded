@@ -4,7 +4,7 @@ import { hostedError, inadmissible, unwound } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { containerRowValidator, pairValidator } from "../lib/write";
 import { emptyValue, fieldKind, type Kind } from "../sequence/schema";
-import { equalValues, valueField, valueObject } from "../sequence/values";
+import { equalValues, valueField, valueItems, valueObject } from "../sequence/values";
 import type { Writer } from "../sequence/writer";
 import { type HeldWrite, heldWriteValidator } from "../server/ran";
 import { Paged, pagedValidator } from "../server/paged";
@@ -138,7 +138,7 @@ export class FieldWrite {
     if (head.replaced(pair)) throw unwound({ kind: "rekey" });
     if (head.restored(pair, before.entry)) throw FieldWrite.#refused("restored");
     /** docs/spec/mutations/revisions.yaml, Displaced */
-    const { logged, stands, ...displaced } = await this.#logged(named, kind, head, {
+    const { logged, stands, rendered, ...displaced } = await this.#logged(named, kind, head, {
       edits,
       described,
     });
@@ -186,7 +186,7 @@ export class FieldWrite {
     const run =
       stands === undefined || logged.retracted === true
         ? value
-        : FieldWrite.#registers(kind, value, stands);
+        : FieldWrite.#registers(kind, value, stands, rendered);
     const again = run === undefined || equalValues(run, value) ? undefined : run;
     /** docs/spec/mutations/revisions.yaml, Displaced */
     const unseen = again !== undefined && !sameVersion(pair.row, before.entry);
@@ -233,6 +233,7 @@ export class FieldWrite {
     kind: Kind,
     fold: Value | undefined,
     run: Value | undefined,
+    rendered: Value | undefined,
   ): Value | undefined {
     switch (kind.kind) {
       case "value":
@@ -241,6 +242,7 @@ export class FieldWrite {
       case "map": {
         const held = valueObject(fold);
         const wrote = valueObject(run);
+        const drawn = valueObject(rendered);
         if (held === undefined && wrote === undefined) return fold;
         const fields = new Map(Object.entries(held ?? {}));
         for (const name of new Set([...fields.keys(), ...Object.keys(wrote ?? {})])) {
@@ -248,7 +250,7 @@ export class FieldWrite {
           const value =
             inner === undefined
               ? wrote?.[name]
-              : FieldWrite.#registers(inner, held?.[name], wrote?.[name]);
+              : FieldWrite.#registers(inner, held?.[name], wrote?.[name], drawn?.[name]);
           if (value === undefined) fields.delete(name);
           else fields.set(name, value);
         }
@@ -259,11 +261,12 @@ export class FieldWrite {
       case "tree": {
         if (!Array.isArray(fold) || !Array.isArray(run)) return fold;
         const wrote = new Map(run.map((item) => [valueField(item, "_id"), item]));
+        const drawn = new Map(valueItems(rendered).map((item) => [valueField(item, "_id"), item]));
         return fold.map((item) => {
           const id = valueField(item, "_id");
           const match = id === undefined ? undefined : wrote.get(id);
           if (match === undefined) return item;
-          const next = valueObject(FieldWrite.#registers(kind.item, item, match));
+          const next = valueObject(FieldWrite.#registers(kind.item, item, match, drawn.get(id)));
           if (next === undefined) return item;
           if (kind.kind === "list") return next;
           const fields = new Map(Object.entries(next));
@@ -274,6 +277,7 @@ export class FieldWrite {
         });
       }
       case "count":
+        return equalValues(run, rendered) ? fold : run;
       case "rich":
       case "set":
       case "text":
@@ -316,7 +320,13 @@ export class FieldWrite {
     kind: Kind,
     head: Head,
     { edits, described }: { readonly edits: readonly Row[]; readonly described: Described },
-  ): Promise<{ logged: Logged; stands?: Value; merged?: Value; argued?: Value }> {
+  ): Promise<{
+    logged: Logged;
+    stands?: Value;
+    merged?: Value;
+    argued?: Value;
+    rendered?: Value;
+  }> {
     const { counter, written, emptied, argument, before } = named;
     const at = { counter, record: this.record.counter };
     const moved = head.moved(named.pair);
@@ -375,11 +385,13 @@ export class FieldWrite {
       return standing;
     });
     if (verdict.kind === "refused") throw FieldWrite.#refused(verdict.reason);
+    const rendered = merged;
     if (!proven) merged = sameVersion(named.pair.row, before.entry) ? standing : before.value;
     return {
       ...beside(verdict.logged, merged, standing),
       ...(await argued(merged, standing)),
       stands: standing,
+      rendered,
     };
   }
 

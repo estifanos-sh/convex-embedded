@@ -293,10 +293,10 @@ theorem assign_assign (l : List Item) (P x y : Nat) (r s : Rank) (v u : Int) (hr
     intro c hc
     rcases Rank.lt_trichotomy r s with h | h | h
     · exact (swap P c ⟨s, .reset (.val u), 0⟩ ⟨r, .reset (.val v), 0⟩ hc h
-        (by simp [PEff.clash, PEff.isSum])).symm
+        (by simp [PEff.keyed]) (by simp [PEff.keyed])).symm
     · exact absurd h hr
     · exact swap P c ⟨r, .reset (.val v), 0⟩ ⟨s, .reset (.val u), 0⟩ hc h
-        (by simp [PEff.clash, PEff.isSum])
+        (by simp [PEff.keyed]) (by simp [PEff.keyed])
   simp only [step]
   refine at_at y x _ _ (celled_keeps _ u) (celled_keeps _ v) l (Or.inr ?_)
   intro a ha

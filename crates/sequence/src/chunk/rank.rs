@@ -53,6 +53,20 @@ impl Rank {
         floor.is_none_or(|floor| floor.principal == self.principal)
     }
 
+    /// docs/spec/fields/conflicts.yaml, Framed
+    #[must_use]
+    pub fn covers(&self, floor: Option<&Self>) -> bool {
+        self.standing(floor) <= self.standing(Some(self))
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed
+    #[must_use]
+    pub fn standing(&self, floor: Option<&Self>) -> Option<(room::Rank, u32)> {
+        floor
+            .filter(|floor| floor.principal == self.principal)
+            .map(|floor| (floor.room, floor.op))
+    }
+
     fn order(&self, other: &Self) -> Ordering {
         (self.room, self.op).cmp(&(other.room, other.op))
     }

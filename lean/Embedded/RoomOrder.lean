@@ -140,7 +140,7 @@ def step (s : Cell V) (w : W V) : Cell V :=
     match s.floor with
     | some f => if f < w.k then { content := c, floor := some w.k } else s
     | none => { content := c, floor := some w.k }
-  | .sum d => { s with content := s.content.add d }
+  | .sum d | .count _ d => { s with content := s.content.add d }
 
 /-! ## Sorting by rank -/
 
@@ -350,7 +350,7 @@ variable [DecidableEq V]
 /-- A frame's body writes a count. -/
 def Frame.counts (f : Frame V) : Bool :=
   f.writes.any fun p => match p.2 with
-    | .sum _ => true
+    | .sum _ | .count _ _ => true
     | .reset _ => false
 
 /-- Self-contained: past the bound, more than two references, a reference to its own chain other
@@ -414,7 +414,7 @@ def Known.outranks (k : Known V) (f : Frame V) (p : Nat × (Nat × Act V)) : Boo
   | .reset _ => !k.decides p.2.1 f && (match (k.cell p.2.1).floor with
     | some src => decide (f.key p.1 < src)
     | none => false)
-  | .sum _ => false
+  | .sum _ | .count _ _ => false
 
 /-- The record floor (review 4, B4): a placed record its header states is not whole, which some
 cell's source outranks, is absorbed at every cell it resets; a whole record stands over its cells'
@@ -424,7 +424,7 @@ def Known.absorbed (k : Known V) (f : Frame V) : Bool :=
 
 def W.isSum (w : W V) : Bool :=
   match w.act with
-  | .sum _ => true
+  | .sum _ | .count _ _ => true
   | .reset _ => false
 
 /-- The writes a placed frame folds at a cell: all of them, or only its sums once absorbed. -/
@@ -1120,7 +1120,7 @@ theorem fold_in_order (U D : List (Frame V)) (f : Frame V) (ho : InOrder U D) (h
 /-- What a sum adds; a reset, nothing. -/
 def W.d (w : W V) : Int :=
   match w.act with
-  | .sum d => d
+  | .sum d | .count _ d => d
   | .reset _ => 0
 
 /-- The sums frames write at a cell, each frame once. -/
@@ -1141,6 +1141,13 @@ theorem fold_sums : ∀ (l : List (W V)) (s : Cell V) (x : Int), s.content = .co
     cases ha : w.act with
     | reset c => simp [W.isSum, ha] at hs
     | sum d =>
+      have hstep : (step s w).content = .count (x + d) := by
+        simp [step, ha, h, Content.add]
+      simp only [List.foldl_cons, List.map_cons, List.sum_cons]
+      rw [fold_sums ws _ _ hstep (fun y hy => hw y (by simp [hy]))]
+      simp only [W.d, ha, Content.count.injEq]
+      omega
+    | count g d =>
       have hstep : (step s w).content = .count (x + d) := by
         simp [step, ha, h, Content.add]
       simp only [List.foldl_cons, List.map_cons, List.sum_cons]
@@ -1277,9 +1284,11 @@ concurrent one ranked below it is absorbed whole at every end (`record_floor`), 
 skips it. Another principal's op, framed or plain, meets the floor as before. -/
 
 /-- **Roomed floor stands.** A floor the principal `R` left blocks no op of another principal and
-no plain op, and collecting it changes nothing such an op shows: no roomed floor needs collecting. -/
+no plain op, and collecting it changes nothing a put, take or bare difference of theirs shows: no
+roomed floor needs collecting. A count is excepted: it starts again only where no other principal's
+floor stands (`counted`). -/
 theorem roomed_floor_stands (R F : Nat) (s : Slot V) (f : Rank) (hf : s.floor = some (R, f))
-    (e : Eff V) (he : ∀ r, e.who ≠ .framed R r) :
+    (e : Eff V) (he : ∀ r, e.who ≠ .framed R r) (ha : ∀ g d, e.act ≠ .count g d) :
     blocks s.floor e.who = false ∧
       (Embedded.step s e).content = (Embedded.step (collect R F s) e).content := by
   obtain ⟨sc, sf, ss⟩ := s
@@ -1289,8 +1298,15 @@ theorem roomed_floor_stands (R F : Nat) (s : Slot V) (f : Rank) (hf : s.floor = 
   cases w with
   | framed p r =>
     have hp : R ≠ p := fun h => he r (by simp [h])
-    by_cases hl : f.L ≤ F <;> cases a <;> simp [collect, hl, Embedded.step, blocks, hp]
-  | plain => by_cases hl : f.L ≤ F <;> cases a <;> simp [collect, hl, Embedded.step, blocks]
+    cases a with
+    | count g d => exact absurd rfl (ha g d)
+    | reset c => by_cases hl : f.L ≤ F <;> simp [collect, hl, Embedded.step, blocks, hp]
+    | sum d => by_cases hl : f.L ≤ F <;> simp [collect, hl, Embedded.step, blocks, hp]
+  | plain =>
+    cases a with
+    | count g d => exact absurd rfl (ha g d)
+    | reset c => by_cases hl : f.L ≤ F <;> simp [collect, hl, Embedded.step, blocks]
+    | sum d => by_cases hl : f.L ≤ F <;> simp [collect, hl, Embedded.step, blocks]
 
 /-! ## A removal count against the log's digest (review 6, F7)
 
@@ -1483,6 +1499,7 @@ theorem step_above {s : Cell V} {b : Key} (w : W V) (h : Above s.floor b) :
       exact ⟨w.k, rfl, fun h => hb (Key.lt_trans hlt h)⟩
     · exact ⟨f, hf, hb⟩
   | sum d => exact ⟨f, hf, hb⟩
+  | count _ d => exact ⟨f, hf, hb⟩
 
 theorem step_reset_above (s : Cell V) (w : W V) (v : Content V) (hw : w.act = .reset v) :
     Above (step s w).floor w.k := by

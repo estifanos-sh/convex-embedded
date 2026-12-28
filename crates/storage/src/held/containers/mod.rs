@@ -14,7 +14,7 @@ use sequence::chunk::fold::{
 };
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items, Placed};
 use sequence::chunk::key::{Author, Inc, Run, Tie, Who, resolve};
-use sequence::chunk::keyed::{Directory, Slot, Slots};
+use sequence::chunk::keyed::{Directory, Edit, Slot, Slots};
 use sequence::chunk::list;
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::Op;
@@ -1760,6 +1760,19 @@ impl Draft {
     pub(super) fn framing(&self) -> Option<Framed> {
         self.room()
             .map(|(principal, rank)| Framed::room(principal, rank))
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed
+    fn counts(&self) -> bool {
+        self.edits.iter().flat_map(|edited| &edited.ops).any(|op| {
+            matches!(
+                op,
+                Op::Keyed {
+                    edit: Edit::Count(_) | Edit::Over(..),
+                    ..
+                }
+            )
+        })
     }
 
     #[must_use]

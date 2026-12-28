@@ -16,9 +16,9 @@ head (`docs/spec/sync/peers.yaml, Placed`). Every name of a keyed container fold
 - `depart_names`: a record leaving pending, folded into the head or refused, leaves the view the
   same way: its names put back to the head's, with the names the records touching them touch,
   and only those records folded again;
-- `rerank_sums`: at a name every pending op only adds to, the moved record's sums leave the name
-  as it stood wherever the floor there admits them at both ranks alike: sums never move a floor,
-  and two sums commute;
+- `Stood.stood_rank_free`: at a name every pending record only adds to, each stating the floor
+  the view holds there, the moved record's counts leave the name as it stood: such counts move no
+  floor and commute;
 - `top_decides`: at a name one principal only resets, the reset ranked above the rest leaves the
   name as it alone would, so a name only reset folds again from its top reset and the moved
   record, not from every record that reset it.
@@ -113,99 +113,6 @@ theorem depart_names (h : State V) (a c : List (Record V)) (x : Record V)
     rw [List.mem_filter] at hr
     exact hkept r hr.1 hr.2 n hN
 
-/-! ## Sums -/
-
-def Eff.isSum (e : Eff V) : Bool :=
-  match e.act with
-  | .sum _ => true
-  | .reset _ => false
-
-theorem step_sum_floor (s : Slot V) (e : Eff V) (he : e.isSum = true) :
-    (step s e).floor = s.floor := by
-  rcases e with ⟨w, a, i⟩
-  cases a <;> simp_all [Eff.isSum, step] <;> split <;> simp_all
-
-theorem fold_sums_floor : ∀ (l : List (Eff V)) (s : Slot V), (∀ e ∈ l, e.isSum = true) →
-    (fold l s).floor = s.floor
-  | [], _, _ => rfl
-  | e :: l, s, h => by
-    rw [fold_cons, fold_sums_floor l _ fun e' he' => h e' (by simp [he']),
-      step_sum_floor s e (h e (by simp))]
-
-theorem sums_comm (s : Slot V) (e f : Eff V) (he : e.isSum = true) (hf : f.isSum = true) :
-    step (step s e) f = step (step s f) e := by
-  rcases e with ⟨we, ae, ie⟩
-  rcases f with ⟨wf, af, i_f⟩
-  cases ae with
-  | reset _ => simp [Eff.isSum] at he
-  | sum d =>
-    cases af with
-    | reset _ => simp [Eff.isSum] at hf
-    | sum d' =>
-      rcases s with ⟨sc, sf, ss⟩
-      by_cases b1 : blocks sf we = true <;> by_cases b2 : blocks sf wf = true <;>
-        simp_all [step, Content.add_comm]
-
-theorem step_fold_comm (e : Eff V) (he : e.isSum = true) :
-    ∀ (l : List (Eff V)) (s : Slot V), (∀ f ∈ l, f.isSum = true) →
-      step (fold l s) e = fold l (step s e)
-  | [], _, _ => rfl
-  | f :: l, s, h => by
-    rw [fold_cons, fold_cons, step_fold_comm e he l _ fun g hg => h g (by simp [hg]),
-      sums_comm s f e (h f (by simp)) he]
-
-/-- Two runs of sums fold alike in either order. -/
-theorem fold_sums_swap : ∀ (p q : List (Eff V)) (s : Slot V), (∀ e ∈ p, e.isSum = true) →
-    (∀ e ∈ q, e.isSum = true) → fold (p ++ q) s = fold (q ++ p) s
-  | [], q, s, _, _ => by simp
-  | e :: p, q, s, hp, hq => by
-    have he : e.isSum = true := hp e (by simp)
-    rw [List.cons_append, fold_cons, fold_sums_swap p q _ (fun f hf => hp f (by simp [hf])) hq,
-      fold_append, fold_append, ← step_fold_comm e he q s hq, fold_cons]
-
-/-- A sum moved to a rank its slot's floor `F` admits as it did, the same act, folds alike. -/
-def Moved (F : Option (Nat × Rank)) (e e' : Eff V) : Prop :=
-  e.act = e'.act ∧ e.isSum = true ∧ blocks F e.who = blocks F e'.who
-
-/-- Each op of one list moved as the op at its place in the other ([`Moved`]). -/
-inductive Moves (F : Option (Nat × Rank)) : List (Eff V) → List (Eff V) → Prop
-  | nil : Moves F [] []
-  | cons {e e' : Eff V} {l l' : List (Eff V)} : Moved F e e' → Moves F l l' →
-      Moves F (e :: l) (e' :: l')
-
-theorem fold_moved (F : Option (Nat × Rank)) :
-    ∀ (l l' : List (Eff V)) (s : Slot V), s.floor = F → Moves F l l' → fold l s = fold l' s
-  | [], [], _, _, _ => rfl
-  | e :: l, e' :: l', s, hs, .cons ⟨hact, hsum, hb⟩ rest => by
-    have hstep : step s e = step s e' := by
-      rcases e with ⟨w, a, i⟩
-      rcases e' with ⟨w', a', i'⟩
-      simp only at hact hb
-      subst hact
-      cases a with
-      | reset _ => simp [Eff.isSum] at hsum
-      | sum d => subst hs; simp [step, hb]
-    have hf : (step s e).floor = F := by rw [step_sum_floor s e hsum, hs]
-    rw [fold_cons, fold_cons, hstep, fold_moved F l l' (step s e') (hstep ▸ hf) rest]
-
-/-- **Re-ranked sums.** At a name where the pending records' ops are sums (`A`, `B`, `C`, the
-moved record's `xs`), the moved record's sums `xs'` past `B` at its new rank, each one admitted by
-the head's floor there exactly when its old one was, fold the name as before: a record whose
-every op only adds to names only added to folds nothing again. -/
-theorem rerank_sums (s : Slot V) (A B C xs xs' : List (Eff V))
-    (hA : ∀ e ∈ A, e.isSum = true) (hB : ∀ e ∈ B, e.isSum = true)
-    (hx : ∀ e ∈ xs, e.isSum = true) (hm : Moves s.floor xs xs') :
-    fold (A ++ xs ++ B ++ C) s = fold (A ++ B ++ xs' ++ C) s := by
-  have hfloor : (fold B (fold A s)).floor = s.floor := by
-    rw [fold_sums_floor B _ hB, fold_sums_floor A _ hA]
-  have key : fold (xs ++ B) (fold A s) = fold xs' (fold B (fold A s)) := by
-    rw [fold_sums_swap xs B _ hx hB, fold_append, fold_moved s.floor xs xs' _ hfloor hm]
-  calc fold (A ++ xs ++ B ++ C) s = fold C (fold (xs ++ B) (fold A s)) := by
-        simp only [List.append_assoc, fold_append]
-    _ = fold (A ++ B ++ xs' ++ C) s := by
-        rw [key]
-        simp only [List.append_assoc, fold_append]
-
 /-! ## Resets -/
 
 /-- Every floor `s` holds is `P`'s, below `r`. -/
@@ -214,14 +121,48 @@ def Below (P : Nat) (r : Rank) (s : Slot V) : Prop := ∀ q f, s.floor = some (q
 theorem step_below (P : Nat) (r : Rank) (s : Slot V) (e : PEff V) (he : e.r < r)
     (hs : Below P r s) : Below P r (step s (e.eff P)) := by
   intro q f hf
-  unfold step at hf
-  split at hf
-  · exact hs q f hf
-  · rcases e with ⟨er, ea, es⟩
-    cases ea with
-    | sum d => exact hs q f hf
-    | reset c =>
-      simp only [PEff.eff] at hf
+  rcases e with ⟨er, ea, es⟩
+  cases ea with
+  | sum d =>
+    by_cases hb : blocks s.floor (.framed P er) = true <;>
+      simp [step, PEff.eff, hb] at hf <;> exact hs q f hf
+  | count g d =>
+    by_cases hb : above g (.framed P er) = true
+    · simp [step, PEff.eff, counted, hb] at hf
+      exact hs q f hf
+    rcases own P g with hg | ⟨b, hg⟩
+    · cases hm : mine P s.floor <;> simp [step, PEff.eff, counted, hb, hg, hm] at hf <;>
+        exact hs q f hf
+    have stated : g = some (P, b) := (Option.filter_eq_some_iff.mp hg).1
+    have below : b < r := by
+      have atMost : ¬ er < b := by simpa [stated, above] using hb
+      rcases Rank.lt_trichotomy b er with h | h | h
+      · exact Rank.lt_trans h he
+      · exact h ▸ he
+      · exact absurd h atMost
+    have restarted : (some (P, b) : Option (Nat × Rank)) = some (q, f) → q = P ∧ f < r := by
+      intro h
+      cases h
+      exact ⟨rfl, below⟩
+    rcases hsf : s.floor with _ | ⟨q', a⟩
+    · simp [step, PEff.eff, counted, hb, hg, hsf, mine_none] at hf
+      obtain ⟨rfl, rfl⟩ := hf
+      exact restarted rfl
+    · obtain ⟨rfl, _⟩ := hs q' a hsf
+      by_cases h1 : a = b
+      · simp [step, PEff.eff, counted, hb, hg, hsf, mine_own, h1] at hf
+        exact hs q f (by rw [hsf, h1]; simp [hf.1, hf.2])
+      by_cases h2 : a < b
+      · simp [step, PEff.eff, counted, hb, hg, hsf, mine_own, h1, h2] at hf
+        obtain ⟨rfl, rfl⟩ := hf
+        exact restarted rfl
+      · simp [step, PEff.eff, counted, hb, hg, hsf, mine_own, h1, h2] at hf
+        exact hs q f (by rw [hsf]; simp [hf.1, hf.2])
+  | reset c =>
+    by_cases hb : blocks s.floor (.framed P er) = true
+    · simp [step, PEff.eff, hb] at hf
+      exact hs q f hf
+    · simp only [step, PEff.eff, hb, Bool.false_eq_true, ite_false] at hf
       rcases hsf : s.floor with _ | ⟨q', f'⟩
       · rw [hsf] at hf
         simp only [Who.moves, Option.some.injEq, Prod.mk.injEq] at hf
@@ -244,11 +185,11 @@ theorem fold_below (P : Nat) (r : Rank) :
       (step_below P r s e (h e (by simp)) hs)
 
 theorem step_stuck (P : Nat) (f : Rank) (s : Slot V) (e : PEff V) (hf : s.floor = some (P, f))
-    (he : ¬ f < e.r) : step s (e.eff P) = s := by
-  simp [step, blocks, hf, PEff.eff, he]
+    (he : e.r < f) : step s (e.eff P) = s := by
+  exact no_loss s P f e.r e.act e.src hf he
 
 theorem fold_stuck (P : Nat) (f : Rank) :
-    ∀ (l : List (PEff V)) (s : Slot V), s.floor = some (P, f) → (∀ e ∈ l, ¬ f < e.r) →
+    ∀ (l : List (PEff V)) (s : Slot V), s.floor = some (P, f) → (∀ e ∈ l, e.r < f) →
       fold (effs P l) s = s
   | [], _, _, _ => rfl
   | e :: l, s, hf, h => by
@@ -292,27 +233,12 @@ theorem top_decides (P : Nat) (s : Slot V) (hm : Mine P s) (l : List (PEff V)) (
         exact ⟨rfl, hlt⟩
       simp only [fold_cons, fold_nil]
       rw [step_reset q _ w c hw (fold_below q w.r l s hl hs), step_reset q s w c hw hs]
-    · have hstuck : ∀ e ∈ l, ¬ f < e.r := fun e he hfe =>
-        hlt (Rank.lt_trans hfe (hl e he))
+    · have hstuck : ∀ e ∈ l, e.r < f := fun e he => by
+        rcases Rank.lt_trichotomy e.r f with h | h | h
+        · exact h
+        · exact absurd (h ▸ hl e he) hlt
+        · exact absurd (Rank.lt_trans h (hl e he)) hlt
       rw [fold_stuck q f l s hsf hstuck]
-
-/-- A count's re-ranked sum that its name's floor admits at both ranks: `rerank_sums` over one
-record moved past two others. -/
-example :
-    let F : Option (Nat × Rank) := some (0, ⟨1, 0, 0⟩)
-    let s : Slot Nat := { content := .count 3, floor := F }
-    let at' (L : Nat) (d : Int) : Eff Nat := ⟨.framed 0 ⟨L, 0, 0⟩, .sum d, L⟩
-    fold [at' 2 1, at' 3 2, at' 4 5] s = fold [at' 3 2, at' 4 5, at' 9 1] s := by
-  decide
-
-/-- A sum the floor blocked at its old rank and admits at its new one folds the name otherwise,
-so the port folds such a record again. -/
-example :
-    let F : Option (Nat × Rank) := some (0, ⟨2, 0, 0⟩)
-    let s : Slot Nat := { content := .count 3, floor := F }
-    let at' (L : Nat) (d : Int) : Eff Nat := ⟨.framed 0 ⟨L, 0, 0⟩, .sum d, L⟩
-    fold [at' 1 1] s ≠ fold [at' 9 1] s := by
-  decide
 
 /-! ## Unpassed -/
 
@@ -385,7 +311,7 @@ end Unpassed
 
 theorem step_plain_floor (s : Slot V) (a : Act V) (src : Nat) :
     (step s ⟨.plain, a, src⟩).floor = s.floor := by
-  cases a <;> simp [step, blocks, Who.moves]
+  cases a <;> simp [step, counted, blocks, Who.moves]
 
 /-- Plain ops never move the floor. -/
 theorem fold_plain_floor : ∀ (l : List (Eff V)) (s : Slot V), (∀ e ∈ l, e.who = .plain) →

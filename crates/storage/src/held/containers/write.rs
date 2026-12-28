@@ -68,6 +68,7 @@ impl Containers {
         self.spell_unindexed(&mut record.edits);
         self.fresh()?;
         self.hold_edits(&record)?;
+        self.restate(&mut record)?;
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
         let folded = self.fold_into(
@@ -319,7 +320,7 @@ impl Containers {
             .map(|record| record.counter)
             .collect();
         if unsent.is_empty() {
-            self.replace(heads, own, (true, carried))?;
+            self.replace(heads, own, (true, carried, foreign))?;
             self.refold.mark(foreign);
             return Ok(Vec::new());
         }
@@ -374,7 +375,7 @@ impl Containers {
         self.refold.mark(true);
         #[cfg(feature = "counters")]
         let _jumping = crate::Phase::enter("reseed: jump");
-        self.replace(heads, own, (true, carried))?;
+        self.replace(heads, own, (true, carried, foreign))?;
         let after = self.retained.split_off(&(self.sequence + 1));
         let behind = std::mem::replace(&mut self.retained, after);
         self.unsaved_landings.extend(behind.into_keys());
@@ -460,7 +461,7 @@ impl Containers {
             return Ok(());
         };
         self.stand();
-        self.replace(heads, own, (true, true))?;
+        self.replace(heads, own, (true, true, false))?;
         if let Some(bare) = bare {
             self.respell(bare);
         }
@@ -744,7 +745,7 @@ impl Containers {
         own: Option<u32>,
         carried: bool,
     ) -> Result<(), StorageError> {
-        self.replace(heads, own, (self.origin.is_some(), carried))
+        self.replace(heads, own, (self.origin.is_some(), carried, false))
     }
 
     /// docs/spec/fields/base.yaml, Restart
@@ -790,7 +791,7 @@ impl Containers {
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
-        (whole, carried): (bool, bool),
+        (whole, carried, reseeded): (bool, bool, bool),
     ) -> Result<(), StorageError> {
         for (address, head) in &heads {
             self.shelved(address, head)?;
@@ -972,7 +973,7 @@ impl Containers {
         }
         self.retained.insert(self.sequence, landing);
         self.unsaved_landings.insert(self.sequence);
-        self.unrouted()?;
+        self.unrouted(reseeded)?;
         self.collect();
         Ok(())
     }

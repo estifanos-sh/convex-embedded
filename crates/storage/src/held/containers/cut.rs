@@ -273,15 +273,17 @@ impl Containers {
         &self,
         at: usize,
         name: &[u8],
-        now: Option<&Value>,
-        then: Option<&Value>,
+        now: Option<&Slot>,
+        then: Option<&Slot>,
     ) -> Moved {
         if !self.fine.whole(at) {
             return Moved::Fold;
         }
+        let steady = self.steady(at, name, (now, then));
+        let (now, then) = (valued(now), valued(then));
         match (self.fine.standing(at, name), now, then) {
             (Stance::Put, _, _) if self.overwrites(at, name) => Moved::Keep,
-            (Stance::Sums, Some(Value::Int64(now)), Some(Value::Int64(then))) => {
+            (Stance::Sums, Some(Value::Int64(now)), Some(Value::Int64(then))) if steady => {
                 match now.checked_sub(*then) {
                     Some(difference) => Moved::Put(None, difference),
                     None => Moved::Fold,
@@ -299,16 +301,19 @@ impl Containers {
         &self,
         at: usize,
         name: &[u8],
-        now: Option<&Value>,
-        then: Option<&Value>,
+        now: Option<&Slot>,
+        then: Option<&Slot>,
         landing: &Effects<'_>,
     ) -> Moved {
         if !landing.leaving {
             return self.jumped(at, name, now, then);
         }
         let top = landing.adds.get(&at).and_then(|names| names.get(name));
+        let steady = self.steady(at, name, (now, then));
+        let (now, then) = (valued(now), valued(then));
         if let (Some((true, _)), Some(Value::Int64(now)), Some(Value::Int64(then))) =
             (top, now, then)
+            && steady
             && self.fine.sums(at, name)
         {
             return now
@@ -326,6 +331,11 @@ impl Containers {
             return Moved::Fold;
         }
         Moved::Put(then.cloned(), 0)
+    }
+
+    /// docs/spec/fields/held.yaml, Jumped
+    fn steady(&self, at: usize, name: &[u8], (now, then): (Option<&Slot>, Option<&Slot>)) -> bool {
+        floored(now) == floored(then) && floored(self.slot_at(at, name)) == floored(then)
     }
 
     /// docs/spec/fields/conflicts.yaml, Framed
@@ -468,7 +478,9 @@ impl Containers {
                 break;
             };
             let (a, b) = (a.map(|entry| entry.1), b.map(|entry| entry.1));
-            if a == b || !stood.contains(&before.directory.find(name).ok()?) {
+            if (valued(a), floored(a)) == (valued(b), floored(b))
+                || !stood.contains(&before.directory.find(name).ok()?)
+            {
                 continue;
             }
             match self.landed(at, name, a, b, landing) {
@@ -618,7 +630,7 @@ impl Containers {
         if cut {
             return false;
         }
-        let mut apart: Vec<(&[u8], Option<&Value>, Option<&Value>)> = Vec::new();
+        let mut apart: Vec<(&[u8], Option<&Slot>, Option<&Slot>)> = Vec::new();
         let (mut now, mut then) = (
             folded.entries.iter().peekable(),
             head.entries.iter().peekable(),
@@ -636,11 +648,8 @@ impl Containers {
                 Ordering::Equal => (now.next(), then.next()),
             };
             let name = left.or(right).map(|slot| &*slot.name);
-            let (left, right) = (
-                left.and_then(|slot| slot.value.as_ref()),
-                right.and_then(|slot| slot.value.as_ref()),
-            );
-            if let (Some(name), true) = (name, left != right) {
+            let differ = (valued(left), floored(left)) != (valued(right), floored(right));
+            if let (Some(name), true) = (name, differ) {
                 apart.push((name, left, right));
             }
         }
@@ -949,10 +958,18 @@ impl Containers {
     }
 }
 
+fn valued(slot: Option<&Slot>) -> Option<&Value> {
+    slot.and_then(|slot| slot.value.as_ref())
+}
+
+fn floored(slot: Option<&Slot>) -> Option<sequence::chunk::rank::Rank> {
+    slot.and_then(|slot| slot.floor)
+}
+
 fn ordered<'a>(
     docs: &'a Docs,
     group: &BTreeSet<Inc>,
-) -> impl Iterator<Item = (&'a [u8], &'a Value)> {
+) -> impl Iterator<Item = (&'a [u8], &'a Slot)> {
     let mut held: Vec<&Slots> = group
         .iter()
         .filter_map(|number| docs.slots.get(number))
@@ -962,8 +979,8 @@ fn ordered<'a>(
         first(a).cmp(&first(b))
     });
     held.into_iter()
-        .flat_map(Slots::live)
-        .filter_map(|slot| Some((&*slot.name, slot.value.as_ref()?)))
+        .flat_map(|slots| &slots.entries)
+        .map(|slot| (&*slot.name, slot))
 }
 
 fn parted_at(rest: Pages<Slot>, plan: &[(Inc, usize)], base: usize, cut: &mut Vec<Slots>) {
