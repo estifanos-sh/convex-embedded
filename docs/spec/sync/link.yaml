@@ -190,23 +190,6 @@ Framed:
     judged against the bound as soon as it has arrived (sync/peers.yaml, Bounded).
   from: [sync/peers.Bounded, sync/peers.Room, principles.Cost]
 
-Forest:
-  rule: >-
-    The spanning forest Tree names is kept as each link joins or leaves the set, never recomputed
-    whole: a joining link replaces the heaviest tree link on the cycle it closes where it is
-    lighter, and a leaving tree link is replaced by the lightest link across the cut it opens, found
-    among the links of the smaller side, the two sides walked in turn, which with no ties is the
-    forest Kruskal's gives the set (`lean/Embedded/Peer.lean`, `kept_kruskal`). The forest is held
-    as Sleator and Tarjan's link-cut trees, each link a node between its ends, so the heaviest link
-    on a path costs an amortized logarithm of its part. A room's ring moves one account's devices
-    in or out by a binary search on its places, and a refinger joins the new links before the old
-    leave, so a leaving tree link's replacement is already in the set.
-  from: [sync/peers.Tree, sync/peers.Fingers, principles.Cost]
-  source:
-    - name: Sleator and Tarjan, A Data Structure for Dynamic Trees (1983)
-      what: link-cut trees, a path's maximum in an amortized logarithm
-      url: https://doi.org/10.1016/0022-0000(83)90006-5
-
 Reconciled:
   rule: >-
     A keyring's sender records are reconciled between two ends by range-based set reconciliation

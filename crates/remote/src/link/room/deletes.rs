@@ -9,7 +9,7 @@ use super::message::Message;
 use super::peer::Heads;
 use super::types::Deletion;
 use super::{Moved, Stream};
-use crate::link::tree::Key;
+use crate::link::Key;
 
 /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Learned
 enum Held {

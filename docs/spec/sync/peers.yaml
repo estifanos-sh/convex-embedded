@@ -494,28 +494,13 @@ Tree:
     neighbours with `holds` as its count of such an author rises: the frames in flight when the
     author left reach every member, each asking one neighbour along the tree, with no flood. In a
     room the link set is the room's finger links (Fingers), each note signed under `sync/room-frame`
-    and verified against the key the room's logs give its author (Room), and the tree kept as a
-    dynamic minimum spanning forest under the weight `sync/room-weight`, the first 8 bytes of
-    `digest(room id, min(a, b), max(a, b))`, held as link-cut trees: a joining link costs an
-    amortized logarithm of its tree part, finding the heaviest link on the cycle it closes and
-    replacing it when lighter, and a leaving tree link walks the smaller of the two sides it
-    leaves, the sides walked in turn, for the lightest link across; the forest the notes leave is
-    one whatever order they arrive in. A leaving tree link costs the links of the smaller side: a
-    half of the room's in the worst case, which Holm, de Lichtenberg and Thorup's levels would bound
-    by a polylogarithm amortized and which is not built; over a room's ring the walks a membership
-    change costs a link it moves grow 1.4x and 1.7x a leave, 1.1x and 1.4x a join, for each tenfold
-    of accounts from 10 to 1000, held under 2x a tenfold by `bench-peer fingers`. Heads replace `holds` for an author who left (Fingers).
+    and verified against the key the room's logs give its author (Room). Heads replace `holds` for
+    an author who left (Fingers).
   from: [Link, Fingers, principles.Cost, principles.Events]
   source:
     - name: Kruskal, On the Shortest Spanning Subtree of a Graph (1956)
       what: the minimum spanning tree of a weighted graph, unique for distinct weights
       url: https://doi.org/10.2307/2033241
-    - name: Sleator and Tarjan, A Data Structure for Dynamic Trees (J. Comput. Syst. Sci., 1983)
-      what: link-cut trees, the heaviest edge on a tree path under link and cut in amortized logarithmic time
-      url: https://doi.org/10.1016/0022-0000(83)90006-5
-    - name: Holm, de Lichtenberg and Thorup, Poly-logarithmic Deterministic Fully-dynamic Algorithms for Connectivity, Minimum Spanning Tree, 2-edge, and Biconnectivity (J. ACM, 2001)
-      what: levels of spanning forests that find a cut's replacement edge in polylogarithmic amortized time, the bound a leaving tree link here does not yet meet
-      url: https://doi.org/10.1145/502090.502095
 
 Released:
   rule: >-

@@ -4,7 +4,7 @@ use sequence::room::Header;
 use value::{Digest, Domain, Hasher, Reader, Refusal, Writer};
 
 use super::{Author, Place, Verdict, digest};
-use crate::link::tree::Key;
+use crate::link::Key;
 
 /// docs/spec/sync/peers.yaml, Verdict
 const ROOM_REJECTED: u8 = 3;

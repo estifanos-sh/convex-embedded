@@ -13,8 +13,8 @@ use self::custody::Custody;
 use self::members::Members;
 use self::peer::Peer;
 use self::verdicts::Rejection;
+use super::Key;
 use super::fingers::{Overlay, Route, Seat};
-use super::tree::Key;
 use super::wire::{Records, Tip};
 
 mod changes;

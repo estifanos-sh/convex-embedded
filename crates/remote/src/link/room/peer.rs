@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use storage::Owed;
 
 use super::{Author, Out, Packet, Route, Stream};
-use crate::link::tree::Key;
+use crate::link::Key;
 
 /// docs/spec/sync/peers.yaml, Room
 pub(super) type Ahead = (u32, u32, Author, u32);

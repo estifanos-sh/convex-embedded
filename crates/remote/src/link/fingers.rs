@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use value::{Domain, Hasher};
 
-use super::tree::{Forest, Key};
+use super::Key;
 
 /// docs/spec/sync/peers.yaml, Fingers
 const BITS: usize = 256;
@@ -53,15 +53,15 @@ fn behind(place: &Key, bit: usize) -> Key {
     out
 }
 
-/// docs/spec/sync/peers.yaml, Fingers; docs/spec/sync/link.yaml, Forest
+/// docs/spec/sync/peers.yaml, Fingers
 pub struct Ring {
     room: Key,
     devices: Vec<Key>,
-    /// docs/spec/sync/peers.yaml, Fingers; docs/spec/sync/link.yaml, Forest
+    /// docs/spec/sync/peers.yaml, Fingers
     places: Vec<Key>,
-    /// docs/spec/sync/peers.yaml, Fingers; docs/spec/sync/link.yaml, Forest
+    /// docs/spec/sync/peers.yaml, Fingers
     of: BTreeMap<Key, Key>,
-    /// docs/spec/sync/peers.yaml, Fingers; docs/spec/sync/link.yaml, Forest
+    /// docs/spec/sync/peers.yaml, Fingers
     seats: BTreeMap<Key, (Key, Vec<Key>)>,
 }
 
@@ -90,7 +90,7 @@ impl Ring {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Fingers; docs/spec/sync/link.yaml, Forest
+    /// docs/spec/sync/peers.yaml, Fingers
     fn index(&self, place: &Key, device: &Key) -> usize {
         let (mut low, mut high) = (0, self.devices.len());
         while low < high {
@@ -104,7 +104,7 @@ impl Ring {
         low
     }
 
-    /// docs/spec/sync/peers.yaml, Fingers; docs/spec/sync/link.yaml, Forest
+    /// docs/spec/sync/peers.yaml, Fingers
     pub fn insert(&mut self, seat: &Seat) {
         if self.seats.contains_key(&seat.root) {
             return;
@@ -119,7 +119,7 @@ impl Ring {
         self.seats.insert(seat.root, (place, seat.devices.clone()));
     }
 
-    /// docs/spec/sync/peers.yaml, Fingers; docs/spec/sync/link.yaml, Forest
+    /// docs/spec/sync/peers.yaml, Fingers
     pub fn remove(&mut self, root: &Key) -> Vec<Key> {
         let (_, devices) = self.seats.remove(root).unwrap_or_default();
         for device in &devices {
@@ -199,10 +199,27 @@ impl Ring {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Tree
+fn join(sides: &mut BTreeMap<Key, BTreeSet<Key>>, a: &Key, b: &Key) -> bool {
+    sides.entry(*a).or_default().insert(*b) && sides.entry(*b).or_default().insert(*a)
+}
+
+fn part(sides: &mut BTreeMap<Key, BTreeSet<Key>>, a: &Key, b: &Key) -> bool {
+    let mut gone = false;
+    for (from, to) in [(a, b), (b, a)] {
+        if let Some(near) = sides.get_mut(from) {
+            gone |= near.remove(to);
+            if near.is_empty() {
+                sides.remove(from);
+            }
+        }
+    }
+    gone
+}
+
+/// docs/spec/sync/peers.yaml, Fingers
 pub struct Overlay {
     ring: Ring,
-    forest: Forest,
+    links: BTreeMap<Key, BTreeSet<Key>>,
     /// docs/spec/sync/peers.yaml, Fingers
     out: BTreeMap<Key, BTreeSet<Key>>,
 }
@@ -214,7 +231,7 @@ impl Overlay {
         let ends: BTreeSet<Key> = ring.devices().iter().copied().collect();
         let mut overlay = Self {
             ring,
-            forest: Forest::room(room),
+            links: BTreeMap::new(),
             out: BTreeMap::new(),
         };
         overlay.refinger(&ends);
@@ -270,7 +287,7 @@ impl Overlay {
         self.fingered(a, b) || self.fingered(b, a)
     }
 
-    /// docs/spec/sync/peers.yaml, Fingers; docs/spec/sync/link.yaml, Forest
+    /// docs/spec/sync/peers.yaml, Fingers
     fn refinger(&mut self, ends: &BTreeSet<Key>) {
         let fresh: Vec<(Key, BTreeSet<Key>)> = ends
             .iter()
@@ -308,26 +325,24 @@ impl Overlay {
         let mut leaving = Vec::new();
         for ((a, b), before) in touched {
             match (before, self.linked(&a, &b)) {
-                (false, true) => self.forest.insert(&a, &b),
+                (false, true) if a != b => {
+                    join(&mut self.links, &a, &b);
+                }
                 (true, false) => leaving.push((a, b)),
                 _ => {}
             }
         }
         for (a, b) in &leaving {
-            self.forest.remove(a, b);
+            part(&mut self.links, a, b);
         }
     }
 
     /// docs/spec/sync/peers.yaml, Fingers
     #[must_use]
     pub fn links(&self, end: &Key) -> Vec<Key> {
-        self.forest.near(end)
-    }
-
-    /// docs/spec/sync/peers.yaml, Tree
-    #[must_use]
-    pub fn spans(&self, a: &Key, b: &Key) -> bool {
-        self.forest.spans(a, b)
+        self.links
+            .get(end)
+            .map_or_else(Vec::new, |near| near.iter().copied().collect())
     }
 }
 
