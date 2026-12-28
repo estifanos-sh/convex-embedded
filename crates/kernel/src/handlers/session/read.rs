@@ -1,5 +1,6 @@
 //! docs/spec/runtime/dispatch.yaml, Located, Handed
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use runtime::Stands;
@@ -9,22 +10,29 @@ use value::{Object, Reader, Tag, Value, Writer};
 use super::{
     Fault, Replied, Session, authored, given, invalid, page_fault, strings, system_only, text,
 };
+use crate::handlers::registry::Scope;
 use crate::handlers::state::{Buffer, Decision};
 
 /// docs/spec/runtime/dispatch.yaml, Located
 pub(super) struct Aim<'v> {
     pub(super) id: &'v str,
     pub(super) row: value::RowId<'v>,
-    pub(super) given: Option<&'v str>,
+    pub(super) given: Option<Cow<'v, str>>,
 }
 
 type Visit<'a> = dyn FnMut(Option<usize>, &str, Option<&[u8]>) + 'a;
 
 impl<'v> Aim<'v> {
-    pub(super) fn decode(argument: &'v Value, method: &str, missing: &str) -> Result<Self, Fault> {
+    pub(super) fn decode(
+        argument: &'v Value,
+        scope: Scope,
+        method: &str,
+        missing: &str,
+    ) -> Result<Self, Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid(missing))?;
         let row = value::RowId::decode(id).ok_or_else(|| undecodable(method, id))?;
         let given = given(argument, "table").and_then(Value::as_str);
+        let given = given.map(|table| scope.table(table));
         Ok(Self { id, row, given })
     }
 }
@@ -71,7 +79,7 @@ pub(super) fn mismatch(method: &str, table: &str, actual: &str) -> Fault {
 impl Session<'_, '_> {
     /// docs/spec/runtime/dispatch.yaml, Located
     pub(super) fn tabled(&self, aim: &Aim<'_>) -> Result<Option<String>, Fault> {
-        match aim.given.or_else(|| aim.row.table()) {
+        match aim.given.as_deref().or_else(|| aim.row.table()) {
             Some(table) => Ok(Some(table.to_owned())),
             None => self.env.store.ids().owner(aim.row).map_err(authored),
         }
@@ -161,9 +169,9 @@ impl Session<'_, '_> {
     fn locate(&mut self, argument: &Value) -> Result<Located, Fault> {
         let asked_system = argument.get("system").and_then(Value::as_bool) == Some(true);
         let method = if asked_system { "system.get" } else { "get" };
-        let aim = Aim::decode(argument, method, "get names an id")?;
+        let aim = Aim::decode(argument, self.scope(), method, "get names an id")?;
         if asked_system {
-            return self.system_get(aim.given, aim.id).map(Located::Answered);
+            return (self.system_get(aim.given.as_deref(), aim.id)).map(Located::Answered);
         }
         let null = || Located::Answered(vec![Tag::NULL]);
         let Some(table) = self.tabled(&aim)?.filter(|table| !table.is_empty()) else {
@@ -177,7 +185,7 @@ impl Session<'_, '_> {
             }
             return Ok(null());
         };
-        if self.system(&table) {
+        if self.scope().system(&table) {
             return Err(system_only());
         }
         let def = self.def(&table)?;
@@ -188,7 +196,7 @@ impl Session<'_, '_> {
         match self.target(&table, &def, aim.row)? {
             Target::Stray(minted) => Err(mismatch("get", &table, minted)),
             Target::Unmapped => {
-                self.foreign("get", aim.given, aim.row)?;
+                self.foreign("get", aim.given.as_deref(), aim.row)?;
                 self.observe(|tracker| {
                     tracker.doc(&def.name, aim.id);
                     tracker.paired(aim.id);
@@ -319,9 +327,10 @@ impl Session<'_, '_> {
 
     #[inline(never)]
     pub(super) fn normalize(&mut self, argument: &Value) -> Result<Value, Fault> {
-        let table = text(argument, "table").unwrap_or("");
+        let scope = self.scope();
+        let table = &*scope.table(text(argument, "table").unwrap_or(""));
         let id = text(argument, "id").unwrap_or("");
-        let def = if self.system(table) {
+        let def = if scope.system(table) {
             None
         } else {
             Some(self.def(table)?)

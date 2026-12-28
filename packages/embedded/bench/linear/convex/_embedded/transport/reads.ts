@@ -18,6 +18,7 @@ const $transports = new Transports($app, "reads").register([
   "bump",
   "caught",
   "chained",
+  "charged",
   "claim",
   "claims",
   "counted",
@@ -31,6 +32,7 @@ const $transports = new Transports($app, "reads").register([
   "found",
   "gated",
   "handed",
+  "handedNone",
   "headed",
   "heavy",
   "insert",
@@ -76,8 +78,9 @@ const $transports = new Transports($app, "reads").register([
   "under",
   "unplace",
   "view",
+  "walkedPast",
   "wide"
 ]);
 
 // prettier-ignore
-export const { agreed, all, any, blocked, bodies, bulk, bump, caught, chained, claim, claims, counted, counting, doubled, drop, edit, exists, flagged, flip, found, gated, handed, headed, heavy, insert, labelled, listed, lone, looked, matched, mend, misused, named, nested, opened, paged, permitted, place, pointed, present, put, reach, refusals, remove, retire, row, save, saved, seen, shaped, shift, shut, single, spaced, stray, strayed, straying, strays, streamed, swap, thrown, topped, totals, turn, under, unplace, view, wide } = $transports;
+export const { agreed, all, any, blocked, bodies, bulk, bump, caught, chained, charged, claim, claims, counted, counting, doubled, drop, edit, exists, flagged, flip, found, gated, handed, handedNone, headed, heavy, insert, labelled, listed, lone, looked, matched, mend, misused, named, nested, opened, paged, permitted, place, pointed, present, put, reach, refusals, remove, retire, row, save, saved, seen, shaped, shift, shut, single, spaced, stray, strayed, straying, strays, streamed, swap, thrown, topped, totals, turn, under, unplace, view, walkedPast, wide } = $transports;

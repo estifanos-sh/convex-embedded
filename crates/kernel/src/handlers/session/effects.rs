@@ -7,6 +7,7 @@ use storage::{
 };
 use value::{Object, Value};
 
+use super::read::Aim;
 use super::{Fault, Session, authored, fault, invalid, text, unsupported};
 use crate::handlers::ids::filing;
 use crate::handlers::meter::{FILES, JOBS};
@@ -123,7 +124,7 @@ impl Session<'_, '_> {
             args,
             (due, now),
         );
-        let caller = self.state.frames.last().map_or(name, |frame| &frame.name);
+        let caller = &self.state.frames.top().name;
         self.state
             .meter
             .schedule(caller, canonical(name), &job.job_id, &job.args)
@@ -136,7 +137,7 @@ impl Session<'_, '_> {
     /// docs/spec/mutations/scheduler.yaml, Cancel
     #[inline(never)]
     pub(super) fn cancel(&mut self, argument: &Value) -> Result<Value, Fault> {
-        let aim = super::read::Aim::decode(argument, "cancel_job", "cancel names a job")?;
+        let aim = Aim::decode(argument, self.scope(), "cancel_job", "cancel names a job")?;
         if self.writing() && self.state.job.as_deref() == Some(aim.id) {
             return Err(invalid("A mutation cannot cancel itself"));
         }
@@ -363,7 +364,7 @@ impl Session<'_, '_> {
         };
         let stored = self.state.log.files.len();
         let ordinal = u32::try_from(stored).unwrap_or(u32::MAX);
-        let frame = self.state.frame();
+        let frame = self.state.framed();
         self.state.log.stored.push(storage::push::File {
             ordinal,
             storage_id: storage_id.clone(),

@@ -22,6 +22,9 @@ export const { replicated, revisions } = new Module<typeof schema>({
   analysis,
   contexts,
   manifest: {
+  "mistakes": {
+    "failed": "internal mutation"
+  },
   "reads": {
     "agreed": "query",
     "all": "query",
@@ -32,6 +35,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     "bump": "mutation",
     "caught": "mutation",
     "chained": "query",
+    "charged": "mutation",
     "claim": "mutation",
     "claims": "mutation",
     "counted": "query",
@@ -45,6 +49,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     "found": "query",
     "gated": "query",
     "handed": "query",
+    "handedNone": "query",
     "headed": "query",
     "heavy": "query",
     "insert": "mutation",
@@ -90,6 +95,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     "under": "query",
     "unplace": "mutation",
     "view": "query",
+    "walkedPast": "query",
     "wide": "query"
   }
 },

@@ -122,7 +122,7 @@ impl Session<'_, '_> {
             _ => (Kind::Query, None),
         };
         // docs/spec/mutations/nested.yaml, Depth
-        if self.state.frames.len() >= self.state.meter.bounds().depth {
+        if self.state.frames.nested.len() + 1 >= self.state.meter.bounds().depth {
             return Err(deep());
         }
         let reference = text(argument, "reference");
@@ -176,29 +176,27 @@ impl Session<'_, '_> {
         let access = if stale {
             Access::Reader
         } else {
-            let caller = self.state.frames.last();
-            caller.map_or(Access::Reader, |frame| frame.access)
+            self.state.frames.top().access
         };
         let mut frame = Frame {
             name: name.clone(),
             scope: scope_of(&name),
-            calls: FxHashMap::default(),
-            mode: Mode::Query { paged: false },
+            mode: Mode::Query {
+                paged: false,
+                outer,
+            },
             access,
             limits,
-            outer,
         };
         let before = self.state.log.mark();
-        match self.entered(&name, kind, call.map(|call| (call, arguments)), &mut args) {
-            Ok(mode) => frame.mode = mode,
-            Err(error) => {
-                // docs/spec/runtime/dispatch.yaml, Nested
-                self.state.log.rewind(before);
-                self.close(&mut frame);
-                return Err(error);
-            }
+        let call = call.map(|call| (call, arguments));
+        if let Err(error) = self.entered(&mut frame, kind, call, &mut args) {
+            // docs/spec/runtime/dispatch.yaml, Nested
+            self.state.log.rewind(before);
+            self.close(&mut frame);
+            return Err(error);
         }
-        self.state.frames.push(frame);
+        self.state.frames.nested.push(frame);
         let mut out = Object::new();
         if name == RESTORE {
             out.insert("restore", Value::Boolean(true));
@@ -211,21 +209,25 @@ impl Session<'_, '_> {
     /// docs/spec/runtime/dispatch.yaml, Nested, Revised
     fn entered(
         &mut self,
-        name: &str,
+        frame: &mut Frame,
         kind: Kind,
         call: Option<(push::Call, usize)>,
         args: &mut Value,
-    ) -> Result<Mode, Fault> {
-        self.revision_args(name, args)?;
+    ) -> Result<(), Fault> {
+        self.revision_args(&frame.name, args)?;
         let (Kind::Mutation, Call::Mutation(_)) = (kind, &self.state.call) else {
-            return Ok(Mode::Query { paged: false });
+            return Ok(());
         };
         let undo = Savepoint {
             writes: self.env.store.writes().run().mark().map_err(authored)?,
             meter: self.state.meter.mark(),
             log: self.state.log.mark(),
         };
-        Ok(Mode::Mutation(Entry::Nested { undo, call }))
+        frame.mode = Mode::Mutation {
+            entry: Entry::Nested { undo, call },
+            calls: FxHashMap::default(),
+        };
+        Ok(())
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Principal
@@ -316,7 +318,7 @@ impl Session<'_, '_> {
 
     /// docs/spec/runtime/meta.yaml, Nested, Uncharged
     fn turned(&mut self, name: &str, stale: bool) -> Result<bool, Fault> {
-        let caller = self.state.frames.last().map_or(name, |frame| &frame.name);
+        let caller = &self.state.frames.top().name;
         self.state
             .meter
             .turned(caller, name, stale)
@@ -350,13 +352,10 @@ impl Session<'_, '_> {
     /// docs/spec/mutations/nested.yaml, Framed
     fn counted(&mut self, argument: &Value) -> Option<push::Call> {
         let function = canonical(text(argument, "name")?).to_owned();
-        let index = self
-            .state
-            .frames
-            .last_mut()?
-            .calls
-            .entry(function.clone())
-            .or_default();
+        let Mode::Mutation { calls, .. } = &mut self.state.frames.top_mut().mode else {
+            return None;
+        };
+        let index = calls.entry(function.clone()).or_default();
         let call = push::Call {
             function,
             index: *index,
@@ -378,11 +377,15 @@ impl Session<'_, '_> {
         let depth = 1 + self
             .state
             .frames
+            .nested
             .iter()
             .filter(|held| {
                 matches!(
                     held.mode,
-                    Mode::Mutation(Entry::Nested { call: Some(_), .. })
+                    Mode::Mutation {
+                        entry: Entry::Nested { call: Some(_), .. },
+                        ..
+                    }
                 )
             })
             .count();
@@ -409,14 +412,16 @@ impl Session<'_, '_> {
     /// docs/spec/runtime/dispatch.yaml, Nested
     fn close(&mut self, frame: &mut Frame) {
         self.state.meter.close(&frame.name, frame.limits);
-        if let Some(outer) = frame.outer.take() {
+        if let Mode::Query { outer, .. } = &mut frame.mode
+            && let Some(outer) = outer.take()
+        {
             self.state.meter = *outer;
         }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested
     fn left(&mut self) -> Option<Frame> {
-        let mut frame = self.state.frames.pop()?;
+        let mut frame = self.state.frames.nested.pop()?;
         self.close(&mut frame);
         Some(frame)
     }
@@ -428,7 +433,10 @@ impl Session<'_, '_> {
         };
         let bounds = (self.state.meter.bounds().returned)(&frame.name, result);
         match &frame.mode {
-            Mode::Mutation(Entry::Nested { undo, call, .. }) => {
+            Mode::Mutation {
+                entry: Entry::Nested { undo, call },
+                ..
+            } => {
                 let answered = bounds
                     .and_then(|()| self.state.meter.answered(&frame.name).map_err(authored))
                     .and_then(|()| self.carried(&frame.name, call.as_ref(), undo));
@@ -440,7 +448,11 @@ impl Session<'_, '_> {
                 }
                 self.release(undo.writes)?;
             }
-            Mode::Mutation(Entry::Root) | Mode::Query { .. } | Mode::Action => bounds?,
+            Mode::Mutation {
+                entry: Entry::Root, ..
+            }
+            | Mode::Query { .. }
+            | Mode::Action => bounds?,
         }
         // docs/spec/mutations/nested.yaml, Rollback
         if let Some(function) = self.env.registry.get(&frame.name) {
@@ -450,7 +462,7 @@ impl Session<'_, '_> {
                 self.validated(Some(returns), &result, value::Mismatch::returned)?;
             }
         }
-        if let Mode::Query { paged: true } = frame.mode {
+        if let Mode::Query { paged: true, .. } = frame.mode {
             self.state.paginate()?;
         }
         Ok(())
@@ -459,7 +471,11 @@ impl Session<'_, '_> {
     #[inline(never)]
     pub(super) fn rewind(&mut self) -> Result<Value, Fault> {
         if let Some(Frame {
-            mode: Mode::Mutation(Entry::Nested { undo, .. }),
+            mode:
+                Mode::Mutation {
+                    entry: Entry::Nested { undo, .. },
+                    ..
+                },
             ..
         }) = self.left()
         {
@@ -484,11 +500,15 @@ impl Session<'_, '_> {
 
     /// docs/spec/mutations/nested.yaml, Rollback
     fn release(&self, writes: u32) -> Result<(), Fault> {
-        let held = self
-            .state
-            .frames
-            .iter()
-            .any(|held| matches!(held.mode, Mode::Mutation(Entry::Nested { .. })));
+        let held = self.state.frames.nested.iter().any(|held| {
+            matches!(
+                held.mode,
+                Mode::Mutation {
+                    entry: Entry::Nested { .. },
+                    ..
+                }
+            )
+        });
         if held {
             return Ok(());
         }

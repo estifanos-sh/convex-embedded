@@ -1,6 +1,7 @@
 //! docs/spec/runtime/dispatch.yaml, Registered
 
 use runtime::Kind;
+use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use rustc_hash::FxHashMap;
@@ -91,6 +92,22 @@ fn local_table(reach: Reach<'_>, def: &TableDef) -> Result<(), Fault> {
 pub(crate) enum Scope {
     Root,
     Embedded,
+}
+
+impl Scope {
+    /// docs/spec/runtime/dispatch.yaml, Reached
+    pub(crate) fn table(self, name: &str) -> Cow<'_, str> {
+        match self {
+            Self::Root => Cow::Borrowed(name),
+            Self::Embedded => Cow::Owned([EMBEDDED_PREFIX, name].concat()),
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Reached
+    pub(crate) fn system(self, table: &str) -> bool {
+        let component = self == Self::Embedded && table.starts_with(EMBEDDED_PREFIX);
+        table.starts_with('_') && !component
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Registered

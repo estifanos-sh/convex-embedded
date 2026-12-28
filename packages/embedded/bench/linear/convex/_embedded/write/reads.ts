@@ -12,6 +12,7 @@ const $writes = new Transports($app, "reads").writes([
   "bulk",
   "bump",
   "caught",
+  "charged",
   "claim",
   "claims",
   "drop",
@@ -38,4 +39,4 @@ const $writes = new Transports($app, "reads").writes([
 ]);
 
 // prettier-ignore
-export const { bulk, bump, caught, claim, claims, drop, edit, flip, insert, lone, mend, misused, place, put, reach, remove, retire, save, seen, shift, shut, stray, strayed, swap, turn, unplace } = $writes;
+export const { bulk, bump, caught, charged, claim, claims, drop, edit, flip, insert, lone, mend, misused, place, put, reach, remove, retire, save, seen, shift, shut, stray, strayed, swap, turn, unplace } = $writes;

@@ -549,15 +549,17 @@ impl Session<'_, '_> {
         let source = query
             .get("source")
             .ok_or_else(|| invalid("a query names its source"))?;
-        let full = text(source, "indexName").unwrap_or("");
+        let scope = self.scope();
+        let full = &*scope.table(text(source, "indexName").unwrap_or(""));
+        let scanned = &*scope.table(text(source, "tableName").unwrap_or(""));
         let dotted = full.split_once('.').unwrap_or((full, ""));
         let (table, index, search) = match text(source, "type") {
-            Some("FullTableScan") => (text(source, "tableName").unwrap_or(""), None, false),
+            Some("FullTableScan") => (scanned, None, false),
             Some("IndexRange") => (dotted.0, Some(dotted.1), false),
             Some("Search") => (dotted.0, Some(dotted.1), true),
             _ => return Err(invalid("a query's source has no known type")),
         };
-        let system = self.system(table);
+        let system = scope.system(table);
         // docs/spec/runtime/dispatch.yaml, Systems
         let absent = system && System::decode(table).is_none();
         let def = if system {
@@ -584,7 +586,7 @@ impl Session<'_, '_> {
             Box::new(Search::decode(&def, index.unwrap_or(""), source)?)
         } else {
             let index = index
-                .map(|name| Self::indexed(&def, name, source))
+                .map(|name| Self::indexed(&def, (full, name), source))
                 .transpose()?;
             if absent {
                 Box::new(Absent)
@@ -634,7 +636,7 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Streamed, Systems
-    fn indexed(def: &TableDef, name: &str, source: &Value) -> Result<Index, Fault> {
+    fn indexed(def: &TableDef, (full, name): (&str, &str), source: &Value) -> Result<Index, Fault> {
         let fields = if System::decode(&def.name).is_some() {
             vec![match name {
                 "by_id" => "_id".to_owned(),
@@ -650,7 +652,7 @@ impl Session<'_, '_> {
         };
         let calls = source.get("range").and_then(Value::as_array).unwrap_or(&[]);
         let range = Builder {
-            index: text(source, "indexName").unwrap_or(""),
+            index: full,
             fields: &fields,
         }
         .range(calls)?;
@@ -702,7 +704,7 @@ impl Session<'_, '_> {
         // docs/spec/queries/watches.yaml, Unreturned
         if argument.get("unique").and_then(Value::as_bool) == Some(true)
             && !self.writing()
-            && !self.system(&stream.head.def.name)
+            && !self.scope().system(&stream.head.def.name)
             && stream.head.def.placement == TablePlacement::Replicated
         {
             self.state.reads.tracker.unmatched |= !self.matched(&stream)?;
@@ -896,8 +898,8 @@ impl Session<'_, '_> {
     /// docs/spec/runtime/dispatch.yaml, Streamed
     #[inline(never)]
     pub(super) fn count_rows(&mut self, argument: &Value) -> Result<Value, Fault> {
-        let table = text(argument, "table").unwrap_or("");
-        let def = self.def(table)?;
+        let table = self.scope().table(text(argument, "table").unwrap_or(""));
+        let def = self.def(&table)?;
         self.state.reads.tracker.table(&def.name);
         // docs/spec/mutations/online.yaml, Crossed
         self.state.reads.tracker.unvouched |= def.placement == TablePlacement::Replicated;

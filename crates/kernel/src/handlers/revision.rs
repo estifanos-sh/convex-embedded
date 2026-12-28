@@ -86,7 +86,8 @@ impl Session<'_, '_> {
         };
         let expected = Row::of(args);
         let store = self.env.store;
-        if store.embedded().table(&expected.table).is_err() || self.system(&expected.table) {
+        if store.embedded().table(&expected.table).is_err() || self.scope().system(&expected.table)
+        {
             return Err(unsupported(&value::Reach::replicated(
                 &value::Reach::revisions(&expected.table),
             )));
@@ -178,7 +179,7 @@ impl Session<'_, '_> {
         rev_id: Option<String>,
         revision: Option<Value>,
     ) {
-        let frame = self.state.frame();
+        let frame = self.state.framed();
         self.state.log.checkpoints.push(Checkpoint {
             frame,
             operation: operation.to_owned(),

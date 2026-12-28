@@ -183,7 +183,7 @@ impl Handlers {
             ..
         } = state;
         let ending = Closed {
-            name: frames.into_iter().next().map_or_default(|root| root.name),
+            name: frames.root.name,
             meter,
             tracker: reads.tracker,
             log,

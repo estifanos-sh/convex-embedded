@@ -9,6 +9,7 @@ export const experimental_reuseContext = true;
 
 // prettier-ignore
 const $writes = new Transports($app, "mistakes").writes([
+  "componentKept",
   "dropped",
   "literal",
   "made",
@@ -17,4 +18,4 @@ const $writes = new Transports($app, "mistakes").writes([
 ]);
 
 // prettier-ignore
-export const { dropped, literal, made, taken, tried } = $writes;
+export const { componentKept, dropped, literal, made, taken, tried } = $writes;

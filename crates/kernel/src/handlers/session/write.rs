@@ -173,8 +173,9 @@ impl Session<'_, '_> {
 
     #[inline(never)]
     pub(super) fn insert(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
-        let table = text(argument, "table").unwrap_or("");
-        if self.system(table) {
+        let scope = self.scope();
+        let table = &*scope.table(text(argument, "table").unwrap_or(""));
+        if scope.system(table) {
             return Err(invalid("System tables (prefixed with `_`) are read-only."));
         }
         let document = self.reached(table, document)?;
@@ -223,11 +224,13 @@ impl Session<'_, '_> {
             Change::Rewrite(_, rewrite) => rewrite.words(),
             Change::Delete => ("delete", "Delete"),
         };
-        let aim = Aim::decode(argument, method, "a write names an id")?;
+        let aim = Aim::decode(argument, self.scope(), method, "a write names an id")?;
         let Some(table) = self.tabled(&aim)? else {
             return Err(self.deployment(&format!("non-replicated row {}", aim.id)));
         };
-        if matches!(change, Change::Rewrite(_, Rewrite::Patch { .. })) && self.system(&table) {
+        if matches!(change, Change::Rewrite(_, Rewrite::Patch { .. }))
+            && self.scope().system(&table)
+        {
             return Err(system_only());
         }
         let def = self.def(&table)?;
@@ -235,7 +238,7 @@ impl Session<'_, '_> {
             Target::Filed(filing) => Ok(filing.into_id()),
             Target::Stray(minted) => Err(mismatch(method, &table, minted)),
             Target::Unmapped => {
-                self.foreign(method, aim.given, aim.row)?;
+                self.foreign(method, aim.given.as_deref(), aim.row)?;
                 self.withhold(&def.name, aim.id)?;
                 return Err(nonexistent(verb, aim.id));
             }
@@ -315,9 +318,7 @@ impl Session<'_, '_> {
 
     /// docs/spec/runtime/dispatch.yaml, Reached
     fn root(&self) -> bool {
-        self.state
-            .top()
-            .is_none_or(|frame| frame.scope == Scope::Root)
+        self.state.frames.top().scope == Scope::Root
     }
 
     /// docs/spec/sync/keys.yaml, Owed

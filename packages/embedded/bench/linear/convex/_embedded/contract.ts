@@ -1007,10 +1007,25 @@ const entries = {
       "placement": "replicated",
       "visibility": "public"
     },
+    "componentKept": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "componentRead": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
     "dropped": {
       "kind": "mutation",
       "placement": "replicated",
       "visibility": "public"
+    },
+    "failed": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "internal"
     },
     "job": {
       "kind": "query",
@@ -2022,6 +2037,11 @@ const entries = {
       "placement": "replicated",
       "visibility": "public"
     },
+    "charged": {
+      "kind": "mutation",
+      "placement": "replicated",
+      "visibility": "public"
+    },
     "claim": {
       "kind": "mutation",
       "placement": "replicated",
@@ -2083,6 +2103,11 @@ const entries = {
       "visibility": "public"
     },
     "handed": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "handedNone": {
       "kind": "query",
       "placement": "replicated",
       "visibility": "public"
@@ -2308,6 +2333,11 @@ const entries = {
       "visibility": "public"
     },
     "view": {
+      "kind": "query",
+      "placement": "replicated",
+      "visibility": "public"
+    },
+    "walkedPast": {
       "kind": "query",
       "placement": "replicated",
       "visibility": "public"
@@ -3772,7 +3802,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "db860e6e792956661c4d215f3a8dca4352b171c0194a970d8a89ceb4e1f180b8";
+export const moduleGraphHash = "9cf41f10aa7052ab37396d48a825844a6f60597a6986ca57a49d17b51f1de640";
 
 export const schemaHash = "0fba15347c7bab9a6395ba3ba51b43c83b6f9f10282756bf69b5aa853437effb";
 

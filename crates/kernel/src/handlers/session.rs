@@ -16,7 +16,7 @@ use crate::files::Urls;
 
 use super::Done;
 use super::ids::Ids;
-use super::registry::{EMBEDDED_PREFIX, Reach, Registry, Scope, canonical};
+use super::registry::{Reach, Registry, Scope, canonical};
 use super::state::{Access, Call, Decision, Log, Mode, Mutation, State};
 use super::tracker::Tracker;
 
@@ -218,9 +218,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// docs/spec/runtime/meta.yaml, Stale
     pub(super) fn writing(&self) -> bool {
-        let frames = &self.state.frames;
-        let frame = frames.get(self.frame).or_else(|| frames.last());
-        frame.is_some_and(|frame| frame.access == Access::Writer)
+        self.state.frames.at(self.frame).access == Access::Writer
     }
 
     /// docs/spec/runtime/meta.yaml, Stale
@@ -235,8 +233,9 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    fn mode(&self) -> Option<&Mode> {
-        self.state.frames.get(self.frame).map(|frame| &frame.mode)
+    /// docs/spec/runtime/dispatch.yaml, Reached
+    pub(super) fn scope(&self) -> Scope {
+        self.state.frames.at(self.frame).scope
     }
 
     fn writer(&mut self) -> Option<&mut Mutation> {
@@ -245,17 +244,9 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reached
-    pub(super) fn system(&self, table: &str) -> bool {
-        let component = table.starts_with(EMBEDDED_PREFIX)
-            && (self.state.frames.get(self.frame))
-                .is_some_and(|frame| frame.scope == Scope::Embedded);
-        table.starts_with('_') && !component
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn def(&mut self, table: &str) -> Result<Arc<TableDef>, Fault> {
         match self.env.store.embedded().table(table) {
-            Ok(def) if !self.system(table) => {
+            Ok(def) if !self.scope().system(table) => {
                 (self.state.rules.table)(Reach::Read, &def).map(|()| def)
             }
             _ => Err(self.deployment(&value::Reach::table(table))),
@@ -270,9 +261,9 @@ impl<'a, 'e> Session<'a, 'e> {
         if self.state.device() {
             return unsupported(&value::Reach::local(what));
         }
-        let mode = self.state.frames.get(self.frame).map(|frame| &frame.mode);
+        let mode = &self.state.frames.at(self.frame).mode;
         match (mode, &mut self.state.call) {
-            (Some(Mode::Mutation(_)), Call::Mutation(mutation)) => {
+            (Mode::Mutation { .. }, Call::Mutation(mutation)) => {
                 mutation.standing = Decision::Forwarded;
                 authored(StorageError::Unheld(format!(
                     "{what}, which the deployment holds"
@@ -287,11 +278,11 @@ impl<'a, 'e> Session<'a, 'e> {
     #[optimize(size)]
     #[inline(never)]
     fn sign_jwt(&mut self) -> Fault {
-        match self.mode() {
-            Some(Mode::Query { .. }) => invalid(
+        match self.state.frames.at(self.frame).mode {
+            Mode::Query { .. } => invalid(
                 "signJwt() can't be called from a query. Call it from a mutation or action.",
             ),
-            Some(Mode::Mutation(_) | Mode::Action) | None => {
+            Mode::Mutation { .. } | Mode::Action => {
                 self.deployment("signJwt(), the deployment's key")
             }
         }
@@ -352,20 +343,8 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn op(&mut self, op: u32, argument: &Value, document: &[u8]) -> Result<Replied, Fault> {
-        let top = self.state.frames.len().saturating_sub(1);
+        let top = self.state.frames.nested.len();
         self.frame = count(argument.get("frame")).map_or(top, |at| at.min(top));
-        let scoped;
-        let embedded = self
-            .state
-            .frames
-            .get(self.frame)
-            .is_some_and(|frame| frame.scope == Scope::Embedded);
-        let argument = if embedded {
-            scoped = Self::prefixed(op, argument);
-            &scoped
-        } else {
-            argument
-        };
         let value = match op {
             op::GET => return self.got(argument),
             op::NEXT => {
@@ -438,35 +417,6 @@ impl<'a, 'e> Session<'a, 'e> {
         })
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Reached
-    #[inline(never)]
-    fn prefixed(op: u32, argument: &Value) -> Value {
-        let paths: &[&[&str]] = match op {
-            op::GET
-            | op::COUNT
-            | op::NORMALIZE
-            | op::INSERT
-            | op::PATCH
-            | op::REPLACE
-            | op::DELETE => &[&["table"]],
-            op::STREAM | op::PAGE => &[
-                &["query", "source", "tableName"],
-                &["query", "source", "indexName"],
-            ],
-            _ => &[],
-        };
-        let mut argument = argument.clone();
-        for path in paths {
-            let named = path
-                .iter()
-                .try_fold(&mut argument, |held, name| held.get_mut(name));
-            if let Some(Value::String(named)) = named {
-                named.insert_str(0, EMBEDDED_PREFIX);
-            }
-        }
-        argument
-    }
-
     fn answer_with(&mut self, op: u32, args: &[u8]) -> Answer<'_> {
         let (argument, document) = Self::argument(op, args, self.env.names);
         self.reply = self.op(op, &argument, document);
@@ -517,12 +467,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn function_metadata(&self) -> Value {
-        let frame = self
-            .state
-            .frames
-            .last()
-            .map_or_default(|frame| frame.name.as_str());
-        let mut name = canonical(frame).to_owned();
+        let mut name = canonical(&self.state.frames.top().name).to_owned();
         // docs/spec/sync/pages.yaml, Transport
         if !name.contains(':') {
             name.push_str(":default");
@@ -604,11 +549,7 @@ impl Port for Session<'_, '_> {
             }
             Outcome::Exceeded(message) => message.to_owned(),
             Outcome::Nested => {
-                let name = self
-                    .state
-                    .frames
-                    .first()
-                    .map_or_default(|frame| frame.name.as_str());
+                let name = &self.state.frames.root.name;
                 super::unbounded_text(name, &format!("invalid: {}", value::Large::nested()))
             }
         };

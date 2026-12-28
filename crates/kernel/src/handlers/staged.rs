@@ -12,16 +12,28 @@ use value::{Tag, Value, Writer};
 use super::registry::Placement;
 use super::session::{Fault, invalid};
 use super::state::{
-    Buffer, Call, Decision, Ended, Entry, Frame, Keyed, Log, LogMark, Mode, Mutation, Replay, Sent,
-    State,
+    Buffer, Call, Decision, Ended, Entry, Frame, Frames, Keyed, Log, LogMark, Mode, Mutation,
+    Replay, Sent, State,
 };
 use super::{Done, Unready};
 
-impl State {
-    pub(crate) fn top(&self) -> Option<&Frame> {
-        self.frames.last()
+impl Frames {
+    pub(crate) fn top(&self) -> &Frame {
+        self.nested.last().unwrap_or(&self.root)
     }
 
+    pub(crate) fn top_mut(&mut self) -> &mut Frame {
+        self.nested.last_mut().unwrap_or(&mut self.root)
+    }
+
+    /// docs/spec/mutations/nested.yaml, Serial
+    pub(crate) fn at(&self, depth: usize) -> &Frame {
+        let under = self.nested.get(..depth.min(self.nested.len()));
+        under.and_then(<[Frame]>::last).unwrap_or(&self.root)
+    }
+}
+
+impl State {
     /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn device(&self) -> bool {
         self.rules.calls == Placement::Local
@@ -43,23 +55,27 @@ impl State {
     }
 
     /// docs/spec/mutations/nested.yaml, Framed
-    pub(crate) fn frame(&self) -> Vec<push::Call> {
+    pub(crate) fn framed(&self) -> Vec<push::Call> {
         self.frames
+            .nested
             .iter()
             .filter_map(|frame| match &frame.mode {
-                Mode::Mutation(Entry::Nested {
-                    call: Some((call, _)),
+                Mode::Mutation {
+                    entry:
+                        Entry::Nested {
+                            call: Some((call, _)),
+                            ..
+                        },
                     ..
-                }) => Some(call.clone()),
-                Mode::Mutation(_) | Mode::Query { .. } | Mode::Action => None,
+                } => Some(call.clone()),
+                Mode::Mutation { .. } | Mode::Query { .. } | Mode::Action => None,
             })
             .collect()
     }
 
     /// docs/spec/queries/pagination.yaml, Single
     pub(crate) fn paginate(&mut self) -> Result<(), Fault> {
-        let Some(Mode::Query { paged }) = self.frames.last_mut().map(|frame| &mut frame.mode)
-        else {
+        let Mode::Query { paged, .. } = &mut self.frames.top_mut().mode else {
             return Ok(());
         };
         if std::mem::replace(paged, true) {

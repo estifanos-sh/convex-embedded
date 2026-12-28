@@ -32,7 +32,7 @@ pub(crate) struct State {
     /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) job: Option<String>,
     /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) frames: Vec<Frame>,
+    pub(crate) frames: Frames,
     pub(crate) log: Log,
     pub(crate) meter: Meter,
     pub(crate) reads: ReadState,
@@ -90,17 +90,19 @@ pub(crate) enum Access {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Run
+pub(crate) struct Frames {
+    pub(crate) root: Frame,
+    pub(crate) nested: Vec<Frame>,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Run
 pub(crate) struct Frame {
     pub(crate) name: String,
     pub(crate) scope: Scope,
-    /// docs/spec/runtime/dispatch.yaml, Run
-    pub(crate) calls: FxHashMap<String, u32>,
     pub(crate) mode: Mode,
     pub(crate) access: Access,
     /// docs/spec/runtime/meta.yaml, Nested
     pub(crate) limits: [u64; COUNT],
-    /// docs/spec/runtime/meta.yaml, Stale
-    pub(crate) outer: Option<Box<Meter>>,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Run
@@ -112,8 +114,14 @@ pub(crate) enum Mode {
     /// docs/spec/queries/pagination.yaml, Single
     Query {
         paged: bool,
+        /// docs/spec/runtime/meta.yaml, Stale
+        outer: Option<Box<Meter>>,
     },
-    Mutation(Entry),
+    Mutation {
+        entry: Entry,
+        /// docs/spec/runtime/dispatch.yaml, Run
+        calls: FxHashMap<String, u32>,
+    },
     Action,
 }
 

@@ -251,7 +251,10 @@ export const { replicated, revisions } = new Module<typeof schema>({
   },
   "mistakes": {
     "asked": "query",
+    "componentKept": "mutation",
+    "componentRead": "query",
     "dropped": "mutation",
+    "failed": "internal mutation",
     "job": "query",
     "large": "query",
     "literal": "mutation",
@@ -470,6 +473,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     "bump": "mutation",
     "caught": "mutation",
     "chained": "query",
+    "charged": "mutation",
     "claim": "mutation",
     "claims": "mutation",
     "counted": "query",
@@ -483,6 +487,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     "found": "query",
     "gated": "query",
     "handed": "query",
+    "handedNone": "query",
     "headed": "query",
     "heavy": "query",
     "insert": "mutation",
@@ -528,6 +533,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     "under": "query",
     "unplace": "mutation",
     "view": "query",
+    "walkedPast": "query",
     "wide": "query"
   },
   "refs": {

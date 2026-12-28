@@ -57,7 +57,7 @@ use self::session::unshared;
 use self::session::{Env, Fault, Requested, Session, authored, fault, text, thrown_name};
 pub(crate) use self::session::{device_url, gone};
 use self::sleepers::Sleepers;
-use self::state::{Access, Ended, Entry, Frame, Log, Mode, ReadState, Replay, State};
+use self::state::{Access, Ended, Entry, Frame, Frames, Log, Mode, ReadState, Replay, State};
 pub(crate) use self::tracker::ReadSet;
 
 pub(crate) use self::effect::{
@@ -1011,8 +1011,20 @@ impl Handlers {
         self.next += 1;
         let rules = admitted.placement.rules();
         let (mode, access) = match request.call {
-            Call::Mutation(_) => (Mode::Mutation(Entry::Root), Access::Writer),
-            Call::Query(_) => (Mode::Query { paged: false }, Access::Reader),
+            Call::Mutation(_) => (
+                Mode::Mutation {
+                    entry: Entry::Root,
+                    calls: FxHashMap::default(),
+                },
+                Access::Writer,
+            ),
+            Call::Query(_) => (
+                Mode::Query {
+                    paged: false,
+                    outer: None,
+                },
+                Access::Reader,
+            ),
             Call::Action => (Mode::Action, Access::Reader),
         };
         State {
@@ -1022,15 +1034,16 @@ impl Handlers {
             call: request.call,
             rules,
             job: request.job,
-            frames: vec![Frame {
-                name: admitted.name.clone(),
-                scope: scope_of(&admitted.name),
-                calls: FxHashMap::default(),
-                mode,
-                access,
-                limits: [u64::MAX; meter::COUNT],
-                outer: None,
-            }],
+            frames: Frames {
+                root: Frame {
+                    name: admitted.name.clone(),
+                    scope: scope_of(&admitted.name),
+                    mode,
+                    access,
+                    limits: [u64::MAX; meter::COUNT],
+                },
+                nested: Vec::new(),
+            },
             log: Log::default(),
             meter: meter::Meter::new(rules.bounds),
             reads: ReadState::default(),
@@ -1347,10 +1360,7 @@ impl Handlers {
         ending: Ended,
         out: &mut Advanced,
     ) {
-        let name = state
-            .frames
-            .first()
-            .map_or_default(|frame| frame.name.as_str());
+        let name = &state.frames.root.name;
         let bounds = state.meter.bounds();
         let done = match ending {
             // docs/spec/storage/lifecycle.yaml, Stepped
@@ -1378,7 +1388,7 @@ impl Handlers {
     ) -> Vec<Requested> {
         cx.step(|cx| self.completed(cx, state, effect, answer))
             .unwrap_or_else(|failure| {
-                state.ended = Some(Err(Done::Failed(failure)));
+                state.end(Err(Done::Failed(failure)));
                 Vec::new()
             })
     }
