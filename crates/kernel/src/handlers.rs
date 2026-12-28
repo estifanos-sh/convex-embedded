@@ -640,6 +640,33 @@ impl Handlers {
         out
     }
 
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    pub(crate) fn end(self) -> (u64, Advanced) {
+        // docs/spec/storage/end.md, Unknown
+        let failure = fault(
+            "EMBEDDED_COMMIT_INDETERMINATE",
+            "An install ended the pack this action ran under; some of it may have committed.",
+        );
+        let settled = self.runs.into_values().map(|active| Settled {
+            runner: active.runner,
+            ran: Ran {
+                opened: active.state.kept.exposed,
+                ..Ran::failed(failure.clone())
+            },
+        });
+        let ended = Advanced {
+            settled: settled.collect(),
+            ..Advanced::default()
+        };
+        (self.next, ended)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    pub(crate) const fn numbered(mut self, last: u64) -> Self {
+        self.next = last;
+        self
+    }
+
     /// docs/spec/runtime/kernel.yaml, Pushed
     pub(crate) fn hashes(&self) -> (&str, &str) {
         (&self.schema_hash, &self.module_graph_hash)

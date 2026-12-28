@@ -1,7 +1,10 @@
-//! `relaid <notes pack> <pack without spaces:create> <dir>`: the `relaid` gate
-//! (docs/spec/fields/sealed.yaml, Relaid). A device of the notes demo lays `spaces:create` before
+//! `relaid <notes pack> <pack without spaces:create> <dir>`: the `relaid` gate, what an install
+//! leaves of work the pack before it began. A device of the notes demo lays `spaces:create` before
 //! its account is read, installs a pack, and is then answered the read: the second pack lacks the
-//! function, and the control installs the first pack again. One `gate` line.
+//! function, and the control installs the first pack again (docs/spec/fields/sealed.yaml, Relaid).
+//! An action in flight ends where an install replaces or drops its pack, and the replicated
+//! mutation it waits on waits for the next one (docs/spec/runtime/kernel.yaml, Awaited). One `gate`
+//! line a case.
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Sourced, Stand};
 use std::path::Path;
@@ -105,6 +108,110 @@ fn relaid(pack: &str, installed: &str, dir: &Path) -> Result<Value, String> {
     Ok(laid)
 }
 
+/// How `call`, an action whose pack is gone, was answered.
+fn lost(driven: &mut Driven, call: u32) -> (bool, String) {
+    let answer = driven.settled(call);
+    let indeterminate = matches!(&answer, Some(CoreAnswer::Failed { failure })
+        if failure.code.as_deref() == Some("EMBEDDED_COMMIT_INDETERMINATE"));
+    (indeterminate, format!("{answer:?}"))
+}
+
+/// A call of the action `name`, left in flight.
+fn started(driven: &mut Driven, name: &str, args: Object) -> Result<u32, String> {
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Action, name, &Value::Object(args)),
+    }])?;
+    match driven.settled(call) {
+        None => Ok(call),
+        answered => Err(format!("{name} answered at once: {answered:?}")),
+    }
+}
+
+/// How many mutations the outbox holds.
+fn queued(driven: &Driven) -> Result<usize, String> {
+    let mut queued = 0;
+    driven
+        .core
+        .outbox_calls(&mut |_| queued += 1)
+        .map_err(|error| error.to_string())?;
+    Ok(queued)
+}
+
+/// Whether the outbox holds one mutation and the core still holds its call.
+fn waiting(driven: &Driven) -> Result<bool, String> {
+    let mut ids = Vec::new();
+    driven
+        .core
+        .outbox_calls(&mut |queued| ids.push(queued.id))
+        .map_err(|error| error.to_string())?;
+    Ok(matches!(ids.as_slice(), [id] if driven.core.waits_on(id).is_some()))
+}
+
+/// An action asleep on a device that stopped replicating, its pack installed again.
+fn replaced(pack: &str, dir: &Path) -> Result<(bool, String), String> {
+    let mut driven = Driven::apart(pack, &dir.join("replaced"))?;
+    driven.replicate(false)?;
+    let asleep = Object::from([("ms", Value::Float64(3_600_000.0))]);
+    let action = started(&mut driven, "local/linear:sleeper", asleep)?;
+    let placed = placing(pack, None, &dir.join("again"))?;
+    if let Some(failure) = driven.install(placed.root, None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    Ok(lost(&mut driven, action))
+}
+
+/// An action waiting on a replicated mutation that names rows only the deployment can map, when
+/// an install moves the store to the pack `other` and is refused, its hashes not the ones
+/// replication runs with: what became of the action, and whether the mutation waits on while no
+/// pack serves and runs under the next one, which lacks its function and so refuses it.
+fn refused(pack: &str, other: &str, dir: &Path) -> Result<[(bool, String); 2], String> {
+    let mut driven = Driven::apart(pack, &dir.join("refused"))?;
+    let repay = Object::from([
+        (
+            "secret",
+            Value::String("j570e1r70w3ge1r70w3ge1r70w3gekrr".into()),
+        ),
+        (
+            "vault",
+            Value::String("j570j289144gj289144gj289144gjvs8".into()),
+        ),
+        ("run", Value::String("relaid".into())),
+        ("salary", Value::Float64(1.0)),
+    ]);
+    let action = started(&mut driven, "local/spreads:repay", repay)?;
+    let parked = waiting(&driven)?;
+    let dropping = placing(other, None, &dir.join("other"))?;
+    let failure = driven
+        .install(dropping.root, None, Vec::new())?
+        .map(|failure| failure.code);
+    let (ended, answer) = lost(&mut driven, action);
+    driven.replicate(false)?;
+    let without = waiting(&driven)?;
+    let next = placing(other, None, &dir.join("next"))?;
+    if let Some(failure) = driven.install(next.root, None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    let left = queued(&driven)?;
+    let refused = failure == Some(Some("EMBEDDED_DEFINITION".to_owned()));
+    Ok([
+        (refused && ended, format!("install {failure:?}, {answer}")),
+        (
+            parked && without && left == 0,
+            format!("parked {parked}, held with no pack {without}, {left} queued after the next"),
+        ),
+    ])
+}
+
+fn gate(gate: &str, (pass, found): (bool, String)) -> bool {
+    println!(
+        "gate {}",
+        serde_json::json!({ "gate": gate, "pass": pass, "found": found })
+    );
+    pass
+}
+
 pub(super) fn run(args: &[String]) -> ExitCode {
     let [whole, without, dir] = args else {
         eprintln!("usage: bench-core scale relaid <notes pack> <pack without {FUNCTION}> <dir>");
@@ -117,15 +224,29 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         && control
             .as_ref()
             .is_ok_and(|laid| storage::typed(laid.clone()) == Some(Value::String(TYPED.into())));
-    println!(
-        "gate {}",
-        serde_json::json!({
-            "gate": "relaid: a stand-in stays where the installed pack lacks the function",
-            "pass": pass,
-            "swapped": format!("{swapped:?}"),
-            "control": format!("{control:?}"),
-        })
+    let pass = gate(
+        "relaid: a stand-in stays where the installed pack lacks the function",
+        (pass, format!("swapped {swapped:?}, control {control:?}")),
     );
+    let replaced = replaced(without, dir).unwrap_or_else(|error| (false, error));
+    let [ended, held] = refused(without, whole, dir)
+        .unwrap_or_else(|error| [(false, error.clone()), (false, error)]);
+    let pass = [
+        (
+            "relaid: an action in flight ends where an install replaces its pack",
+            replaced,
+        ),
+        (
+            "relaid: an action in flight ends where a refused install drops its pack",
+            ended,
+        ),
+        (
+            "relaid: a mutation an action waits on waits out a dropped pack",
+            held,
+        ),
+    ]
+    .into_iter()
+    .fold(pass, |pass, (name, found)| gate(name, found) && pass);
     if pass {
         ExitCode::SUCCESS
     } else {

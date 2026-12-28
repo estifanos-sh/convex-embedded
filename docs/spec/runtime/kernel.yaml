@@ -424,8 +424,10 @@ Awaited:
     `ctx.storage.store` stages and publishes its bytes as one file, `ctx.storage.delete` deletes one
     when called, and `ctx.storage.get` answers a file's bytes and type or `null`. No call's answer
     waits for the commits of the mutations it ran, and an action the engine cannot carry on ends
-    with that failure (runtime/handlers.yaml, Action).
-  from: [runtime/handlers.Action, Loaded, principles.Events]
+    with that failure (runtime/handlers.yaml, Action). An install that replaces or drops the pack
+    ends every action under it `EMBEDDED_COMMIT_INDETERMINATE` (storage/end.md, Unknown); a
+    mutation one waited on waits on, and runs under the next pack.
+  from: [runtime/handlers.Action, Loaded, storage/end.Unknown, principles.Events]
 
 Mapped:
   rule: >-

@@ -260,7 +260,9 @@ impl Open {
         let options = self.options().cloned();
         match Handlers::open(root, turn.entropy, options.as_ref()) {
             Ok(handlers) => {
-                self.handlers = Some(handlers);
+                self.repack(turn, Some(handlers));
+                // docs/spec/runtime/kernel.yaml, Loaded
+                self.calls.landed();
                 // docs/spec/mutations/online.yaml, Barrier
                 self.hosted.stir();
                 self.sealer = checked.sealer;
@@ -327,7 +329,7 @@ impl Open {
                     self.reinstall(turn, install);
                 }
             }
-            Refused::Moved => self.handlers = None,
+            Refused::Moved => self.repack(turn, None),
         }
     }
 

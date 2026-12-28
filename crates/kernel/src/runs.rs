@@ -24,6 +24,8 @@ use crate::turn::Turn;
 pub(crate) struct Fetches {
     pub(crate) awaiting: BTreeMap<u32, (u64, u64)>,
     pub(crate) next: u32,
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    runs: u64,
 }
 
 pub(crate) fn answer_of(done: Done) -> CoreAnswer {
@@ -409,8 +411,25 @@ impl Open {
         .then(|| (call, request, self.calls.made(), None))
     }
 
+    /// docs/spec/runtime/kernel.yaml, Awaited, Installed
+    pub(crate) fn repack(&mut self, turn: &mut Turn<'_>, next: Option<Handlers>) {
+        if let Some((last, ended)) = self.handlers.take().map(Handlers::end) {
+            self.fetches.runs = last;
+            self.absorb(turn, ended);
+        }
+        self.handlers = next.map(|handlers| handlers.numbered(self.fetches.runs));
+    }
+
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
     pub(crate) fn continued(&mut self, turn: &mut Turn<'_>, ready: Ready, parked: Parked) {
+        // docs/spec/runtime/kernel.yaml, Loaded
+        if self.handlers.is_none() {
+            let until = Until::Parked(parked);
+            let made = (ready.account, ready.replicated);
+            return self
+                .calls
+                .load(ready.call, ready.request, ready.arrival, until, made);
+        }
         match self.handled_with(turn, |handlers, cx| handlers.rerun(cx, parked)) {
             Some(Rerun::Parked(parked)) => {
                 self.park(
@@ -420,8 +439,7 @@ impl Open {
                 );
             }
             Some(Rerun::Answered(answer)) => self.settle(turn, ready.call, answer),
-            Some(Rerun::Ended) => self.run_call(turn, ready),
-            None => {}
+            Some(Rerun::Ended) | None => self.run_call(turn, ready),
         }
     }
 
