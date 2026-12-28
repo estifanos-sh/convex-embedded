@@ -154,14 +154,15 @@ impl Fold<'_> {
     fn prune(&mut self, items: &Dropped, names: &[u32], docs: &mut Touched) -> Result<bool, Error> {
         let mut gone = Vec::new();
         let mut whole = true;
-        for id in items.ids() {
+        self.every(&mut items.ids(), &mut |fold, id| {
             let id = id.resolved(names)?;
-            if self.climb(&id, None, docs)?.is_some() {
+            if fold.climb(&id, None, docs)?.is_some() {
                 gone.push(id);
             } else {
                 whole = false;
             }
-        }
+            Ok(())
+        })?;
         if gone.is_empty() {
             return Ok(whole);
         }
@@ -170,20 +171,15 @@ impl Fold<'_> {
         for id in &gone {
             self.owned.remove(id);
         }
-        let mut lacking = None;
-        for (at, id) in gone.iter().enumerate() {
-            match self.dropped(id, docs) {
-                Err(error @ Error::Absent(_)) => drop(lacking.get_or_insert(error)),
-                freed => {
-                    if let (Some(bytes), Some(applied)) = (freed?, &mut self.applied)
-                        && at >= tops
-                    {
-                        applied.under.push((*id, bytes));
-                    }
-                }
+        self.every(&mut gone.iter().enumerate(), &mut |fold, (at, id)| {
+            if let (Some(bytes), Some(applied)) = (fold.dropped(id, docs)?, &mut fold.applied)
+                && at >= tops
+            {
+                applied.under.push((*id, bytes));
             }
-        }
-        lacking.map_or(Ok(whole), Err)
+            Ok(())
+        })?;
+        Ok(whole)
     }
 
     fn below(&mut self, gone: &mut Vec<ItemId>, docs: &mut Touched) -> Result<(), Error> {

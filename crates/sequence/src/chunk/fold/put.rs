@@ -264,9 +264,10 @@ impl Fold<'_> {
             Op::Put { spans, items } => self.put(spans, items, names, None, docs),
             Op::Drop { items } => {
                 let mut whole = true;
-                for id in items.ids() {
-                    whole &= self.dropped(&id.resolved(names)?, docs)?.is_some();
-                }
+                self.every(&mut items.ids(), &mut |fold, id| {
+                    whole &= fold.dropped(&id.resolved(names)?, docs)?.is_some();
+                    Ok(())
+                })?;
                 Ok(whole)
             }
             Op::Move { id, span } => self.moved(&id.resolved(names)?, span, names, docs),

@@ -170,15 +170,27 @@ impl Fold<'_> {
             applied.floored = false;
             applied.under.clear();
         }
-        let mut lacking = None;
-        for (at, op) in ops.iter().enumerate() {
-            self.op = u32::try_from(at).unwrap_or(u32::MAX);
-            match self.step(op, names) {
-                Err(error @ Error::Absent(_)) => drop(lacking.get_or_insert(error)),
+        self.every(&mut ops.iter().enumerate(), &mut |fold, (at, op)| {
+            fold.op = u32::try_from(at).unwrap_or(u32::MAX);
+            fold.step(op, names)
+        })?;
+        Ok(None)
+    }
+
+    /// docs/spec/principles.yaml, Cost
+    pub(super) fn every<T>(
+        &mut self,
+        each: &mut dyn Iterator<Item = T>,
+        work: &mut dyn FnMut(&mut Self, T) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut lacking = Ok(());
+        for item in each {
+            match work(self, item) {
+                Err(error @ Error::Absent(_)) => lacking = lacking.and(Err(error)),
                 ran => ran?,
             }
         }
-        lacking.map_or(Ok(None), Err)
+        lacking
     }
 
     /// docs/spec/fields/log.yaml, Keeps
