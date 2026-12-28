@@ -651,10 +651,6 @@ impl TransitionChunkDecoder {
         Self::default()
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.pending = None;
-    }
-
     pub(crate) fn accept(&mut self, raw: &str) -> RemoteResult<Option<ServerMessage>> {
         let pending = self.pending.take();
         let (chunk, part_number, total_parts, transition_id) = match ServerMessage::decode(raw)? {

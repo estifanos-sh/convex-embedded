@@ -8,7 +8,7 @@ use storage::CURRENT_WIRE_CONTRACT_ID;
 
 use super::{
     Answered, Driver, Effect, Next, Output, Signed,
-    link::{Dial, Link, Session},
+    link::{Link, Session},
     ops::{Host, OpId, Retry, Waiter},
 };
 use crate::{
@@ -410,18 +410,7 @@ impl Session {
                 replaced.push(held);
             }
         }
-        match self.link {
-            Link::Token { op, .. } => {
-                self.ops.abandon(op);
-                self.begin(Dial::Fresh)?;
-            }
-            Link::Dialed { socket, .. } => {
-                self.ops.abandon(socket);
-                self.effects.push(Effect::Close { socket });
-                self.begin(Dial::Fresh)?;
-            }
-            Link::Down { .. } | Link::Open { .. } | Link::Ended { .. } => {}
-        }
+        self.provided()?;
         // docs/spec/sync/auth/claims.yaml, None
         if provider.is_none() {
             self.base.authenticate(AuthenticationToken::None);
@@ -460,7 +449,7 @@ impl Session {
 
     /// docs/spec/sync/auth/switch.yaml, Refetch
     pub(crate) const fn refetch_at(&self) -> Option<f64> {
-        match (&self.auth, self.link) {
+        match (&self.auth, &self.link) {
             (
                 Auth::Held {
                     refetch: Refetch::Due { at },

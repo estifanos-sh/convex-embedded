@@ -1103,7 +1103,7 @@ impl Driver {
     fn fire(&mut self, cause: Cause, tick: &mut RemoteTick) -> RemoteResult<()> {
         match cause {
             Cause::Silence => {
-                if self.session.silent() {
+                if self.session.silent()? {
                     tick.connected = Some(false);
                 }
             }
@@ -1147,7 +1147,7 @@ impl Driver {
                     return Ok(());
                 }
                 self.session.taken(socket);
-                let received = self.session.frame(socket, text, tick);
+                let received = self.session.frame(socket, text, tick)?;
                 self.session.refetch()?;
                 *next = Next::Frame(received, self.heard());
             }
@@ -1160,7 +1160,7 @@ impl Driver {
                     return Ok(());
                 }
                 // docs/spec/sync/auth/switch.yaml, Dropped
-                if self.session.closed(socket, reason, code) {
+                if self.session.closed(socket, reason, code)? {
                     tick.connected = Some(false);
                 }
             }
@@ -1306,7 +1306,7 @@ impl Driver {
         }
         self.hosted.lost(&mut self.session);
         self.pushes.reopened(&mut self.session, tick)?;
-        match self.session.connected(socket, result) {
+        match self.session.connected(socket, result)? {
             Some(true) => self.reconnected(offline, tick),
             Some(false) => {
                 tick.connected = Some(false);

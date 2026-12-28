@@ -214,11 +214,11 @@ impl Silence {
     }
 
     pub(crate) const fn queued(&mut self, waiting: bool, now: Time) {
-        match *self {
-            Self::Live { .. } if waiting => *self = Self::Held,
-            Self::Held if !waiting => *self = Self::heard(now),
-            Self::Live { .. } | Self::Held => {}
-        }
+        *self = match (*self, waiting) {
+            (Self::Live { .. }, true) => Self::Held,
+            (Self::Held, false) => Self::heard(now),
+            (kept @ Self::Live { .. }, false) | (kept @ Self::Held, true) => kept,
+        };
     }
 
     #[expect(

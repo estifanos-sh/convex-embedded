@@ -38,7 +38,7 @@ pub(crate) enum Dial {
 }
 
 /// docs/spec/sync/driver.yaml, Link
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) enum Link {
     Down {
         why: Down,
@@ -64,6 +64,8 @@ pub(crate) enum Link {
         answered: bool,
         silence: Silence,
         granted: bool,
+        /// docs/spec/sync/link.yaml, Chunked
+        chunks: TransitionChunkDecoder,
     },
     Ended {
         drops: u32,
@@ -110,14 +112,159 @@ impl Link {
         }
     }
 
-    const fn failed(&self) -> bool {
-        matches!(
-            self,
-            Self::Down {
-                why: Down::Failed(_),
-                ..
+    /// docs/spec/sync/driver.yaml, Link
+    fn step(&self, named: Option<OpId>, input: Input) -> Option<Move> {
+        if named.is_some_and(|op| self.awaited() != Some(op)) {
+            return None;
+        }
+        Some(match (self, input) {
+            (
+                Self::Down {
+                    why: Down::Idle, ..
+                },
+                Input::Need,
+            )
+            | (
+                Self::Down {
+                    why: Down::Failed(_) | Down::Unreachable,
+                    ..
+                },
+                Input::Network(true),
+            )
+            | (Self::Token { .. } | Self::Dialed { .. }, Input::Provided) => {
+                Move::Dial(Dial::Fresh)
             }
-        )
+            (
+                Self::Down {
+                    why: Down::Failed(_),
+                    ..
+                },
+                Input::Again(dial),
+            ) => Move::Dial(dial),
+            (
+                &Self::Down {
+                    why: Down::Failed(_),
+                    drops,
+                },
+                Input::Network(false),
+            ) => Move::Rest(Self::Down {
+                why: Down::Unreachable,
+                drops,
+            }),
+            (
+                Self::Token { .. } | Self::Dialed { .. } | Self::Open { .. },
+                Input::Network(false),
+            ) => Move::Cut(Cut::new("offline".to_owned(), Close::Unknown, End::Excused)),
+            (Self::Dialed { .. } | Self::Open { .. }, Input::Cut(cut)) => Move::Cut(cut),
+            // docs/spec/runtime/kernel.yaml, Admitted
+            (
+                &Self::Token {
+                    dial,
+                    forced: false,
+                    ..
+                },
+                Input::Token {
+                    token,
+                    provider: Some(provider),
+                },
+            ) if unnamed(&token) => Move::Ask { dial, provider },
+            (
+                &Self::Token { dial, .. },
+                Input::Token {
+                    token: Ok(token), ..
+                },
+            ) => Move::Connect { dial, token },
+            (
+                Self::Token { .. },
+                Input::Token {
+                    token: Err(error), ..
+                },
+            ) => Move::Lost(Cut::new(
+                format!("no token to resume the session: {error}"),
+                Close::Unknown,
+                End::Failed,
+            )),
+            (&Self::Dialed { socket, drops, .. }, Input::Connected(Ok(()))) => {
+                Move::Open { socket, drops }
+            }
+            (Self::Dialed { .. }, Input::Connected(Err(cut)))
+            | (Self::Dialed { .. } | Self::Open { .. }, Input::Closed(cut)) => Move::Lost(cut),
+            (
+                Self::Down { .. }
+                | Self::Token { .. }
+                | Self::Dialed { .. }
+                | Self::Open { .. }
+                | Self::Ended { .. },
+                Input::Need
+                | Input::Again(_)
+                | Input::Network(_)
+                | Input::Provided
+                | Input::Cut(_)
+                | Input::Token { .. }
+                | Input::Connected(_)
+                | Input::Closed(_),
+            ) => return None,
+        })
+    }
+}
+
+/// docs/spec/sync/remote.yaml, Linked
+enum Input {
+    Need,
+    /// docs/spec/sync/driver.yaml, Dial
+    Again(Dial),
+    Network(bool),
+    /// docs/spec/sync/auth/claims.yaml, None
+    Provided,
+    Token {
+        token: Result<Option<String>, String>,
+        provider: Option<u32>,
+    },
+    Connected(Result<(), Cut>),
+    Closed(Cut),
+    Cut(Cut),
+}
+
+/// docs/spec/sync/remote.yaml, Linked
+enum Move {
+    Dial(Dial),
+    Ask { dial: Dial, provider: u32 },
+    Connect { dial: Dial, token: Option<String> },
+    Open { socket: OpId, drops: u32 },
+    Cut(Cut),
+    Lost(Cut),
+    Rest(Link),
+}
+
+/// docs/spec/sync/remote.yaml, Clocked; docs/spec/sync/driver.yaml, Reach
+struct Cut {
+    reason: String,
+    close: Close,
+    end: End,
+}
+
+impl Cut {
+    fn new(reason: String, close: Close, end: End) -> Self {
+        Self { reason, close, end }
+    }
+
+    fn reported(reason: String, end: End) -> Self {
+        let close = Close::reported(&reason);
+        Self::new(reason, close, end)
+    }
+
+    /// docs/spec/sync/driver.yaml, Reach
+    fn closed(reason: String, code: Option<u32>) -> Self {
+        let end = if code.is_some() && !reason.is_empty() {
+            End::Closed
+        } else {
+            End::Failed
+        };
+        let reason = match code {
+            Some(code) if reason.is_empty() => format!("closed with code {code}"),
+            _ => reason,
+        };
+        Self::reported(reason, end)
     }
 }
 
@@ -173,7 +320,6 @@ pub(crate) struct Session {
     pub ops: Operations,
     pub effects: Vec<Effect>,
     pub out: Vec<Output>,
-    decoder: TransitionChunkDecoder,
     pub(super) auth: Auth,
     connection_count: u32,
     /// docs/spec/sync/hosted.yaml, Session
@@ -219,7 +365,6 @@ impl Session {
             ops,
             effects: Vec::new(),
             out: Vec::new(),
-            decoder: TransitionChunkDecoder::new(),
             auth: Auth::default(),
             connection_count: 0,
             id: SessionId::new(Uuid::from_bytes(id)),
@@ -337,31 +482,65 @@ impl Session {
         }
     }
 
+    fn advance(&mut self, named: Option<OpId>, input: Input) -> RemoteResult<bool> {
+        let Some(next) = self.link.step(named, input) else {
+            if named.is_some() {
+                self.ops.discard();
+            }
+            return Ok(false);
+        };
+        match next {
+            Move::Dial(dial) => {
+                self.shut();
+                self.release();
+                self.begin(dial)?;
+            }
+            Move::Ask { dial, provider } => self.ask(provider, dial, true)?,
+            Move::Connect { dial, token } => {
+                self.given(token);
+                self.connect(dial)?;
+            }
+            Move::Open { socket, drops } => self.greet(socket, drops),
+            Move::Cut(cut) => {
+                self.shut();
+                self.lose(cut);
+            }
+            Move::Lost(cut) => self.lose(cut),
+            Move::Rest(link) => self.link = link,
+        }
+        Ok(true)
+    }
+
+    fn shut(&mut self) {
+        if let Some(socket) = self.link.socket() {
+            self.effects.push(Effect::Close { socket });
+        }
+    }
+
+    fn release(&mut self) {
+        if let Some(op) = self.link.awaited() {
+            self.ops.abandon(op);
+        }
+    }
+
     /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn need(&mut self) -> RemoteResult<()> {
-        if let Link::Down {
-            why: Down::Idle, ..
-        } = self.link
-        {
-            self.begin(Dial::Fresh)?;
-        }
-        Ok(())
+        self.advance(None, Input::Need).map(drop)
     }
 
     /// docs/spec/sync/driver.yaml, Dial
     pub(crate) fn reopen(&mut self) -> RemoteResult<()> {
-        if self.link.failed() {
-            self.begin(Dial::Renewal)?;
-        }
-        Ok(())
+        self.advance(None, Input::Again(Dial::Renewal)).map(drop)
     }
 
     /// docs/spec/sync/remote.yaml, Retried
     pub(crate) fn retry(&mut self) -> RemoteResult<()> {
-        if self.link.failed() {
-            self.begin(Dial::Fresh)?;
-        }
-        Ok(())
+        self.advance(None, Input::Again(Dial::Fresh)).map(drop)
+    }
+
+    /// docs/spec/sync/auth/claims.yaml, None
+    pub(super) fn provided(&mut self) -> RemoteResult<()> {
+        self.advance(None, Input::Provided).map(drop)
     }
 
     /// docs/spec/sync/remote.yaml, Tokens
@@ -390,7 +569,6 @@ impl Session {
 
     fn connect(&mut self, dial: Dial) -> RemoteResult<()> {
         let socket = self.ops.issue(Host::Socket)?;
-        self.decoder.reset();
         self.effects.push(Effect::Connect {
             socket,
             url: self.config.deployment_url.sync_url(),
@@ -411,63 +589,31 @@ impl Session {
         op: OpId,
         token: Result<Option<String>, String>,
     ) -> RemoteResult<()> {
-        let (dial, forced) = match self.link {
-            Link::Token {
-                op: held,
-                dial,
-                forced,
-                ..
-            } if held == op => (dial, forced),
-            _ => {
-                self.ops.discard();
-                return Ok(());
-            }
-        };
-        // docs/spec/runtime/kernel.yaml, Admitted
-        if !forced
-            && unnamed(&token)
-            && let Some(provider) = self.provider()
-        {
-            return self.ask(provider, dial, true);
-        }
-        match token {
-            Ok(token) => {
-                self.given(token);
-                self.connect(dial)?;
-            }
-            Err(error) => self.down(
-                format!("no token to resume the session: {error}"),
-                Close::Unknown,
-                End::Failed,
-            ),
-        }
-        Ok(())
+        let provider = self.provider();
+        self.advance(Some(op), Input::Token { token, provider })
+            .map(drop)
     }
 
     /// docs/spec/sync/driver.yaml, Lost
-    pub(crate) fn connected(&mut self, socket: OpId, result: Result<(), String>) -> Option<bool> {
-        let drops = match self.link {
-            Link::Dialed {
-                socket: held,
-                drops,
-                ..
-            } if held == socket => drops,
-            _ => {
-                self.ops.discard();
-                return None;
-            }
-        };
-        if let Err(error) = result {
-            let close = Close::reported(&error);
-            self.down(error, close, End::Failed);
-            return Some(false);
-        }
+    pub(crate) fn connected(
+        &mut self,
+        socket: OpId,
+        result: Result<(), String>,
+    ) -> RemoteResult<Option<bool>> {
+        // docs/spec/sync/driver.yaml, Lost
+        let result = result.map_err(|error| Cut::reported(error, End::Failed));
+        let moved = self.advance(Some(socket), Input::Connected(result))?;
+        Ok(moved.then(|| self.open()))
+    }
+
+    fn greet(&mut self, socket: OpId, drops: u32) {
         self.link = Link::Open {
             socket,
             drops,
             answered: false,
             silence: Silence::heard(self.clock),
             granted: false,
+            chunks: TransitionChunkDecoder::new(),
         };
         self.ops.reconnect.network(true);
         let connect = ClientMessage::Connect {
@@ -483,16 +629,17 @@ impl Session {
         });
         self.connection_count = self.connection_count.saturating_add(1);
         self.base.restart(self.auth.sent());
-        Some(true)
     }
 
     /// docs/spec/sync/remote.yaml, Linked
-    pub(crate) fn closed(&mut self, socket: OpId, reason: String, code: Option<u32>) -> bool {
-        if self.link.socket() != Some(socket) {
-            self.ops.discard();
-            return false;
-        }
-        if self.open() {
+    pub(crate) fn closed(
+        &mut self,
+        socket: OpId,
+        reason: String,
+        code: Option<u32>,
+    ) -> RemoteResult<bool> {
+        // docs/spec/sync/push.yaml, Lost
+        if self.open() && self.link.awaited() == Some(socket) {
             self.lost = self
                 .base
                 .running()
@@ -503,45 +650,24 @@ impl Session {
                 });
             self.crashed = (code == Some(SYSTEM_CLOSE)).then(|| reason.clone());
         }
-        let end = if code.is_some() && !reason.is_empty() {
-            End::Closed
-        } else {
-            End::Failed
-        };
-        let reason = match code {
-            Some(code) if reason.is_empty() => format!("closed with code {code}"),
-            _ => reason,
-        };
-        let close = Close::reported(&reason);
-        self.down(reason, close, end);
-        true
+        self.advance(Some(socket), Input::Closed(Cut::closed(reason, code)))
     }
 
-    fn down(&mut self, reason: String, close: Close, end: End) {
-        if let Some(op) = self.link.awaited() {
-            self.ops.abandon(op);
-        }
+    fn lose(&mut self, cut: Cut) {
+        self.release();
         let answered = matches!(self.link, Link::Open { answered: true, .. });
-        let drops = if end == End::Excused || (answered && end == End::Closed) {
+        let drops = if cut.end == End::Excused || (answered && cut.end == End::Closed) {
             self.link.drops()
         } else {
             self.link.tries().saturating_add(1)
         };
-        self.last_close_reason = reason;
-        self.decoder.reset();
+        self.last_close_reason = cut.reason;
         let why = if self.ops.reconnect.online() {
-            Down::Failed(close)
+            Down::Failed(cut.close)
         } else {
             Down::Unreachable
         };
         self.link = Link::Down { why, drops };
-    }
-
-    fn restart(&mut self, reason: String, close: Close, end: End) {
-        if let Some(socket) = self.link.socket() {
-            self.effects.push(Effect::Close { socket });
-        }
-        self.down(reason, close, end);
     }
 
     /// docs/spec/sync/push.yaml, Resent
@@ -560,7 +686,8 @@ impl Session {
                     });
                 }
             }
-            self.restart("Resent".to_owned(), Close::Client, End::Closed);
+            let resent = Cut::new("Resent".to_owned(), Close::Client, End::Closed);
+            self.advance(None, Input::Cut(resent))?;
             self.retry()?;
         }
         Ok(())
@@ -580,16 +707,17 @@ impl Session {
     }
 
     /// docs/spec/sync/remote.yaml, Clocked
-    pub(crate) fn silent(&mut self) -> bool {
+    pub(crate) fn silent(&mut self) -> RemoteResult<bool> {
         let open = self.open();
-        self.restart("InactiveServer".to_owned(), Close::Client, End::Failed);
-        open
+        let silent = Cut::new("InactiveServer".to_owned(), Close::Client, End::Failed);
+        self.advance(None, Input::Cut(silent))?;
+        Ok(open)
     }
 
     /// docs/spec/storage/owner.yaml, Suspended
     pub(crate) fn resumed(&mut self) -> RemoteResult<()> {
-        if self.linked() {
-            self.restart("suspended".to_owned(), Close::Client, End::Excused);
+        let suspended = Cut::new("suspended".to_owned(), Close::Client, End::Excused);
+        if self.advance(None, Input::Cut(suspended))? {
             self.reopen()?;
         }
         Ok(())
@@ -598,58 +726,12 @@ impl Session {
     /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn network(&mut self, up: bool) -> RemoteResult<()> {
         self.ops.reconnect.network(up);
-        match (up, self.link) {
-            (
-                true,
-                Link::Down {
-                    why: Down::Failed(_) | Down::Unreachable,
-                    ..
-                },
-            ) => self.begin(Dial::Fresh)?,
-            (
-                false,
-                Link::Down {
-                    why: Down::Failed(_),
-                    drops,
-                },
-            ) => {
-                self.link = Link::Down {
-                    why: Down::Unreachable,
-                    drops,
-                };
-            }
-            (false, Link::Open { .. } | Link::Dialed { .. } | Link::Token { .. }) => {
-                self.restart("offline".to_owned(), Close::Unknown, End::Excused);
-            }
-            (
-                true,
-                Link::Down {
-                    why: Down::Idle, ..
-                }
-                | Link::Open { .. }
-                | Link::Dialed { .. }
-                | Link::Token { .. }
-                | Link::Ended { .. },
-            )
-            | (
-                false,
-                Link::Down {
-                    why: Down::Idle | Down::Unreachable,
-                    ..
-                }
-                | Link::Ended { .. },
-            ) => {}
-        }
-        Ok(())
+        self.advance(None, Input::Network(up)).map(drop)
     }
 
     pub(crate) fn end(&mut self) {
-        if let Some(op) = self.link.awaited() {
-            self.ops.abandon(op);
-        }
-        if let Some(socket) = self.link.socket() {
-            self.effects.push(Effect::Close { socket });
-        }
+        self.shut();
+        self.release();
         self.link = Link::Ended {
             drops: self.link.drops(),
         };
@@ -695,33 +777,40 @@ impl Session {
     }
 
     /// docs/spec/sync/remote.yaml, Linked
-    pub(crate) fn frame(&mut self, socket: OpId, text: &str, tick: &mut RemoteTick) -> Received {
-        let answered = match &mut self.link {
+    pub(crate) fn frame(
+        &mut self,
+        socket: OpId,
+        text: &str,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<Received> {
+        let (answered, chunks) = match &mut self.link {
             Link::Open {
                 socket: held,
                 answered,
                 silence,
+                chunks,
                 ..
             } if *held == socket => {
                 *silence = Silence::heard(self.clock);
-                answered
+                (answered, chunks)
             }
             _ => {
                 self.ops.discard();
-                return Received::Nothing;
+                return Ok(Received::Nothing);
             }
         };
-        let message = match self.decoder.accept(text) {
+        let message = match chunks.accept(text) {
             Ok(Some(message)) => message,
-            Ok(None) => return Received::Nothing,
+            Ok(None) => return Ok(Received::Nothing),
             Err(error) => {
-                self.restart(
+                let unread = Cut::new(
                     format!("TransportReceiveError: {error}"),
                     Close::Client,
                     End::Failed,
                 );
+                self.advance(None, Input::Cut(unread))?;
                 tick.connected = Some(false);
-                return Received::Nothing;
+                return Ok(Received::Nothing);
             }
         };
         tick.received += 1;
@@ -730,27 +819,26 @@ impl Session {
         // docs/spec/sync/driver.yaml, Reach
         *answered |= transition || refused;
         if !self.authed(&message) {
-            return Received::Nothing;
+            return Ok(Received::Nothing);
         }
-        let received = self.base.receive_message(message);
-        if transition && received.is_ok() {
-            self.results_ts = Some(self.base.version().ts);
-        }
-        match received {
+        Ok(match self.base.receive_message(message) {
             Ok(Some(answered)) => Received::Answered(answered),
-            Ok(None) if transition => Received::Transition,
+            Ok(None) if transition => {
+                self.results_ts = Some(self.base.version().ts);
+                Received::Transition
+            }
             Ok(None) => Received::Nothing,
             Err(reason) => {
-                let end = if refused { End::Excused } else { End::Failed };
-                self.restart(reason, Close::Client, end);
-                tick.connected = Some(false);
-                if refused {
-                    Received::Refused
+                let (end, received) = if refused {
+                    (End::Excused, Received::Refused)
                 } else {
-                    Received::Nothing
-                }
+                    (End::Failed, Received::Nothing)
+                };
+                self.advance(None, Input::Cut(Cut::new(reason, Close::Client, end)))?;
+                tick.connected = Some(false);
+                received
             }
-        }
+        })
     }
 
     /// docs/spec/sync/remote.yaml, Linked
