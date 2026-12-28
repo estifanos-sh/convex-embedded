@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use seal::layout::{Entry, Kind, Name, Op, Public, Wrap};
+use seal::layout::{Entry, Kind, Member, Name, Op, Public, Wrap};
 use seal::{Entropy, Fingerprint, Invitation, Log};
 use storage::{KeyringAttempt, KeyringAudience, KeyringJoin, KeyringLink, KeyringMint};
 use value::{Digest, Hex, Object, Value};
@@ -759,7 +759,7 @@ impl Keys {
         if !log.invite_at(&invite).is_some_and(|(_, live)| live) {
             return self.dead(token, "keys.unlock: the invite is spent or voided");
         }
-        let Some(inviter) = log.minted(&invite).copied() else {
+        let Some((&inviter, _)) = log.minted(&invite) else {
             return self.dead(
                 token,
                 "keys.unlock: the invite's log holds no `Invite` its text names",
@@ -1281,7 +1281,7 @@ impl Keys {
                 Some(Name::Row { keyed: false, .. }) => {
                     let minted = |invite: &Digest| {
                         examined(invite);
-                        log.minted(invite) == Some(by)
+                        log.minted(invite).is_some_and(|(inviter, _)| inviter == by)
                     };
                     pins.is_some_and(|pins| {
                         pins.range((room, [0; 32])..=(room, [u8::MAX; 32]))
@@ -1292,7 +1292,8 @@ impl Keys {
                         .any(|((_, invite), link)| link.root == *by && minted(invite))
                 }
                 _ => log.admitted_invite(account).is_some_and(|invite| {
-                    log.minted(invite) == Some(by) && (joined(invite) || linked(invite))
+                    log.minted(invite).is_some_and(|(inviter, _)| inviter == by)
+                        && (joined(invite) || linked(invite))
                 }),
             }
         };
@@ -1420,16 +1421,42 @@ impl Keys {
                 self.unanchor(&name);
                 continue;
             };
-            let (Some(log), Some(_)) = (&audience.ring.log, audience.ring.tip()) else {
+            let (Some(log), Some(rooted)) = (&audience.ring.log, audience.ring.name()) else {
                 continue;
             };
             if log.key().is_some() || !audience.ring.settled(log.length()) {
                 self.unanchor(&name);
                 continue;
             }
+            // docs/spec/sync/keys.yaml, Anchored
+            let voided = log.voided(&*self.holdings, &own, &anchor);
+            let mut seated = self.seated_users(log, &|member| voided.contains(member));
+            let gone = voided
+                .iter()
+                .filter(|_| !voided.contains(&own))
+                .map(|key| Member {
+                    kind: Kind::Account,
+                    key: *key,
+                });
+            let (readd, _) = self.rejoining(&name, gone.collect(), &mut seated);
+            // docs/spec/sync/keys.yaml, Trusted
+            if !readd.is_empty() && !self.vouched(&name, log, &own, &|_, row| Some(row.to_owned()))
+            {
+                continue;
+            }
+            let Ok(ops) = std::iter::once(Ok(Op::Anchor))
+                .chain(
+                    readd
+                        .iter()
+                        .map(|member| self.added_again(log, rooted, &own, member)),
+                )
+                .collect::<Result<Vec<_>, seal::SealError>>()
+            else {
+                continue;
+            };
             let mut entries: Vec<Entry> =
                 audience.ring.entries.last().cloned().into_iter().collect();
-            let Ok(bytes) = self.signed(&mut entries, Some(&anchor), vec![Op::Anchor]) else {
+            let Ok(bytes) = self.signed(&mut entries, Some(&anchor), ops) else {
                 continue;
             };
             if self

@@ -1479,7 +1479,7 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Appended, Trusted
     pins: BTreeMap<String, Digest>,
     /// docs/spec/sync/keys.yaml, Trusted
-    vouched: BTreeSet<Digest>,
+    vouched: BTreeMap<(Digest, [u8; 32]), BTreeSet<Digest>>,
     /// docs/spec/sync/keys.yaml, Held
     admitted: BTreeSet<Digest>,
     /// docs/spec/sync/keys.yaml, Held
@@ -1933,7 +1933,7 @@ impl Keys {
             pruning: BTreeSet::new(),
             named: BTreeSet::new(),
             pins: BTreeMap::new(),
-            vouched: BTreeSet::new(),
+            vouched: BTreeMap::new(),
             admitted: BTreeSet::new(),
             unanchored: BTreeSet::new(),
             owed: owed::Ledger::default(),

@@ -21,7 +21,7 @@ deployment's order; no provisional generation), R8 and L12.
   `Key`, wrapped to the remaining members and naming the generation it replaces as its one `prev`;
   no coalition of removed accounts derives a generation keyed past its removal, whatever earlier
   generations each holds, and a member the newest `Key` wraps opens every earlier one.
-* **Keyless cleanup** (`backdated_refused`, `r3_keyless_stands`).
+* **Keyless cleanup** (`backdated_refused`, `invited_refused`, `r3_keyless_stands`).
 * **The owed `Remove`** (`owed_survives`; review 6, F6): every holder owes it, so no remover's
   conviction strands a held delete.
 * **Scope** (review 6, N3): one log, never split, never re-adding an account, with every frame held
@@ -327,19 +327,26 @@ theorem newest_opens {C : List K} {a g g' : Nat} (hw : K.wrapK a g ∈ C) (ha : 
 inductive E where
   | root (d : Nat)
   | add (d x : Nat)
+  /-- Account `x`'s `Invited`, signed by its device `d` under an `Invite` device `i` signed. -/
+  | invited (d i x : Nat)
   /-- The remover's anchor of removed device `r`, appended in the act that removes it. -/
   | anchor (d r : Nat)
   | key (d : Nat)
 deriving DecidableEq, Repr
 
 def E.author : E → Nat
-  | .root d | .add d _ | .anchor d _ | .key d => d
+  | .root d | .add d _ | .invited d _ _ | .anchor d _ | .key d => d
 
-/-- Revision 4: an entry stands unless an anchor in the log names its author; the cleanup
+/-- The devices an entry stands on: its author, and for an `Invited` its `Invite`'s signer. -/
+def E.rests : E → List Nat
+  | .invited d i _ => [d, i]
+  | e => [e.author]
+
+/-- Revision 4: an entry stands unless an anchor in the log names a device it stands on; the cleanup
 covers every entry past the root, wherever the deployment ordered it. -/
 def stands (L : List E) (e : E) : Bool :=
   (match e with | .root _ => true | _ => false) || !L.any (fun f => match f with
-    | .anchor _ r => r == e.author | _ => false)
+    | .anchor _ r => e.rests.contains r | _ => false)
 
 /-- Revision 3: a removed device's entries are voided past the first `Key` after its removal. -/
 def stands3 (L : List E) (r : Nat) (i : Nat) : Bool :=
@@ -352,8 +359,16 @@ the removed device past the root stands, in any position the deployment places i
 `Add` included. -/
 theorem backdated_refused (L : List E) (d r x : Nat) (h : E.anchor d r ∈ L) :
     stands L (.add r x) = false := by
-  simp only [stands, E.author, Bool.false_or, Bool.not_eq_false', List.any_eq_true]
+  simp only [stands, E.rests, E.author, Bool.false_or, Bool.not_eq_false', List.any_eq_true]
   exact ⟨_, h, by simp⟩
+
+/-- **No invite outlives its signer** (R8). The same anchor voids an `Invited` under an `Invite`
+the removed device signed, whoever joined, and an `Invited` the removed device itself signed. -/
+theorem invited_refused (L : List E) (d r x other : Nat) (h : E.anchor d r ∈ L) :
+    stands L (.invited other r x) = false ∧ stands L (.invited r other x) = false := by
+  constructor <;>
+  · simp only [stands, E.rests, Bool.false_or, Bool.not_eq_false', List.any_eq_true]
+    exact ⟨_, h, by simp⟩
 
 /-- **Order-free** (R8). Whether an entry stands depends on which entries the log holds, not on
 their order: a deployment that reorders or rolls back a keyless log changes no verdict on a

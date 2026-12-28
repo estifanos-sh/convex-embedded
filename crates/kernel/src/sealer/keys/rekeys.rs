@@ -285,15 +285,9 @@ impl Keys {
             })
             .collect();
         let voided: BTreeSet<Digest> = undone.iter().map(|member| member.key).collect();
-        let standing: Vec<Member> = log
-            .members()
-            .filter(|member| {
-                member.kind == Kind::Account
-                    && !removed.contains(&member.key)
-                    && !voided.contains(&member.key)
-            })
-            .collect();
-        let mut seated: BTreeSet<String> = self.owners(&standing).into_values().collect();
+        let mut seated = self.seated_users(log, &|member| {
+            removed.contains(member) || voided.contains(member)
+        });
         let (readd, undone) = self.rejoining(name, undone, &mut seated);
         let dropped: BTreeSet<Digest> = undone.iter().map(|member| member.key).collect();
         // docs/spec/sync/keys.yaml, Anchored
@@ -409,18 +403,7 @@ impl Keys {
             Vec::new()
         };
         for member in readd.iter().chain(&unremoved) {
-            let (_, public) = self
-                .holdings
-                .accounts
-                .get(&member.key)
-                .and_then(Log::key)
-                .ok_or(seal::SealError::Malformed("a member account's key"))?;
-            ops.push(Op::Add {
-                member: member.clone(),
-                recipient: Some(*public),
-                via: self.basis(log, named, (&own, &member.key)),
-                public: None,
-            });
+            ops.push(self.added_again(log, named, &own, member)?);
         }
         let mut ops: Vec<(Op, Option<Anchor>)> = ops.into_iter().map(|op| (op, None)).collect();
         ops.push((
@@ -516,9 +499,44 @@ impl Keys {
         Ok(true)
     }
 
+    /// docs/spec/sync/keys.yaml, Anchored
+    pub(super) fn seated_users(
+        &self,
+        log: &Log,
+        leaving: &dyn Fn(&Digest) -> bool,
+    ) -> BTreeSet<String> {
+        let standing: Vec<Member> = log
+            .members()
+            .filter(|member| member.kind == Kind::Account && !leaving(&member.key))
+            .collect();
+        self.owners(&standing).into_values().collect()
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored, Succeeded
+    pub(super) fn added_again(
+        &self,
+        log: &Log,
+        named: &Name,
+        own: &Digest,
+        member: &Member,
+    ) -> Result<Op, seal::SealError> {
+        let (_, public) = self
+            .holdings
+            .accounts
+            .get(&member.key)
+            .and_then(Log::key)
+            .ok_or(seal::SealError::Malformed("a member account's key"))?;
+        Ok(Op::Add {
+            member: member.clone(),
+            recipient: Some(*public),
+            via: self.basis(log, named, (own, &member.key)),
+            public: None,
+        })
+    }
+
     /// docs/spec/sync/keys.yaml, Requeued
     /// docs/spec/sync/keys.yaml, Anchored, Trusted
-    fn rejoining(
+    pub(super) fn rejoining(
         &self,
         name: &(String, String),
         members: Vec<Member>,

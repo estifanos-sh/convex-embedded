@@ -242,8 +242,6 @@ pub struct Log {
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
     admissions: BTreeMap<Digest, Admission>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
-    adders: BTreeMap<[u8; 32], [u8; 32]>,
-    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
     removers: BTreeMap<[u8; 32], ([u8; 32], Digest)>,
     /// docs/spec/sync/seal.yaml, Verifier
     removals: BTreeMap<Digest, u64>,
@@ -415,7 +413,6 @@ impl Log {
             reached: BTreeMap::new(),
             joining,
             admissions: BTreeMap::new(),
-            adders: BTreeMap::new(),
             removers: BTreeMap::new(),
             removals: BTreeMap::new(),
             sealers: BTreeMap::new(),
@@ -856,9 +853,6 @@ impl Log {
                     Some(by) => {
                         self.admissions
                             .insert(member.key, Admission::added(by, self.length));
-                        if !keyless {
-                            self.adders.insert(member.key, signer);
-                        }
                         self.entered.insert(member.key, (signer, by));
                         based(&mut self.bases, member.key, by, via);
                     }
@@ -954,7 +948,6 @@ impl Log {
                 if let Some(admission) = self.admissions.get_mut(&member.key) {
                     admission.invite = None;
                 }
-                self.adders.remove(&member.key);
                 self.named.remove(&member.key);
                 self.entered.remove(&member.key);
                 // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Invited
@@ -1179,14 +1172,7 @@ impl Log {
         let Some(log) = held.account(by).filter(|log| log.root == *by) else {
             return;
         };
-        let gone = |device: &[u8; 32]| log.anchors(held, anchor, device).is_err();
-        let voided: Vec<Digest> = self
-            .entered
-            .iter()
-            .filter(|(_, (device, account))| account == by && gone(device))
-            .map(|(member, _)| *member)
-            .collect();
-        for member in voided {
+        for member in self.voided(held, by, anchor) {
             self.members.remove(&member);
             self.entered.remove(&member);
             self.named.remove(&member);
@@ -1195,10 +1181,32 @@ impl Log {
             self.removals.insert(member, self.length);
         }
         for invite in self.invites.values_mut() {
-            if invite.by == *by && gone(&invite.signer) {
+            if invite.by == *by && log.anchors(held, anchor, &invite.signer).is_err() {
                 invite.voided.get_or_insert(self.length);
             }
         }
+    }
+
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
+    #[must_use]
+    pub fn voided(&self, held: &dyn Held, by: &Digest, anchor: &Anchor) -> Vec<Digest> {
+        let Some(log) = held.account(by).filter(|log| log.root == *by) else {
+            return Vec::new();
+        };
+        let gone = |(device, account): (&[u8; 32], &Digest)| {
+            account == by && log.anchors(held, anchor, device).is_err()
+        };
+        self.entered
+            .iter()
+            .filter(|(member, (device, account))| {
+                gone((device, account))
+                    || self
+                        .admitted_invite(member)
+                        .and_then(|invite| self.invites.get(invite))
+                        .is_some_and(|invite| gone((&invite.signer, &invite.by)))
+            })
+            .map(|(member, _)| *member)
+            .collect()
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Staged
@@ -1708,7 +1716,10 @@ impl Log {
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
     #[must_use]
     pub fn adder(&self, member: &[u8; 32]) -> Option<&[u8; 32]> {
-        self.adders.get(member)
+        self.admitted_invite(member).map_or_else(
+            || self.entered.get(member).map(|(device, _)| device),
+            |invite| self.invites.get(invite).map(|held| &held.signer),
+        )
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
@@ -1906,11 +1917,11 @@ impl Log {
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
     #[must_use]
-    pub fn minted(&self, invite: &Digest) -> Option<&Digest> {
+    pub fn minted(&self, invite: &Digest) -> Option<(&Digest, &[u8; 32])> {
         self.invites
             .get(invite)
             .filter(|held| held.entry == *invite)
-            .map(|held| &held.by)
+            .map(|held| (&held.by, &held.signer))
     }
 
     /// docs/spec/sync/seal.yaml, Verifier

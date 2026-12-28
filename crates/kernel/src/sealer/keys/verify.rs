@@ -416,6 +416,9 @@ impl Keys {
             }
             let root = &root;
             let indexed = self.holdings.accounts.get(root).map_or_default(Log::length);
+            // docs/spec/sync/keys.yaml, Trusted
+            let own = (self.account.as_ref()).is_some_and(|account| account.root == *root);
+            let devices = own.then(|| self.held_devices(root));
             let verified = match self.holdings.accounts.get_mut(root) {
                 Some(log) if log.length() < ring.length() => {
                     let before = log.length();
@@ -442,6 +445,16 @@ impl Keys {
             }
             self.holdings.index(root, indexed);
             self.seats_of(root);
+            if let Some(before) = devices {
+                let changed = &before ^ &self.held_devices(root);
+                let repinned: Vec<Digest> = changed
+                    .iter()
+                    .filter_map(|device| self.vouched.get(&(*root, *device)))
+                    .flatten()
+                    .copied()
+                    .collect();
+                self.rejudge(&repinned, BTreeSet::new());
+            }
             let length = self.holdings.accounts.get(root).map_or_default(Log::length);
             if let Some(ring) = self.rings.get_mut(root) {
                 if refused {
@@ -916,7 +929,7 @@ impl Keys {
             // docs/spec/sync/keys.yaml, Trusted
             let unread = if log.newest().is_some() { from } else { before };
             let own = self.account.as_ref().map(|account| account.root);
-            let (mut named, mut vouched) = (Vec::new(), Vec::new());
+            let (mut named, mut invited) = (Vec::new(), Vec::new());
             let mut leaning = BTreeSet::new();
             let (mut every, mut voids) = (false, false);
             let verified = usize::try_from(from).unwrap_or(usize::MAX)
@@ -956,10 +969,9 @@ impl Keys {
                     }
                     // docs/spec/sync/keys.yaml, Trusted
                     if let Op::Invited { invite, .. } = &entry.body.op
-                        && log.minted(invite).is_some_and(|by| Some(*by) == own)
-                        && self.vouched.insert(member)
+                        && let Some((by, signer)) = log.minted(invite)
                     {
-                        vouched.push(member);
+                        invited.push(((*by, *signer), member));
                     }
                     // docs/spec/sync/keys.yaml, Trusted
                     if Some(member) == own
@@ -995,22 +1007,47 @@ impl Keys {
                 self.named_user(&user);
             }
             // docs/spec/sync/keys.yaml, Trusted
-            if !vouched.is_empty() {
-                self.counted.leaned += u64::try_from(self.owed.len()).unwrap_or(u64::MAX);
-                self.owed.wake_all();
+            let mut vouched: Vec<Digest> = (invited.iter())
+                .map(|(_, member)| *member)
+                .filter(|member| !self.direct(member))
+                .collect();
+            for (invite, member) in invited {
+                self.vouched.entry(invite).or_default().insert(member);
             }
-            for by in &vouched {
-                self.leaning(by);
-            }
-            for members in vouched.iter().filter_map(|by| self.admissions.get(by)) {
-                self.counted.leaned += u64::try_from(members.len()).unwrap_or(u64::MAX);
-                leaning.extend(members);
-            }
-            for member in leaning {
-                self.unsettled(&member);
-            }
+            vouched.retain(|member| self.direct(member));
+            self.rejudge(&vouched, leaning);
         }
         awaits
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    fn rejudge(&mut self, repinned: &[Digest], mut leaning: BTreeSet<Digest>) {
+        if !repinned.is_empty() {
+            self.counted.leaned += u64::try_from(self.owed.len()).unwrap_or(u64::MAX);
+            self.owed.wake_all();
+        }
+        for root in repinned {
+            self.leaning(root);
+        }
+        for members in repinned.iter().filter_map(|by| self.admissions.get(by)) {
+            self.counted.leaned += u64::try_from(members.len()).unwrap_or(u64::MAX);
+            leaning.extend(members);
+        }
+        for member in leaning {
+            self.unsettled(&member);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    fn held_devices(&self, root: &Digest) -> BTreeSet<[u8; 32]> {
+        self.holdings
+            .accounts
+            .get(root)
+            .into_iter()
+            .flat_map(Log::members)
+            .filter(|member| member.kind == Kind::Device)
+            .map(|member| member.key)
+            .collect()
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded

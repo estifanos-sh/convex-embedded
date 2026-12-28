@@ -2,7 +2,7 @@
 
 use super::{
     Audience, BTreeSet, Bound, Condition, Digest, Entropy, Found, HANDLE, Hex, Hunt, KEY_ID, Key,
-    KeyringDeleted, KeyringSender, Keys, Log, Name, Owed, Record, Recorded, Resolve, Sender,
+    KeyringDeleted, KeyringSender, Keys, Kind, Log, Name, Owed, Record, Recorded, Resolve, Sender,
     Tended, Under, Unopened, Wrapped, audience_name, pending, removed_since, sender_of,
 };
 
@@ -168,12 +168,14 @@ impl Keys {
             return false;
         };
         *root == own
-            || self.vouched.contains(root)
-            || self
-                .holdings
-                .accounts
-                .get(&own)
-                .is_some_and(|log| log.pinned(root))
+            || self.holdings.accounts.get(&own).is_some_and(|log| {
+                log.pinned(root)
+                    || log
+                        .members()
+                        .filter(|member| member.kind == Kind::Device)
+                        .filter_map(|member| self.vouched.get(&(own, member.key)))
+                        .any(|invited| invited.contains(root))
+            })
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
