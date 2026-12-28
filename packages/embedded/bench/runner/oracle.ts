@@ -1,6 +1,7 @@
 /**
  * A domain's Lean oracle (`lake exe oracle <domain>`, `lean/Main.lean`) and each port held to it:
- * the keyed register's, whose lines are one per sequence of a trace, and a record's outcome's,
+ * the keyed register's and an audience's standing's (`lean/Oracle/Standing.lean`), whose lines are
+ * one per sequence of a trace, and a record's outcome's,
  * one per event (`lean/Oracle/Outcome.lean`). The oracle draws a trace from a seed, and the oracle
  * and every port print one canonical line (keys sorted) per unit of the same trace file. A port is right when its lines
  * equal the oracle's; a red names the first line that parts and the op of the trace that produced
@@ -18,7 +19,7 @@ import { join } from "node:path";
 import { type Json, record, records } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
 
-export type Domain = "register" | "outcome";
+export type Domain = "register" | "outcome" | "standing";
 
 /** A program printing a domain's lines for the trace path after `args`, then `plain` for its
  * control. */
@@ -101,7 +102,7 @@ export class Oracle {
     return { sequences: sequences.length, covered: covered.length, tied, orders };
   }
 
-  /** What of the trace at `source` the ports cover, written to `path`: an outcome trace whole. */
+  /** What of the trace at `source` the ports cover, written to `path`: any other trace whole. */
   private covered(source: string, path: string): Coverage | undefined {
     if (this.domain === "register") return this.cover(source, path);
     writeFileSync(path, readFileSync(source));
@@ -110,7 +111,7 @@ export class Oracle {
 
   /**
    * Each port against the oracle on the trace at `source` (a register trace cut to what the ports
-   * cover, an outcome trace whole, at `path`), each comparison printed as one line. A `drawn`
+   * cover, another trace whole, at `path`), each comparison printed as one line. A `drawn`
    * register trace is generated to be covered, so a sequence of it the ports do not cover is red;
    * a fixture's are only printed.
    */
@@ -251,18 +252,18 @@ export class Oracle {
   /** The op of the trace at `path` that produces line `index + 1`. */
   private op(path: string, index: number): unknown {
     const unit = this.units(JSON.parse(readFileSync(path, "utf8")))[index];
-    return this.domain === "register" && record(unit) ? unit.name : unit;
+    return this.domain !== "outcome" && record(unit) ? unit.name : unit;
   }
 
-  /** What a trace's lines are one each of: a register trace's sequences, an outcome trace's ops. */
+  /** What a trace's lines are one each of: an outcome trace's ops, another's sequences. */
   private units(trace: unknown): unknown[] {
-    const units: unknown = this.domain === "register" || !record(trace) ? trace : trace.ops;
+    const units: unknown = this.domain !== "outcome" || !record(trace) ? trace : trace.ops;
     return Array.isArray(units) ? units : [];
   }
 
   /** The trace of `units`. */
   private trace(units: unknown[]): unknown {
-    return this.domain === "register" ? units : { domain: this.domain, ops: units };
+    return this.domain !== "outcome" ? units : { domain: this.domain, ops: units };
   }
 
   /** A line as the ports print it. */
