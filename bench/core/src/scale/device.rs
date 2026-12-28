@@ -174,7 +174,7 @@ pub(super) struct Driven {
     /// gate that reads them (docs/spec/runtime/dispatch.yaml, Reach).
     pub(super) reaches: Option<Vec<bool>>,
     /// The store it opened, and the root its install placed, which [`Self::reopen`] opens again.
-    db: String,
+    pub(super) db: String,
     root: Option<String>,
     /// The host it runs on, which it answers slots from for a gate that does not collect
     /// `peered`.
@@ -444,11 +444,11 @@ impl Driven {
             Unread::Header { file, copy } => header(&before[file], 1 - copy).map(|held| {
                 let epoch = |header: &[u8]| header.get(12..20).map(<[u8]>::to_vec);
                 let other = header(&before[1 - file], 0).and_then(|header| epoch(&header));
-                (file, copy, held.clone(), epoch(&held) > other)
+                (file, copy, epoch(&held) > other)
             }),
             _ => None,
         };
-        if let Some((file, copy, _, true)) = twin {
+        if let Some((file, copy, true)) = twin {
             before[file][copy * COPY..][..FRAMES - COPY].fill(0xA5);
             std::fs::write(&names[file], &before[file]).map_err(|error| error.to_string())?;
         }
@@ -465,8 +465,8 @@ impl Driven {
             .map(|(file, _)| file)
             .collect();
         match (opened, twin) {
-            (Ok(()), Some((file, copy, held, current))) => {
-                if current && header(&after[file], copy) != Some(held) {
+            (Ok(()), Some((file, copy, current))) => {
+                if current && header(&after[file], copy) != header(&after[file], 1 - copy) {
                     return Err(format!(
                         "an open with {read:?} unread left the copy unwritten"
                     ));

@@ -93,6 +93,7 @@ use value::Value;
 
 use super::super::device::Publication;
 use super::{Driven, Keychain, Peer, Socket, World, object, request};
+use storage::outbox::{COPY, FRAMES};
 
 mod tape;
 
@@ -743,6 +744,13 @@ pub(super) enum Act {
         at: usize,
         read: Read,
     },
+    /// Device `at` closed, its current file of calls left as `left` says beside the header its
+    /// close shut, then launched: the open writes that file again (docs/spec/storage/outbox.md,
+    /// Rewritten). Offered to tapes alone.
+    Reshut {
+        at: usize,
+        left: Reshut,
+    },
 }
 
 impl Act {
@@ -840,6 +848,7 @@ impl Act {
             Self::Pry { .. } => 90,
             Self::Uncut { .. } => 82,
             Self::Unread { .. } => 92,
+            Self::Reshut { .. } => 93,
             Self::Resign { .. } => 83,
             Self::Reissue { .. } => 84,
             Self::Slow { .. } => 85,
@@ -1842,6 +1851,70 @@ impl Read {
             Self::Compaction => storage::outbox::Unread::Compaction,
         }
     }
+}
+
+/// What an [`Act::Reshut`] leaves of the file its close shut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Reshut {
+    /// The second header copy as before the close: a process killed between the two writes.
+    Half,
+    /// A nonzero byte past the frames, as rot at rest leaves one.
+    Stray,
+    /// Copy `copy` of its header unread by the launch.
+    Unread { copy: usize },
+}
+
+impl Reshut {
+    const ALL: [Self; 4] = [
+        Self::Half,
+        Self::Stray,
+        Self::Unread { copy: 0 },
+        Self::Unread { copy: 1 },
+    ];
+
+    /// Leaves the closed store at `path` so, `before` its current file as it lay before the close.
+    fn leave(self, path: &Path, before: &[u8]) -> Result<(), String> {
+        let (file, name, mut bytes) = current(path)?;
+        match self {
+            Self::Half => {
+                let open = (before.get(COPY..FRAMES))
+                    .filter(|header| header.get(10) == Some(&0))
+                    .ok_or("the second header copy was not open before the close")?;
+                bytes[COPY..FRAMES].copy_from_slice(open);
+            }
+            Self::Stray => *bytes.last_mut().ok_or("an empty file of calls")? = 1,
+            Self::Unread { copy } => {
+                drop(storage::outbox::unread_at_open(
+                    storage::outbox::Unread::Header { file, copy },
+                ));
+                return Ok(());
+            }
+        }
+        std::fs::write(name, bytes).map_err(|error| error.to_string())
+    }
+}
+
+/// The current file of calls of the store at `path`, of the higher epoch: its number, its name and
+/// its bytes.
+fn current(path: &Path) -> Result<(usize, String, Vec<u8>), String> {
+    let path = path.to_str().ok_or("a store path that is no text")?;
+    let mut files = Vec::new();
+    for (file, name) in storage::outbox::names(path).into_iter().take(2).enumerate() {
+        let bytes = std::fs::read(&name).map_err(|error| error.to_string())?;
+        if bytes.starts_with(b"CEOUTBOX") {
+            files.push((file, name, bytes));
+        }
+    }
+    files
+        .into_iter()
+        .max_by(|(_, _, one), (_, _, two)| one.get(12..20).cmp(&two.get(12..20)))
+        .ok_or_else(|| "no file of calls holds a header".to_owned())
+}
+
+/// How often any device synced a file of calls.
+fn syncs() -> u64 {
+    storage::FILES.read()[lsm::counted::Class::Outbox as usize].syncs
 }
 
 /// How an [`Act::Uncut`] fails its commit's outbox write.
@@ -6592,7 +6665,9 @@ impl Rooms {
             Act::Reconnect { at } => Some((at, "reconnect")),
             Act::Stall { at } => Some((at, "stall")),
             Act::Reauth { at, .. } => Some((at, "reauth")),
-            Act::Relaunch { at } | Act::Unread { at, .. } => Some((at, "relaunch")),
+            Act::Relaunch { at } | Act::Unread { at, .. } | Act::Reshut { at, .. } => {
+                Some((at, "relaunch"))
+            }
             Act::Unslot { at } => Some((at, "unslotted")),
             Act::Empty { at } => Some((at, "emptied")),
             Act::Corrupt { at } | Act::Rot { at, .. } => Some((at, "corrupt")),
@@ -8237,6 +8312,7 @@ impl Rooms {
                 for pending in self.pending.iter_mut().filter(|pending| pending.at == at) {
                     pending.unsynced = true;
                 }
+                let synced = syncs();
                 let (answer, met) = self.world.unflush(at, disk.fault())?;
                 let since = self.slowed[at].take().unwrap_or(self.pages.len());
                 if matches!(met, Some((_, true))) {
@@ -8257,6 +8333,14 @@ impl Rooms {
                     Some(_) => "another answer",
                     None => "nothing",
                 };
+                if answered == "done" && met.is_some() && syncs() == synced {
+                    self.failed.push((
+                        "unflushed",
+                        format!(
+                            "device {at}'s flush whose sync failed answered done with no sync of a file of calls after it (docs/spec/storage/outbox.md, Rewritten)"
+                        ),
+                    ));
+                }
                 if answered != expected {
                     self.failed.push((
                         "unflushed",
@@ -8433,7 +8517,8 @@ impl Rooms {
             | Act::Empty { at }
             | Act::Backup { at }
             | Act::Rewind { at, .. }
-            | Act::Unread { at, .. } => {
+            | Act::Unread { at, .. }
+            | Act::Reshut { at, .. } => {
                 // A rewind's quiet starts a stopped host first, so the writes it made land.
                 if let Act::Rewind { late, .. } = *act {
                     self.act(&Act::Quiet)?;
@@ -8538,6 +8623,13 @@ impl Rooms {
                     Some(_) => self.laid(at)?,
                     None => BTreeSet::new(),
                 };
+                let reshut = match *act {
+                    Act::Reshut { left, .. } => {
+                        let db = Path::new(&self.world.peer(at)?.driven.db);
+                        Some((left, current(db)?.2))
+                    }
+                    _ => None,
+                };
                 // The fresh core starts replicating as a host's open starts it, whatever the
                 // network; the network reaches it as its own input.
                 self.world.relaunched(at, online, &mut |mut driven| {
@@ -8553,6 +8645,9 @@ impl Rooms {
                             }
                             if let Some(read) = unread {
                                 Driven::unread(path, read.armed())?;
+                            }
+                            if let Some((left, before)) = &reshut {
+                                left.leave(path, before)?;
                             }
                             Ok(())
                         })?;
@@ -10533,6 +10628,7 @@ impl Rooms {
             ));
         }
         choices.extend(Read::ALL.map(|read| (Act::Unread { at, read }, 0)));
+        choices.extend(Reshut::ALL.map(|left| (Act::Reshut { at, left }, 0)));
         choices.push((Act::Expire { at }, 1));
         choices.push((
             Act::Signout {

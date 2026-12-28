@@ -209,18 +209,17 @@ impl Outbox {
         size: u64,
     ) -> Result<(), StorageError> {
         let file = Arc::clone(&self.files[self.current]);
-        if last.is_none()
-            && header.shut == (Shut::Closed { end: size })
-            && header.twin(file.as_ref())
+        if last.is_some()
+            || header.shut != (Shut::Closed { end: size })
+            || !header.twin(file.as_ref())
         {
-            self.shut = header.shut;
-        } else {
             if holding == Held::Second {
                 repaired(file.as_ref(), header)?;
             }
             self.cut(last)?;
             written_again(file.as_ref(), header, self.end, holding)?;
         }
+        self.shut = header.shut;
         self.durability = Durability::Synced;
         Ok(())
     }
