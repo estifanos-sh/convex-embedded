@@ -171,7 +171,9 @@ export const { replicated, revisions } = new Module<typeof schema>({
   "history": {
     "drop": "mutation",
     "get": "query",
+    "handed": "query",
     "list": "query",
+    "local": "mutation",
     "page": "query",
     "remove": "mutation",
     "restore": "mutation",

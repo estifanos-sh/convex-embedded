@@ -7,6 +7,7 @@ inductive State where
   | HeaderAhead
   | BodyAhead
   | Placed (settled : Nat)
+  | Shadowed
   | Cut
   | Kept
   deriving DecidableEq, Repr
@@ -17,6 +18,8 @@ inductive Input where
   | Landed
   | Settled
   | Released
+  | Outranked
+  | Stood
   | Cut
   | Decided
   deriving DecidableEq, Repr
@@ -50,12 +53,22 @@ inductive Step : State → Input → State → Prop where
       Step (.Placed s_settled) .Settled (.Placed t_settled)
   | Placed_Released_Placed {s_settled : Nat} {t_settled : Nat} :
       Step (.Placed s_settled) .Released (.Placed t_settled)
+  | Placed_Outranked_Shadowed {s_settled : Nat} :
+      Step (.Placed s_settled) .Outranked .Shadowed
   | Placed_Landed_Header {s_settled : Nat} :
       Step (.Placed s_settled) .Landed .Header
   | Placed_Cut_Cut {s_settled : Nat} :
       Step (.Placed s_settled) .Cut .Cut
   | Placed_Decided_Kept {s_settled : Nat} :
       Step (.Placed s_settled) .Decided .Kept
+  | Shadowed_Stood_Placed {t_settled : Nat} :
+      Step .Shadowed .Stood (.Placed t_settled)
+  | Shadowed_Landed_Header :
+      Step .Shadowed .Landed .Header
+  | Shadowed_Cut_Cut :
+      Step .Shadowed .Cut .Cut
+  | Shadowed_Decided_Kept :
+      Step .Shadowed .Decided .Kept
   | Cut_Landed_Header :
       Step .Cut .Landed .Header
   | Cut_Decided_Kept :

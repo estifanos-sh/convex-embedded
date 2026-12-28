@@ -10,10 +10,11 @@ export const experimental_reuseContext = true;
 // prettier-ignore
 const $writes = new Transports($app, "history").writes([
   "drop",
+  "local",
   "remove",
   "restore",
   "save"
 ]);
 
 // prettier-ignore
-export const { drop, remove, restore, save } = $writes;
+export const { drop, local, remove, restore, save } = $writes;

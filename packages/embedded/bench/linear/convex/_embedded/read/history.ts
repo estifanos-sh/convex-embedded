@@ -10,10 +10,11 @@ export const experimental_reuseContext = true;
 // prettier-ignore
 const $reads = new Transports($app, "history").reads([
   "get",
+  "handed",
   "list",
   "page",
   "whole"
 ]);
 
 // prettier-ignore
-export const { get, list, page, whole } = $reads;
+export const { get, handed, list, page, whole } = $reads;

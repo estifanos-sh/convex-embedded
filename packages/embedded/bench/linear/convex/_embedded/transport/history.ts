@@ -11,7 +11,9 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "history").register([
   "drop",
   "get",
+  "handed",
   "list",
+  "local",
   "page",
   "remove",
   "restore",
@@ -20,4 +22,4 @@ const $transports = new Transports($app, "history").register([
 ]);
 
 // prettier-ignore
-export const { drop, get, list, page, remove, restore, save, whole } = $transports;
+export const { drop, get, handed, list, local, page, remove, restore, save, whole } = $transports;
