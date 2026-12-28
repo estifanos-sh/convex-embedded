@@ -122,14 +122,18 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Appended
     pub(super) fn pin_held(&mut self) {
-        for vouched in [true, false] {
+        let own = self.account.as_ref().map(|account| account.root);
+        for added in [true, false] {
             let mut pinned = Vec::new();
             for (root, ring) in &*self.rings {
                 if let Some(Name::Account { user }) = ring.name()
                     && *user != self.user
                     && !self.pins.contains_key(user)
                     && self.holdings.accounts.contains_key(root)
-                    && (!vouched || self.vouched.contains(root))
+                    && (!added
+                        || own
+                            .and_then(|own| self.admissions.get(&own))
+                            .is_some_and(|added| added.contains(root)))
                 {
                     pinned.push((user.clone(), *root));
                 }
@@ -951,7 +955,10 @@ impl Keys {
                         self.admissions.entry(*by).or_default().insert(member);
                     }
                     // docs/spec/sync/keys.yaml, Trusted
-                    if Some(*by) == own && self.vouched.insert(member) {
+                    if let Op::Invited { invite, .. } = &entry.body.op
+                        && log.minted(invite).is_some_and(|by| Some(*by) == own)
+                        && self.vouched.insert(member)
+                    {
                         vouched.push(member);
                     }
                     // docs/spec/sync/keys.yaml, Trusted
