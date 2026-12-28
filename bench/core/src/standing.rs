@@ -1,7 +1,7 @@
 //! `bench-core standing oracle <trace.json> [plain]`: the audience fold of `crates/seal` as a port of
 //! `lake exe oracle standing` (`lean/Oracle/Standing.lean`, which names the trace's layout). Each
-//! abstract account log and audience log is signed for real, folded, and printed as the model
-//! prints it. `plain` is the control: it drops nobody, printing a dropped account as a member.
+//! abstract account log and candidate audience entry is signed for real, folded, and printed as the
+//! model prints it. `plain` is the control: it drops nobody, printing a dropped account as a member.
 
 #![expect(
     clippy::too_many_lines,
@@ -221,8 +221,14 @@ fn pair(value: &Value) -> Result<(usize, u64), Refused> {
     Ok((usize::try_from(account)?, length))
 }
 
-/// Folds one sequence, `states` gaining each account's standing after each entry.
-fn fold(sequence: &Value, plain: bool, states: &mut Vec<Value>) -> Result<(), Refused> {
+/// Folds one sequence, `verdicts` gaining each candidate's and `states` each account's standing
+/// after each admitted one.
+fn fold(
+    sequence: &Value,
+    plain: bool,
+    verdicts: &mut Vec<Value>,
+    states: &mut Vec<Value>,
+) -> Result<(), Refused> {
     let mut entropy = Entropy::new([3; 32]);
     let logs = sequence
         .get("accounts")
@@ -243,13 +249,12 @@ fn fold(sequence: &Value, plain: bool, states: &mut Vec<Value>) -> Result<(), Re
     let mut entries: Vec<Entry> = Vec::new();
     let mut audience: Option<Audience> = None;
     let mut older: Option<Key> = None;
-    for (at, entry) in sequence
+    for entry in sequence
         .get("entries")
         .and_then(Value::as_array)
         .ok_or("entries")?
-        .iter()
-        .enumerate()
     {
+        let at = entries.len();
         let field = |name: &str| entry.get(name).and_then(Value::as_u64).ok_or("an entry");
         let number = usize::try_from(field("account")?)?;
         let signer = device(number, field("device")?)?;
@@ -274,6 +279,7 @@ fn fold(sequence: &Value, plain: bool, states: &mut Vec<Value>) -> Result<(), Re
         };
         let invitation = |at: usize| Invitation::new([u8::try_from(at).unwrap_or(u8::MAX); 16]);
         let root = entries.first().map(Entry::digest).transpose()?;
+        let mut keyed = None;
         let op = match kind {
             "root" => Op::Root {
                 name: Name::Row {
@@ -335,7 +341,7 @@ fn fold(sequence: &Value, plain: bool, states: &mut Vec<Value>) -> Result<(), Re
                     prev: link,
                 };
                 held.rows.insert(*key.id(), rows);
-                older = Some(key);
+                keyed = Some(key);
                 op
             }
             "anchor" => Op::Anchor,
@@ -348,10 +354,21 @@ fn fold(sequence: &Value, plain: bool, states: &mut Vec<Value>) -> Result<(), Re
             Some(anchor),
             op,
         )?);
-        match &mut audience {
-            Some(audience) => audience.extend(&entries, &held)?,
-            None => audience = Some(Audience::verify(&entries, &held)?),
+        let taken = match &mut audience {
+            Some(audience) => audience.extend(&entries, &held),
+            None => Audience::verify(&entries, &held).map(|first| audience = Some(first)),
+        };
+        match taken {
+            Ok(()) => {}
+            Err(SealError::Unadmitted(_) | SealError::Forged(_)) => {
+                entries.pop();
+                verdicts.push(json!("refused"));
+                continue;
+            }
+            Err(error) => return Err(error.into()),
         }
+        verdicts.push(json!("admitted"));
+        older = keyed.or(older);
         let audience = audience.as_ref().ok_or("a fold")?;
         let state: Vec<Value> = roots
             .iter()
@@ -383,11 +400,11 @@ fn folded(path: &str, plain: bool) -> Result<(), Refused> {
     let trace: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     for sequence in trace.as_array().ok_or("a trace")? {
         let name = sequence.get("name").cloned().unwrap_or_default();
-        let mut states = Vec::new();
-        let line = match fold(sequence, plain, &mut states) {
-            Ok(()) => json!({ "name": name, "states": states }),
+        let (mut verdicts, mut states) = (Vec::new(), Vec::new());
+        let line = match fold(sequence, plain, &mut verdicts, &mut states) {
+            Ok(()) => json!({ "name": name, "states": states, "verdicts": verdicts }),
             Err(error) => {
-                json!({ "name": name, "error": error.to_string(), "states": states })
+                json!({ "name": name, "error": error.to_string(), "states": states, "verdicts": verdicts })
             }
         };
         println!("{line}");

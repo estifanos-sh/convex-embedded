@@ -60,43 +60,43 @@ pub enum Now {
 }
 
 /// docs/spec/sync/keys.yaml, Anchored
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Signer {
     account: Digest,
     device: [u8; 32],
 }
 
 /// docs/spec/sync/keys.yaml, Anchored
-#[derive(Clone, Copy)]
-enum Rests {
-    Root,
-    On(u32),
+const ROOT: u32 = 0;
+
+/// docs/spec/sync/keys.yaml, Anchored
+struct Node {
+    by: Signer,
+    rests: u32,
+    dead: bool,
+}
+
+/// docs/spec/sync/keys.yaml, Anchored, Invited
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Leaf {
+    Account(Digest),
+    Invite(u32),
 }
 
 /// docs/spec/sync/keys.yaml, Anchored, Invited
 #[derive(Clone, Copy)]
-enum Says {
-    Admits(Digest),
-    Joins(Digest),
-    Removes(Digest),
-    Mints,
+enum Stance {
+    Added { by: Digest },
+    Joined { invite: Digest },
+    Removed,
 }
 
-struct Node {
-    by: Signer,
-    rests: Rests,
-    says: Says,
-    dead: bool,
-}
-
-impl Node {
-    const fn subject(&self) -> Option<Digest> {
-        match self.says {
-            Says::Admits(account) | Says::Removes(account) => Some(account),
-            Says::Joins(_) => Some(self.by.account),
-            Says::Mints => None,
-        }
-    }
+/// docs/spec/sync/keys.yaml, Anchored
+#[derive(Clone, Copy)]
+struct Word {
+    stance: Stance,
+    at: u32,
+    rests: u32,
 }
 
 /// docs/spec/sync/keys.yaml, Anchored, Recipient
@@ -113,7 +113,7 @@ struct Span {
 struct Standing {
     kind: Kind,
     place: u32,
-    last: Option<u32>,
+    word: Option<Word>,
     seen: Option<Named>,
     /// docs/spec/sync/keys.yaml, Trusted
     basis: Option<Vec<Digest>>,
@@ -125,7 +125,7 @@ impl Standing {
         Self {
             kind: Kind::Account,
             place: 0,
-            last: None,
+            word: None,
             seen: None,
             basis: None,
             wraps: Vec::new(),
@@ -169,7 +169,8 @@ impl Standing {
 struct Invite {
     key: [u8; 32],
     recipient: [u8; 32],
-    node: u32,
+    at: u32,
+    rests: u32,
     by: Digest,
     signer: [u8; 32],
     /// docs/spec/sync/keys.yaml, Invited, Trusted
@@ -240,7 +241,8 @@ pub struct Audience {
     /// docs/spec/sync/keys.yaml, Anchored
     nodes: BTreeMap<u32, Node>,
     under: BTreeSet<(u32, u32)>,
-    signed: BTreeSet<(Digest, [u8; 32], u32)>,
+    signed: BTreeMap<(Digest, [u8; 32], u32), u32>,
+    leaves: BTreeSet<(u32, Leaf)>,
     invites: BTreeMap<Digest, Invite>,
     open: BTreeMap<u32, Digest>,
     dropped: BTreeSet<Digest>,
@@ -331,7 +333,8 @@ impl Audience {
             standings: BTreeMap::new(),
             nodes: BTreeMap::new(),
             under: BTreeSet::new(),
-            signed: BTreeSet::new(),
+            signed: BTreeMap::new(),
+            leaves: BTreeSet::new(),
             invites: BTreeMap::new(),
             open: BTreeMap::new(),
             dropped: BTreeSet::new(),
@@ -535,13 +538,10 @@ impl Audience {
                 // docs/spec/sync/keys.yaml, Anchored
                 if let Some((_, (seen, _))) =
                     rows.iter().find(|(account, _)| *account == anchor.account)
-                    && log
-                        .recipient_at(u64::from(seen.length))
-                        .and_then(|recipient| log.keyed(recipient))
-                        .is_some_and(|at| at > u64::from(anchor.length))
+                    && *seen != own
                 {
                     return Err(SealError::unadmitted(
-                        "a key wrapping its signer's account past its anchor",
+                        "an entry naming its signer's account past its anchor",
                     )
                     .into());
                 }
@@ -681,8 +681,8 @@ impl Audience {
                 log.dismissed(self.place(&account), to)
                     .flat_map(move |device| {
                         self.signed
-                            .range((account, *device, 0)..=(account, *device, u32::MAX))
-                            .map(|(_, _, node)| *node)
+                            .range((account, *device, ROOT)..=(account, *device, u32::MAX))
+                            .map(|(_, node)| *node)
                     })
             })
             .collect();
@@ -701,20 +701,54 @@ impl Audience {
             .map(|(_, child)| *child)
     }
 
+    /// docs/spec/sync/keys.yaml, Anchored
+    fn path(&self, from: u32) -> impl Iterator<Item = &Node> + '_ {
+        std::iter::successors(self.nodes.get(&from), |node| self.nodes.get(&node.rests))
+    }
+
+    fn leaves(&self, node: u32) -> impl Iterator<Item = Leaf> + '_ {
+        self.leaves
+            .range((node, Leaf::Account([0; 32]))..=(node, Leaf::Invite(u32::MAX)))
+            .map(|(_, leaf)| *leaf)
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    fn voided(&self, rests: u32, dead: &BTreeSet<u32>) -> bool {
+        dead.contains(&rests) || self.nodes.get(&rests).is_some_and(|node| node.dead)
+    }
+
+    fn word(&self, account: &Digest) -> Option<Word> {
+        self.standings.get(account)?.word
+    }
+
     fn after(&self, account: &Digest, dead: &BTreeSet<u32>) -> Option<Now> {
-        let at = self.standings.get(account)?.last?;
-        let node = self.nodes.get(&at)?;
-        Some(match node.says {
-            _ if node.dead || dead.contains(&at) => Now::Dropped,
-            Says::Removes(_) => Now::Gone,
-            Says::Admits(_) | Says::Joins(_) | Says::Mints => Now::Member,
+        let word = self.word(account)?;
+        Some(match word.stance {
+            _ if self.voided(word.rests, dead) => Now::Dropped,
+            Stance::Removed => Now::Gone,
+            Stance::Added { .. } | Stance::Joined { .. } => Now::Member,
         })
     }
 
     fn live(&self, invite: &Digest, dead: &BTreeSet<u32>) -> Option<&Invite> {
         self.invites
             .get(invite)
-            .filter(|held| held.ended.is_none() && !dead.contains(&held.node))
+            .filter(|held| held.ended.is_none() && !self.voided(held.rests, dead))
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    #[must_use]
+    pub fn dead_as_held(&self, held: &dyn Held, account: &Digest) -> bool {
+        self.word(account).is_some_and(|word| {
+            self.path(word.rests).any(|node| {
+                let by = node.by;
+                held.account(&by.account).is_some_and(|log| {
+                    let end = u32::try_from(log.length()).unwrap_or(u32::MAX);
+                    log.dismissed(self.place(&by.account), end)
+                        .any(|device| *device == by.device)
+                })
+            })
+        })
     }
 }
 
@@ -781,37 +815,60 @@ impl Audience {
                 via,
                 seen,
             } => {
-                let rests = self.stood(&by.account);
+                let rests = match via {
+                    Some(_) => self.enter(at, by),
+                    None => ROOT,
+                };
                 let standing = self.standing(member.key);
                 standing.kind = member.kind;
                 standing.basis = via;
                 self.seat(member.key, seen, newest);
-                self.enter(at, by, rests, Says::Admits(member.key));
-                self.speak(member.key, at);
+                self.speak(
+                    member.key,
+                    Word {
+                        stance: Stance::Added { by: by.account },
+                        at,
+                        rests,
+                    },
+                );
             }
             Said::Joins { by, invite, seen } => {
-                let node = self.invites.get(&invite).map(|held| held.node);
-                let minter = self.invites.get(&invite).map(|held| held.by);
+                let minted = self
+                    .invites
+                    .get(&invite)
+                    .map(|held| (held.at, held.rests, held.by));
                 let standing = self.standing(by.account);
                 standing.kind = Kind::Account;
-                standing.basis = minter.map(|minter| vec![minter]);
+                standing.basis = minted.map(|(_, _, minter)| vec![minter]);
                 self.seat(by.account, seen, newest);
-                let rests = node.map_or(Rests::Root, Rests::On);
-                self.enter(at, by, rests, Says::Joins(invite));
-                if let Some(node) = node {
-                    self.end(node, at);
+                let rests = minted.map_or(ROOT, |(_, rests, _)| rests);
+                self.speak(
+                    by.account,
+                    Word {
+                        stance: Stance::Joined { invite },
+                        at,
+                        rests,
+                    },
+                );
+                if let Some((mint, ..)) = minted {
+                    self.end(mint, at);
                 }
-                self.speak(by.account, at);
             }
             Said::Removes { by, member } => {
-                let rests = self.stood(&by.account);
-                self.enter(at, by, rests, Says::Removes(member.key));
+                let rests = self.enter(at, by);
                 self.leave(member.key, at);
                 self.dropped.remove(&member.key);
-                self.speak(member.key, at);
+                self.speak(
+                    member.key,
+                    Word {
+                        stance: Stance::Removed,
+                        at,
+                        rests,
+                    },
+                );
                 // docs/spec/sync/keys.yaml, Invited
-                while let Some((&node, _)) = self.open.first_key_value() {
-                    self.end(node, at);
+                while let Some((&mint, _)) = self.open.first_key_value() {
+                    self.end(mint, at);
                 }
             }
             Said::Mints {
@@ -821,16 +878,17 @@ impl Audience {
                 public,
                 digest,
             } => {
-                let rests = self.stood(&by.account);
+                let rests = self.enter(at, by);
                 self.chain.publish(name, &public);
-                self.enter(at, by, rests, Says::Mints);
+                self.leaves.insert((rests, Leaf::Invite(at)));
                 self.open.insert(at, digest);
                 self.invites.insert(
                     digest,
                     Invite {
                         key,
                         recipient: name,
-                        node: at,
+                        at,
+                        rests,
                         by: by.account,
                         signer: by.device,
                         ended: None,
@@ -874,13 +932,6 @@ impl Audience {
         self.standings.entry(account).or_insert_with(Standing::new)
     }
 
-    /// docs/spec/sync/keys.yaml, Anchored
-    fn stood(&self, account: &Digest) -> Rests {
-        (self.standings.get(account))
-            .and_then(|standing| standing.last)
-            .map_or(Rests::Root, Rests::On)
-    }
-
     /// docs/spec/sync/keys.yaml, Anchored, Recipient
     fn seat(&mut self, account: Digest, seen: Named, newest: Option<usize>) {
         self.removing.remove(&account);
@@ -892,40 +943,39 @@ impl Audience {
         standing.seen = Some(seen);
     }
 
-    fn enter(&mut self, at: u32, by: Signer, rests: Rests, says: Says) {
-        if let Rests::On(parent) = rests {
-            self.under.insert((parent, at));
-            // docs/spec/sync/keys.yaml, Anchored
-            if !matches!(says, Says::Joins(_)) {
-                self.signed.insert((by.account, by.device, at));
-            }
+    /// docs/spec/sync/keys.yaml, Anchored
+    fn enter(&mut self, at: u32, by: Signer) -> u32 {
+        let from = self.word(&by.account).map_or(ROOT, |word| word.rests);
+        if self.path(from).any(|node| node.by == by) {
+            return from;
         }
-        self.nodes.insert(
-            at,
-            Node {
-                by,
-                rests,
-                says,
-                dead: false,
-            },
-        );
+        let node = *self
+            .signed
+            .entry((by.account, by.device, from))
+            .or_insert(at);
+        self.nodes.entry(node).or_insert(Node {
+            by,
+            rests: from,
+            dead: false,
+        });
+        self.under.insert((from, node));
+        node
     }
 
-    fn speak(&mut self, account: Digest, at: u32) {
-        if let Some(before) = self.standing(account).last.replace(at) {
-            self.collect(before);
+    fn speak(&mut self, account: Digest, word: Word) {
+        let before = self.standing(account).word.replace(word);
+        if let Some(before) = before {
+            self.leaves.remove(&(before.rests, Leaf::Account(account)));
+        }
+        self.leaves.insert((word.rests, Leaf::Account(account)));
+        if let Some(before) = before {
+            self.collect(before.rests);
         }
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
     fn collect(&mut self, at: u32) {
-        let Some(node) = self.nodes.get(&at) else {
-            return;
-        };
-        let named = node.subject().is_some_and(|subject| {
-            (self.standings.get(&subject)).is_some_and(|standing| standing.last == Some(at))
-        });
-        if named || self.open.contains_key(&at) || self.under(at).next().is_some() {
+        if self.leaves(at).next().is_some() || self.under(at).next().is_some() {
             return;
         }
         let Some(node) = self.nodes.remove(&at) else {
@@ -934,15 +984,13 @@ impl Audience {
         self.release(at, node.by, node.rests);
     }
 
-    fn release(&mut self, at: u32, by: Signer, rests: Rests) {
-        self.signed.remove(&(by.account, by.device, at));
-        match rests {
-            Rests::On(parent) => {
-                self.under.remove(&(parent, at));
-                self.collect(parent);
-            }
-            Rests::Root => {}
+    fn release(&mut self, at: u32, by: Signer, rests: u32) {
+        let key = (by.account, by.device, rests);
+        if self.signed.get(&key) == Some(&at) {
+            self.signed.remove(&key);
         }
+        self.under.remove(&(rests, at));
+        self.collect(rests);
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
@@ -951,29 +999,41 @@ impl Audience {
             return;
         };
         node.dead = true;
-        let (by, rests, says, subject) = (node.by, node.rests, node.says, node.subject());
-        self.end(at, entry);
-        if let Some(subject) = subject
-            && (self.standings.get(&subject)).is_some_and(|standing| standing.last == Some(at))
-        {
-            if !matches!(says, Says::Removes(_)) {
-                self.leave(subject, entry);
+        let (by, rests) = (node.by, node.rests);
+        let leaves: Vec<Leaf> = self.leaves(at).collect();
+        for leaf in leaves {
+            match leaf {
+                Leaf::Account(account) => {
+                    if !matches!(
+                        self.word(&account),
+                        Some(Word {
+                            stance: Stance::Removed,
+                            ..
+                        })
+                    ) {
+                        self.leave(account, entry);
+                    }
+                    self.dropped.insert(account);
+                    self.dropped_at = Some(entry);
+                }
+                Leaf::Invite(mint) => self.end(mint, entry),
             }
-            self.dropped.insert(subject);
-            self.dropped_at = Some(entry);
         }
         self.release(at, by, rests);
     }
 
     /// docs/spec/sync/keys.yaml, Invited
-    fn end(&mut self, at: u32, entry: u32) {
-        let Some(invite) = self.open.remove(&at) else {
+    fn end(&mut self, mint: u32, entry: u32) {
+        let Some(invite) = self.open.remove(&mint) else {
             return;
         };
-        if let Some(invite) = self.invites.get_mut(&invite) {
-            invite.ended = Some(entry);
-        }
-        self.collect(at);
+        let Some(invite) = self.invites.get_mut(&invite) else {
+            return;
+        };
+        invite.ended = Some(entry);
+        let rests = invite.rests;
+        self.leaves.remove(&(rests, Leaf::Invite(mint)));
+        self.collect(rests);
     }
 
     /// docs/spec/sync/keys.yaml, Generation, Sealer
@@ -1025,7 +1085,7 @@ impl Audience {
     #[must_use]
     pub fn kind(&self, account: &Digest) -> Option<Kind> {
         let standing = self.standings.get(account)?;
-        standing.last.map(|_| standing.kind)
+        standing.word.map(|_| standing.kind)
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
@@ -1033,9 +1093,10 @@ impl Audience {
     pub fn drops(&self, held: &dyn Held, places: &[(Digest, u32)]) -> BTreeSet<Digest> {
         let dead = self.dies(held, places);
         dead.iter()
-            .filter_map(|at| {
-                let subject = self.nodes.get(at)?.subject()?;
-                (self.standings.get(&subject)?.last == Some(*at)).then_some(subject)
+            .flat_map(|node| self.leaves(*node))
+            .filter_map(|leaf| match leaf {
+                Leaf::Account(account) => Some(account),
+                Leaf::Invite(_) => None,
             })
             .collect()
     }
@@ -1100,22 +1161,22 @@ impl Audience {
         if !self.member(account) {
             return None;
         }
-        let at = self.standings.get(account)?.last?;
-        let node = self.nodes.get(&at)?;
-        let by = match node.says {
-            Says::Joins(invite) => &self.invites.get(&invite)?.by,
-            Says::Admits(_) | Says::Removes(_) | Says::Mints => &node.by.account,
+        let word = self.standings.get(account)?.word.as_ref()?;
+        let by = match &word.stance {
+            Stance::Added { by } => by,
+            Stance::Joined { invite } => &self.invites.get(invite)?.by,
+            Stance::Removed => return None,
         };
-        Some((by, u64::from(at)))
+        Some((by, u64::from(word.at)))
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
     #[must_use]
     pub fn admitted_invite(&self, account: &Digest) -> Option<&Digest> {
-        let (_, at) = self.admitted(account)?;
-        match &self.nodes.get(&u32::try_from(at).ok()?)?.says {
-            Says::Joins(invite) => Some(invite),
-            Says::Admits(_) | Says::Removes(_) | Says::Mints => None,
+        self.admitted(account)?;
+        match &self.standings.get(account)?.word.as_ref()?.stance {
+            Stance::Joined { invite } => Some(invite),
+            Stance::Added { .. } | Stance::Removed => None,
         }
     }
 
@@ -1140,7 +1201,7 @@ impl Audience {
         let (Some((_, at)), Some(held)) = (self.admitted(account), self.invites.get(invite)) else {
             return false;
         };
-        u64::from(held.node) < at && held.ended.is_none_or(|ended| at <= u64::from(ended))
+        u64::from(held.at) < at && held.ended.is_none_or(|ended| at <= u64::from(ended))
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Invited
@@ -1171,7 +1232,7 @@ impl Audience {
     pub fn invite_at(&self, invite: &Digest) -> Option<(u64, bool)> {
         self.invites
             .get(invite)
-            .map(|held| (u64::from(held.node), held.ended.is_none()))
+            .map(|held| (u64::from(held.at), held.ended.is_none()))
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
