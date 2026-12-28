@@ -3,13 +3,13 @@
 use std::collections::btree_map::Entry;
 
 use super::{
-    BTreeSet, Deleted, Digest, Found, HANDLE, KEY_ID, KeyringDeleted, KeyringSender, Keys, Log,
+    BTreeSet, Deleted, Digest, Fold, Found, HANDLE, KEY_ID, KeyringDeleted, KeyringSender, Keys,
     Name, Record, Resolve, Ring, Successor, Unopened, audience_name, fixed, sender_of, walk,
 };
 
 impl Keys {
     /// docs/spec/sync/keys.yaml, Trusted
-    pub(super) fn admitter_asked(&self, log: &Log, account: &Digest) -> bool {
+    pub(super) fn admitter_asked(&self, log: &Fold, account: &Digest) -> bool {
         log.admitted(account)
             .and_then(|(by, _)| self.rings.get(by))
             .and_then(Ring::name)
@@ -199,7 +199,7 @@ impl Keys {
             .holdings
             .accounts
             .get(&account)
-            .and_then(Log::key)
+            .and_then(|log| log.key())
             .zip(log.key())
             .is_some_and(|((_, public), (id, _))| log.recipient(id, &account) != Some(public));
         if rotated || own.is_some_and(Ring::rekeying) {
@@ -255,7 +255,7 @@ impl Keys {
                 self.audiences
                     .get(&(table.to_owned(), row.to_owned()))
                     .and_then(|held| held.ring.log.as_ref())
-                    .map(Log::length)
+                    .map(|log| log.length())
             });
         self.pend(
             (table.to_owned(), row.to_owned(), user.to_owned()),

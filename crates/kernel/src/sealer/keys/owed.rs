@@ -5,9 +5,11 @@ use crate::sealer::Seatings;
 
 use super::verify::awaited;
 
+use seal::Now;
+
 use super::{
-    BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Held, Hex, Holder, KEY_ID, Key,
-    KeyringOwed, KeyringProposed, KeyringRecipient, KeyringWrap, Keys, Log, Name, Object, Op, Owed,
+    BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Hex, Holder, KEY_ID, Key,
+    KeyringOwed, KeyringProposed, KeyringRecipient, KeyringWrap, Keys, Name, Object, Op, Owed,
     Proposed, Reheld, Resolve, Rooted, Rooter, Sent, Settled, Signed, Unopened, Value, Wraps,
     bytes_of, fixed, kind_byte, kind_named, owing, settled, staging, text, wrap_of,
 };
@@ -108,7 +110,8 @@ impl Keys {
         };
         let mut member = false;
         for root in &audience.ring.named {
-            if log.rooted(named, root).is_err() {
+            // docs/spec/sync/keys.yaml, Anchored
+            if log.rooted(named, root).is_err() && log.now(root) != Some(Now::Dropped) {
                 continue;
             }
             member |= self.holdings.accounts.get(root)?.names(&user);
@@ -142,7 +145,7 @@ impl Keys {
     pub(crate) fn length(&self, table: &str, row: Option<String>) -> u64 {
         row.and_then(|row| self.audiences.get(&(table.to_owned(), row)))
             .and_then(|audience| audience.ring.log.as_ref())
-            .map_or_default(Log::length)
+            .map_or_default(|log| log.length())
     }
 
     /// docs/spec/sync/sealer.yaml, Owes
@@ -737,7 +740,11 @@ impl Keys {
         let Some(audience) = self.audience(&root) else {
             return self.answered_proposal(root);
         };
-        let verified = audience.ring.log.as_ref().map_or_default(Log::length);
+        let verified = audience
+            .ring
+            .log
+            .as_ref()
+            .map_or_default(|log| log.length());
         let (Ok(tip), true) = (
             tip,
             audience.ring.settled(verified) && audience.ring.tip() == Some(prev),
@@ -1042,7 +1049,8 @@ fn recipients_in(calls: &[Object]) -> Vec<KeyringRecipient> {
             Some(KeyringRecipient {
                 kind: kind_byte(kind),
                 member: row.get("member").and_then(Value::as_str).and_then(fixed)?,
-                recipient: row.get("recipient").and_then(bytes_of)?.try_into().ok()?,
+                length: u32::try_from(super::number(row.get("length"))?).ok()?,
+                tip: row.get("tip").and_then(bytes_of)?.try_into().ok()?,
             })
         })
         .collect();

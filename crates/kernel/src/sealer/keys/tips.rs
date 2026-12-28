@@ -138,7 +138,7 @@ impl Keys {
             .account
             .as_ref()
             .and_then(|account| self.holdings.accounts.get(&account.root))
-            .and_then(seal::Log::key)
+            .and_then(|log| log.key())
             .map(|(_, recipient)| *recipient);
         let mut records = Vec::new();
         let mut more = false;
@@ -250,7 +250,8 @@ impl Keys {
                                     Value::String(kind_name(kind_of(each.kind)?).to_owned()),
                                 ),
                                 ("member", Value::String(Hex::encode(&each.member))),
-                                ("recipient", Value::Bytes(each.recipient.to_vec())),
+                                ("length", Value::Float64(f64::from(each.length))),
+                                ("tip", Value::Bytes(each.tip.to_vec())),
                             ]))
                         })
                         .collect();

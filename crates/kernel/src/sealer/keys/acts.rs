@@ -5,16 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use binding::Failure;
 use remote::KeyringRead;
 use seal::layout::{Entry, Kind, Member, Op, Public, Wrap};
-use seal::{Code, Device, Entropy, Fingerprint, Invitation, Key, Log, Recipient, Request};
+use seal::{Code, Device, Entropy, Fingerprint, Invitation, Key, Log, Request};
 use storage::KeyringRecipient;
 use value::{Digest, Hex, RingId};
 
 use super::invites::{Join, Joins, Minted, Owe, answered};
 use super::{
-    Generation, Keys, Owed, Proposed, Ring, Ringed, Wraps, encoded, fixed, keyed, kind_byte, owing,
-    wrap_of,
+    Generation, Keys, Owed, Proposed, Ring, Ringed, Wraps, encoded, fixed, keyed, owing, wrap_of,
 };
-use crate::handlers::Appended;
 
 /// docs/spec/sync/keys.yaml, Unlocked
 pub(crate) struct Status {
@@ -837,7 +835,11 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Ordered
     fn settled(&self, root: &Digest) -> bool {
-        let verified = self.holdings.accounts.get(root).map_or_default(Log::length);
+        let verified = self
+            .holdings
+            .accounts
+            .get(root)
+            .map_or_default(|log| log.length());
         self.rings
             .get(root)
             .is_some_and(|ring| ring.settled(verified))
@@ -1069,14 +1071,7 @@ impl Keys {
                 .as_ref()
                 .map(|(at, recipients)| (*at, recipients.as_slice())),
         );
-        // docs/spec/sync/keys.yaml, Paged
-        let (mut bytes, per) = (bytes, Appended::Page.rows());
-        let last = bytes.split_off(bytes.len().saturating_sub(1) / per * per);
-        let first = self.appended + 1;
-        for page in bytes.chunks(per) {
-            let _: u64 = self.append(Some(&root), None, page.to_vec(), Vec::new(), Vec::new());
-        }
-        let appended = self.append(Some(&root), None, last, wraps, Vec::new());
+        let appended = self.append(Some(&root), None, bytes, wraps, Vec::new());
         if let Some(invite) = invite {
             let at = self.appends.partition_point(|each| each.id < appended);
             if let Some(append) = self.appends.get_mut(at).filter(|each| each.id == appended) {
@@ -1088,7 +1083,7 @@ impl Keys {
             generation,
             ..Proposed::out(appended, Vec::new(), (prev, tip), length, stored)
         };
-        self.ordering(at, root, (appended, first), proposed);
+        self.ordering(at, root, (appended, appended), proposed);
         Ok(appended)
     }
 
@@ -1181,7 +1176,7 @@ impl Keys {
                     kind: Kind::Device,
                     key: device,
                 },
-                recipient: None,
+                seen: None,
                 via: Vec::new(),
                 public: Some(self.device.holder().published().clone()),
             },
@@ -1306,22 +1301,22 @@ impl Keys {
         let next = code.member(root, Kind::Recovery)?;
         let recipient = *self.device.holder().public();
         let mut committed = vec![
-            Recipient {
-                member: Member {
+            (
+                Member {
                     kind: Kind::Device,
                     key: device,
                 },
                 recipient,
-            },
-            Recipient {
-                member: Member {
+            ),
+            (
+                Member {
                     kind: Kind::Recovery,
                     key: next.key(),
                 },
-                recipient: *next.holder().public(),
-            },
+                *next.holder().public(),
+            ),
         ];
-        committed.sort_by_key(|each| each.member.key);
+        committed.sort_by_key(|(member, _)| member.key);
         let key = Key::fresh(entropy)?;
         let holder = key.holder()?;
         let ops = vec![
@@ -1330,14 +1325,14 @@ impl Keys {
                     kind: Kind::Recovery,
                     key: next.key(),
                 },
-                recipient: None,
+                seen: None,
                 via: Vec::new(),
                 public: Some(next.holder().published().clone()),
             },
             Op::Key {
                 id: *key.id(),
                 recipient: holder.published().clone(),
-                members: seal::committed(&committed)?,
+                members: seal::enrolled(&committed)?,
                 prev: Some(seal::link(entropy, root, &key, &older)?),
             },
         ];
@@ -1357,23 +1352,12 @@ impl Keys {
             ),
             link_wrap,
         ];
-        let filed = committed
-            .iter()
-            .map(|each| KeyringRecipient {
-                kind: kind_byte(each.member.kind),
-                member: each.member.key,
-                recipient: each.recipient,
-            })
-            .collect();
         let wrap = Self::keyring_wrap(*root, *key.id(), device, recipient, &own);
         self.proposed(
             Ringed::Account(*root),
             (&entries, bytes),
             wraps,
-            (
-                Generation::Fresh(Some((key, holder, wrap))),
-                Some((3, filed)),
-            ),
+            (Generation::Fresh(Some((key, holder, wrap))), None),
             Vec::new(),
             None,
         )

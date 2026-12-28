@@ -364,7 +364,10 @@ impl Keys {
             }
             let (Some((id, _)), Some((_, public))) = (
                 log.key(),
-                self.holdings.accounts.get(&pinned).and_then(seal::Log::key),
+                self.holdings
+                    .accounts
+                    .get(&pinned)
+                    .and_then(|log| log.key()),
             ) else {
                 continue;
             };

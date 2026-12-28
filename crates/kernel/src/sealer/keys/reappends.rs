@@ -1,8 +1,8 @@
 //! docs/spec/sync/keys.yaml, Reappended
 
 use super::{
-    Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Entry, Generation, Keys, Kind, Log,
-    Member, Op, Ringed,
+    Audience, BTreeMap, BTreeSet, Digest, Entropy, Entry, Fold, Generation, Keys, Kind, Member, Op,
+    Ringed, Seen,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -38,11 +38,11 @@ impl Dropped {
 }
 
 /// docs/spec/sync/keys.yaml, Reappended
-type Step = Result<(Op, Option<(Digest, [u8; 32])>), Option<Dropped>>;
+type Step = Result<(Op, Option<Digest>), Option<Dropped>>;
 
 impl Audience {
     /// docs/spec/sync/keys.yaml, Reappended
-    fn walked(&self, log: &Log) -> u64 {
+    fn walked(&self, log: &Fold) -> u64 {
         let (through, at) = self.reappending;
         if at == log.length() { through } else { 0 }
     }
@@ -119,7 +119,7 @@ impl Keys {
             return Ok(false);
         };
         let anchor = self.position(&own)?;
-        if !self.admits(log, &own, &anchor) {
+        if !self.admits(log, &anchor) {
             return Ok(false);
         }
         let root = audience
@@ -141,8 +141,8 @@ impl Keys {
             })
             .collect();
         let mut moved: BTreeMap<Digest, bool> = BTreeMap::new();
-        let mut run: Vec<(Op, Anchor)> = Vec::new();
-        let mut wrapped: Vec<(Digest, [u8; 32])> = Vec::new();
+        let mut run: Vec<(Op, Seen)> = Vec::new();
+        let mut wrapped: Vec<Digest> = Vec::new();
         let mut dropped = [0_u64; Dropped::COUNT];
         let mut keyed = None;
         let mut through = old.length();
@@ -161,13 +161,14 @@ impl Keys {
                 through = at;
                 break;
             };
-            let from = Anchor { length, tip: *tip };
+            let from = Seen { length, tip: *tip };
+            let joiner = entry.body.anchor.as_ref().map(|anchor| anchor.account);
             let signer = old.signs_for(&*self.holdings, &entry.body.signer);
             let signs = signer.is_some_and(|account| held(&moved, &account));
             let step: Step = match &entry.body.op {
                 Op::Add {
                     member,
-                    recipient: Some(recipient),
+                    seen: Some(_),
                     via,
                     public: None,
                 } if matches!(member.kind, Kind::Account | Kind::Sealer) => {
@@ -181,25 +182,21 @@ impl Keys {
                         Ok((
                             Op::Add {
                                 member: member.clone(),
-                                recipient: Some(*recipient),
+                                seen: Some(self.seen_of(&member.key)?),
                                 via: via.clone(),
                                 public: None,
                             },
-                            (member.kind == Kind::Account).then_some((member.key, *recipient)),
+                            (member.kind == Kind::Account).then_some(member.key),
                         ))
                     }
                 }
                 // docs/spec/sync/keys.yaml, Reappended
-                Op::Invited {
-                    member,
-                    recipient,
-                    invite,
-                    ..
-                } => {
+                Op::Invited { invite, .. } => {
                     let inviter = old.inviter(invite).copied();
-                    if held(&moved, member) {
+                    let member = joiner.ok_or(seal::SealError::Malformed("a join's account"))?;
+                    if held(&moved, &member) {
                         Err(Some(Dropped::Applied))
-                    } else if removed.contains(member) {
+                    } else if removed.contains(&member) {
                         Err(Some(Dropped::Removed))
                     } else if !inviter.is_some_and(|inviter| held(&moved, &inviter)) {
                         Err(Some(Dropped::Signer))
@@ -208,13 +205,13 @@ impl Keys {
                             Op::Add {
                                 member: Member {
                                     kind: Kind::Account,
-                                    key: *member,
+                                    key: member,
                                 },
-                                recipient: Some(*recipient),
+                                seen: Some(self.seen_of(&member)?),
                                 via: inviter.into_iter().collect(),
                                 public: None,
                             },
-                            Some((*member, *recipient)),
+                            Some(member),
                         ))
                     }
                 }
@@ -290,7 +287,10 @@ impl Keys {
         }
         let id = *key.id();
         let mut wraps = Vec::with_capacity(wrapped.len());
-        for (member, recipient) in &wrapped {
+        for member in &wrapped {
+            let (_, recipient) = (self.holdings.accounts.get(member))
+                .and_then(|account| account.key())
+                .ok_or(seal::SealError::Malformed("a member account's key"))?;
             let public = self.holdings.public(member, recipient)?;
             let wrap = seal::wrap(entropy, &root, &public, key)?;
             self.counted.wrapped += 1;

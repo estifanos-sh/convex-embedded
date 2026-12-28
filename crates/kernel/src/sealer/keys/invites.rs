@@ -2,16 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Public, Wrap};
+use seal::layout::{Entry, Kind, Name, Op, Public, Wrap};
 use seal::{Entropy, Fingerprint, Invitation, Log};
 use storage::{KeyringAttempt, KeyringJoin, KeyringLink, KeyringMint};
 use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Entered, Linked, Moved};
 use super::{
-    Found, Generation, Keys, Ringed, Tended, args, bytes_of, encoded, fixed, text, wrap_of,
+    Fold, Found, Generation, Keys, Ringed, Tended, args, bytes_of, encoded, fixed, text, wrap_of,
 };
-use crate::handlers::Appended;
 
 /// docs/spec/sync/keys.yaml, Invited
 pub trait Share {
@@ -564,7 +563,7 @@ impl Keys {
         let Some(log) = audience.ring.log.as_ref() else {
             return Ok(None);
         };
-        if !self.admits(log, &own, &anchor) {
+        if !self.admits(log, &anchor) {
             return Ok(None);
         }
         let root = audience
@@ -1194,11 +1193,6 @@ impl Keys {
             .cloned()
             .ok_or(seal::SealError::Malformed("an account key"))?;
         let anchor = self.position(own)?;
-        // docs/spec/sync/keys.yaml, Invited
-        let inviter = log
-            .inviter(&invite)
-            .ok_or(seal::SealError::Malformed("an invite's signer"))?;
-        let inviter = self.position(inviter)?;
         let wraps = match (
             log.key(),
             entering
@@ -1222,13 +1216,7 @@ impl Keys {
         let bytes = self.signed(
             &mut entries,
             Some(&anchor),
-            vec![Op::Invited {
-                member: *own,
-                recipient: public,
-                invite,
-                proof,
-                inviter,
-            }],
+            vec![Op::Invited { invite, proof }],
         )?;
         let id = self.proposed(
             Ringed::Audience(&name),
@@ -1250,7 +1238,7 @@ impl Keys {
     pub(super) fn link_pins(
         &self,
         name: &(String, String),
-        log: &Log,
+        log: &Fold,
         (account, by): (&Digest, &Digest),
     ) -> bool {
         if self.superseded(by) {
@@ -1262,7 +1250,7 @@ impl Keys {
                 .get(&(name.clone(), *invite))
                 .is_some_and(|link| link.root == *by)
         };
-        let fits = |log: &Log, ring: &super::Ring| {
+        let fits = |log: &Fold, ring: &super::Ring| {
             let Some(room) = ring.root() else {
                 return false;
             };
@@ -1367,83 +1355,5 @@ impl Keys {
             escrows.push(Value::Object(row));
         }
         Ok(escrows)
-    }
-
-    /// docs/spec/sync/keys.yaml, Anchored
-    pub(super) fn reanchor(&mut self) -> bool {
-        let Some(own) = self.account.as_ref().map(|account| account.root) else {
-            return false;
-        };
-        if self.stale() {
-            return false;
-        }
-        let Some((past, anchor)) = (self.holdings.accounts.get(&own))
-            .and_then(|log| log.expelled(&self.device.key()).zip(log.anchor()))
-        else {
-            self.anchors.clear();
-            return false;
-        };
-        let mut moved = false;
-        for name in std::mem::take(&mut self.anchors) {
-            let owes = (self.audiences.get(&name))
-                .and_then(|held| held.ring.log.as_ref())
-                .is_some_and(|log| log.owes(&*self.holdings, &own, past));
-            if owes {
-                // docs/spec/sync/sealer.yaml, Needed
-                self.need(&name);
-                moved |= self.anchoring(&name, &own, &anchor);
-                self.anchors.insert(name);
-            }
-        }
-        moved
-    }
-
-    /// docs/spec/sync/keys.yaml, Anchored
-    fn anchoring(&mut self, name: &(String, String), own: &Digest, anchor: &Anchor) -> bool {
-        let Some(audience) = self.audiences.get(name) else {
-            return false;
-        };
-        let (Some(log), Some(rooted)) = (&audience.ring.log, audience.ring.name()) else {
-            return false;
-        };
-        if !audience.ring.settled(log.length()) {
-            return false;
-        }
-        // docs/spec/sync/keys.yaml, Anchored
-        let voided = log.voided(&*self.holdings, own, anchor);
-        let mut seated = self.seated_users(log, &|member| voided.contains(member));
-        let gone = voided
-            .iter()
-            .filter(|_| !voided.contains(own))
-            .map(|key| Member {
-                kind: Kind::Account,
-                key: *key,
-            });
-        let (readd, _) = self.rejoining(name, gone.collect(), &mut seated);
-        // docs/spec/sync/keys.yaml, Anchored, Trusted
-        let may_add =
-            !readd.is_empty() && self.vouched(name, log, own, &|_, row| Some(row.to_owned()));
-        let adds: Vec<Op> = (readd.iter().filter(|_| may_add))
-            .filter_map(|member| self.added_again(log, rooted, own, member).ok())
-            .collect();
-        // docs/spec/sync/keys.yaml, Paged
-        let mut pages = adds.chunks(Appended::Page.rows() - 1);
-        let ops: Vec<Op> =
-            std::iter::successors(Some(pages.next().unwrap_or_default()), |_| pages.next())
-                .flat_map(|page| std::iter::once(Op::Anchor).chain(page.iter().cloned()))
-                .collect();
-        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let Ok(bytes) = self.signed(&mut entries, Some(anchor), ops) else {
-            return false;
-        };
-        self.proposed(
-            Ringed::Audience(name),
-            (&entries, bytes),
-            Vec::new(),
-            (Generation::Kept, None),
-            Vec::new(),
-            None,
-        )
-        .is_ok()
     }
 }

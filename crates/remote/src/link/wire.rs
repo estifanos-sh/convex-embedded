@@ -78,7 +78,8 @@ pub(super) fn keys(out: &mut Writer, records: &Records) {
         out.list(&entry.recipients, &mut |out, recipient| {
             out.byte(recipient.kind);
             out.raw(&recipient.member);
-            out.raw(&recipient.recipient);
+            out.u32(recipient.length);
+            out.raw(&recipient.tip);
         });
     });
     out.option(records.wrap.as_ref(), &mut |out, wrap| {
@@ -105,7 +106,8 @@ pub fn decode_keys(input: &mut Reader<'_>) -> Result<Records, Refusal> {
                 Ok(KeyringRecipient {
                     kind: input.byte()?,
                     member: input.array::<32>()?,
-                    recipient: input.array::<32>()?,
+                    length: input.u32()?,
+                    tip: input.array::<32>()?,
                 })
             })?,
         })

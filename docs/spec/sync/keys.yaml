@@ -994,8 +994,7 @@ Unlock:
 Leave:
   rule: >-
     `keys.remove({ device })` on another device of the account appends its `Remove`, the link's, a
-    fresh generation and the next link (Linked), with the keyless audiences' anchors that removal
-    owes (Anchored), and waits until the log no longer names it. A device a proof on a scope's
+    fresh generation and the next link (Linked), and waits until the log no longer names it. A device a proof on a scope's
     stream, a room's or its account scope's, convicts (sync/peers.yaml, Checked, Forked, Scope)
     is removed so by a device of its own account that
     holds the proof, through its account's own session, with no call, its `Remove` appended before
@@ -1123,9 +1122,7 @@ Paged:
     wraps past its `Key`'s call are staged ahead of it in pages of their own, and a re-key's
     `Remove`s, when they and the wraps its call carries are more than it holds, as a run ahead of
     them (Staged), and an audience's root files its root alone, then its `Add`s in pages, and
-    stages its first generation on the keyring they make, its `Key` last (Succeeded). A re-anchor's
-    `Add`s past a call (Anchored) follow in further calls, each headed by an `Anchor{}`, since the
-    component answers a call headed by an `Add` of a member it still seats as already added. A
+    stages its first generation on the keyring they make, its `Key` last (Succeeded). A
     device sends a proposal's calls at once, those a push's root bears once the root lands (Borne),
     and the deployment runs one client's calls in order, so a page lands before the call
     it stages; a page refused leaves its

@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 use storage::StorageError;
 
 use super::{
-    Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
-    Generation, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap,
-    Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Resolve, Ring, Rooted,
-    Rooter, Signed, Successor, Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone,
-    keyed, kind_byte, kind_name, owing, rescuer, text,
+    Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Fold, Found,
+    Generation, Grantee, Hex, KEY_ID, Key, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member,
+    Name, Object, Op, Ordered, Owed, Resolve, Ring, Rooted, Rooter, Seen, Signed, Successor,
+    Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed, kind_name, owing,
+    rescuer, text,
 };
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
@@ -112,7 +112,7 @@ impl Keys {
         &self,
         entries: &mut Vec<Entry>,
         anchor: Option<&Anchor>,
-        ops: Vec<(Op, Option<Anchor>)>,
+        ops: Vec<(Op, Option<Seen>)>,
     ) -> Result<Vec<Vec<u8>>, seal::SealError> {
         let mut out = Vec::with_capacity(ops.len());
         for (op, from) in ops {
@@ -128,22 +128,9 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
-    pub(super) fn admits(&self, log: &Log, own: &Digest, anchor: &Anchor) -> bool {
-        let length = u64::from(anchor.length);
-        if log.reached(own).is_some_and(|reached| reached > length) {
-            return false;
-        }
-        let Some((id, _)) = log.key() else {
-            return true;
-        };
-        let keyed = self
-            .holdings
-            .accounts
-            .get(own)
-            .zip(log.recipient(id, own))
-            .and_then(|(account, public)| account.keyed(public));
-        keyed.is_some_and(|at| at <= length)
-            && log.signs_as(&*self.holdings, own, &self.device.key())
+    pub(super) fn admits(&self, log: &Fold, anchor: &Anchor) -> bool {
+        Entry::signed(&self.device, *log.tip(), Some(anchor.clone()), Op::Anchor)
+            .is_ok_and(|probe| log.judge(&probe, &*self.holdings).is_ok())
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
@@ -152,6 +139,15 @@ impl Keys {
             .accounts
             .get(root)
             .and_then(Log::anchor)
+            .ok_or(seal::SealError::Malformed("an account log"))
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    pub(super) fn seen_of(&self, root: &Digest) -> Result<Seen, seal::SealError> {
+        self.holdings
+            .accounts
+            .get(root)
+            .and_then(Log::seen)
             .ok_or(seal::SealError::Malformed("an account log"))
     }
 
@@ -217,17 +213,17 @@ impl Keys {
         let holder = key.holder()?;
         let recipient = *self.device.holder().public();
         let mut committed = vec![
-            Recipient {
-                member: Member {
+            (
+                Member {
                     kind: Kind::Device,
                     key: device,
                 },
                 recipient,
-            },
+            ),
             rescue.clone(),
         ];
-        committed.sort_by_key(|each| each.member.key);
-        let members = seal::committed(&committed)?;
+        committed.sort_by_key(|(member, _)| member.key);
+        let members = seal::enrolled(&committed)?;
         let (linked, link_wrap) = self.linking(entropy, &root, &key)?;
         let (label_nonce, label) = seal::label(entropy, &root, &key, &device, &self.label)?;
         bytes.extend(self.signed(
@@ -235,8 +231,8 @@ impl Keys {
             None,
             vec![
                 Op::Add {
-                    member: rescue.member.clone(),
-                    recipient: None,
+                    member: rescue.0.clone(),
+                    seen: None,
                     via: Vec::new(),
                     public: Some(rescue_public.clone()),
                 },
@@ -256,23 +252,15 @@ impl Keys {
         let wrap = seal::wrap(entropy, &root, self.device.holder().published(), &key)?;
         let rescue_wrap = seal::wrap(entropy, &root, &rescue_public, &key)?;
         self.counted.wrapped += 2;
-        let recipients: Vec<KeyringRecipient> = committed
-            .iter()
-            .map(|each| KeyringRecipient {
-                kind: kind_byte(each.member.kind),
-                member: each.member.key,
-                recipient: each.recipient,
-            })
-            .collect();
-        let stored = keyed(&bytes, Some((2, &recipients)));
+        let stored = keyed(&bytes, None);
         let own = Self::keyring_wrap(root, *key.id(), device, recipient, &wrap);
         let wraps = vec![
             Self::wrap_row(key.id(), Kind::Device, &device, &recipient, &wrap),
             Self::wrap_row(
                 key.id(),
                 Kind::Recovery,
-                &rescue.member.key,
-                &rescue.recipient,
+                &rescue.0.key,
+                &rescue.1,
                 &rescue_wrap,
             ),
             link_wrap,
@@ -322,8 +310,8 @@ impl Keys {
                 }
                 self.holdings
                     .accounts
-                    .insert(root, Log::verify(&ring.entries, &Holdings::default())?);
-                self.holdings.index(&root, 0);
+                    .insert(root, Log::verify(&ring.entries)?);
+                self.holdings.index(&root);
                 ring.kept = ring.stored.len();
                 self.logs.entry(self.user.clone()).or_default().insert(root);
                 self.unkept.logs.push((root, entries));

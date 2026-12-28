@@ -1,7 +1,7 @@
 //! docs/spec/sync/sealer.yaml, Asked
 
 use super::{
-    Asker, Audience, BTreeMap, BTreeSet, Digest, Found, Hex, KEY_ID, Keys, Log, Need, Object, PAGE,
+    Asker, Audience, BTreeMap, BTreeSet, Digest, Found, Hex, KEY_ID, Keys, Need, Object, PAGE,
     Ring, Signed, StorageError, Tended, Value, Wrapped, Wraps, args, fixed, float, number, ordinal,
     refused, roots_of, text,
 };
@@ -918,7 +918,7 @@ impl Keys {
             let keyed: Vec<(Digest, Option<[u8; KEY_ID]>)> = touched
                 .iter()
                 .map(|root| {
-                    let key = self.holdings.accounts.get(root).and_then(Log::key);
+                    let key = self.holdings.accounts.get(root).and_then(|log| log.key());
                     (*root, key.map(|(id, _)| *id))
                 })
                 .collect();
@@ -928,7 +928,7 @@ impl Keys {
                     .holdings
                     .accounts
                     .get(&root)
-                    .and_then(Log::key)
+                    .and_then(|log| log.key())
                     .map(|(id, _)| *id);
                 if after == before {
                     continue;
@@ -982,7 +982,11 @@ impl Keys {
             let Some(audience) = self.audiences.get(name) else {
                 continue;
             };
-            let verified = audience.ring.log.as_ref().map_or_default(Log::length);
+            let verified = audience
+                .ring
+                .log
+                .as_ref()
+                .map_or_default(|log| log.length());
             // docs/spec/sync/keys.yaml, Ordered, Hosted
             if audience.ring.settles(verified, audience.ring.split())
                 && audience
@@ -1002,7 +1006,11 @@ impl Keys {
         }
         let mut taken = Vec::new();
         for root in self.rings.since(roots) {
-            let verified = self.holdings.accounts.get(root).map_or_default(Log::length);
+            let verified = self
+                .holdings
+                .accounts
+                .get(root)
+                .map_or_default(|log| log.length());
             if self
                 .rings
                 .get(root)

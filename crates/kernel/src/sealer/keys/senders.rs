@@ -1,8 +1,8 @@
 //! docs/spec/sync/keys.yaml, Sender, Trusted
 
 use super::{
-    Audience, BTreeSet, Bound, Condition, Digest, Entropy, Found, HANDLE, Hex, Hunt, KEY_ID, Key,
-    KeyringDeleted, KeyringSender, Keys, Kind, Log, Name, Owed, Record, Recorded, Resolve, Sender,
+    Audience, BTreeSet, Bound, Condition, Digest, Entropy, Fold, Found, HANDLE, Hex, Hunt, KEY_ID,
+    Key, KeyringDeleted, KeyringSender, Keys, Name, Owed, Record, Recorded, Resolve, Sender,
     Tended, Under, Unopened, Wrapped, audience_name, pending, removed_since, sender_of,
 };
 
@@ -106,7 +106,7 @@ impl Keys {
     pub(super) fn trusted(
         &self,
         name: &(String, String),
-        log: &Log,
+        log: &Fold,
         account: &Digest,
         resolve: Resolve<'_>,
     ) -> bool {
@@ -128,7 +128,7 @@ impl Keys {
     pub(super) fn vouched(
         &self,
         name: &(String, String),
-        log: &Log,
+        log: &Fold,
         account: &Digest,
         resolve: Resolve<'_>,
     ) -> bool {
@@ -168,14 +168,15 @@ impl Keys {
             return false;
         };
         *root == own
-            || self.holdings.accounts.get(&own).is_some_and(|log| {
-                log.pinned(root)
-                    || log
-                        .members()
-                        .filter(|member| member.kind == Kind::Device)
-                        .filter_map(|member| self.vouched.get(&(own, member.key)))
-                        .any(|invited| invited.contains(root))
-            })
+            || (self.holdings.accounts.get(&own)).is_some_and(|log| log.pinned(root))
+            || (self.added_in.get(root).into_iter().flatten())
+                .filter_map(|name| self.audiences.get(name))
+                .flat_map(|held| held.heard(root))
+                .filter_map(|held| held.ring.log.as_ref())
+                .any(|log| {
+                    log.admitted_invite(root).is_some()
+                        && log.admitted(root).is_some_and(|(by, _)| *by == own)
+                })
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
@@ -206,7 +207,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Unverified
-    pub(super) fn fitting(&self, log: &Log, named: &Name, root: &Digest) -> Option<Vec<Digest>> {
+    pub(super) fn fitting(&self, log: &Fold, named: &Name, root: &Digest) -> Option<Vec<Digest>> {
         if self.direct(root) {
             return Some(Vec::new());
         }
@@ -218,7 +219,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Succeeded
     pub(super) fn basis(
         &self,
-        log: &Log,
+        log: &Fold,
         named: &Name,
         (own, member): (&Digest, &Digest),
     ) -> Vec<Digest> {

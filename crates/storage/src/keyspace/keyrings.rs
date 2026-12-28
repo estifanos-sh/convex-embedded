@@ -44,7 +44,8 @@ fn handle_of(sender: &str) -> Result<&[u8], StorageError> {
 pub struct KeyringRecipient {
     pub kind: u8,
     pub member: [u8; 32],
-    pub recipient: [u8; 32],
+    pub length: u32,
+    pub tip: [u8; 32],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -379,11 +380,13 @@ fn entry_of(values: &mut Values<'_>) -> Result<KeyringEntry, StorageError> {
     for _ in 0..count {
         let kind = u8::try_from(values.int()?).map_err(|_| malformed())?;
         let member = root_of(values.bytes()?)?;
-        let recipient = root_of(values.bytes()?)?;
+        let length = u32::try_from(values.int()?).map_err(|_| malformed())?;
+        let tip = root_of(values.bytes()?)?;
         recipients.push(KeyringRecipient {
             kind,
             member,
-            recipient,
+            length,
+            tip,
         });
     }
     Ok(KeyringEntry { bytes, recipients })
@@ -416,7 +419,8 @@ impl Keys<'_> {
                 record = record
                     .int(i64::from(recipient.kind))
                     .bytes(&recipient.member)
-                    .bytes(&recipient.recipient);
+                    .int(i64::from(recipient.length))
+                    .bytes(&recipient.tip);
             }
             self.write(key, record.into_bytes());
         }
@@ -770,7 +774,8 @@ impl Keys<'_> {
                 record = record
                     .int(i64::from(recipient.kind))
                     .bytes(&recipient.member)
-                    .bytes(&recipient.recipient);
+                    .int(i64::from(recipient.length))
+                    .bytes(&recipient.tip);
             }
         }
         record = record.count(proposed.owed.len());

@@ -1060,7 +1060,8 @@ fn keyrings_held(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                 recipients: vec![crate::KeyringRecipient {
                     kind: 3,
                     member: [8; 32],
-                    recipient: [9; 32],
+                    length: 4,
+                    tip: [9; 32],
                 }],
             }],
             owed: vec![owed],
@@ -1198,7 +1199,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     recipients: vec![crate::KeyringRecipient {
                         kind: 3,
                         member: [8; 32],
-                        recipient: [9; 32],
+                        length: 4,
+                        tip: [9; 32],
                     }],
                 }],
             );

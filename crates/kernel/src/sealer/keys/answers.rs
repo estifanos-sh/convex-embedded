@@ -396,10 +396,8 @@ impl Keys {
         let ordered =
             held || (tip == Some(prev) && answered.is_some_and(|(head, _)| head == signed));
         if !ordered {
-            // docs/spec/sync/keys.yaml, Ordered
-            let length = answered.map_or_default(|(_, length)| length);
-            let past = ring.length() + u64::from(tip == Some(prev));
-            ring.behind = ring.behind.max(length).max(past);
+            let length = answered.map_or_else(|| ring.length() + 1, |(_, length)| length);
+            ring.behind = ring.behind.max(length);
             self.reowe(owed);
             // docs/spec/sync/keys.yaml, Staged
             if let Generation::Staged(staging) = generation
@@ -592,7 +590,8 @@ impl Keys {
                 Some(KeyringRecipient {
                     kind: kind_byte(kind_named(each.get("kind")?.as_str()?)?),
                     member: fixed::<32>(each.get("member")?.as_str()?)?,
-                    recipient: each.get("recipient").and_then(bytes_of)?.try_into().ok()?,
+                    length: u32::try_from(number(each.get("length"))?).ok()?,
+                    tip: each.get("tip").and_then(bytes_of)?.try_into().ok()?,
                 })
             })
             .collect();
@@ -842,7 +841,8 @@ impl Keys {
         moved |= self.rekey_behind(entropy);
         moved |= self.unadd(entropy);
         moved |= self.complete(entropy);
-        moved |= self.reanchor();
+        moved |= self.pay_dismissal(entropy);
+        moved |= self.add_dropped(entropy);
         moved |= self.register(entropy);
         moved |= self.relink(entropy).unwrap_or(false);
         moved |= self.relabel(entropy).unwrap_or(false);
