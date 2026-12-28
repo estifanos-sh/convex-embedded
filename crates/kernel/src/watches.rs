@@ -337,19 +337,16 @@ fn rendered(shape: &Value, rows: &[Arc<value::Object>], docs: &[Member]) -> Valu
 
 /// docs/spec/queries/pagination.yaml, Cursors; docs/spec/sync/pages.yaml, Stand
 fn device(name: &str, ended: &str) -> Option<String> {
-    let (sealed, key) = cursor::hosted(ended)?;
-    let at = match key {
+    let (sealed, stand) = cursor::hosted(ended)?;
+    let at = match stand {
         None if name == "splitCursor" => Cursor::Unplaced {
             scope: None,
             sealed,
         },
-        key => {
-            let mut stand = Vec::new();
-            if let Some(key) = key {
-                cursor::stands(key, &mut stand)?;
-            }
-            Cursor::Copied { sealed, stand }
-        }
+        stand => Cursor::Copied {
+            sealed,
+            stand: stand.unwrap_or_default(),
+        },
     };
     Some(at.encode())
 }

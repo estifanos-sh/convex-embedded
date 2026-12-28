@@ -1,5 +1,7 @@
 //! docs/spec/runtime/dispatch.yaml, Cursored
 
+use std::borrow::Cow;
+
 use base64::Engine as _;
 use storage::ColValue;
 use value::{Domain, Hasher, Hex, Value};
@@ -43,32 +45,15 @@ pub(crate) fn scope(kind: &str, read: &str) -> String {
     text
 }
 
-fn member(body: &mut String, name: &str) {
-    if body.len() > 1 {
-        body.push(',');
-    }
-    body.push('"');
-    body.push_str(name);
-    body.push_str("\":");
-}
-
-fn string_member(body: &mut String, name: &str, text: &str) {
-    member(body, name);
-    storage::json::write_text(text, body);
-}
-
-fn list<T>(
-    body: &mut String,
-    items: impl Iterator<Item = T>,
-    write: &mut dyn FnMut(T, &mut String),
-) {
-    body.push('[');
+fn list<T>(items: impl Iterator<Item = T>, write: &mut dyn FnMut(T, &mut String)) -> String {
+    let mut body = String::from("[");
     for (at, item) in items.enumerate() {
         body.push_str(if at == 0 { "[" } else { ",[" });
-        write(item, body);
+        write(item, &mut body);
         body.push(']');
     }
     body.push(']');
+    body
 }
 
 fn value_of(col: &ColValue, before: &str, body: &mut String) {
@@ -76,6 +61,12 @@ fn value_of(col: &ColValue, before: &str, body: &mut String) {
         body.push_str(before);
         storage::json::write(&held, body);
     }
+}
+
+fn quoted(text: &str) -> String {
+    let mut body = String::new();
+    storage::json::write_text(text, &mut body);
+    body
 }
 
 impl Cursor {
@@ -120,50 +111,40 @@ impl Cursor {
         }
     }
 
-    pub(crate) fn encode(&self) -> String {
-        let mut body = String::from("{");
+    fn wire(&self) -> Wire<'_> {
         match self {
-            Self::End { scope, pin } => {
-                string_member(&mut body, "s", scope);
-                if let Some(pin) = pin {
-                    string_member(&mut body, "p", pin);
-                }
-            }
-            Self::At { scope, key, sealed } => {
-                string_member(&mut body, "s", scope);
-                member(&mut body, "k");
-                list(&mut body, key.iter(), &mut |(field, col), body| {
-                    storage::json::write_text(field, body);
-                    value_of(col, ",", body);
-                });
-                if let Some(sealed) = sealed {
-                    string_member(&mut body, "e", sealed);
-                }
-            }
-            Self::SealedStart { scope, sealed } => {
-                string_member(&mut body, "s", scope);
-                string_member(&mut body, "e", sealed);
-            }
-            Self::Unplaced { scope, sealed } => {
-                if let Some(scope) = scope {
-                    string_member(&mut body, "s", scope);
-                }
-                member(&mut body, "k");
-                body.push_str("null");
-                string_member(&mut body, "e", sealed);
-            }
-            Self::Copied { sealed, stand } => {
-                string_member(&mut body, "e", sealed);
-                if !stand.is_empty() {
-                    member(&mut body, "u");
-                    list(&mut body, stand.iter(), &mut |col, body| {
-                        value_of(col, "", body);
-                    });
-                }
-            }
+            Self::End { scope, pin } => Wire {
+                scope: Some(scope.into()),
+                pin: pin.as_deref().map(Cow::Borrowed),
+                ..Wire::default()
+            },
+            Self::At { scope, key, sealed } => Wire {
+                scope: Some(scope.into()),
+                key: Some(Key::At(key.into())),
+                sealed: sealed.as_deref().map(Cow::Borrowed),
+                ..Wire::default()
+            },
+            Self::SealedStart { scope, sealed } => Wire {
+                scope: Some(scope.into()),
+                sealed: Some(sealed.into()),
+                ..Wire::default()
+            },
+            Self::Unplaced { scope, sealed } => Wire {
+                scope: scope.as_deref().map(Cow::Borrowed),
+                key: Some(Key::Unplaced),
+                sealed: Some(sealed.into()),
+                ..Wire::default()
+            },
+            Self::Copied { sealed, stand } => Wire {
+                sealed: Some(sealed.into()),
+                stand: (!stand.is_empty()).then(|| stand.into()),
+                ..Wire::default()
+            },
         }
-        body.push('}');
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body)
+    }
+
+    pub(crate) fn encode(&self) -> String {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.wire().text())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Cursored, Copied
@@ -171,36 +152,7 @@ impl Cursor {
         let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(text)
             .ok()?;
-        let body = Body::read(std::str::from_utf8(&bytes).ok()?)?;
-        let string = |raw: Option<&storage::json::Raw>| match raw {
-            None => Some(None),
-            Some(raw) => match storage::json::value(raw.get()).ok()? {
-                Value::String(text) => Some(Some(text)),
-                _ => None,
-            },
-        };
-        let (scope, pin, sealed) = (string(body.scope)?, string(body.pin)?, string(body.sealed)?);
-        let mut stand = Vec::new();
-        match body.stand {
-            None => {}
-            Some(_) if scope.is_some() => return None,
-            Some(held) => stands(held, &mut stand)?,
-        }
-        Some(match (scope, body.key, pin, sealed) {
-            (Some(scope), None, pin, None) => Self::End { scope, pin },
-            (Some(scope), None, None, Some(sealed)) => Self::SealedStart { scope, sealed },
-            (None, None, None, Some(sealed)) => Self::Copied { sealed, stand },
-            // docs/spec/sync/pages.yaml, Stand
-            (scope, Some(key), None, Some(sealed)) if key.get() == "null" && stand.is_empty() => {
-                Self::Unplaced { scope, sealed }
-            }
-            (Some(scope), Some(key), None, sealed) if key.get() != "null" => Self::At {
-                scope,
-                key: position(key)?,
-                sealed,
-            },
-            _ => return None,
-        })
+        Wire::read(std::str::from_utf8(&bytes).ok()?)?.cursor()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Cursored, Copied
@@ -312,43 +264,50 @@ impl Answer {
 }
 
 /// docs/spec/sync/pages.yaml, Stand
-pub(crate) fn hosted(ended: &str) -> Option<(String, Option<&storage::json::Raw>)> {
+pub(crate) fn hosted(ended: &str) -> Option<(String, Option<Vec<ColValue>>)> {
     let body = storage::json::object(ended).ok()?;
-    let Value::String(sealed) = storage::json::value(body.get("e")?.get()).ok()? else {
-        return None;
-    };
-    Some((sealed, body.get("k").copied()))
+    let sealed = string(body.get("e")?)?;
+    let stand = body
+        .get("k")
+        .map_or(Some(None), |key| stands(key).map(Some))?;
+    Some((sealed, stand))
 }
 
 /// docs/spec/sync/pages.yaml, Stand
-pub(crate) fn stands(held: &storage::json::Raw, into: &mut Vec<ColValue>) -> Option<()> {
-    storage::json::items(held.get(), &mut |entry| {
-        leading(entry)
-            .and_then(|([first, _], _)| col(first))
-            .map(|col| into.push(col))
-            .is_some()
+fn stands(held: &storage::json::Raw) -> Option<Vec<ColValue>> {
+    entries(held, &mut |entry| {
+        let ([first, _], _) = leading(entry)?;
+        col(first)
     })
-    .ok()
 }
 
 /// docs/spec/runtime/dispatch.yaml, Cursored
-fn position(entries: &storage::json::Raw) -> Option<Position> {
-    let mut position = Vec::new();
-    storage::json::items(entries.get(), &mut |entry| {
-        let Some(([Some(first), second], 1 | 2)) = leading(entry) else {
-            return false;
+fn position(held: &storage::json::Raw) -> Option<Position> {
+    entries(held, &mut |entry| {
+        let ([Some(first), second], 1 | 2) = leading(entry)? else {
+            return None;
         };
-        let field = match storage::json::value(first.get()) {
-            Ok(Value::String(field)) => Some(field),
-            _ => None,
-        };
-        field
-            .zip(col(second))
-            .map(|placed| position.push(placed))
-            .is_some()
+        Some((string(first)?, col(second)?))
+    })
+}
+
+fn entries<T>(
+    held: &storage::json::Raw,
+    read: &mut dyn FnMut(&storage::json::Raw) -> Option<T>,
+) -> Option<Vec<T>> {
+    let mut entries = Vec::new();
+    storage::json::items(held.get(), &mut |entry| {
+        read(entry).map(|entry| entries.push(entry)).is_some()
     })
     .ok()?;
-    Some(position)
+    Some(entries)
+}
+
+fn string(raw: &storage::json::Raw) -> Option<String> {
+    match storage::json::value(raw.get()) {
+        Ok(Value::String(text)) => Some(text),
+        _ => None,
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Cursored
@@ -374,31 +333,116 @@ fn leading(raw: &storage::json::Raw) -> Option<([Option<&storage::json::Raw>; 2]
 }
 
 /// docs/spec/runtime/dispatch.yaml, Cursored
-#[derive(Default)]
-struct Body<'t> {
-    scope: Option<&'t storage::json::Raw>,
-    pin: Option<&'t storage::json::Raw>,
-    sealed: Option<&'t storage::json::Raw>,
-    key: Option<&'t storage::json::Raw>,
-    stand: Option<&'t storage::json::Raw>,
+const MEMBERS: [&str; 5] = ["s", "p", "k", "e", "u"];
+
+/// docs/spec/runtime/dispatch.yaml, Cursored
+enum Key<'a> {
+    Unplaced,
+    At(Cow<'a, [(String, ColValue)]>),
 }
 
-impl<'t> Body<'t> {
-    fn read(text: &'t str) -> Option<Self> {
-        let mut body = Self::default();
+/// docs/spec/runtime/dispatch.yaml, Cursored, Copied
+#[derive(Default)]
+struct Wire<'a> {
+    scope: Option<Cow<'a, str>>,
+    pin: Option<Cow<'a, str>>,
+    key: Option<Key<'a>>,
+    sealed: Option<Cow<'a, str>>,
+    stand: Option<Cow<'a, [ColValue]>>,
+}
+
+impl Key<'_> {
+    fn text(&self) -> String {
+        match self {
+            Self::Unplaced => "null".to_owned(),
+            Self::At(key) => list(key.iter(), &mut |(field, col), body| {
+                storage::json::write_text(field, body);
+                value_of(col, ",", body);
+            }),
+        }
+    }
+
+    fn read(raw: &storage::json::Raw) -> Option<Self> {
+        if raw.get() == "null" {
+            return Some(Self::Unplaced);
+        }
+        position(raw).map(|key| Self::At(key.into()))
+    }
+}
+
+impl Wire<'_> {
+    fn text(&self) -> String {
+        let members = [
+            self.scope.as_deref().map(quoted),
+            self.pin.as_deref().map(quoted),
+            self.key.as_ref().map(Key::text),
+            self.sealed.as_deref().map(quoted),
+            self.stand
+                .as_deref()
+                .map(|stand| list(stand.iter(), &mut |col, body| value_of(col, "", body))),
+        ];
+        let mut body = String::from("{");
+        let mut before = "\"";
+        for (name, member) in MEMBERS.iter().zip(members) {
+            if let Some(member) = member {
+                body.push_str(before);
+                body.push_str(name);
+                body.push_str("\":");
+                body.push_str(&member);
+                before = ",\"";
+            }
+        }
+        body.push('}');
+        body
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let mut members = [None; MEMBERS.len()];
         storage::json::fields(text, &mut |name, raw| {
-            let slot = match name {
-                "s" => &mut body.scope,
-                "p" => &mut body.pin,
-                "e" => &mut body.sealed,
-                "k" => &mut body.key,
-                "u" => &mut body.stand,
-                _ => return true,
-            };
-            *slot = Some(raw);
+            if let Some(at) = MEMBERS.iter().position(|member| *member == name) {
+                members[at] = Some(raw);
+            }
             true
         })
         .ok()?;
-        Some(body)
+        let [scope, pin, key, sealed, stand] = members;
+        let optional = |raw: Option<&storage::json::Raw>| {
+            raw.map_or(Some(None), |raw| string(raw).map(|text| Some(text.into())))
+        };
+        Some(Self {
+            scope: optional(scope)?,
+            pin: optional(pin)?,
+            key: key.map_or(Some(None), |key| Key::read(key).map(Some))?,
+            sealed: optional(sealed)?,
+            stand: stand.map_or(Some(None), |held| {
+                stands(held).map(|held| Some(held.into()))
+            })?,
+        })
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Cursored, Copied
+    fn cursor(self) -> Option<Cursor> {
+        if self.scope.is_some() && self.stand.is_some() {
+            return None;
+        }
+        let stand = self.stand.map_or_default(Cow::into_owned);
+        let scope = self.scope.map(Cow::into_owned);
+        let pin = self.pin.map(Cow::into_owned);
+        let sealed = self.sealed.map(Cow::into_owned);
+        Some(match (scope, self.key, pin, sealed) {
+            (Some(scope), None, pin, None) => Cursor::End { scope, pin },
+            (Some(scope), None, None, Some(sealed)) => Cursor::SealedStart { scope, sealed },
+            (None, None, None, Some(sealed)) => Cursor::Copied { sealed, stand },
+            // docs/spec/sync/pages.yaml, Stand
+            (scope, Some(Key::Unplaced), None, Some(sealed)) if stand.is_empty() => {
+                Cursor::Unplaced { scope, sealed }
+            }
+            (Some(scope), Some(Key::At(key)), None, sealed) => Cursor::At {
+                scope,
+                key: key.into_owned(),
+                sealed,
+            },
+            _ => return None,
+        })
     }
 }

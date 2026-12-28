@@ -342,11 +342,11 @@ fn placed(fields: &[String], key: Vec<ColValue>) -> Position {
 
 /// docs/spec/sync/pages.yaml, Stand, Sealed
 fn split_at(split: &str, scope: &str, fields: &[String], equal: &[ColValue]) -> Option<String> {
-    let (sealed, key) = cursor::hosted(split)?;
-    let cursor = match key {
-        Some(key) => {
+    let (sealed, stand) = cursor::hosted(split)?;
+    let cursor = match stand {
+        Some(stand) => {
             let mut values = equal.to_vec();
-            cursor::stands(key, &mut values)?;
+            values.extend(stand);
             if values.len() != fields.len() {
                 return None;
             }
