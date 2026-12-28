@@ -17,14 +17,6 @@ use std::sync::Arc;
 use super::{Containers, Draft, Edited, Landed, Layer, Rank};
 use std::ops::Bound;
 
-/// docs/spec/fields/conflicts.yaml, Framed
-type Unset = (
-    usize,
-    Option<ItemId>,
-    Arc<[u8]>,
-    sequence::chunk::rank::Rank,
-);
-
 impl Containers {
     /// docs/spec/sync/peers.yaml, Left; docs/spec/fields/base.yaml, Device
     pub fn forget(&mut self, dot: Dot) -> bool {
@@ -174,7 +166,7 @@ impl Containers {
         counters: &[i64],
         (principal, rank): super::Roomed,
     ) -> Result<(), StorageError> {
-        let mut taking: Vec<i64> = counters
+        let taking: Vec<i64> = counters
             .iter()
             .copied()
             .filter(|counter| {
@@ -187,15 +179,13 @@ impl Containers {
         if !taking.iter().any(counted) {
             return Ok(());
         }
-        taking.sort_unstable();
         self.fresh()?;
         let framed = sequence::chunk::rank::Rank::room(principal, rank);
-        let mut unsets = Vec::new();
         for counter in taking {
             let Some(record) = self.records.get(&counter) else {
                 continue;
             };
-            let edits = self.stated(record, framed, &mut unsets)?;
+            let edits = self.stated(record, framed)?;
             if let Some(record) = self.records.get_mut(counter) {
                 record.edits = edits;
             }
@@ -209,7 +199,7 @@ impl Containers {
             return Ok(());
         };
         let framed = sequence::chunk::rank::Rank::room(principal, rank);
-        record.edits = self.stated(record, framed, &mut Vec::new())?;
+        record.edits = self.stated(record, framed)?;
         Ok(())
     }
 
@@ -218,7 +208,6 @@ impl Containers {
         &self,
         record: &Draft,
         framed: sequence::chunk::rank::Rank,
-        unsets: &mut Vec<Unset>,
     ) -> Result<Vec<Edited>, StorageError> {
         let spelled = [self.names_of(record)];
         let mut edits = record.edits.clone();
@@ -236,31 +225,15 @@ impl Containers {
                     .map_err(crate::fields::engine)?;
                 let kind = self.kind_of(at, item)?;
                 let rank = framed.at(u32::try_from(place).unwrap_or(u32::MAX));
-                let by = match edit {
-                    Edit::Count(by) | Edit::Over(by, _) => *by,
-                    Edit::Unset => {
-                        if let Some((name, true)) =
-                            keyed::resets(kind, path, edit).map_err(crate::fields::engine)?
-                        {
-                            unsets.push((at, item, name, rank));
-                        }
-                        continue;
-                    }
-                    _ => continue,
+                let (Edit::Count(by) | Edit::Over(by, _)) = *edit else {
+                    continue;
                 };
                 let Some(names) = keyed::names(kind, path, edit).map_err(crate::fields::engine)?
                 else {
                     continue;
                 };
-                let unset = unsets
-                    .iter()
-                    .filter(|(under, id, name, _)| {
-                        (*under, *id) == (at, item) && names.contains(name)
-                    })
-                    .map(|(.., floor)| *floor);
                 let floor = self
                     .floors(at, item, &names, true)?
-                    .chain(unset)
                     .filter(|floor| floor.principal == rank.principal && rank.covers(Some(floor)))
                     .max_by_key(|floor| rank.standing(Some(floor)));
                 *edit = Edit::Over(by, floor);

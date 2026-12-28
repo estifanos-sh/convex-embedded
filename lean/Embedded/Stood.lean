@@ -29,13 +29,15 @@ whole model.
 * **A re-seed**: a count keyed again with the floor it had loses the outside write
   (`reseed_lost`); `stated_adds`, `reseed_kept` and `reseed_pending_unset` state it again;
   `reseed_copy_apart` is why a co-member's placed copy goes.
-* **Ties and edges**: `tie_lost`, `tie_kept`, `above_own_rank`, `zero_writes`.
+* **Rank and edges**: a rank is `(frame, op index)`. `same_frame_count_lost` and
+  `same_frame_assign_lost` are two records of one field at one room rank, which no end frames;
+  `one_record_a_frame` and `own_writes_in_turn` are the invariant and what it gives;
+  `record_before_op` what would mend the state were it reachable; `above_own_rank`, `zero_writes`.
 * **Wait** (`wait_keeps_limit`): a wait for the reset a count saw orders only what it saw.
 
 Not modelled: a strip's flag and map heads past the per-name projection, another principal's floor
 at the name, sums past 2^53, registers and merged content other than counts in a replaced push,
-what a device shows between a push's answer and its landing, and the op places of two records one
-frame ranks: a count whose op place is below an unset's of the same frame states no floor from it.
+and what a device shows between a push's answer and its landing.
 -/
 
 set_option linter.unusedSectionVars false
@@ -155,10 +157,10 @@ theorem olt_total (a b : Option Key) : a = b ∨ olt a b ∨ olt b a := by
 /-- The fold. An unset stands only past the floor and becomes it, as today. A count sums onto the
 floor it states: where that floor is the name's it adds; where it ranks above the name's it becomes
 the name's floor and the count starts the sum again, as the unset it stood on leaves the name;
-where it ranks below, the count is no work. A count stands at or above what its author saw
-(`RoomOrder.knew_above`; at, where its own frame's earlier record laid the floor, `tie_kept`), so
-one stating a floor above its own rank is malformed and no work: a stated floor reaches no rank
-its author's own unset could not. The count's rank is read for nothing else. -/
+where it ranks below, the count is no work. A count stands above what its author saw, another's
+writes (`RoomOrder.knew_above`) and its own (`one_record_a_frame`), so one stating a floor above its
+own rank is malformed and no work: a stated floor reaches no rank its author's own unset could not.
+The count's rank is read for nothing else. -/
 def stood (s : Cell V) (w : CW) : Cell V :=
   match w.op with
   | .unset => if olt s.floor (some w.k) then ⟨.none, some w.k⟩ else s
@@ -543,19 +545,122 @@ theorem reseed_copy_apart :
     (stood (⟨.count 7, none⟩ : Cell Nat) ⟨at_ 9, .count (stated (⟨.count 7, none⟩ : Cell Nat) (at_ 9)) 5⟩).content
       = .count 12 := by decide
 
-/-! ## One frame, two records of one field -/
+/-! ## A rank is a frame's room rank and then the op's index in its record
 
-/-- **Stated too early.** An own unset and an own count framed together take one rank; a floor
-stated while the unset still folds unframed is none, and the count is no work. -/
-theorem tie_lost :
-    ([unsC 5, cntC 5 none 5].foldl stood ({} : Cell Nat)).content = .none := by decide
+A record's ops rank at `(frame, op index)` (`crates/sequence/src/chunk/rank.rs`, `order`), so two
+records of one field framed at one room rank do not share a rank: their ops interleave by index
+alone, whatever order the records were written in. -/
 
-/-- **A tie, kept.** Stated after the record before it is framed, the count states its own
-frame's floor, which is not above its rank, and both orders give 5. -/
-theorem tie_kept :
-    [unsC 5, cntC 5 (some 5) 5].foldl stood ({} : Cell Nat) = ⟨.count 5, some (at_ 5)⟩ ∧
-    [cntC 5 (some 5) 5, unsC 5].foldl stood ({} : Cell Nat) = ⟨.count 5, some (at_ 5)⟩ := by
+/-- **Two records at one room rank.** The first record's second op unsets
+the name; the next record's first op counts it. The count ranks below the unset it was written
+after: stating that unset's floor it states one above its own rank, stating none it states one
+below the name's, and either way it is no work in both commit orders. -/
+theorem same_frame_count_lost :
+    ([⟨ato 5 1, .unset⟩, ⟨ato 5 0, .count (some (ato 5 1)) 5⟩].foldl stood ({} : Cell Nat)).content
+      = .none ∧
+    ([⟨ato 5 0, .count (some (ato 5 1)) 5⟩, ⟨ato 5 1, .unset⟩].foldl stood ({} : Cell Nat)).content
+      = .none ∧
+    ([⟨ato 5 1, .unset⟩, ⟨ato 5 0, .count none 5⟩].foldl stood ({} : Cell Nat)).content = .none ∧
+    ([⟨ato 5 0, .count none 5⟩, ⟨ato 5 1, .unset⟩].foldl stood ({} : Cell Nat)).content = .none := by
   decide
+
+/-- The same for a register: the later record's assign is refused under the floor
+of the unset written before it, or overwritten by it. -/
+theorem same_frame_assign_lost :
+    ([⟨ato 5 1, .reset .none⟩, ⟨ato 5 0, .reset (.count 5)⟩].foldl RoomOrder.step
+      ({} : Cell Nat)).content = .none ∧
+    ([⟨ato 5 0, .reset (.count 5)⟩, ⟨ato 5 1, .reset .none⟩].foldl RoomOrder.step
+      ({} : Cell Nat)).content = .none := by decide
+
+/-- What would mend that state were it reachable: the record's place in its frame ranked before
+the op's index (here in the key's fifth word). Not the design: no end frames two records of one
+field at one room rank (`one_record_a_frame`). -/
+theorem record_before_op :
+    [⟨⟨0, 0, 5, 1, 0, 1⟩, .unset⟩, ⟨⟨0, 0, 5, 1, 1, 0⟩, .count (some ⟨0, 0, 5, 1, 0, 1⟩) 5⟩].foldl stood
+      ({} : Cell Nat) = ⟨.count 5, some ⟨0, 0, 5, 1, 0, 1⟩⟩ ∧
+    [⟨⟨0, 0, 5, 1, 1, 0⟩, .count (some ⟨0, 0, 5, 1, 0, 1⟩) 5⟩, ⟨⟨0, 0, 5, 1, 0, 1⟩, .unset⟩].foldl stood
+      ({} : Cell Nat) = ⟨.count 5, some ⟨0, 0, 5, 1, 0, 1⟩⟩ := by decide
+
+theorem ato_lt_op (d : Nat) {i j : Nat} (h : i < j) : ato d i < ato d j :=
+  show Key.lt _ _ from
+    Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inr ⟨rfl, h⟩⟩⟩⟩⟩
+
+theorem ato_lt_frame {d e : Nat} (i j : Nat) (h : d < e) : ato d i < ato e j :=
+  show Key.lt _ _ from Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inl h⟩⟩
+
+/-- One record's ops at its frame's room rank, numbered from `i`. -/
+def record (d : Nat) : Nat → List Op → List CW
+  | _, [] => []
+  | i, o :: os => ⟨ato d i, o⟩ :: record d (i + 1) os
+
+/-- One author's records of a field in the order it wrote them: one record a frame, each frame
+one turn and one depth past the last (`crates/storage/src/store/room/state.rs`, `compose`). -/
+def frames : Nat → List (List Op) → List CW
+  | _, [] => []
+  | d, r :: rs => record d 0 r ++ frames (d + 1) rs
+
+theorem record_key (d : Nat) : ∀ (os : List Op) (i : Nat) (w : CW), w ∈ record d i os →
+    ∃ j, i ≤ j ∧ w.k = ato d j
+  | [], _, _, h => by simp [record] at h
+  | o :: os, i, w, h => by
+    simp only [record, List.mem_cons] at h
+    rcases h with rfl | h
+    · exact ⟨i, Nat.le_refl i, rfl⟩
+    · obtain ⟨j, hj, hk⟩ := record_key d os (i + 1) w h
+      exact ⟨j, by omega, hk⟩
+
+theorem record_sorted (d : Nat) : ∀ (os : List Op) (i : Nat), CSorted (record d i os)
+  | [], _ => by simp [record, CSorted]
+  | o :: os, i => by
+    simp only [record, CSorted, List.pairwise_cons]
+    refine ⟨?_, record_sorted d os (i + 1)⟩
+    intro w hw
+    obtain ⟨j, hj, hk⟩ := record_key d os (i + 1) w hw
+    rw [hk]
+    exact ato_lt_op d (by omega)
+
+theorem frames_key : ∀ (rs : List (List Op)) (d : Nat) (w : CW), w ∈ frames d rs →
+    ∃ e j, d ≤ e ∧ w.k = ato e j
+  | [], _, _, h => by simp [frames] at h
+  | r :: rs, d, w, h => by
+    simp only [frames, List.mem_append] at h
+    rcases h with h | h
+    · obtain ⟨j, _, hk⟩ := record_key d r 0 w h
+      exact ⟨d, j, Nat.le_refl d, hk⟩
+    · obtain ⟨e, j, he, hk⟩ := frames_key rs (d + 1) w h
+      exact ⟨e, j, by omega, hk⟩
+
+/-- **One record a frame.** An author's writes of a name, one record of the field a frame, rank in
+the order the author made them: across records by the frame, inside one by the op's index. -/
+theorem one_record_a_frame : ∀ (rs : List (List Op)) (d : Nat), CSorted (frames d rs)
+  | [], _ => by simp [frames, CSorted]
+  | r :: rs, d => by
+    simp only [frames, CSorted, List.pairwise_append]
+    refine ⟨record_sorted d r 0, one_record_a_frame rs (d + 1), ?_⟩
+    intro a ha b hb
+    obtain ⟨i, _, hka⟩ := record_key d r 0 a ha
+    obtain ⟨e, j, he, hkb⟩ := frames_key rs (d + 1) b hb
+    rw [hka, hkb]
+    exact ato_lt_frame i j (by omega)
+
+/-- So where each of its counts states the floor its own writes before it left, every commit
+order of those writes gives what the author wrote in turn (`stood_causal`). -/
+theorem own_writes_in_turn (rs : List (List Op)) (d : Nat) (l : List CW)
+    (hp : l.Perm (frames d rs)) (hc : Causal (frames d rs) none) :
+    l.foldl stood ({} : Cell V) = ((frames d rs).map CW.w).foldl RoomOrder.step {} :=
+  stood_causal l (frames d rs) hp (one_record_a_frame rs d) hc
+
+/-- The unset and then the count in one record, or in two records of two frames: 5 either way,
+in both commit orders. -/
+theorem one_record_kept :
+    [⟨ato 5 0, .unset⟩, ⟨ato 5 1, .count (some (ato 5 0)) 5⟩].foldl stood ({} : Cell Nat)
+      = ⟨.count 5, some (ato 5 0)⟩ ∧
+    [⟨ato 5 1, .count (some (ato 5 0)) 5⟩, ⟨ato 5 0, .unset⟩].foldl stood ({} : Cell Nat)
+      = ⟨.count 5, some (ato 5 0)⟩ ∧
+    [⟨ato 5 1, .unset⟩, ⟨ato 6 0, .count (some (ato 5 1)) 5⟩].foldl stood ({} : Cell Nat)
+      = ⟨.count 5, some (ato 5 1)⟩ ∧
+    [⟨ato 6 0, .count (some (ato 5 1)) 5⟩, ⟨ato 5 1, .unset⟩].foldl stood ({} : Cell Nat)
+      = ⟨.count 5, some (ato 5 1)⟩ := by decide
 
 /-- A count stating a floor above its own rank is no work. -/
 theorem above_own_rank (s : Cell V) (k g : Key) (d : Int) (h : k < g) :

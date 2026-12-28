@@ -603,20 +603,48 @@ fn placed_landing() -> Out<()> {
     expect("another write landed", &mut b, &both(5.0, 1.0))
 }
 
-/// An own unset and an own count one commit frames.
-fn tie() -> Out<()> {
-    let want = object(Some(5.0));
+/// A write that counts `m` and then unsets `n`, and the next write counting `n`, each framed
+/// by its own commit.
+fn unset_second() -> Out<()> {
+    let seed = both(3.0, 1.0);
+    let want = both(5.0, 2.0);
     for reversed in [false, true] {
-        let (mut a, mut b, mut deployment) = members()?;
-        let unset = a.write(&object(None))?;
+        let mut a = Member::open(&counts(), &seed, 1)?;
+        let mut b = Member::open(&counts(), &seed, 2)?;
+        let mut deployment = Deployment::new(counts());
+        deployment.wrote(&seed)?;
+        let unset = a.write(&Value::Object(
+            std::iter::once(("m".to_owned(), Value::Float64(2.0))).collect::<Object>(),
+        ))?;
         let count = a.write(&want)?;
-        a.framing(&[unset, count], 1)?;
-        let unset = a.cut(unset, 1)?;
-        let count = a.cut(count, 1)?;
-        expect("framed", &mut a, &want)?;
+        let unset = a.frame(unset, 1)?;
+        let count = a.frame(count, 2)?;
+        let ops: Vec<&Op> = unset.edits.iter().flat_map(|edited| &edited.ops).collect();
+        let [
+            Op::Keyed {
+                path: counted,
+                edit: Edit::Over(1, _),
+                ..
+            },
+            Op::Keyed {
+                path: removed,
+                edit: Edit::Unset,
+                ..
+            },
+        ] = ops.as_slice()
+        else {
+            return Err(format!("the first record holds {ops:?}"));
+        };
+        if *counted != ["m"] || *removed != ["n"] {
+            return Err(format!(
+                "the first record counts {counted:?} and unsets {removed:?}"
+            ));
+        }
         b.place(&unset)?;
         b.place(&count)?;
-        expect("placed", &mut b, &want)?;
+        for member in [&mut a, &mut b] {
+            expect("both pending", member, &want)?;
+        }
         let mut order = [&unset, &count];
         if reversed {
             order.reverse();
@@ -630,22 +658,14 @@ fn tie() -> Out<()> {
         for member in [&mut a, &mut b] {
             expect(&format!("landed reversed {reversed}"), member, &want)?;
         }
+        let shown = deployment.shows()?;
+        if shown != want {
+            return Err(format!(
+                "reversed {reversed}: the deployment shows {shown:?}"
+            ));
+        }
     }
     Ok(())
-}
-
-/// The same over an unset of the map above the count.
-fn tie_over_map() -> Out<()> {
-    let kind = Kind::Map(vec![("o".to_owned(), counts())]);
-    let wrap = |n| {
-        let inner = std::iter::once(("o".to_owned(), object(Some(n))));
-        Value::Object(inner.collect::<Object>())
-    };
-    let mut a = Member::open(&kind, &wrap(0.0), 1)?;
-    let unset = a.write(&Value::Object(Object::new()))?;
-    let count = a.write(&wrap(5.0))?;
-    a.framing(&[unset, count], 1)?;
-    expect("framed", &mut a, &wrap(5.0))
 }
 
 /// A count stating a floor above its own rank is no work.
@@ -740,8 +760,7 @@ pub(super) fn run() -> bool {
         ("reseeded, own unset", reseeded_own_unset()),
         ("reseeded, placed", reseeded_placed()),
         ("placed, another lands", placed_landing()),
-        ("tie", tie()),
-        ("tie, over a map", tie_over_map()),
+        ("unset second, next frame", unset_second()),
         ("above own rank", above_own_rank()),
         ("landed floor", landed_floor()),
         ("replaced, authored beside", replaced_beside()),
