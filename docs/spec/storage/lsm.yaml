@@ -127,9 +127,9 @@ Filed:
     The engine reaches its files through one `Io`: an open creates a file when absent, a delete of
     a name not there succeeds, a retire deletes a name no manifest names without making the delete
     durable (the next open collects it), and a file's write is durable once a later sync returns.
-    An order makes every write before it precede every later write on any file without making it
-    durable: `F_BARRIERFSYNC` on Apple, whose `fcntl` reads only the descriptor its file holds open
-    for the call, a sync elsewhere. A start begins writing a range back without waiting and claims
+    An order makes every earlier write to its own file precede every later write on any file,
+    without making it durable: `F_BARRIERFSYNC` on Apple, whose `fcntl` reads only the descriptor
+    its file holds open for the call, a sync elsewhere. A start begins writing a range back without waiting and claims
     nothing: the `sync_file_range` system call by its number, with `SYNC_FILE_RANGE_WRITE` (2 in
     Linux's include/uapi/linux/fs.h), on Linux and Android on x86_64 and aarch64, since the libc
     crate declares the call for Linux alone; nothing elsewhere, 32-bit Android included, whose call
@@ -526,10 +526,10 @@ Bounded:
 
 Opened:
   rule: >-
-    An open reads the newest manifest, deletes every segment or log it does not name before opening
-    or creating any file but the manifest's (in a fixed pool they would otherwise hold slots for
-    good), ordering that file before the first delete, so no cut keeps a delete and loses the slot
-    the open read (storage/durability.md, Order), and replays its
+    An open reads the newest manifest and orders its file before it writes or deletes anything else,
+    so no cut after that loses the slot it read (storage/durability.md, Order), deletes every
+    segment or log it does not name before opening or creating any file but the manifest's (in a
+    fixed pool they would otherwise hold slots for good), and replays its
     logs (storage/end.md, Torn), a store whose first manifest the open published replaying nothing;
     a manifest the key does not open refuses it before any other file is read. A sort of a replayed
     frame that fails answers `Indeterminate`, never `Corrupt` (storage/segments.md, Sorted). A

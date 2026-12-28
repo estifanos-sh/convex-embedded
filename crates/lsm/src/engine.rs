@@ -234,11 +234,9 @@ impl Engine {
         // docs/spec/storage/lsm.yaml, Opened
         let mut manifest = Slots::newest(io, name, &cipher)?;
         let unkept = Self::unkept(io, name, &manifest.segments)?;
-        if !unkept.is_empty() {
-            Slots::open(io, name)?.order()?;
-        }
-        Self::collect(io, &unkept).ok();
         let slots = Slots::open(io, name)?;
+        slots.order()?;
+        Self::collect(io, &unkept).ok();
         let fresh = manifest.version == 0;
         if fresh {
             manifest.version = 1;
