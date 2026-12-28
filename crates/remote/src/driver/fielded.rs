@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sequence::Writer;
-use storage::{Locus, Rejection};
+use storage::{CommitSeq, Locus, Rejection};
 
 use super::{
     dispatch::{Lane, On, Pushes, Resolved, limit_or, told},
@@ -26,11 +26,9 @@ const UNSHOWN: &str = "no page brings the key this write's field waits for";
 /// docs/spec/sync/driver.yaml, Heard
 pub(super) enum Unhanded {
     Waits,
-    Ask(Seat),
+    Ask((CommitSeq, Seat)),
     /// docs/spec/mutations/online.yaml, Roused
     Wake(Vec<(value::QueryKey, Arc<storage::page::Request>)>),
-    /// docs/spec/fields/log.yaml, Unshown
-    Refused,
 }
 
 /// docs/spec/sync/remote.yaml, Batched
@@ -469,10 +467,9 @@ impl Pushes {
             if !seats.stands(&row) {
                 return Ok(Unhanded::Waits);
             }
-            let asked = Some((seq, Seat::clone(&row)));
-            if self.asked_again != asked {
-                self.asked_again = asked;
-                return Ok(Unhanded::Ask(row));
+            let asked = (seq, Seat::clone(&row));
+            if self.asked_again.as_ref() != Some(&asked) {
+                return Ok(Unhanded::Ask(asked));
             }
         } else {
             // docs/spec/sync/driver.yaml, Heard
@@ -511,11 +508,11 @@ impl Pushes {
         let stands = taken.0.is_empty() || self.unshown == Some(seq);
         self.unshown = Some(seq);
         told(tick, taken);
-        self.lane = Lane::Idle;
         if stands {
             self.refuse(session, seq, limit_or(Rejection::Rejected, UNSHOWN))?;
         }
-        Ok(Unhanded::Refused)
+        self.lane = Lane::Waits { seq, on: On::Keyed };
+        Ok(Unhanded::Waits)
     }
 
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/fields/held.yaml, Sized

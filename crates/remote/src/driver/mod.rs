@@ -1651,6 +1651,9 @@ impl Driver {
         self.unreachable();
         if !mismatched && !self.authenticating() {
             self.unhanded(tick)?;
+            if self.pushes.keyed() {
+                self.settle_and_dispatch(tick)?;
+            }
         }
         Ok(())
     }
@@ -1680,17 +1683,18 @@ impl Driver {
         self.reads.rename(base, &scoped)?;
         match (self.pushes).unhanded(&self.session, tick, &self.reads)? {
             Unhanded::Waits => Ok(()),
-            Unhanded::Ask(row) => {
+            Unhanded::Ask(asked) => {
                 let Session { base, store, .. } = &mut self.session;
                 let scoped = |query| reads::scoped(store, query);
-                self.reads.ask_again(base, &scoped, &row)
+                self.reads.ask_again(base, &scoped, &asked.1)?;
+                self.pushes.asked_again = Some(asked);
+                Ok(())
             }
             Unhanded::Wake(pages) => {
                 let Session { base, store, .. } = &mut self.session;
                 let scoped = |query| reads::scoped(store, query);
                 self.reads.rouse(base, &scoped, &pages)
             }
-            Unhanded::Refused => self.settle_and_dispatch(tick),
         }
     }
 

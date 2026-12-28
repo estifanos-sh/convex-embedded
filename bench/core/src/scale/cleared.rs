@@ -1,4 +1,4 @@
-//! `cleared <notes pack> <deployment socket> <dir>`: the `cleared` gate
+//! `cleared <notes pack> <bench pack> <deployment socket> <dir>`: the `cleared` gate
 //! (docs/spec/sync/auth/partitions.yaml, Clear). A signed-in device of the notes demo watches its
 //! spaces, answered the deployment's copy, and a draft it alone holds, then clears; the control
 //! does not. One `gate` line.
@@ -11,7 +11,9 @@
 //! mutation the deployment answers, under a watch it moves, ends as the control does whichever
 //! read the driver's store steps make fails once, a watch shown the same answer again showing
 //! nothing new. Its cases are a space made under the list of spaces and a page's title, a
-//! collaborative field whose push waits on its keys, edited under the page. One `gate` line.
+//! collaborative field whose push waits on its keys, edited under the page, and the bench
+//! application's title another client started, edited under a page whose answers bring none of it,
+//! the first alone or every one. One `gate` line.
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, KeysState, Sourced, TickEvent};
 use std::cell::RefCell;
@@ -112,8 +114,12 @@ fn shows(driven: &Driven, from: usize, watch: u32) -> Vec<String> {
 
 /// A device of `pack` at `dir` signed in to a deployment of its own, the reads it is owed answered
 /// only by [`settle`].
-fn signing(pack: &str, program: &str, dir: &Path) -> Result<(Driven, Socket, u32), String> {
-    let socket = Socket::serving(program, "notes", 1)?;
+fn signing(
+    pack: &str,
+    (program, application): (&str, &str),
+    dir: &Path,
+) -> Result<(Driven, Socket, u32), String> {
+    let socket = Socket::serving(program, application, 1)?;
     let mut driven = Driven::apart(pack, dir)?;
     driven.heard = Some(Vec::new());
     driven.published = Some(Vec::new());
@@ -146,7 +152,7 @@ fn keyed(pack: &str, program: &str, dir: &Path, failed: u32) -> Result<Option<Ke
     *storage::OWED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(("answered", failed));
-    let (mut driven, mut socket, _) = signing(pack, program, dir)?;
+    let (mut driven, mut socket, _) = signing(pack, (program, "notes"), dir)?;
     let state = settle(&mut driven, &mut socket)?
         .into_iter()
         .rev()
@@ -173,7 +179,7 @@ fn after(
     dir: &Path,
     clear: bool,
 ) -> Result<[[Vec<String>; 2]; 2], String> {
-    let (mut driven, mut socket, provider) = signing(pack, program, dir)?;
+    let (mut driven, mut socket, provider) = signing(pack, (program, "notes"), dir)?;
     settle(&mut driven, &mut socket)?;
     let page = value::Minted {
         table: "pages",
@@ -263,30 +269,64 @@ fn named(answer: Option<&CoreAnswer>) -> String {
     format!("{names:?}")
 }
 
+/// `frame`, its page answers bringing no held text while `bare` lasts
+/// (docs/spec/sync/pages.yaml, Brought).
+fn textless(frame: CoreInput<'static>, bare: &mut usize) -> Result<CoreInput<'static>, String> {
+    let (socket, text) = match frame {
+        CoreInput::Frame { socket, text } => (socket, text),
+        other => return Ok(other),
+    };
+    let mut message: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    let mut bared = false;
+    for modification in message["modifications"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(value) = modification["value"].as_object_mut()
+            && *bare > 0
+            && value.remove("texts").is_some()
+        {
+            *bare -= 1;
+            bared = true;
+        }
+    }
+    let text = if bared {
+        message.to_string().into()
+    } else {
+        text
+    };
+    Ok(CoreInput::Frame { socket, text })
+}
+
 /// `inputs` driven to quiet on a signed-in device, the deployment's frames arriving one a turn as a
-/// socket delivers them, so `watch` shows the write pending before it shows it answered, and the
-/// `unread`th read of the driver's store steps from the first turn failing once. Answers how `call`,
-/// the mutation `path`, was answered and settled, what `watch` showed and how often it was pushed,
-/// and whether that read never came.
+/// socket delivers them, so `watch` shows the write pending before it shows it answered, the first
+/// `bare` page answers that bring a held text arriving without it, and the `unread`th read of the
+/// driver's store steps from the first turn failing once. Answers how `call` was answered and
+/// settled, what `watch` showed and how often the mutation frame holding `push` went, and whether
+/// that read never came.
 fn drove(
     (driven, socket): (&mut Driven, &mut Socket),
     inputs: Vec<CoreInput<'static>>,
-    (call, path): (u32, &str),
+    (call, push): (u32, &str),
     (watch, read): (u32, fn(Option<&CoreAnswer>) -> String),
-    unread: Option<u64>,
+    (unread, mut bare): (Option<u64>, usize),
 ) -> Result<(String, bool), String> {
     socket.heard = Some(Vec::new());
     let from = driven.published.as_ref().map_or(0, Vec::len);
     STEPS.with_borrow_mut(|(held, _)| *held = unread.map(|n| (n, 1)));
-    let drove = driven
-        .drive(inputs)
-        .and_then(|()| socket.answering_late(driven, &|asked| asked == "query"))
-        .and_then(|frames| {
-            frames
-                .into_iter()
-                .try_for_each(|frame| driven.drive(vec![frame]))
-        })
-        .and_then(|()| settle(driven, socket));
+    let drove = driven.drive(inputs).and_then(|()| {
+        loop {
+            let frames = socket.answering_late(driven, &|asked| asked == "query")?;
+            if frames.is_empty() {
+                break settle(driven, socket);
+            }
+            for frame in frames {
+                driven.drive(vec![textless(frame, &mut bare)?])?;
+            }
+        }
+    });
     let unfired = STEPS.with_borrow_mut(|(held, _)| held.take()).is_some();
     let told = drove?;
     let settled: Vec<String> = told
@@ -324,7 +364,7 @@ fn drove(
         .flatten()
         .filter(|frame| {
             serde_json::from_str::<serde_json::Value>(frame)
-                .is_ok_and(|frame| frame["type"] == "Mutation" && frame.to_string().contains(path))
+                .is_ok_and(|frame| frame["type"] == "Mutation" && frame.to_string().contains(push))
         })
         .count();
     Ok((
@@ -343,7 +383,7 @@ fn created(
     dir: &Path,
     unread: Option<u64>,
 ) -> Result<(String, bool), String> {
-    let (mut driven, mut socket, provider) = signing(pack, program, dir)?;
+    let (mut driven, mut socket, provider) = signing(pack, (program, "notes"), dir)?;
     settle(&mut driven, &mut socket)?;
     let listed = Value::Object(Object::from([(
         "paginationOpts",
@@ -374,7 +414,7 @@ fn created(
         inputs,
         (call, "spaces:create"),
         (SPACES, named),
-        unread,
+        (unread, 0),
     )
 }
 
@@ -422,7 +462,7 @@ fn retitled(
     dir: &Path,
     unread: Option<u64>,
 ) -> Result<(String, bool), String> {
-    let (mut driven, mut socket, provider) = signing(pack, program, dir)?;
+    let (mut driven, mut socket, provider) = signing(pack, (program, "notes"), dir)?;
     settle(&mut driven, &mut socket)?;
     let shared = Value::Object(Object::from([
         ("kind", Value::String("shared".into())),
@@ -460,32 +500,128 @@ fn retitled(
         inputs,
         (call, "pages:editTitle"),
         (PAGE, titled),
-        unread,
+        (unread, 0),
     )
+}
+
+/// The title a `guarded:read` answer shows, or how else it answered.
+fn plain(answer: Option<&CoreAnswer>) -> String {
+    let Some(CoreAnswer::Returned { value }) = answer else {
+        return format!("{answer:?}");
+    };
+    format!(
+        "{:?}",
+        Value::decode(value).map(|note| note.get("plain").cloned())
+    )
+}
+
+/// How `notes:retitleOpen` under a watch of `guarded:read` ends, of a title another client started
+/// and the device holds no chunk of (docs/spec/sync/driver.yaml, Heard).
+fn started(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    push: &str,
+    (unread, bare): (Option<u64>, usize),
+) -> Result<(String, bool), String> {
+    let (mut driven, mut socket, provider) = signing(pack, (program, "bench"), dir)?;
+    settle(&mut driven, &mut socket)?;
+    let id = returned(
+        (&mut driven, &mut socket),
+        "guarded:create",
+        &Value::Object(Object::new()),
+    )?;
+    let held = socket.rows("notes")?;
+    let [row] = held.as_slice() else {
+        return Err(format!("notes holds {} rows", held.len()));
+    };
+    socket.write(
+        "notes:setRun",
+        &serde_json::json!({"id": row["_id"], "plain": "theirs", "run": row["run"]}),
+    )?;
+    let got = Value::Object(Object::from([("id", id.clone())]));
+    driven.drive(vec![CoreInput::Watch {
+        watch: PAGE,
+        provider,
+        request: request(CallKind::Query, "guarded:read", &got),
+        hosted: true,
+    }])?;
+    settle(&mut driven, &mut socket)?;
+    let edit = Value::Object(Object::from([
+        ("id", id),
+        ("title", Value::String("mine".into())),
+    ]));
+    let call = driven.next_call();
+    let inputs = vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Mutation, "notes:retitleOpen", &edit),
+    }];
+    drove(
+        (&mut driven, &mut socket),
+        inputs,
+        (call, push),
+        (PAGE, plain),
+        (unread, bare),
+    )
+}
+
+/// The page asked again brings the text, and the write is keyed on it.
+fn reasked(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    unread: Option<u64>,
+) -> Result<(String, bool), String> {
+    started(pack, program, dir, "notes:retitleOpen", (unread, 1))
+}
+
+/// No page brings the text, and the write is refused, which the deployment hears in the writer's
+/// record of it (docs/spec/fields/log.yaml, Unshown).
+fn unshown(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    unread: Option<u64>,
+) -> Result<(String, bool), String> {
+    started(pack, program, dir, r#""refused":[{"#, (unread, usize::MAX))
 }
 
 type Case = fn(&str, &str, &Path, Option<u64>) -> Result<(String, bool), String>;
 
 /// The `landed` gate's line: whether every failed read of each case ends as its control does.
-fn swept(pack: &str, program: &str, dir: &Path) -> bool {
+fn swept([notes, bench]: [&str; 2], program: &str, dir: &Path) -> bool {
     storage::PHASES.get_or_init(|| (entered, left));
-    let cases: [(&str, Case, &str); 2] = [
+    let cases: [(&str, Case, &str, &str); 4] = [
         (
             "created",
             created,
+            notes,
             "shows [\"[(\\\"made\\\", false)]\", \"[(\\\"made\\\", true)]\"], pushed 1,",
         ),
         (
             "retitled",
             retitled,
+            notes,
             "shows [\"Some(String(\\\"a\\\"))\", \"Some(String(\\\"ab\\\"))\"], pushed 1,",
+        ),
+        (
+            "reasked",
+            reasked,
+            bench,
+            "settled [\"notes:retitleOpen Applied None rows 1\"], shows [\"Ok(Some(String(\\\"mine\\\")))\"], pushed 1,",
+        ),
+        (
+            "unshown",
+            unshown,
+            bench,
+            "settled [\"notes:retitleOpen Rejected Some(\\\"EMBEDDED_REJECTED\\\") rows 1\"], shows [\"Ok(Some(String(\\\"mine\\\")))\"], pushed 1,",
         ),
     ];
     let mut pass = true;
     let mut swept = Vec::new();
     let mut differ = Vec::new();
     let mut controls = Vec::new();
-    for (name, case, soundly) in cases {
+    for (name, case, pack, soundly) in cases {
         let control = case(pack, program, &dir.join(name), None).map(|(outcome, _)| outcome);
         pass &= control.as_ref().is_ok_and(|outcome| {
             outcome.starts_with("answer returned") && outcome.contains(soundly)
@@ -524,8 +660,10 @@ fn swept(pack: &str, program: &str, dir: &Path) -> bool {
 }
 
 pub(super) fn run(args: &[String]) -> ExitCode {
-    let [pack, program, dir] = args else {
-        eprintln!("usage: bench-core scale cleared <notes pack> <deployment socket> <dir>");
+    let [pack, bench, program, dir] = args else {
+        eprintln!(
+            "usage: bench-core scale cleared <notes pack> <bench pack> <deployment socket> <dir>"
+        );
         return ExitCode::FAILURE;
     };
     let dir = Path::new(dir);
@@ -568,7 +706,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             "control": format!("{sound:?}"),
         })
     );
-    let landed = swept(pack, program, dir);
+    let landed = swept([pack, bench], program, dir);
     if pass && held && landed {
         ExitCode::SUCCESS
     } else {

@@ -325,10 +325,14 @@ const linearPack = (stores: string): Promise<string> =>
 const relaidRace = (): Promise<Ran> =>
   coreRace("relaid", async (stores) => [await notesPack(stores), await linearPack(stores)]);
 
-/** The `cleared` gate (`bench-core scale cleared`): the notes demo's pack and the deployment's
- * socket it runs against. */
+/** The `cleared` gate (`bench-core scale cleared`): the notes demo's pack, the bench
+ * application's and the deployment's socket they run against. */
 const clearedRace = (): Promise<Ran> =>
-  coreRace("cleared", async (stores) => [await notesPack(stores), (await oracleBuild()).socket]);
+  coreRace("cleared", async (stores) => [
+    await notesPack(stores),
+    await linearPack(stores),
+    (await oracleBuild()).socket,
+  ]);
 
 /** The `files` gate (`bench-core scale files`): the bench application's pack, built as
  * {@link notesPack} builds what it compiles with. */
