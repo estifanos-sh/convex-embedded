@@ -219,9 +219,6 @@ impl Containers {
             self.own = own;
             return Err(refusal);
         }
-        if let Some(own) = own {
-            self.unname(own, answered.unwrap_or(i64::MIN));
-        }
         self.owners.writer = Some(fresh);
         self.copied = None;
         self.tie = fresh.tie();
@@ -241,11 +238,8 @@ impl Containers {
         let Some(retired) = self.owners.retake(through) else {
             return Ok(Vec::new());
         };
-        let (last, from, index) = (retired.through, retired.holds(), retired.index);
+        let (last, from) = (retired.through, retired.holds());
         self.unsaved_owners = true;
-        if let Some(index) = index {
-            self.unname(index, through);
-        }
         if !self
             .records
             .range(through.saturating_add(1)..=last)
@@ -299,6 +293,7 @@ impl Containers {
             self.refold.mark(foreign);
             return Ok(Vec::new());
         }
+        let current = self.own_index();
         if self.own.is_none()
             && let Some(own) = own
         {
@@ -321,6 +316,7 @@ impl Containers {
             heads: &heads,
             foreign,
             bare,
+            current,
         };
         #[cfg(feature = "counters")]
         let mapping = crate::Phase::enter("reseed: map");
@@ -513,15 +509,14 @@ impl Containers {
         for record in self.foreign.values_mut() {
             let mut moved = false;
             for edited in &mut record.edits {
-                for op in &mut edited.ops {
-                    moved |= expected(op, &mut |id| match spelled(*id, (from, index)) {
-                        Some(spelled) if held.contains(&spelled) => {
-                            *id = spelled;
-                            true
-                        }
-                        _ => false,
-                    });
-                }
+                edited.ids(&mut |id| {
+                    if let Some(spelled) =
+                        spelled(*id, (from, index)).filter(|spelled| held.contains(spelled))
+                    {
+                        *id = spelled;
+                        moved = true;
+                    }
+                });
             }
             if moved {
                 self.unsaved_records.push(record.dot());
@@ -1144,34 +1139,6 @@ pub(super) fn spelled(id: ItemId, (from, index): (u32, u32)) -> Option<ItemId> {
     })
 }
 
-pub(super) fn expected(op: &mut Op, id: &mut dyn FnMut(&mut ItemId) -> bool) -> bool {
-    match op {
-        Op::Drop { items } => {
-            let mut any = false;
-            items.each(&mut |item| any |= id(item));
-            any
-        }
-        Op::Set { id: item, .. }
-        | Op::Move { id: item, .. }
-        | Op::Keyed {
-            item: Some(item), ..
-        } => id(item),
-        Op::Hang {
-            id: item, parent, ..
-        } => {
-            let moved = id(item);
-            parent.as_mut().is_some_and(&mut *id) || moved
-        }
-        Op::Nest { parent, .. } => parent.as_mut().is_some_and(id),
-        Op::Ahead(inner) => expected(inner, id),
-        Op::Insert { .. }
-        | Op::Delete { .. }
-        | Op::Mark { .. }
-        | Op::Put { .. }
-        | Op::Keyed { item: None, .. } => false,
-    }
-}
-
 /// docs/spec/mutations/admission.yaml, Reminted
 fn placed(edits: &[&Edited]) -> (Vec<(Run, i64)>, Vec<ItemId>) {
     let mut keys = Vec::new();
@@ -1201,11 +1168,10 @@ fn renamed(op: &mut Op, key: &Placed, ids: &FxHashMap<ItemId, ItemId>) {
     if let Op::Ahead(inner) = op {
         return renamed(inner, key, ids);
     }
-    expected(op, &mut |id| {
+    op.ids(&mut |id| {
         if let Some(to) = ids.get(id) {
             *id = *to;
         }
-        false
     });
     let (Op::Delete { spans } | Op::Mark { spans, .. }) = op else {
         return;

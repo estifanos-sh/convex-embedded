@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Edited};
 use sequence::chunk::items::{Hung, ItemId};
@@ -18,7 +18,7 @@ use sequence::chunk::text::{Seg, Span, Text, count};
 use sequence::chunk::{ChosenSet, list};
 use value::Value;
 
-use super::write::{expected, spelled};
+use super::write::spelled;
 use super::{Containers, Docs, Draft, Head};
 use crate::error::StorageError;
 use crate::held::align::Snakes;
@@ -141,6 +141,10 @@ struct Group {
 pub(super) struct Rekey {
     addresses: Vec<Vec<String>>,
     lanes: Vec<Lane>,
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    current: u32,
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    minted: FxHashSet<(u32, i64)>,
 }
 
 /// docs/spec/fields/log.yaml, Flipped
@@ -149,6 +153,8 @@ pub(super) struct Theirs<'a> {
     pub(super) foreign: bool,
     /// docs/spec/fields/log.yaml, Born
     pub(super) bare: Option<(u32, u32)>,
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    pub(super) current: u32,
 }
 
 struct Laid<'a> {
@@ -250,6 +256,21 @@ impl Rekey {
             lane.minted(address, &ours.router, records, kept)?;
             lanes.push(lane);
         }
+        let mut minted = FxHashSet::default();
+        for (record, own, _) in records.iter().filter(|(_, own, _)| *own != theirs.current) {
+            for op in record.edits.iter().flat_map(|edited| &edited.ops) {
+                if let Op::Put { items, .. } | Op::Nest { items, .. } = op {
+                    minted.extend(
+                        items
+                            .iter()
+                            .filter(|item| {
+                                [Who::OWN, Who::Index(*own)].contains(&item.id.author.who())
+                            })
+                            .map(|item| (*own, item.id.counter)),
+                    );
+                }
+            }
+        }
         Ok(Self {
             addresses: seed
                 .containers
@@ -257,6 +278,8 @@ impl Rekey {
                 .map(|held| held.address.clone())
                 .collect(),
             lanes,
+            current: theirs.current,
+            minted,
         })
     }
 
@@ -295,20 +318,27 @@ impl Rekey {
         counter: &mut i64,
         keyed: &mut Vec<(usize, usize)>,
     ) -> Result<Vec<Edited>, StorageError> {
+        let moved = own != self.current;
+        let mut resolved = FxHashSet::default();
         let mut out = Vec::with_capacity(record.edits.len());
         let mut commands = 0;
         for edited in &record.edits {
-            let address = self.held_address(&edited.address, own);
+            let mut edited = edited.clone();
+            edited.ids(&mut |id| {
+                let counter = id.counter;
+                if resolve_own(id, own) {
+                    resolved.insert(counter);
+                }
+            });
             let at = self
                 .addresses
                 .iter()
-                .position(|held| names(&address, own, held))
+                .position(|held| names(&edited.address, own, held))
                 .ok_or_else(|| lost("container"))?;
             let lane = self.lanes.get_mut(at).ok_or_else(|| lost("container"))?;
             let mut ops = Vec::with_capacity(edited.ops.len());
             for op in &edited.ops {
-                let mut op = owned(op, own)?;
-                expected(&mut op, &mut |id| lane.held(id, own));
+                let op = owned(op, own)?;
                 let mut placed = Vec::new();
                 let rewritten = lane.op(&op, (author, counter), &mut placed);
                 keyed.extend(placed.into_iter().map(|own| (at, own)));
@@ -318,41 +348,38 @@ impl Rekey {
             }
             commands += ops.len();
             if !ops.is_empty() {
-                out.push(Edited { address, ops });
+                out.push(Edited {
+                    address: edited.address,
+                    ops,
+                });
             }
         }
         if commands > value::Limits::RECORD_COMMANDS {
             return Err(StorageError::crowded());
         }
+        // docs/spec/sync/reclaim.yaml, Rotate
+        for edited in &mut out {
+            edited.ids(&mut |id| {
+                let Who::Index(index) = id.author.who() else {
+                    return;
+                };
+                let kept = !moved && index == own && resolved.contains(&id.counter);
+                if kept || self.minted.contains(&(index, id.counter)) {
+                    id.author = Author::new(Who::OWN, id.author.minter());
+                }
+            });
+        }
         Ok(out)
     }
+}
 
-    /// docs/spec/fields/kinds.yaml, Composed
-    fn held_address(&self, address: &[String], own: u32) -> Vec<String> {
-        let mut address = address.to_vec();
-        for place in 0..address.len() {
-            let Some(mut id) = address
-                .get(place)
-                .and_then(|key| key.strip_prefix('$'))
-                .and_then(ItemId::decode)
-            else {
-                continue;
-            };
-            let lane = address.get(..place).and_then(|parent| {
-                let at = self
-                    .addresses
-                    .iter()
-                    .position(|held| names(parent, own, held))?;
-                self.lanes.get(at)
-            });
-            if lane.is_some_and(|lane| lane.held(&mut id, own))
-                && let Some(key) = address.get_mut(place)
-            {
-                *key = fold::segment(id);
-            }
-        }
-        address
+/// docs/spec/fields/log.yaml, Rekeyed
+fn resolve_own(id: &mut ItemId, own: u32) -> bool {
+    let written = id.author.who() == Who::OWN;
+    if written {
+        id.author = Author::new(Who::Index(own), id.author.minter());
     }
+    written
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
@@ -463,13 +490,6 @@ impl Lane {
                 parents.push((parent.map_or(Hung::Root, Hung::Under), item.id));
             }
             let spelled = bare.and_then(|bare| spelled(item.id, bare));
-            if spelled.is_some() {
-                let own = ItemId {
-                    author: Author::new(Who::OWN, item.id.author.minter()),
-                    counter: item.id.counter,
-                };
-                ids.insert(own, cell);
-            }
             if foreign {
                 mine.push(item);
             } else {
@@ -542,7 +562,7 @@ impl Lane {
             for op in &edited.ops {
                 let parent = self.siblings.as_ref().map_or(Hung::List, |siblings| {
                     siblings.parent(op, &mut |id| {
-                        self.held(id, own);
+                        resolve_own(id, own);
                         self.ids.get(id).copied()
                     })
                 });
@@ -829,18 +849,6 @@ impl Lane {
             }
         }
         Ok(out)
-    }
-
-    fn held(&self, id: &mut ItemId, own: u32) -> bool {
-        let named = ItemId {
-            author: Author::new(Who::Index(own), id.author.minter()),
-            counter: id.counter,
-        };
-        let moved = id.author.who() == Who::OWN && self.ids.contains_key(&named);
-        if moved {
-            *id = named;
-        }
-        moved
     }
 
     /// docs/spec/fields/held.yaml, Paired

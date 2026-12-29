@@ -4,8 +4,6 @@ use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::rc::Rc;
 
-use rustc_hash::FxHashSet;
-
 use super::Refold;
 use crate::error::StorageError;
 use crate::held::record::{Dot, Pair, Phase};
@@ -13,8 +11,7 @@ use crate::held::session;
 use crate::held::view::lost;
 use sequence::Writer;
 use sequence::chunk::fold::{self, Edited};
-use sequence::chunk::key::{Author, Tie, Who};
-use sequence::chunk::op::Op;
+use sequence::chunk::key::Tie;
 use value::Value;
 
 use super::{Base, Containers, Rank};
@@ -264,55 +261,6 @@ impl Containers {
     /// docs/spec/sync/reclaim.yaml, Owners
     pub(crate) fn unlist(&mut self, writer: Writer) {
         self.unsaved_owners |= self.owners.spend(writer);
-    }
-
-    /// docs/spec/sync/reclaim.yaml, Rotate
-    pub(super) fn unname(&mut self, own: u32, past: i64) {
-        let index = Who::Index(own);
-        let mut minted = FxHashSet::default();
-        for record in self
-            .records
-            .range(past.saturating_add(1)..)
-            .map(|(_, record)| record)
-            .filter(|record| record.stage.phase() == Phase::Local)
-        {
-            for op in record.edits.iter().flat_map(|edited| &edited.ops) {
-                if let Op::Put { items, .. } | Op::Nest { items, .. } = op {
-                    minted.extend(
-                        items
-                            .iter()
-                            .filter(|item| item.id.author.who() == index)
-                            .map(|item| item.id.counter),
-                    );
-                }
-            }
-        }
-        if minted.is_empty() {
-            return;
-        }
-        let mut moved = false;
-        for record in self
-            .records
-            .range_mut(past.saturating_add(1)..)
-            .map(|(_, record)| record)
-            .filter(|record| record.stage.phase() == Phase::Local)
-        {
-            let mut renamed = false;
-            for op in record.edits.iter_mut().flat_map(|edited| &mut edited.ops) {
-                op.ids(&mut |id| {
-                    let own = id.author.who() == index && minted.contains(&id.counter);
-                    if own {
-                        id.author = Author::new(Who::OWN, id.author.minter());
-                    }
-                    renamed |= own;
-                });
-            }
-            if renamed {
-                self.unsaved_records.push(Dot::own(record.counter));
-            }
-            moved |= renamed;
-        }
-        self.refold.mark(moved);
     }
 
     /// docs/spec/mutations/revisions.yaml, Shown

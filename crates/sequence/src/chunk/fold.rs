@@ -308,6 +308,25 @@ pub struct Edited {
     pub ops: Vec<Op>,
 }
 
+impl Edited {
+    /// docs/spec/fields/ids.yaml, Named
+    pub fn ids(&mut self, each: &mut dyn FnMut(&mut ItemId)) {
+        for key in &mut self.address {
+            let Some(mut id) = key.strip_prefix('$').and_then(ItemId::decode) else {
+                continue;
+            };
+            let was = id;
+            each(&mut id);
+            if id != was {
+                *key = segment(id);
+            }
+        }
+        for op in &mut self.ops {
+            op.ids(&mut *each);
+        }
+    }
+}
+
 pub enum Unchanged {
     Chunk(Chunk),
     Ids(Ids),
