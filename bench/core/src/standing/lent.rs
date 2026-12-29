@@ -4,20 +4,28 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use seal::component::{Answer, Call, Head, Put, Ref, Refused, Row, Tenure, served, staging};
+use seal::component::{
+    Answer, Call, Head, Put, Ref, Refused, Row, Rows, Tenure, healed, request, served, staging,
+};
 use seal::layout::{Entry, Op};
-use seal::{Key, Now, Stage};
+use seal::{Claim, History, Key, Now, Stage};
 use serde_json::{Value, json};
-use value::{Digest, Writer};
+use value::{Digest, Reader, Writer};
 
-use super::{Refused as Failed, Room, shown};
+use super::{Refused as Failed, Room, Step, shown};
 
 struct NodeRow {
     account: Digest,
     device: [u8; 32],
     rests: u32,
-    alive: bool,
     row: Vec<u8>,
+}
+
+struct Logged {
+    account: Digest,
+    member: Option<Digest>,
+    row: Vec<u8>,
+    bytes: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -37,11 +45,15 @@ struct Store {
     invites: BTreeMap<Digest, Vec<u8>>,
     ids: BTreeSet<[u8; 16]>,
     names: BTreeSet<[u8; 32]>,
-    stagings: BTreeMap<[u8; 16], Stage>,
-    wrapped: BTreeMap<([u8; 16], Digest), [u8; 32]>,
+    stagings: BTreeMap<[u8; 16], Vec<u8>>,
+    claims: BTreeMap<([u8; 16], Digest), Claim>,
+    falls: BTreeMap<(Digest, u32), Vec<u8>>,
+    entries: Vec<Logged>,
     accounts: BTreeMap<Digest, AccountRows>,
     /// The last call's rounds, refs asked and rows lent.
     asked: (usize, usize, usize),
+    /// The rows the last ordered call put.
+    put: usize,
 }
 
 fn bytes(write: &dyn Fn(&mut Writer)) -> Vec<u8> {
@@ -52,6 +64,16 @@ fn bytes(write: &dyn Fn(&mut Writer)) -> Vec<u8> {
 
 fn encoded(entry: &Entry) -> Vec<u8> {
     bytes(&|out| entry.encode(out))
+}
+
+/// A staging row's base and claims.
+fn stage_of(row: &[u8]) -> Result<Stage, Failed> {
+    let mut input = Reader::new(row);
+    let _: [u8; 16] = input.array().map_err(|_| "a staging row")?;
+    Ok(Stage {
+        base: input.u32().map_err(|_| "a staging row")?,
+        claims: input.u32().map_err(|_| "a staging row")?,
+    })
 }
 
 impl Store {
@@ -85,47 +107,53 @@ impl Store {
         Ok(store)
     }
 
-    fn nodes(&self, of: &dyn Fn(&NodeRow) -> bool) -> Vec<Vec<u8>> {
-        self.nodes
-            .values()
-            .filter(|node| node.alive && of(node))
-            .map(|node| node.row.clone())
-            .collect()
-    }
-
     fn rows(&self, of: Ref) -> Vec<Vec<u8>> {
         let one = |row: Option<Vec<u8>>| row.into_iter().collect::<Vec<_>>();
         let account = |root: Digest| self.accounts.get(&root);
-        let tenures = |root: Digest, of: &dyn Fn(&Tenure) -> bool| {
-            account(root)
+        let node = |found: &dyn Fn(&NodeRow) -> bool| {
+            one(self
+                .nodes
+                .values()
+                .rev()
+                .find(|node| found(node))
+                .map(|node| node.row.clone()))
+        };
+        let tenure = |root: Digest, found: &dyn Fn(&Tenure) -> bool| {
+            one(account(root)
                 .into_iter()
                 .flat_map(|held| held.tenures.values())
-                .filter(|held| of(held))
-                .map(|held| bytes(&|out| held.encode(out)))
-                .collect::<Vec<_>>()
+                .filter(|held| found(held))
+                .max_by_key(|held| held.from)
+                .map(|held| bytes(&|out| held.encode(out))))
         };
+        let fell = |root: Digest, place: u32| {
+            one(self
+                .falls
+                .range((root, place.saturating_add(1))..=(root, u32::MAX))
+                .next()
+                .map(|(_, row)| row.clone()))
+        };
+        let logged = |from: u32| self.entries.get(from as usize..).unwrap_or_default();
+        let prefix = |length: u32| self.entries.get(..length as usize).unwrap_or_default();
         match of {
             Ref::Fold(Row::Member(account)) => one(self.standings.get(&account).cloned()),
-            Ref::Fold(Row::Node(at)) => one(self.nodes.get(&at).map(|node| node.row.clone())),
-            Ref::Fold(Row::Signed(account, device, rests)) => self
-                .nodes(&|node| (node.account, node.device, node.rests) == (account, device, rests)),
-            Ref::Fold(Row::SignedBy(account, device)) => {
-                self.nodes(&|node| (node.account, node.device) == (account, device))
+            Ref::Fold(Row::Node(at)) | Ref::Prior(at) => {
+                one(self.nodes.get(&at).map(|node| node.row.clone()))
             }
-            Ref::Fold(Row::Under(under)) => self.nodes(&|node| node.rests == under),
+            Ref::Fold(Row::Signed(of, device, rests)) => {
+                node(&|node| (node.account, node.device, node.rests) == (of, device, rests))
+            }
+            Ref::Fold(Row::SignedBy(of)) => node(&|node| node.account == of),
             Ref::Fold(Row::Invite(invite)) => one(self.invites.get(&invite).cloned()),
             Ref::Fold(Row::Id(id)) => one(self.ids.contains(&id).then(|| vec![1])),
             Ref::Fold(Row::Name(name)) => one(self.names.contains(&name).then(|| vec![1])),
             Ref::Entry(root, length) => one(account(root)
                 .and_then(|held| held.entries.get((length as usize).checked_sub(1)?))
                 .map(encoded)),
-            Ref::Tenure(root, device, length) => tenures(root, &|held| {
+            Ref::Tenure(root, device, length) => tenure(root, &|held| {
                 held.device == device && held.from < u64::from(length)
-            })
-            .pop()
-            .into_iter()
-            .collect(),
-            Ref::Dismissed(root, after, before) => tenures(root, &|held| {
+            }),
+            Ref::Severed(root, after, before) => tenure(root, &|held| {
                 (u64::from(after)..u64::from(before)).contains(&held.until)
             }),
             Ref::Recipient(root, length) => one(account(root).and_then(|held| {
@@ -139,42 +167,98 @@ impl Store {
                     })
             })),
             Ref::Succeeded(_) | Ref::Removes(..) => Vec::new(),
-            Ref::Stagings => self
-                .stagings
+            Ref::Stage(id) => one(self.stagings.get(&id).cloned()),
+            Ref::Claim(id, account) => one(self
+                .claims
+                .get(&(id, account))
+                .map(|claim| bytes(&|out| claim.encode(out)))),
+            Ref::Fell(root, place) | Ref::PriorFell(root, place) => fell(root, place),
+            Ref::Word(member, before) => one(prefix(before)
                 .iter()
-                .filter(|(_, stage)| matches!(stage, Stage::Live(_)))
-                .map(|(id, stage)| staging(id, *stage))
-                .collect(),
-            Ref::Stage(id) => one(self.stagings.get(&id).map(|stage| staging(&id, *stage))),
-            Ref::Wrapped(id, account) => {
-                one(self.wrapped.get(&(id, account)).map(|to| to.to_vec()))
-            }
+                .rev()
+                .find(|entry| entry.member == Some(member))
+                .map(|entry| entry.row.clone())),
+            Ref::Past(account, from) => one(logged(from)
+                .iter()
+                .find(|entry| entry.account == account)
+                .map(|entry| entry.bytes.clone())),
+            Ref::Prefix(length) => one(prefix(length).last().map(|entry| entry.row.clone())),
         }
     }
 
-    /// Makes `call` until the module asks no more, each time with every row it asked so far.
+    fn lend(&mut self, asks: Vec<Ref>, had: &mut BTreeSet<Ref>) -> Result<Rows, Failed> {
+        if asks.iter().any(|of| !had.insert(*of)) {
+            return Err("a row asked twice".into());
+        }
+        Ok(asks.into_iter().map(|of| (of, self.rows(of))).collect())
+    }
+
+    /// Makes `call` until the module asks no more, each round lending what the last one asked.
     fn call(&mut self, call: &Call) -> Result<Answer, Failed> {
-        let mut lent: Vec<(Ref, Vec<Vec<u8>>)> = Vec::new();
-        let mut rounds = 1;
+        let mut input = request(Some(call), &Vec::new());
+        let (mut had, mut rounds, mut lent) = (BTreeSet::new(), 1, 0);
         loop {
-            match Answer::decode(&served(&call.encode(&lent)))? {
+            match Answer::decode(&served(&input))? {
                 Answer::Asks(asks) => {
-                    if asks.iter().any(|of| lent.iter().any(|(had, _)| had == of)) {
-                        return Err("a row asked twice".into());
-                    }
-                    lent.extend(asks.into_iter().map(|of| (of, self.rows(of))));
+                    let rows = self.lend(asks, &mut had)?;
+                    lent += rows.iter().map(|(_, rows)| rows.len()).sum::<usize>();
+                    input = request(None, &rows);
                     rounds += 1;
                 }
                 answer => {
-                    let rows = lent.iter().map(|(_, rows)| rows.len()).sum();
-                    self.asked = (rounds, lent.len(), rows);
+                    self.asked = (rounds, had.len(), lent);
                     return Ok(answer);
                 }
             }
         }
     }
 
-    fn write(&mut self, put: Vec<Put>, out: &[u32], ends: bool) {
+    /// The claims a successor of the first `length` entries would make, read back.
+    fn healed(&mut self, length: usize, claims: [&[Digest]; 3]) -> Result<bool, Failed> {
+        let length = u32::try_from(length)?;
+        let mut rows = Rows::new();
+        let mut had = BTreeSet::new();
+        loop {
+            match healed(rows.clone(), length, claims) {
+                Ok(ordered) => return Ok(ordered),
+                Err(asks) => rows.extend(self.lend(asks, &mut had)?),
+            }
+        }
+    }
+
+    /// Judges `entry` and files `claims` under `id`; writes what an ordered one changes.
+    fn judge(
+        &mut self,
+        entry: Option<&Entry>,
+        (id, claims): ([u8; 16], Vec<Claim>),
+        write: bool,
+    ) -> Result<Option<Refused>, Failed> {
+        let call = Call::Judge {
+            head: self.head.clone(),
+            entries: entry.map(encoded).into_iter().collect(),
+            staging: id,
+            claims: claims.clone(),
+        };
+        match self.call(&call)? {
+            Answer::Ordered { head, put } if write => {
+                self.head = Some(*head);
+                self.put = put.len();
+                for claim in claims {
+                    self.claims.insert((id, *claim.account()), claim);
+                }
+                self.write(put, entry);
+                Ok(None)
+            }
+            Answer::Ordered { .. } => Ok(None),
+            Answer::Refused(refused @ (Refused::Invalid(_) | Refused::Unstaged)) => {
+                Ok(Some(refused))
+            }
+            Answer::Refused(refused) => Err(format!("refused {refused:?}").into()),
+            _ => Err("a judgement's answer".into()),
+        }
+    }
+
+    fn write(&mut self, put: Vec<Put>, entry: Option<&Entry>) {
         for row in put {
             match row {
                 Put::Member { account, row } => {
@@ -185,14 +269,12 @@ impl Store {
                     account,
                     device,
                     rests,
-                    alive,
                     row,
                 } => {
                     let node = NodeRow {
                         account,
                         device,
                         rests,
-                        alive,
                         row,
                     };
                     self.nodes.insert(at, node);
@@ -200,45 +282,35 @@ impl Store {
                 Put::Invite { entry, row } => {
                     self.invites.insert(entry, row);
                 }
-                Put::Stage { id, stage } => {
-                    if ends || stage != Stage::Tainted {
-                        self.stagings.insert(id, stage);
+                Put::Stage { id, stage, keyed } => {
+                    self.stagings.insert(id, staging(&id, stage, keyed));
+                }
+                Put::Fall {
+                    account,
+                    place,
+                    row,
+                } => {
+                    self.falls.insert((account, place), row);
+                }
+                Put::Entry {
+                    account,
+                    member,
+                    name,
+                    row,
+                    ..
+                } => {
+                    self.names.extend(name);
+                    if let Some(Op::Key { id, .. }) = entry.map(|entry| &entry.body.op) {
+                        self.ids.insert(*id);
                     }
+                    self.entries.push(Logged {
+                        account,
+                        member,
+                        row,
+                        bytes: entry.map_or_default(encoded),
+                    });
                 }
             }
-        }
-        for at in out {
-            self.nodes.remove(at);
-        }
-    }
-
-    /// Judges `entry`; writes what an ordered one changes.
-    fn judge(
-        &mut self,
-        entry: &Entry,
-        wraps: Vec<(Digest, [u8; 32])>,
-        ends: bool,
-    ) -> Result<Option<Refused>, Failed> {
-        let call = Call::Judge {
-            head: self.head.clone(),
-            entry: encoded(entry),
-            wraps,
-        };
-        match self.call(&call)? {
-            Answer::Ordered { head, put, out } => {
-                self.head = Some(*head);
-                self.write(put, &out, ends);
-                if let Op::Key { id, recipient, .. } = &entry.body.op {
-                    self.ids.insert(*id);
-                    self.names.insert(seal::named(recipient));
-                }
-                Ok(None)
-            }
-            Answer::Refused(refused @ (Refused::Invalid(_) | Refused::Unstaged)) => {
-                Ok(Some(refused))
-            }
-            Answer::Refused(refused) => Err(format!("refused {refused:?}").into()),
-            _ => Err("a judgement's answer".into()),
         }
     }
 
@@ -256,6 +328,14 @@ impl Store {
             } => Ok((now, place, recipient)),
             _ => Err("a standing's answer".into()),
         }
+    }
+
+    /// Whether a mark of `account` is taken: admitted by its last word, on a dead path.
+    fn fallen(&mut self, account: Digest) -> Result<bool, Failed> {
+        let asked = self.asked;
+        let refused = self.judge(None, ([u8::MAX; 16], vec![Claim::Mark(account)]), false)?;
+        self.asked = asked;
+        Ok(refused.is_none())
     }
 
     /// The nodes of the longest chain of nodes.
@@ -276,14 +356,19 @@ fn counted(store: &Store, entry: &Entry, at: usize) -> Value {
     let (rounds, refs, rows) = store.asked;
     let kind = format!("{:?}", entry.body.op);
     let kind = kind.split([' ', '(', '{']).next().unwrap_or_default();
-    json!({ "at": at, "op": kind, "rounds": rounds, "refs": refs, "rows": rows, "depth": store.depth() })
+    let (put, depth) = (store.put, store.depth());
+    json!({ "at": at, "op": kind, "rounds": rounds, "refs": refs, "rows": rows, "put": put, "depth": depth })
 }
 
 fn state(room: &Room, store: &mut Store, plain: bool) -> Result<Value, Failed> {
     let mut state = Vec::new();
-    for account in &room.accounts {
+    let mut fallen = Vec::new();
+    for (number, account) in (0_usize..).zip(&room.accounts) {
         let of = *account.log.root();
         let (now, place, recipient) = store.standing(of)?;
+        if store.fallen(of)? {
+            fallen.push(number);
+        }
         let now = now.map(|now| match now {
             Now::Dropped if !plain => "dropped",
             Now::Member | Now::Dropped => "member",
@@ -292,11 +377,14 @@ fn state(room: &Room, store: &mut Store, plain: bool) -> Result<Value, Failed> {
         let recipient = recipient.and_then(|recipient| room.generation(&of, &recipient));
         state.push(json!([now, place, recipient]));
     }
-    state.push(json!(store.head.as_ref().map(|head| head.count)));
+    let head = store.head.as_ref().ok_or("a head")?;
+    state.push(json!(head.admitted));
+    state.push(json!(head.shaken));
+    state.push(json!(fallen));
     Ok(Value::Array(state))
 }
 
-/// As `fold`, through the module: a `Key`'s call carries a wrap for every member.
+/// As `fold`, through the module: a `Key`'s call carries a claim for every account admitted.
 pub(super) fn fold(
     sequence: &Value,
     plain: bool,
@@ -313,16 +401,21 @@ pub(super) fn fold(
         .ok_or("entries")?
     {
         let (entry, keyed) = room.draw(drawn)?;
-        let mut wraps = Vec::new();
-        if matches!(entry.body.op, Op::Key { .. }) && store.head.is_some() {
+        let (mut id, mut claims) = ([0; 16], Vec::new());
+        if let Op::Key { id: fresh, .. } = &entry.body.op
+            && store.head.is_some()
+        {
+            id = *fresh;
             for account in &room.accounts {
                 let of = *account.log.root();
-                if let (Some(Now::Member), _, Some(recipient)) = store.standing(of)? {
-                    wraps.push((of, recipient));
+                if store.fallen(of)? {
+                    claims.push(Claim::Mark(of));
+                } else if let (Some(Now::Member), _, Some(recipient)) = store.standing(of)? {
+                    claims.push(Claim::Wrap(of, recipient));
                 }
             }
         }
-        let refused = store.judge(&entry, wraps, true)?;
+        let refused = store.judge(Some(&entry), (id, claims), true)?;
         if let Some(counts) = counts.as_deref_mut() {
             counts.push(counted(&store, &entry, room.entries.len()));
         }
@@ -335,83 +428,9 @@ pub(super) fn fold(
                     states.push(state(&room, &mut store, plain)?);
                 }
             }
-            Some(Refused::Unstaged) => return Err("a key its wraps did not complete".into()),
+            Some(Refused::Unstaged) => return Err("a key its claims did not complete".into()),
             Some(_) => verdicts.push(json!("refused")),
         }
-    }
-    Ok(())
-}
-
-/// As `stage`, through the module: the staging is the next `Key`'s.
-pub(super) fn stage(
-    sequence: &Value,
-    plain: bool,
-    lines: &mut Vec<Value>,
-    mut counts: Option<&mut Vec<Value>>,
-) -> Result<(), Failed> {
-    let mut room = Room::open(sequence)?;
-    let mut store = Store::open(&room)?;
-    let mut id = room.ahead()?;
-    store.stagings.insert(id, Stage::Live(0));
-    let held = |store: &Store, id: &[u8; 16]| {
-        let stage = store.stagings.get(id).copied().unwrap_or(Stage::Tainted);
-        let wraps = match stage {
-            Stage::Live(wraps) => wraps as usize,
-            _ => 0,
-        };
-        shown(stage, wraps)
-    };
-    for step in sequence
-        .get("steps")
-        .and_then(Value::as_array)
-        .ok_or("steps")?
-    {
-        if step.is_array() {
-            let number = step.get(1).and_then(Value::as_u64).ok_or("an account")?;
-            let number = usize::try_from(number)?;
-            let generation = step.get(2).and_then(Value::as_u64).ok_or("a generation")?;
-            let account = *room.account(number)?.log.root();
-            let recipient = room.recipient(number, generation)?;
-            let call = Call::File {
-                head: store.head.clone().ok_or("a head")?,
-                id,
-                wraps: vec![(account, recipient)],
-            };
-            let moved = match store.call(&call)? {
-                Answer::Filed { stage, .. } => {
-                    store.wrapped.insert((id, account), recipient);
-                    store.stagings.insert(id, stage) != Some(stage)
-                }
-                Answer::Refused(Refused::Invalid(_)) => false,
-                _ => return Err("a page's answer".into()),
-            };
-            lines.push(json!({ "filed": moved, "stage": held(&store, &id) }));
-            continue;
-        }
-        let (entry, keyed) = room.draw(step)?;
-        let key = matches!(entry.body.op, Op::Key { .. });
-        let refused = store.judge(&entry, Vec::new(), !plain)?;
-        if let Some(counts) = counts.as_deref_mut() {
-            counts.push(counted(&store, &entry, room.entries.len()));
-        }
-        let ordered = refused.is_none();
-        let admitted = matches!(refused, None | Some(Refused::Unstaged));
-        if ordered {
-            room.older = keyed.or_else(|| room.older.take());
-            room.entries.push(entry);
-        } else {
-            room.ahead = keyed.or_else(|| room.ahead.take());
-        }
-        if key && ordered {
-            id = room.ahead()?;
-            store.stagings.insert(id, Stage::Live(0));
-        }
-        let verdict = if admitted { "admitted" } else { "refused" };
-        let mut line = json!({ "verdict": verdict, "stage": held(&store, &id) });
-        if key && let Some(line) = line.as_object_mut() {
-            line.insert("ordered".to_owned(), json!(ordered));
-        }
-        lines.push(line);
     }
     Ok(())
 }
@@ -424,4 +443,132 @@ impl Room {
         self.ahead = Some(key);
         Ok(id)
     }
+
+    /// The next `Key` a standing member would sign, drawn and signed, where one stands.
+    fn candidate(&mut self, store: &mut Store) -> Result<Option<Entry>, Failed> {
+        for number in 0..self.accounts.len() {
+            let account = self.account(number)?;
+            let of = *account.log.root();
+            let (Some(Now::Member), place, _) = store.standing(of)? else {
+                continue;
+            };
+            let log = &self.account(number)?.log;
+            let device = (0..3).find(|each| {
+                super::device(number, *each)
+                    .is_ok_and(|held| log.tenure(&held.key(), place).is_some())
+            });
+            let Some(device) = device else {
+                continue;
+            };
+            let drawn = json!({ "account": number, "device": device, "len": place, "op": ["key"] });
+            let ahead = self.ahead.clone();
+            let entry = self.draw(&drawn)?.0;
+            self.ahead = ahead;
+            return Ok(Some(entry));
+        }
+        Ok(None)
+    }
+}
+
+/// As `stage`, through the module: the staging's rows are its own.
+pub(super) fn stage(
+    sequence: &Value,
+    plain: bool,
+    lines: &mut Vec<Value>,
+    mut counts: Option<&mut Vec<Value>>,
+) -> Result<(), Failed> {
+    let mut room = Room::open(sequence)?;
+    let mut store = Store::open(&room)?;
+    let mut id = room.ahead()?;
+    let opened = |store: &mut Store, id: [u8; 16], length: usize| {
+        let base = if plain {
+            u32::MAX
+        } else {
+            u32::try_from(length)?
+        };
+        store
+            .stagings
+            .insert(id, staging(&id, Stage::opened(base), false));
+        Ok::<_, Failed>(())
+    };
+    opened(&mut store, id, 0)?;
+    for step in sequence
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or("steps")?
+    {
+        let mut answer = serde_json::Map::new();
+        match Step::decode(step).transpose()? {
+            Some(Step::Open) => {
+                id = room.ahead()?;
+                opened(&mut store, id, room.entries.len())?;
+            }
+            Some(named @ (Step::File(..) | Step::Mark(_))) => {
+                let claim = match named {
+                    Step::File(number, generation) => Claim::Wrap(
+                        *room.account(number)?.log.root(),
+                        room.recipient(number, generation)?,
+                    ),
+                    Step::Mark(number) => Claim::Mark(*room.account(number)?.log.root()),
+                    _ => return Err("a claim".into()),
+                };
+                let before = store.stagings.get(&id).cloned();
+                let taken = store.judge(None, (id, vec![claim]), true)?.is_none();
+                let moved = taken && store.stagings.get(&id).cloned() != before;
+                answer.insert("filed".to_owned(), json!(moved));
+            }
+            Some(Step::Key) => {
+                let ordered = if let Some(entry) = room.candidate(&mut store)? {
+                    store
+                        .judge(Some(&entry), (id, Vec::new()), false)?
+                        .is_none()
+                } else {
+                    let stage = stage_of(store.stagings.get(&id).ok_or("a staging")?)?;
+                    let head = store.head.as_ref().ok_or("a head")?;
+                    head.shaken <= stage.base && stage.claims == head.admitted
+                };
+                answer.insert("ordered".to_owned(), json!(ordered));
+            }
+            Some(Step::Heal(length, [carried, left, fell])) => {
+                let ordered = store.healed(
+                    length,
+                    [
+                        &room.roots(&carried)?,
+                        &room.roots(&left)?,
+                        &room.roots(&fell)?,
+                    ],
+                )?;
+                answer.insert("ordered".to_owned(), json!(ordered));
+            }
+            None => {
+                let (entry, keyed) = room.draw(step)?;
+                let key = matches!(entry.body.op, Op::Key { .. });
+                let refused = store.judge(Some(&entry), (id, Vec::new()), true)?;
+                if let Some(counts) = counts.as_deref_mut() {
+                    counts.push(counted(&store, &entry, room.entries.len()));
+                }
+                let ordered = refused.is_none();
+                let admitted = matches!(refused, None | Some(Refused::Unstaged));
+                if ordered {
+                    room.older = keyed.or_else(|| room.older.take());
+                    room.entries.push(entry);
+                } else {
+                    room.ahead = keyed.or_else(|| room.ahead.take());
+                }
+                let verdict = if admitted { "admitted" } else { "refused" };
+                answer.insert("verdict".to_owned(), json!(verdict));
+                if key {
+                    answer.insert("ordered".to_owned(), json!(ordered));
+                }
+            }
+        }
+        let stage = stage_of(store.stagings.get(&id).ok_or("a staging")?)?;
+        let shaken = store.head.as_ref().map_or(0, |head| head.shaken);
+        answer.insert(
+            "stage".to_owned(),
+            shown(shaken <= stage.base, stage.claims),
+        );
+        lines.push(Value::Object(answer));
+    }
+    Ok(())
 }

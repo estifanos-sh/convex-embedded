@@ -718,7 +718,6 @@ impl Keys {
     pub(super) fn verify_ring(&mut self, name: &(String, String), successor: bool) -> bool {
         let Some(Audience {
             ring: outer,
-            staging: outer_staging,
             next,
             prior,
             unanchored,
@@ -731,17 +730,13 @@ impl Keys {
             return false;
         };
         // docs/spec/sync/keys.yaml, Reappended
-        let (ring, staging, old) = if successor {
+        let (ring, old) = if successor {
             let Some(next) = next.held_mut() else {
                 return false;
             };
-            (&mut next.ring, &mut next.staging, Some(&*outer))
+            (&mut next.ring, Some(&*outer))
         } else {
-            (
-                outer,
-                outer_staging,
-                prior.as_deref().map(|prior| &prior.ring),
-            )
+            (outer, prior.as_deref().map(|prior| &prior.ring))
         };
         if ring.entries.is_empty() || ring.split() {
             return false;
@@ -778,13 +773,10 @@ impl Keys {
         }
         let before = ring.log.as_ref().map_or_default(|log| log.length());
         let keyed = ring.log.as_ref().and_then(|log| log.newest()).is_some();
-        let verified = ring.verify(
-            &Witnessed {
-                held: &self.holdings,
-                old,
-            },
-            staging,
-        );
+        let verified = ring.verify(&Witnessed {
+            held: &self.holdings,
+            old,
+        });
         let after = ring.log.as_ref().map_or_default(|log| log.length());
         self.counted.verified += after.saturating_sub(before);
         let mut awaits = false;

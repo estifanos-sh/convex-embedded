@@ -27,7 +27,7 @@ pub(crate) use seal::layout::Public;
 use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Seen, Sender, Wrap};
 use seal::{
     Audience as Fold, Bound, Chain as Keyed, Code, Device, Entropy, HANDLE, Held, History, Holder,
-    KEY_ID, Key, Log, Logs, Moves, Stage, Under,
+    KEY_ID, Key, Log, Logs, Stage, Under,
 };
 use storage::{
     KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed, KeyringSender,
@@ -263,13 +263,13 @@ struct Draft {
 }
 
 impl Draft {
-    const fn new(key: Key, holder: Holder, link: Link, older: [u8; KEY_ID]) -> Self {
+    const fn new(key: Key, holder: Holder, link: Link, older: [u8; KEY_ID], base: u32) -> Self {
         Self {
             key,
             holder,
             link,
             older,
-            stage: Stage::Live(0),
+            stage: Stage::opened(base),
             own: None,
             wraps: BTreeMap::new(),
             filed: BTreeSet::new(),
@@ -278,16 +278,14 @@ impl Draft {
     }
 
     /// docs/spec/sync/keys.yaml, Staged
-    fn carry(&mut self, moves: &Moves) {
-        self.stage = self
-            .stage
-            .carry(moves, &|account| self.wraps.get(account).map(|(to, _)| *to));
-    }
-
-    /// docs/spec/sync/keys.yaml, Staged
-    fn holds(&self, older: &[u8; KEY_ID], current: &BTreeMap<Digest, [u8; 32]>) -> bool {
+    fn holds(
+        &self,
+        log: &Fold,
+        older: &[u8; KEY_ID],
+        current: &BTreeMap<Digest, [u8; 32]>,
+    ) -> bool {
         self.older == *older
-            && self.stage != Stage::Tainted
+            && self.stage.live(log)
             && self
                 .wraps
                 .iter()
@@ -463,11 +461,7 @@ impl Ring {
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
-    fn verify(
-        &mut self,
-        held: &dyn Held,
-        kept: &mut Option<Box<Draft>>,
-    ) -> Result<(), seal::SealError> {
+    fn verify(&mut self, held: &dyn Held) -> Result<(), seal::SealError> {
         let log = if let Some(log) = &mut self.log {
             log
         } else {
@@ -477,18 +471,7 @@ impl Ring {
                 .ok_or(seal::SealError::Malformed("an empty log"))?;
             self.log.insert(Fold::open(first, held)?)
         };
-        let mut sent = self
-            .proposed
-            .as_mut()
-            .and_then(|proposed| match &mut proposed.generation {
-                Generation::Staged(staging) => Some(staging),
-                Generation::Kept | Generation::Joined(_) | Generation::Fresh(_) => None,
-            });
-        log.extend(&self.entries, held, &mut |moves| {
-            for staging in sent.as_deref_mut().into_iter().chain(kept.as_mut()) {
-                staging.carry(moves);
-            }
-        })
+        log.extend(&self.entries, held)
     }
 
     /// docs/spec/sync/keys.yaml, Split
@@ -1745,7 +1728,7 @@ impl Keys {
                     length: count(ring.entries.len()),
                     tip: log.map(|log| log.tip().to_vec()),
                     generations: generations(log),
-                    members: count(log.map_or_default(seal::Audience::count)),
+                    members: kinds(log, Kind::Account),
                     sealers: kinds(log, Kind::Sealer),
                     senders: 0,
                     split: ring.split(),

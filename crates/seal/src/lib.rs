@@ -20,7 +20,7 @@ mod suite;
 mod text;
 mod wrap;
 
-pub use audience::{Audience, Moves, Now, Refusal, Row, Succession};
+pub use audience::{Audience, Moves, Now, Refusal, Row, Sent, Succession};
 pub use code::{CODE, Code, Pin, joined, label, labelable, unjoined, unlabel};
 pub use entropy::Entropy;
 pub use envelope::{
@@ -34,7 +34,7 @@ pub use log::{Chain, Coded, Held, History, Joined, Labeled, Log, Logs, carries};
 use message::Message;
 pub use request::Request;
 pub use seed::{Seed, roomed_by, said_by};
-pub use staging::Stage;
+pub use staging::{Claim, Prior, Replayed, Stage};
 pub use suite::{ENCAPSULATED, PUBLIC, Suite, named, read};
 pub use text::Fingerprint;
 pub use wrap::{unwrap, wrap};

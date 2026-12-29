@@ -7,66 +7,52 @@ use std::rc::Rc;
 use value::{Digest, Reader, Refusal as Unread, Writer};
 
 pub use crate::audience::Row;
-use crate::audience::{Audience, Now, Refusal, Succession, lengths};
+use crate::audience::{Audience, Now, Refusal, Succession, decode_node, lengths};
 use crate::key::KEY_ID;
 use crate::layout::{Entry, Kind, Member, Name, Op, Seen};
 use crate::log::{Held, History, tenures};
-use crate::staging::Stage;
-use crate::{Moves, SealError, suite};
+use crate::staging::{Claim, Prior, Stage};
+use crate::{SealError, suite};
 
 #[cfg(target_family = "wasm")]
 mod abi;
 mod wire;
-pub use wire::served;
+pub use wire::{request, served};
 
-/// docs/spec/sync/keys.yaml, Paged
+/// docs/spec/sync/keys.yaml, Paged, Succeeded
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Ref {
     Fold(Row),
     Entry(Digest, u32),
     Tenure(Digest, [u8; 32], u32),
-    Dismissed(Digest, u32, u32),
+    Severed(Digest, u32, u32),
     Recipient(Digest, u32),
     Succeeded(u32),
     Removes(u32, u32),
-    Stagings,
     Stage([u8; KEY_ID]),
-    Wrapped([u8; KEY_ID], Digest),
+    Claim([u8; KEY_ID], Digest),
+    Fell(Digest, u32),
+    Word(Digest, u32),
+    Past(Digest, u32),
+    Prior(u32),
+    PriorFell(Digest, u32),
+    Prefix(u32),
 }
 
 /// docs/spec/sync/keys.yaml, Paged
-#[derive(Default)]
+pub type Rows = Vec<(Ref, Vec<Vec<u8>>)>;
+
+/// docs/spec/sync/keys.yaml, Paged
+#[derive(Clone, Default)]
 pub struct Lent {
     rows: BTreeMap<Ref, Vec<Vec<u8>>>,
     asked: RefCell<BTreeSet<Ref>>,
 }
 
 impl Lent {
-    fn new(lent: Vec<(Ref, Vec<Vec<u8>>)>, length: Option<u32>) -> Self {
-        let mut rows: BTreeMap<Ref, Vec<Vec<u8>>> = lent.into_iter().collect();
-        let ranged: Vec<(u32, Vec<u8>)> = rows
-            .iter()
-            .filter(|(of, _)| {
-                matches!(
-                    of,
-                    Ref::Fold(Row::Signed(..) | Row::SignedBy(..) | Row::Under(_))
-                )
-            })
-            .flat_map(|(_, held)| held)
-            .filter_map(|bytes| Some((Reader::new(bytes).u32().ok()?, bytes.clone())))
-            .collect();
-        for (at, bytes) in ranged {
-            rows.entry(Ref::Fold(Row::Node(at)))
-                .or_insert_with(|| vec![bytes]);
-        }
-        // docs/spec/sync/keys.yaml, Rooted
-        for at in [Some(0), length].into_iter().flatten() {
-            rows.entry(Ref::Fold(Row::Node(at))).or_default();
-        }
-        Self {
-            rows,
-            asked: RefCell::default(),
-        }
+    fn lend(&mut self, rows: Rows) {
+        self.rows.extend(rows);
+        self.asked.get_mut().clear();
     }
 
     fn rows(&self, of: Ref) -> Option<&[Vec<u8>]> {
@@ -81,15 +67,23 @@ impl Lent {
         row(self.rows(of)?.first()?, decode).ok()
     }
 
-    fn all<T>(&self, of: Ref, decode: fn(&mut Reader<'_>) -> Result<T, Unread>) -> Vec<T> {
-        let rows = self.rows(of).unwrap_or_default();
-        rows.iter()
-            .filter_map(|bytes| row(bytes, decode).ok())
-            .collect()
-    }
-
     pub(crate) fn reach(&self, of: Row) {
         self.rows(Ref::Fold(of));
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    pub(crate) fn until(&self, account: &Digest, device: &[u8; 32], anchor: u32) -> u64 {
+        let book = Book {
+            account: *account,
+            lent: self,
+        };
+        book.tenure(device, anchor).unwrap_or(0)
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored
+    pub(crate) fn fell(&self, account: &Digest, device: &[u8; 32], anchor: u32) -> Option<u32> {
+        let until = u32::try_from(self.until(account, device, anchor)).ok()?;
+        self.first(Ref::Fell(*account, until), length_of)
     }
 
     pub(crate) fn fold(&self) -> impl Iterator<Item = (&Row, &[u8])> + '_ {
@@ -108,8 +102,81 @@ impl Lent {
     }
 }
 
-fn name_of(input: &mut Reader<'_>) -> Result<[u8; 32], Unread> {
-    input.array()
+fn length_of(input: &mut Reader<'_>) -> Result<u32, Unread> {
+    input.u32()
+}
+
+/// docs/spec/sync/keys.yaml, Anchored, Succeeded
+fn entry_row(admitted: u32, word: Option<(bool, u32)>) -> Vec<u8> {
+    encoded(&mut |out| {
+        out.u32(admitted);
+        out.option(word.as_ref(), &mut |out, (admits, rests)| {
+            out.bool(*admits);
+            out.u32(*rests);
+        });
+    })
+}
+
+fn decode_entry_row(input: &mut Reader<'_>) -> Result<(u32, Option<(bool, u32)>), Unread> {
+    let admitted = input.u32()?;
+    let word = input.option(&mut |input| Ok((input.bool()?, input.u32()?)))?;
+    Ok((admitted, word))
+}
+
+/// docs/spec/sync/keys.yaml, Succeeded
+struct Heir<'l> {
+    lent: &'l Lent,
+    length: u32,
+}
+
+impl Heir<'_> {
+    fn word(&self, account: &Digest) -> Option<(bool, u32)> {
+        let of = Ref::Word(*account, self.length);
+        let Some(rows) = self.lent.rows(of) else {
+            return Some((true, 0));
+        };
+        row(rows.first()?, decode_entry_row).ok()?.1
+    }
+
+    fn node(&self, at: u32) -> Option<(Digest, [u8; 32], u32, u32)> {
+        (at > 0).then_some(())?;
+        self.lent
+            .first(Ref::Prior(at), decode_node)
+            .map(|(_, node)| node.parts())
+    }
+}
+
+impl Prior for Heir<'_> {
+    fn named(&self, account: &Digest) -> bool {
+        self.word(account).is_some_and(|(admits, _)| admits)
+    }
+
+    fn fell(&self, account: &Digest) -> bool {
+        let Some((true, rests)) = self.word(account) else {
+            return false;
+        };
+        std::iter::successors(self.node(rests), |(_, _, _, rests)| self.node(*rests)).fold(
+            false,
+            |fell, (account, device, anchor, _)| {
+                let until = u32::try_from(self.lent.until(&account, &device, anchor)).ok();
+                let at = until
+                    .and_then(|until| self.lent.first(Ref::PriorFell(account, until), length_of));
+                at.is_some_and(|at| at < self.length) | fell
+            },
+        )
+    }
+
+    fn signed(&self, account: &Digest) -> bool {
+        self.lent
+            .rows(Ref::Past(*account, self.length))
+            .is_none_or(|rows| !rows.is_empty())
+    }
+
+    fn admitted(&self) -> u32 {
+        self.lent
+            .first(Ref::Prefix(self.length), decode_entry_row)
+            .map_or_default(|(admitted, _)| admitted)
+    }
 }
 
 struct Book<'l> {
@@ -129,23 +196,26 @@ impl History for Book<'_> {
         Some(digest.is_ok_and(|digest| digest == seen.tip))
     }
 
-    fn seated_at(&self, device: &[u8; 32], length: u32) -> bool {
+    fn tenure(&self, device: &[u8; 32], length: u32) -> Option<u64> {
         let of = Ref::Tenure(self.account, *device, length);
-        self.lent.rows(of).is_none_or(|rows| {
-            rows.iter()
-                .filter_map(|bytes| row(bytes, Tenure::decode).ok())
-                .any(|held| held.from < u64::from(length) && u64::from(length) <= held.until)
-        })
+        let Some(rows) = self.lent.rows(of) else {
+            return Some(u64::MAX);
+        };
+        rows.iter()
+            .filter_map(|bytes| row(bytes, Tenure::decode).ok())
+            .find(|held| held.from < u64::from(length) && u64::from(length) <= held.until)
+            .map(|held| held.until)
     }
 
-    fn dismissed(&self, after: u32, before: u32) -> Vec<[u8; 32]> {
+    fn severed(&self, after: u32, before: u32) -> bool {
         let stretch = u64::from(after)..u64::from(before);
         self.lent
-            .all(Ref::Dismissed(self.account, after, before), Tenure::decode)
-            .into_iter()
-            .filter(|held| stretch.contains(&held.until))
-            .map(|held| held.device)
-            .collect()
+            .rows(Ref::Severed(self.account, after, before))
+            .is_none_or(|rows| {
+                rows.iter()
+                    .filter_map(|bytes| row(bytes, Tenure::decode).ok())
+                    .any(|held| stretch.contains(&held.until))
+            })
     }
 
     fn recipient_at(&self, length: u32) -> Option<[u8; 32]> {
@@ -159,30 +229,48 @@ impl History for Book<'_> {
 
 struct Books<'l> {
     named: BTreeMap<Digest, Book<'l>>,
-    succeeded: Option<(Op, Digest)>,
+    succeeded: BTreeMap<u32, (Op, Digest)>,
+    heir: Option<Heir<'l>>,
     lent: &'l Lent,
 }
 
 impl<'l> Books<'l> {
-    fn open(lent: &'l Lent, entry: &Entry) -> Self {
-        let signer = entry.body.anchor.as_ref().map(|anchor| anchor.account);
-        let named = lengths(&entry.body.op)
-            .into_iter()
-            .map(|(account, _)| account);
-        let books = signer
-            .into_iter()
-            .chain(named)
+    fn open(lent: &'l Lent, head: Option<&Head>, entries: &[Entry]) -> Self {
+        let named = entries
+            .iter()
+            .flat_map(|entry| {
+                let signer = entry.body.anchor.as_ref().map(|anchor| anchor.account);
+                let named = lengths(&entry.body.op)
+                    .into_iter()
+                    .map(|(account, _)| account);
+                signer.into_iter().chain(named)
+            })
             .map(|account| (account, Book { account, lent }))
             .collect();
-        let succeeded = entry.body.from.as_ref().and_then(|from| {
-            let rows = lent.rows(Ref::Succeeded(from.length))?;
-            let was = suite::read(rows.first()?, Entry::decode).ok()?;
-            let digest = was.digest().ok()?;
-            Some((was.body.op, digest))
-        });
+        let succeeded = entries
+            .iter()
+            .filter_map(|entry| {
+                let from = entry.body.from.as_ref()?;
+                let rows = lent.rows(Ref::Succeeded(from.length))?;
+                let was = suite::read(rows.first()?, Entry::decode).ok()?;
+                let digest = was.digest().ok()?;
+                Some((from.length, (was.body.op, digest)))
+            })
+            .collect();
+        // docs/spec/sync/keys.yaml, Succeeded
+        let length = head
+            .and_then(|head| head.succeeds)
+            .map(|succeeds| succeeds.length)
+            .or_else(|| {
+                entries.iter().find_map(|entry| match entry.body.op {
+                    Op::Succeeds { length, .. } => Some(length),
+                    _ => None,
+                })
+            });
         Self {
-            named: books,
+            named,
             succeeded,
+            heir: length.map(|length| Heir { lent, length }),
             lent,
         }
     }
@@ -193,8 +281,14 @@ impl Held for Books<'_> {
         self.named.get(root).map(|book| book as &dyn History)
     }
 
-    fn reappends(&self, _from: &Seen) -> Option<(&Op, &Digest)> {
-        self.succeeded.as_ref().map(|(op, digest)| (op, digest))
+    fn reappends(&self, from: &Seen) -> Option<(&Op, &Digest)> {
+        self.succeeded
+            .get(&from.length)
+            .map(|(op, digest)| (op, digest))
+    }
+
+    fn prior(&self) -> Option<&dyn Prior> {
+        self.heir.as_ref().map(|heir| heir as &dyn Prior)
     }
 
     fn skips(&self, after: u64, before: u64, names: &dyn Fn(&Member) -> bool) -> bool {
@@ -217,7 +311,8 @@ pub struct Head {
     pub length: u32,
     pub generations: u32,
     pub suite: u32,
-    pub count: u32,
+    pub admitted: u32,
+    pub shaken: u32,
     pub removed: Option<u32>,
     pub succeeds: Option<Succession>,
     pub reappended: u64,
@@ -232,7 +327,8 @@ impl Head {
         out.u32(self.length);
         out.u32(self.generations);
         out.u32(self.suite);
-        out.u32(self.count);
+        out.u32(self.admitted);
+        out.u32(self.shaken);
         out.option(self.removed.as_ref(), &mut |out, at| out.u32(*at));
         out.option(self.succeeds.as_ref(), &mut |out, succeeds| {
             out.raw(&succeeds.root);
@@ -253,7 +349,8 @@ impl Head {
             length: input.u32()?,
             generations: input.u32()?,
             suite: input.u32()?,
-            count: input.u32()?,
+            admitted: input.u32()?,
+            shaken: input.u32()?,
             removed: input.option(&mut |input| input.u32())?,
             succeeds: input.option(&mut |input| {
                 Ok(Succession {
@@ -304,7 +401,6 @@ pub enum Put {
         account: Digest,
         device: [u8; 32],
         rests: u32,
-        alive: bool,
         row: Vec<u8>,
     },
     Invite {
@@ -314,43 +410,40 @@ pub enum Put {
     Stage {
         id: [u8; KEY_ID],
         stage: Stage,
+        keyed: bool,
+    },
+    Fall {
+        account: Digest,
+        place: u32,
+        row: Vec<u8>,
+    },
+    Entry {
+        at: u32,
+        account: Digest,
+        member: Option<Digest>,
+        name: Option<[u8; 32]>,
+        row: Vec<u8>,
     },
 }
 
 /// docs/spec/sync/keys.yaml, Staged
 #[must_use]
-pub fn staging(id: &[u8; KEY_ID], stage: Stage) -> Vec<u8> {
+pub fn staging(id: &[u8; KEY_ID], stage: Stage, keyed: bool) -> Vec<u8> {
     encoded(&mut |out| {
         out.raw(id);
-        let (tag, wraps) = columns(stage);
-        out.byte(tag);
-        out.u32(wraps);
+        out.u32(stage.base);
+        out.u32(stage.claims);
+        out.bool(keyed);
     })
 }
 
-/// docs/spec/sync/keys.yaml, Staged
-const fn columns(stage: Stage) -> (u8, u32) {
-    match stage {
-        Stage::Live(wraps) => (0, wraps),
-        Stage::Keyed => (1, 0),
-        Stage::Superseded => (2, 0),
-        Stage::Reaped => (3, 0),
-        Stage::Tainted => (4, 0),
-    }
-}
-
-fn decode_staging(input: &mut Reader<'_>) -> Result<([u8; KEY_ID], Stage), Unread> {
+fn decode_staging(input: &mut Reader<'_>) -> Result<([u8; KEY_ID], Stage, bool), Unread> {
     let id = input.array()?;
-    let tag = input.tag(5)?;
-    let wraps = input.u32()?;
-    let stage = match tag {
-        0 => Stage::Live(wraps),
-        1 => Stage::Keyed,
-        2 => Stage::Superseded,
-        3 => Stage::Reaped,
-        _ => Stage::Tainted,
+    let stage = Stage {
+        base: input.u32()?,
+        claims: input.u32()?,
     };
-    Ok((id, stage))
+    Ok((id, stage, input.bool()?))
 }
 
 pub(crate) fn encoded(write: &mut dyn FnMut(&mut Writer)) -> Vec<u8> {
@@ -373,13 +466,9 @@ pub(crate) fn row<T>(
 pub enum Call {
     Judge {
         head: Option<Head>,
-        entry: Vec<u8>,
-        wraps: Vec<(Digest, [u8; 32])>,
-    },
-    File {
-        head: Head,
-        id: [u8; KEY_ID],
-        wraps: Vec<(Digest, [u8; 32])>,
+        entries: Vec<Vec<u8>>,
+        staging: [u8; KEY_ID],
+        claims: Vec<Claim>,
     },
     Stands {
         head: Head,
@@ -402,11 +491,6 @@ pub enum Answer {
     Ordered {
         head: Box<Head>,
         put: Vec<Put>,
-        out: Vec<u32>,
-    },
-    Filed {
-        id: [u8; KEY_ID],
-        stage: Stage,
     },
     Stands {
         now: Option<Now>,
@@ -453,27 +537,66 @@ impl From<SealError> for Refused {
 }
 
 /// docs/spec/sync/keys.yaml, Paged
-#[must_use]
-pub fn answered(call: &Call, rows: Vec<(Ref, Vec<Vec<u8>>)>) -> Answer {
-    let length = match call {
-        Call::Judge { head, .. } => head.as_ref().map(|head| head.length),
-        _ => None,
+pub struct Session {
+    call: Call,
+    lent: Rc<Lent>,
+}
+
+impl Session {
+    #[must_use]
+    pub fn new(call: Call) -> Self {
+        Self {
+            call,
+            lent: Rc::default(),
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Paged
+    pub fn lend(&mut self, rows: Rows) -> Answer {
+        Rc::make_mut(&mut self.lent).lend(rows);
+        let lent = &self.lent;
+        let answer = match &self.call {
+            Call::Judge {
+                head,
+                entries,
+                staging,
+                claims,
+            } => judged(lent, head.as_ref(), entries, (*staging, claims)),
+            Call::Stands { head, account } => stands(lent, head, account),
+            Call::Live { head, invite } => Audience::lend(head, lent)
+                .map(|audience| {
+                    Answer::Live(audience.invite_at(invite).is_some_and(|(_, live)| live))
+                })
+                .map_err(Refused::from),
+            Call::Account { entry, at, open } => account(entry, *at, open),
+        };
+        let asked = lent.asks();
+        if asked.is_empty() {
+            answer.unwrap_or_else(Answer::Refused)
+        } else {
+            Answer::Asks(asked)
+        }
+    }
+}
+
+/// docs/spec/sync/keys.yaml, Succeeded
+pub fn healed(
+    rows: Rows,
+    length: u32,
+    [carried, left, fell]: [&[Digest]; 3],
+) -> Result<bool, Vec<Ref>> {
+    let mut held = Lent::default();
+    held.lend(rows);
+    let prior = Heir {
+        lent: &held,
+        length,
     };
-    let lent = Rc::new(Lent::new(rows, length));
-    let answer = match call {
-        Call::Judge { head, entry, wraps } => judged(&lent, head.as_ref(), entry, wraps),
-        Call::File { head, id, wraps } => paged(&lent, head, *id, wraps),
-        Call::Stands { head, account } => stands(&lent, head, account),
-        Call::Live { head, invite } => Audience::lend(head, &lent)
-            .map(|audience| Answer::Live(audience.invite_at(invite).is_some_and(|(_, live)| live)))
-            .map_err(Refused::from),
-        Call::Account { entry, at, open } => account(entry, *at, open),
-    };
-    let asked = lent.asks();
+    let ordered = prior.ordered(carried, left, fell);
+    let asked = held.asks();
     if asked.is_empty() {
-        answer.unwrap_or_else(Answer::Refused)
+        Ok(ordered)
     } else {
-        Answer::Asks(asked)
+        Err(asked)
     }
 }
 
@@ -489,128 +612,136 @@ fn stands(lent: &Rc<Lent>, head: &Head, account: &Digest) -> Result<Answer, Refu
 }
 
 /// docs/spec/sync/keys.yaml, Anchored, Staged
+type Staged<'c> = ([u8; KEY_ID], &'c [Claim]);
+
+/// docs/spec/sync/keys.yaml, Anchored, Staged, Paged
 fn judged(
     lent: &Rc<Lent>,
     head: Option<&Head>,
-    entry: &[u8],
-    wraps: &[(Digest, [u8; 32])],
+    entries: &[Vec<u8>],
+    staged: Staged<'_>,
 ) -> Result<Answer, Refused> {
-    let entry = suite::read(entry, Entry::decode)?;
-    let books = Books::open(lent, &entry);
+    let entries = entries
+        .iter()
+        .map(|entry| suite::read(entry, Entry::decode))
+        .collect::<Result<Vec<_>, _>>()?;
+    let books = Books::open(lent, head, &entries);
     let mut audience = match head {
         Some(head) => Audience::lend(head, lent)?,
-        None => Audience::lend_root(&entry, lent)?,
+        None => Audience::lend_root(
+            entries
+                .first()
+                .ok_or_else(|| SealError::malformed("a call of no keyring"))?,
+            lent,
+        )?,
     };
-    let moves = audience.judge(&entry, &books)?;
-    if entry.body.from.is_some() && books.succeeded.is_none() {
-        return Err(
-            SealError::unadmitted("a re-append of no entry the succeeded log holds").into(),
-        );
+    let mut put = Vec::new();
+    let mut keyed = false;
+    let mut reappended = audience.reappended();
+    for entry in &entries {
+        audience.name(entry, &books, reappended);
+        if let Some(from) = &entry.body.from {
+            reappended = u64::from(from.length);
+        }
+        // docs/spec/sync/keys.yaml, Paged
+        if !lent.asks().is_empty() {
+            continue;
+        }
+        let moves = audience.judge(entry, &books)?;
+        if let Some(from) = &entry.body.from
+            && books.reappends(from).is_none()
+        {
+            return Err(
+                SealError::unadmitted("a re-append of no entry the succeeded log holds").into(),
+            );
+        }
+        let mut name = None;
+        if let Op::Key { id, recipient, .. } = &entry.body.op {
+            let stage = filed(&audience, lent, books.prior(), (*id, staged.1))?;
+            if !stage.keys(&audience, books.prior()) {
+                return Err(Refused::Unstaged);
+            }
+            put.push(Put::Stage {
+                id: *id,
+                stage,
+                keyed: true,
+            });
+            keyed = true;
+            name = Some(suite::named(recipient));
+        }
+        if !lent.asks().is_empty() {
+            continue;
+        }
+        let at =
+            u32::try_from(audience.length()).map_err(|_| SealError::limit("a log's length"))?;
+        put.extend(moves.fallen().iter().map(|(account, place)| Put::Fall {
+            account: *account,
+            place: *place,
+            row: encoded(&mut |out| out.u32(at)),
+        }));
+        let account = *moves.signer();
+        let spoken = moves.spoken();
+        audience.apply(moves);
+        put.push(Put::Entry {
+            at,
+            account,
+            member: spoken.map(|(member, ..)| member),
+            name,
+            row: entry_row(
+                audience.count(),
+                spoken.map(|(_, admits, rests)| (admits, rests)),
+            ),
+        });
     }
-    if !lent.asks().is_empty() {
-        return Ok(Answer::Asks(lent.asks()));
+    if !keyed && !staged.1.is_empty() {
+        if audience.spent(&staged.0) {
+            return Err(SealError::unadmitted("a staging of a generation the log holds").into());
+        }
+        put.push(Put::Stage {
+            id: staged.0,
+            stage: filed(&audience, lent, books.prior(), staged)?,
+            keyed: false,
+        });
     }
-    let mut put = match &entry.body.op {
-        Op::Key { id, .. } => keyed(&audience, lent, *id, wraps)?,
-        _ => carried(lent, &moves),
-    };
-    audience.apply(moves);
-    if !lent.asks().is_empty() {
-        return Ok(Answer::Asks(lent.asks()));
-    }
-    let (written, out) = audience.written(lent);
-    put.extend(written);
+    put.extend(audience.written(lent));
     Ok(Answer::Ordered {
         head: Box::new(audience.head()?),
         put,
-        out,
     })
-}
-
-/// docs/spec/sync/keys.yaml, Staged
-fn carried(lent: &Lent, moves: &Moves) -> Vec<Put> {
-    lent.all(Ref::Stagings, decode_staging)
-        .into_iter()
-        .filter_map(|(id, was)| {
-            let stage = was.carry(moves, &|account| {
-                lent.first(Ref::Wrapped(id, *account), name_of)
-            });
-            (stage != was).then_some(Put::Stage { id, stage })
-        })
-        .collect()
-}
-
-/// docs/spec/sync/keys.yaml, Staged
-fn keyed(
-    audience: &Audience,
-    lent: &Lent,
-    id: [u8; KEY_ID],
-    wraps: &[(Digest, [u8; 32])],
-) -> Result<Vec<Put>, Refused> {
-    let stage = filed(audience, lent, id, wraps)?;
-    if !stage.keys(audience) {
-        return Err(Refused::Unstaged);
-    }
-    let reaped = lent
-        .all(Ref::Stagings, decode_staging)
-        .into_iter()
-        .filter(|(other, _)| *other != id)
-        .map(|(other, _)| Put::Stage {
-            id: other,
-            stage: Stage::Reaped,
-        });
-    Ok(std::iter::once(Put::Stage {
-        id,
-        stage: Stage::Keyed,
-    })
-    .chain(reaped)
-    .collect())
 }
 
 /// docs/spec/sync/keys.yaml, Staged
 fn filed(
     audience: &Audience,
     lent: &Lent,
-    id: [u8; KEY_ID],
-    wraps: &[(Digest, [u8; 32])],
+    prior: Option<&dyn Prior>,
+    (id, claims): Staged<'_>,
 ) -> Result<Stage, Refused> {
-    let mut stage = lent
-        .first(Ref::Stage(id), decode_staging)
-        .map_or(Stage::Live(0), |(_, stage)| stage);
-    let mut here: BTreeMap<Digest, [u8; 32]> = BTreeMap::new();
-    let mut taken = true;
+    let length = u32::try_from(audience.length()).unwrap_or(u32::MAX);
+    let (mut stage, keyed) = lent.first(Ref::Stage(id), decode_staging).map_or_else(
+        || (Stage::opened(length), false),
+        |(_, stage, keyed)| (stage, keyed),
+    );
+    let mut here: BTreeMap<Digest, Claim> = BTreeMap::new();
+    let mut taken = !keyed;
     // docs/spec/principles.yaml, Cost
-    for (account, recipient) in wraps {
+    for claim in claims {
+        let account = claim.account();
         let held = here
             .get(account)
             .copied()
-            .or_else(|| lent.first(Ref::Wrapped(id, *account), name_of));
-        match stage.file(audience, (account, recipient), held.as_ref()) {
+            .or_else(|| lent.first(Ref::Claim(id, *account), Claim::decode));
+        match stage.claim(audience, prior, claim, held.as_ref()) {
             Some(next) => stage = next,
             None => taken = false,
         }
-        here.insert(*account, *recipient);
+        here.insert(*account, *claim);
     }
     if taken {
         Ok(stage)
     } else {
-        Err(SealError::unadmitted("a staged wrap its staging does not take").into())
+        Err(SealError::unadmitted("a claim its staging does not take").into())
     }
-}
-
-/// docs/spec/sync/keys.yaml, Staged
-fn paged(
-    lent: &Rc<Lent>,
-    head: &Head,
-    id: [u8; KEY_ID],
-    wraps: &[(Digest, [u8; 32])],
-) -> Result<Answer, Refused> {
-    let audience = Audience::lend(head, lent)?;
-    if audience.spent(&id) {
-        return Err(SealError::unadmitted("a staging of a generation the log holds").into());
-    }
-    let stage = filed(&audience, lent, id, wraps)?;
-    Ok(Answer::Filed { id, stage })
 }
 
 /// docs/spec/sync/keys.yaml, Anchored

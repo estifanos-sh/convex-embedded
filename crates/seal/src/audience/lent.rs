@@ -1,11 +1,11 @@
 //! docs/spec/sync/keys.yaml, Paged
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use value::{Reader, Refusal as Unread, Writer};
 
-use super::{Audience, Invite, Kept, Node, ROOT, Row, Signer, Stance, Stand, Word};
+use super::{Audience, Invite, Kept, Node, Row, Signer, Stance, Stand, Word};
 use crate::SealError;
 use crate::component::{Head, Lent, Put, Ref, encoded, row as decoded};
 use crate::layout::{Entry, Kind, Seen};
@@ -25,10 +25,11 @@ impl Audience {
             creator: head.creator,
             standings: BTreeMap::new(),
             nodes: BTreeMap::new(),
-            under: std::collections::BTreeSet::new(),
             signed: BTreeMap::new(),
+            had: BTreeSet::new(),
             invites: BTreeMap::new(),
-            count: head.count as usize,
+            count: head.admitted,
+            shaken: head.shaken,
             removes: head.removed.into_iter().collect(),
             succeeds: head.succeeds,
             reappended: head.reappended,
@@ -52,14 +53,16 @@ impl Audience {
                     let standing = decoded(bytes, decode_standing)?;
                     self.standings.insert(account, standing);
                 }
-                Row::Node(_) | Row::Signed(..) | Row::SignedBy(..) | Row::Under(_) => {
+                Row::Node(_) | Row::Signed(..) => {
                     let (at, node) = decoded(bytes, decode_node)?;
-                    if node.dead.is_none() {
-                        self.signed
-                            .insert((node.by.account, node.by.device, node.rests), at);
-                        self.under.insert((node.rests, at));
-                    }
+                    let key = (node.by.account, node.by.device, node.rests);
+                    let newest = self.signed.entry(key).or_insert(at);
+                    *newest = (*newest).max(at);
+                    self.had.insert(node.by.account);
                     self.nodes.insert(at, node);
+                }
+                Row::SignedBy(account) => {
+                    self.had.insert(account);
                 }
                 Row::Invite(entry) => {
                     self.invites.insert(entry, decoded(bytes, decode_invite)?);
@@ -82,7 +85,8 @@ impl Audience {
             length: count(self.chain.length())?,
             generations: count(self.chain.generations() as u64)?,
             suite: self.chain.suite(),
-            count: count(self.count as u64)?,
+            admitted: self.count,
+            shaken: self.shaken,
             removed: self.removes.last().copied(),
             succeeds: self.succeeds,
             reappended: self.reappended,
@@ -96,20 +100,20 @@ impl Audience {
     }
 
     /// docs/spec/sync/keys.yaml, Paged
-    pub(crate) fn written(&self, lent: &Lent) -> (Vec<Put>, Vec<u32>) {
-        let mut put = Vec::new();
-        let mut held: BTreeMap<Ref, &[u8]> = lent
+    pub(crate) fn written(&self, lent: &Lent) -> Vec<Put> {
+        let held: BTreeMap<Ref, &[u8]> = lent
             .fold()
             .filter_map(|(row, bytes)| match row {
                 Row::Member(_) | Row::Invite(_) => Some((Ref::Fold(*row), bytes)),
-                Row::Node(_) | Row::Signed(..) | Row::SignedBy(..) | Row::Under(_) => {
+                Row::Node(_) | Row::Signed(..) => {
                     let (at, _) = decoded(bytes, decode_node).ok()?;
                     Some((Ref::Fold(Row::Node(at)), bytes))
                 }
-                Row::Id(_) | Row::Name(_) => None,
+                Row::SignedBy(_) | Row::Id(_) | Row::Name(_) => None,
             })
             .collect();
-        let mut moved = |row: Row, bytes: &[u8]| held.remove(&Ref::Fold(row)) != Some(bytes);
+        let moved = |row: Row, bytes: &[u8]| held.get(&Ref::Fold(row)).copied() != Some(bytes);
+        let mut put = Vec::new();
         for (account, standing) in &self.standings {
             let row = encoded(&mut |out| encode_standing(standing, out));
             if moved(Row::Member(*account), &row) {
@@ -127,7 +131,6 @@ impl Audience {
                     account: node.by.account,
                     device: node.by.device,
                     rests: node.rests,
-                    alive: node.dead.is_none(),
                     row,
                 });
             }
@@ -138,14 +141,7 @@ impl Audience {
                 put.push(Put::Invite { entry: *entry, row });
             }
         }
-        let out = held
-            .into_keys()
-            .filter_map(|left| match left {
-                Ref::Fold(Row::Node(at)) if at != ROOT => Some(at),
-                _ => None,
-            })
-            .collect();
-        (put, out)
+        put
     }
 }
 
@@ -199,25 +195,21 @@ fn encode_node((at, node): (u32, &Node), out: &mut Writer) {
     out.u32(at);
     out.raw(&node.by.account);
     out.raw(&node.by.device);
+    out.u32(node.anchor);
     out.u32(node.rests);
-    out.option(node.dead.as_ref(), &mut |out, entry| out.u32(*entry));
-    out.u32(node.members);
-    out.u32(node.leaves);
-    out.u32(node.children);
+    out.u32(node.depth);
 }
 
-fn decode_node(input: &mut Reader<'_>) -> Result<(u32, Node), Unread> {
+pub(crate) fn decode_node(input: &mut Reader<'_>) -> Result<(u32, Node), Unread> {
     let at = input.u32()?;
     let node = Node {
         by: Signer {
             account: input.array::<32>()?,
             device: input.array::<32>()?,
         },
+        anchor: input.u32()?,
         rests: input.u32()?,
-        dead: input.option(&mut |input| input.u32())?,
-        members: input.u32()?,
-        leaves: input.u32()?,
-        children: input.u32()?,
+        depth: input.u32()?,
     };
     Ok((at, node))
 }

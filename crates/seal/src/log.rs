@@ -6,6 +6,7 @@ use crate::key::{KEY_ID, authored, strong, verify};
 use crate::layout::{
     Anchor, Body, Entry, Kind, Link, Member, Name, Op, Public, Seen, Sender, Wrap,
 };
+use crate::staging::Prior;
 use crate::suite::{self, Suite, named};
 use crate::{Device, Entropy, Holder, Key, Message, SealError, unwrap, wrap};
 
@@ -16,8 +17,10 @@ const SIGNED_SENDER: &[u8] = b"convex-embedded/seal/signed-sender\0";
 /// docs/spec/sync/keys.yaml, Anchored
 pub trait History {
     fn agrees(&self, seen: &Seen) -> Option<bool>;
-    fn seated_at(&self, device: &[u8; 32], length: u32) -> bool;
-    fn dismissed(&self, after: u32, before: u32) -> Vec<[u8; 32]>;
+    /// docs/spec/sync/keys.yaml, Anchored
+    fn tenure(&self, device: &[u8; 32], length: u32) -> Option<u64>;
+    /// docs/spec/sync/keys.yaml, Anchored
+    fn severed(&self, after: u32, before: u32) -> bool;
     fn recipient_at(&self, length: u32) -> Option<[u8; 32]>;
 }
 
@@ -31,6 +34,10 @@ pub trait Held {
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Reappended
     fn skips(&self, _after: u64, _before: u64, _names: &dyn Fn(&Member) -> bool) -> bool {
         false
+    }
+    /// docs/spec/sync/keys.yaml, Succeeded
+    fn prior(&self) -> Option<&dyn Prior> {
+        None
     }
 }
 
@@ -867,26 +874,22 @@ impl History for Log {
         Some(held == Some(&seen.tip))
     }
 
-    fn seated_at(&self, device: &[u8; 32], length: u32) -> bool {
+    fn tenure(&self, device: &[u8; 32], length: u32) -> Option<u64> {
         let length = u64::from(length);
-        self.tenure.get(device).is_some_and(|spans| {
-            spans
-                .iter()
-                .any(|(from, until)| *from < length && length <= *until)
-        })
+        self.tenure
+            .get(device)?
+            .iter()
+            .find(|(from, until)| *from < length && length <= *until)
+            .map(|(_, until)| *until)
     }
 
-    fn dismissed(&self, after: u32, before: u32) -> Vec<[u8; 32]> {
+    fn severed(&self, after: u32, before: u32) -> bool {
         let start = self
             .dismissals
             .partition_point(|(place, _)| *place < u64::from(after));
         self.dismissals
-            .get(start..)
-            .unwrap_or_default()
-            .iter()
-            .take_while(|(place, _)| *place < u64::from(before))
-            .map(|(_, device)| *device)
-            .collect()
+            .get(start)
+            .is_some_and(|(place, _)| *place < u64::from(before))
     }
 
     fn recipient_at(&self, length: u32) -> Option<[u8; 32]> {

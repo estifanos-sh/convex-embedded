@@ -18,7 +18,8 @@ use std::process::ExitCode;
 
 use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Seen};
 use seal::{
-    Audience, Device, Entropy, Held, History, Invitation, Key, Log, Now, Request, SealError, Stage,
+    Audience, Claim, Device, Entropy, Held, History, Invitation, Key, Log, Now, Prior as _,
+    Replayed, Request, SealError, Stage,
 };
 use serde_json::{Value, json};
 use value::Digest;
@@ -29,13 +30,13 @@ type Refused = Box<dyn std::error::Error>;
 
 fn device(account: usize, number: u64) -> Result<Device, SealError> {
     let mut seed = [7; 32];
-    seed[0] = u8::try_from(account).unwrap_or(u8::MAX);
-    seed[1] = u8::try_from(number).unwrap_or(u8::MAX);
+    seed[..8].copy_from_slice(&u64::try_from(account).unwrap_or(u64::MAX).to_le_bytes());
+    seed[8..16].copy_from_slice(&number.to_le_bytes());
     Device::new(&seed)
 }
 
 fn rescue(account: usize) -> Result<Device, SealError> {
-    device(account, u64::from(u8::MAX))
+    device(account, u64::MAX)
 }
 
 struct Account {
@@ -346,7 +347,7 @@ impl Room {
     fn order(
         &mut self,
         (entry, keyed): (Entry, Option<Key>),
-        ordered: &mut dyn FnMut(&Audience, &seal::Moves) -> bool,
+        ordered: &mut dyn FnMut(&Audience) -> bool,
     ) -> Result<bool, Refused> {
         let Some(audience) = &mut self.audience else {
             return Ok(match Audience::open(&entry, &self.held) {
@@ -363,7 +364,7 @@ impl Room {
         };
         match audience.judge(&entry, &self.held) {
             Ok(moves) => {
-                if ordered(audience, &moves) {
+                if ordered(audience) {
                     audience.apply(moves);
                     self.older = keyed.or_else(|| self.older.take());
                     self.entries.push(entry);
@@ -371,9 +372,10 @@ impl Room {
                 Ok(true)
             }
             Err(refusal) => match SealError::from(refusal) {
-                SealError::Unadmitted(_) | SealError::Forged(_) | SealError::Malformed(_) => {
-                    Ok(false)
-                }
+                SealError::Unadmitted(_)
+                | SealError::Forged(_)
+                | SealError::Malformed(_)
+                | SealError::Limit(_) => Ok(false),
                 error => Err(error.into()),
             },
         }
@@ -401,7 +403,8 @@ impl Room {
             .map(|at| at + 1)
     }
 
-    /// Each account's standing, place and the generation of its recipient there, then the count.
+    /// Each account's standing, place and the generation of its recipient there, then the count of
+    /// admitted accounts, `shaken` and the fallen accounts.
     fn state(&self, plain: bool) -> Result<Value, Refused> {
         let audience = self.audience.as_ref().ok_or("a fold")?;
         let mut state: Vec<Value> = self
@@ -421,6 +424,13 @@ impl Room {
             })
             .collect();
         state.push(json!(audience.count()));
+        state.push(json!(audience.shaken()));
+        let fallen: Vec<usize> = (0..)
+            .zip(&self.accounts)
+            .filter(|(_, each)| audience.fallen(each.log.root()))
+            .map(|(number, _)| number)
+            .collect();
+        state.push(json!(fallen));
         Ok(Value::Array(state))
     }
 }
@@ -449,7 +459,7 @@ fn fold(
         .ok_or("entries")?
     {
         let drawn = room.draw(entry)?;
-        if room.order(drawn, &mut |_, _| true)? {
+        if room.order(drawn, &mut |_| true)? {
             verdicts.push(json!("admitted"));
             states.push(room.state(plain)?);
         } else {
@@ -459,64 +469,145 @@ fn fold(
     Ok(())
 }
 
-fn shown(stage: Stage, wraps: usize) -> Value {
-    match stage {
-        Stage::Live(_) => json!(["live", wraps]),
-        Stage::Keyed | Stage::Superseded | Stage::Reaped | Stage::Tainted => json!(["ended"]),
+/// A step of a staged trace that is no entry.
+enum Step {
+    Open,
+    File(usize, u64),
+    Mark(usize),
+    Key,
+    Heal(usize, [Vec<usize>; 3]),
+}
+
+impl Step {
+    fn decode(step: &Value) -> Option<Result<Self, Refused>> {
+        let step = step.as_array()?;
+        let number = |at: usize| {
+            step.get(at)
+                .and_then(Value::as_u64)
+                .ok_or("a step's number")
+        };
+        let account = |at: usize| Ok::<_, Refused>(usize::try_from(number(at)?)?);
+        let accounts = |at: usize| {
+            step.get(at)
+                .and_then(Value::as_array)
+                .ok_or("a step's accounts")?
+                .iter()
+                .map(|each| Ok(usize::try_from(each.as_u64().ok_or("an account")?)?))
+                .collect::<Result<Vec<usize>, Refused>>()
+        };
+        Some((|| {
+            Ok(match step.first().and_then(Value::as_str) {
+                Some("open") => Self::Open,
+                Some("file") => Self::File(account(1)?, number(2)?),
+                Some("mark") => Self::Mark(account(1)?),
+                Some("key") => Self::Key,
+                Some("heal") => Self::Heal(account(1)?, [accounts(2)?, accounts(3)?, accounts(4)?]),
+                _ => return Err("a step".into()),
+            })
+        })())
+    }
+}
+
+fn shown(live: bool, claims: u32) -> Value {
+    if live {
+        json!(["live", claims])
+    } else {
+        json!(["ended"])
+    }
+}
+
+impl Room {
+    fn roots(&self, numbers: &[usize]) -> Result<Vec<Digest>, Refused> {
+        numbers
+            .iter()
+            .map(|number| Ok(*self.account(*number)?.log.root()))
+            .collect()
+    }
+
+    fn folded(&self) -> Result<&Audience, Refused> {
+        Ok(self.audience.as_ref().ok_or("a fold")?)
     }
 }
 
 /// Stages one sequence, `lines` gaining each step's answer and the staging after it.
 fn stage(sequence: &Value, plain: bool, lines: &mut Vec<Value>) -> Result<(), Refused> {
     let mut room = Room::open(sequence)?;
-    let mut stage = Stage::Live(0);
-    let mut wraps: BTreeMap<Digest, [u8; 32]> = BTreeMap::new();
+    let opened = |length: usize| {
+        let base = if plain {
+            u32::MAX
+        } else {
+            u32::try_from(length)?
+        };
+        Ok::<_, Refused>(Stage::opened(base))
+    };
+    let mut stage = opened(0)?;
+    let mut claims: BTreeMap<Digest, Claim> = BTreeMap::new();
     for step in sequence
         .get("steps")
         .and_then(Value::as_array)
         .ok_or("steps")?
     {
-        if step.is_array() {
-            let number = step.get(1).and_then(Value::as_u64).ok_or("an account")?;
-            let number = usize::try_from(number)?;
-            let generation = step.get(2).and_then(Value::as_u64).ok_or("a generation")?;
-            let account = *room.account(number)?.log.root();
-            let recipient = room.recipient(number, generation)?;
-            let filed = room.audience.as_ref().and_then(|audience| {
-                stage.file(audience, (&account, &recipient), wraps.get(&account))
-            });
-            let moved = filed.is_some_and(|filed| filed != stage);
-            if let Some(filed) = filed {
-                stage = filed;
-                wraps.insert(account, recipient);
+        let mut answer = serde_json::Map::new();
+        match Step::decode(step).transpose()? {
+            Some(Step::Open) => {
+                stage = opened(room.entries.len())?;
+                claims.clear();
             }
-            lines.push(json!({ "filed": moved, "stage": shown(stage, wraps.len()) }));
-            continue;
-        }
-        let drawn = room.draw(step)?;
-        let key = matches!(drawn.0.body.op, Op::Key { .. });
-        let mut ordered = false;
-        let admitted = room.order(drawn, &mut |audience, moves| {
-            if key {
-                ordered = stage.keys(audience);
-                ordered
-            } else {
-                if !plain {
-                    stage = stage.carry(moves, &|account| wraps.get(account).copied());
+            Some(named @ (Step::File(..) | Step::Mark(_))) => {
+                let claim = match named {
+                    Step::File(number, generation) => Claim::Wrap(
+                        *room.account(number)?.log.root(),
+                        room.recipient(number, generation)?,
+                    ),
+                    Step::Mark(number) => Claim::Mark(*room.account(number)?.log.root()),
+                    _ => return Err("a claim".into()),
+                };
+                let filed = stage.claim(room.folded()?, None, &claim, claims.get(claim.account()));
+                answer.insert(
+                    "filed".to_owned(),
+                    json!(filed.is_some_and(|next| next != stage)),
+                );
+                if let Some(next) = filed {
+                    stage = next;
+                    claims.insert(*claim.account(), claim);
                 }
-                true
             }
-        })?;
-        if ordered {
-            stage = Stage::Live(0);
-            wraps.clear();
+            Some(Step::Key) => {
+                answer.insert(
+                    "ordered".to_owned(),
+                    json!(stage.keys(room.folded()?, None)),
+                );
+            }
+            Some(Step::Heal(length, [carried, left, fell])) => {
+                let at =
+                    Audience::verify(room.entries.get(..length).ok_or("a prefix")?, &room.held)?;
+                let past = room.entries.get(length..).ok_or("a tail")?;
+                let ordered = Replayed { at: &at, past }.ordered(
+                    &room.roots(&carried)?,
+                    &room.roots(&left)?,
+                    &room.roots(&fell)?,
+                );
+                answer.insert("ordered".to_owned(), json!(ordered));
+            }
+            None => {
+                let drawn = room.draw(step)?;
+                let key = matches!(drawn.0.body.op, Op::Key { .. });
+                let before = room.entries.len();
+                let admitted =
+                    room.order(drawn, &mut |audience| !key || stage.keys(audience, None))?;
+                let verdict = if admitted { "admitted" } else { "refused" };
+                answer.insert("verdict".to_owned(), json!(verdict));
+                if key {
+                    answer.insert("ordered".to_owned(), json!(room.entries.len() != before));
+                }
+            }
         }
-        let verdict = if admitted { "admitted" } else { "refused" };
-        let mut line = json!({ "verdict": verdict, "stage": shown(stage, wraps.len()) });
-        if key && let Some(line) = line.as_object_mut() {
-            line.insert("ordered".to_owned(), json!(ordered));
-        }
-        lines.push(line);
+        let live = room
+            .audience
+            .as_ref()
+            .is_some_and(|audience| stage.live(audience));
+        answer.insert("stage".to_owned(), shown(live, stage.claims));
+        lines.push(Value::Object(answer));
     }
     Ok(())
 }
@@ -537,7 +628,9 @@ fn folded(path: &str, plain: bool, port: Port) -> Result<(), Refused> {
             Port::Asks => lent::fold(sequence, plain, &mut verdicts, &mut states, Some(&mut asks)),
         };
         let line = match folded {
-            Ok(()) if matches!(port, Port::Asks) => json!({ "name": name, "asks": asks }),
+            Ok(()) if matches!(port, Port::Asks) => {
+                json!({ "name": name, "asks": asks, "verdicts": verdicts })
+            }
             Ok(()) => json!({ "name": name, "states": states, "verdicts": verdicts }),
             Err(error) => {
                 json!({ "name": name, "error": error.to_string(), "states": states, "verdicts": verdicts })

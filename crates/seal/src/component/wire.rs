@@ -1,74 +1,89 @@
 //! docs/engineering/shape.yaml, Engines
 
+use std::cell::RefCell;
+
 use value::{Digest, Reader, Refusal as Unread, Writer};
 
-use super::{
-    Answer, Call, Head, Put, Ref, Refused, Tenure, answered, columns, encoded, row, staging,
-};
+use super::{Answer, Call, Head, Put, Ref, Refused, Rows, Session, Tenure, encoded, row, staging};
 use crate::SealError;
 use crate::audience::{Now, Row};
-use crate::staging::Stage;
+use crate::staging::{Claim, Stage};
 
-type Lent = Vec<(Ref, Vec<Vec<u8>>)>;
+thread_local! {
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+}
 
 /// docs/spec/sync/keys.yaml, Paged
 #[must_use]
 pub fn served(input: &[u8]) -> Vec<u8> {
     let answer = match row(input, decode_request) {
-        Ok((call, lent)) => answered(&call, lent),
+        Ok((call, rows)) => SESSION.with_borrow_mut(|session| {
+            if let Some(call) = call {
+                *session = Some(Session::new(call));
+            }
+            let Some(open) = session else {
+                return Answer::Refused(Refused::from(SealError::malformed("rows of no call")));
+            };
+            let answer = open.lend(rows);
+            if !matches!(answer, Answer::Asks(_)) {
+                *session = None;
+            }
+            answer
+        }),
         Err(error) => Answer::Refused(Refused::from(error)),
     };
     encoded(&mut |out| answer.encode(out))
 }
 
-fn decode_request(input: &mut Reader<'_>) -> Result<(Call, Lent), Unread> {
-    let call = Call::decode(input)?;
-    let lent = input.list(&mut |input| {
+/// docs/spec/sync/keys.yaml, Paged
+#[must_use]
+pub fn request(call: Option<&Call>, rows: &Rows) -> Vec<u8> {
+    encoded(&mut |out| {
+        out.option(call, &mut |out, call| call.write(out));
+        out.list(rows, &mut |out, (of, rows)| {
+            of.encode(out);
+            out.list(rows, &mut |out, bytes| out.bytes(bytes));
+        });
+    })
+}
+
+fn decode_request(input: &mut Reader<'_>) -> Result<(Option<Call>, Rows), Unread> {
+    let call = input.option(&mut |input| Call::decode(input))?;
+    let rows = input.list(&mut |input| {
         let of = Ref::decode(input)?;
         let rows = input.list(&mut |input| input.bytes())?;
         Ok((of, rows))
     })?;
-    Ok((call, lent))
+    Ok((call, rows))
 }
 
 impl Call {
-    #[must_use]
-    pub fn encode(&self, lent: &Lent) -> Vec<u8> {
-        encoded(&mut |out| {
-            self.write(out);
-            out.list(lent, &mut |out, (of, rows)| {
-                of.encode(out);
-                out.list(rows, &mut |out, bytes| out.bytes(bytes));
-            });
-        })
-    }
-
     fn write(&self, out: &mut Writer) {
         match self {
-            Self::Judge { head, entry, wraps } => {
+            Self::Judge {
+                head,
+                entries,
+                staging,
+                claims,
+            } => {
                 out.byte(0);
                 out.option(head.as_ref(), &mut |out, head| head.encode(out));
-                out.bytes(entry);
-                write_wraps(out, wraps);
-            }
-            Self::File { head, id, wraps } => {
-                out.byte(1);
-                head.encode(out);
-                out.raw(id);
-                write_wraps(out, wraps);
+                out.list(entries, &mut |out, entry| out.bytes(entry));
+                out.raw(staging);
+                out.list(claims, &mut |out, claim| claim.encode(out));
             }
             Self::Stands { head, account } => {
-                out.byte(2);
+                out.byte(1);
                 head.encode(out);
                 out.raw(account);
             }
             Self::Live { head, invite } => {
-                out.byte(3);
+                out.byte(2);
                 head.encode(out);
                 out.raw(invite);
             }
             Self::Account { entry, at, open } => {
-                out.byte(4);
+                out.byte(3);
                 out.bytes(entry);
                 out.u64(*at);
                 out.list(open, &mut |out, held| held.encode(out));
@@ -77,22 +92,18 @@ impl Call {
     }
 
     fn decode(input: &mut Reader<'_>) -> Result<Self, Unread> {
-        Ok(match input.tag(5)? {
+        Ok(match input.tag(4)? {
             0 => Self::Judge {
                 head: input.option(&mut |input| Head::decode(input))?,
-                entry: input.bytes()?,
-                wraps: read_wraps(input)?,
+                entries: input.list(&mut |input| input.bytes())?,
+                staging: input.array()?,
+                claims: input.list(&mut |input| Claim::decode(input))?,
             },
-            1 => Self::File {
-                head: Head::decode(input)?,
-                id: input.array()?,
-                wraps: read_wraps(input)?,
-            },
-            2 => Self::Stands {
+            1 => Self::Stands {
                 head: Head::decode(input)?,
                 account: input.array()?,
             },
-            3 => Self::Live {
+            2 => Self::Live {
                 head: Head::decode(input)?,
                 invite: input.array()?,
             },
@@ -105,84 +116,105 @@ impl Call {
     }
 }
 
-fn write_wraps(out: &mut Writer, wraps: &[(Digest, [u8; 32])]) {
-    out.list(wraps, &mut |out, (account, recipient)| {
-        out.raw(account);
-        out.raw(recipient);
-    });
-}
-
-fn read_wraps(input: &mut Reader<'_>) -> Result<Vec<(Digest, [u8; 32])>, Unread> {
-    input.list(&mut |input| Ok((input.array()?, input.array()?)))
-}
-
-impl Ref {
+impl Claim {
     pub fn encode(&self, out: &mut Writer) {
-        match *self {
-            Self::Fold(of) => write_row(out, of),
-            Self::Entry(account, length) => {
-                out.byte(8);
-                out.raw(&account);
-                out.u32(length);
+        match self {
+            Self::Wrap(account, recipient) => {
+                out.byte(0);
+                out.raw(account);
+                out.raw(recipient);
             }
-            Self::Tenure(account, device, length) => {
-                out.byte(9);
-                out.raw(&account);
-                out.raw(&device);
-                out.u32(length);
+            Self::Mark(account) => {
+                out.byte(1);
+                out.raw(account);
             }
-            Self::Dismissed(account, after, before) => {
-                out.byte(10);
-                out.raw(&account);
-                out.u32(after);
-                out.u32(before);
-            }
-            Self::Recipient(account, length) => {
-                out.byte(11);
-                out.raw(&account);
-                out.u32(length);
-            }
-            Self::Succeeded(length) => {
-                out.byte(12);
-                out.u32(length);
-            }
-            Self::Removes(after, before) => {
-                out.byte(13);
-                out.u32(after);
-                out.u32(before);
-            }
-            Self::Stagings => out.byte(14),
-            Self::Stage(id) => {
-                out.byte(15);
-                out.raw(&id);
-            }
-            Self::Wrapped(id, account) => {
-                out.byte(16);
-                out.raw(&id);
-                out.raw(&account);
+            Self::Left(account) => {
+                out.byte(2);
+                out.raw(account);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Unread> {
-        Ok(match input.tag(17)? {
+        Ok(match input.tag(3)? {
+            0 => Self::Wrap(input.array()?, input.array()?),
+            1 => Self::Mark(input.array()?),
+            _ => Self::Left(input.array()?),
+        })
+    }
+}
+
+impl Ref {
+    pub fn encode(&self, out: &mut Writer) {
+        let pair = |out: &mut Writer, tag: u8, account: &Digest, length: u32| {
+            out.byte(tag);
+            out.raw(account);
+            out.u32(length);
+        };
+        let lone = |out: &mut Writer, tag: u8, at: u32| {
+            out.byte(tag);
+            out.u32(at);
+        };
+        match *self {
+            Self::Fold(of) => write_row(out, of),
+            Self::Entry(account, length) => pair(out, 7, &account, length),
+            Self::Tenure(account, device, length) => {
+                out.byte(8);
+                out.raw(&account);
+                out.raw(&device);
+                out.u32(length);
+            }
+            Self::Severed(account, after, before) => {
+                pair(out, 9, &account, after);
+                out.u32(before);
+            }
+            Self::Recipient(account, length) => pair(out, 10, &account, length),
+            Self::Succeeded(length) => lone(out, 11, length),
+            Self::Removes(after, before) => {
+                lone(out, 12, after);
+                out.u32(before);
+            }
+            Self::Stage(id) => {
+                out.byte(13);
+                out.raw(&id);
+            }
+            Self::Claim(id, account) => {
+                out.byte(14);
+                out.raw(&id);
+                out.raw(&account);
+            }
+            Self::Fell(account, place) => pair(out, 15, &account, place),
+            Self::Word(account, before) => pair(out, 16, &account, before),
+            Self::Past(account, from) => pair(out, 17, &account, from),
+            Self::Prior(at) => lone(out, 18, at),
+            Self::PriorFell(account, place) => pair(out, 19, &account, place),
+            Self::Prefix(length) => lone(out, 20, length),
+        }
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Unread> {
+        Ok(match input.tag(21)? {
             0 => Self::Fold(Row::Member(input.array()?)),
             1 => Self::Fold(Row::Node(input.u32()?)),
             2 => Self::Fold(Row::Signed(input.array()?, input.array()?, input.u32()?)),
-            3 => Self::Fold(Row::SignedBy(input.array()?, input.array()?)),
-            4 => Self::Fold(Row::Under(input.u32()?)),
-            5 => Self::Fold(Row::Invite(input.array()?)),
-            6 => Self::Fold(Row::Id(input.array()?)),
-            7 => Self::Fold(Row::Name(input.array()?)),
-            8 => Self::Entry(input.array()?, input.u32()?),
-            9 => Self::Tenure(input.array()?, input.array()?, input.u32()?),
-            10 => Self::Dismissed(input.array()?, input.u32()?, input.u32()?),
-            11 => Self::Recipient(input.array()?, input.u32()?),
-            12 => Self::Succeeded(input.u32()?),
-            13 => Self::Removes(input.u32()?, input.u32()?),
-            14 => Self::Stagings,
-            15 => Self::Stage(input.array()?),
-            _ => Self::Wrapped(input.array()?, input.array()?),
+            3 => Self::Fold(Row::SignedBy(input.array()?)),
+            4 => Self::Fold(Row::Invite(input.array()?)),
+            5 => Self::Fold(Row::Id(input.array()?)),
+            6 => Self::Fold(Row::Name(input.array()?)),
+            7 => Self::Entry(input.array()?, input.u32()?),
+            8 => Self::Tenure(input.array()?, input.array()?, input.u32()?),
+            9 => Self::Severed(input.array()?, input.u32()?, input.u32()?),
+            10 => Self::Recipient(input.array()?, input.u32()?),
+            11 => Self::Succeeded(input.u32()?),
+            12 => Self::Removes(input.u32()?, input.u32()?),
+            13 => Self::Stage(input.array()?),
+            14 => Self::Claim(input.array()?, input.array()?),
+            15 => Self::Fell(input.array()?, input.u32()?),
+            16 => Self::Word(input.array()?, input.u32()?),
+            17 => Self::Past(input.array()?, input.u32()?),
+            18 => Self::Prior(input.u32()?),
+            19 => Self::PriorFell(input.array()?, input.u32()?),
+            _ => Self::Prefix(input.u32()?),
         })
     }
 }
@@ -203,25 +235,20 @@ fn write_row(out: &mut Writer, of: Row) {
             out.raw(&device);
             out.u32(rests);
         }
-        Row::SignedBy(account, device) => {
+        Row::SignedBy(account) => {
             out.byte(3);
             out.raw(&account);
-            out.raw(&device);
-        }
-        Row::Under(node) => {
-            out.byte(4);
-            out.u32(node);
         }
         Row::Invite(entry) => {
-            out.byte(5);
+            out.byte(4);
             out.raw(&entry);
         }
         Row::Id(id) => {
-            out.byte(6);
+            out.byte(5);
             out.raw(&id);
         }
         Row::Name(name) => {
-            out.byte(7);
+            out.byte(6);
             out.raw(&name);
         }
     }
@@ -240,7 +267,6 @@ impl Put {
                 account,
                 device,
                 rests,
-                alive,
                 row,
             } => {
                 out.byte(1);
@@ -248,7 +274,6 @@ impl Put {
                 out.raw(account);
                 out.raw(device);
                 out.u32(*rests);
-                out.bool(*alive);
                 out.bytes(row);
             }
             Self::Invite { entry, row } => {
@@ -256,15 +281,43 @@ impl Put {
                 out.raw(entry);
                 out.bytes(row);
             }
-            Self::Stage { id, stage } => {
+            Self::Stage { id, stage, keyed } => {
                 out.byte(3);
-                write_staging(out, id, *stage);
+                out.bytes(&staging(id, *stage, *keyed));
+                out.raw(id);
+                out.u32(stage.base);
+                out.u32(stage.claims);
+                out.bool(*keyed);
+            }
+            Self::Fall {
+                account,
+                place,
+                row,
+            } => {
+                out.byte(4);
+                out.raw(account);
+                out.u32(*place);
+                out.bytes(row);
+            }
+            Self::Entry {
+                at,
+                account,
+                member,
+                name,
+                row,
+            } => {
+                out.byte(5);
+                out.u32(*at);
+                out.raw(account);
+                out.option(member.as_ref(), &mut |out, member| out.raw(member));
+                out.option(name.as_ref(), &mut |out, name| out.raw(name));
+                out.bytes(row);
             }
         }
     }
 
     fn decode(input: &mut Reader<'_>) -> Result<Self, Unread> {
-        Ok(match input.tag(4)? {
+        Ok(match input.tag(6)? {
             0 => Self::Member {
                 account: input.array()?,
                 row: input.bytes()?,
@@ -274,34 +327,37 @@ impl Put {
                 account: input.array()?,
                 device: input.array()?,
                 rests: input.u32()?,
-                alive: input.bool()?,
                 row: input.bytes()?,
             },
             2 => Self::Invite {
                 entry: input.array()?,
                 row: input.bytes()?,
             },
-            _ => {
-                let (id, stage) = read_staging(input)?;
-                Self::Stage { id, stage }
+            3 => {
+                input.slice()?;
+                Self::Stage {
+                    id: input.array()?,
+                    stage: Stage {
+                        base: input.u32()?,
+                        claims: input.u32()?,
+                    },
+                    keyed: input.bool()?,
+                }
             }
+            4 => Self::Fall {
+                account: input.array()?,
+                place: input.u32()?,
+                row: input.bytes()?,
+            },
+            _ => Self::Entry {
+                at: input.u32()?,
+                account: input.array()?,
+                member: input.option(&mut |input| input.array())?,
+                name: input.option(&mut |input| input.array())?,
+                row: input.bytes()?,
+            },
         })
     }
-}
-
-/// docs/spec/sync/keys.yaml, Staged
-fn write_staging(out: &mut Writer, id: &[u8; 16], stage: Stage) {
-    let (tag, wraps) = columns(stage);
-    out.bytes(&staging(id, stage));
-    out.byte(tag);
-    out.u32(wraps);
-}
-
-fn read_staging(input: &mut Reader<'_>) -> Result<([u8; 16], Stage), Unread> {
-    let held = input.slice()?;
-    input.byte()?;
-    input.u32()?;
-    super::decode_staging(&mut Reader::new(held))
 }
 
 impl Answer {
@@ -311,20 +367,12 @@ impl Answer {
                 out.byte(0);
                 out.list(asks, &mut |out, of| of.encode(out));
             }
-            Self::Ordered {
-                head,
-                put,
-                out: gone,
-            } => {
+            Self::Ordered { head, put } => {
                 out.byte(1);
                 out.bytes(&encoded(&mut |out| head.encode(out)));
-                out.u32(head.count);
+                out.u32(head.admitted);
+                out.u32(head.shaken);
                 out.list(put, &mut |out, put| put.encode(out));
-                out.list(gone, &mut |out, at| out.u32(*at));
-            }
-            Self::Filed { id, stage } => {
-                out.byte(2);
-                write_staging(out, id, *stage);
             }
             Self::Stands {
                 now,
@@ -333,7 +381,7 @@ impl Answer {
                 recipient,
                 left,
             } => {
-                out.byte(3);
+                out.byte(2);
                 out.byte(match now {
                     None => 0,
                     Some(Now::Member) => 1,
@@ -346,15 +394,15 @@ impl Answer {
                 out.option(left.as_ref(), &mut |out, at| out.u32(*at));
             }
             Self::Live(live) => {
-                out.byte(4);
+                out.byte(3);
                 out.bool(*live);
             }
             Self::Tenures(tenures) => {
-                out.byte(5);
+                out.byte(4);
                 out.list(tenures, &mut |out, held| held.encode(out));
             }
             Self::Refused(refused) => {
-                out.byte(6);
+                out.byte(5);
                 refused.encode(out);
             }
         }
@@ -366,22 +414,18 @@ impl Answer {
 }
 
 fn decode_answer(input: &mut Reader<'_>) -> Result<Answer, Unread> {
-    Ok(match input.tag(7)? {
+    Ok(match input.tag(6)? {
         0 => Answer::Asks(input.list(&mut |input| Ref::decode(input))?),
         1 => Answer::Ordered {
             head: {
                 let held = input.slice()?;
                 input.u32()?;
+                input.u32()?;
                 Box::new(Head::decode(&mut Reader::new(held))?)
             },
             put: input.list(&mut |input| Put::decode(input))?,
-            out: input.list(&mut |input| input.u32())?,
         },
-        2 => {
-            let (id, stage) = read_staging(input)?;
-            Answer::Filed { id, stage }
-        }
-        3 => Answer::Stands {
+        2 => Answer::Stands {
             now: match input.tag(4)? {
                 0 => None,
                 1 => Some(Now::Member),
@@ -393,8 +437,8 @@ fn decode_answer(input: &mut Reader<'_>) -> Result<Answer, Unread> {
             recipient: input.option(&mut |input| input.array())?,
             left: input.option(&mut |input| input.u32())?,
         },
-        4 => Answer::Live(input.bool()?),
-        5 => Answer::Tenures(input.list(&mut |input| Tenure::decode(input))?),
+        3 => Answer::Live(input.bool()?),
+        4 => Answer::Tenures(input.list(&mut |input| Tenure::decode(input))?),
         _ => Answer::Refused(Refused::decode(input)?),
     })
 }

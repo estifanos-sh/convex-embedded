@@ -343,7 +343,7 @@ impl Keys {
         let kept = audience
             .staging
             .as_ref()
-            .filter(|staging| staging.holds(&older_id, &current));
+            .filter(|staging| staging.holds(log, &older_id, &current));
         let fresh = if kept.is_some() {
             None
         } else {
@@ -400,7 +400,13 @@ impl Keys {
             .get_mut(name)
             .and_then(|audience| audience.staging.take());
         let mut staging = match (fresh, kept) {
-            (Some((key, holder, link)), _) => Box::new(Draft::new(key, holder, link, older_id)),
+            (Some((key, holder, link)), _) => Box::new(Draft::new(
+                key,
+                holder,
+                link,
+                older_id,
+                u32::try_from(held).unwrap_or(u32::MAX),
+            )),
             (None, Some(kept)) => kept,
             (None, None) => return Err(seal::SealError::Malformed("a staging")),
         };
