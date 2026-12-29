@@ -204,7 +204,7 @@ impl Containers {
 
     /// docs/spec/sync/reclaim.yaml, Rotate, Owners
     pub fn rotate(&mut self, fresh: Writer) -> Result<Vec<Unkeyed>, StorageError> {
-        let mut held = self.own_index();
+        let held = self.own_index();
         let answered = self
             .records
             .values()
@@ -214,21 +214,10 @@ impl Containers {
         let own = self.own.take();
         if self.owners.writer != Some(fresh)
             && let Some(through) = answered
+            && let Err(refusal) = self.owners.retire(own, through, self.offs)
         {
-            let ready = self.ready();
-            match self.owners.retire(own, through, self.offs) {
-                Ok(Some(retired)) => {
-                    if own.is_none() {
-                        self.rename(ready, held, retired.held);
-                    }
-                    held = retired.holds();
-                }
-                Ok(None) => {}
-                Err(refusal) => {
-                    self.own = own;
-                    return Err(refusal);
-                }
-            }
+            self.own = own;
+            return Err(refusal);
         }
         if let Some(own) = own {
             self.unname(own, answered.unwrap_or(i64::MIN));
@@ -609,7 +598,7 @@ impl Containers {
     /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn followed(&self, written: &Value) -> Result<Option<Value>, StorageError> {
         let own = |held: u32| {
-            held == super::UNINDEXED
+            held == self.owners.slot
                 || held == self.own_index()
                 || self.members.ties(held, self.tie)
                 || self.owners.owns(held, self.members.tie(held))

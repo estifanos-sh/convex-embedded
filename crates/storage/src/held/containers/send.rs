@@ -17,7 +17,7 @@ use sequence::chunk::key::{Author, Tie, Who};
 use sequence::chunk::op::Op;
 use value::Value;
 
-use super::{Base, Containers, Rank, UNINDEXED};
+use super::{Base, Containers, Rank};
 
 impl Containers {
     /// docs/spec/sync/peers.yaml, Indexed
@@ -52,8 +52,9 @@ impl Containers {
             return;
         }
         let ready = self.ready();
+        let slot = self.own_index();
         self.own = Some(own);
-        self.rename(ready, UNINDEXED, own);
+        self.rename(ready, slot, own);
     }
 
     pub(super) fn reindex(&mut self, slot: u32, index: u32) {
@@ -179,20 +180,14 @@ impl Containers {
         match self.owners.writer {
             Some(current) if current == writer => {}
             Some(_) => {
-                let ours = self
-                    .records
-                    .keys()
-                    .next_back()
-                    .is_some_and(|last| self.owners.of(*last).is_none())
-                    || self.own.is_none() && self.heads(self.own_index());
-                if ours {
-                    let held = self.own_index();
-                    if let Some(retired) = self.owners.retire(self.own, self.counter, self.offs)?
-                        && self.own.is_none()
-                        && self.rename_head(held, retired.held).is_err()
-                    {
-                        self.refold.mark(true);
-                    }
+                if self.own.is_none()
+                    || self
+                        .records
+                        .keys()
+                        .next_back()
+                        .is_some_and(|last| self.owners.of(*last).is_none())
+                {
+                    self.owners.retire(self.own, self.counter, self.offs)?;
                 }
                 self.owners.writer = Some(writer);
                 self.own = None;

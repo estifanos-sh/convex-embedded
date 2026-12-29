@@ -80,9 +80,11 @@ impl Spent {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Owners {
     pub writer: Option<Writer>,
+    /// docs/spec/fields/ids.yaml, Named
+    pub(super) slot: u32,
     /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, `OnePath`
     retired: BTreeMap<u64, Retired>,
     /// docs/spec/principles.yaml, Cost
@@ -141,6 +143,34 @@ pub(super) fn exhausted() -> StorageError {
         crate::types::Refusal::LimitExceeded,
         "a field holds a writer under every index past its dictionary's".to_owned(),
     )
+}
+
+impl Default for Owners {
+    fn default() -> Self {
+        let mut taken = Runs::default();
+        taken.hold(RETIRED);
+        Self {
+            writer: None,
+            slot: RETIRED,
+            retired: BTreeMap::new(),
+            throughs: BTreeSet::new(),
+            entries: FxHashMap::default(),
+            unnamed_at: BTreeSet::new(),
+            unnamed_of: FxHashMap::default(),
+            unnamed_ties: FxHashMap::default(),
+            indexes: FxHashMap::default(),
+            helds: FxHashSet::default(),
+            ties: FxHashMap::default(),
+            minteds: BTreeSet::new(),
+            unframed: BTreeSet::new(),
+            unsaved: BTreeSet::new(),
+            framed: None,
+            spent: BTreeMap::new(),
+            unspent: BTreeSet::new(),
+            taken,
+            ordinal: 0,
+        }
+    }
 }
 
 impl Owners {
@@ -301,8 +331,9 @@ impl Owners {
         };
         self.retirable()?;
         let ordinal = self.ordinal;
-        let held = self.taken.highest(RETIRED, 0).ok_or_else(exhausted)?;
-        self.taken.hold(held);
+        let held = self.slot;
+        self.slot = self.taken.highest(RETIRED, 0).ok_or_else(exhausted)?;
+        self.taken.hold(self.slot);
         let retired = Retired {
             writer,
             index,
@@ -538,6 +569,7 @@ impl Owners {
     pub fn head(&self) -> Self {
         Self {
             writer: self.writer,
+            slot: self.slot,
             framed: self.framed,
             ordinal: self.ordinal,
             ..Self::default()
@@ -594,15 +626,21 @@ impl Owners {
         out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
         out.option(self.framed.as_ref(), &mut |out, writer| out.raw(&writer.0));
         out.u64(self.ordinal);
+        out.u32(self.slot);
     }
 
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let writer = reader.option(&mut |reader| reader.array().map(Writer))?;
         let framed = reader.option(&mut |reader| reader.array().map(Writer))?;
         let ordinal = reader.u64()?;
+        let slot = reader.u32()?;
+        let mut taken = Runs::default();
+        taken.hold(slot);
         Ok(Self {
             writer,
+            slot,
             framed,
+            taken,
             ordinal,
             ..Self::default()
         })

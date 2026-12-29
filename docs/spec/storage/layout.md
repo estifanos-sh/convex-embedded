@@ -563,7 +563,7 @@ painted into the memtable's ranges, and every later scan of its log would merge 
 The device's held fields (docs/spec/storage/fields/cost.md, Resident), each under
 `[identity][table][row][field]`:
 
-- head: `[FieldHeld]…` → the writer's index and counters;
+- head: `[FieldHeld]…` → the writer's index, slot and counters;
 - docs: `[FieldHeldDocs]…[container][doc][number]` → each container's router, index and directory,
   and its chunks, maps, id index chunks and keyed chunks, each in the codec as the deployment sent
   it, and under container 0 each retired owner, and each spent writer's tie and index, by the order

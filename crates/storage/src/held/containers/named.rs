@@ -348,17 +348,6 @@ impl Containers {
         Ok(())
     }
 
-    pub(super) fn heads(&self, index: u32) -> bool {
-        let rename = Rename {
-            from: Who::Index(index),
-            to: Who::Index(index),
-        };
-        self.containers.values().map(|held| &held.head).any(|head| {
-            head.chunks.values().any(|chunk| rename.touches(chunk))
-                || head.ids.values().any(|ids| rename.touches_ids(ids))
-        })
-    }
-
     /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/fields/log.yaml, Born
     pub(super) fn rename_head(&mut self, from: u32, to: u32) -> Result<(), StorageError> {
         self.readdress(from, to);

@@ -1307,7 +1307,7 @@ impl Containers {
                 let Some(id) = key.strip_prefix('$').and_then(ItemId::decode) else {
                     continue;
                 };
-                if id.author.who() == Who::Index(UNINDEXED) {
+                if id.author.who() == Who::Index(self.owners.slot) {
                     *key = fold::segment(ItemId {
                         author: Author::new(Who::OWN, id.author.minter()),
                         counter: id.counter,
@@ -1382,7 +1382,7 @@ impl Containers {
     }
 
     pub(super) fn own_index(&self) -> u32 {
-        self.own.unwrap_or(UNINDEXED)
+        self.own.unwrap_or(self.owners.slot)
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
@@ -1551,9 +1551,6 @@ fn routed(
     }
     Ok((cut, grafts))
 }
-
-/// docs/spec/sync/peers.yaml, Indexed
-const UNINDEXED: u32 = u32::MAX;
 
 fn rekeyed(maps: &Maps, was: &Placed, now: Option<&Placed>) -> Result<bool, StorageError> {
     let Some(now) = now.filter(|now| now.node == was.node) else {
