@@ -196,7 +196,6 @@ impl Writes<'_, '_> {
         let mut docs = self
             .own_settled(seq, record.docs.clone(), false, (now_ms, moved))?
             .0;
-        let images = Images::new(&record.push.after_images);
         let mut bound = Vec::new();
         for (at, insert) in record.push.inserts.iter().enumerate() {
             let (table, id) = (insert.table.as_str(), insert.local_id.as_str());
@@ -208,19 +207,7 @@ impl Writes<'_, '_> {
             let doc = self.doc(table, id)?;
             let later = self.later(doc, seq)?;
             let copy = match hosted {
-                Some(_) if later => match images.get(table, id) {
-                    Some(Image::Value {
-                        value: Value::Object(fields),
-                        creation_time,
-                        ..
-                    }) => {
-                        let mut row = fields.clone();
-                        row.insert("_id", Value::String(id.to_owned()));
-                        row.insert("_creationTime", Value::Float64(*creation_time));
-                        Some(Copy::Row { at: None, row })
-                    }
-                    _ => None,
-                },
+                Some(_) if later => self.held(doc)?.map(|row| Copy::Row { at: None, row }),
                 Some(_) => None,
                 None if later => Some(Copy::Unmade),
                 None => {

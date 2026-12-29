@@ -283,9 +283,9 @@ impl Writes<'_, '_> {
             && self.copy(doc)?.is_none()
         {
             // docs/spec/sync/peers.yaml, Overlaid; docs/spec/sync/keys.yaml, Removed
-            if self.framed(doc)? {
+            if self.framed(doc)? || self.unapplied(doc)? {
                 effect.hold(before);
-            } else if !self.unapplied(doc)? {
+            } else {
                 // docs/spec/sync/pages.yaml, Applied
                 kept = Some(Copy::Row {
                     at: None,
@@ -853,7 +853,7 @@ impl Writes<'_, '_> {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Removed
+    /// docs/spec/sync/keys.yaml, Removed; docs/spec/sync/pages.yaml, Rejected
     pub(crate) fn held(&self, doc: DocId) -> Result<Option<Object>, StorageError> {
         for (seq, effect) in self.effects(doc)? {
             if let Effect::Wrote {
