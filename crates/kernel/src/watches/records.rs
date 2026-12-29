@@ -80,7 +80,7 @@ impl Row {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readers
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Role {
     Read,
     /// docs/spec/storage/ids.md, Unnamed

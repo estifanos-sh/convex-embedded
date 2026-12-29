@@ -9,7 +9,7 @@ use binding::WatchChange;
 use storage::ColValue;
 use value::Value;
 
-use crate::handlers::tracker::{Key, Match, ReadPoints, ReadSet, ReadWindow, Valued, match_order};
+use crate::handlers::tracker::{Key, Match, ReadSet, ReadWindow, Valued, match_order};
 
 use super::intervals::{Filed, Intervals};
 use super::records::{Filers, Records, Role, Slot};
@@ -134,13 +134,87 @@ struct Counted {
     scans: usize,
 }
 
+/// docs/spec/runtime/dispatch.yaml, Readers
+struct Positioned<'a>(&'a Arc<ReadWindow>);
+
+impl Ord for Positioned<'_> {
+    fn cmp(&self, _: &Self) -> Ordering {
+        Ordering::Equal
+    }
+}
+
+impl PartialOrd for Positioned<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Positioned<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Positioned<'_> {}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Entry<'a> {
+    Table(&'a str),
+    Whole(&'a str),
+    WholeField(&'a str, &'a str),
+    Row(Role, &'a str, &'a Arc<str>),
+    Field(&'a str, &'a Arc<str>, &'a str),
+    Point(&'a str, &'a str, &'a Arc<Match>, &'a Key),
+    Window(usize, Positioned<'a>),
+}
+
+impl ReadSet {
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn filings<'a>(&'a self, moved: &'a BTreeSet<&str>) -> impl Iterator<Item = Entry<'a>> {
+        let mut read: Vec<&str> = tables(self).collect();
+        read.sort_unstable();
+        read.dedup();
+        let docs = move || {
+            self.docs
+                .iter()
+                .filter(|(table, _)| moved.contains(table.as_str()))
+        };
+        let whole = self.whole.iter().flat_map(move |table| {
+            named(self, table).map(move |field| Entry::WholeField(table, field))
+        });
+        let rows = docs()
+            .flat_map(|(table, ids)| ids.iter().map(move |id| Entry::Row(Role::Read, table, id)));
+        let fields = docs().flat_map(move |(table, ids)| {
+            ids.iter().flat_map(move |id| {
+                named(self, table).map(move |field| Entry::Field(table, id, field))
+            })
+        });
+        let points = self.points.iter().flat_map(|point| {
+            point
+                .values
+                .iter()
+                .map(move |value| Entry::Point(&point.table, &point.field, &point.r#match, value))
+        });
+        let windows = self.windows.iter().enumerate();
+        read.into_iter()
+            .map(Entry::Table)
+            .chain(self.whole.iter().map(|table| Entry::Whole(table)))
+            .chain(whole)
+            .chain(rows)
+            .chain((self.unnamed.iter()).map(|id| Entry::Row(Role::Unnamed, "", id)))
+            .chain((self.paired.iter()).map(|id| Entry::Row(Role::Paired, "", id)))
+            .chain(fields)
+            .chain(points)
+            .chain(windows.map(|(at, window)| Entry::Window(at, Positioned(window))))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Readers {
     /// docs/spec/runtime/dispatch.yaml, Readers
     numbers: BTreeMap<Arc<str>, usize>,
     tables: Vec<(Arc<str>, Filers)>,
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    marks: Vec<(usize, bool)>,
     whole: ByTable<Filers>,
     /// docs/spec/runtime/dispatch.yaml, Readers
     whole_fields: ByTable<ByTable<Filers>>,
@@ -155,28 +229,7 @@ pub(crate) struct Readers {
 
 impl Readers {
     pub(crate) fn delete(&mut self, reader: Reader, reads: &ReadSet) {
-        self.delete_read(reader, reads);
-    }
-
-    fn delete_read(&mut self, reader: Reader, reads: &ReadSet) {
-        for table in tables(reads) {
-            self.leave_table(reader, table);
-        }
-        self.delete_whole(reader, reads);
-        for (table, ids) in &reads.docs {
-            let named = self.fielded(reads, table);
-            self.delete_rows(reader, ids.iter(), &named);
-        }
-        self.delete_points(reader, reads);
-        for (at, window) in reads.windows.iter().enumerate() {
-            self.delete_window(reader, at, window);
-        }
-        self.delete_unnamed(reader, &reads.unnamed);
-        for id in &reads.paired {
-            self.records.held(id, |row| {
-                row.drop(Role::Paired, reader);
-            });
-        }
+        self.refile(reader, reads, &ReadSet::empty());
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -188,107 +241,84 @@ impl Readers {
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     fn refile(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
-        self.refile_tables(reader, old, new);
-        if old.whole != new.whole || old.disclosed != new.disclosed {
-            self.delete_whole(reader, old);
-            self.add_whole(reader, new);
-        }
-        for side in sides(&old.docs, &new.docs, |left, right| left.0.cmp(right.0)) {
+        let moved: BTreeSet<&str> = (old.docs.keys().chain(new.docs.keys()))
+            .map(String::as_str)
+            .filter(|table| {
+                old.docs.get(*table) != new.docs.get(*table)
+                    || named(old, table).ne(named(new, table))
+            })
+            .collect();
+        for side in sides(old.filings(&moved), new.filings(&moved), Ord::cmp) {
             match side {
-                Side::Gone((table, ids)) => {
-                    let named = self.fielded(old, table);
-                    self.delete_rows(reader, ids.iter(), &named);
+                Side::Gone(at) => self.unfile(reader, &at),
+                Side::Came(at) => self.file(reader, &at),
+                Side::Both(Entry::Window(at, was), Entry::Window(_, now)) if was.0 != now.0 => {
+                    self.unfile(reader, &Entry::Window(at, was));
+                    self.file(reader, &Entry::Window(at, now));
                 }
-                Side::Came((table, ids)) => {
-                    let named = self.fielded(new, table);
-                    self.add_rows(reader, ids.iter(), &named);
-                }
-                Side::Both((table, left), (_, right)) => {
-                    let (was, now) = (self.fielded(old, table), self.fielded(new, table));
-                    if left != right {
-                        let (gone, came) = differ(left, right);
-                        self.delete_rows(reader, gone.iter(), &was);
-                        self.add_rows(reader, came.iter(), &now);
-                    }
-                    if was != now {
-                        let (gone, came) = differ(&was, &now);
-                        let both = || left.iter().filter(|id| right.binary_search(id).is_ok());
-                        self.name((reader, false), both(), &gone);
-                        self.name((reader, true), both(), &came);
-                    }
-                }
-            }
-        }
-        self.refile_points(reader, old, new);
-        self.refile_windows(reader, old, new);
-        refiled(
-            &mut self.records,
-            reader,
-            (&old.unnamed, &new.unnamed),
-            Role::Unnamed,
-        );
-        refiled(
-            &mut self.records,
-            reader,
-            (&old.paired, &new.paired),
-            Role::Paired,
-        );
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    fn refile_points(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
-        for side in sides(&old.points, &new.points, |left, right| left.order(right)) {
-            match side {
-                Side::Gone(point) => {
-                    for value in &point.values {
-                        self.delete_point(reader, point, value);
-                    }
-                }
-                Side::Came(point) => {
-                    for value in &point.values {
-                        self.add_point(reader, point, value);
-                    }
-                }
-                Side::Both(was, now) => {
-                    let (gone, came) = differ(&was.values, &now.values);
-                    for value in &gone {
-                        self.delete_point(reader, was, value);
-                    }
-                    for value in &came {
-                        self.add_point(reader, now, value);
-                    }
-                }
+                Side::Both(..) => {}
             }
         }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    fn refile_tables(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
-        let mut marks = std::mem::take(&mut self.marks);
-        for (table, read) in tables(old)
-            .map(|table| (table, false))
-            .chain(tables(new).map(|table| (table, true)))
-        {
-            marks.push((self.number(table), read));
-        }
-        marks.sort_unstable();
-        marks.dedup();
-        for group in marks.chunk_by(|left, right| left.0 == right.0) {
-            match group {
-                [(number, false)] => self.leave_number(reader, *number),
-                [(number, true)] => self.enter_number(reader, *number),
-                _ => {}
+    fn file(&mut self, reader: Reader, at: &Entry<'_>) {
+        match *at {
+            Entry::Table(table) => {
+                let number = self.number(table);
+                self.enter_number(reader, number);
             }
+            Entry::Whole(table) => {
+                self.whole
+                    .entry(table.to_owned())
+                    .or_default()
+                    .insert(reader);
+            }
+            Entry::WholeField(table, field) => {
+                self.whole_fields
+                    .entry(table.to_owned())
+                    .or_default()
+                    .entry(field.to_owned())
+                    .or_default()
+                    .insert(reader);
+            }
+            Entry::Row(role, _, id) => self.records.with(id, |row| row.hold(role, reader)),
+            Entry::Field(_, id, field) => {
+                let number = self.field(field);
+                self.records
+                    .with(id, |row| row.file(&[number], Role::Read, reader));
+            }
+            Entry::Point(table, field, residual, value) => {
+                self.add_point(reader, (table, field, residual), value);
+            }
+            Entry::Window(at, Positioned(window)) => self.add_window(reader, at, window),
         }
-        marks.clear();
-        self.marks = marks;
     }
 
-    fn delete_unnamed(&mut self, reader: Reader, ids: &[Arc<str>]) {
-        for id in ids {
-            self.records.held(id, |row| {
-                row.drop(Role::Unnamed, reader);
-            });
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn unfile(&mut self, reader: Reader, at: &Entry<'_>) {
+        match *at {
+            Entry::Table(table) => self.leave_table(reader, table),
+            Entry::Whole(table) => leave(&mut self.whole, table, reader),
+            Entry::WholeField(table, field) => {
+                let Some(by_field) = self.whole_fields.get_mut(table) else {
+                    return;
+                };
+                leave(by_field, field, reader);
+                if by_field.is_empty() {
+                    self.whole_fields.remove(table);
+                }
+            }
+            Entry::Row(role, _, id) => self.records.held(id, |row| row.drop(role, reader)),
+            Entry::Field(_, id, field) => {
+                let number = self.field(field);
+                self.records
+                    .held(id, |row| row.unfile(&[number], Role::Read, reader));
+            }
+            Entry::Point(table, field, residual, value) => {
+                self.delete_point(reader, (table, field, residual), value);
+            }
+            Entry::Window(at, Positioned(window)) => self.delete_window(reader, at, window),
         }
     }
 
@@ -330,63 +360,6 @@ impl Readers {
             .map(|(_, readers)| readers)
     }
 
-    fn add_whole(&mut self, reader: Reader, reads: &ReadSet) {
-        for table in &reads.whole {
-            self.whole.entry(table.clone()).or_default().insert(reader);
-            for field in named(reads, table) {
-                self.whole_fields
-                    .entry(table.clone())
-                    .or_default()
-                    .entry(field.clone())
-                    .or_default()
-                    .insert(reader);
-            }
-        }
-    }
-
-    fn delete_whole(&mut self, reader: Reader, reads: &ReadSet) {
-        for table in &reads.whole {
-            leave(&mut self.whole, table, reader);
-            let Some(by_field) = self.whole_fields.get_mut(table) else {
-                continue;
-            };
-            for field in named(reads, table) {
-                leave(by_field, field, reader);
-            }
-            if by_field.is_empty() {
-                self.whole_fields.remove(table);
-            }
-        }
-    }
-
-    fn add_rows<'a>(
-        &mut self,
-        reader: Reader,
-        ids: impl Iterator<Item = &'a Arc<str>>,
-        named: &[u32],
-    ) {
-        for id in ids {
-            self.records.with(id, |row| {
-                row.hold(Role::Read, reader);
-                row.file(named, Role::Read, reader);
-            });
-        }
-    }
-
-    fn delete_rows<'a>(
-        &mut self,
-        reader: Reader,
-        ids: impl Iterator<Item = &'a Arc<str>>,
-        named: &[u32],
-    ) {
-        for id in ids {
-            self.records.held(id, |row| {
-                row.drop(Role::Read, reader);
-                row.unfile(named, Role::Read, reader);
-            });
-        }
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Readers
     fn field(&mut self, field: &str) -> u32 {
         if let Some(number) = self.field_numbers.get(field) {
@@ -397,76 +370,46 @@ impl Readers {
         next
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    fn fielded(&mut self, reads: &ReadSet, table: &str) -> Vec<u32> {
-        let mut numbers: Vec<u32> = named(reads, table)
-            .into_iter()
-            .map(|field| self.field(field))
-            .collect();
-        numbers.sort_unstable();
-        numbers.dedup();
-        numbers
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    fn name<'a>(
+    fn add_point(
         &mut self,
-        (reader, enters): (Reader, bool),
-        ids: impl Iterator<Item = &'a Arc<str>>,
-        named: &[u32],
+        reader: Reader,
+        (name, column, residual): (&str, &str, &Arc<Match>),
+        value: &Key,
     ) {
-        if named.is_empty() {
-            return;
-        }
-        for id in ids {
-            if enters {
-                self.records
-                    .with(id, |row| row.file(named, Role::Read, reader));
-            } else {
-                self.records
-                    .held(id, |row| row.unfile(named, Role::Read, reader));
-            }
-        }
-    }
-
-    fn add_point(&mut self, reader: Reader, point: &ReadPoints, value: &Key) {
-        let table = u32::try_from(self.number(&point.table)).unwrap_or(u32::MAX);
-        let field = self.field(&point.field);
+        let table = u32::try_from(self.number(name)).unwrap_or(u32::MAX);
+        let field = self.field(column);
         let mut filed = false;
         self.records.with_key(value, |row| {
             filed = row.scan(Scan {
                 slot: Slot { table, field },
                 reader,
-                residual: Arc::clone(&point.r#match),
+                residual: Arc::clone(residual),
             });
         });
         if filed {
             self.scanned
-                .entry(point.table.to_string())
+                .entry(name.to_owned())
                 .or_insert_with(|| Scanned {
                     table,
                     fields: ByTable::new(),
                 })
                 .fields
-                .entry(point.field.to_string())
+                .entry(column.to_owned())
                 .or_insert(Counted { field, scans: 0 })
                 .scans += 1;
         }
     }
 
-    fn delete_points(&mut self, reader: Reader, reads: &ReadSet) {
-        for point in &reads.points {
-            for value in &point.values {
-                self.delete_point(reader, point, value);
-            }
-        }
-    }
-
-    fn delete_point(&mut self, reader: Reader, point: &ReadPoints, value: &Key) {
-        let Some(scanned) = self.scanned.get_mut(&*point.table) else {
+    fn delete_point(
+        &mut self,
+        reader: Reader,
+        (table, field, residual): (&str, &str, &Match),
+        value: &Key,
+    ) {
+        let Some(scanned) = self.scanned.get_mut(table) else {
             return;
         };
-        let Some(counted) = scanned.fields.get_mut(&*point.field) else {
+        let Some(counted) = scanned.fields.get_mut(field) else {
             return;
         };
         let slot = Slot {
@@ -477,16 +420,16 @@ impl Readers {
         self.records.held_by(value.probe(), |row| {
             removed = row.unscan(&Place {
                 slot,
-                at: Within::At(reader, &point.r#match),
+                at: Within::At(reader, residual),
             });
         });
         if removed {
             counted.scans -= 1;
             if counted.scans == 0 {
-                scanned.fields.remove(&*point.field);
+                scanned.fields.remove(field);
             }
             if scanned.fields.is_empty() {
-                self.scanned.remove(&*point.table);
+                self.scanned.remove(table);
             }
         }
     }
@@ -520,22 +463,6 @@ impl Readers {
         }
         if indexes.is_empty() {
             self.windows.remove(&window.table);
-        }
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    fn refile_windows(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
-        for at in 0..old.windows.len().max(new.windows.len()) {
-            let (was, now) = (old.windows.get(at), new.windows.get(at));
-            if was == now {
-                continue;
-            }
-            if let Some(was) = was {
-                self.delete_window(reader, at, was);
-            }
-            if let Some(now) = now {
-                self.add_window(reader, at, now);
-            }
         }
     }
 
@@ -662,18 +589,13 @@ pub(super) fn tables(reads: &ReadSet) -> impl Iterator<Item = &str> {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readers
-fn named<'a>(reads: &'a ReadSet, table: &str) -> Vec<&'a String> {
+fn named<'a>(reads: &'a ReadSet, table: &str) -> impl Iterator<Item = &'a str> {
     reads
         .disclosed
         .iter()
-        .filter(|read| read.table == table)
+        .filter(move |read| read.table == table)
         .flat_map(|read| &read.fields)
-        .collect()
-}
-
-/// docs/spec/runtime/dispatch.yaml, Readers
-fn differ<T: Ord + Clone>(old: &[T], new: &[T]) -> (Vec<T>, Vec<T>) {
-    differ_by(old, new, Ord::cmp)
+        .map(String::as_str)
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readers
@@ -708,50 +630,9 @@ fn sides<T>(
     })
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readers
-fn differ_by<T: Clone + PartialEq>(
-    old: &[T],
-    new: &[T],
-    order: impl Fn(&T, &T) -> Ordering,
-) -> (Vec<T>, Vec<T>) {
-    let (mut gone, mut came) = (Vec::new(), Vec::new());
-    for side in sides(old, new, |left, right| order(left, right)) {
-        match side {
-            Side::Gone(was) => gone.push(was.clone()),
-            Side::Came(now) => came.push(now.clone()),
-            Side::Both(was, now) => {
-                if was != now {
-                    gone.push(was.clone());
-                    came.push(now.clone());
-                }
-            }
-        }
-    }
-    (gone, came)
-}
-
 fn extend(into: &mut Set, readers: Option<&Filers>) {
     if let Some(readers) = readers {
         into.extend(readers);
-    }
-}
-
-/// docs/spec/runtime/dispatch.yaml, Readers
-fn refiled(
-    records: &mut Records,
-    reader: Reader,
-    (old, new): (&[Arc<str>], &[Arc<str>]),
-    role: Role,
-) {
-    if old == new {
-        return;
-    }
-    let (gone, came) = differ(old, new);
-    for id in &gone {
-        records.held(id, |row| row.drop(role, reader));
-    }
-    for id in &came {
-        records.with(id, |row| row.hold(role, reader));
     }
 }
 
