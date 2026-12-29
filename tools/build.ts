@@ -567,19 +567,19 @@ const profiled = (triple = hostTriple()): { file: string; flags: string[] } => {
   };
 };
 
-// The module the Convex component runs, at most its linear memory's 64 MiB.
-const sequence = (): string => {
+// A module the Convex component runs, at most its linear memory's 64 MiB.
+const component = (crate: "sequence" | "seal"): string => {
   const target = join(TARGET, "component");
   const rustflags = [
     ...WASM_FEATURES.map((feature) => `-Ctarget-feature=${feature}`),
     "-Clink-arg=--max-memory=67108864",
   ];
   const log = cargo(
-    "sequence",
+    crate,
     [
       "rustc",
       "-p",
-      "sequence",
+      crate,
       ...LIBRARY,
       "cdylib",
       "--features",
@@ -594,20 +594,12 @@ const sequence = (): string => {
     ],
     { CARGO_TARGET_DIR: target, RUSTC: rustc(), ...BUILD_STD },
   );
-  verify(
-    log,
-    "sequence",
-    "sequence",
-    profile("release-wasm"),
-    "optimize_for_size",
-    WASM_FEATURES,
-    true,
-  );
-  const artifact = join(PACKAGE, "dist/wasm/sequence.wasm");
-  place(join(target, "wasm32-unknown-unknown/release-wasm/sequence.wasm"), artifact);
+  verify(log, crate, crate, profile("release-wasm"), "optimize_for_size", WASM_FEATURES, true);
+  const artifact = join(PACKAGE, `dist/wasm/${crate}.wasm`);
+  place(join(target, `wasm32-unknown-unknown/release-wasm/${crate}.wasm`), artifact);
   wasmOpt(artifact);
   writeFileSync(
-    join(PACKAGE, "dist/wasm/sequence.js"),
+    join(PACKAGE, `dist/wasm/${crate}.js`),
     `export default "${readFileSync(artifact).toString("base64")}";\n`,
   );
   return artifact;
@@ -2955,9 +2947,15 @@ const ARTIFACTS: Record<string, Artifact> = {
   },
   sequence: {
     args: "",
-    does: "the module the Convex component runs into dist/wasm",
+    does: "the sequencer's module the Convex component runs into dist/wasm",
     sources: [],
-    build: async () => built(sequence()),
+    build: async () => built(component("sequence")),
+  },
+  seal: {
+    args: "",
+    does: "the audience fold's module the Convex component runs into dist/wasm",
+    sources: [],
+    build: async () => built(component("seal")),
   },
   native: {
     args: "[--heap]",

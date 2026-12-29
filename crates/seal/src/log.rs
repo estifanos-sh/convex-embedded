@@ -13,11 +13,17 @@ use crate::{Device, Entropy, Holder, Key, Message, SealError, unwrap, wrap};
 const SIGNED_ENTRY: &[u8] = b"convex-embedded/seal/signed-entry\0";
 const SIGNED_SENDER: &[u8] = b"convex-embedded/seal/signed-sender\0";
 
+/// docs/spec/sync/keys.yaml, Anchored
+pub trait History {
+    fn agrees(&self, seen: &Seen) -> Option<bool>;
+    fn seated_at(&self, device: &[u8; 32], length: u32) -> bool;
+    fn dismissed(&self, after: u32, before: u32) -> Vec<[u8; 32]>;
+    fn recipient_at(&self, length: u32) -> Option<[u8; 32]>;
+}
+
 /// docs/spec/sync/seal.yaml, Verifier
 pub trait Held {
-    fn account(&self, root: &Digest) -> Option<&Log>;
-    /// docs/spec/sync/seal.yaml, Verifier
-    fn holders(&self, device: &[u8; 32]) -> Vec<Digest>;
+    fn account(&self, root: &Digest) -> Option<&dyn History>;
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Reappended
     fn reappends(&self, _from: &Seen) -> Option<(&Op, &Digest)> {
         None
@@ -26,6 +32,12 @@ pub trait Held {
     fn skips(&self, _after: u64, _before: u64, _names: &dyn Fn(&Member) -> bool) -> bool {
         false
     }
+}
+
+/// docs/spec/sync/seal.yaml, Verifier
+pub trait Logs: Held {
+    fn log(&self, root: &Digest) -> Option<&Log>;
+    fn holders(&self, device: &[u8; 32]) -> Vec<Digest>;
 }
 
 /// docs/spec/sync/seal.yaml, Spans; docs/spec/sync/keys.yaml, Generation
@@ -47,6 +59,7 @@ pub struct Chain {
     tips: Vec<Digest>,
     length: u64,
     generations: Vec<Generation>,
+    before: (usize, u32),
     /// docs/spec/sync/seal.yaml, Verifier
     ids: BTreeMap<[u8; KEY_ID], usize>,
     publics: BTreeMap<[u8; 32], usize>,
@@ -63,6 +76,7 @@ impl Chain {
             tips: Vec::new(),
             length: 0,
             generations: Vec::new(),
+            before: (0, 0),
             ids: BTreeMap::new(),
             publics: BTreeMap::new(),
             published: BTreeMap::new(),
@@ -71,6 +85,21 @@ impl Chain {
 
     pub(crate) const fn named_as(&self) -> &Name {
         &self.name
+    }
+
+    /// docs/spec/sync/keys.yaml, Paged
+    #[cfg(feature = "component")]
+    pub(crate) const fn resume(&mut self, tip: Digest, length: u32, before: (usize, u32)) {
+        self.tip = tip;
+        self.length = length as u64;
+        self.before = before;
+    }
+
+    /// docs/spec/sync/keys.yaml, Strict
+    #[cfg(feature = "component")]
+    pub(crate) fn spend(&mut self, id: Option<[u8; KEY_ID]>, name: Option<[u8; 32]>) {
+        self.ids.extend(id.map(|id| (id, usize::MAX)));
+        self.publics.extend(name.map(|name| (name, usize::MAX)));
     }
 
     pub(crate) fn advance(&mut self, tip: Digest) {
@@ -99,7 +128,6 @@ impl Chain {
             return Err(SealError::unadmitted("an entry out of place"));
         }
         bounded(&entry.body.op)?;
-        entry.check()?;
         entry.digest()
     }
 
@@ -152,16 +180,6 @@ impl Chain {
         self.publics.get(recipient).copied()
     }
 
-    /// docs/spec/sync/keys.yaml, Anchored, Recipient
-    pub(crate) fn recipient_at(&self, length: u64) -> Option<&[u8; 32]> {
-        let after = self
-            .generations
-            .partition_point(|generation| generation.at <= length);
-        self.generations
-            .get(after.checked_sub(1)?)
-            .map(|generation| &generation.recipient)
-    }
-
     /// docs/spec/sync/seal.yaml, Published
     #[must_use]
     pub fn public(&self, name: &[u8; 32]) -> Option<&Public> {
@@ -203,7 +221,7 @@ impl Chain {
         recipient: &Public,
         prev: Option<&Link>,
     ) -> Result<[u8; 32], SealError> {
-        if prev.is_some() == self.generations.is_empty() {
+        if prev.is_some() == (self.generations() == 0) {
             return Err(SealError::malformed("a key's link"));
         }
         let name = reaches(recipient)?;
@@ -211,11 +229,7 @@ impl Chain {
             return Err(SealError::unadmitted("a key an earlier generation named"));
         }
         // docs/spec/fields/sealed.yaml, Ascended
-        let newest = self
-            .generations
-            .last()
-            .and_then(|newest| self.published.get(&newest.recipient));
-        if newest.is_some_and(|newest| newest.suite > recipient.suite) {
+        if self.suite() > recipient.suite {
             return Err(SealError::unadmitted(
                 "a key of an older suite than the key before it",
             ));
@@ -224,7 +238,14 @@ impl Chain {
     }
 
     pub(crate) const fn generations(&self) -> usize {
-        self.generations.len()
+        self.before.0 + self.generations.len()
+    }
+
+    pub(crate) fn suite(&self) -> u32 {
+        self.generations
+            .last()
+            .and_then(|newest| self.published.get(&newest.recipient))
+            .map_or(self.before.1, |public| public.suite)
     }
 
     /// docs/spec/sync/seal.yaml, Spans
@@ -397,7 +418,7 @@ impl Log {
             members: BTreeMap::from([(member.key, member.kind)]),
             recipients: BTreeMap::new(),
             spent: BTreeSet::new(),
-            tenure: BTreeMap::from([(member.key, vec![(0, u64::MAX)])]),
+            tenure: BTreeMap::new(),
             dismissals: Vec::new(),
             dismissal: 0,
             keys: Keys::Unkeyed,
@@ -407,6 +428,7 @@ impl Log {
             approvals: BTreeMap::new(),
             signers: BTreeSet::from([member.key]),
         };
+        log.turn(&first.body.op, Vec::new());
         log.chain.advance(root);
         let name = reaches(public)?;
         log.publish(member.key, name, public);
@@ -428,7 +450,15 @@ impl Log {
         if entry.body.anchor.is_some() || entry.body.from.is_some() {
             return Err(SealError::malformed("an account entry's anchor"));
         }
+        entry.check()?;
+        let seated = self
+            .members
+            .iter()
+            .filter(|(_, kind)| **kind == Kind::Device)
+            .map(|(key, _)| *key)
+            .collect();
         self.own(entry)?;
+        self.turn(&entry.body.op, seated);
         if self.members.get(&entry.body.signer) == Some(&Kind::Device) {
             self.signers.insert(entry.body.signer);
         }
@@ -564,12 +594,21 @@ impl Log {
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Anchored
-    fn dismiss(&mut self, device: [u8; 32]) {
+    fn turn(&mut self, op: &Op, seated: Vec<[u8; 32]>) {
         let place = self.length();
-        close(&mut self.tenure, &device, place);
-        self.dismissals.push((place, device));
-        self.dismissal = place + 1;
-        self.pins.retain(|(_, by)| *by != device);
+        let (opened, closed) = tenures(op, seated);
+        for device in closed {
+            close(&mut self.tenure, &device, place);
+            self.dismissals.push((place, device));
+            self.dismissal = place + 1;
+            self.pins.retain(|(_, by)| *by != device);
+        }
+        if let Some(device) = opened {
+            self.tenure
+                .entry(device)
+                .or_default()
+                .push((place, u64::MAX));
+        }
     }
 
     /// docs/spec/sync/seal.yaml, Verifier
@@ -577,23 +616,7 @@ impl Log {
         if !strong(keep) || keep == signer {
             return Err(SealError::unadmitted("a reset's kept device"));
         }
-        let place = self.length();
-        let others: Vec<[u8; 32]> = self
-            .members
-            .iter()
-            .filter(|(key, kind)| **kind == Kind::Device && *key != keep)
-            .map(|(key, _)| *key)
-            .collect();
-        for device in others {
-            self.dismiss(device);
-        }
-        self.dismissal = place + 1;
-        if self.members.get(keep) != Some(&Kind::Device) {
-            self.tenure
-                .entry(*keep)
-                .or_default()
-                .push((place, u64::MAX));
-        }
+        self.dismissal = self.length() + 1;
         self.members = BTreeMap::from([(*signer, Kind::Recovery), (*keep, Kind::Device)]);
         self.approvals.retain(|device, _| device == keep);
         self.signers.clear();
@@ -643,49 +666,6 @@ impl Log {
     }
 
     /// docs/spec/sync/keys.yaml, Anchored
-    pub(crate) fn read(&self, seen: &Seen) -> Result<(), crate::Refusal> {
-        let length = u64::from(seen.length);
-        if length > self.length() {
-            return Err(crate::Refusal::Behind {
-                log: *self.root(),
-                length: seen.length,
-            });
-        }
-        let held = usize::try_from(length)
-            .ok()
-            .and_then(|length| length.checked_sub(1))
-            .and_then(|at| self.digests().get(at));
-        if held == Some(&seen.tip) {
-            Ok(())
-        } else {
-            Err(SealError::forged("an entry's anchor").into())
-        }
-    }
-
-    /// docs/spec/sync/keys.yaml, Anchored
-    pub(crate) fn seated_at(&self, device: &[u8; 32], length: u32) -> bool {
-        let length = u64::from(length);
-        self.tenure.get(device).is_some_and(|spans| {
-            spans
-                .iter()
-                .any(|(from, until)| *from < length && length <= *until)
-        })
-    }
-
-    /// docs/spec/sync/keys.yaml, Anchored
-    pub(crate) fn dismissed(&self, after: u32, before: u32) -> impl Iterator<Item = &[u8; 32]> {
-        let start = self
-            .dismissals
-            .partition_point(|(place, _)| *place < u64::from(after));
-        self.dismissals
-            .get(start..)
-            .unwrap_or_default()
-            .iter()
-            .take_while(move |(place, _)| *place < u64::from(before))
-            .map(|(_, device)| device)
-    }
-
-    /// docs/spec/sync/keys.yaml, Anchored
     #[must_use]
     pub const fn dismissal(&self) -> u64 {
         self.dismissal
@@ -732,13 +712,6 @@ impl Log {
             return Err(SealError::unadmitted("a member added twice"));
         }
         self.members.insert(member.key, member.kind);
-        if member.kind == Kind::Device {
-            let place = self.length();
-            self.tenure
-                .entry(member.key)
-                .or_default()
-                .push((place, u64::MAX));
-        }
         Ok(())
     }
 
@@ -748,7 +721,6 @@ impl Log {
         }
         self.members.remove(&member.key);
         if member.kind == Kind::Device {
-            self.dismiss(member.key);
             self.approvals.remove(&member.key);
             self.signers.remove(&member.key);
         }
@@ -879,6 +851,66 @@ impl Log {
     #[must_use]
     pub const fn sealable(&self) -> bool {
         self.keys.keyed()
+    }
+}
+
+impl History for Log {
+    fn agrees(&self, seen: &Seen) -> Option<bool> {
+        let length = u64::from(seen.length);
+        if length > self.length() {
+            return None;
+        }
+        let held = usize::try_from(length)
+            .ok()
+            .and_then(|length| length.checked_sub(1))
+            .and_then(|at| self.digests().get(at));
+        Some(held == Some(&seen.tip))
+    }
+
+    fn seated_at(&self, device: &[u8; 32], length: u32) -> bool {
+        let length = u64::from(length);
+        self.tenure.get(device).is_some_and(|spans| {
+            spans
+                .iter()
+                .any(|(from, until)| *from < length && length <= *until)
+        })
+    }
+
+    fn dismissed(&self, after: u32, before: u32) -> Vec<[u8; 32]> {
+        let start = self
+            .dismissals
+            .partition_point(|(place, _)| *place < u64::from(after));
+        self.dismissals
+            .get(start..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|(place, _)| *place < u64::from(before))
+            .map(|(_, device)| *device)
+            .collect()
+    }
+
+    fn recipient_at(&self, length: u32) -> Option<[u8; 32]> {
+        let generations = &self.chain.generations;
+        let after = generations.partition_point(|generation| generation.at <= u64::from(length));
+        generations
+            .get(after.checked_sub(1)?)
+            .map(|generation| generation.recipient)
+    }
+}
+
+/// docs/spec/sync/keys.yaml, Anchored
+pub(crate) fn tenures(op: &Op, seated: Vec<[u8; 32]>) -> (Option<[u8; 32]>, Vec<[u8; 32]>) {
+    match op {
+        Op::Root { member, .. } | Op::Add { member, .. } if member.kind == Kind::Device => {
+            (Some(member.key), Vec::new())
+        }
+        Op::Approved { member, .. } => (Some(*member), Vec::new()),
+        Op::Remove { member } if member.kind == Kind::Device => (None, vec![member.key]),
+        Op::Reset { keep, .. } => (
+            (!seated.contains(keep)).then_some(*keep),
+            seated.into_iter().filter(|device| device != keep).collect(),
+        ),
+        _ => (None, Vec::new()),
     }
 }
 

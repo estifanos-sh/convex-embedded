@@ -3,8 +3,9 @@
 use super::chain;
 use super::{
     Account, Audience, BTreeMap, BTreeSet, Chain, Counted, Digest, Entropy, Fold, Found, Held,
-    Holder, Holdings, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name,
-    Op, Resend, Resolve, Ring, Seated, Seen, Successor, Tended, eras, ordinal, room, wrap_of,
+    History, Holder, Holdings, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log,
+    Member, Name, Op, Resend, Resolve, Ring, Seated, Seen, Successor, Tended, eras, ordinal, room,
+    wrap_of,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -14,12 +15,8 @@ struct Witnessed<'a> {
 }
 
 impl Held for Witnessed<'_> {
-    fn account(&self, root: &Digest) -> Option<&Log> {
+    fn account(&self, root: &Digest) -> Option<&dyn History> {
         self.held.account(root)
-    }
-
-    fn holders(&self, device: &[u8; 32]) -> Vec<Digest> {
-        self.held.holders(device)
     }
 
     fn reappends(&self, from: &Seen) -> Option<(&Op, &Digest)> {

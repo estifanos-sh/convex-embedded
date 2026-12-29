@@ -1,7 +1,7 @@
 //! docs/spec/sync/peers.yaml, Room
 
 use seal::layout::Kind;
-use seal::{Audience, Held, Log};
+use seal::{Audience, Log, Logs};
 
 use super::{Author, BTreeMap, BTreeSet, Key};
 
@@ -26,11 +26,10 @@ pub struct Account {
 impl Members {
     /// docs/spec/sync/peers.yaml, Room
     #[must_use]
-    pub fn audience(log: &Audience, held: &dyn Held) -> Self {
+    pub fn audience(log: &Audience, held: &dyn Logs) -> Self {
         let mut members = Self::default();
         for member in log.members().filter(|member| member.kind == Kind::Account) {
-            let (Some((_, at)), Some(account)) =
-                (log.admitted(&member.key), held.account(&member.key))
+            let (Some((_, at)), Some(account)) = (log.admitted(&member.key), held.log(&member.key))
             else {
                 continue;
             };

@@ -2,6 +2,8 @@
 
 mod audience;
 mod code;
+#[cfg(feature = "component")]
+pub mod component;
 mod entropy;
 mod envelope;
 mod error;
@@ -18,7 +20,7 @@ mod suite;
 mod text;
 mod wrap;
 
-pub use audience::{Audience, Moves, Now, Refusal, Succession};
+pub use audience::{Audience, Moves, Now, Refusal, Row, Succession};
 pub use code::{CODE, Code, Pin, joined, label, labelable, unjoined, unlabel};
 pub use entropy::Entropy;
 pub use envelope::{
@@ -28,7 +30,7 @@ pub use error::SealError;
 pub use file::Stream;
 pub use invite::{INVITE, Invitation, proves};
 pub use key::{Device, Holder, KEY_ID, Key};
-pub use log::{Chain, Coded, Held, Joined, Labeled, Log, carries};
+pub use log::{Chain, Coded, Held, History, Joined, Labeled, Log, Logs, carries};
 use message::Message;
 pub use request::Request;
 pub use seed::{Seed, roomed_by, said_by};

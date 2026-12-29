@@ -3,18 +3,23 @@
 //! and its staging as a port of `lake exe oracle staged` (`lean/Oracle/Staged.lean`). Each abstract
 //! account log and candidate audience entry is signed for real, folded, and printed as the model
 //! prints it. `plain` is the control of `oracle`: it drops nobody, printing a dropped account as a
-//! member; that of `staged` ends no staging on an entry.
+//! member; that of `staged` ends no staging on an entry. `--lent` judges through the component's
+//! module (`lent.rs`), and `--asks` prints what each of its entries asked.
 
 #![expect(
     clippy::too_many_lines,
     reason = "a harness: one arm per op a trace draws"
 )]
 
+mod lent;
+
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Seen};
-use seal::{Audience, Device, Entropy, Held, Invitation, Key, Log, Now, Request, SealError, Stage};
+use seal::{
+    Audience, Device, Entropy, Held, History, Invitation, Key, Log, Now, Request, SealError, Stage,
+};
 use serde_json::{Value, json};
 use value::Digest;
 
@@ -175,12 +180,8 @@ struct Read {
 }
 
 impl Held for Read {
-    fn account(&self, root: &Digest) -> Option<&Log> {
-        self.accounts.get(root)
-    }
-
-    fn holders(&self, _device: &[u8; 32]) -> Vec<Digest> {
-        Vec::new()
+    fn account(&self, root: &Digest) -> Option<&dyn History> {
+        self.accounts.get(root).map(|log| log as &dyn History)
     }
 }
 
@@ -198,6 +199,8 @@ struct Room {
     entries: Vec<Entry>,
     audience: Option<Audience>,
     older: Option<Key>,
+    /// The next `Key`'s generation, where its staging is named before it is drawn.
+    ahead: Option<Key>,
 }
 
 impl Room {
@@ -224,6 +227,7 @@ impl Room {
             entries: Vec::new(),
             audience: None,
             older: None,
+            ahead: None,
         })
     }
 
@@ -299,7 +303,10 @@ impl Room {
             }
             "key" => {
                 let root = root.ok_or("a key before the root")?;
-                let key = Key::fresh(&mut self.entropy)?;
+                let key = match self.ahead.take() {
+                    Some(key) => key,
+                    None => Key::fresh(&mut self.entropy)?,
+                };
                 let link = self
                     .older
                     .as_ref()
@@ -383,6 +390,17 @@ impl Room {
             .map_or([0; 32], |(_, recipient)| *recipient))
     }
 
+    /// The generation of account `account`'s log whose public `recipient` names, the first 1.
+    fn generation(&self, account: &Digest, recipient: &[u8; 32]) -> Option<u32> {
+        let log = self.held.accounts.get(account)?;
+        (0..=log.newest()?)
+            .find(|at| {
+                log.generation(*at)
+                    .is_some_and(|(_, held)| held == recipient)
+            })
+            .map(|at| at + 1)
+    }
+
     /// Each account's standing, place and the generation of its recipient there, then the count.
     fn state(&self, plain: bool) -> Result<Value, Refused> {
         let audience = self.audience.as_ref().ok_or("a fold")?;
@@ -396,22 +414,24 @@ impl Room {
                     Now::Member | Now::Dropped => "member",
                     Now::Gone => "gone",
                 });
-                let recipient = audience.latest_recipient(account).and_then(|recipient| {
-                    let log = self.held.accounts.get(account)?;
-                    let newest = log.newest()?;
-                    (0..=newest)
-                        .find(|at| {
-                            log.generation(*at)
-                                .is_some_and(|(_, held)| held == recipient)
-                        })
-                        .map(|at| at + 1)
-                });
+                let recipient = audience
+                    .latest_recipient(account)
+                    .and_then(|recipient| self.generation(account, recipient));
                 json!([now, audience.place(account), recipient])
             })
             .collect();
         state.push(json!(audience.count()));
         Ok(Value::Array(state))
     }
+}
+
+/// What judges a sequence's entries: the whole fold, or the module over the rows it asks.
+#[derive(Clone, Copy)]
+enum Port {
+    Whole,
+    Lent,
+    /// The module, printing what each entry asked in place of what it answered.
+    Asks,
 }
 
 /// Folds one sequence, `verdicts` gaining each candidate's and `states` each account's standing
@@ -506,11 +526,18 @@ fn read(path: &str) -> Result<Vec<Value>, Refused> {
     Ok(trace.as_array().ok_or("a trace")?.clone())
 }
 
-fn folded(path: &str, plain: bool) -> Result<(), Refused> {
+fn folded(path: &str, plain: bool, port: Port) -> Result<(), Refused> {
     for sequence in &read(path)? {
         let name = sequence.get("name").cloned().unwrap_or_default();
         let (mut verdicts, mut states) = (Vec::new(), Vec::new());
-        let line = match fold(sequence, plain, &mut verdicts, &mut states) {
+        let mut asks = Vec::new();
+        let folded = match port {
+            Port::Whole => fold(sequence, plain, &mut verdicts, &mut states),
+            Port::Lent => lent::fold(sequence, plain, &mut verdicts, &mut states, None),
+            Port::Asks => lent::fold(sequence, plain, &mut verdicts, &mut states, Some(&mut asks)),
+        };
+        let line = match folded {
+            Ok(()) if matches!(port, Port::Asks) => json!({ "name": name, "asks": asks }),
             Ok(()) => json!({ "name": name, "states": states, "verdicts": verdicts }),
             Err(error) => {
                 json!({ "name": name, "error": error.to_string(), "states": states, "verdicts": verdicts })
@@ -521,11 +548,18 @@ fn folded(path: &str, plain: bool) -> Result<(), Refused> {
     Ok(())
 }
 
-fn staged(path: &str, plain: bool) -> Result<(), Refused> {
+fn staged(path: &str, plain: bool, port: Port) -> Result<(), Refused> {
     for sequence in &read(path)? {
         let name = sequence.get("name").cloned().unwrap_or_default();
         let mut steps = Vec::new();
-        let line = match stage(sequence, plain, &mut steps) {
+        let mut asks = Vec::new();
+        let staged = match port {
+            Port::Whole => stage(sequence, plain, &mut steps),
+            Port::Lent => lent::stage(sequence, plain, &mut steps, None),
+            Port::Asks => lent::stage(sequence, plain, &mut steps, Some(&mut asks)),
+        };
+        let line = match staged {
+            Ok(()) if matches!(port, Port::Asks) => json!({ "name": name, "asks": asks }),
             Ok(()) => json!({ "name": name, "steps": steps }),
             Err(error) => json!({ "name": name, "error": error.to_string(), "steps": steps }),
         };
@@ -535,12 +569,19 @@ fn staged(path: &str, plain: bool) -> Result<(), Refused> {
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
-    let outcome = match args {
-        [verb, path] if verb == "oracle" => folded(path, false),
-        [verb, path, control] if verb == "oracle" && control == "plain" => folded(path, true),
-        [verb, path] if verb == "staged" => staged(path, false),
-        [verb, path, control] if verb == "staged" && control == "plain" => staged(path, true),
-        _ => Err("usage: bench-core standing oracle|staged <trace.json> [plain]".into()),
+    let (mut port, mut plain, mut named) = (Port::Whole, false, Vec::new());
+    for arg in args {
+        match arg.as_str() {
+            "--lent" => port = Port::Lent,
+            "--asks" => port = Port::Asks,
+            "plain" => plain = true,
+            other => named.push(other),
+        }
+    }
+    let outcome = match named[..] {
+        ["oracle", path] => folded(path, plain, port),
+        ["staged", path] => staged(path, plain, port),
+        _ => Err("usage: bench-core standing oracle|staged <trace.json> [plain] [--lent]".into()),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

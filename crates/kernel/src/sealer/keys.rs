@@ -26,8 +26,8 @@ use remote::link::room;
 pub(crate) use seal::layout::Public;
 use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Seen, Sender, Wrap};
 use seal::{
-    Audience as Fold, Bound, Chain as Keyed, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID,
-    Key, Log, Moves, Stage, Under,
+    Audience as Fold, Bound, Chain as Keyed, Code, Device, Entropy, HANDLE, Held, History, Holder,
+    KEY_ID, Key, Log, Logs, Moves, Stage, Under,
 };
 use storage::{
     KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed, KeyringSender,
@@ -107,8 +107,14 @@ impl Holdings {
 }
 
 impl Held for Holdings {
-    fn account(&self, root: &Digest) -> Option<&Log> {
-        self.accounts.get(root)
+    fn account(&self, root: &Digest) -> Option<&dyn History> {
+        self.log(root).map(|log| log as &dyn History)
+    }
+}
+
+impl Logs for Holdings {
+    fn log(&self, root: &Digest) -> Option<&Log> {
+        self.accounts.get(root).filter(|log| log.root() == root)
     }
 
     fn holders(&self, device: &[u8; 32]) -> Vec<Digest> {
