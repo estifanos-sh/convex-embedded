@@ -584,9 +584,8 @@ impl Lane {
             floor = gap;
             let at = self.own.len();
             self.by.entry(Run::clone(&run)).or_default().push((off, at));
-            let image =
-                (sent && self.log.cell(&run, off).is_some()).then(|| (Run::clone(&run), off));
-            if image.is_some() {
+            let image = sent.then(|| (Run::clone(&run), off));
+            if sent && self.log.cell(&run, off).is_some() {
                 self.done.insert(at);
                 if let Some(siblings) = &mut self.siblings
                     && parent != Hung::List

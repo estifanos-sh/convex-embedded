@@ -1557,7 +1557,71 @@ pub(super) fn counted_under(k: usize) -> Out<[u64; 2]> {
     Ok(work)
 }
 
-fn fields() -> [(&'static str, Out<()>); 6] {
+/// docs/spec/sync/reclaim.yaml, Rotate: an unsent delete of chars an answered record typed
+/// still deletes them after the store rotates.
+fn rotated_over_a_delete() -> Out<()> {
+    let text = |text: &str| Value::String(text.to_owned());
+    let mut a = Member::open(&Kind::Text, &text(""), 1)?;
+    a.field.named_as(a.writer, 1).map_err(held)?;
+    let typed = a.write(&text("abc"))?;
+    a.field.mint(i64::MIN, 1, a.writer, Pair::default());
+    a.field.sent(typed);
+    a.field.answered(typed);
+    a.write(&text("c"))?;
+    a.shows()?;
+    let sealed = [a.writer];
+    a.field
+        .retaken(Writer::replica("twin room rotated"), &sealed, &|counter| {
+            counter != typed
+        })
+        .map_err(held)?;
+    let live = a.shows()?;
+    let again = reopened(&mut a, &Kind::Text, "deleted")?;
+    (live == text("c") && again == text("c"))
+        .then_some(())
+        .ok_or_else(|| format!("shows {live:?}, reopened {again:?}"))
+}
+
+/// docs/spec/fields/log.yaml, Reseeded: an unsent delete of chars a sent record typed still
+/// deletes them when a head without that record reseeds.
+fn reseeded_under_a_delete() -> Out<()> {
+    let text = |text: &str| Value::String(text.to_owned());
+    let mut a = Member::open(&Kind::Text, &text(""), 1)?;
+    let docs = &a
+        .field
+        .containers()
+        .containers
+        .get(&0)
+        .ok_or("no root container")?
+        .head;
+    let seed = Head {
+        router: docs.router.clone(),
+        chunks: docs.chunks.values().cloned().collect(),
+        ..Head::default()
+    };
+    let typed = a.write(&text("abc"))?;
+    a.field.mint(i64::MIN, 1, a.writer, Pair::default());
+    a.field.sent(typed);
+    a.write(&text("c"))?;
+    a.shows()?;
+    let unkeyed = a
+        .field
+        .containers_mut()
+        .reseed(vec![(Vec::new(), seed)], None, (false, None, true))
+        .map_err(held)?;
+    let live = a.shows()?;
+    let again = reopened(&mut a, &Kind::Text, "reseeded")?;
+    (unkeyed.is_empty() && live == text("c") && again == text("c"))
+        .then_some(())
+        .ok_or_else(|| {
+            format!(
+                "unkeyed {}, shows {live:?}, reopened {again:?}",
+                unkeyed.len()
+            )
+        })
+}
+
+fn fields() -> [(&'static str, Out<()>); 8] {
     [
         ("placed under own write", placed_under_own_write(false)),
         ("two unsets, both orders", two_unsets()),
@@ -1565,5 +1629,7 @@ fn fields() -> [(&'static str, Out<()>); 6] {
         ("model refused_put", refused_put()),
         ("model departed_delete", departed_delete()),
         ("model nested_head_order", nested_head_order()),
+        ("rotated over an answered delete", rotated_over_a_delete()),
+        ("reseeded under an unsent delete", reseeded_under_a_delete()),
     ]
 }
