@@ -341,7 +341,7 @@ impl Open {
                 .request(watch)
                 .or_else(|| self.hosted.request(watch))
             {
-                Some(request) => self.carry_call(turn, call, request, None),
+                Some(request) => self.calls.set_aside(call, request),
                 None => self.refuse(turn, call),
             }
             self.watch(turn, CoreInput::Unwatch { watch });

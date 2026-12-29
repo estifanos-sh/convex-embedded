@@ -25,18 +25,11 @@ impl Open {
                 self.watch(turn, CoreInput::Unwatch { watch });
             }
         }
-        if turn.life.carrying() {
-            match input.owned() {
-                CoreInput::Call { call, request } => {
-                    self.carry_call(turn, CallId::Made(call), request, None);
-                }
-                input => {
-                    if let Some(held) = turn.life.held() {
-                        held.inputs.push(input);
-                    }
-                }
-            }
-            return;
+        // docs/spec/runtime/kernel.yaml, Reopened
+        if turn.life.carrying()
+            && let CoreInput::Call { call, request } = &input
+        {
+            return self.calls.set_aside(CallId::Made(*call), request.clone());
         }
         let before = self.calls.moves();
         let mut refused = (!turn.life.is_open()).then(|| failed(&turn.life.refused().into()));

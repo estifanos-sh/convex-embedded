@@ -201,15 +201,6 @@ pub(crate) type Laid<'a> = (CallId, &'a CallRequest, Option<&'a Account>);
 /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/sync/reset.md, Carried
 pub(crate) type Bound = (CallId, CallRequest, Option<Account>);
 
-/// docs/spec/runtime/kernel.yaml, Gated
-#[derive(Default)]
-pub(crate) struct Carried {
-    pub(crate) calls: Vec<Bound>,
-    pub(crate) deferred: Vec<Bound>,
-    /// docs/spec/runtime/kernel.yaml, Awaited
-    pub(crate) waiters: Vec<Parked>,
-}
-
 pub(crate) struct Calls {
     /// docs/spec/runtime/kernel.yaml, Recorded
     pub(crate) landings: VecDeque<Tail>,
@@ -223,6 +214,8 @@ pub(crate) struct Calls {
     gates: BTreeMap<u32, Gate>,
     /// docs/spec/runtime/kernel.yaml, Gated, Loaded
     table: BTreeMap<CallId, Call>,
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Carried
+    aside: BTreeMap<CallId, Call>,
     /// docs/spec/runtime/kernel.yaml, Gated, Loaded
     waits: Waits,
     /// docs/spec/queries/watches.yaml, Taken
@@ -253,9 +246,6 @@ pub(crate) struct Calls {
     /// docs/spec/runtime/kernel.yaml, Gauged, Gated
     #[cfg(feature = "counters")]
     examined: u64,
-    /// docs/spec/runtime/kernel.yaml, Gauged, Gated
-    #[cfg(feature = "counters")]
-    unordered: u64,
 }
 
 impl Calls {
@@ -268,6 +258,7 @@ impl Calls {
             changes: 0,
             gates: BTreeMap::new(),
             table: BTreeMap::new(),
+            aside: BTreeMap::new(),
             waits: Waits::default(),
             owed: BTreeSet::new(),
             stood: BTreeSet::new(),
@@ -285,8 +276,6 @@ impl Calls {
             ungranted: 0,
             #[cfg(feature = "counters")]
             examined: 0,
-            #[cfg(feature = "counters")]
-            unordered: 0,
         }
     }
 
@@ -337,14 +326,18 @@ impl Calls {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Gated
+    /// docs/spec/runtime/kernel.yaml, Gated, Awaited, Reopened
     pub(crate) fn serve(
         &mut self,
         refused: Option<&CoreAnswer>,
         _: (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
-    ) -> (Vec<Ready>, Vec<Parked>) {
-        let mut waiters = Vec::new();
+    ) -> Vec<Parked> {
+        let mut waiters: Vec<Parked> = self
+            .aside
+            .values_mut()
+            .filter_map(|call| call.by.take().map(|by| *by))
+            .collect();
         if let Some(refused) = refused {
             for (_, call) in self.arrivals(|stage| !matches!(stage, Stage::Waits(Until::Turn))) {
                 outbox.settle_refused(call, refused.clone());
@@ -354,39 +347,101 @@ impl Calls {
         if std::mem::take(&mut self.landed) && self.loading() {
             self.deliver(Door::Moved, &HashMap::new(), outbox);
         }
-        let ready = self.readied();
-        #[cfg(feature = "counters")]
-        {
-            self.unordered += unordered(&ready);
-        }
-        #[cfg(feature = "counters")]
-        {
-            let ungranted = ready.iter().filter(|ready| {
-                !self.serves(&ready.request.stand) || self.misbound(ready.account.as_ref())
-            });
-            self.ungranted += u64::try_from(ungranted.count()).unwrap_or(u64::MAX);
-        }
-        (ready, waiters)
+        waiters
     }
 
-    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/reset.md, Carried
-    pub(crate) fn carry(&mut self) -> Carried {
-        let mut carried = Carried::default();
-        for (_, id) in self.arrivals(|_| true) {
-            let Some(call) = self.lift(id) else {
-                continue;
-            };
-            let bound = (id, call.request, call.subject);
-            if matches!(call.stage, Stage::Goes) {
-                carried.deferred.push(bound);
-            } else {
-                // docs/spec/runtime/calls.yaml, Took
-                self.stood.remove(&id);
-                carried.calls.push(bound);
-                carried.waiters.extend(call.by.map(|by| *by));
+    /// docs/spec/runtime/kernel.yaml, Gated, Dispatched
+    pub(crate) fn ready(&mut self) -> Option<Ready> {
+        let (_, id) = self.waits.under(&Key::Turn).next()?;
+        let call = self.lift(id)?;
+        #[cfg(feature = "counters")]
+        {
+            self.ungranted += u64::from(
+                !self.serves(&call.request.stand) || self.misbound(call.subject.as_ref()),
+            );
+        }
+        Some(Ready {
+            call: id,
+            identity: self.identity(),
+            partition: self.stands.key.clone(),
+            request: call.request,
+            arrival: call.arrival,
+            waiter: call.by.map(|by| *by),
+            account: call.subject,
+            replicated: call.replicated,
+        })
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Carried
+    pub(crate) fn set_all_aside(&mut self) {
+        let table = &self.table;
+        // docs/spec/runtime/calls.yaml, Took
+        self.stood.retain(|id| {
+            table
+                .get(id)
+                .is_none_or(|call| matches!(call.stage, Stage::Goes))
+        });
+        self.aside.append(&mut self.table);
+        self.waits = Waits::default();
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Carried
+    pub(crate) fn set_aside(&mut self, call: CallId, request: CallRequest) {
+        let made = Call {
+            request,
+            arrival: self.made(),
+            by: None,
+            subject: None,
+            replicated: false,
+            stage: Stage::Waits(Until::Turn),
+        };
+        self.aside.insert(call, made);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Carried
+    fn take_aside(&mut self) -> Vec<(CallId, Call)> {
+        let mut aside: Vec<_> = std::mem::take(&mut self.aside).into_iter().collect();
+        aside.sort_unstable_by_key(|(_, call)| call.arrival);
+        aside
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Corrupt
+    pub(crate) fn drop_aside(&mut self) -> impl Iterator<Item = CallId> + use<> {
+        self.take_aside().into_iter().map(|(id, _)| id)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened, Gated; docs/spec/sync/reset.md, Carried
+    pub(crate) fn emptied(
+        &mut self,
+        live: &[(u32, Subject)],
+        lent: (&EmbeddedStore, &mut Broken),
+        outbox: &mut Outbox,
+    ) -> Vec<(CallId, CallRequest)> {
+        let (mut bound, mut unread, mut admitted) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, call) in self.take_aside() {
+            // docs/spec/storage/outbox.md, Crossed
+            outbox.cross(id);
+            let Call {
+                request,
+                subject,
+                replicated,
+                stage,
+                ..
+            } = call;
+            match (stage, id, subject) {
+                (Stage::Goes, _, subject) => self.carried(id, request, (subject, replicated)),
+                (Stage::Waits(_), _, Some(account)) if request.job.is_none() => {
+                    bound.push(((id, request, Some(account)), self.relaunching(), replicated));
+                }
+                (Stage::Waits(_), CallId::Relaunched(_), None) => {
+                    unread.push((id, request, self.relaunching()));
+                }
+                (Stage::Waits(_), ..) => admitted.push((id, request)),
             }
         }
-        carried
+        self.reload(unread);
+        self.regate(bound, live, lent, outbox);
+        admitted
     }
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
@@ -399,6 +454,7 @@ impl Calls {
     /// docs/spec/runtime/calls.yaml, Took; docs/spec/runtime/kernel.yaml, Reopened
     pub(crate) fn follow(&mut self, ended: &mut Self) {
         self.owed.append(&mut ended.owed);
+        self.aside.append(&mut ended.aside);
     }
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
@@ -534,6 +590,7 @@ impl Calls {
 
     /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn sent(&mut self, call: CallId) {
+        self.aside.remove(&call);
         if let Some(Stage::Goes) = self.table.get(&call).map(|call| &call.stage) {
             drop(self.lift(call));
         }
@@ -928,10 +985,11 @@ impl Calls {
 
     /// docs/spec/runtime/kernel.yaml, Gated
     fn withdraw(&mut self, call: CallId) -> bool {
-        let held = self.table.get(&call).is_some_and(|call| {
+        let found = self.table.get(&call).or_else(|| self.aside.get(&call));
+        let held = found.is_some_and(|call| {
             call.request.kind != CallKind::Mutation && matches!(call.stage, Stage::Waits(_))
         });
-        held && self.lift(call).is_some()
+        held && (self.lift(call).is_some() || self.aside.remove(&call).is_some())
     }
 
     fn facts<'a>(&'a self, naming: &'a HashMap<&'a Subject, u32>, laid: bool) -> Facts<'a> {
@@ -1025,27 +1083,6 @@ impl Calls {
             .under(&Key::Loaded)
             .filter_map(|(_, id)| Some((id, self.table.get(&id)?)))
     }
-
-    /// docs/spec/runtime/kernel.yaml, Gated
-    fn readied(&mut self) -> Vec<Ready> {
-        self.waits
-            .wake(&[Key::Turn])
-            .into_iter()
-            .filter_map(|id| {
-                let call = self.lift(id)?;
-                Some(Ready {
-                    call: id,
-                    identity: self.identity(),
-                    partition: self.stands.key.clone(),
-                    request: call.request,
-                    arrival: call.arrival,
-                    waiter: call.by.map(|by| *by),
-                    account: call.subject,
-                    replicated: call.replicated,
-                })
-            })
-            .collect()
-    }
 }
 
 impl Call {
@@ -1057,15 +1094,6 @@ impl Call {
             (None, _) => None,
         }
     }
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged, Gated
-#[cfg(feature = "counters")]
-fn unordered(ready: &[Ready]) -> u64 {
-    let behind = ready
-        .windows(2)
-        .filter(|pair| matches!(pair, [first, second] if second.arrival < first.arrival));
-    u64::try_from(behind.count()).unwrap_or(u64::MAX)
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/errors/codes.yaml, Rejected

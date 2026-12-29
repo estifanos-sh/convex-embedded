@@ -41,18 +41,14 @@ impl Open {
         }
         self.land(turn);
         self.notice(turn);
-        if turn.life.carrying() {
-            return self.carry_calls(turn);
-        }
         let refused = (!turn.life.is_open()).then(|| crate::failed(&turn.life.refused().into()));
-        let (served, waiters) = self.calls.serve(
+        let waiters = self.calls.serve(
             refused.as_ref(),
             (turn.store, &mut turn.budget.broken),
             turn.out,
         );
         self.answer_waiters(turn, waiters);
-        let mut served = served.into_iter();
-        while let Some(mut ready) = served.next() {
+        while let Some(mut ready) = self.calls.ready() {
             // docs/spec/runtime/kernel.yaml, Loaded, Awaited
             if self.handlers.is_none() && turn.out.waited(ready.call).is_some() {
                 let until = (Until::Loaded(Met::Behind), ready.waiter);
@@ -83,11 +79,7 @@ impl Open {
                 Some(parked) => self.continued(turn, ready, parked),
                 None => self.run_call(turn, ready),
             }
-            if self.notice(turn) && turn.life.carrying() {
-                for rest in served.by_ref() {
-                    self.carry_call(turn, rest.call, rest.request, rest.account);
-                }
-            }
+            self.notice(turn);
         }
         // docs/spec/mutations/online.yaml, Barrier
         if !self.hosted.forwards() {

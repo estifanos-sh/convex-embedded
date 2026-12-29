@@ -242,7 +242,7 @@ impl Core {
             }
         ) {
             let anchored = self.lend(now, |open, turn| {
-                open.rejoin(turn);
+                open.rejoin();
                 open.decide(
                     turn,
                     |slots| &mut slots.anchor,
@@ -389,13 +389,12 @@ impl Open {
     #[inline(never)]
     pub(crate) fn refuse_calls(&mut self, turn: &mut Turn<'_>) {
         let refused = failed(&turn.life.refused().into());
-        let (served, waiters) = self.calls.serve(
+        let mut waiters = self.calls.serve(
             Some(&refused),
             (turn.store, &mut turn.budget.broken),
             turn.out,
         );
-        let mut waiters = waiters;
-        for ready in served {
+        while let Some(ready) = self.calls.ready() {
             self.settle(turn, ready.call, refused.clone());
             waiters.extend(ready.waiter);
         }

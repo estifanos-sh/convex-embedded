@@ -1,9 +1,6 @@
 //! docs/spec/storage/lifecycle.yaml, Core, Stop; docs/spec/storage/end.md, Reopen
 
-use binding::CoreInput;
 use storage::StorageError;
-
-use crate::calls::Bound;
 
 /// docs/spec/storage/lifecycle.yaml, Core
 #[derive(Default)]
@@ -12,11 +9,9 @@ pub(crate) enum Life {
     Open,
     Halted {
         stop: Stop,
-        held: Held,
     },
     Fenced {
         stop: Stop,
-        held: Held,
     },
     Closed {
         stop: Stop,
@@ -28,14 +23,6 @@ pub(crate) enum Life {
 pub(crate) enum Stop {
     Close { ended: bool },
     Reopen { emptied: bool },
-}
-
-/// docs/spec/runtime/kernel.yaml, Loaded, Reopened; docs/spec/storage/outbox.md, Parked
-#[derive(Default)]
-pub(crate) struct Held {
-    pub(crate) inputs: Vec<CoreInput<'static>>,
-    pub(crate) reloaded: Vec<Bound>,
-    pub(crate) deferred: Vec<Bound>,
 }
 
 impl Stop {
@@ -59,7 +46,6 @@ impl Life {
         if matches!(self, Self::Open) {
             *self = Self::Halted {
                 stop: Stop::Reopen { emptied },
-                held: Held::default(),
             };
         }
     }
@@ -69,7 +55,6 @@ impl Life {
             Self::Open => {
                 *self = Self::Halted {
                     stop: Stop::Close { ended: false },
-                    held: Held::default(),
                 };
             }
             Self::Halted { stop, .. } | Self::Fenced { stop, .. } => *stop = stop.closed(),
@@ -79,16 +64,16 @@ impl Life {
 
     pub(crate) fn drained(&mut self) {
         *self = match std::mem::take(self) {
-            Self::Halted { stop, held } => Self::Fenced { stop, held },
+            Self::Halted { stop } => Self::Fenced { stop },
             life @ (Self::Open | Self::Fenced { .. } | Self::Closed { .. }) => life,
         };
     }
 
-    pub(crate) fn stepped(&mut self) -> Option<(Stop, Held)> {
+    pub(crate) fn stepped(&mut self) -> Option<Stop> {
         match std::mem::take(self) {
-            Self::Fenced { stop, held } => {
+            Self::Fenced { stop } => {
                 *self = Self::Closed { stop };
-                Some((stop, held))
+                Some(stop)
             }
             life @ (Self::Open | Self::Halted { .. } | Self::Closed { .. }) => {
                 *self = life;
@@ -103,13 +88,6 @@ impl Life {
             Self::Halted { stop, .. } | Self::Fenced { stop, .. } | Self::Closed { stop } => {
                 Some(*stop)
             }
-        }
-    }
-
-    pub(crate) const fn held(&mut self) -> Option<&mut Held> {
-        match self {
-            Self::Halted { held, .. } | Self::Fenced { held, .. } => Some(held),
-            Self::Open | Self::Closed { .. } => None,
         }
     }
 

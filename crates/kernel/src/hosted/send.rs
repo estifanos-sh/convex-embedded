@@ -324,10 +324,9 @@ impl Open {
     }
 
     /// docs/spec/sync/reset.md, Carried; docs/spec/storage/end.md, Corrupt
-    pub(crate) fn rejoin(&mut self, turn: &mut Turn<'_>) -> Vec<CallId> {
+    pub(crate) fn rejoin(&mut self) {
         let calls = self.hosted.rejoin();
-        self.unsend(turn, &calls);
-        calls
+        self.unsend(&calls);
     }
 
     /// docs/spec/storage/end.md, Corrupt
@@ -375,20 +374,17 @@ impl Open {
         for call in calls {
             self.settle(turn, *call, answer.clone());
         }
-        self.unsend(turn, calls);
+        self.unsend(calls);
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
-    pub(crate) fn unsend(&mut self, turn: &mut Turn<'_>, calls: &[CallId]) {
+    pub(crate) fn unsend(&mut self, calls: &[CallId]) {
         if calls.is_empty() {
             return;
         }
         let refused: BTreeSet<CallId> = calls.iter().copied().collect();
         for call in calls {
             self.calls.sent(*call);
-        }
-        if let Some(held) = turn.life.held() {
-            held.deferred.retain(|(call, ..)| !refused.contains(call));
         }
         self.hosted
             .placing

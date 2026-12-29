@@ -1,11 +1,12 @@
 //! docs/spec/runtime/kernel.yaml, Reopened, Journaled; docs/spec/storage/end.md, Reopen
 
+use binding::CoreInput;
 use storage::StorageError;
 use value::Time;
 
 use crate::broken::{Asked, Broken, Budgets};
-use crate::calls::Bound;
-use crate::life::{Held, Life};
+use crate::calls::CallId;
+use crate::life::Life;
 use crate::open::Open;
 use crate::outbox::Outbox;
 use crate::reconcile::{Recovered, Reopen};
@@ -14,7 +15,7 @@ use crate::{Core, failed, indeterminate};
 
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Reopen, Watches
-    pub(crate) fn reopen(&mut self, now: Time, emptied: bool, mut held: Held) {
+    pub(crate) fn reopen(&mut self, now: Time, emptied: bool) {
         let mut budgets = Budgets::default();
         let opened = Open::open(
             &self.host.opened,
@@ -24,18 +25,14 @@ impl Core {
         );
         let mut fresh = match opened {
             Ok(fresh) => fresh,
-            Err(error) => return self.unopened(now, error, held),
+            Err(error) => return self.unopened(now, error),
         };
         // docs/spec/storage/end.md, Reopen; docs/spec/storage/outbox.md, Recovery
         let emptied = fresh.store.emptied();
         if emptied {
-            let rejoined = self.lend(now, |open, turn| {
-                let rejoined = open.rejoin(turn);
-                // docs/spec/runtime/kernel.yaml, Barred
-                open.hosted.unnamed();
-                rejoined
-            });
-            held.deferred.retain(|(call, ..)| !rejoined.contains(call));
+            self.open.rejoin();
+            // docs/spec/runtime/kernel.yaml, Barred
+            self.open.hosted.unnamed();
         }
         fresh.follow(&mut self.open, &mut self.host.out, emptied);
         let ended = &mut *self.open;
@@ -82,20 +79,17 @@ impl Core {
             for routed in turn.out.fan.reopened() {
                 open.open_watch(turn, routed);
             }
-            open.reseat(turn, held.deferred, held.reloaded);
-            for input in held.inputs {
-                open.order(turn, input);
-            }
+            open.emptied(turn);
         });
     }
 
     /// docs/spec/storage/end.md, Watches, Stopped
-    pub(crate) fn unopened(&mut self, now: Time, error: StorageError, held: Held) {
+    pub(crate) fn unopened(&mut self, now: Time, error: StorageError) {
         self.lend(now, |open, turn| {
             open.setup_close(turn);
             #[cfg(unix)]
             open.pack_close(turn);
-            open.refuse_carried(turn, held);
+            open.refuse_carried(turn);
             let ended = failed(&indeterminate().into());
             for Recovered { call, .. } in std::mem::take(&mut open.carry.recovered) {
                 open.settle(turn, call, ended.clone());
@@ -160,38 +154,25 @@ impl Open {
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened, Gated; docs/spec/sync/reset.md, Carried
-    pub(crate) fn reseat(
-        &mut self,
-        turn: &mut Turn<'_>,
-        deferred: Vec<Bound>,
-        reloaded: Vec<Bound>,
-    ) {
-        for (call, request, account) in deferred {
-            let replicated = self.replicated(&request);
-            self.calls.carried(call, request, (account, replicated));
-        }
-        let (gated, reloaded): (Vec<_>, Vec<_>) = reloaded
-            .into_iter()
-            .map(|bound| (bound, self.calls.relaunching()))
-            .partition(|((.., account), _)| account.is_some());
-        self.calls.reload(
-            reloaded
-                .into_iter()
-                .map(|((call, request, _), arrival)| (call, request, arrival))
-                .collect(),
-        );
-        let gated = gated
-            .into_iter()
-            .map(|(bound, arrival)| {
-                let replicated = self.replicated(&bound.1);
-                (bound, arrival, replicated)
-            })
-            .collect();
-        self.calls.regate(
-            gated,
+    pub(crate) fn emptied(&mut self, turn: &mut Turn<'_>) {
+        let admitted = self.calls.emptied(
             &self.identity.named(),
             (turn.store, &mut turn.budget.broken),
             turn.out,
         );
+        for (call, request) in admitted {
+            match call {
+                CallId::Made(made) if request.job.is_none() => {
+                    self.order(
+                        turn,
+                        CoreInput::Call {
+                            call: made,
+                            request,
+                        },
+                    );
+                }
+                _ => self.refuse(turn, call),
+            }
+        }
     }
 }

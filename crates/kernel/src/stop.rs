@@ -1,14 +1,14 @@
 //! docs/spec/runtime/kernel.yaml, Reopened, Freed; docs/spec/storage/end.md, Reopen; docs/spec/storage/close.md, Steps
 
-use binding::{CallRequest, CoreInput, Failure};
+use binding::Failure;
 use remote::{Cause, Wake};
 use storage::StorageError;
 use value::{Mono, Time, Wall};
 
-use crate::calls::{Account, CallId};
+use crate::calls::CallId;
 use crate::client::{Caller, ClientState};
 use crate::handlers::Handlers;
-use crate::life::{Held, Life, Stop};
+use crate::life::{Life, Stop};
 use crate::open::Open;
 use crate::turn::{Decided, Turn};
 use crate::{Core, IDLE, Step, done, failed, indeterminate, scheduled};
@@ -33,6 +33,9 @@ impl Open {
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Reopen
     pub(crate) fn end_instance(&mut self, turn: &mut Turn<'_>, emptied: bool) {
         turn.life.ends(emptied);
+        if emptied {
+            self.calls.set_all_aside();
+        }
         self.end_firsts(turn);
         self.hosted.stir();
         self.stop_client(Caller::Nobody);
@@ -63,55 +66,9 @@ impl Open {
         Ok(())
     }
 
-    /// docs/spec/runtime/kernel.yaml, Reopened
-    pub(crate) fn carry_calls(&mut self, turn: &mut Turn<'_>) {
-        if !turn.life.carrying() {
-            return;
-        }
-        let carried = self.calls.carry();
-        for (call, request, account) in carried.calls {
-            self.carry_call(turn, call, request, account);
-        }
-        if let Some(held) = turn.life.held() {
-            held.deferred.extend(carried.deferred);
-        }
-        self.answer_waiters(turn, carried.waiters);
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Carried
-    pub(crate) fn carry_call(
-        &mut self,
-        turn: &mut Turn<'_>,
-        call: CallId,
-        request: CallRequest,
-        account: Option<Account>,
-    ) {
-        if request.job.is_some() {
-            return self.refuse(turn, call);
-        }
-        // docs/spec/storage/outbox.md, Crossed; docs/spec/sync/reset.md, Carried
-        turn.out.cross(call);
-        if let Some(held) = turn.life.held() {
-            match (call, account) {
-                (CallId::Made(call), None) => {
-                    held.inputs.push(CoreInput::Call { call, request });
-                }
-                (call, account) => held.reloaded.push((call, request, account)),
-            }
-        }
-    }
-
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Corrupt
-    pub(crate) fn refuse_carried(&mut self, turn: &mut Turn<'_>, held: Held) {
-        for input in held.inputs {
-            if let CoreInput::Call { call, .. } = input {
-                self.refuse(turn, CallId::Made(call));
-            }
-        }
-        for (call, ..) in held.reloaded {
-            self.refuse(turn, call);
-        }
-        for (call, ..) in held.deferred {
+    pub(crate) fn refuse_carried(&mut self, turn: &mut Turn<'_>) {
+        for call in self.calls.drop_aside() {
             self.refuse(turn, call);
         }
         for call in self.hosted.unjoin() {
@@ -136,7 +93,7 @@ impl Core {
                 if closed.as_ref().is_ok_and(|closed| !closed) {
                     return Decided::Landed(Step::Busy);
                 }
-                let Some((stop, held)) = self.life.stepped() else {
+                let Some(stop) = self.life.stepped() else {
                     return Decided::Landed(IDLE);
                 };
                 self.open.files.urls.sweep();
@@ -144,13 +101,13 @@ impl Core {
                 if let Stop::Reopen { emptied } = stop {
                     // docs/spec/mutations/online.yaml, Offline
                     self.lend(now, Open::coordinate);
-                    self.reopen(now, emptied, held);
+                    self.reopen(now, emptied);
                     self.lend(now, Open::settle_unread);
                     return Decided::Landed(Step::Busy);
                 }
                 self.lend(now, |open, turn| {
                     let ended = turn.life.ending();
-                    open.refuse_carried(turn, held);
+                    open.refuse_carried(turn);
                     open.settle_unread(turn);
                     open.release_landings(turn, ended);
                     if ended {
