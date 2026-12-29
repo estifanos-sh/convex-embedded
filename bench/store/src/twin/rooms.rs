@@ -1620,7 +1620,97 @@ fn reseeded_under_a_delete() -> Out<()> {
         })
 }
 
-fn fields() -> [(&'static str, Out<()>); 8] {
+/// What became of the record that put an item before its store rotated.
+#[derive(Clone, Copy, PartialEq)]
+enum Put {
+    Unsent,
+    Answered,
+    Folded,
+}
+
+/// docs/spec/sync/reclaim.yaml, Rotate; docs/spec/principles.yaml, `NoLoss`: an unsent edit of an
+/// item's text, or where `text` is `None` its removal, stays on the item after the store rotates,
+/// live and reopened.
+fn rotated_over_an_item(
+    label: &str,
+    (indexed, became): (bool, Put),
+    text: Option<&str>,
+) -> Out<()> {
+    let kind = Kind::List(Box::new(Kind::Map(vec![("t".to_owned(), Kind::Text)])));
+    let row = |text: &str| entries_of(&[("t", Value::String(text.to_owned()))]);
+    let mut a = Member::open(&kind, &Value::Array(Vec::new()), 1)?;
+    if indexed {
+        a.field.named_as(a.writer, 1).map_err(held)?;
+    }
+    let put = a.write(&Value::Array(vec![row("")]))?;
+    match became {
+        Put::Unsent => {}
+        Put::Answered => {
+            a.field.mint(i64::MIN, 1, a.writer, Pair::default());
+            a.field.sent(put);
+            a.field.answered(put);
+        }
+        Put::Folded => a.field.containers_mut().fold(put).map_err(held)?,
+    }
+    let Value::Array(mut items) = a.shows()? else {
+        return Err("the field reads no list".to_owned());
+    };
+    match (text, items.first_mut()) {
+        (Some(text), Some(Value::Object(item))) => {
+            item.insert("t", Value::String(text.to_owned()));
+        }
+        _ => items.clear(),
+    }
+    a.write(&Value::Array(items))?;
+    a.shows()?;
+    let sealed = [a.writer];
+    let fresh = Writer::replica("twin room rotated");
+    a.field
+        .retaken(fresh, &sealed, &|counter| {
+            became == Put::Unsent || counter != put
+        })
+        .map_err(held)?;
+    let live = a.shows()?;
+    let again = reopened(&mut a, &kind, label)?;
+    let want = Value::Array(text.map(row).into_iter().collect());
+    let stands = |value: &Value| match (value, &want) {
+        (Value::Array(items), Value::Array(wanted)) => {
+            items.len() == wanted.len()
+                && items
+                    .iter()
+                    .zip(wanted)
+                    .all(|(item, wanted)| item.get("t") == wanted.get("t"))
+        }
+        _ => false,
+    };
+    (stands(&live) && stands(&again))
+        .then_some(())
+        .ok_or_else(|| format!("shows {live:?}, reopened {again:?}"))
+}
+
+/// docs/spec/sync/peers.yaml, Indexed: an item folded under no index keeps its writer across a
+/// writer change, so the index an answer gives that writer renames it, live and reopened.
+fn named_after_a_change() -> Out<()> {
+    let kind = Kind::List(Box::new(Kind::Map(vec![("t".to_owned(), Kind::Text)])));
+    let row = entries_of(&[("t", Value::String("x".to_owned()))]);
+    let mut a = Member::open(&kind, &Value::Array(Vec::new()), 1)?;
+    let put = a.write(&Value::Array(vec![row]))?;
+    a.field.containers_mut().fold(put).map_err(held)?;
+    let fresh = Writer::replica("twin room changed");
+    a.field.write_as(fresh).map_err(held)?;
+    a.field.named_as(a.writer, 7).map_err(held)?;
+    let live = a.shows()?;
+    let again = reopened(&mut a, &kind, "named")?;
+    let named = |value: &Value| {
+        let id = value.as_array().and_then(|items| items.first()?.get("_id"));
+        matches!(id, Some(Value::String(id)) if id.starts_with("d7."))
+    };
+    (named(&live) && named(&again))
+        .then_some(())
+        .ok_or_else(|| format!("shows {live:?}, reopened {again:?}"))
+}
+
+fn fields() -> [(&'static str, Out<()>); 13] {
     [
         ("placed under own write", placed_under_own_write(false)),
         ("two unsets, both orders", two_unsets()),
@@ -1630,5 +1720,22 @@ fn fields() -> [(&'static str, Out<()>); 8] {
         ("model nested_head_order", nested_head_order()),
         ("rotated over an answered delete", rotated_over_a_delete()),
         ("reseeded under an unsent delete", reseeded_under_a_delete()),
+        (
+            "rotated over an edited item",
+            rotated_over_an_item("edited", (true, Put::Unsent), Some("gd")),
+        ),
+        (
+            "rotated over an answered item",
+            rotated_over_an_item("answered", (false, Put::Answered), Some("gd")),
+        ),
+        (
+            "rotated over an answered drop",
+            rotated_over_an_item("dropped", (false, Put::Answered), None),
+        ),
+        (
+            "rotated over a folded item",
+            rotated_over_an_item("folded", (false, Put::Folded), Some("gd")),
+        ),
+        ("named after a writer change", named_after_a_change()),
     ]
 }

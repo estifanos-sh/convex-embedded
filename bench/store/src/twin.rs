@@ -2357,6 +2357,11 @@ fn copy_path(from: &std::path::Path, into: &std::path::Path) -> Out<()> {
 /// any writer's, appends, reopens, syncs and appends again before it pushes. Each item it mints
 /// stands beside the copy's, under no index the copy's items hold (Ahead), until its push is
 /// answered `taken` and it rotates.
+///
+/// `rotated`: the first writes and pushes, lands nothing, and the second opens a copy of its store
+/// and edits what that write made; the first writes and pushes, and the second's push is answered
+/// `taken`, so it rotates with the edit unsent.
+#[expect(clippy::too_many_lines, reason = "one tape a history, side by side")]
 fn copies(model: &mut Model) -> bool {
     let write = |d: usize, at: f64| Step::Write {
         d,
@@ -2412,6 +2417,24 @@ fn copies(model: &mut Model) -> bool {
                 Step::Reopen { d: 1 },
                 Step::Sync { d: 1 },
                 write(1, 0.98),
+                push(1),
+                Step::Settle,
+            ],
+        ),
+        (
+            "rotated",
+            vec![
+                write(0, 0.5),
+                push(0),
+                Step::Copied { from: 0, to: 1 },
+                Step::Write {
+                    d: 1,
+                    pick: 0.9,
+                    at: 0.5,
+                    run: 0.1,
+                },
+                write(0, 0.99),
+                push(0),
                 push(1),
                 Step::Settle,
             ],
