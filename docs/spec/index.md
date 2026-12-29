@@ -1,5 +1,10 @@
 # Spec
 
+The spec exists so that Embedded feels intuitive once you know its principles: a few patterns that
+follow from them, applied the same way everywhere. The test of a rule is whether a developer who
+knows Convex and the eight principles could predict it. A rule that would surprise them is changed,
+or names the principle that forces it. The spec is edited here, in this directory, and nowhere else.
+
 What Convex Embedded's device (Rust, `crates/`) and deployment (TypeScript, `packages/embedded/src`)
 must do, by the Convex concept an app author knows: a consequence of the Principles
 (`principles.yaml`, summarized in the root `AGENTS.md`), for the people and agents who change
@@ -10,7 +15,7 @@ title, and each top-level key is a rule holding its `rule` (one or two sentences
 `from` (rules of the same file by id, others as `<path>.Rule`, principles as `principles.<Name>`;
 `[]` only in the principles), and optionally the gate rows that exercise it (`checked`) and the outside
 techniques it is built on (`source`: each `{ name, what, url }`); a rule is kept only if
-code cites it, a gate row exercises it, or it names a consequence a reader would not derive. A Markdown file is a `#`
+code cites it, a gate row exercises it, or it states a consequence a reader could miss. A Markdown file is a `#`
 title and `##` rules whose headings are ids. Code cites a rule (`docs/spec/sync/pages.yaml, Held`,
 or a TypeScript `import type` of it) and `vp run spec` fails a citation of a rule the file does not
 hold; a rule cites another as `(fields/log.yaml, Hold)`, which `tools/citations.ts` checks. A
