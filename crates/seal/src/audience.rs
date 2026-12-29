@@ -78,8 +78,12 @@ struct Signer {
 /// docs/spec/sync/keys.yaml, Anchored
 const ROOT: u32 = 0;
 
+/// docs/spec/sync/keys.yaml, Paged; docs/spec/runtime/bundler.yaml, Counted
+const TRANSPORT: usize = 15;
+/// docs/spec/sync/keys.yaml, Paged; docs/spec/runtime/bundler.yaml, Counted
+const COMPONENT: usize = 7;
 /// docs/spec/sync/keys.yaml, Paged
-const CALL: usize = 9;
+const CALL: usize = 10 + TRANSPORT + COMPONENT;
 /// docs/spec/sync/keys.yaml, Paged
 const ADD: usize = 4;
 /// docs/spec/sync/keys.yaml, Paged
@@ -1166,6 +1170,7 @@ fn ranges(
                 .map(|each| ADD + 1 + walk(fold, &each.account, walked))
                 .sum::<usize>()
         }
+        Item::Entry(Op::Key { .. }) => 6,
         Item::Entry(_) => 2,
         Item::Claim(Claim::Left(_)) => 4,
         Item::Claim(claim) => {
