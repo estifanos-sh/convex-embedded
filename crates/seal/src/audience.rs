@@ -197,7 +197,6 @@ pub struct Moves {
     signer: ([u8; 32], Digest),
     places: Vec<(Digest, Named)>,
     dead: BTreeSet<u32>,
-    killed: bool,
     said: Said,
     from: Option<u64>,
 }
@@ -205,8 +204,8 @@ pub struct Moves {
 /// docs/spec/sync/keys.yaml, Staged
 impl Moves {
     #[must_use]
-    pub const fn killed(&self) -> bool {
-        self.killed
+    pub fn killed(&self) -> bool {
+        !self.dead.is_empty()
     }
 
     #[must_use]
@@ -592,13 +591,11 @@ impl Audience {
             // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Keyring
             _ => return Err(SealError::unadmitted("an audience entry").into()),
         };
-        let killed = dead.iter().any(|node| self.borne(*node));
         Ok(Moves {
             tip,
             signer: (entry.body.signer, anchor.account),
             places,
             dead,
-            killed,
             said,
             from,
         })
@@ -676,20 +673,6 @@ impl Audience {
         self.leaves
             .range((node, Leaf::Account([0; 32]))..=(node, Leaf::Invite(u32::MAX)))
             .map(|(_, leaf)| *leaf)
-    }
-
-    /// docs/spec/sync/keys.yaml, Staged, Invited
-    fn borne(&self, node: u32) -> bool {
-        let mut leaves = self
-            .leaves
-            .range((node, Leaf::Account([0; 32]))..=(node, Leaf::Invite(u32::MAX)));
-        matches!(leaves.next(), Some((_, Leaf::Account(_))))
-            || matches!(
-                self.leaves
-                    .range((node, Leaf::Invite(0))..=(node, Leaf::Invite(u32::MAX)))
-                    .next_back(),
-                Some((_, Leaf::Invite(mint))) if self.unremoved(*mint)
-            )
     }
 
     /// docs/spec/sync/keys.yaml, Invited
@@ -797,7 +780,6 @@ impl Audience {
             signer: (device, account),
             places,
             dead,
-            killed: _,
             said,
             from,
         } = moves;
