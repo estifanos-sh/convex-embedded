@@ -18,6 +18,7 @@ use super::io;
 use super::record::CODED;
 use super::record::RECORD;
 use super::record::Receipt;
+use super::sure::Sure;
 use super::unreadable;
 use crate::error::StorageError;
 use crate::push::Image;
@@ -116,24 +117,28 @@ pub(super) fn opening(
         }
     };
     if let Some((file, bytes)) = at {
-        files[file] = Arc::new(Unreadable {
-            file: Arc::clone(&files[file]),
-            bytes,
-            met,
-        });
+        files[file] = Arc::new(Sure::new(
+            Arc::clone(&files[file]),
+            Unreadable { bytes, met },
+        ));
     }
     files
 }
 
 /// docs/spec/storage/outbox.md, Left
-struct Unreadable {
-    file: Arc<dyn lsm::File>,
+#[derive(Default)]
+pub(super) struct Unreadable {
     bytes: Range<u64>,
     met: Arc<AtomicBool>,
 }
 
-impl lsm::File for Unreadable {
-    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
+impl Unreadable {
+    pub(super) fn read(
+        &self,
+        file: &dyn lsm::File,
+        at: u64,
+        buffer: &mut [u8],
+    ) -> Result<usize, lsm::Error> {
         if at < self.bytes.end && self.bytes.start < at + buffer.len() as u64 {
             self.met.store(true, Ordering::Relaxed);
             return Err(lsm::Error::Io {
@@ -141,31 +146,7 @@ impl lsm::File for Unreadable {
                 detail: "the probe's read fails".to_owned(),
             });
         }
-        self.file.read(at, buffer)
-    }
-
-    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), lsm::Error> {
-        self.file.write(at, bytes)
-    }
-
-    fn sync(&self) -> Result<(), lsm::Error> {
-        self.file.sync()
-    }
-
-    fn order(&self) -> Result<(), lsm::Error> {
-        self.file.order()
-    }
-
-    fn start(&self, at: u64, len: u64) -> Result<(), lsm::Error> {
-        self.file.start(at, len)
-    }
-
-    fn size(&self) -> Result<u64, lsm::Error> {
-        self.file.size()
-    }
-
-    fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
-        self.file.truncate(size)
+        file.read(at, buffer)
     }
 }
 
@@ -216,11 +197,13 @@ impl Probe {
     pub(super) fn replaying(file: &mut Arc<dyn lsm::File>) -> bool {
         match OPENING.take() {
             Some((Unread::Compaction, met)) => {
-                *file = Arc::new(Unreadable {
-                    file: Arc::clone(file),
-                    bytes: 0..u64::MAX,
-                    met,
-                });
+                *file = Arc::new(Sure::new(
+                    Arc::clone(file),
+                    Unreadable {
+                        bytes: 0..u64::MAX,
+                        met,
+                    },
+                ));
                 true
             }
             armed => {

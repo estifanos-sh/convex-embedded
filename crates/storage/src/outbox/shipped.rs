@@ -29,6 +29,20 @@ impl Drop for Phase {
     fn drop(&mut self) {}
 }
 
+#[derive(Default)]
+pub(super) struct Unreadable {}
+
+impl Unreadable {
+    pub(super) fn read(
+        &self,
+        file: &dyn lsm::File,
+        at: u64,
+        buffer: &mut [u8],
+    ) -> Result<usize, lsm::Error> {
+        file.read(at, buffer)
+    }
+}
+
 pub(super) const fn grown(_: &mut Vec<u8>, _: usize) {}
 
 pub(super) const fn opening(

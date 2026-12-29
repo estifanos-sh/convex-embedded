@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use lsm::counted::{Class, Tally};
+use storage::outbox::AROUND;
 use storage::{
     EmbeddedStore, RunEffects, RunFinish, RunStart, RunWrite, StoreSchema, TableDef, TablePlacement,
 };
@@ -17,10 +18,12 @@ use super::history::Random;
 use super::{Out, held};
 
 const TABLE: &str = "kept";
-const FIELD: usize = 225;
+pub(super) const FIELD: usize = 225;
 /// The times each row is written.
 const WRITES: u32 = 4;
 const SEEDS: [u32; 3] = [1, 2, 3];
+/// A frame of no records: what seals a frame, and its mark.
+const EMPTY: u64 = AROUND as u64 + 8;
 const SMALL: u32 = 10_000;
 const LARGE: u32 = 100_000;
 /// A row count and the commits a process lives.
@@ -109,6 +112,8 @@ impl Opens {
 struct Ran {
     /// Without a compaction, then with one.
     opens: [Opens; 2],
+    /// Written by each of two opens with no write between them, after the script.
+    idle: [u64; 2],
     commit: Most,
     open_written: Most,
     open_read: Most,
@@ -192,7 +197,7 @@ fn schema() -> StoreSchema {
 
 /// The store's `opens`th open, as a launch takes it: the engine and outbox opened, the schema
 /// prepared, and what the kernel's reconcile lands for a partition with no call.
-fn opened(db: &str, opens: u32) -> Out<EmbeddedStore> {
+pub(super) fn opened(db: &str, opens: u32) -> Out<EmbeddedStore> {
     let now = value::Time::decode(1.0, 1.7e12 + f64::from(opens)).unwrap_or(value::Time::ZERO);
     let mut entropy = [0; 32];
     entropy[..4].copy_from_slice(&opens.to_le_bytes());
@@ -206,7 +211,7 @@ fn opened(db: &str, opens: u32) -> Out<EmbeddedStore> {
 }
 
 /// One device mutation writing `row`, answering the bytes of the row it wrote.
-fn write(store: &EmbeddedStore, row: u32, insert: bool, field: Vec<u8>) -> Out<u64> {
+pub(super) fn write(store: &EmbeddedStore, row: u32, insert: bool, field: Vec<u8>) -> Out<u64> {
     let mut fields = Object::new();
     fields.insert("body", Value::Bytes(field));
     let value = Value::Object(fields).encode();
@@ -267,6 +272,13 @@ fn fence(store: &EmbeddedStore) -> Out<()> {
         store.fence_take().map_err(held)?;
     }
     Ok(())
+}
+
+/// What an open that its process follows with no write writes.
+fn idle(db: &str, opens: u32) -> Out<u64> {
+    let before = tallies();
+    drop(opened(db, opens)?);
+    Ok(since(before).written.both())
 }
 
 /// Every row in a drawn order, then every row three times again, drawn.
@@ -351,6 +363,9 @@ fn run_case(seed: u32, rows: u32, lives: Option<usize>) -> Out<Ran> {
     }
     ran.written = since(start).written.both();
     drop(store);
+    if lives.is_some() {
+        ran.idle = [idle(&db, opens + 1)?, idle(&db, opens + 2)?];
+    }
     std::fs::remove_dir_all(dir.join(&name)).map_err(|error| error.to_string())?;
     Ok(ran)
 }
@@ -414,6 +429,11 @@ fn seeded(seed: u32, rows: u32, lives: Option<usize>) -> Out<Ran> {
                 opens.past,
             );
         }
+        let [first, second] = ran.idle;
+        println!(
+            "kept: {}, seed {seed}: two opens with no write between them after the script: the first wrote {first}, the second {second}",
+            named(rows, lives),
+        );
     }
     println!(
         "kept: {}, seed {seed}: files hold at most {}, {:.2} written for each of {} item bytes committed",
@@ -481,10 +501,17 @@ fn lines(rows: u32, lives: Option<usize>, done: &[(Case, Vec<Ran>)]) -> bool {
     let mut green = past.unwrap_or_default() == 0;
     if lives.is_some() {
         println!(
-            "kept: {} R2 {name}, an open with no compaction writes at most what no sync covered and a frame: {} bytes past it on the worst seed",
+            "kept: {} R2 {name}, an open with no compaction writes at most the bytes its file took after the last sync a frame recorded, and one frame: {} bytes past it on the worst seed",
             if green { "green" } else { "RED" },
             past.unwrap_or_default(),
         );
+        let second = case.iter().map(|ran| ran.idle[1]).max().unwrap_or_default();
+        let unwritten = second <= 2 * EMPTY;
+        println!(
+            "kept: {} R2 {name}, the second of two opens with no write between them writes two frames of no records: {second} bytes on the worst seed",
+            if unwritten { "green" } else { "RED" },
+        );
+        green &= unwritten;
     }
     let Some(living) = found(rows, None) else {
         return green;

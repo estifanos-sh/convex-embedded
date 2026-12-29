@@ -24,7 +24,6 @@ use super::file::RESERVE;
 use super::file::Reader;
 use super::file::SEALED_HEADER;
 use super::file::Writer;
-use super::indeterminate;
 use super::index::Index;
 use super::io;
 use super::probe;
@@ -33,6 +32,7 @@ use super::scan::Scan;
 use super::scan::repaired;
 use super::scan::scan;
 use super::scan::written_again;
+use super::sure::Sure;
 use super::unreadable;
 use super::unreplayed;
 use crate::error::StorageError;
@@ -44,7 +44,9 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Key
     pub fn open(files: [Arc<dyn lsm::File>; 4], cipher: Arc<Cipher>) -> Result<Self, StorageError> {
         let [first, second, kept, other] = files;
-        let files = probe::opening([first, second], &cipher);
+        let files = probe::opening([first, second], &cipher).map(|file| {
+            Arc::new(Sure::new(file, probe::Unreadable::default())) as Arc<dyn lsm::File>
+        });
         let shelves = [kept, other];
         let mut headers = Vec::with_capacity(2);
         let mut other = false;
@@ -173,17 +175,7 @@ impl Outbox {
         if self.end == 0 {
             return Ok(());
         }
-        self.sync()?;
-        let file = Arc::clone(&self.files[self.current]);
-        let sealing = self.sealing(Place::Calls(self.epoch));
-        let mut writer = Writer::new(file.as_ref(), self.end, sealing).marked(self.synced);
-        writer
-            .laid(&[], &[])
-            .and_then(|_| writer.flush())
-            .map_err(|_| indeterminate())?;
-        self.end = writer.end();
-        self.durability = self.durability.laid(self.epoch);
-        Ok(())
+        self.sync()
     }
 
     /// docs/spec/storage/outbox.md, Rewritten, Order
@@ -201,6 +193,18 @@ impl Outbox {
         self.cut(last)?;
         written_again(file.as_ref(), header, (mark, self.end), holding)?;
         self.durability = Durability::Synced;
+        let sealing = self.sealing(Place::Calls(self.epoch));
+        let mut writer = Writer::new(file.as_ref(), self.end, sealing).marked(self.end);
+        // docs/spec/storage/outbox.md, Rewritten
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "docs/spec/storage/outbox.md, Rewritten"
+        )]
+        writer.laid(&[], &[]).and_then(|_| writer.flush()).ok();
+        let end = writer.pieces.at;
+        self.index.dead += end - self.end;
+        self.end = end;
+        self.held = self.held.max(end);
         Ok(())
     }
 

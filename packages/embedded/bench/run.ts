@@ -17,7 +17,8 @@ const HELP = `node packages/embedded/bench/run.ts --race oracle|gates [options] 
   --race oracle             the growth sweep on the deployment (bench/oracle) and on the device
                             (bench-store twin growth), the device's tail gate (twin tails), its
                             vector search held to the reference (twin vectors), its
-                            room counts (twin rooms), and
+                            room counts (twin rooms), its outbox under a failed handed sync
+                            (twin handed), and
                             --n histories from --seed of the notes demo's room world drawn on two
                             members' real cores (bench-core scale oracle)
   --race gates              the gates only a count, a byte or a second port can fail, one table
@@ -181,7 +182,7 @@ const oracleRace = async (prefix: string): Promise<void> => {
   }
   if (side !== "deployment") {
     await workspace.cargo("-p", "bench-store", "-p", "bench-core", "--profile", "trace");
-    for (const arm of ["growth", "tails", "copies", "vectors", "retired", "rooms"])
+    for (const arm of ["growth", "tails", "copies", "vectors", "retired", "rooms", "handed"])
       judge(
         `twin ${arm}`,
         await workspace.run(built("bench-store"), ["twin", arm], { cwd: workspace.root }),

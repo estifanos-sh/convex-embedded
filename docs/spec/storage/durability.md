@@ -13,17 +13,18 @@ flushes the device's cache once.
 
 ## Asked
 
-A fence the core asks syncs off its thread: asking numbers it after every fence begun and takes
-the log's file as it stands, a sync of that file alone, which the host runs on a thread of its
-own (runtime/host.yaml, Synced) and which changes nothing else the store holds, and the core takes
-its completion at its next run, or in the same turn where the host syncs inline. One is handed at
-a time: an ask while one is out asks the next, handed once it returns, so the number an ask waits
-for is the one after every fence begun. A sync that fails ends the store, as a fence's does
-(storage/end.md, Turn). A fence returned covers every write before it began, so the store counts
-the fences begun and the highest number returned, by either kind, an instance reopened in place
-(storage/end.md, Reopen) from its own open. The store's thread never waits
-on an asked fence: what waits for it is a send (Sent), so a frame another end sent lands while this
-store's own fence syncs.
+A fence the core asks syncs off its thread: asking numbers it after every fence begun and takes the
+log's file as it stands, a sync of that file alone, which the host runs on a thread of its own
+(runtime/host.yaml, Synced) and which changes nothing else the store holds but a failure it leaves
+on that file (storage/outbox.md, Rewritten), and the core takes its completion at its next run, or
+in the same turn where the host syncs inline. One is handed at a time: an ask while one is out asks
+the next, handed once it returns, so the number an ask waits for is the one after every fence begun.
+A sync that fails ends the store, as a fence's does (storage/end.md, Turn). A fence returned covers
+every write before it began, so the store counts the fences begun and the highest number returned,
+by either kind, an instance reopened in place (storage/end.md, Reopen) from its own open. The
+store's thread never waits on an asked fence, save a sync or an order of that file of its own, which
+waits for the host's to return: what else waits for it is a send (Sent), so a frame another end sent
+lands while this store's own fence syncs.
 
 ## Sent
 

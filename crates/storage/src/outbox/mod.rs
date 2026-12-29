@@ -20,6 +20,7 @@ mod read;
 mod record;
 mod rename;
 mod scan;
+mod sure;
 mod sync;
 
 pub use crate::types::Claim;

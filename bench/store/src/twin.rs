@@ -1,7 +1,8 @@
 //! `bench-store twin growth [kind] [axis]` and `twin tails [kind] [rounds]`: the growth sweep's and
 //! the tail gate's device side (`twin/growth.rs`); `twin copies`, two copies of one store
 //! (`copies`); `twin rooms`, two members' counts beside unsets in a room (`twin/rooms.rs`); `twin
-//! kept`, the outbox's bytes as a local table's rows stand (`twin/kept.rs`). A history (`twin/history.rs`) the sweep builds
+//! kept`, the outbox's bytes as a local table's rows stand (`twin/kept.rs`); `twin handed`, a
+//! handed fence whose sync fails (`twin/handed.rs`). A history (`twin/history.rs`) the sweep builds
 //! runs against the device's real held state: each device a held field of `crates/storage`
 //! (`storage::held::Field`: seeded from the row, written whole, keyed, landed, re-keyed) stored in
 //! its own store under `$TMPDIR/device-harness/twin/` after every step, and the replication
@@ -14,6 +15,7 @@
 
 mod deployment;
 mod growth;
+mod handed;
 mod history;
 mod kept;
 mod model;
@@ -3976,6 +3978,13 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("handed") {
+        return if handed::run() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     bench_trace::phased();
     if args.first().map(String::as_str) == Some("vectors") {
         let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
@@ -4009,7 +4018,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ),
         _ => {
             eprintln!(
-                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | retired | rooms | vectors [from] [count] | kept [rows commits seed]"
+                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | retired | rooms | vectors [from] [count] | kept [rows commits seed] | handed"
             );
             return ExitCode::FAILURE;
         }

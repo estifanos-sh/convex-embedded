@@ -249,7 +249,7 @@ whose length cannot be trusted in such frames of at most 64 KiB (Damaged), so a 
 damage read and never joins it to the partition's next run. In a file of calls the payload is the
 frame's mark, a `u64`: the end of its file that a sync that had returned covered when the frame was
 laid, 16464, where the frames begin, while none had; a frame a compaction lays in the other file
-states that file's. Then come its records (Records), none in the frame a close lays (Rewritten). A
+states that file's. Then come its records (Records), none in the frame an open lays (Rewritten). A
 record of kind 3 to 6 is in the value codec's primitives (Coded):
 
 | Kind   | Body                                                                                    | Holds                                                                                                             |
@@ -680,16 +680,18 @@ later sync on the reopened file reports nothing of that (Linux clears the error 
 saw it). Written again, they are dirty once more, so the open's sync makes them durable or fails and
 refuses the open, and no commit a reopen answers as landed rests on bytes only a cache holds; what
 lies below a mark a sync that returned had covered (`lean/Embedded/Mark.lean`, `mark_safe`,
-`lost_rewritten`, `open_whole`). A close syncs and then lays one frame of no records, which states
-the mark, so the open after it writes that frame alone. A frame ending before the file's end it
-scanned is a read that failed. Where the header is written whole, the copy that held is written
-last: where the first held, the frames, the second, an order and the first; where only the second
-held, the first and an order before anything else, then the frames and the second. Past a mark that
-leaves the header covered, only a copy that does not hold is written (Current): the first, ordered,
-before the frames, the second after them. So no write reaches a copy that held, or a sector it lies
-in (the second's is the first frame's), before the other is written and ordered, and a power cut
-leaves one holding (Current) even on a disk whose write in flight fails every sector it touches; a
-frame written again over the bytes it held reads as it did on a disk that writes a sector whole.
+`lost_rewritten`, `open_whole`). An open lays one frame of no records after its sync, which states
+the mark, and a close lays none; a write of that frame that fails is dropped, the sync then
+unrecorded. A file of calls' syncs and orders run one at a time, and after one fails every later one
+of that open answers its failure (`failed_stays`). A frame ending before the file's end it scanned
+is a read that failed. Where the header is written whole, the copy that held is written last: where
+the first held, the frames, the second, an order and the first; where only the second held, the
+first and an order before anything else, then the frames and the second. Past a mark that leaves the
+header covered, only a copy that does not hold is written (Current): the first, ordered, before the
+frames, the second after them. So no write reaches a copy that held, or a sector it lies in (the
+second's is the first frame's), before the other is written and ordered, and a power cut leaves one
+holding (Current) even on a disk whose write in flight fails every sector it touches; a frame
+written again over the bytes it held reads as it did on a disk that writes a sector whole.
 
 ## Invariant
 
