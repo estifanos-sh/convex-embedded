@@ -578,17 +578,24 @@ fn filed(
         .first(Ref::Stage(id), decode_staging)
         .map_or(Stage::Live(0), |(_, stage)| stage);
     let mut here: BTreeMap<Digest, [u8; 32]> = BTreeMap::new();
+    let mut taken = true;
+    // docs/spec/principles.yaml, Cost
     for (account, recipient) in wraps {
         let held = here
             .get(account)
             .copied()
             .or_else(|| lent.first(Ref::Wrapped(id, *account), name_of));
-        stage = stage
-            .file(audience, (account, recipient), held.as_ref())
-            .ok_or_else(|| SealError::unadmitted("a staged wrap its staging does not take"))?;
+        match stage.file(audience, (account, recipient), held.as_ref()) {
+            Some(next) => stage = next,
+            None => taken = false,
+        }
         here.insert(*account, *recipient);
     }
-    Ok(stage)
+    if taken {
+        Ok(stage)
+    } else {
+        Err(SealError::unadmitted("a staged wrap its staging does not take").into())
+    }
 }
 
 /// docs/spec/sync/keys.yaml, Staged
