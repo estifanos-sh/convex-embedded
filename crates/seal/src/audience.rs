@@ -1156,10 +1156,10 @@ fn ranges(
             Some(old) => ADD + 2 + walk(Some(old), &member.key, walked),
             None => ADD + walk(fold, &member.key, walked),
         },
-        Item::Entry(Op::Remove { member }) if fold.is_some_and(|fold| fold.chose(&member.key)) => {
-            1 + walk(fold, &member.key, walked)
+        Item::Entry(Op::Remove { member }) => {
+            let gone = fold.filter(|fold| fold.chose(&member.key));
+            2 + walk(gone, &member.key, walked)
         }
-        Item::Entry(Op::Remove { .. }) => 1,
         Item::Entry(Op::Anchor { seen }) => {
             1 + seen
                 .iter()
@@ -1167,7 +1167,7 @@ fn ranges(
                 .sum::<usize>()
         }
         Item::Entry(_) => 2,
-        Item::Claim(Claim::Left(_)) => NODE,
+        Item::Claim(Claim::Left(_)) => 4,
         Item::Claim(claim) => {
             let account = claim.account();
             let known = fold.filter(|fold| fold.kind(account).is_some());
