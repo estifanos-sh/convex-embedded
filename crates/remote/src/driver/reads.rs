@@ -386,6 +386,8 @@ pub(crate) struct Reads {
     held: Queue<(QueryId, Read)>,
     /// docs/spec/sync/driver.yaml, Heard
     pub(crate) seats: Seats,
+    /// docs/spec/sync/peers.yaml, Switched
+    link: u32,
 }
 
 struct Query {
@@ -394,16 +396,8 @@ struct Query {
     state: Subscription,
     /// docs/spec/sync/pages.yaml, Restated
     subscribed: crate::Subscribed,
-    switch: Switch,
-}
-
-/// docs/spec/sync/peers.yaml, Switched, Answered
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Switch {
-    /// docs/spec/sync/peers.yaml, Switched
-    Owed,
     /// docs/spec/sync/peers.yaml, Answered
-    Landed,
+    landed: Option<u32>,
 }
 
 /// docs/spec/mutations/online.yaml, Roused
@@ -610,6 +604,7 @@ impl Default for Reads {
             by_wire: BTreeMap::new(),
             held: Queue::new(),
             seats: Seats::default(),
+            link: 0,
         }
     }
 }
@@ -711,7 +706,7 @@ impl Reads {
                 holder,
                 state,
                 subscribed: crate::Subscribed::open(),
-                switch: Switch::Owed,
+                landed: None,
             },
         );
         Ok(())
@@ -760,7 +755,6 @@ impl Reads {
         let scope = scoped(query)?;
         self.by_wire.remove(&wire);
         client.unwatch(wire);
-        held.switch = Switch::Owed;
         let wire = asked(client, &held.request, (named.as_deref(), &scope))?;
         held.state = Subscription::Restated { wire, named };
         held.subscribed = crate::Subscribed::open();
@@ -925,7 +919,7 @@ impl Reads {
         drop(replies);
         for query in &answered {
             if let Some(held) = self.queries.get_mut(query) {
-                held.switch = Switch::Landed;
+                held.landed = Some(self.link);
             }
             self.seats.unanswered.remove(query);
         }
@@ -1022,8 +1016,8 @@ impl Reads {
     pub(crate) fn restarted(&mut self) {
         self.held.land(self.held.iter().len());
         self.seats.unanswered.extend(self.queries.keys().copied());
+        self.link = self.link.saturating_add(1);
         for held in self.queries.values_mut() {
-            held.switch = Switch::Owed;
             if let Subscription::Open { wire, named } = &mut held.state {
                 held.state = Subscription::Asked {
                     wire: *wire,
@@ -1034,10 +1028,8 @@ impl Reads {
     }
 
     /// docs/spec/sync/peers.yaml, Switched
-    pub(crate) fn reconnected(&mut self) {
-        for held in self.queries.values_mut() {
-            held.switch = Switch::Owed;
-        }
+    pub(crate) const fn reconnected(&mut self) {
+        self.link = self.link.saturating_add(1);
     }
 
     /// docs/spec/sync/peers.yaml, Answered, Waited
@@ -1045,7 +1037,7 @@ impl Reads {
     pub(crate) fn switched(&self, query: QueryKey) -> Option<bool> {
         self.queries
             .get(&query)
-            .map(|held| held.switch == Switch::Landed)
+            .map(|held| held.landed == Some(self.link))
     }
 
     /// docs/spec/sync/pages.yaml, Applied

@@ -19,6 +19,15 @@ const ROUNDS: usize = 1_000_000;
 /// The session [`Socket::read`] speaks for, no device core's.
 const READER: u32 = u32::MAX;
 
+/// Whether Convex's sync worker queues `effect`'s frame: a mutation or an action.
+fn queued(effect: &CoreEffect) -> bool {
+    let CoreEffect::Send { message, .. } = effect else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(message)
+        .is_ok_and(|frame| frame["type"] == "Mutation" || frame["type"] == "Action")
+}
+
 /// The deployment's socket: the process running it, and the frames the core sent it by type.
 pub(super) struct Socket {
     _child: Child,
@@ -49,6 +58,11 @@ pub(super) struct Socket {
     /// Convex's sync worker sends one when a query the commit invalidated reran before the
     /// mutation's own answer reached it.
     pub(super) early: bool,
+    /// Whether a round's mutations and actions are answered after its other frames, each in the
+    /// order sent: Convex's sync worker schedules a transition as it takes a query set change and
+    /// only queues a mutation (`crates/sync/src/worker.rs`), so frames that arrive together may
+    /// read a new query before the commit of a write sent ahead of it.
+    pub(super) queues: bool,
     /// What the deployment answered that [`Self::framed`] has not handed the core yet.
     queued: std::collections::VecDeque<CoreInput<'static>>,
     /// Whether the last frame [`Self::framed`] handed was a mutation's response.
@@ -101,6 +115,7 @@ impl Socket {
             files: BTreeMap::new(),
             failed: Vec::new(),
             early: false,
+            queues: false,
             queued: std::collections::VecDeque::new(),
             session: 0,
             seated: BTreeMap::new(),
@@ -480,7 +495,11 @@ impl Socket {
         }
         for round in 0..ROUNDS {
             let mut replies = Vec::new();
-            for effect in std::mem::take(&mut driven.wire) {
+            let mut wire = std::mem::take(&mut driven.wire);
+            if self.queues {
+                wire.sort_by_cached_key(queued);
+            }
+            for effect in wire {
                 let late = late.as_mut().map(|(late, kept)| (*late, &mut **kept));
                 self.reply(effect, withheld, late, &mut replies)?;
             }
