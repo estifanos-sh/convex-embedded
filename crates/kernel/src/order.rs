@@ -196,11 +196,19 @@ impl Open {
             Some(only) => self.calls.gated_of(only),
             None => self.calls.gated().collect(),
         };
+        let mut unkept = Vec::new();
         let gated: Vec<Gated> = calls
             .into_iter()
             .filter_map(|(call, request, account)| {
                 // docs/spec/fields/sealed.yaml, Relaid
-                let (durable, laid) = turn.out.kept(call)?;
+                let Some((durable, laid)) = turn.out.kept(call) else {
+                    // docs/spec/runtime/kernel.yaml, Gated
+                    if only.is_some() && !turn.out.lays(call) {
+                        unkept.push((call, request.clone(), account.cloned()));
+                    }
+                    return None;
+                };
+                let account = account.and_then(Account::record);
                 let receipt = request.replay.as_ref().map(crate::hosted::kept);
                 let name = request.name.clone();
                 let (args, author) = self
@@ -238,6 +246,18 @@ impl Open {
             if let Err(failure) = stored {
                 self.calls.unblock(call);
                 self.settle(turn, call, CoreAnswer::Failed { failure });
+            }
+        }
+        for (call, request, account) in unkept {
+            let record = account.as_ref().and_then(Account::record);
+            let laid = self.lay(turn, (call, account.as_ref()), &request, &|receipt| {
+                storage::Outcome::Gated {
+                    receipt,
+                    account: record.clone(),
+                }
+            });
+            if !laid {
+                self.calls.unblock(call);
             }
         }
     }

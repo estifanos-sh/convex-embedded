@@ -8,7 +8,7 @@ use binding::{
 };
 use value::Value;
 
-use crate::calls::{Account, Arrival, CallId, Parks, Ready, Until};
+use crate::calls::{Account, Arrival, CallId, Met, Parks, Ready, Until};
 use crate::client::ClientState;
 use crate::handlers::{
     Advanced, Call, Caller, Context, Done, Handlers, Input, Mutation, Parked, Parts, Pins, Pushed,
@@ -114,7 +114,8 @@ pub(crate) fn until(advanced: &mut Advanced, call: CallId, store: bool) -> Until
         (advanced.settled.iter_mut()).find(|settled| settled.runner == Runner::Call(call));
     settled
         .and_then(|settled| settled.ran.unready.take())
-        .map_or(if store { Until::Store } else { Until::Unheld }, Until::Met)
+        .or_else(|| (!store).then_some(Unready::Unheld))
+        .map_or(Until::Store, |unready| Until::Loaded(Met::Read(unready)))
 }
 
 /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
@@ -327,7 +328,7 @@ impl Open {
             call,
             request,
             arrival,
-            Until::Parked(parked),
+            (Until::Loaded(Met::Behind), Some(parked)),
             (account, replicated),
         );
     }
